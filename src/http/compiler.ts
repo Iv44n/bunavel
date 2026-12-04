@@ -52,9 +52,17 @@ export function compileRoute(input: CompileInput): BunHandler {
     try {
       const out = pipeline(ctx);
       if (out instanceof Promise) {
+        // toResponse can throw (e.g. a BigInt in JSON); route that to filters like the
+        // sync path does, without an extra .catch promise per request.
         return out.then(
-          (value) => toResponse(value, ctx),
-          (error) => handleError(error, ctx),
+          (value) => {
+            try {
+              return toResponse(value, ctx);
+            } catch (error) {
+              return handleError(error, ctx);
+            }
+          },
+          (error: unknown) => handleError(error, ctx),
         );
       }
       return toResponse(out, ctx);
@@ -192,7 +200,7 @@ function createErrorHandler(
     if (!filter) return fallback(error, ctx);
     try {
       const out = filter.catch(error, ctx);
-      if (out instanceof Promise) return out.then((v) => toResponse(v, ctx), (e) => fallback(e, ctx));
+      if (out instanceof Promise) return out.then((v) => toResponse(v, ctx)).catch((e: unknown) => fallback(e, ctx));
       return toResponse(out, ctx);
     } catch (e) {
       return fallback(e, ctx);
