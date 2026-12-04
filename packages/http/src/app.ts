@@ -9,7 +9,7 @@ import type { Context } from './http/context';
 import { getControllerPrefix, getEnhancers, getRoutes, isMount, type EnhancerDef, type Mountable } from './http/decorators';
 import type { CanActivate, Enhancer, ExceptionFilter, HttpMethod, Interceptor } from './http/types';
 import type { SocketData } from './ws/client';
-import { getGateway, getMessages } from './ws/decorators';
+import { getGateway, getMessages, normalizeAllowedOrigin, type GatewayOptions } from './ws/decorators';
 import { compileGateway, createWebSocketHandler, type CompiledGateway, type WebSocketRuntime } from './ws/gateway';
 import { WsServer } from './ws/server';
 import { Module } from '@bunavel/core';
@@ -31,10 +31,20 @@ export interface OnApplicationShutdown {
 }
 
 export interface ListenOptions {
+  /** Default: Bun's own default, $BUN_PORT, then $PORT, then $NODE_PORT, otherwise 3000. */
   port?: number;
   hostname?: string;
-  /** Default true. Lets several processes share a port (one per core). */
+  /**
+   * Default false. Lets several processes share a port (one per core) on Linux. Off by
+   * default: on macOS it lets a second server silently bind a port that's already in use.
+   */
   reusePort?: boolean;
+  /**
+   * Seconds before Bun closes an idle connection, including a request whose handler hasn't
+   * written anything yet. Bun's default is 10; max 255; 0 disables. For one long request
+   * (SSE, a slow report) call `ctx.server.timeout(ctx.req, 0)` instead.
+   */
+  idleTimeout?: number;
 }
 
 export interface RouteEntry {
@@ -175,7 +185,7 @@ export class Application {
     await this.container.runHook('onApplicationBootstrap');
   }
 
-  async listen(portOrOptions: number | ListenOptions = 3000): Promise<Server<unknown>> {
+  async listen(portOrOptions: number | ListenOptions = {}): Promise<Server<unknown>> {
     const opts = typeof portOrOptions === 'number' ? { port: portOrOptions } : portOrOptions;
     // Fully initialize (routes and gateways compiled, onModuleInit and
     // onApplicationBootstrap done) before accepting a single request.
@@ -186,9 +196,11 @@ export class Application {
     const ws = (this.ws = createWebSocketHandler(this.gateways, wsServer, (e, where) => console.error(`[bunavel] Unhandled error in ${where}:`, e)));
     // Always configured: an idle websocket handler costs nothing until a gateway upgrades.
     this.server = Bun.serve({
-      port: opts.port ?? 3000,
+      // Leaving port unset lets Bun read $BUN_PORT / $PORT / $NODE_PORT (Cloud Run, Render, Fly...).
+      port: opts.port,
       hostname: opts.hostname,
-      reusePort: opts.reusePort ?? true,
+      reusePort: opts.reusePort ?? false,
+      idleTimeout: opts.idleTimeout,
       routes: this.routes(),
       fetch: notFound,
       error: uncaught,
@@ -306,6 +318,7 @@ export class Application {
     const index = this.gateways.push(compileGateway(instance, getMessages(gatewayClass), def.options.maxPayloadLength)) - 1;
 
     const path = joinPath(def.path);
+    const allowOrigin = originPolicy(def.options.origin, def.path);
     const enhancers = getEnhancers(gatewayClass);
     const methodLevel = enhancers.find((e) => e.key !== undefined && e.kind !== 'metadata');
     if (methodLevel) {
@@ -325,6 +338,9 @@ export class Application {
     const handler = compileRoute({
       info: { controller: gatewayClass, handler: 'upgrade', method: 'GET', path, metadata: new Map(classItems('metadata') as Array<[unknown, unknown]>) },
       handler: (ctx) => {
+        // Browsers don't apply the same-origin policy to WebSocket handshakes: check Origin
+        // before upgrading so another site can't ride the user's cookies (CSWSH).
+        if (allowOrigin && !allowOrigin(ctx.req)) return new Response('Origin not allowed', { status: 403 });
         const data: SocketData = { gateway: index, client: undefined, state: ctx.state, url: ctx.req.url };
         return ctx.server.upgrade(ctx.req, { data }) ? NO_RESPONSE : new Response('Expected a WebSocket upgrade', { status: 426 });
       },
@@ -395,13 +411,19 @@ const uncaught = (error: unknown) => {
 };
 
 /**
- * Stand-in for the Bun server during app.handle(): no client address, and
- * upgrades always decline. Only these members are reached by the pipeline.
+ * Stand-in for the Bun server during app.handle(): no client address, upgrades
+ * decline, per-request timeouts are no-ops (there's no socket to time out), and
+ * nothing is subscribed to publish to.
  */
 const inProcessServer = {
   requestIP: () => null,
   upgrade: () => false,
-} satisfies Pick<Server<unknown>, 'requestIP' | 'upgrade'> as unknown as Server<unknown>;
+  timeout: () => {},
+  publish: () => 0,
+  subscriberCount: () => 0,
+  pendingRequests: 0,
+  pendingWebSockets: 0,
+} satisfies Pick<Server<unknown>, 'requestIP' | 'upgrade' | 'timeout' | 'publish' | 'subscriberCount' | 'pendingRequests' | 'pendingWebSockets'> as unknown as Server<unknown>;
 
 /** Framework-provided globals (WsServer, ...), scanned before the app's root module. */
 @Module({})
@@ -440,3 +462,46 @@ export const Test = {
     return builder;
   },
 };
+
+/**
+ * Compiles a gateway's Origin policy into a check. No Origin header (non-browser clients)
+ * is always allowed: the check exists to stop browsers opening sockets on another site's behalf.
+ */
+function originPolicy(policy: GatewayOptions['origin'], path: string): ((req: Request) => boolean) | undefined {
+  if (policy === undefined || policy === '*') return undefined;
+  if (policy === 'same-origin') {
+    // Scheme, host and port must all match. Bun derives req.url from the Host header,
+    // already lowercased and without a default port.
+    return (req) => {
+      const origin = req.headers.get('origin');
+      if (origin === null) return true;
+      const theirs = parseOrigin(origin);
+      // Bun builds req.url from an unvalidated Host header, which may not parse: deny, don't 500.
+      return theirs !== undefined && theirs === parseOrigin(req.url);
+    };
+  }
+  if (typeof policy === 'function') {
+    return (req) => {
+      const origin = req.headers.get('origin');
+      return origin === null || policy(origin, req) === true;
+    };
+  }
+  // Re-validated here: the array may have been changed since decoration.
+  const allowed = new Set(policy.map((o) => normalizeAllowedOrigin(o, path)));
+  return (req) => {
+    const origin = req.headers.get('origin');
+    if (origin === null) return true;
+    const theirs = parseOrigin(origin);
+    return theirs !== undefined && allowed.has(theirs);
+  };
+}
+
+/** Normalized `scheme://host[:port]`, or undefined for `null`/garbage (which then never matches). */
+function parseOrigin(value: string): string | undefined {
+  try {
+    const origin = new URL(value).origin;
+    return origin === 'null' ? undefined : origin;
+  } catch {
+    return undefined;
+  }
+}

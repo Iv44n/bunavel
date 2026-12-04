@@ -34,11 +34,15 @@ export class ScheduledJob {
     readonly timeZone?: string,
   ) {
     if (kind === 'cron') {
+      let next: Date | null;
       try {
-        Bun.cron.parse(schedule as string, Date.now(), { tz: timeZone });
+        next = Bun.cron.parse(schedule as string, Date.now(), { tz: timeZone });
       } catch (error) {
         throw new Error(`Scheduled job "${name}": ${(error as Error).message}`, { cause: error });
       }
+      // parse() returns null (instead of throwing) when nothing matches within 8 years, e.g.
+      // Feb 30; Bun.cron() would then throw at start(), after other jobs had started.
+      if (next === null) throw new Error(`Scheduled job "${name}": cron "${schedule}" never fires`);
     } else if (!(typeof schedule === 'number' && schedule > 0)) {
       throw new Error(`Scheduled job "${name}": ${kind} must be a positive number of milliseconds`);
     }

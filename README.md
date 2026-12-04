@@ -77,6 +77,18 @@ admin() {}
 - **Any other scheme.** For JWTs, API keys or anything else, pass `AuthModule.forRoot({ authenticate: (ctx) => user | null })`.
 - **Mounting other handlers.** `app.mount(path, fetch)` (or a `@Mount()` provider) serves any fetch-style handler under a prefix, such as a Hono app or a webhook relay.
 
+## Serving
+
+```ts
+await app.listen();                       // $BUN_PORT, $PORT, $NODE_PORT, else 3000 (Bun's own default)
+await app.listen({ port: 8080, idleTimeout: 30 });
+```
+
+- **`idleTimeout`** (seconds, Bun default 10, max 255, 0 disables) also covers a request whose handler hasn't written anything yet, so a slow report or upstream call is reset after 10 s by default. For a single long-lived request such as SSE, call `ctx.server.timeout(ctx.req, 0)` in the handler.
+- **`reusePort`** is off by default; pass `reusePort: true` to run one process per core on Linux. (It used to default to on, but on macOS that lets a second server silently bind a port that's already in use.)
+- **WebSocket origins.** Browsers don't apply the same-origin policy to WebSocket handshakes, so with cookie auth another site could open a socket as the signed-in user. Restrict it per gateway with an allowlist of exact origins, `@WebSocketGateway('/ws', { origin: ['https://app.example.com'] })`, or a function that returns `true` to allow (for wildcards or app schemes like `capacitor://`). `'same-origin'` (scheme, host and port must match the request URL) only works for plain-HTTP deployments: behind a proxy that terminates TLS or rewrites `Host` it never matches. The default `'*'` allows any origin; requests without an `Origin` header (non-browser clients) are always allowed.
+- **Redis health.** `RedisModule.forRoot({ healthTimeout })` (default 5000 ms) bounds the boot-time connection check and `check()`; without it, Bun's reconnect backoff makes both take about 30 s to fail. `0` or `Infinity` disables it. It also caps how long boot waits for a Redis that is still starting.
+
 ## Testing without a port
 
 `app.handle()` sends a request through the same compiled handlers `listen()` serves, so guards, validation, interceptors, filters and 404s all behave identically. Routing follows Bun's rules: exact paths, then static over `:param` over `*`, and HEAD falls back to GET. A test checks this against a live `Bun.serve`. No port is opened and no supertest is needed.
