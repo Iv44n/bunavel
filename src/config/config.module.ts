@@ -51,14 +51,24 @@ export class ConfigValidationError extends Error {
     readonly config: string,
     readonly issues: ReadonlyArray<{ key: string; message: string }>,
   ) {
-    // Keys and reasons only; values are never included (they may be secrets).
+    // Keys and reasons only. Values are not added here; see IssueFormatter for
+    // schema libraries whose messages echo the input.
     super(`Invalid configuration for ${config}:\n${issues.map((i) => `  ${i.key}: ${i.message}`).join('\n')}`);
     this.name = 'ConfigValidationError';
   }
 }
 
+function isFreezable(value: unknown): value is object {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return false;
+  if (Array.isArray(value)) return true;
+  // Only plain objects: typed arrays throw on freeze, and class instances (Date,
+  // URL, Map, ...) keep internal state that freezing doesn't protect anyway.
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function deepFreeze<T>(value: T): T {
-  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+  if (isFreezable(value)) {
     Object.freeze(value);
     for (const v of Object.values(value)) deepFreeze(v);
   }
@@ -71,13 +81,29 @@ function issueKey(issue: StandardSchemaV1.Issue, namespace: string | undefined):
   return path || '(root)';
 }
 
-export async function loadConfig<T extends object>(cls: ConfigClass<T>, env: Env): Promise<Readonly<T>> {
+/**
+ * Formats one validation issue for the boot error. The default uses the schema
+ * library's own message. Zod 4 messages never include the input value, but
+ * some libraries echo what they received; pass a formatter to redact.
+ */
+export type IssueFormatter = (key: string, issue: StandardSchemaV1.Issue) => string;
+
+const defaultFormatIssue: IssueFormatter = (_key, issue) => issue.message;
+
+export async function loadConfig<T extends object>(
+  cls: ConfigClass<T>,
+  env: Env,
+  formatIssue: IssueFormatter = defaultFormatIssue,
+): Promise<Readonly<T>> {
   const raw = cls.select ? cls.select(env) : { ...env };
   const result = await cls.schema['~standard'].validate(raw);
   if (result.issues) {
     throw new ConfigValidationError(
       cls.name,
-      result.issues.map((issue) => ({ key: issueKey(issue, cls.namespace), message: issue.message })),
+      result.issues.map((issue) => {
+        const key = issueKey(issue, cls.namespace);
+        return { key, message: formatIssue(key, issue) };
+      }),
     );
   }
   return deepFreeze(result.value as T);
@@ -90,6 +116,8 @@ export interface ConfigModuleOptions {
   env?: Env;
   /** Default true: config is injectable in every module without importing. */
   global?: boolean;
+  /** Customize (e.g. redact) each issue line in the boot error. */
+  formatIssue?: IssueFormatter;
 }
 
 @Module({})
@@ -97,7 +125,7 @@ export class ConfigModule {
   static forRoot(options: ConfigModuleOptions): DynamicModule {
     const env = options.env ?? process.env;
     // One factory per class, so a testing override of one config skips its validation.
-    const providers: Provider[] = options.load.map((cls) => ({ provide: cls, useFactory: () => loadConfig(cls, env) }));
+    const providers: Provider[] = options.load.map((cls) => ({ provide: cls, useFactory: () => loadConfig(cls, env, options.formatIssue) }));
     return {
       module: ConfigModule,
       global: options.global ?? true,

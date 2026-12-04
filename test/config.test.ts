@@ -98,3 +98,46 @@ function typeChecks(cfg: AppConfig) {
   void port;
 }
 void typeChecks;
+
+describe('ConfigModule robustness', () => {
+  test('typed arrays and class instances in the parsed output do not crash boot', async () => {
+    class KeyConfig extends defineConfig(
+      z.object({
+        SIGNING_KEY: z.string().transform((s) => Uint8Array.from(Buffer.from(s, 'base64'))),
+        STARTS: z.string().transform((s) => new Date(s)),
+      }),
+    ) {}
+    class Reader {
+      readonly cfg = inject(KeyConfig);
+    }
+    @Module({
+      imports: [ConfigModule.forRoot({ load: [KeyConfig], env: { SIGNING_KEY: Buffer.from('secret').toString('base64'), STARTS: '2026-01-01' } })],
+      providers: [Reader],
+    })
+    class M {}
+    const app = await Bunavel.create(M);
+    const cfg = app.get(Reader).cfg;
+    expect(cfg.SIGNING_KEY).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(cfg.SIGNING_KEY)).toBe('secret');
+    expect(cfg.STARTS.getUTCFullYear()).toBe(2026);
+    expect(Object.isFrozen(cfg)).toBe(true);
+  });
+
+  test('formatIssue customizes each error line', async () => {
+    class Strict extends defineConfig(z.object({ TOKEN: z.string().min(20, 'too short: got something') })) {}
+    @Module({
+      imports: [
+        ConfigModule.forRoot({
+          load: [Strict],
+          env: { TOKEN: 'abc' },
+          formatIssue: (key) => `invalid (${key}, value redacted)`,
+        }),
+      ],
+    })
+    class M {}
+    const err = await Bunavel.create(M).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConfigValidationError);
+    expect((err as Error).message).toContain('TOKEN: invalid (TOKEN, value redacted)');
+    expect((err as Error).message).not.toContain('got something');
+  });
+});
