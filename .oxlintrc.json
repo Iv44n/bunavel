@@ -1,0 +1,25 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "rules": {
+    // Nest-style code: empty decorated @Module classes and static forRoot()/forRootAsync() holders.
+    "typescript/no-extraneous-class": "off",
+    // `interface Redis extends RedisClient {}` + `abstract class Redis {}`: one name as DI token and type.
+    "typescript/no-unsafe-declaration-merging": "off",
+    // Context's `_status`/`_headers`... are internal fast-path fields read by the compiler.
+    "eslint/no-underscore-dangle": "off",
+    // Side-effect imports are intentional (Symbol.metadata polyfill, reflect-metadata in the Nest bench).
+    "import/no-unassigned-import": "off",
+    // Style-only suggestions that don't fit this codebase.
+    "unicorn/consistent-function-scoping": "off",
+    "unicorn/no-array-sort": "off",
+    "unicorn/no-array-reverse": "off",
+    "unicorn/prefer-add-event-listener": "off",
+    "unicorn/require-module-specifiers": "off"
+  },
+  "ignorePatterns": ["**/dist/**"]
+}

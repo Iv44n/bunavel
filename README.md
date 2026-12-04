@@ -155,6 +155,8 @@ Every package depends only on `@bunavel/core`. The tests in `test/` import publi
 ```bash
 bun test            # behaviour + DI tests
 bun run typecheck   # also enforces the @ts-expect-error handler-typing checks
+bun run lint        # oxlint (CI denies warnings)
+bun run fmt         # oxfmt; CI runs bun run fmt:check
 bun run dev         # examples/basic
 bun install && cd bench && bun install && bun run.ts   # raw Bun / bunavel / elysia / hono / nest+fastify
 ```

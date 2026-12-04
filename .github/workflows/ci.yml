@@ -17,7 +17,7 @@ env:
   BUN_VERSION: 1.4.5
 
 jobs:
-  typecheck:
+  check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -27,6 +27,11 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      # Run every check even if an earlier one fails, so one push shows all problems.
+      - run: bun run lint
+        if: ${{ !cancelled() }}
+      - run: bun run fmt:check
+        if: ${{ !cancelled() }}
 
   test:
     runs-on: ubuntu-latest

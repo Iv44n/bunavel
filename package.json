@@ -1,14 +1,17 @@
 {
   "name": "bunavel-monorepo",
   "private": true,
-  "type": "module",
   "workspaces": [
     "packages/*"
   ],
+  "type": "module",
   "scripts": {
     "dev": "bun --watch examples/basic/main.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "lint": "oxlint --deny-warnings"
   },
   "dependencies": {
     "bunavel": "workspace:*"
@@ -16,6 +19,8 @@
   "devDependencies": {
     "@types/bun": "latest",
     "better-auth": "^1.7.29",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
     "typescript": "^5.9.0",
     "zod": "^4.6.7"
   }
