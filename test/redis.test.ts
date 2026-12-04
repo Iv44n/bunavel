@@ -38,6 +38,13 @@ describe('Cache (memory store)', () => {
     expect(await cache.get('k')).toBeUndefined();
   });
 
+  test('wrap with an invalid TTL rejects instead of throwing synchronously', async () => {
+    const cache = new Cache(new MemoryStore());
+    const result = cache.wrap('k', -1, () => 1);
+    expect(result).toBeInstanceOf(Promise);
+    await expect(result).rejects.toThrow();
+  });
+
   test('wrap computes once and shares the in-flight promise', async () => {
     const cache = new Cache(new MemoryStore());
     let calls = 0;
@@ -78,6 +85,83 @@ describe('Cache (memory store)', () => {
     await svc.cache.set('a', 1);
     expect(await svc.cache.get('a')).toBe(1);
     expect(svc.cache.store).toBeInstanceOf(MemoryStore);
+    await app.close();
+  });
+
+  test('expired entries are swept even if never read again', async () => {
+    const store = new MemoryStore({ sweepIntervalMs: 0 });
+    for (let i = 0; i < 1000; i++) await store.set(`k${i}`, 'v', 0.01);
+    await store.set('keep', 'v', 0);
+    expect(store.size).toBe(1001);
+    await Bun.sleep(20);
+    expect(store.sweep()).toBe(1000);
+    expect(store.size).toBe(1);
+  });
+
+  test('the periodic sweep runs on its own and stops on close', async () => {
+    const store = new MemoryStore({ sweepIntervalMs: 10 });
+    await store.set('a', 'v', 0.005);
+    await Bun.sleep(40);
+    expect(store.size).toBe(0);
+    store.close();
+  });
+
+  test('maxEntries evicts the oldest writes first', async () => {
+    const store = new MemoryStore({ maxEntries: 2, sweepIntervalMs: 0 });
+    await store.set('a', '1', 0);
+    await store.set('b', '2', 0);
+    await store.set('a', '1b', 0); // re-write makes 'a' the newest
+    await store.set('c', '3', 0);
+    expect(await store.get('b')).toBeNull();
+    expect(await store.get('a')).toBe('1b');
+    expect(await store.get('c')).toBe('3');
+    expect(() => new MemoryStore({ maxEntries: 0 })).toThrow(/maxEntries/);
+  });
+
+  test('negative or non-finite TTLs are rejected; fractional TTLs work', async () => {
+    const cache = new Cache(new MemoryStore({ sweepIntervalMs: 0 }));
+    await expect(cache.set('k', 1, -1)).rejects.toThrow(/TTL must be a finite number/);
+    await expect(cache.set('k', 1, Number.NaN)).rejects.toThrow(/TTL/);
+    expect(() => cache.wrap('k', -5, () => 1)).toThrow(/TTL/);
+    expect(() => new Cache(new MemoryStore(), -1)).toThrow(/TTL/);
+    expect(() => CacheModule.forRoot({ ttl: Infinity })).toThrow(/TTL/);
+    await cache.set('half', 'v', 0.03);
+    expect(await cache.get('half')).toBe('v');
+    await Bun.sleep(50);
+    expect(await cache.get('half')).toBeUndefined();
+  });
+
+  test('a set() during an in-flight wrap() is not overwritten by the stale result', async () => {
+    const cache = new Cache(new MemoryStore({ sweepIntervalMs: 0 }));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const wrapped = cache.wrap('k', 60, async () => {
+      await gate;
+      return 'stale';
+    });
+    await Bun.sleep(1);
+    await cache.set('k', 'fresh');
+    release();
+    expect(await wrapped).toBe('stale');
+    expect(await cache.get('k')).toBe('fresh');
+  });
+
+  test('a del() during an in-flight wrap() stays invalidated', async () => {
+    const cache = new Cache(new MemoryStore({ sweepIntervalMs: 0 }));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const wrapped = cache.wrap('k', 60, async () => {
+      await gate;
+      return 'stale';
+    });
+    await Bun.sleep(1);
+    await cache.del('k');
+    release();
+    await wrapped;
+    expect(await cache.has('k')).toBe(false);
+    // With no interference, the next wrap caches normally.
+    expect(await cache.wrap('k', 60, () => 'v2')).toBe('v2');
+    expect(await cache.get('k')).toBe('v2');
   });
 });
 
