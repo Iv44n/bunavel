@@ -6,7 +6,7 @@ import type { Class, Provider, Token } from '@bunavel/core';
 import { compileRoute, NO_RESPONSE, type BunHandler } from './http/compiler';
 import { Router, type Routes } from './http/router';
 import type { Context } from './http/context';
-import { getControllerPrefix, getEnhancers, getRoutes, type EnhancerDef } from './http/decorators';
+import { getControllerPrefix, getEnhancers, getRoutes, isMount, type EnhancerDef, type Mountable } from './http/decorators';
 import type { CanActivate, Enhancer, ExceptionFilter, HttpMethod, Interceptor } from './http/types';
 import type { SocketData } from './ws/client';
 import { getGateway, getMessages } from './ws/decorators';
@@ -38,7 +38,7 @@ export interface ListenOptions {
 }
 
 export interface RouteEntry {
-  method: HttpMethod;
+  method: HttpMethod | '*';
   path: string;
   controller: string;
   handler: string;
@@ -61,6 +61,7 @@ export class Application {
   private routeTable: Routes | undefined;
   private router: Router | undefined;
   private readonly entries: RouteEntry[] = [];
+  private readonly mounts: Array<{ path: string; fetch: Mountable['fetch']; owner: string }> = [];
   private readonly gateways: CompiledGateway[] = [];
   private ws: WebSocketRuntime | undefined;
   private initializing: Promise<void> | undefined;
@@ -95,6 +96,17 @@ export class Application {
   }
 
   /**
+   * Serve every method under `path` (and `path/*`) with a fetch-style handler:
+   * Better Auth's `auth.handler`, a Hono app's `app.fetch`, etc. Call before
+   * listen()/init(). Mounted handlers bypass guards, interceptors and filters.
+   */
+  mount(path: string, fetch: Mountable['fetch']): this {
+    if (this.routeTable) throw new Error(`mount('${path}') must be called before listen(), init() or handle()`);
+    this.mounts.push({ path, fetch, owner: 'mount' });
+    return this;
+  }
+
+  /**
    * Dispatch a request in-process through the exact handlers listen() serves:
    * same routing rules as Bun.serve, guards, pipes, interceptors, filters, 404s.
    * No port is opened, so tests are fast and parallel-safe (Nest users: this
@@ -119,7 +131,8 @@ export class Application {
     try {
       response = await match.handler(request as BunRequest, inProcessServer);
     } catch (error) {
-      return uncaught(error);
+      // Bun still applies cookie changes to its error response; so do we.
+      response = uncaught(error);
     }
     if (!response) return new Response('Expected a WebSocket upgrade', { status: 426 });
     // Bun.serve turns ctx.cookies.set()/delete() into Set-Cookie headers; do the same.
@@ -243,15 +256,48 @@ export class Application {
     this.entries.length = 0;
     this.gateways.length = 0;
     const routes: Routes = {};
+    const mounts = [...this.mounts];
     for (const mod of this.container.modules) {
       for (const controllerClass of mod.controllers) {
         this.compileController(mod, controllerClass, routes);
       }
       for (const record of mod.records.values()) {
-        if (typeof record.token === 'function' && getGateway(record.token)) this.compileGatewayRoute(mod, record.token as Class, routes);
+        if (typeof record.token !== 'function') continue;
+        if (getGateway(record.token)) this.compileGatewayRoute(mod, record.token as Class, routes);
+        else if (isMount(record.token)) {
+          const instance = mod.get(record.token as Class<Mountable>);
+          if (!instance) throw new Error(`Mount ${record.token.name} could not be resolved`);
+          if (instance.path !== null) mounts.push({ path: instance.path, fetch: (req) => instance.fetch(req), owner: record.token.name });
+        }
       }
     }
+    for (const m of mounts) this.compileMount(m, routes);
     return routes;
+  }
+
+  private compileMount(m: { path: string; fetch: Mountable['fetch']; owner: string }, routes: Routes): void {
+    // Validate before normalizing: '' or '//' must not silently become a catch-all for every route.
+    if (!m.path.startsWith('/') || /\/\/|[*:]/.test(m.path)) {
+      throw new Error(`Invalid mount path '${m.path}' (by ${m.owner}): use a literal path like '/api/auth', or '/' to serve everything`);
+    }
+    const base = m.path === '/' ? '' : m.path.replace(/\/$/, '');
+    const handler: BunHandler = (req) => {
+      try {
+        const out = m.fetch(req);
+        return out instanceof Promise ? out.catch(uncaught) : out;
+      } catch (error) {
+        return uncaught(error);
+      }
+    };
+    const methods: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+    for (const path of base === '' ? ['/', '/*'] : [base, `${base}/*`]) {
+      const slot = (routes[path] ??= {});
+      for (const method of methods) {
+        if (slot[method]) throw new Error(`Duplicate route ${method} ${path} (mount by ${m.owner} conflicts with an existing route)`);
+        slot[method] = handler;
+      }
+      this.entries.push({ method: '*', path, controller: m.owner, handler: 'fetch' });
+    }
   }
 
   private compileGatewayRoute(mod: ModuleRef, gatewayClass: Class, routes: Routes): void {

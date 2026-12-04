@@ -1,6 +1,19 @@
 import type { BunRequest, Server } from 'bun';
 
 /**
+ * App-wide type registry. Augment it once to type `ctx.user` everywhere:
+ *
+ *   declare module 'bunavel' {
+ *     interface Register { user: { id: string; email: string; role: 'admin' | 'member' } }
+ *   }
+ */
+// biome-ignore lint: augmented by apps
+export interface Register {}
+
+/** The authenticated user type, from `Register['user']` (unknown until registered). */
+export type User = Register extends { user: infer U } ? U : unknown;
+
+/**
  * One allocation per request, shared by guards, interceptors, filters and the
  * handler (Nest allocates an ExecutionContextHost per stage). Everything beyond
  * the request itself is lazy.
@@ -8,6 +21,8 @@ import type { BunRequest, Server } from 'bun';
 export class Context {
   /** Set by the validator when the route declares a body schema. */
   body: unknown = undefined;
+  /** Set by an authentication guard (like Passport's req.user); undefined when anonymous. */
+  user: User | undefined = undefined;
   /** Set when the route has a params/query schema; otherwise read lazily. */
   _params: unknown = undefined;
   _query: unknown = undefined;

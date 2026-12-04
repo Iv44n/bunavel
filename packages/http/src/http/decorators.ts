@@ -7,6 +7,30 @@ const CONTROLLER = Symbol.for('bunavel:controller');
 const ROUTES = Symbol.for('bunavel:routes');
 const ENHANCERS = Symbol.for('bunavel:enhancers');
 const CATCH = Symbol.for('bunavel:catch');
+const MOUNT = Symbol.for('bunavel:mount');
+
+/** A provider that serves a whole path prefix with a fetch-style handler. See @Mount(). */
+export interface Mountable {
+  /** Path prefix to serve; null disables the mount (for config-driven mounts). */
+  readonly path: string | null;
+  fetch(req: Request): Response | Promise<Response>;
+}
+
+/**
+ * Mark a provider as a mount: its `fetch` serves every method under `path`
+ * and `path/*` (e.g. an auth server or a Hono app). Controller routes that
+ * are more specific still win. Mounts bypass guards, interceptors and filters:
+ * the mounted handler owns its own request handling.
+ */
+export function Mount() {
+  return (_target: Class<Mountable>, ctx: ClassDecoratorContext) => {
+    ctx.metadata[MOUNT] = true;
+  };
+}
+
+export function isMount(target: Function): boolean {
+  return readMeta<boolean>(target, MOUNT) === true;
+}
 
 export type RouteDef = {
   method: HttpMethod;

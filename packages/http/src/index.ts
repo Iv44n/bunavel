@@ -11,7 +11,8 @@ export type {
   RouteEntry,
 } from './app';
 export { Context } from './http/context';
-export type { RouteInfo } from './http/context';
+export type { RouteInfo, Register, User } from './http/context';
 export * from './http/decorators';
+export type { Routes } from './http/router';
 export * from './http/exceptions';
-export type { Ctx, CanActivate, Interceptor, ExceptionFilter, RouteSchemas, HttpMethod } from './http/types';
+export type { Ctx, RequestContext, CanActivate, Interceptor, ExceptionFilter, RouteSchemas, HttpMethod } from './http/types';

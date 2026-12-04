@@ -33,6 +33,12 @@ export type Ctx<P extends string = string, S extends RouteSchemas = {}> = Omit<C
   readonly body: Out<S['body'], unknown>;
 };
 
+/**
+ * What every handler ctx shares, whatever its route types: accept this in
+ * helpers that should work with both `Context` (guards) and `Ctx<...>` (handlers).
+ */
+export type RequestContext = Omit<Context, 'params' | 'query' | 'body'>;
+
 export interface CanActivate {
   canActivate(ctx: Context): boolean | Promise<boolean>;
 }
