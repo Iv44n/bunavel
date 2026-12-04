@@ -1,0 +1,18 @@
+# bunavel
+
+Prototype of a NestJS-style framework built directly on Bun primitives.
+
+- **Routing:** every controller route compiles at boot to one flat function, handed to `Bun.serve({ routes })` so Bun's native router does the matching.
+- **DI:** Nest-style modules (imports, exports, global, dynamic `forRoot`), with Angular-style `inject()`. No `reflect-metadata`, no `experimentalDecorators`; uses TC39 standard decorators.
+- **Per request:** one `Context` allocation. Stages a route doesn't use don't exist in its compiled function. Fully synchronous routes allocate no Promises.
+- **Validation:** Standard Schema, so zod, valibot or arktype work. `Ctx<'/users/:id', { body: typeof Schema }>` types the handler, and a mismatch is a compile error.
+- **Guards, interceptors, filters:** guards, onion-style async interceptors (no RxJS), and exception filters with selection cached per error type. Also `SetMetadata`, lifecycle hooks, and `Test.createTestingModule().overrideProvider()`.
+
+```bash
+bun test            # behaviour + DI tests
+bun run typecheck   # also enforces the @ts-expect-error handler-typing checks
+bun run dev         # examples/basic
+cd bench && bun install && bun run.ts   # raw Bun / bunavel / elysia / hono / nest+fastify
+```
+
+The bench uses `oha` if it's on PATH, and falls back to a built-in Bun client otherwise. Each server is a single Bun process, which is single-threaded. At around 100k req/s the server's core is saturated and `oha` is not. Runs vary by about ±10%, so read small differences as ties.
