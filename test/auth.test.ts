@@ -5,6 +5,8 @@ import { getMigrations } from 'better-auth/db/migration';
 import { Bunavel, Controller, Get, Injectable, InjectionToken, Module, Post, Test, UseGuards, inject, type RequestContext, type Ctx, type Mountable, Mount, type User } from 'bunavel';
 import { AuthGuard, AuthModule, Can, Gate, Policy, Public, resolveUser } from 'bunavel/auth';
 import { betterAuth, currentSession } from 'bunavel/auth/better-auth';
+import type { adminStatement, statement, TestAuth } from './fixtures/better-auth';
+import type { ProjectPolicy } from './better-auth-roles.test';
 
 type AppUser = { id: string; email: string; role?: 'admin' | 'member' };
 type Article = { id: string; authorId: string };
@@ -12,8 +14,12 @@ type Article = { id: string; authorId: string };
 declare module 'bunavel' {
   interface Register {
     user: AppUser;
-    policies: { article: ArticlePolicy };
+    policies: { article: ArticlePolicy; project: ProjectPolicy };
     abilities: { 'dashboard.view': []; 'report.export': [format: 'csv' | 'pdf'] };
+    // Typed from the Better Auth access-control fixture (see better-auth-roles.test.ts).
+    permissions: typeof statement;
+    adminPermissions: typeof adminStatement;
+    session: TestAuth['$Infer']['Session']['session'];
   }
 }
 
@@ -387,7 +393,7 @@ describe('Better Auth', () => {
   class MeController {
     @Get('/')
     me(ctx: Ctx<'/'>) {
-      const session = currentSession<{ userId: string }>(ctx);
+      const session = currentSession(ctx);
       return { email: ctx.user?.email, sessionUser: session?.userId === ctx.user?.id };
     }
   }

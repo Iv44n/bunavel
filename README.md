@@ -28,7 +28,7 @@ export class PostPolicy {
   update(user: User, post: Post) { return post.authorId === user.id; }
 }
 
-@Module({ imports: [AuthModule.forRoot({ ...betterAuth(auth) })], providers: [PostPolicy], ... })
+@Module({ imports: [BetterAuthModule.forRoot({ auth })], providers: [PostPolicy], ... })
 class AppModule {}
 
 app.useGlobalGuards(AuthGuard);                             // 401 unless @Public()
@@ -45,7 +45,35 @@ async update(ctx: Ctx<'/:id'>) {
 admin() {}
 ```
 
-- **Better Auth.** `betterAuth(auth)` from `bunavel/auth/better-auth` mounts Better Auth's handler at its `basePath` (default `/api/auth`) and resolves the session into `ctx.user`. `better-auth` is an optional peer dependency, and it runs on `bun:sqlite`.
+- **Better Auth.** `BetterAuthModule.forRoot({ auth })` from `bunavel/auth/better-auth` mounts Better Auth's handler at its `basePath` (default `/api/auth`) and resolves the session into `ctx.user`. `better-auth` is an optional peer dependency, and it runs on `bun:sqlite`.
+- **Roles and permissions belong to Better Auth.** bunavel asks Better Auth instead of keeping a second copy of roles:
+
+  ```ts
+  // permissions.ts: declared once, exactly as in Better Auth's docs
+  export const statement = { ...defaultStatements, project: ['create', 'update', 'delete'] } as const;
+  export const ac = createAccessControl(statement);
+  export const member = ac.newRole({ project: ['create'], ...memberAc.statements });
+  // auth.ts: organization({ ac, roles: { owner, admin, member }, dynamicAccessControl: { enabled: true } }), admin()
+
+  declare module 'bunavel' { interface Register { permissions: typeof statement; session: typeof auth.$Infer.Session.session } }
+
+  @Module({ imports: [BetterAuthModule.forRoot({ auth })] })
+
+  @Patch('/') @HasPermission({ project: ['update'] })        // member role(s) in the active org
+  @Post('/:orgId') @HasPermission({ project: ['create'] }, { organizationId: (ctx) => ctx.params.orgId })
+  @Get('/users') @HasAdminPermission({ user: ['list'] })     // admin plugin: app-wide user.role
+  ```
+
+  | Kind of role | Declared | Where it lives | Checked by |
+  |---|---|---|---|
+  | Static org roles | `ac.newRole(...)` in code | Your code; a member's role names are stored in the database | `@HasPermission` |
+  | Dynamic org roles | At runtime: `POST /api/auth/organization/create-role` | `organizationRole` table, per organization | `@HasPermission` (same guard, nothing extra) |
+  | App-wide roles | `admin({ ac, roles })` | `user.role` (comma-separated for several) | `@HasAdminPermission` |
+
+  - **Checks always reach Better Auth.** Nothing is cached in bunavel, so a role change, a new dynamic role or a ban applies on the next request. One exception: if you enable Better Auth's `session.cookieCache`, org checks can see a role up to that cache's `maxAge` old. Admin checks always read fresh.
+  - **Permission names are type-checked** against your `statement`, which Better Auth itself does not do.
+  - **Resource rules stay in policies.** "Owner, or has `project:delete` in this org" lives in a policy that injects `BetterAuthPermissions` and calls `has(user, { project: ['delete'] })`.
+
 - **Any other scheme.** For JWTs, API keys or anything else, pass `AuthModule.forRoot({ authenticate: (ctx) => user | null })`.
 - **Mounting other handlers.** `app.mount(path, fetch)` (or a `@Mount()` provider) serves any fetch-style handler under a prefix, such as a Hono app or a webhook relay.
 

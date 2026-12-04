@@ -2,6 +2,7 @@
 // the untyped mode (plain-string abilities, unknown ctx.user) must compile.
 import { Controller, Get, type Ctx } from 'bunavel';
 import { Can, type Gate } from 'bunavel/auth';
+import { HasAdminPermission, HasPermission, currentSession } from 'bunavel/auth/better-auth';
 
 @Controller('/x')
 export class Untyped {
@@ -15,6 +16,14 @@ export class Untyped {
   @Get('/b')
   @Can('post.update', async () => [{ id: 1 }])
   b() {}
+
+  @Get('/d')
+  @HasPermission({ anything: ['goes'] })
+  @HasAdminPermission({ user: ['ban'] })
+  d(ctx: Ctx<'/d'>) {
+    const session: unknown = currentSession(ctx);
+    return session;
+  }
 
   async c(gate: Gate, ctx: Ctx<'/'>) {
     await gate.authorize(ctx, 'whatever', 1, 'two');
