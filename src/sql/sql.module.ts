@@ -35,9 +35,14 @@ function tokenFor(name: string | undefined): Token<Sql> {
   return t;
 }
 
+// The resolved shutdown timeout per client. forRootAsync only knows it after its
+// factory runs, so the manager reads it from here instead of from build().
+const closeTimeouts = new WeakMap<Sql, number>();
+
 async function connect(options: SqlOptions): Promise<Sql> {
-  const { name: _name, verifyConnection = true, closeTimeout: _closeTimeout, ...sqlOptions } = options;
+  const { name: _name, verifyConnection = true, closeTimeout = 5, ...sqlOptions } = options;
   const sql = new SQL(sqlOptions as SQL.Options) as Sql;
+  closeTimeouts.set(sql, closeTimeout);
   if (verifyConnection) {
     try {
       await sql`select 1`;
@@ -51,11 +56,15 @@ async function connect(options: SqlOptions): Promise<Sql> {
 
 /** Closes the pool on shutdown and exposes a health check. One per connection. */
 export class SqlConnectionManager {
+  /** Seconds to wait for in-flight queries on shutdown. */
+  readonly closeTimeout: number;
+
   constructor(
     readonly name: string,
     private readonly sql: Sql,
-    private readonly closeTimeout: number,
-  ) {}
+  ) {
+    this.closeTimeout = closeTimeouts.get(sql) ?? 5;
+  }
 
   async check(): Promise<{ name: string; status: 'up' | 'down'; latencyMs?: number; error?: string }> {
     const start = performance.now();
@@ -94,13 +103,13 @@ export class SqlModule {
 
   static forRoot(options: SqlOptions | string): DynamicModule {
     const opts: SqlOptions = typeof options === 'string' ? { url: options } : options;
-    return SqlModule.build(opts.name, opts.closeTimeout, { useFactory: () => connect(opts) });
+    return SqlModule.build(opts.name, { useFactory: () => connect(opts) });
   }
 
   static forRootAsync(options: SqlAsyncOptions): DynamicModule {
     const factory = options.useFactory as (...deps: unknown[]) => SqlOptions | Promise<SqlOptions>;
     return {
-      ...SqlModule.build(options.name, undefined, {
+      ...SqlModule.build(options.name, {
         inject: options.inject,
         useFactory: async (...deps: unknown[]) => connect({ name: options.name, ...(await factory(...deps)) }),
       }),
@@ -110,7 +119,6 @@ export class SqlModule {
 
   private static build(
     name: string | undefined,
-    closeTimeout: number | undefined,
     factory: { useFactory: (...deps: never[]) => Promise<Sql>; inject?: Token[] },
   ): DynamicModule {
     const token = tokenFor(name);
@@ -120,7 +128,7 @@ export class SqlModule {
       global: true,
       providers: [
         { provide: token, ...factory },
-        { provide: managerToken, useFactory: (sql: Sql) => new SqlConnectionManager(name ?? 'default', sql, closeTimeout ?? 5), inject: [token] },
+        { provide: managerToken, useFactory: (sql: Sql) => new SqlConnectionManager(name ?? 'default', sql), inject: [token] },
       ],
       exports: [token, managerToken],
     };

@@ -72,6 +72,22 @@ describe('SqlModule (sqlite :memory:)', () => {
     await app.close();
   });
 
+  test('closeTimeout is honored from both forRoot and a forRootAsync factory', async () => {
+    @Module({
+      imports: [
+        SqlModule.forRoot({ adapter: 'sqlite', filename: ':memory:', closeTimeout: 2 }),
+        SqlModule.forRootAsync({ name: 'async', useFactory: async () => ({ adapter: 'sqlite', filename: ':memory:', closeTimeout: 9 }) }),
+        SqlModule.forRoot({ name: 'defaulted', adapter: 'sqlite', filename: ':memory:' }),
+      ],
+    })
+    class M {}
+    const app = await Bunavel.create(M);
+    expect(app.get(SqlModule.manager()).closeTimeout).toBe(2);
+    expect(app.get(SqlModule.manager('async')).closeTimeout).toBe(9);
+    expect(app.get(SqlModule.manager('defaulted')).closeTimeout).toBe(5);
+    await app.close();
+  });
+
   test('a bad connection fails at boot with a clear error', async () => {
     @Module({ imports: [SqlModule.forRoot({ url: 'postgres://nobody:wrong@127.0.0.1:1/none', connectionTimeout: 1 })] })
     class M {}
