@@ -28,6 +28,8 @@ export function inject<T>(token: Token<T>, options?: InjectOptions): T | undefin
         'Call it in a constructor or field initializer of a provider or controller.',
     );
   }
+  // Like Nest, the current module itself is injectable (for discovery tooling).
+  if (token === ModuleRef) return current as T;
   return current.get(token, options);
 }
 
