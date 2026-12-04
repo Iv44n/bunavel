@@ -15,10 +15,27 @@ type ProviderRecord = {
 let current: ModuleRef | null = null;
 const resolving: Token[] = [];
 
+/** Thrown when a class injects a factory provider that hasn't been awaited yet. */
+class PendingFactoryError extends Error {
+  constructor(readonly record: ProviderRecord) {
+    super(
+      `${tokenName(record.token)} is a factory provider that has not been resolved yet. ` +
+        'It was injected outside module initialization (e.g. from a constructor running after boot).',
+    );
+  }
+}
+
 export interface InjectOptions {
   optional?: boolean;
 }
 
+/**
+ * Resolve a dependency from the module being constructed. Call it in field
+ * initializers or at the top of a constructor, before any side effects
+ * (subscriptions, timers): if the token is an async factory that isn't ready
+ * yet, construction is retried once it is, and anything done before the
+ * inject() call would happen twice.
+ */
 export function inject<T>(token: Token<T>): T;
 export function inject<T>(token: Token<T>, options: { optional: true }): T | undefined;
 export function inject<T>(token: Token<T>, options?: InjectOptions): T | undefined {
@@ -103,6 +120,7 @@ export class ModuleRef {
     if (this.adHoc.has(cls)) return this.adHoc.get(cls) as T;
     const instance = runInContext(this, () => new cls());
     this.adHoc.set(cls, instance);
+    this.container.track(instance);
     return instance;
   }
 
@@ -134,6 +152,50 @@ export class Container {
   private readonly byKey = new Map<Class | DynamicModule, ModuleRef>();
   private readonly globals: ModuleRef[] = [];
   private overrides = new Map<Token, Provider>();
+  private readonly seen = new Set<unknown>();
+  /**
+   * Every distinct instance, in the order it finished constructing. A
+   * dependency always finishes before its dependents, so this is a valid
+   * init order and its reverse is a valid shutdown order. Aliases
+   * (useExisting) don't appear twice.
+   */
+  readonly instantiated: unknown[] = [];
+
+  /** @internal */
+  track(instance: unknown): void {
+    if ((typeof instance === 'object' && instance !== null) || typeof instance === 'function') {
+      if (this.seen.has(instance)) return;
+      this.seen.add(instance);
+      this.instantiated.push(instance);
+    }
+  }
+
+  private readonly hooksRun = new Map<string, Set<unknown>>();
+
+  /**
+   * Call `hook` on every instance that has it, in construction order (or
+   * reverse), at most once per instance, so instances created later (e.g.
+   * guards built during route compilation) can be caught up by a second call.
+   * With `isolate`, a throwing hook is logged and the rest still run.
+   */
+  async runHook(hook: string, arg?: unknown, options: { reverse?: boolean; isolate?: boolean } = {}): Promise<void> {
+    let done = this.hooksRun.get(hook);
+    if (!done) this.hooksRun.set(hook, (done = new Set()));
+    const list = options.reverse ? [...this.instantiated].reverse() : [...this.instantiated];
+    for (const instance of list) {
+      if (done.has(instance)) continue;
+      const fn = (instance as Record<string, unknown>)[hook];
+      if (typeof fn !== 'function') continue;
+      try {
+        await fn.call(instance, arg);
+      } catch (error) {
+        // Not marked done, so a retried init() runs this hook again.
+        if (!options.isolate) throw error;
+        console.error(`[bunavel] ${hook} failed in ${(instance as object).constructor?.name ?? 'provider'}:`, error);
+      }
+      done.add(instance);
+    }
+  }
 
   setOverrides(overrides: Map<Token, Provider>): void {
     this.overrides = overrides;
@@ -181,9 +243,16 @@ export class Container {
       const value = await e;
       if (isDynamicModule(value) || (typeof value === 'function' && getModuleOptions(value as Class))) {
         const key = value as Class | DynamicModule;
-        const m = this.byKey.get(key) ?? (isDynamicModule(value) ? this.byKey.get(value.module) : undefined);
-        if (!m) throw new Error(`${ref.name} exports module ${tokenNameOf(value)} which it does not import`);
-        ref.exportedModules.push(m);
+        // A class export also matches an imported dynamic module of that class (exports: [ConfigModule]
+        // after imports: [ConfigModule.forRoot()]).
+        // Prefer this module's own imports, so a static registration of the same class
+        // elsewhere can't shadow the dynamic instance this module actually imported.
+        const exportedType = isDynamicModule(value) ? value.module : value;
+        const matches = ref.imports.filter((i) => (isDynamicModule(value) ? i === this.byKey.get(key) : i.type === exportedType));
+        const fallback = this.byKey.get(key);
+        if (matches.length === 0 && fallback) matches.push(fallback);
+        if (matches.length === 0) throw new Error(`${ref.name} exports module ${tokenNameOf(value)} which it does not import`);
+        ref.exportedModules.push(...matches);
       } else {
         ref.exportedTokens.add(value as Token);
       }
@@ -208,17 +277,44 @@ export class Container {
    * results synchronously.
    */
   async init(): Promise<void> {
+    // Factories whose deps aren't classes go first: a class constructor may inject
+    // any factory, so having them ready avoids constructing a class twice (once
+    // to discover the missing factory, once for real). The retry in resolveAsync
+    // remains as a fallback for factory → class → factory chains.
+    const factories = this.modules.flatMap((m) => [...m.records.values()].filter((r) => typeof r.provider === 'object' && 'useFactory' in r.provider));
+    const needsClass = (r: ProviderRecord) => {
+      const p = r.provider as { inject?: Token[] };
+      return (p.inject ?? []).some((dep) => {
+        const d = r.host.find(dep);
+        return d !== undefined && (typeof d.provider === 'function' || 'useClass' in d.provider);
+      });
+    };
+    for (const r of factories) if (!needsClass(r)) await this.resolveAsync(r);
+    for (const r of factories) await this.resolveAsync(r);
     for (const m of this.modules) {
-      for (const r of m.records.values()) {
-        if (typeof r.provider === 'object' && 'useFactory' in r.provider) await this.resolveAsync(r);
-      }
-    }
-    for (const m of this.modules) {
-      for (const r of m.records.values()) this.resolve(r);
+      for (const r of m.records.values()) await this.resolveAsync(r);
     }
   }
 
+  /**
+   * Resolves a record, awaiting any factory a class turns out to need along
+   * the way. This makes boot independent of module import order.
+   */
   private async resolveAsync(r: ProviderRecord): Promise<unknown> {
+    for (let attempts = 0; ; attempts++) {
+      try {
+        return await this.resolveAsyncOnce(r);
+      } catch (error) {
+        if (error instanceof PendingFactoryError && error.record !== r && attempts < 1000) {
+          await this.resolveAsync(error.record);
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  private async resolveAsyncOnce(r: ProviderRecord): Promise<unknown> {
     if (r.state === 'done') return r.instance;
     const p = r.provider;
     if (typeof p === 'object' && 'useFactory' in p) {
@@ -235,7 +331,11 @@ export class Container {
         const factory = p.useFactory as (...args: unknown[]) => unknown;
         r.instance = await factory(...deps);
         r.state = 'done';
+        this.track(r.instance);
         return r.instance;
+      } catch (error) {
+        r.state = 'pending';
+        throw error;
       } finally {
         resolving.pop();
       }
@@ -247,12 +347,7 @@ export class Container {
     if (r.state === 'done') return r.instance;
     if (r.state === 'resolving') throw this.circular(r.token);
     const p = r.provider;
-    if (typeof p === 'object' && 'useFactory' in p) {
-      throw new Error(
-        `${tokenName(r.token)} is a factory provider that has not been resolved yet. ` +
-          'Factory providers resolve before class providers. Is something injecting it during module scanning?',
-      );
-    }
+    if (typeof p === 'object' && 'useFactory' in p) throw new PendingFactoryError(r);
     r.state = 'resolving';
     resolving.push(r.token);
     try {
@@ -261,6 +356,7 @@ export class Container {
       else if ('useValue' in p) r.instance = p.useValue;
       else r.instance = r.host.get(p.useExisting);
       r.state = 'done';
+      this.track(r.instance);
       return r.instance;
     } catch (err) {
       r.state = 'pending';
