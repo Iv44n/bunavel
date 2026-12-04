@@ -1,0 +1,100 @@
+import { describe, expect, test } from 'bun:test';
+import { z } from 'zod';
+import { Bunavel, Module, Test, inject } from 'bunavel';
+import { ConfigModule, ConfigValidationError, defineConfig, registerAs } from '../src/config';
+
+const EnvSchema = z.object({
+  PORT: z.coerce.number().int().default(3000),
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  API_KEY: z.string().min(10),
+  FEATURES: z
+    .string()
+    .default('')
+    .transform((s) => s.split(',').filter(Boolean)),
+});
+class AppConfig extends defineConfig(EnvSchema) {}
+
+const DbConfig = registerAs(
+  'db',
+  z.object({ url: z.url(), poolMax: z.coerce.number().int().positive().default(10) }),
+  (env) => ({ url: env.DATABASE_URL, poolMax: env.DB_POOL_MAX }),
+);
+
+class Consumer {
+  readonly app = inject(AppConfig);
+  readonly db = inject(DbConfig);
+}
+
+function appModule(env: Record<string, string | undefined>) {
+  @Module({ imports: [ConfigModule.forRoot({ load: [AppConfig, DbConfig], env })], providers: [Consumer] })
+  class AppModule {}
+  return AppModule;
+}
+
+const validEnv = { API_KEY: 'super-secret-key', PORT: '8080', DATABASE_URL: 'postgres://localhost/app' };
+
+describe('ConfigModule', () => {
+  test('coerces and applies defaults; typed inject', async () => {
+    const app = await Bunavel.create(appModule(validEnv));
+    const { app: cfg, db } = app.get(Consumer);
+    const port: number = cfg.PORT;
+    expect(port).toBe(8080);
+    expect(cfg.NODE_ENV).toBe('development');
+    expect(cfg.FEATURES).toEqual([]);
+    expect(db).toEqual({ url: 'postgres://localhost/app', poolMax: 10 });
+  });
+
+  test('result is deeply frozen', async () => {
+    const app = await Bunavel.create(appModule({ ...validEnv, FEATURES: 'a,b' }));
+    const cfg = app.get(AppConfig);
+    expect(Object.isFrozen(cfg)).toBe(true);
+    expect(Object.isFrozen(cfg.FEATURES)).toBe(true);
+    expect(() => {
+      (cfg as { PORT: number }).PORT = 1;
+    }).toThrow();
+  });
+
+  test('aggregates every invalid key into one error without leaking values', async () => {
+    const secret = 'short';
+    const err = await Bunavel.create(appModule({ API_KEY: secret, PORT: 'not-a-number', NODE_ENV: 'staging', DATABASE_URL: 'x' })).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ConfigValidationError);
+    const message = (err as Error).message;
+    expect(message).toContain('API_KEY:');
+    expect(message).toContain('PORT:');
+    expect(message).toContain('NODE_ENV:');
+    expect(message).not.toContain(secret);
+    expect(message).not.toContain('not-a-number');
+    expect(message).not.toContain('staging');
+    expect((err as ConfigValidationError).issues.map((i) => i.key).sort()).toEqual(['API_KEY', 'NODE_ENV', 'PORT']);
+  });
+
+  test('namespaced config errors are prefixed', async () => {
+    const err = await Bunavel.create(appModule({ ...validEnv, DATABASE_URL: undefined })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConfigValidationError);
+    expect((err as ConfigValidationError).issues.map((i) => i.key)).toEqual(['db.url']);
+  });
+
+  test('testing override replaces config and skips its validation', async () => {
+    const testApp = await Test.createTestingModule(appModule({ DATABASE_URL: 'postgres://localhost/app' }))
+      .overrideProvider(AppConfig)
+      .useValue({ PORT: 1, NODE_ENV: 'test', API_KEY: 'test-key-123', FEATURES: [] })
+      .compile();
+    expect(testApp.get(Consumer).app.NODE_ENV).toBe('test');
+  });
+
+  test('config classes cannot be constructed directly', () => {
+    expect(() => new AppConfig()).toThrow(/config token/);
+  });
+});
+
+// Compile-time checks: tsc fails if these stop erroring.
+function typeChecks(cfg: AppConfig) {
+  // @ts-expect-error — property not in the schema
+  void cfg.DATABASE_URL;
+  // @ts-expect-error — PORT is a number after coercion
+  const port: string = cfg.PORT;
+  void port;
+}
+void typeChecks;
