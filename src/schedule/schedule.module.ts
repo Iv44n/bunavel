@@ -42,6 +42,8 @@ export class ScheduleExplorer {
 
 export interface ScheduleModuleOptions {
   logger?: ScheduleLogger;
+  /** Max ms to wait on shutdown for jobs that are mid-run. Default 10_000. */
+  shutdownTimeout?: number;
 }
 
 @Module({})
@@ -56,6 +58,7 @@ export class ScheduleModule {
           useFactory: () => {
             const registry = new SchedulerRegistry();
             if (options.logger) registry.logger = options.logger;
+            if (options.shutdownTimeout !== undefined) registry.shutdownTimeout = options.shutdownTimeout;
             return registry;
           },
         },

@@ -22,6 +22,7 @@ export class ScheduledJob {
   private cronJob: CronJob | undefined = undefined;
   private timer: ReturnType<typeof setTimeout> | undefined = undefined;
   private startedAt = 0;
+  private current: Promise<void> | undefined = undefined;
 
   constructor(
     readonly name: string,
@@ -51,23 +52,32 @@ export class ScheduledJob {
    * Run now. Never rejects: errors are logged and kept on `lastError`. If the
    * previous run is still in progress, this tick is skipped (no overlap).
    */
-  async run(): Promise<void> {
+  run(): Promise<void> {
     if (this.running) {
       this.skipped++;
       this.logger.warn(`"${this.name}" is still running; skipping this tick`);
-      return;
+      return Promise.resolve();
     }
     this.running = true;
     this.runs++;
     this.lastRun = new Date();
-    try {
-      await this.fn();
-    } catch (error) {
-      this.lastError = error;
-      this.logger.error(`"${this.name}" failed`, error);
-    } finally {
-      this.running = false;
-    }
+    this.current = (async () => {
+      try {
+        await this.fn();
+      } catch (error) {
+        this.lastError = error;
+        this.logger.error(`"${this.name}" failed`, error);
+      } finally {
+        this.running = false;
+        this.current = undefined;
+      }
+    })();
+    return this.current;
+  }
+
+  /** Resolves when the in-progress run (if any) settles. Never rejects. */
+  idle(): Promise<void> {
+    return this.current ?? Promise.resolve();
   }
 
   start(): this {
@@ -113,6 +123,8 @@ export class ScheduledJob {
 export class SchedulerRegistry {
   private readonly jobs = new Map<string, ScheduledJob>();
   logger: ScheduleLogger = consoleLogger;
+  /** Max ms to wait for running jobs on shutdown. */
+  shutdownTimeout = 10_000;
 
   list(): ScheduledJob[] {
     return [...this.jobs.values()];
@@ -150,8 +162,29 @@ export class SchedulerRegistry {
     for (const job of this.jobs.values()) job.stop();
   }
 
-  onApplicationShutdown(): void {
+  /**
+   * Stop scheduling, then wait (up to `shutdownTimeout`) for jobs that are mid-run,
+   * so they finish before other modules close the connections they use.
+   */
+  // Runs in the beforeApplicationShutdown phase, so jobs finish while the
+  // connections they use (closed in onApplicationShutdown) are still open.
+  async beforeApplicationShutdown(): Promise<void> {
     this.stopAll();
+    const running = this.list().filter((j) => j.running);
+    if (running.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      // setTimeout clamps delays above 2^31-1 ms (and Infinity) to ~1 ms: treat those as "wait forever".
+      if (Number.isFinite(this.shutdownTimeout) && this.shutdownTimeout <= 2 ** 31 - 1) {
+        timer = setTimeout(() => resolve('timeout'), this.shutdownTimeout);
+      }
+    });
+    const result = await Promise.race([Promise.all(running.map((j) => j.idle())).then(() => 'done' as const), timedOut]);
+    clearTimeout(timer);
+    if (result === 'timeout') {
+      const still = running.filter((j) => j.running).map((j) => j.name);
+      this.logger.warn(`shutdown timed out after ${this.shutdownTimeout}ms; still running: ${still.join(', ')}`);
+    }
   }
 
   private add(job: ScheduledJob): ScheduledJob {

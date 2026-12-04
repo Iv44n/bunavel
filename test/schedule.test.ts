@@ -231,3 +231,47 @@ describe('SchedulerRegistry', () => {
     expect(() => registry.addCron('badcron', '61 * * * *', () => {})).toThrow(/Scheduled job "badcron"/);
   });
 });
+
+describe('shutdown', () => {
+  test('close() waits for a job that is mid-run before finishing', async () => {
+    const events: string[] = [];
+    class Flusher {
+      @Timeout(5)
+      async flush() {
+        events.push('start');
+        await sleep(60);
+        events.push('end');
+      }
+    }
+    @Module({ imports: [ScheduleModule.forRoot({ logger: captureLogger().logger })], providers: [Flusher] })
+    class M {}
+    const app = await Bunavel.create(M);
+    await app.listen({ port: 0, reusePort: false });
+    await sleep(20);
+    expect(events).toEqual(['start']);
+    await app.close();
+    expect(events).toEqual(['start', 'end']);
+  });
+
+  test('the wait is bounded by shutdownTimeout and logs what is still running', async () => {
+    const { logger, warnings } = captureLogger();
+    let release!: () => void;
+    const never = new Promise<void>((r) => (release = r));
+    class Stuck {
+      @Timeout(5, { name: 'stuck' })
+      async hang() {
+        await never;
+      }
+    }
+    @Module({ imports: [ScheduleModule.forRoot({ logger, shutdownTimeout: 30 })], providers: [Stuck] })
+    class M {}
+    const app = await Bunavel.create(M);
+    await app.listen({ port: 0, reusePort: false });
+    await sleep(15);
+    const started = performance.now();
+    await app.close();
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(warnings.some((w) => w.includes('timed out after 30ms') && w.includes('stuck'))).toBe(true);
+    release();
+  });
+});
