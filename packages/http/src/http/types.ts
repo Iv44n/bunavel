@@ -27,7 +27,10 @@ type Out<S, Fallback> = S extends StandardSchemaV1 ? StandardSchemaV1.InferOutpu
  *   @Get('/:id')                    → ctx.params: { id: string }
  *   @Post('/', { body: CreateUser }) → ctx.body: z.output<typeof CreateUser>
  */
-export type Ctx<P extends string = string, S extends RouteSchemas = {}> = Omit<Context, 'params' | 'query' | 'body'> & {
+export type Ctx<P extends string = string, S extends RouteSchemas = {}> = Omit<
+  Context,
+  'params' | 'query' | 'body'
+> & {
   readonly params: Out<S['params'], PathParams<P>>;
   readonly query: Out<S['query'], Record<string, string | undefined>>;
   readonly body: Out<S['body'], unknown>;

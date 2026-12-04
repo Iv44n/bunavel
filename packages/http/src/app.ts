@@ -6,11 +6,28 @@ import type { Class, Provider, Token } from '@bunavel/core';
 import { compileRoute, NO_RESPONSE, type BunHandler } from './http/compiler';
 import { Router, type Routes } from './http/router';
 import type { Context } from './http/context';
-import { getControllerPrefix, getEnhancers, getRoutes, isMount, type EnhancerDef, type Mountable } from './http/decorators';
+import {
+  getControllerPrefix,
+  getEnhancers,
+  getRoutes,
+  isMount,
+  type EnhancerDef,
+  type Mountable,
+} from './http/decorators';
 import type { CanActivate, Enhancer, ExceptionFilter, HttpMethod, Interceptor } from './http/types';
 import type { SocketData } from './ws/client';
-import { getGateway, getMessages, normalizeAllowedOrigin, type GatewayOptions } from './ws/decorators';
-import { compileGateway, createWebSocketHandler, type CompiledGateway, type WebSocketRuntime } from './ws/gateway';
+import {
+  getGateway,
+  getMessages,
+  normalizeAllowedOrigin,
+  type GatewayOptions,
+} from './ws/decorators';
+import {
+  compileGateway,
+  createWebSocketHandler,
+  type CompiledGateway,
+  type WebSocketRuntime,
+} from './ws/gateway';
 import { WsServer } from './ws/server';
 import { Module } from '@bunavel/core';
 
@@ -53,7 +70,6 @@ export interface RouteEntry {
   controller: string;
   handler: string;
 }
-
 
 function joinPath(...parts: string[]): string {
   const joined = parts
@@ -111,7 +127,8 @@ export class Application {
    * listen()/init(). Mounted handlers bypass guards, interceptors and filters.
    */
   mount(path: string, fetch: Mountable['fetch']): this {
-    if (this.routeTable) throw new Error(`mount('${path}') must be called before listen(), init() or handle()`);
+    if (this.routeTable)
+      throw new Error(`mount('${path}') must be called before listen(), init() or handle()`);
     this.mounts.push({ path, fetch, owner: 'mount' });
     return this;
   }
@@ -127,7 +144,12 @@ export class Application {
    */
   async handle(input: Request | string, init?: RequestInit): Promise<Response> {
     await this.init();
-    const request = typeof input === 'string' ? new Request(input.startsWith('/') ? `http://localhost${input}` : input, init) : init ? new Request(input, init) : input;
+    const request =
+      typeof input === 'string'
+        ? new Request(input.startsWith('/') ? `http://localhost${input}` : input, init)
+        : init
+          ? new Request(input, init)
+          : input;
     const url = new URL(request.url);
     const match = (this.router ??= new Router(this.routes())).match(request.method, url.pathname);
     if (!match) return notFound();
@@ -150,7 +172,11 @@ export class Application {
     if (setCookies.length > 0 || request.method === 'HEAD') {
       const headers = new Headers(response.headers);
       for (const c of setCookies) headers.append('set-cookie', c);
-      response = new Response(request.method === 'HEAD' ? null : response.body, { status: response.status, statusText: response.statusText, headers });
+      response = new Response(request.method === 'HEAD' ? null : response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
     }
     return response;
   }
@@ -193,7 +219,9 @@ export class Application {
     // close() may have been called while init() was running.
     if (this.closing) throw new Error('Application was closed before it started listening');
     const wsServer = this.root.get(WsServer) as WsServer;
-    const ws = (this.ws = createWebSocketHandler(this.gateways, wsServer, (e, where) => console.error(`[bunavel] Unhandled error in ${where}:`, e)));
+    const ws = (this.ws = createWebSocketHandler(this.gateways, wsServer, (e, where) =>
+      console.error(`[bunavel] Unhandled error in ${where}:`, e),
+    ));
     // Always configured: an idle websocket handler costs nothing until a gateway upgrades.
     this.server = Bun.serve({
       // Leaving port unset lets Bun read $BUN_PORT / $PORT / $NODE_PORT (Cloud Run, Render, Fly...).
@@ -238,7 +266,10 @@ export class Application {
     // Let an in-flight init()/listen() settle first, so it can't bind a port after we stop.
     await this.initializing?.catch(() => {});
     await this.container.runHook('onModuleDestroy', undefined, { reverse: true, isolate: true });
-    await this.container.runHook('beforeApplicationShutdown', signal, { reverse: true, isolate: true });
+    await this.container.runHook('beforeApplicationShutdown', signal, {
+      reverse: true,
+      isolate: true,
+    });
     const server = this.server;
     if (server) {
       // Open websockets would keep stop() pending forever.
@@ -246,7 +277,8 @@ export class Application {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         // setTimeout clamps delays above 2^31-1 ms (and Infinity) to ~1 ms, so those mean "no timeout".
-        const bounded = Number.isFinite(this.shutdownTimeout) && this.shutdownTimeout <= 2 ** 31 - 1;
+        const bounded =
+          Number.isFinite(this.shutdownTimeout) && this.shutdownTimeout <= 2 ** 31 - 1;
         const timedOut = new Promise<true>((resolve) => {
           if (bounded) timer = setTimeout(() => resolve(true), this.shutdownTimeout);
         });
@@ -279,7 +311,12 @@ export class Application {
         else if (isMount(record.token)) {
           const instance = mod.get(record.token as Class<Mountable>);
           if (!instance) throw new Error(`Mount ${record.token.name} could not be resolved`);
-          if (instance.path !== null) mounts.push({ path: instance.path, fetch: (req) => instance.fetch(req), owner: record.token.name });
+          if (instance.path !== null)
+            mounts.push({
+              path: instance.path,
+              fetch: (req) => instance.fetch(req),
+              owner: record.token.name,
+            });
         }
       }
     }
@@ -287,10 +324,15 @@ export class Application {
     return routes;
   }
 
-  private compileMount(m: { path: string; fetch: Mountable['fetch']; owner: string }, routes: Routes): void {
+  private compileMount(
+    m: { path: string; fetch: Mountable['fetch']; owner: string },
+    routes: Routes,
+  ): void {
     // Validate before normalizing: '' or '//' must not silently become a catch-all for every route.
     if (!m.path.startsWith('/') || /\/\/|[*:]/.test(m.path)) {
-      throw new Error(`Invalid mount path '${m.path}' (by ${m.owner}): use a literal path like '/api/auth', or '/' to serve everything`);
+      throw new Error(
+        `Invalid mount path '${m.path}' (by ${m.owner}): use a literal path like '/api/auth', or '/' to serve everything`,
+      );
     }
     const base = m.path === '/' ? '' : m.path.replace(/\/$/, '');
     const handler: BunHandler = (req) => {
@@ -305,7 +347,10 @@ export class Application {
     for (const path of base === '' ? ['/', '/*'] : [base, `${base}/*`]) {
       const slot = (routes[path] ??= {});
       for (const method of methods) {
-        if (slot[method]) throw new Error(`Duplicate route ${method} ${path} (mount by ${m.owner} conflicts with an existing route)`);
+        if (slot[method])
+          throw new Error(
+            `Duplicate route ${method} ${path} (mount by ${m.owner} conflicts with an existing route)`,
+          );
         slot[method] = handler;
       }
       this.entries.push({ method: '*', path, controller: m.owner, handler: 'fetch' });
@@ -315,7 +360,10 @@ export class Application {
   private compileGatewayRoute(mod: ModuleRef, gatewayClass: Class, routes: Routes): void {
     const def = getGateway(gatewayClass)!;
     const instance = mod.get(gatewayClass) as object;
-    const index = this.gateways.push(compileGateway(instance, getMessages(gatewayClass), def.options.maxPayloadLength)) - 1;
+    const index =
+      this.gateways.push(
+        compileGateway(instance, getMessages(gatewayClass), def.options.maxPayloadLength),
+      ) - 1;
 
     const path = joinPath(def.path);
     const allowOrigin = originPolicy(def.options.origin, def.path);
@@ -327,22 +375,46 @@ export class Application {
           'is not supported on gateway messages yet. Put it on the gateway class (it runs on the upgrade request).',
       );
     }
-    const resolve = <T>(items: unknown[]): T[] => items.map((e) => (typeof e === 'function' ? (mod.instantiate(e as Class<T>) as T) : (e as T)));
-    const classItems = (kind: EnhancerDef['kind']) => enhancers.filter((e) => e.key === undefined && e.kind === kind).flatMap((e) => e.items);
+    const resolve = <T>(items: unknown[]): T[] =>
+      items.map((e) =>
+        typeof e === 'function' ? (mod.instantiate(e as Class<T>) as T) : (e as T),
+      );
+    const classItems = (kind: EnhancerDef['kind']) =>
+      enhancers.filter((e) => e.key === undefined && e.kind === kind).flatMap((e) => e.items);
     // Global guards protect gateways too, so a global auth guard can't be bypassed by connecting over WebSocket.
-    const guards = [...resolve<CanActivate>(this.globalGuards), ...resolve<CanActivate>(classItems('guard'))];
-    const filters = [...resolve<ExceptionFilter>(classItems('filter')), ...resolve<ExceptionFilter>(this.globalFilters)];
+    const guards = [
+      ...resolve<CanActivate>(this.globalGuards),
+      ...resolve<CanActivate>(classItems('guard')),
+    ];
+    const filters = [
+      ...resolve<ExceptionFilter>(classItems('filter')),
+      ...resolve<ExceptionFilter>(this.globalFilters),
+    ];
 
     // The upgrade is an ordinary GET route, so guards (auth, rate limits) run on
     // the upgrade request and can reject with a normal HTTP error response.
     const handler = compileRoute({
-      info: { controller: gatewayClass, handler: 'upgrade', method: 'GET', path, metadata: new Map(classItems('metadata') as Array<[unknown, unknown]>) },
+      info: {
+        controller: gatewayClass,
+        handler: 'upgrade',
+        method: 'GET',
+        path,
+        metadata: new Map(classItems('metadata') as Array<[unknown, unknown]>),
+      },
       handler: (ctx) => {
         // Browsers don't apply the same-origin policy to WebSocket handshakes: check Origin
         // before upgrading so another site can't ride the user's cookies (CSWSH).
-        if (allowOrigin && !allowOrigin(ctx.req)) return new Response('Origin not allowed', { status: 403 });
-        const data: SocketData = { gateway: index, client: undefined, state: ctx.state, url: ctx.req.url };
-        return ctx.server.upgrade(ctx.req, { data }) ? NO_RESPONSE : new Response('Expected a WebSocket upgrade', { status: 426 });
+        if (allowOrigin && !allowOrigin(ctx.req))
+          return new Response('Origin not allowed', { status: 403 });
+        const data: SocketData = {
+          gateway: index,
+          client: undefined,
+          state: ctx.state,
+          url: ctx.req.url,
+        };
+        return ctx.server.upgrade(ctx.req, { data })
+          ? NO_RESPONSE
+          : new Response('Expected a WebSocket upgrade', { status: 426 });
       },
       schemas: undefined,
       guards,
@@ -351,20 +423,25 @@ export class Application {
       onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
     });
     const slot = (routes[path] ??= {});
-    if (slot.GET) throw new Error(`Gateway ${gatewayClass.name} conflicts with an existing GET ${path} route`);
+    if (slot.GET)
+      throw new Error(`Gateway ${gatewayClass.name} conflicts with an existing GET ${path} route`);
     slot.GET = handler;
     this.entries.push({ method: 'GET', path, controller: gatewayClass.name, handler: 'websocket' });
   }
 
   private compileController(mod: ModuleRef, controllerClass: Class, routes: Routes): void {
     const prefix = getControllerPrefix(controllerClass);
-    if (prefix === undefined) throw new Error(`${controllerClass.name} is listed in controllers but has no @Controller()`);
+    if (prefix === undefined)
+      throw new Error(`${controllerClass.name} is listed in controllers but has no @Controller()`);
 
     const instance = mod.instantiate(controllerClass) as Record<string | symbol, unknown>;
     const enhancers = getEnhancers(controllerClass);
     const resolve = <T>(items: unknown[]): T[] =>
-      items.map((e) => (typeof e === 'function' ? (mod.instantiate(e as Class<T>) as T) : (e as T)));
-    const pick = (defs: EnhancerDef[], kind: EnhancerDef['kind']) => defs.filter((d) => d.kind === kind).flatMap((d) => d.items);
+      items.map((e) =>
+        typeof e === 'function' ? (mod.instantiate(e as Class<T>) as T) : (e as T),
+      );
+    const pick = (defs: EnhancerDef[], kind: EnhancerDef['kind']) =>
+      defs.filter((d) => d.kind === kind).flatMap((d) => d.items);
 
     const classDefs = enhancers.filter((e) => e.key === undefined);
     const globalGuards = resolve<CanActivate>(this.globalGuards);
@@ -373,32 +450,56 @@ export class Application {
 
     for (const def of getRoutes(controllerClass)) {
       const method = instance[def.key];
-      if (typeof method !== 'function') throw new Error(`${controllerClass.name}.${String(def.key)} is not a method`);
+      if (typeof method !== 'function')
+        throw new Error(`${controllerClass.name}.${String(def.key)} is not a method`);
 
       const methodDefs = enhancers.filter((e) => e.key === def.key);
       const path = joinPath(prefix, def.path);
-      const metadata = new Map(
-        [...pick(classDefs, 'metadata'), ...pick(methodDefs, 'metadata')] as Array<[unknown, unknown]>,
-      );
+      const metadata = new Map([
+        ...pick(classDefs, 'metadata'),
+        ...pick(methodDefs, 'metadata'),
+      ] as Array<[unknown, unknown]>);
 
       const handler = compileRoute({
-        info: { controller: controllerClass, handler: String(def.key), method: def.method, path, metadata },
+        info: {
+          controller: controllerClass,
+          handler: String(def.key),
+          method: def.method,
+          path,
+          metadata,
+        },
         handler: method.bind(instance) as (ctx: Context) => unknown,
         schemas: def.schemas,
-        guards: [...globalGuards, ...resolve<CanActivate>(pick(classDefs, 'guard')), ...resolve<CanActivate>(pick(methodDefs, 'guard'))],
+        guards: [
+          ...globalGuards,
+          ...resolve<CanActivate>(pick(classDefs, 'guard')),
+          ...resolve<CanActivate>(pick(methodDefs, 'guard')),
+        ],
         interceptors: [
           ...globalInterceptors,
           ...resolve<Interceptor>(pick(classDefs, 'interceptor')),
           ...resolve<Interceptor>(pick(methodDefs, 'interceptor')),
         ],
-        filters: [...resolve<ExceptionFilter>(pick(methodDefs, 'filter')), ...resolve<ExceptionFilter>(pick(classDefs, 'filter')), ...globalFilters],
+        filters: [
+          ...resolve<ExceptionFilter>(pick(methodDefs, 'filter')),
+          ...resolve<ExceptionFilter>(pick(classDefs, 'filter')),
+          ...globalFilters,
+        ],
         onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
       });
 
       const slot = (routes[path] ??= {});
-      if (slot[def.method]) throw new Error(`Duplicate route ${def.method} ${path} (in ${controllerClass.name}.${String(def.key)})`);
+      if (slot[def.method])
+        throw new Error(
+          `Duplicate route ${def.method} ${path} (in ${controllerClass.name}.${String(def.key)})`,
+        );
       slot[def.method] = handler;
-      this.entries.push({ method: def.method, path, controller: controllerClass.name, handler: String(def.key) });
+      this.entries.push({
+        method: def.method,
+        path,
+        controller: controllerClass.name,
+        handler: String(def.key),
+      });
     }
   }
 }
@@ -423,7 +524,16 @@ const inProcessServer = {
   subscriberCount: () => 0,
   pendingRequests: 0,
   pendingWebSockets: 0,
-} satisfies Pick<Server<unknown>, 'requestIP' | 'upgrade' | 'timeout' | 'publish' | 'subscriberCount' | 'pendingRequests' | 'pendingWebSockets'> as unknown as Server<unknown>;
+} satisfies Pick<
+  Server<unknown>,
+  | 'requestIP'
+  | 'upgrade'
+  | 'timeout'
+  | 'publish'
+  | 'subscriberCount'
+  | 'pendingRequests'
+  | 'pendingWebSockets'
+> as unknown as Server<unknown>;
 
 /** Framework-provided globals (WsServer, ...), scanned before the app's root module. */
 @Module({})
@@ -432,7 +542,12 @@ class BunavelCoreModule {}
 async function boot(root: ModuleImport, overrides?: Map<Token, Provider>): Promise<Application> {
   const container = new Container();
   if (overrides) container.setOverrides(overrides);
-  await container.scan({ module: BunavelCoreModule, global: true, providers: [WsServer], exports: [WsServer] });
+  await container.scan({
+    module: BunavelCoreModule,
+    global: true,
+    providers: [WsServer],
+    exports: [WsServer],
+  });
   const rootRef = await container.scan(root);
   await container.init();
   // Controllers are instantiated eagerly so their onModuleInit runs with providers'.
@@ -452,9 +567,18 @@ export const Test = {
     const builder = {
       overrideProvider<T>(token: Token<T>) {
         return {
-          useValue: (value: T) => (overrides.set(token, { provide: token, useValue: value }), builder),
-          useClass: (cls: Class<T>) => (overrides.set(token, { provide: token, useClass: cls }), builder),
-          useFactory: (factory: () => T | Promise<T>) => (overrides.set(token, { provide: token, useFactory: factory }), builder),
+          useValue: (value: T) => (
+            overrides.set(token, { provide: token, useValue: value }),
+            builder
+          ),
+          useClass: (cls: Class<T>) => (
+            overrides.set(token, { provide: token, useClass: cls }),
+            builder
+          ),
+          useFactory: (factory: () => T | Promise<T>) => (
+            overrides.set(token, { provide: token, useFactory: factory }),
+            builder
+          ),
         };
       },
       compile: () => boot(root, overrides),
@@ -467,7 +591,10 @@ export const Test = {
  * Compiles a gateway's Origin policy into a check. No Origin header (non-browser clients)
  * is always allowed: the check exists to stop browsers opening sockets on another site's behalf.
  */
-function originPolicy(policy: GatewayOptions['origin'], path: string): ((req: Request) => boolean) | undefined {
+function originPolicy(
+  policy: GatewayOptions['origin'],
+  path: string,
+): ((req: Request) => boolean) | undefined {
   if (policy === undefined || policy === '*') return undefined;
   if (policy === 'same-origin') {
     // Scheme, host and port must all match. Bun derives req.url from the Host header,

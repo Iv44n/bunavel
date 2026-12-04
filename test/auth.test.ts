@@ -2,8 +2,34 @@ import { Database } from 'bun:sqlite';
 import { describe, expect, spyOn, test } from 'bun:test';
 import { betterAuth as createBetterAuth } from 'better-auth';
 import { getMigrations } from 'better-auth/db/migration';
-import { Bunavel, Controller, Get, Injectable, InjectionToken, Module, Post, Test, UseGuards, inject, type RequestContext, type Ctx, type Mountable, Mount, type User } from 'bunavel';
-import { AuthGuard, AuthModule, Can, Gate, Policy, Public, resolveUser, type Ability, type AbilityArgs } from 'bunavel/auth';
+import {
+  Bunavel,
+  Controller,
+  Get,
+  Injectable,
+  InjectionToken,
+  Module,
+  Post,
+  Test,
+  UseGuards,
+  inject,
+  type RequestContext,
+  type Ctx,
+  type Mountable,
+  Mount,
+  type User,
+} from 'bunavel';
+import {
+  AuthGuard,
+  AuthModule,
+  Can,
+  Gate,
+  Policy,
+  Public,
+  resolveUser,
+  type Ability,
+  type AbilityArgs,
+} from 'bunavel/auth';
 import { betterAuth, currentSession } from 'bunavel/auth/better-auth';
 import type { adminStatement, statement, TestAuth } from './fixtures/better-auth';
 import type { ProjectPolicy } from './better-auth-roles.test';
@@ -83,7 +109,10 @@ class ArticlesController {
   @Get('/typo')
   async typo(ctx: Ctx<'/typo'>) {
     // An unregistered ability name is a bug: it fails loudly instead of denying.
-    await (this.gate.allows as (c: RequestContext, a: string) => Promise<boolean>)(ctx, 'article.nope');
+    await (this.gate.allows as (c: RequestContext, a: string) => Promise<boolean>)(
+      ctx,
+      'article.nope',
+    );
   }
 }
 
@@ -118,7 +147,10 @@ async function apiKeyApp() {
   return app;
 }
 
-const as = (key?: string, method = 'GET'): RequestInit => ({ method, headers: key ? { 'x-api-key': key } : {} });
+const as = (key?: string, method = 'GET'): RequestInit => ({
+  method,
+  headers: key ? { 'x-api-key': key } : {},
+});
 
 describe('AuthGuard', () => {
   test('401 without a user, 200 with one', async () => {
@@ -150,7 +182,9 @@ describe('Gate and policies', () => {
 
   test('@Can with an argument resolver uses policy dependencies', async () => {
     const app = await apiKeyApp();
-    expect(await (await app.handle('/articles/2/publish', as('k2', 'POST'))).json()).toEqual({ published: '2' });
+    expect(await (await app.handle('/articles/2/publish', as('k2', 'POST'))).json()).toEqual({
+      published: '2',
+    });
     expect((await app.handle('/articles/2/publish', as('k1', 'POST'))).status).toBe(403);
   });
 
@@ -166,7 +200,9 @@ describe('Gate and policies', () => {
     gate.define('report.export', (_user, format) => format === 'csv');
     expect(await gate.allows(users.k1!, 'report.export', 'csv')).toBe(true);
     expect(await gate.allows(users.k1!, 'report.export', 'pdf')).toBe(false);
-    gate.before((user, ability) => (ability === 'report.export' && user.id === 'u2' ? false : undefined));
+    gate.before((user, ability) =>
+      ability === 'report.export' && user.id === 'u2' ? false : undefined,
+    );
     expect(await gate.allows(users.k2!, 'report.export', 'csv')).toBe(false);
     await expect(gate.authorize(users.k2!, 'report.export', 'csv')).rejects.toThrow(/Not allowed/);
   });
@@ -185,7 +221,10 @@ describe('Gate and policies', () => {
   test('two policies with the same name fail startup', async () => {
     @Policy('article')
     class Dupe {}
-    @Module({ imports: [AuthModule.forRoot({ authenticate: () => users.k1 }), ArticlesModule], providers: [Dupe] })
+    @Module({
+      imports: [AuthModule.forRoot({ authenticate: () => users.k1 }), ArticlesModule],
+      providers: [Dupe],
+    })
     class M {}
     const app = await Bunavel.create(M);
     await expect(app.init()).rejects.toThrow(/Two policies are named 'article'/);
@@ -197,23 +236,33 @@ describe('Gate and policies', () => {
         inject(Gate).define('dashboard.view', () => true);
       }
     }
-    @Module({ imports: [AuthModule.forRoot({ authenticate: () => users.k1 })], providers: [EarlyDefiner] })
+    @Module({
+      imports: [AuthModule.forRoot({ authenticate: () => users.k1 })],
+      providers: [EarlyDefiner],
+    })
     class Early {}
     @Module({ imports: [Early, ArticlesModule] })
     class M {}
     const app = await Bunavel.create(M);
     await app.init();
-    expect(await app.get(Gate).allows(users.k1!, 'article.update', { id: '1', authorId: 'u1' })).toBe(true);
+    expect(
+      await app.get(Gate).allows(users.k1!, 'article.update', { id: '1', authorId: 'u1' }),
+    ).toBe(true);
   });
 
   test('inherited Object members are not abilities; define() cannot shadow a policy', async () => {
     const app = await apiKeyApp();
-    const gate = app.get(Gate) as unknown as { allows(u: unknown, a: string): Promise<boolean>; define(a: string, f: () => boolean): unknown };
+    const gate = app.get(Gate) as unknown as {
+      allows(u: unknown, a: string): Promise<boolean>;
+      define(a: string, f: () => boolean): unknown;
+    };
     await expect(gate.allows(users.k1, 'article.toString')).rejects.toThrow(/Unknown ability/);
     await expect(gate.allows(users.k1, 'article.constructor')).rejects.toThrow(/Unknown ability/);
     // After startup the collision is reported immediately...
     await app.init();
-    expect(() => gate.define('article.archive', () => true)).toThrow(/belongs to the 'article' policy/);
+    expect(() => gate.define('article.archive', () => true)).toThrow(
+      /belongs to the 'article' policy/,
+    );
     // ...before startup, it fails startup.
     const early = await apiKeyApp();
     (early.get(Gate) as unknown as typeof gate).define('article.archive', () => true);
@@ -243,7 +292,10 @@ describe('review fixes', () => {
       }
     }
     for (const value of [false, '', 0]) {
-      @Module({ imports: [AuthModule.forRoot({ authenticate: () => value as never })], controllers: [P] })
+      @Module({
+        imports: [AuthModule.forRoot({ authenticate: () => value as never })],
+        controllers: [P],
+      })
       class M {}
       const app = await Bunavel.create(M);
       app.useGlobalGuards(AuthGuard);
@@ -258,7 +310,10 @@ describe('review fixes', () => {
       private readonly gate = inject(Gate);
       @Get('/')
       async both(ctx: Ctx<'/'>) {
-        return Promise.all([this.gate.allows(ctx, 'dashboard.view'), this.gate.allows(ctx, 'report.export', 'csv')]);
+        return Promise.all([
+          this.gate.allows(ctx, 'dashboard.view'),
+          this.gate.allows(ctx, 'report.export', 'csv'),
+        ]);
       }
     }
     @Module({
@@ -275,7 +330,10 @@ describe('review fixes', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
-    app.get(Gate).define('dashboard.view', () => true).define('report.export', () => true);
+    app
+      .get(Gate)
+      .define('dashboard.view', () => true)
+      .define('report.export', () => true);
     expect(await (await app.handle('/c')).json()).toEqual([true, true]);
     expect(calls).toBe(1);
   });
@@ -306,7 +364,10 @@ describe('review fixes', () => {
         return 'ok';
       }
     }
-    @Module({ imports: [AuthModule.forRoot({ authenticate: () => null }), ArticlesModule], controllers: [R] })
+    @Module({
+      imports: [AuthModule.forRoot({ authenticate: () => null }), ArticlesModule],
+      controllers: [R],
+    })
     class M {}
     const app = await Bunavel.create(M);
     expect((await app.handle('/r/1', { method: 'POST' })).status).toBe(401);
@@ -341,7 +402,10 @@ describe('synchronous fast path', () => {
       [null, 401],
       [users.k1, 200],
     ] as const) {
-      @Module({ imports: [AuthModule.forRoot({ authenticate: () => thenable(value) as never })], controllers: [T] })
+      @Module({
+        imports: [AuthModule.forRoot({ authenticate: () => thenable(value) as never })],
+        controllers: [T],
+      })
       class M {}
       const app = await Bunavel.create(M);
       app.useGlobalGuards(AuthGuard);
@@ -359,7 +423,10 @@ describe('synchronous fast path', () => {
         return 'secret';
       }
     }
-    @Module({ imports: [AuthModule.forRoot({ authenticate: () => [] as never })], controllers: [A] })
+    @Module({
+      imports: [AuthModule.forRoot({ authenticate: () => [] as never })],
+      controllers: [A],
+    })
     class M {}
     const app = await Bunavel.create(M);
     app.useGlobalGuards(AuthGuard);
@@ -381,7 +448,10 @@ describe('synchronous fast path', () => {
     // ArticlePolicy.before allows admins; the policy method itself would deny this admin.
     let release: (() => void) | undefined;
     gate.before(() => new Promise<undefined>((resolve) => (release = () => resolve(undefined))));
-    const pending = gate.allows(users.kadmin!, 'article.update', { id: '9', authorId: 'someone-else' });
+    const pending = gate.allows(users.kadmin!, 'article.update', {
+      id: '9',
+      authorId: 'someone-else',
+    });
     // oxlint-disable-next-line eslint/no-unmodified-loop-condition -- set by the before() callback
     while (!release) await Bun.sleep(0); // the check is now suspended in the async before()
     gate.before(() => undefined);
@@ -393,13 +463,22 @@ describe('synchronous fast path', () => {
     const seen: string[] = [];
     const app = await Test.createTestingModule(
       (() => {
-        @Module({ imports: [AuthModule.forRoot({ authenticate: (ctx) => users[ctx.headers.get('x-api-key') ?? ''] ?? null }), ArticlesModule] })
+        @Module({
+          imports: [
+            AuthModule.forRoot({
+              authenticate: (ctx) => users[ctx.headers.get('x-api-key') ?? ''] ?? null,
+            }),
+            ArticlesModule,
+          ],
+        })
         class M {}
         return M;
       })(),
     )
       .overrideProvider(Gate)
-      .useValue({ authorize: async (_user: unknown, ability: string) => void seen.push(ability) } as unknown as Gate)
+      .useValue({
+        authorize: async (_user: unknown, ability: string) => void seen.push(ability),
+      } as unknown as Gate)
       .compile();
     app.useGlobalGuards(AuthGuard);
     expect((await app.handle('/articles/dashboard', as('k1'))).status).toBe(200);
@@ -407,7 +486,11 @@ describe('synchronous fast path', () => {
 
     let subjectHadHeaders = false;
     class AuditedGate extends Gate {
-      override async authorize<A extends Ability>(subject: Parameters<Gate['authorize']>[0], ability: A, ...args: AbilityArgs<A>) {
+      override async authorize<A extends Ability>(
+        subject: Parameters<Gate['authorize']>[0],
+        ability: A,
+        ...args: AbilityArgs<A>
+      ) {
         // An override still receives the request context (URL, headers, session), not just the user.
         subjectHadHeaders = (subject as { headers?: unknown }).headers instanceof Headers;
         seen.push(`audited:${ability}`);
@@ -416,7 +499,14 @@ describe('synchronous fast path', () => {
     }
     const audited = await Test.createTestingModule(
       (() => {
-        @Module({ imports: [AuthModule.forRoot({ authenticate: (ctx) => users[ctx.headers.get('x-api-key') ?? ''] ?? null }), ArticlesModule] })
+        @Module({
+          imports: [
+            AuthModule.forRoot({
+              authenticate: (ctx) => users[ctx.headers.get('x-api-key') ?? ''] ?? null,
+            }),
+            ArticlesModule,
+          ],
+        })
         class M {}
         return M;
       })(),
@@ -456,7 +546,10 @@ describe('synchronous fast path', () => {
   test('the stock Gate authorizes synchronously when the checks are synchronous', async () => {
     const app = await apiKeyApp();
     await app.init();
-    const gate = app.get(Gate) as unknown as Record<symbol, (user: AppUser, ability: string, args: unknown[]) => unknown>;
+    const gate = app.get(Gate) as unknown as Record<
+      symbol,
+      (user: AppUser, ability: string, args: unknown[]) => unknown
+    >;
     const AUTHORIZE_USER = Symbol.for('bunavel:gate:authorize-user');
     expect(gate[AUTHORIZE_USER]!(users.kadmin!, 'dashboard.view', [])).toBeUndefined(); // not a promise
     expect(gate[AUTHORIZE_USER]!(users.k1!, 'article.publish', ['1'])).toBeUndefined();
@@ -500,7 +593,11 @@ describe('synchronous fast path', () => {
     const app = await apiKeyApp();
     await app.init();
     const guard = app.get(AuthGuard);
-    const ctx = { user: undefined, headers: new Headers({ 'x-api-key': 'k1' }), route: { metadata: new Map() } } as never;
+    const ctx = {
+      user: undefined,
+      headers: new Headers({ 'x-api-key': 'k1' }),
+      route: { metadata: new Map() },
+    } as never;
     expect(guard.canActivate(ctx)).toBe(true); // a plain boolean, not a promise
   });
 });
@@ -519,10 +616,17 @@ describe('mounts', () => {
     const app = await Bunavel.create(M);
     app.useGlobalGuards(AuthGuard);
     app.mount('/ext', (req) => new Response(`mounted ${req.method} ${new URL(req.url).pathname}`));
-    expect(await (await app.handle('/ext/anything/deep', { method: 'PATCH' })).text()).toBe('mounted PATCH /ext/anything/deep');
+    expect(await (await app.handle('/ext/anything/deep', { method: 'PATCH' })).text()).toBe(
+      'mounted PATCH /ext/anything/deep',
+    );
     expect(await (await app.handle('/ext')).text()).toBe('mounted GET /ext');
     expect((await app.handle('/ext/health')).status).toBe(401);
-    expect(app.routeList()).toContainEqual({ method: '*', path: '/ext/*', controller: 'mount', handler: 'fetch' });
+    expect(app.routeList()).toContainEqual({
+      method: '*',
+      path: '/ext/*',
+      controller: 'mount',
+      handler: 'fetch',
+    });
     expect(() => app.mount('/late', () => new Response())).toThrow(/before listen/);
   });
 
@@ -601,7 +705,9 @@ describe('Better Auth', () => {
     expect(await me.json()).toEqual({ email: 'ada@x.io', sessionUser: true });
     // The rolled session cookie from getSession reaches the response, unchanged
     // byte-for-byte, and it keeps working on the next request.
-    const rolled = me.headers.getSetCookie().find((c) => c.startsWith('better-auth.session_token='));
+    const rolled = me.headers
+      .getSetCookie()
+      .find((c) => c.startsWith('better-auth.session_token='));
     expect(rolled).toBeDefined();
     const rolledPair = rolled!.split(';')[0]!;
     expect(rolledPair).not.toContain('%25');
@@ -614,11 +720,25 @@ describe('Better Auth', () => {
     const AUTH = new InjectionToken<typeof auth>('AUTH');
     @Module({ providers: [{ provide: AUTH, useValue: auth }], exports: [AUTH] })
     class AuthConfig {}
-    @Module({ imports: [AuthModule.forRootAsync({ imports: [AuthConfig], inject: [AUTH], useFactory: (a: typeof auth) => betterAuth(a) })], controllers: [MeController] })
+    @Module({
+      imports: [
+        AuthModule.forRootAsync({
+          imports: [AuthConfig],
+          inject: [AUTH],
+          useFactory: (a: typeof auth) => betterAuth(a),
+        }),
+      ],
+      controllers: [MeController],
+    })
     class M {}
     const app = await Bunavel.create(M);
     expect((await app.handle('/api/auth/ok')).status).toBe(200);
-    expect(app.routeList()).toContainEqual({ method: '*', path: '/api/auth/*', controller: 'AuthMount', handler: 'fetch' });
+    expect(app.routeList()).toContainEqual({
+      method: '*',
+      path: '/api/auth/*',
+      controller: 'AuthMount',
+      handler: 'fetch',
+    });
   });
 });
 

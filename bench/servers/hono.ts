@@ -1,7 +1,17 @@
 import { Hono, type Context } from 'hono';
 import { setCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
-import { CreateUser, DomainError, Order, OrderQuery, PORT, PROJECTS, ability, userFromAuthorization, type BenchUser } from './schema';
+import {
+  CreateUser,
+  DomainError,
+  Order,
+  OrderQuery,
+  PORT,
+  PROJECTS,
+  ability,
+  userFromAuthorization,
+  type BenchUser,
+} from './schema';
 
 type Env = { Variables: { user: BenchUser } };
 const auth = createMiddleware<Env>(async (c, next) => {
@@ -14,7 +24,8 @@ const auth = createMiddleware<Env>(async (c, next) => {
 const can = (name: string, resolve: (c: Context<Env>) => unknown[]) => {
   const check = ability(name);
   return createMiddleware<Env>(async (c, next) => {
-    if (!check(c.get('user'), ...resolve(c))) return c.json({ statusCode: 403, message: 'Forbidden' }, 403);
+    if (!check(c.get('user'), ...resolve(c)))
+      return c.json({ statusCode: 403, message: 'Forbidden' }, 403);
     await next();
   });
 };
@@ -52,7 +63,8 @@ const app = new Hono<Env>()
   });
 
 app.onError((error, c) => {
-  if (error instanceof DomainError) return c.json({ statusCode: 422, code: error.code, message: error.message }, 422);
+  if (error instanceof DomainError)
+    return c.json({ statusCode: 422, code: error.code, message: error.message }, 422);
   return c.json({ statusCode: 500, message: 'Internal Server Error' }, 500);
 });
 

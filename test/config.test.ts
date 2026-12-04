@@ -26,12 +26,19 @@ class Consumer {
 }
 
 function appModule(env: Record<string, string | undefined>) {
-  @Module({ imports: [ConfigModule.forRoot({ load: [AppConfig, DbConfig], env })], providers: [Consumer] })
+  @Module({
+    imports: [ConfigModule.forRoot({ load: [AppConfig, DbConfig], env })],
+    providers: [Consumer],
+  })
   class AppModule {}
   return AppModule;
 }
 
-const validEnv = { API_KEY: 'super-secret-key', PORT: '8080', DATABASE_URL: 'postgres://localhost/app' };
+const validEnv = {
+  API_KEY: 'super-secret-key',
+  PORT: '8080',
+  DATABASE_URL: 'postgres://localhost/app',
+};
 
 describe('ConfigModule', () => {
   test('coerces and applies defaults; typed inject', async () => {
@@ -56,9 +63,9 @@ describe('ConfigModule', () => {
 
   test('aggregates every invalid key into one error without leaking values', async () => {
     const secret = 'short';
-    const err = await Bunavel.create(appModule({ API_KEY: secret, PORT: 'not-a-number', NODE_ENV: 'staging', DATABASE_URL: 'x' })).catch(
-      (e: unknown) => e,
-    );
+    const err = await Bunavel.create(
+      appModule({ API_KEY: secret, PORT: 'not-a-number', NODE_ENV: 'staging', DATABASE_URL: 'x' }),
+    ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ConfigValidationError);
     const message = (err as Error).message;
     expect(message).toContain('API_KEY:');
@@ -67,17 +74,25 @@ describe('ConfigModule', () => {
     expect(message).not.toContain(secret);
     expect(message).not.toContain('not-a-number');
     expect(message).not.toContain('staging');
-    expect((err as ConfigValidationError).issues.map((i) => i.key).sort()).toEqual(['API_KEY', 'NODE_ENV', 'PORT']);
+    expect((err as ConfigValidationError).issues.map((i) => i.key).sort()).toEqual([
+      'API_KEY',
+      'NODE_ENV',
+      'PORT',
+    ]);
   });
 
   test('namespaced config errors are prefixed', async () => {
-    const err = await Bunavel.create(appModule({ ...validEnv, DATABASE_URL: undefined })).catch((e: unknown) => e);
+    const err = await Bunavel.create(appModule({ ...validEnv, DATABASE_URL: undefined })).catch(
+      (e: unknown) => e,
+    );
     expect(err).toBeInstanceOf(ConfigValidationError);
     expect((err as ConfigValidationError).issues.map((i) => i.key)).toEqual(['db.url']);
   });
 
   test('testing override replaces config and skips its validation', async () => {
-    const testApp = await Test.createTestingModule(appModule({ DATABASE_URL: 'postgres://localhost/app' }))
+    const testApp = await Test.createTestingModule(
+      appModule({ DATABASE_URL: 'postgres://localhost/app' }),
+    )
       .overrideProvider(AppConfig)
       .useValue({ PORT: 1, NODE_ENV: 'test', API_KEY: 'test-key-123', FEATURES: [] })
       .compile();
@@ -111,7 +126,12 @@ describe('ConfigModule robustness', () => {
       readonly cfg = inject(KeyConfig);
     }
     @Module({
-      imports: [ConfigModule.forRoot({ load: [KeyConfig], env: { SIGNING_KEY: Buffer.from('secret').toString('base64'), STARTS: '2026-01-01' } })],
+      imports: [
+        ConfigModule.forRoot({
+          load: [KeyConfig],
+          env: { SIGNING_KEY: Buffer.from('secret').toString('base64'), STARTS: '2026-01-01' },
+        }),
+      ],
       providers: [Reader],
     })
     class M {}
@@ -124,7 +144,9 @@ describe('ConfigModule robustness', () => {
   });
 
   test('formatIssue customizes each error line', async () => {
-    class Strict extends defineConfig(z.object({ TOKEN: z.string().min(20, 'too short: got something') })) {}
+    class Strict extends defineConfig(
+      z.object({ TOKEN: z.string().min(20, 'too short: got something') }),
+    ) {}
     @Module({
       imports: [
         ConfigModule.forRoot({

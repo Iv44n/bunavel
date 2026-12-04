@@ -115,7 +115,8 @@ export class ScheduledJob {
   /** Next scheduled fire time, or null if inactive. */
   nextRun(): Date | null {
     if (!this.active) return null;
-    if (this.kind === 'cron') return Bun.cron.parse(this.schedule as string, Date.now(), { tz: this.timeZone });
+    if (this.kind === 'cron')
+      return Bun.cron.parse(this.schedule as string, Date.now(), { tz: this.timeZone });
     const ms = this.schedule as number;
     if (this.kind === 'timeout') return new Date(this.startedAt + ms);
     const elapsed = Date.now() - this.startedAt;
@@ -144,7 +145,12 @@ export class SchedulerRegistry {
     return job;
   }
 
-  addCron(name: string, expression: string, fn: () => unknown, options: { timeZone?: string } = {}): ScheduledJob {
+  addCron(
+    name: string,
+    expression: string,
+    fn: () => unknown,
+    options: { timeZone?: string } = {},
+  ): ScheduledJob {
     return this.add(new ScheduledJob(name, 'cron', expression, fn, this.logger, options.timeZone));
   }
 
@@ -183,16 +189,22 @@ export class SchedulerRegistry {
         timer = setTimeout(() => resolve('timeout'), this.shutdownTimeout);
       }
     });
-    const result = await Promise.race([Promise.all(running.map((j) => j.idle())).then(() => 'done' as const), timedOut]);
+    const result = await Promise.race([
+      Promise.all(running.map((j) => j.idle())).then(() => 'done' as const),
+      timedOut,
+    ]);
     clearTimeout(timer);
     if (result === 'timeout') {
       const still = running.filter((j) => j.running).map((j) => j.name);
-      this.logger.warn(`shutdown timed out after ${this.shutdownTimeout}ms; still running: ${still.join(', ')}`);
+      this.logger.warn(
+        `shutdown timed out after ${this.shutdownTimeout}ms; still running: ${still.join(', ')}`,
+      );
     }
   }
 
   private add(job: ScheduledJob): ScheduledJob {
-    if (this.jobs.has(job.name)) throw new Error(`A scheduled job named "${job.name}" already exists`);
+    if (this.jobs.has(job.name))
+      throw new Error(`A scheduled job named "${job.name}" already exists`);
     this.jobs.set(job.name, job);
     return job;
   }

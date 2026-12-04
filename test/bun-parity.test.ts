@@ -58,8 +58,18 @@ describe('HTTP server', () => {
     const env: Record<string, string | undefined> = { ...process.env, PORT: '0' };
     delete env.BUN_PORT;
     delete env.NODE_PORT;
-    const child = Bun.spawn([process.execPath, '-e', script], { env, cwd: import.meta.dir, stdout: 'pipe', stderr: 'pipe', timeout: 10_000 });
-    const [out, err, code] = await Promise.all([new Response(child.stdout).text().then((t) => t.trim()), new Response(child.stderr).text(), child.exited]);
+    const child = Bun.spawn([process.execPath, '-e', script], {
+      env,
+      cwd: import.meta.dir,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 10_000,
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text().then((t) => t.trim()),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
     const port = Number(out);
     // stderr is included so a failure shows why; warnings alone don't fail the test.
     expect({ code, ok: port > 0 && port !== 3000, err }).toMatchObject({ code: 0, ok: true });
@@ -70,7 +80,27 @@ describe('HTTP server', () => {
     const server = await served.listen({ port: 0 });
     const inProcess = await Bunavel.create(AppModule);
     try {
-      for (const id of ['%ff', 'a%e2%82', '%zz', 'caf%C3%A9', '%F0%9F%98%80x', '%e2%82%', '%c3', '%ff%fe', 'a%2', '%%41', '%e2%zz', 'x%g1y', '%C3%28', '%C0%AF', '%E0%80', '%ED%A0%80%ED%B0%80', '%F4%90%80%80', '%F5%80%80%80', '%EF%BB%BFabc%ff']) {
+      for (const id of [
+        '%ff',
+        'a%e2%82',
+        '%zz',
+        'caf%C3%A9',
+        '%F0%9F%98%80x',
+        '%e2%82%',
+        '%c3',
+        '%ff%fe',
+        'a%2',
+        '%%41',
+        '%e2%zz',
+        'x%g1y',
+        '%C3%28',
+        '%C0%AF',
+        '%E0%80',
+        '%ED%A0%80%ED%B0%80',
+        '%F4%90%80%80',
+        '%F5%80%80%80',
+        '%EF%BB%BFabc%ff',
+      ]) {
         const path = `/u/${id}`;
         const real = (await (await fetch(new URL(path, server.url))).json()) as { id: string };
         const mine = (await (await inProcess.handle(path)).json()) as { id: string };
@@ -90,8 +120,11 @@ describe('HTTP server', () => {
 });
 
 describe('WebSocket Origin policy', () => {
-  const upgrade = (app: Awaited<ReturnType<typeof Bunavel.create>>, path: string, headers: Record<string, string>) =>
-    app.handle(new Request(`http://api.example.com${path}`, { headers })).then((r) => r.status);
+  const upgrade = (
+    app: Awaited<ReturnType<typeof Bunavel.create>>,
+    path: string,
+    headers: Record<string, string>,
+  ) => app.handle(new Request(`http://api.example.com${path}`, { headers })).then((r) => r.status);
 
   // 426 = passed the checks (app.handle can't upgrade); 403 = rejected before upgrading.
   test("'same-origin' compares scheme, host and port", async () => {
@@ -109,11 +142,13 @@ describe('WebSocket Origin policy', () => {
     const app = await Bunavel.create(AppModule);
     const server = await app.listen({ port: 0 });
     try {
-      const at = (origin: string, host: string) => fetch(new URL('/ws-same', server.url), { headers: { origin, host } }).then((r) => r.status);
+      const at = (origin: string, host: string) =>
+        fetch(new URL('/ws-same', server.url), { headers: { origin, host } }).then((r) => r.status);
       expect(await at('http://example.com', 'Example.COM:80')).toBe(426); // passed the origin check; not a real handshake
       expect(await at('https://evil.example', 'example.com')).toBe(403);
       // A Host that doesn't parse as a URL is denied, not a 500.
-      for (const host of ['a.com:99999', '[::1', 'a b', 'user@a.com']) expect(await at('http://a.com', host)).toBe(403);
+      for (const host of ['a.com:99999', '[::1', 'a b', 'user@a.com'])
+        expect(await at('http://a.com', host)).toBe(403);
     } finally {
       await app.close();
     }
@@ -148,8 +183,19 @@ describe('WebSocket Origin policy', () => {
   });
 
   test('an invalid origin option fails at decoration time', () => {
-    expect(() => WebSocketGateway('/x', { origin: 'https://app.example.com' as never })).toThrow(/origin must be/);
-    for (const entry of ['not a url', 'app.example.com', 'wss://app.example.com', 'https://*.example.com', 'capacitor://localhost', 'https://a.com,https://b.com', 'https://app.example.com/*', 'https://u@app.example.com']) {
+    expect(() => WebSocketGateway('/x', { origin: 'https://app.example.com' as never })).toThrow(
+      /origin must be/,
+    );
+    for (const entry of [
+      'not a url',
+      'app.example.com',
+      'wss://app.example.com',
+      'https://*.example.com',
+      'capacitor://localhost',
+      'https://a.com,https://b.com',
+      'https://app.example.com/*',
+      'https://u@app.example.com',
+    ]) {
       expect(() => WebSocketGateway('/x', { origin: [entry] })).toThrow(/exact http\(s\) origin/);
     }
   });
@@ -175,19 +221,34 @@ describe('Redis', () => {
   const fakeClient = (ping: () => Promise<string>) => ({ ping, close() {} }) as unknown as Redis;
 
   test('check() reports down once healthTimeout passes', async () => {
-    const manager = new RedisConnectionManager('t', fakeClient(() => new Promise(() => {})), 50);
+    const manager = new RedisConnectionManager(
+      't',
+      fakeClient(() => new Promise(() => {})),
+      50,
+    );
     expect(await manager.check()).toMatchObject({ status: 'down', error: 'timed out after 50ms' });
   });
 
   test('healthTimeout 0 or Infinity disables the limit', async () => {
     const slow = fakeClient(() => Bun.sleep(30).then(() => 'PONG'));
     expect(await new RedisConnectionManager('t', slow, 0).check()).toMatchObject({ status: 'up' });
-    expect(await new RedisConnectionManager('t', slow, Infinity).check()).toMatchObject({ status: 'up' });
-    expect(await new RedisConnectionManager('t', slow, 2 ** 31).check()).toMatchObject({ status: 'up' }); // beyond setTimeout's range
+    expect(await new RedisConnectionManager('t', slow, Infinity).check()).toMatchObject({
+      status: 'up',
+    });
+    expect(await new RedisConnectionManager('t', slow, 2 ** 31).check()).toMatchObject({
+      status: 'up',
+    }); // beyond setTimeout's range
   });
 
   test('a NaN or negative healthTimeout is rejected instead of silently disabling the limit', async () => {
-    expect(() => new RedisConnectionManager('t', fakeClient(async () => 'PONG'), Number.NaN)).toThrow(/healthTimeout must be/);
+    expect(
+      () =>
+        new RedisConnectionManager(
+          't',
+          fakeClient(async () => 'PONG'),
+          Number.NaN,
+        ),
+    ).toThrow(/healthTimeout must be/);
     for (const healthTimeout of [Number.NaN, -1]) {
       @Module({ imports: [RedisModule.forRoot({ url: 'redis://127.0.0.1:1', healthTimeout })] })
       class M {}

@@ -4,7 +4,12 @@ import { getMigrations } from 'better-auth/db/migration';
 import { admin, organization } from 'better-auth/plugins';
 import { createAccessControl } from 'better-auth/plugins/access';
 import { defaultStatements as adminDefaults } from 'better-auth/plugins/admin/access';
-import { adminAc, defaultStatements, memberAc, ownerAc } from 'better-auth/plugins/organization/access';
+import {
+  adminAc,
+  defaultStatements,
+  memberAc,
+  ownerAc,
+} from 'better-auth/plugins/organization/access';
 
 /** Static access control, declared the way Better Auth's docs recommend. */
 export const statement = { ...defaultStatements, project: ['create', 'update', 'delete'] } as const;

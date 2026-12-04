@@ -31,7 +31,18 @@ import { HttpAdapterHost, NestFactory, Reflector } from '@nestjs/core';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
 import { NodeAdapter } from '@nestjs/platform-node';
 import type { z } from 'zod';
-import { CreateUser, DomainError, Order, OrderQuery, PORT, PROJECTS, ability, userFromAuthorization, type AbilityCheck, type BenchUser } from '../schema';
+import {
+  CreateUser,
+  DomainError,
+  Order,
+  OrderQuery,
+  PORT,
+  PROJECTS,
+  ability,
+  userFromAuthorization,
+  type AbilityCheck,
+  type BenchUser,
+} from '../schema';
 
 class ZodPipe implements PipeTransform {
   constructor(private readonly schema: z.ZodType) {}
@@ -43,12 +54,23 @@ class ZodPipe implements PipeTransform {
 }
 
 /** Sets a response header on whichever adapter is in use (fastify reply.header / node+express setHeader). */
-function setHeader(res: { header?: (k: string, v: string) => unknown; setHeader?: (k: string, v: string) => unknown }, key: string, value: string) {
+function setHeader(
+  res: {
+    header?: (k: string, v: string) => unknown;
+    setHeader?: (k: string, v: string) => unknown;
+  },
+  key: string,
+  value: string,
+) {
   if (typeof res.header === 'function') res.header(key, value);
   else res.setHeader!(key, value);
 }
 
-type AuthedRequest = { headers: Record<string, string | undefined>; user?: BenchUser; params: Record<string, string> };
+type AuthedRequest = {
+  headers: Record<string, string | undefined>;
+  user?: BenchUser;
+  params: Record<string, string>;
+};
 
 @Injectable()
 class UsersService {
@@ -106,7 +128,10 @@ const CheckPolicy = (name: string, resolve: PolicyHandler['resolve']) =>
 class PoliciesGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
   canActivate(context: ExecutionContext) {
-    const handler = this.reflector.get<PolicyHandler | undefined>(CHECK_POLICY, context.getHandler());
+    const handler = this.reflector.get<PolicyHandler | undefined>(
+      CHECK_POLICY,
+      context.getHandler(),
+    );
     if (!handler) return true;
     const req = context.switchToHttp().getRequest<AuthedRequest>();
     if (!handler.check(req.user!, ...handler.resolve(req))) throw new ForbiddenException();
@@ -156,7 +181,11 @@ class DomainErrorFilter implements ExceptionFilter {
   constructor(private readonly adapterHost: HttpAdapterHost) {}
   catch(error: DomainError, host: ArgumentsHost) {
     const { httpAdapter } = this.adapterHost;
-    httpAdapter.reply(host.switchToHttp().getResponse(), { statusCode: 422, code: error.code, message: error.message }, 422);
+    httpAdapter.reply(
+      host.switchToHttp().getResponse(),
+      { statusCode: 422, code: error.code, message: error.message },
+      422,
+    );
   }
 }
 
@@ -167,6 +196,10 @@ const adapter = process.env.ADAPTER ?? 'fastify';
 const app =
   adapter === 'express'
     ? await NestFactory.create(AppModule, { logger: false })
-    : await NestFactory.create(AppModule, adapter === 'node' ? new NodeAdapter() : new FastifyAdapter(), { logger: false });
+    : await NestFactory.create(
+        AppModule,
+        adapter === 'node' ? new NodeAdapter() : new FastifyAdapter(),
+        { logger: false },
+      );
 app.useGlobalFilters(new DomainErrorFilter(app.get(HttpAdapterHost)));
 await app.listen(PORT, '127.0.0.1');

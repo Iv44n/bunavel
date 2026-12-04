@@ -1,5 +1,11 @@
 import { inject, ModuleRef, Injectable } from '@bunavel/core';
-import { Context, ForbiddenException, UnauthorizedException, type RequestContext, type User } from '@bunavel/http';
+import {
+  Context,
+  ForbiddenException,
+  UnauthorizedException,
+  type RequestContext,
+  type User,
+} from '@bunavel/http';
 import { readMeta } from '@bunavel/core/internal';
 import { asUser, Authenticator, isThenable, resolveUser } from './authenticator';
 import type { Ability, AbilityArgs, BeforeCheck } from './types';
@@ -21,7 +27,8 @@ const POLICY = Symbol.for('bunavel:policy');
  * they can inject services; the Gate discovers them at first use.
  */
 export function Policy(name: string) {
-  if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error(`@Policy('${name}'): use letters, digits, '_' or '-' (no dots)`);
+  if (!/^[A-Za-z0-9_-]+$/.test(name))
+    throw new Error(`@Policy('${name}'): use letters, digits, '_' or '-' (no dots)`);
   return (_target: Function, ctx: ClassDecoratorContext) => {
     ctx.metadata[POLICY] = name;
   };
@@ -73,7 +80,10 @@ export class Gate {
   private readonly plans = new Map<string, Plan>();
   private bootstrapped = false;
 
-  define<A extends Ability>(ability: A, check: (user: User, ...args: AbilityArgs<A>) => boolean | Promise<boolean>): this {
+  define<A extends Ability>(
+    ability: A,
+    check: (user: User, ...args: AbilityArgs<A>) => boolean | Promise<boolean>,
+  ): this {
     if (this.defined.has(ability)) throw new Error(`Ability '${ability}' is already defined`);
     // Before bootstrap not every policy exists yet; onApplicationBootstrap checks those.
     if (this.bootstrapped) this.assertNotPolicyAbility(ability, this.policyMap());
@@ -87,17 +97,29 @@ export class Gate {
     return this;
   }
 
-  async allows<A extends Ability>(subject: Subject, ability: A, ...args: AbilityArgs<A>): Promise<boolean> {
+  async allows<A extends Ability>(
+    subject: Subject,
+    ability: A,
+    ...args: AbilityArgs<A>
+  ): Promise<boolean> {
     const user = await this.userOf(subject);
     return user !== undefined && (await this.check(user, ability, args));
   }
 
-  async denies<A extends Ability>(subject: Subject, ability: A, ...args: AbilityArgs<A>): Promise<boolean> {
+  async denies<A extends Ability>(
+    subject: Subject,
+    ability: A,
+    ...args: AbilityArgs<A>
+  ): Promise<boolean> {
     return !(await this.allows(subject, ability, ...args));
   }
 
   /** Throws 401 when there is no user, 403 when the ability is denied. */
-  async authorize<A extends Ability>(subject: Subject, ability: A, ...args: AbilityArgs<A>): Promise<void> {
+  async authorize<A extends Ability>(
+    subject: Subject,
+    ability: A,
+    ...args: AbilityArgs<A>
+  ): Promise<void> {
     const user = await this.userOf(subject);
     if (user === undefined) throw new UnauthorizedException();
     await this[AUTHORIZE_USER](user, ability, args);
@@ -117,24 +139,37 @@ export class Gate {
   /** Sync when every step is (befores, policy before, the check); a promise otherwise. */
   private check(user: User, ability: string, args: unknown[]): boolean | Promise<boolean> {
     const { policy, method, defined } = this.plan(ability);
-    const policyBefore = policy && typeof policy.before === 'function' ? (policy.before as BeforeCheck) : undefined;
+    const policyBefore =
+      policy && typeof policy.before === 'function' ? (policy.before as BeforeCheck) : undefined;
     const target = method !== undefined ? (policy![method] as Check) : defined!;
-    if (typeof target !== 'function') throw new Error(`Unknown ability '${ability}': define it with gate.define() or a @Policy method`);
+    if (typeof target !== 'function')
+      throw new Error(
+        `Unknown ability '${ability}': define it with gate.define() or a @Policy method`,
+      );
     // Snapshot: a before() registered while an async check is in flight applies to later checks only.
     const befores = this.befores;
     const globalCount = befores.length;
     const count = globalCount + (policyBefore ? 1 : 0);
     // Synchronous until a step returns a thenable; then the rest continues asynchronously.
     for (let i = 0; i < count; i++) {
-      const verdict = i < globalCount ? befores[i]!(user, ability) : policyBefore!.call(policy, user, ability);
+      const verdict =
+        i < globalCount ? befores[i]!(user, ability) : policyBefore!.call(policy, user, ability);
       if (isThenable(verdict)) {
-        return continueChecks(verdict, i, count, (j) => (j < globalCount ? befores[j]!(user, ability) : policyBefore!.call(policy, user, ability)), () =>
-          method !== undefined ? target.call(policy, user, ...args) : target(user, ...args),
+        return continueChecks(
+          verdict,
+          i,
+          count,
+          (j) =>
+            j < globalCount
+              ? befores[j]!(user, ability)
+              : policyBefore!.call(policy, user, ability),
+          () => (method !== undefined ? target.call(policy, user, ...args) : target(user, ...args)),
         );
       }
       if (verdict === true || verdict === false) return verdict;
     }
-    const result = method !== undefined ? target.call(policy, user, ...args) : target(user, ...args);
+    const result =
+      method !== undefined ? target.call(policy, user, ...args) : target(user, ...args);
     return isThenable(result) ? Promise.resolve(result).then((v) => v === true) : result === true;
   }
 
@@ -149,17 +184,29 @@ export class Gate {
     // Only methods the policy class defines: never toString, constructor, etc.
     const method = policy && !(name in Object.prototype) ? policy[name] : undefined;
     const target = typeof method === 'function' ? (method as Check) : this.defined.get(ability);
-    if (!target || ability.endsWith('.before')) throw new Error(`Unknown ability '${ability}': define it with gate.define() or a @Policy method`);
-    const plan: Plan = { policy, method: typeof method === 'function' ? name : undefined, defined: typeof method === 'function' ? undefined : target };
+    if (!target || ability.endsWith('.before'))
+      throw new Error(
+        `Unknown ability '${ability}': define it with gate.define() or a @Policy method`,
+      );
+    const plan: Plan = {
+      policy,
+      method: typeof method === 'function' ? name : undefined,
+      defined: typeof method === 'function' ? undefined : target,
+    };
     // Policies are fixed after bootstrap and define() rejects redefinitions, so the plan can't go stale.
     if (this.bootstrapped) this.plans.set(ability, plan);
     return plan;
   }
 
-  private assertNotPolicyAbility(ability: string, policies: Map<string, Record<string, unknown>>): void {
+  private assertNotPolicyAbility(
+    ability: string,
+    policies: Map<string, Record<string, unknown>>,
+  ): void {
     const dot = ability.indexOf('.');
     if (dot > 0 && policies.has(ability.slice(0, dot))) {
-      throw new Error(`Ability '${ability}' belongs to the '${ability.slice(0, dot)}' policy; add a method there instead`);
+      throw new Error(
+        `Ability '${ability}' belongs to the '${ability.slice(0, dot)}' policy; add a method there instead`,
+      );
     }
   }
 
@@ -168,10 +215,18 @@ export class Gate {
     const found = new Map<string, Record<string, unknown>>();
     for (const mod of this.moduleRef.container.modules) {
       for (const instance of mod.instances()) {
-        if (typeof instance !== 'object' || instance === null || typeof instance.constructor !== 'function') continue;
+        if (
+          typeof instance !== 'object' ||
+          instance === null ||
+          typeof instance.constructor !== 'function'
+        )
+          continue;
         const name = readMeta<string>(instance.constructor, POLICY);
         if (name === undefined || found.get(name) === instance) continue;
-        if (found.has(name)) throw new Error(`Two policies are named '${name}': ${found.get(name)!.constructor.name} and ${instance.constructor.name}`);
+        if (found.has(name))
+          throw new Error(
+            `Two policies are named '${name}': ${found.get(name)!.constructor.name} and ${instance.constructor.name}`,
+          );
         found.set(name, instance as Record<string, unknown>);
       }
     }

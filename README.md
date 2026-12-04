@@ -64,12 +64,11 @@ admin() {}
   @Get('/users') @HasAdminPermission({ user: ['list'] })     // admin plugin: app-wide user.role
   ```
 
-  | Kind of role | Declared | Where it lives | Checked by |
-  |---|---|---|---|
-  | Static org roles | `ac.newRole(...)` in code | Your code; a member's role names are stored in the database | `@HasPermission` |
-  | Dynamic org roles | At runtime: `POST /api/auth/organization/create-role` | `organizationRole` table, per organization | `@HasPermission` (same guard, nothing extra) |
-  | App-wide roles | `admin({ ac, roles })` | `user.role` (comma-separated for several) | `@HasAdminPermission` |
-
+  | Kind of role      | Declared                                              | Where it lives                                              | Checked by                                   |
+  | ----------------- | ----------------------------------------------------- | ----------------------------------------------------------- | -------------------------------------------- |
+  | Static org roles  | `ac.newRole(...)` in code                             | Your code; a member's role names are stored in the database | `@HasPermission`                             |
+  | Dynamic org roles | At runtime: `POST /api/auth/organization/create-role` | `organizationRole` table, per organization                  | `@HasPermission` (same guard, nothing extra) |
+  | App-wide roles    | `admin({ ac, roles })`                                | `user.role` (comma-separated for several)                   | `@HasAdminPermission`                        |
   - **Checks always reach Better Auth.** Nothing is cached in bunavel, so a role change, a new dynamic role or a ban applies on the next request. One exception: if you enable Better Auth's `session.cookieCache`, org checks can see a role up to that cache's `maxAge` old. Admin checks always read fresh.
   - **Permission names are type-checked** against your `statement`, which Better Auth itself does not do.
   - **Resource rules stay in policies.** "Owner, or has `project:delete` in this org" lives in a policy that injects `BetterAuthPermissions` and calls `has(user, { project: ['delete'] })`.
@@ -80,7 +79,7 @@ admin() {}
 ## Serving
 
 ```ts
-await app.listen();                       // $BUN_PORT, $PORT, $NODE_PORT, else 3000 (Bun's own default)
+await app.listen(); // $BUN_PORT, $PORT, $NODE_PORT, else 3000 (Bun's own default)
 await app.listen({ port: 8080, idleTimeout: 30 });
 ```
 
@@ -94,8 +93,15 @@ await app.listen({ port: 8080, idleTimeout: 30 });
 `app.handle()` sends a request through the same compiled handlers `listen()` serves, so guards, validation, interceptors, filters and 404s all behave identically. Routing follows Bun's rules: exact paths, then static over `:param` over `*`, and HEAD falls back to GET. A test checks this against a live `Bun.serve`. No port is opened and no supertest is needed.
 
 ```ts
-const app = await Test.createTestingModule(AppModule).overrideProvider(Users).useValue(fakeUsers).compile();
-const res = await app.handle('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ada' }) });
+const app = await Test.createTestingModule(AppModule)
+  .overrideProvider(Users)
+  .useValue(fakeUsers)
+  .compile();
+const res = await app.handle('/users', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ name: 'Ada' }),
+});
 expect(res.status).toBe(201);
 ```
 
@@ -107,9 +113,13 @@ expect(res.status).toBe(201);
 @Module({
   imports: [
     StorageModule.forRoot({
-      endpoint: 'https://<account>.r2.cloudflarestorage.com',   // shared by every S3 disk below
-      accessKeyId, secretAccessKey,
-      disks: { uploads: { bucket: 'uploads' }, backups: { bucket: 'backups', region: 'eu-west-1' } },
+      endpoint: 'https://<account>.r2.cloudflarestorage.com', // shared by every S3 disk below
+      accessKeyId,
+      secretAccessKey,
+      disks: {
+        uploads: { bucket: 'uploads' },
+        backups: { bucket: 'backups', region: 'eu-west-1' },
+      },
       default: 'uploads',
     }),
   ],
@@ -120,7 +130,7 @@ class Avatars {
   private readonly storage = inject(Storage);
 
   async save(id: string, file: File) {
-    await this.storage.write(`avatars/${id}`, file, { type: file.type });   // default disk
+    await this.storage.write(`avatars/${id}`, file, { type: file.type }); // default disk
     return this.storage.presign(`avatars/${id}`, { expiresIn: 3600 });
   }
   backup(key: string, data: Blob) {
@@ -139,16 +149,16 @@ class Avatars {
 
 ## Packages
 
-| Package | What it is |
-|---|---|
-| `bunavel` | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule` |
-| `@bunavel/core` | DI container, modules, metadata (zero dependencies) |
-| `@bunavel/http` | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways |
-| `@bunavel/sql` | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite) |
-| `@bunavel/redis` | `RedisModule` and `CacheModule` on `Bun.redis` |
-| `@bunavel/storage` | `StorageModule` and named disks on `Bun.S3Client` |
-| `@bunavel/config` | Typed config validated with Standard Schema |
-| `@bunavel/schedule` | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron` |
+| Package             | What it is                                                                                                                                                                    |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bunavel`           | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule` |
+| `@bunavel/core`     | DI container, modules, metadata (zero dependencies)                                                                                                                           |
+| `@bunavel/http`     | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                     |
+| `@bunavel/sql`      | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                            |
+| `@bunavel/redis`    | `RedisModule` and `CacheModule` on `Bun.redis`                                                                                                                                |
+| `@bunavel/storage`  | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                             |
+| `@bunavel/config`   | Typed config validated with Standard Schema                                                                                                                                   |
+| `@bunavel/schedule` | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                |
 
 Every package depends only on `@bunavel/core`. The tests in `test/` import public package names only, so they double as a check that the exports work.
 

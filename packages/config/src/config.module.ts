@@ -22,9 +22,13 @@ export interface DefineConfigOptions {
   select?: (env: Env) => unknown;
 }
 
-type Out<S extends StandardSchemaV1> = StandardSchemaV1.InferOutput<S> extends object ? StandardSchemaV1.InferOutput<S> : never;
+type Out<S extends StandardSchemaV1> =
+  StandardSchemaV1.InferOutput<S> extends object ? StandardSchemaV1.InferOutput<S> : never;
 
-export function defineConfig<S extends StandardSchemaV1>(schema: S, options: DefineConfigOptions = {}): ConfigClass<Out<S>> {
+export function defineConfig<S extends StandardSchemaV1>(
+  schema: S,
+  options: DefineConfigOptions = {},
+): ConfigClass<Out<S>> {
   // Never instantiated: DI provides the validated, frozen object under this token.
   class Config {
     static readonly schema: StandardSchemaV1 = schema;
@@ -53,7 +57,9 @@ export class ConfigValidationError extends Error {
   ) {
     // Keys and reasons only. Values are not added here; see IssueFormatter for
     // schema libraries whose messages echo the input.
-    super(`Invalid configuration for ${config}:\n${issues.map((i) => `  ${i.key}: ${i.message}`).join('\n')}`);
+    super(
+      `Invalid configuration for ${config}:\n${issues.map((i) => `  ${i.key}: ${i.message}`).join('\n')}`,
+    );
     this.name = 'ConfigValidationError';
   }
 }
@@ -125,7 +131,10 @@ export class ConfigModule {
   static forRoot(options: ConfigModuleOptions): DynamicModule {
     const env = options.env ?? process.env;
     // One factory per class, so a testing override of one config skips its validation.
-    const providers: Provider[] = options.load.map((cls) => ({ provide: cls, useFactory: () => loadConfig(cls, env, options.formatIssue) }));
+    const providers: Provider[] = options.load.map((cls) => ({
+      provide: cls,
+      useFactory: () => loadConfig(cls, env, options.formatIssue),
+    }));
     return {
       module: ConfigModule,
       global: options.global ?? true,

@@ -48,7 +48,10 @@ async function connect(options: SqlOptions): Promise<Sql> {
       await sql`select 1`;
     } catch (error) {
       await sql.close().catch(() => {});
-      throw new Error(`SqlModule: could not connect${options.name ? ` (${options.name})` : ''}: ${(error as Error).message}`, { cause: error });
+      throw new Error(
+        `SqlModule: could not connect${options.name ? ` (${options.name})` : ''}: ${(error as Error).message}`,
+        { cause: error },
+      );
     }
   }
   return sql;
@@ -66,7 +69,12 @@ export class SqlConnectionManager {
     this.closeTimeout = closeTimeouts.get(sql) ?? 5;
   }
 
-  async check(): Promise<{ name: string; status: 'up' | 'down'; latencyMs?: number; error?: string }> {
+  async check(): Promise<{
+    name: string;
+    status: 'up' | 'down';
+    latencyMs?: number;
+    error?: string;
+  }> {
     const start = performance.now();
     try {
       await this.sql`select 1`;
@@ -85,7 +93,11 @@ const managerTokens = new Map<string, InjectionToken<SqlConnectionManager>>();
 function managerTokenFor(name: string | undefined): InjectionToken<SqlConnectionManager> {
   const key = name ?? 'default';
   let t = managerTokens.get(key);
-  if (!t) managerTokens.set(key, (t = new InjectionToken<SqlConnectionManager>(`SqlConnectionManager(${key})`)));
+  if (!t)
+    managerTokens.set(
+      key,
+      (t = new InjectionToken<SqlConnectionManager>(`SqlConnectionManager(${key})`)),
+    );
   return t;
 }
 
@@ -111,7 +123,8 @@ export class SqlModule {
     return {
       ...SqlModule.build(options.name, {
         inject: options.inject,
-        useFactory: async (...deps: unknown[]) => connect({ name: options.name, ...(await factory(...deps)) }),
+        useFactory: async (...deps: unknown[]) =>
+          connect({ name: options.name, ...(await factory(...deps)) }),
       }),
       imports: options.imports,
     };
@@ -128,7 +141,11 @@ export class SqlModule {
       global: true,
       providers: [
         { provide: token, ...factory },
-        { provide: managerToken, useFactory: (sql: Sql) => new SqlConnectionManager(name ?? 'default', sql), inject: [token] },
+        {
+          provide: managerToken,
+          useFactory: (sql: Sql) => new SqlConnectionManager(name ?? 'default', sql),
+          inject: [token],
+        },
       ],
       exports: [token, managerToken],
     };

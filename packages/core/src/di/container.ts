@@ -178,7 +178,11 @@ export class Container {
    * guards built during route compilation) can be caught up by a second call.
    * With `isolate`, a throwing hook is logged and the rest still run.
    */
-  async runHook(hook: string, arg?: unknown, options: { reverse?: boolean; isolate?: boolean } = {}): Promise<void> {
+  async runHook(
+    hook: string,
+    arg?: unknown,
+    options: { reverse?: boolean; isolate?: boolean } = {},
+  ): Promise<void> {
     let done = this.hooksRun.get(hook);
     if (!done) this.hooksRun.set(hook, (done = new Set()));
     const list = options.reverse ? [...this.instantiated].reverse() : [...this.instantiated];
@@ -191,7 +195,10 @@ export class Container {
       } catch (error) {
         // Not marked done, so a retried init() runs this hook again.
         if (!options.isolate) throw error;
-        console.error(`[bunavel] ${hook} failed in ${(instance as object).constructor?.name ?? 'provider'}:`, error);
+        console.error(
+          `[bunavel] ${hook} failed in ${(instance as object).constructor?.name ?? 'provider'}:`,
+          error,
+        );
       }
       done.add(instance);
     }
@@ -212,7 +219,9 @@ export class Container {
     const type = isDynamicModule(entry) ? entry.module : entry;
     const staticOpts = getModuleOptions(type);
     if (!staticOpts && !isDynamicModule(entry)) {
-      throw new Error(`${type.name} is not a module. Did you forget @Module()? (path: ${[...path, type.name].join(' → ')})`);
+      throw new Error(
+        `${type.name} is not a module. Did you forget @Module()? (path: ${[...path, type.name].join(' → ')})`,
+      );
     }
     const dyn = isDynamicModule(entry) ? entry : undefined;
     const opts = {
@@ -241,17 +250,25 @@ export class Container {
 
     for (const e of opts.exports) {
       const value = await e;
-      if (isDynamicModule(value) || (typeof value === 'function' && getModuleOptions(value as Class))) {
+      if (
+        isDynamicModule(value) ||
+        (typeof value === 'function' && getModuleOptions(value as Class))
+      ) {
         const key = value as Class | DynamicModule;
         // A class export also matches an imported dynamic module of that class (exports: [ConfigModule]
         // after imports: [ConfigModule.forRoot()]).
         // Prefer this module's own imports, so a static registration of the same class
         // elsewhere can't shadow the dynamic instance this module actually imported.
         const exportedType = isDynamicModule(value) ? value.module : value;
-        const matches = ref.imports.filter((i) => (isDynamicModule(value) ? i === this.byKey.get(key) : i.type === exportedType));
+        const matches = ref.imports.filter((i) =>
+          isDynamicModule(value) ? i === this.byKey.get(key) : i.type === exportedType,
+        );
         const fallback = this.byKey.get(key);
         if (matches.length === 0 && fallback) matches.push(fallback);
-        if (matches.length === 0) throw new Error(`${ref.name} exports module ${tokenNameOf(value)} which it does not import`);
+        if (matches.length === 0)
+          throw new Error(
+            `${ref.name} exports module ${tokenNameOf(value)} which it does not import`,
+          );
         ref.exportedModules.push(...matches);
       } else {
         ref.exportedTokens.add(value as Token);
@@ -281,7 +298,11 @@ export class Container {
     // any factory, so having them ready avoids constructing a class twice (once
     // to discover the missing factory, once for real). The retry in resolveAsync
     // remains as a fallback for factory → class → factory chains.
-    const factories = this.modules.flatMap((m) => [...m.records.values()].filter((r) => typeof r.provider === 'object' && 'useFactory' in r.provider));
+    const factories = this.modules.flatMap((m) =>
+      [...m.records.values()].filter(
+        (r) => typeof r.provider === 'object' && 'useFactory' in r.provider,
+      ),
+    );
     const needsClass = (r: ProviderRecord) => {
       const p = r.provider as { inject?: Token[] };
       return (p.inject ?? []).some((dep) => {
@@ -325,7 +346,10 @@ export class Container {
         const deps: unknown[] = [];
         for (const dep of p.inject ?? []) {
           const depRecord = r.host.find(dep);
-          if (!depRecord) throw new Error(`Cannot resolve ${tokenName(dep)} (dependency of factory ${tokenName(r.token)}) in module ${r.host.name}`);
+          if (!depRecord)
+            throw new Error(
+              `Cannot resolve ${tokenName(dep)} (dependency of factory ${tokenName(r.token)}) in module ${r.host.name}`,
+            );
           deps.push(await this.resolveAsync(depRecord));
         }
         const factory = p.useFactory as (...args: unknown[]) => unknown;

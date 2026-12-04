@@ -1,6 +1,15 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { S3Client } from 'bun';
-import { Bunavel, Controller, Get, Module, NotFoundException, Test, inject, type Ctx } from 'bunavel';
+import {
+  Bunavel,
+  Controller,
+  Get,
+  Module,
+  NotFoundException,
+  Test,
+  inject,
+  type Ctx,
+} from 'bunavel';
 import { MemoryDisk, S3Disk, Storage, StorageModule, type Disk } from 'bunavel/storage';
 
 /*
@@ -14,7 +23,8 @@ import { MemoryDisk, S3Disk, Storage, StorageModule, type Disk } from 'bunavel/s
  * TEST_S3_REGION defaults to us-east-1. Keys are written under a unique prefix and deleted afterwards.
  */
 const S3_ENDPOINT = process.env.TEST_S3_ENDPOINT;
-if (process.env.TEST_REQUIRE_SERVICES && !S3_ENDPOINT) throw new Error('TEST_S3_ENDPOINT is required when TEST_REQUIRE_SERVICES is set');
+if (process.env.TEST_REQUIRE_SERVICES && !S3_ENDPOINT)
+  throw new Error('TEST_S3_ENDPOINT is required when TEST_REQUIRE_SERVICES is set');
 const s3Options = {
   endpoint: S3_ENDPOINT,
   bucket: process.env.TEST_S3_BUCKET ?? 'bunavel-test',
@@ -34,8 +44,13 @@ function diskSuite(make: () => Disk, root: string) {
     expect(await disk.bytes(k('hello.txt'))).toEqual(new TextEncoder().encode('hello'));
     expect(await new Response(disk.stream(k('hello.txt'))).text()).toBe('hello');
 
-    await disk.write(k('data.json'), JSON.stringify({ id: 1, tags: ['a'] }), { type: 'application/json' });
-    expect(await disk.json<{ id: number; tags: string[] }>(k('data.json'))).toEqual({ id: 1, tags: ['a'] });
+    await disk.write(k('data.json'), JSON.stringify({ id: 1, tags: ['a'] }), {
+      type: 'application/json',
+    });
+    expect(await disk.json<{ id: number; tags: string[] }>(k('data.json'))).toEqual({
+      id: 1,
+      tags: ['a'],
+    });
 
     await disk.write(k('blob.bin'), new Blob([new Uint8Array([1, 2, 3])]));
     expect(await disk.bytes(k('blob.bin'))).toEqual(new Uint8Array([1, 2, 3]));
@@ -61,7 +76,11 @@ function diskSuite(make: () => Disk, root: string) {
 
   test('missing keys reject with code NoSuchKey', async () => {
     const disk = make();
-    for (const read of [() => disk.text(k('missing')), () => disk.bytes(k('missing')), () => disk.stat(k('missing'))]) {
+    for (const read of [
+      () => disk.text(k('missing')),
+      () => disk.bytes(k('missing')),
+      () => disk.stat(k('missing')),
+    ]) {
       const error = (await read().catch((e: unknown) => e)) as { code?: string };
       expect(error.code).toBe('NoSuchKey');
     }
@@ -69,10 +88,13 @@ function diskSuite(make: () => Disk, root: string) {
 
   test('list by prefix, with delimiter and pagination', async () => {
     const disk = make();
-    for (const key of ['list/a.txt', 'list/b.txt', 'list/sub/c.txt', 'list/sub/d.txt', 'other.txt']) await disk.write(k(key), 'x');
+    for (const key of ['list/a.txt', 'list/b.txt', 'list/sub/c.txt', 'list/sub/d.txt', 'other.txt'])
+      await disk.write(k(key), 'x');
 
     const all = await disk.list(k('list/'));
-    expect(all.contents?.map((c) => c.key)).toEqual(['list/a.txt', 'list/b.txt', 'list/sub/c.txt', 'list/sub/d.txt'].map(k));
+    expect(all.contents?.map((c) => c.key)).toEqual(
+      ['list/a.txt', 'list/b.txt', 'list/sub/c.txt', 'list/sub/d.txt'].map(k),
+    );
     expect(all.contents?.[0]?.size).toBe(1);
 
     const tree = await disk.list({ prefix: k('list/'), delimiter: '/' });
@@ -82,7 +104,11 @@ function diskSuite(make: () => Disk, root: string) {
     const page1 = await disk.list({ prefix: k('list/'), maxKeys: 3 });
     expect(page1.isTruncated).toBe(true);
     expect(page1.contents).toHaveLength(3);
-    const page2 = await disk.list({ prefix: k('list/'), maxKeys: 3, continuationToken: page1.nextContinuationToken });
+    const page2 = await disk.list({
+      prefix: k('list/'),
+      maxKeys: 3,
+      continuationToken: page1.nextContinuationToken,
+    });
     expect(page2.isTruncated).toBe(false);
     expect(page2.contents?.map((c) => c.key)).toEqual([k('list/sub/d.txt')]);
   });
@@ -109,7 +135,9 @@ function diskSuite(make: () => Disk, root: string) {
   test('list prefixes get the same leading-slash handling as keys', async () => {
     const disk = make();
     await disk.write(`/${k('slash/a.txt')}`, 'x');
-    expect((await disk.list(`/${k('slash/')}`)).contents?.map((c) => c.key)).toEqual([k('slash/a.txt')]);
+    expect((await disk.list(`/${k('slash/')}`)).contents?.map((c) => c.key)).toEqual([
+      k('slash/a.txt'),
+    ]);
   });
 
   test('an explicit type is stored the way Bun sends it', async () => {
@@ -130,7 +158,18 @@ function diskSuite(make: () => Disk, root: string) {
       await disk.write('/lead.txt', 'lead');
       expect(await disk.text('lead.txt')).toBe('lead');
     }
-    for (const bad of ['', '/', '../x', `${k('a')}/../b`, './x', 's3://other/k', '/s3://other/k', 's3:\\\\other\\k', 'https://private/x', 'x://private/x']) {
+    for (const bad of [
+      '',
+      '/',
+      '../x',
+      `${k('a')}/../b`,
+      './x',
+      's3://other/k',
+      '/s3://other/k',
+      's3:\\\\other\\k',
+      'https://private/x',
+      'x://private/x',
+    ]) {
       await expect(disk.write(bad, 'x')).rejects.toThrow(TypeError);
       expect(() => disk.presign(bad)).toThrow(TypeError);
       expect(() => disk.stream(bad)).toThrow(TypeError);
@@ -151,7 +190,9 @@ describe('MemoryDisk', () => {
     const d = new MemoryDisk('bucket');
     await d.write('a b/c.txt', 'x');
     expect(d.size).toBe(1);
-    expect(d.presign('a b/c.txt', { method: 'PUT' })).toBe('memory://bucket/a%20b/c.txt?X-Amz-Expires=86400&method=PUT');
+    expect(d.presign('a b/c.txt', { method: 'PUT' })).toBe(
+      'memory://bucket/a%20b/c.txt?X-Amz-Expires=86400&method=PUT',
+    );
     d.clear();
     expect(d.size).toBe(0);
   });
@@ -161,9 +202,17 @@ describe('MemoryDisk', () => {
     for (const key of ['a/1', 'a/2', 'b/1', 'c']) await d.write(key, 'x');
     const p1 = await d.list({ delimiter: '/', maxKeys: 1 });
     expect(p1.commonPrefixes).toEqual([{ prefix: 'a/' }]);
-    const p2 = await d.list({ delimiter: '/', maxKeys: 1, continuationToken: p1.nextContinuationToken });
+    const p2 = await d.list({
+      delimiter: '/',
+      maxKeys: 1,
+      continuationToken: p1.nextContinuationToken,
+    });
     expect(p2.commonPrefixes).toEqual([{ prefix: 'b/' }]);
-    const p3 = await d.list({ delimiter: '/', maxKeys: 5, continuationToken: p2.nextContinuationToken });
+    const p3 = await d.list({
+      delimiter: '/',
+      maxKeys: 5,
+      continuationToken: p2.nextContinuationToken,
+    });
     expect(p3.contents?.map((c) => c.key)).toEqual(['c']);
     expect(p3.isTruncated).toBe(false);
   });
@@ -174,8 +223,16 @@ describe('MemoryDisk', () => {
     const seen: string[] = [];
     let token: string | undefined;
     for (;;) {
-      const page = await d.list({ prefix: 'd-', delimiter: '-', maxKeys: 1, continuationToken: token });
-      seen.push(...(page.contents ?? []).map((c) => c.key), ...(page.commonPrefixes ?? []).map((c) => c.prefix));
+      const page = await d.list({
+        prefix: 'd-',
+        delimiter: '-',
+        maxKeys: 1,
+        continuationToken: token,
+      });
+      seen.push(
+        ...(page.contents ?? []).map((c) => c.key),
+        ...(page.commonPrefixes ?? []).map((c) => c.prefix),
+      );
       if (!page.isTruncated) break;
       token = page.nextContinuationToken;
     }
@@ -224,7 +281,9 @@ describe('StorageModule', () => {
     const storage = new Storage({ disks: { scratch: new MemoryDisk() } });
     expect(() => storage.file('x')).toThrow(/disk "scratch"/);
     const shared = new MemoryDisk();
-    expect(() => new Storage({ disks: { a: shared, b: shared }, default: 'b' }).file('x')).toThrow(/disk "b"/);
+    expect(() => new Storage({ disks: { a: shared, b: shared }, default: 'b' }).file('x')).toThrow(
+      /disk "b"/,
+    );
   });
 
   test('forRoot() with no options uses Bun.s3 (env defaults)', async () => {
@@ -240,14 +299,25 @@ describe('StorageModule', () => {
   });
 
   test('forRoot(s3Options) builds one S3 disk; file() returns the native S3File lazily', async () => {
-    @Module({ imports: [StorageModule.forRoot({ bucket: 'b', endpoint: 'http://127.0.0.1:1', accessKeyId: 'k', secretAccessKey: 's' })] })
+    @Module({
+      imports: [
+        StorageModule.forRoot({
+          bucket: 'b',
+          endpoint: 'http://127.0.0.1:1',
+          accessKeyId: 'k',
+          secretAccessKey: 's',
+        }),
+      ],
+    })
     class M {}
     const app = await Bunavel.create(M);
     const storage = app.get(Storage);
     const file = storage.file('avatars/1.png');
     expect(file.name).toBe('avatars/1.png');
     // Presigning is local: no request is made.
-    expect(storage.presign('avatars/1.png', { expiresIn: 30 })).toStartWith('http://127.0.0.1:1/b/avatars/1.png?');
+    expect(storage.presign('avatars/1.png', { expiresIn: 30 })).toStartWith(
+      'http://127.0.0.1:1/b/avatars/1.png?',
+    );
     await app.close();
   });
 
@@ -288,8 +358,12 @@ describe('StorageModule', () => {
   test('a single disk not named default becomes the default; several need `default`', () => {
     const only = new MemoryDisk();
     expect(new Storage({ disks: { local: only } }).disk()).toBe(only);
-    expect(() => new Storage({ disks: { a: new MemoryDisk(), b: new MemoryDisk() } })).toThrow(/none named "default"/);
-    expect(() => new Storage({ disks: { a: new MemoryDisk() }, default: 'b' })).toThrow(/default disk "b"/);
+    expect(() => new Storage({ disks: { a: new MemoryDisk(), b: new MemoryDisk() } })).toThrow(
+      /none named "default"/,
+    );
+    expect(() => new Storage({ disks: { a: new MemoryDisk() }, default: 'b' })).toThrow(
+      /default disk "b"/,
+    );
     expect(() => new Storage({ disks: {} })).toThrow(/empty/);
   });
 
@@ -301,7 +375,13 @@ describe('StorageModule', () => {
     @Module({ providers: [StorageConfig], exports: [StorageConfig] })
     class ConfigM {}
     @Module({
-      imports: [StorageModule.forRootAsync({ imports: [ConfigM], inject: [StorageConfig], useFactory: (c: StorageConfig) => ({ disks: { default: c.disk } }) })],
+      imports: [
+        StorageModule.forRootAsync({
+          imports: [ConfigM],
+          inject: [StorageConfig],
+          useFactory: (c: StorageConfig) => ({ disks: { default: c.disk } }),
+        }),
+      ],
     })
     class M {}
     const app = await Bunavel.create(M);
@@ -321,7 +401,10 @@ describe('StorageModule', () => {
         return new Response(this.storage.stream(ctx.params.key));
       }
     }
-    @Module({ imports: [StorageModule.forRoot({ bucket: 'prod' })], controllers: [FilesController] })
+    @Module({
+      imports: [StorageModule.forRoot({ bucket: 'prod' })],
+      controllers: [FilesController],
+    })
     class AppModule {}
 
     const fake = new MemoryDisk();

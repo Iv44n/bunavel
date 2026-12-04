@@ -1,9 +1,31 @@
-import { inject, Injectable, InjectionToken, Module, type DynamicModule, type ModuleImport, type Token } from '@bunavel/core';
-import { Context, ForbiddenException, UnauthorizedException, UseGuards, type CanActivate, type Register, type RequestContext, type User } from '@bunavel/http';
+import {
+  inject,
+  Injectable,
+  InjectionToken,
+  Module,
+  type DynamicModule,
+  type ModuleImport,
+  type Token,
+} from '@bunavel/core';
+import {
+  Context,
+  ForbiddenException,
+  UnauthorizedException,
+  UseGuards,
+  type CanActivate,
+  type Register,
+  type RequestContext,
+  type User,
+} from '@bunavel/http';
 import { AuthModule, type AuthModuleOptions } from './auth.module';
 import { Authenticator, resolveUser } from './authenticator';
 
-type PermissionBody = { permissions: Record<string, string[]>; organizationId?: string; userId?: string; role?: string };
+type PermissionBody = {
+  permissions: Record<string, string[]>;
+  organizationId?: string;
+  userId?: string;
+  role?: string;
+};
 
 /**
  * The slice of a Better Auth instance bunavel uses. Structural, so
@@ -41,8 +63,12 @@ export interface BetterAuthLike {
  * Better Auth itself accepts any strings here; registering catches typos at compile time.
  */
 type PermissionsOf<S> = { [K in keyof S]?: S[K] extends readonly (infer A)[] ? A[] : never };
-export type OrgPermissions = Register extends { permissions: infer S } ? PermissionsOf<S> : Record<string, string[]>;
-export type AdminPermissions = Register extends { adminPermissions: infer S } ? PermissionsOf<S> : Record<string, string[]>;
+export type OrgPermissions = Register extends { permissions: infer S }
+  ? PermissionsOf<S>
+  : Record<string, string[]>;
+export type AdminPermissions = Register extends { adminPermissions: infer S }
+  ? PermissionsOf<S>
+  : Record<string, string[]>;
 export type BetterAuthSession = Register extends { session: infer S } ? S : unknown;
 
 // ---------------------------------------------------------------- authentication
@@ -67,7 +93,9 @@ export function betterAuth(auth: BetterAuthLike): AuthModuleOptions {
       let headers: Headers | null;
       let result: { user: unknown; session: unknown } | null;
       try {
-        ({ headers, response: result } = asSessionResult(await auth.api.getSession({ headers: ctx.headers, returnHeaders: true })));
+        ({ headers, response: result } = asSessionResult(
+          await auth.api.getSession({ headers: ctx.headers, returnHeaders: true }),
+        ));
       } catch (error) {
         // Better Auth throws UNAUTHORIZED when a session vanished mid-refresh: that's anonymous, not a 500.
         if (hasStatus(error, 'UNAUTHORIZED')) return null;
@@ -108,14 +136,24 @@ class BetterAuthInstanceModule {}
 @Module({})
 export class BetterAuthModule {
   static forRoot(options: { auth: BetterAuthLike }): DynamicModule {
-    return BetterAuthModule.build({ module: BetterAuthInstanceModule, providers: [{ provide: BETTER_AUTH, useValue: options.auth }], exports: [BETTER_AUTH] });
+    return BetterAuthModule.build({
+      module: BetterAuthInstanceModule,
+      providers: [{ provide: BETTER_AUTH, useValue: options.auth }],
+      exports: [BETTER_AUTH],
+    });
   }
 
-  static forRootAsync(options: { imports?: ModuleImport[]; inject?: Token[]; useFactory: (...deps: never[]) => BetterAuthLike | Promise<BetterAuthLike> }): DynamicModule {
+  static forRootAsync(options: {
+    imports?: ModuleImport[];
+    inject?: Token[];
+    useFactory: (...deps: never[]) => BetterAuthLike | Promise<BetterAuthLike>;
+  }): DynamicModule {
     return BetterAuthModule.build({
       module: BetterAuthInstanceModule,
       imports: options.imports ?? [],
-      providers: [{ provide: BETTER_AUTH, useFactory: options.useFactory, inject: options.inject ?? [] }],
+      providers: [
+        { provide: BETTER_AUTH, useFactory: options.useFactory, inject: options.inject ?? [] },
+      ],
       exports: [BETTER_AUTH],
     });
   }
@@ -124,7 +162,14 @@ export class BetterAuthModule {
     return {
       module: BetterAuthModule,
       global: true,
-      imports: [instance, AuthModule.forRootAsync({ imports: [instance], inject: [BETTER_AUTH], useFactory: (auth: BetterAuthLike) => betterAuth(auth) })],
+      imports: [
+        instance,
+        AuthModule.forRootAsync({
+          imports: [instance],
+          inject: [BETTER_AUTH],
+          useFactory: (auth: BetterAuthLike) => betterAuth(auth),
+        }),
+      ],
       providers: [BetterAuthPermissions],
       exports: [BETTER_AUTH, BetterAuthPermissions],
     };
@@ -154,11 +199,16 @@ export class BetterAuthPermissions {
    * in the given organization (default: the session's active organization)?
    * Not a member, or no active organization → false.
    */
-  async has(subject: Subject, permissions: OrgPermissions, options: { organizationId?: string } = {}): Promise<boolean> {
+  async has(
+    subject: Subject,
+    permissions: OrgPermissions,
+    options: { organizationId?: string } = {},
+  ): Promise<boolean> {
     const ctx = await this.requestOf(subject);
     if (!ctx) return false;
     const check = this.auth.api.hasPermission;
-    if (!check) throw new Error('BetterAuthPermissions.has() needs the Better Auth organization plugin');
+    if (!check)
+      throw new Error('BetterAuthPermissions.has() needs the Better Auth organization plugin');
     const body: PermissionBody = { permissions: permissions as Record<string, string[]> };
     if ('organizationId' in options) {
       // Better Auth treats a falsy id as "use the active organization": an explicit
@@ -177,13 +227,16 @@ export class BetterAuthPermissions {
     const ctx = await this.requestOf(subject);
     if (!ctx) return false;
     const check = this.auth.api.userHasPermission;
-    if (!check) throw new Error('BetterAuthPermissions.hasAdmin() needs the Better Auth admin plugin');
+    if (!check)
+      throw new Error('BetterAuthPermissions.hasAdmin() needs the Better Auth admin plugin');
     return this.ask(() => check({ headers: ctx.headers, body: { permissions } as never }));
   }
 
   private async requestOf(subject: Subject): Promise<RequestContext | undefined> {
-    if (isRequestContext(subject)) return (await resolveUser(subject, this.authenticator)) === undefined ? undefined : subject;
-    const ctx = typeof subject === 'object' && subject !== null ? requestOfUser.get(subject) : undefined;
+    if (isRequestContext(subject))
+      return (await resolveUser(subject, this.authenticator)) === undefined ? undefined : subject;
+    const ctx =
+      typeof subject === 'object' && subject !== null ? requestOfUser.get(subject) : undefined;
     // Fail loudly: without its request there is no session to check against.
     if (!ctx) {
       throw new Error(
@@ -198,12 +251,18 @@ export class BetterAuthPermissions {
     try {
       const result = await call();
       // Anything but an explicit { success: true } is a no.
-      return typeof result === 'object' && result !== null && 'success' in result && result.success === true;
+      return (
+        typeof result === 'object' &&
+        result !== null &&
+        'success' in result &&
+        result.success === true
+      );
     } catch (error) {
       // Better Auth reports these denials as errors; they mean "no". Anything else
       // (e.g. a BAD_REQUEST from a malformed permissions body) is a bug and surfaces.
       if (hasStatus(error, 'UNAUTHORIZED') || hasStatus(error, 'FORBIDDEN')) return false;
-      if (hasStatus(error, 'BAD_REQUEST') && codeOf(error) === 'NO_ACTIVE_ORGANIZATION') return false;
+      if (hasStatus(error, 'BAD_REQUEST') && codeOf(error) === 'NO_ACTIVE_ORGANIZATION')
+        return false;
       throw error;
     }
   }
@@ -217,7 +276,8 @@ abstract class PermissionGuard implements CanActivate {
   protected abstract check(ctx: Context): Promise<boolean>;
 
   async canActivate(ctx: Context): Promise<boolean> {
-    if ((await resolveUser(ctx, this.authenticator)) === undefined) throw new UnauthorizedException();
+    if ((await resolveUser(ctx, this.authenticator)) === undefined)
+      throw new UnauthorizedException();
     if (!(await this.check(ctx))) throw new ForbiddenException('Missing permission');
     return true;
   }
@@ -230,7 +290,12 @@ abstract class PermissionGuard implements CanActivate {
  *   @HasPermission({ project: ['delete'] })
  *   @HasPermission({ project: ['create'] }, { organizationId: (ctx) => ctx.params.orgId })
  */
-export function HasPermission(permissions: OrgPermissions, options: { organizationId?: (ctx: Context) => string | undefined | Promise<string | undefined> } = {}) {
+export function HasPermission(
+  permissions: OrgPermissions,
+  options: {
+    organizationId?: (ctx: Context) => string | undefined | Promise<string | undefined>;
+  } = {},
+) {
   const guard = class extends PermissionGuard {
     protected async check(ctx: Context) {
       if (!options.organizationId) return this.permissions.has(ctx, permissions);
@@ -252,18 +317,30 @@ export function HasAdminPermission(permissions: AdminPermissions) {
       return this.permissions.hasAdmin(ctx, permissions);
     }
   };
-  Object.defineProperty(guard, 'name', { value: `HasAdminPermission(${JSON.stringify(permissions)})` });
+  Object.defineProperty(guard, 'name', {
+    value: `HasAdminPermission(${JSON.stringify(permissions)})`,
+  });
   return UseGuards(guard);
 }
 
 // ---------------------------------------------------------------- helpers
 
 /** Narrow getSession({ returnHeaders: true }) → { headers, response: { user, session } | null }. */
-function asSessionResult(value: unknown): { headers: Headers | null; response: { user: unknown; session: unknown } | null } {
-  if (typeof value !== 'object' || value === null || !('response' in value)) throw new Error('Unexpected Better Auth getSession() result');
+function asSessionResult(value: unknown): {
+  headers: Headers | null;
+  response: { user: unknown; session: unknown } | null;
+} {
+  if (typeof value !== 'object' || value === null || !('response' in value))
+    throw new Error('Unexpected Better Auth getSession() result');
   const headers = 'headers' in value && value.headers instanceof Headers ? value.headers : null;
   const response = value.response;
-  if (typeof response === 'object' && response !== null && 'user' in response && 'session' in response) return { headers, response };
+  if (
+    typeof response === 'object' &&
+    response !== null &&
+    'user' in response &&
+    'session' in response
+  )
+    return { headers, response };
   return { headers, response: null };
 }
 
@@ -271,11 +348,16 @@ function isRequestContext(value: unknown): value is RequestContext {
   return value instanceof Context;
 }
 
-const STATUS_CODES: Record<string, number> = { BAD_REQUEST: 400, UNAUTHORIZED: 401, FORBIDDEN: 403 };
+const STATUS_CODES: Record<string, number> = {
+  BAD_REQUEST: 400,
+  UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
+};
 
 function hasStatus(error: unknown, status: string): boolean {
   if (typeof error !== 'object' || error === null) return false;
-  if ('status' in error && (error.status === status || error.status === STATUS_CODES[status])) return true;
+  if ('status' in error && (error.status === status || error.status === STATUS_CODES[status]))
+    return true;
   return 'statusCode' in error && error.statusCode === STATUS_CODES[status];
 }
 
@@ -283,7 +365,12 @@ function hasStatus(error: unknown, status: string): boolean {
 function codeOf(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null || !('body' in error)) return undefined;
   const body = error.body;
-  return typeof body === 'object' && body !== null && 'code' in body && typeof body.code === 'string' ? body.code : undefined;
+  return typeof body === 'object' &&
+    body !== null &&
+    'code' in body &&
+    typeof body.code === 'string'
+    ? body.code
+    : undefined;
 }
 
 /**
@@ -302,6 +389,9 @@ function parseSetCookie(line: string): Bun.Cookie {
 }
 
 function basePathOf(options: unknown): string {
-  const basePath = typeof options === 'object' && options !== null && 'basePath' in options ? options.basePath : undefined;
+  const basePath =
+    typeof options === 'object' && options !== null && 'basePath' in options
+      ? options.basePath
+      : undefined;
   return typeof basePath === 'string' && basePath !== '' ? basePath : '/api/auth';
 }

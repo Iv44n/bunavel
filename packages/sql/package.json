@@ -2,15 +2,15 @@
   "name": "@bunavel/sql",
   "version": "0.0.1",
   "description": "SqlModule on Bun's native SQL client.",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },
-  "license": "MIT",
-  "peerDependencies": {
-    "@bunavel/core": "workspace:^"
-  },
   "devDependencies": {
     "@bunavel/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^"
   }
 }

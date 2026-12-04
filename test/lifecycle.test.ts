@@ -41,7 +41,9 @@ function open(url: URL): Promise<WebSocket> {
 }
 
 function nextMessage(ws: WebSocket): Promise<{ event: string; data: unknown }> {
-  return new Promise((r) => ws.addEventListener('message', (e) => r(JSON.parse(String(e.data))), { once: true }));
+  return new Promise((r) =>
+    ws.addEventListener('message', (e) => r(JSON.parse(String(e.data))), { once: true }),
+  );
 }
 
 @WebSocketGateway('/ws')
@@ -167,14 +169,25 @@ describe('DI', () => {
     @Module({})
     class ConfigModule {
       static forRoot(): DynamicModule {
-        return { module: ConfigModule, global: true, providers: [{ provide: CFG, useFactory: async () => ({ url: 'x' }) }], exports: [CFG] };
+        return {
+          module: ConfigModule,
+          global: true,
+          providers: [{ provide: CFG, useFactory: async () => ({ url: 'x' }) }],
+          exports: [CFG],
+        };
       }
     }
     class Settings {
       url = inject(CFG).url;
     }
     const CONN = new InjectionToken<string>('CONN');
-    @Module({ providers: [Settings, { provide: CONN, useFactory: (s: Settings) => `conn:${s.url}`, inject: [Settings] }], exports: [CONN] })
+    @Module({
+      providers: [
+        Settings,
+        { provide: CONN, useFactory: (s: Settings) => `conn:${s.url}`, inject: [Settings] },
+      ],
+      exports: [CONN],
+    })
     class DbModule {}
     // DbModule before ConfigModule used to fail with "factory has not been resolved yet".
     @Module({ imports: [DbModule, ConfigModule.forRoot()] })
@@ -376,7 +389,7 @@ describe('second review fixes', () => {
     expect(calls).toEqual(['jobs.destroy', 'jobs.before', 'conn.shutdown']);
   });
 
-  test('a per-gateway limit above Bun\'s 16 MB default reaches Bun', async () => {
+  test("a per-gateway limit above Bun's 16 MB default reaches Bun", async () => {
     @WebSocketGateway('/big', { maxPayloadLength: 32 * 1024 * 1024 })
     class Big {
       @SubscribeMessage('len')
@@ -428,7 +441,12 @@ describe('second review fixes', () => {
     @Module({})
     class ConfigModule {
       static forRoot(): DynamicModule {
-        return { module: ConfigModule, global: true, providers: [{ provide: CFG, useFactory: async () => ({ url: 'x' }) }], exports: [CFG] };
+        return {
+          module: ConfigModule,
+          global: true,
+          providers: [{ provide: CFG, useFactory: async () => ({ url: 'x' }) }],
+          exports: [CFG],
+        };
       }
     }
     class Settings {
@@ -438,7 +456,13 @@ describe('second review fixes', () => {
       url = inject(CFG).url;
     }
     const CONN = new InjectionToken<string>('CONN');
-    @Module({ providers: [Settings, { provide: CONN, useFactory: (s: Settings) => s.url, inject: [Settings] }], exports: [CONN] })
+    @Module({
+      providers: [
+        Settings,
+        { provide: CONN, useFactory: (s: Settings) => s.url, inject: [Settings] },
+      ],
+      exports: [CONN],
+    })
     class DbModule {}
     @Module({ imports: [DbModule, ConfigModule.forRoot()] })
     class M {}
@@ -544,6 +568,8 @@ describe('third review fixes', () => {
 
   test('invalid maxPayloadLength fails at decoration time', () => {
     expect(() => WebSocketGateway('/x', { maxPayloadLength: 0 })).toThrow(/positive integer/);
-    expect(() => WebSocketGateway('/x', { maxPayloadLength: Number.NaN })).toThrow(/positive integer/);
+    expect(() => WebSocketGateway('/x', { maxPayloadLength: Number.NaN })).toThrow(
+      /positive integer/,
+    );
   });
 });

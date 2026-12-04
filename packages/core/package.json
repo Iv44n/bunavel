@@ -2,10 +2,10 @@
   "name": "@bunavel/core",
   "version": "0.0.1",
   "description": "DI container, modules and metadata for bunavel.",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./internal": "./src/internal.ts"
-  },
-  "license": "MIT"
+  }
 }

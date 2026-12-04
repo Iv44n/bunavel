@@ -36,7 +36,11 @@ export class Router {
   private readonly paths: CompiledPath[];
 
   constructor(routes: Routes) {
-    this.paths = Object.entries(routes).map(([path, methods]) => ({ path, methods, segments: parse(path) }));
+    this.paths = Object.entries(routes).map(([path, methods]) => ({
+      path,
+      methods,
+      segments: parse(path),
+    }));
   }
 
   match(method: string, pathname: string): Match | undefined {
@@ -45,7 +49,8 @@ export class Router {
     for (const route of this.paths) {
       // Bun routes per method: a more specific path without this method must not
       // shadow a less specific one that has it (GET /users/me vs DELETE /users/:id).
-      const handler = route.methods[method as HttpMethod] ?? (method === 'HEAD' ? route.methods.GET : undefined);
+      const handler =
+        route.methods[method as HttpMethod] ?? (method === 'HEAD' ? route.methods.GET : undefined);
       if (!handler) continue;
       const result = matchPath(route.segments, parts);
       if (!result) continue;
@@ -59,10 +64,19 @@ function parse(path: string): Segment[] {
   return path
     .split('/')
     .slice(1)
-    .map((value) => (value === '*' ? { kind: WILDCARD, value } : value.startsWith(':') ? { kind: PARAM, value: value.slice(1) } : { kind: STATIC, value }));
+    .map((value) =>
+      value === '*'
+        ? { kind: WILDCARD, value }
+        : value.startsWith(':')
+          ? { kind: PARAM, value: value.slice(1) }
+          : { kind: STATIC, value },
+    );
 }
 
-function matchPath(segments: Segment[], parts: string[]): { params: Record<string, string>; rank: number[] } | undefined {
+function matchPath(
+  segments: Segment[],
+  parts: string[],
+): { params: Record<string, string>; rank: number[] } | undefined {
   const params: Record<string, string> = {};
   const rank: number[] = [];
   for (let i = 0; i < segments.length; i++) {
@@ -131,7 +145,7 @@ const INVALID = -1;
 
 function decodeUtf8(bytes: number[]): string {
   let out = '';
-  for (let i = 0; i < bytes.length; ) {
+  for (let i = 0; i < bytes.length;) {
     const lead = bytes[i]!;
     if (lead >= 0 && lead < 0x80) {
       out += String.fromCharCode(lead);
@@ -139,7 +153,14 @@ function decodeUtf8(bytes: number[]): string {
       continue;
     }
     // Sequence length from the lead byte; anything else (continuation byte, 0xF8+, a bad escape) is one U+FFFD.
-    const len = lead >= 0xc0 && lead < 0xe0 ? 2 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xf0 && lead < 0xf8 ? 4 : 1;
+    const len =
+      lead >= 0xc0 && lead < 0xe0
+        ? 2
+        : lead >= 0xe0 && lead < 0xf0
+          ? 3
+          : lead >= 0xf0 && lead < 0xf8
+            ? 4
+            : 1;
     let cp = len === 2 ? lead & 0x1f : len === 3 ? lead & 0x0f : lead & 0x07;
     let n = 1;
     while (n < len && i + n < bytes.length && bytes[i + n]! >= 0x80 && bytes[i + n]! < 0xc0) {
@@ -147,7 +168,8 @@ function decodeUtf8(bytes: number[]): string {
       n++;
     }
     const min = len === 2 ? 0x80 : len === 3 ? 0x800 : 0x10000;
-    const valid = len > 1 && n === len && cp >= min && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
+    const valid =
+      len > 1 && n === len && cp >= min && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
     out += valid ? String.fromCodePoint(cp) : '\ufffd';
     i += n;
   }

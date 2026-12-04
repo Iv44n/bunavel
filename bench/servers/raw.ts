@@ -1,7 +1,17 @@
 // Baseline: hand-written Bun.serve with native routes. Nothing can beat this.
-import { CreateUser, DomainError, Order, OrderQuery, PORT, PROJECTS, canViewProject, userFromAuthorization } from './schema';
+import {
+  CreateUser,
+  DomainError,
+  Order,
+  OrderQuery,
+  PORT,
+  PROJECTS,
+  canViewProject,
+  userFromAuthorization,
+} from './schema';
 
-const unauthorized = () => Response.json({ statusCode: 401, message: 'Unauthorized' }, { status: 401 });
+const unauthorized = () =>
+  Response.json({ statusCode: 401, message: 'Unauthorized' }, { status: 401 });
 const versioned = { 'x-api-version': '1' };
 
 Bun.serve({
@@ -28,7 +38,8 @@ Bun.serve({
         const user = userFromAuthorization(req.headers.get('authorization'));
         if (!user) return unauthorized();
         const project = PROJECTS.get(req.params.id);
-        if (!canViewProject(user, project)) return Response.json({ statusCode: 403, message: 'Forbidden' }, { status: 403 });
+        if (!canViewProject(user, project))
+          return Response.json({ statusCode: 403, message: 'Forbidden' }, { status: 403 });
         return Response.json(project, { headers: versioned });
       },
     },
@@ -42,7 +53,10 @@ Bun.serve({
         if (!b.success) return Response.json({ issues: b.error.issues }, { status: 400 });
         return Response.json(
           { id: 1, dryRun: q.data.dryRun === 'true', ...b.data },
-          { status: 201, headers: { ...versioned, 'set-cookie': 'last_order=1; Path=/; HttpOnly; SameSite=Lax' } },
+          {
+            status: 201,
+            headers: { ...versioned, 'set-cookie': 'last_order=1; Path=/; HttpOnly; SameSite=Lax' },
+          },
         );
       },
     },
@@ -51,7 +65,11 @@ Bun.serve({
         try {
           throw new DomainError('sku-1 is out of stock');
         } catch (error) {
-          if (error instanceof DomainError) return Response.json({ statusCode: 422, code: error.code, message: error.message }, { status: 422 });
+          if (error instanceof DomainError)
+            return Response.json(
+              { statusCode: 422, code: error.code, message: error.message },
+              { status: 422 },
+            );
           throw error;
         }
       },

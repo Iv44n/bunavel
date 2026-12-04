@@ -104,7 +104,10 @@ class EchoController {
 @WebSocketGateway('/ws')
 class Gateway {}
 
-@Module({ providers: [Users, Gateway], controllers: [UsersController, PrecedenceController, FilesController, EchoController] })
+@Module({
+  providers: [Users, Gateway],
+  controllers: [UsersController, PrecedenceController, FilesController, EchoController],
+})
 class AppModule {}
 
 const json = { 'content-type': 'application/json' };
@@ -139,7 +142,13 @@ describe('app.handle()', () => {
       for (const [method, path, init] of cases) {
         const real = await fetch(new URL(path, server.url), { ...init, method });
         const mine = await inProcess.handle(path, { ...init, method });
-        const shape = async (r: Response) => ({ path, method, status: r.status, body: await r.text(), setCookie: r.headers.getSetCookie() });
+        const shape = async (r: Response) => ({
+          path,
+          method,
+          status: r.status,
+          body: await r.text(),
+          setCookie: r.headers.getSetCookie(),
+        });
         expect(await shape(mine)).toEqual(await shape(real));
       }
     } finally {

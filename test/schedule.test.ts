@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Bunavel, Module, inject, type Application } from 'bunavel';
-import { Cron, Interval, ScheduleModule, SchedulerRegistry, Timeout, type ScheduleLogger } from 'bunavel/schedule';
+import {
+  Cron,
+  Interval,
+  ScheduleModule,
+  SchedulerRegistry,
+  Timeout,
+  type ScheduleLogger,
+} from 'bunavel/schedule';
 
 const sleep = (ms: number) => Bun.sleep(ms);
 
@@ -128,7 +135,9 @@ describe('decorated jobs', () => {
     expect(job.kind).toBe('cron');
     expect(job.active).toBe(true);
     const next = job.nextRun()!;
-    expect(next.getTime()).toBe(Bun.cron.parse('*/5 * * * *', Date.now(), { tz: 'UTC' })!.getTime());
+    expect(next.getTime()).toBe(
+      Bun.cron.parse('*/5 * * * *', Date.now(), { tz: 'UTC' })!.getTime(),
+    );
     expect(next.getUTCMinutes() % 5).toBe(0);
   });
 
@@ -142,7 +151,9 @@ describe('decorated jobs', () => {
 
     const app = await Bunavel.create(M);
     apps.push(app);
-    await expect(app.listen({ port: 0, reusePort: false })).rejects.toThrow(/Scheduled job "bad-job": Invalid cron expression/);
+    await expect(app.listen({ port: 0, reusePort: false })).rejects.toThrow(
+      /Scheduled job "bad-job": Invalid cron expression/,
+    );
   });
 
   test('duplicate job names are rejected', async () => {
@@ -159,7 +170,9 @@ describe('decorated jobs', () => {
 
     const app = await Bunavel.create(M);
     apps.push(app);
-    await expect(app.listen({ port: 0, reusePort: false })).rejects.toThrow(/named "dup" already exists/);
+    await expect(app.listen({ port: 0, reusePort: false })).rejects.toThrow(
+      /named "dup" already exists/,
+    );
   });
 
   test('decorated methods on controllers-less modules in imported modules are discovered', async () => {
@@ -227,8 +240,12 @@ describe('SchedulerRegistry', () => {
     const job = registry.addTimeout('manual', 1000, () => Promise.reject(new Error('nope')));
     await expect(job.run()).resolves.toBeUndefined();
     expect((job.lastError as Error).message).toBe('nope');
-    expect(() => registry.addInterval('zero', 0, () => {})).toThrow(/positive number of milliseconds/);
-    expect(() => registry.addCron('badcron', '61 * * * *', () => {})).toThrow(/Scheduled job "badcron"/);
+    expect(() => registry.addInterval('zero', 0, () => {})).toThrow(
+      /positive number of milliseconds/,
+    );
+    expect(() => registry.addCron('badcron', '61 * * * *', () => {})).toThrow(
+      /Scheduled job "badcron"/,
+    );
   });
 });
 
@@ -243,7 +260,10 @@ describe('shutdown', () => {
         events.push('end');
       }
     }
-    @Module({ imports: [ScheduleModule.forRoot({ logger: captureLogger().logger })], providers: [Flusher] })
+    @Module({
+      imports: [ScheduleModule.forRoot({ logger: captureLogger().logger })],
+      providers: [Flusher],
+    })
     class M {}
     const app = await Bunavel.create(M);
     await app.listen({ port: 0, reusePort: false });
@@ -263,7 +283,10 @@ describe('shutdown', () => {
         await never;
       }
     }
-    @Module({ imports: [ScheduleModule.forRoot({ logger, shutdownTimeout: 30 })], providers: [Stuck] })
+    @Module({
+      imports: [ScheduleModule.forRoot({ logger, shutdownTimeout: 30 })],
+      providers: [Stuck],
+    })
     class M {}
     const app = await Bunavel.create(M);
     await app.listen({ port: 0, reusePort: false });
@@ -271,7 +294,9 @@ describe('shutdown', () => {
     const started = performance.now();
     await app.close();
     expect(performance.now() - started).toBeLessThan(500);
-    expect(warnings.some((w) => w.includes('timed out after 30ms') && w.includes('stuck'))).toBe(true);
+    expect(warnings.some((w) => w.includes('timed out after 30ms') && w.includes('stuck'))).toBe(
+      true,
+    );
     release();
   });
 });

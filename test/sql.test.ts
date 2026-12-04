@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { Sql, SqlModule } from 'bunavel/sql';
 
 const PG_URL = process.env.TEST_PG_URL;
-if (process.env.TEST_REQUIRE_SERVICES && !PG_URL) throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
+if (process.env.TEST_REQUIRE_SERVICES && !PG_URL)
+  throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
 
 class TodoRepo {
   private readonly sql = inject(Sql);
@@ -21,7 +22,10 @@ class TodoRepo {
 
 describe('SqlModule (sqlite :memory:)', () => {
   test('injects Bun.sql, runs queries and transactions, closes on shutdown', async () => {
-    @Module({ imports: [SqlModule.forRoot({ adapter: 'sqlite', filename: ':memory:' })], providers: [TodoRepo] })
+    @Module({
+      imports: [SqlModule.forRoot({ adapter: 'sqlite', filename: ':memory:' })],
+      providers: [TodoRepo],
+    })
     class M {}
     const app = await Bunavel.create(M);
     const repo = app.get(TodoRepo);
@@ -37,7 +41,10 @@ describe('SqlModule (sqlite :memory:)', () => {
     ).rejects.toThrow('abort');
     expect(await repo.all()).toEqual([{ id: 1, title: 'write tests' }]);
 
-    expect(await app.get(SqlModule.manager()).check()).toMatchObject({ name: 'default', status: 'up' });
+    expect(await app.get(SqlModule.manager()).check()).toMatchObject({
+      name: 'default',
+      status: 'up',
+    });
     await app.close();
     expect(await app.get(SqlModule.manager()).check()).toMatchObject({ status: 'down' });
   });
@@ -65,7 +72,13 @@ describe('SqlModule (sqlite :memory:)', () => {
     @Module({ providers: [DbConfig], exports: [DbConfig] })
     class ConfigM {}
     @Module({
-      imports: [SqlModule.forRootAsync({ imports: [ConfigM], inject: [DbConfig], useFactory: (c: DbConfig) => ({ adapter: 'sqlite', filename: c.filename }) })],
+      imports: [
+        SqlModule.forRootAsync({
+          imports: [ConfigM],
+          inject: [DbConfig],
+          useFactory: (c: DbConfig) => ({ adapter: 'sqlite', filename: c.filename }),
+        }),
+      ],
     })
     class M {}
     const app = await Bunavel.create(M);
@@ -77,7 +90,10 @@ describe('SqlModule (sqlite :memory:)', () => {
     @Module({
       imports: [
         SqlModule.forRoot({ adapter: 'sqlite', filename: ':memory:', closeTimeout: 2 }),
-        SqlModule.forRootAsync({ name: 'async', useFactory: async () => ({ adapter: 'sqlite', filename: ':memory:', closeTimeout: 9 }) }),
+        SqlModule.forRootAsync({
+          name: 'async',
+          useFactory: async () => ({ adapter: 'sqlite', filename: ':memory:', closeTimeout: 9 }),
+        }),
         SqlModule.forRoot({ name: 'defaulted', adapter: 'sqlite', filename: ':memory:' }),
       ],
     })
@@ -90,7 +106,14 @@ describe('SqlModule (sqlite :memory:)', () => {
   });
 
   test('a bad connection fails at boot with a clear error', async () => {
-    @Module({ imports: [SqlModule.forRoot({ url: 'postgres://nobody:wrong@127.0.0.1:1/none', connectionTimeout: 1 })] })
+    @Module({
+      imports: [
+        SqlModule.forRoot({
+          url: 'postgres://nobody:wrong@127.0.0.1:1/none',
+          connectionTimeout: 1,
+        }),
+      ],
+    })
     class M {}
     await expect(Bunavel.create(M)).rejects.toThrow(/SqlModule: could not connect/);
   });
@@ -105,7 +128,8 @@ describe.skipIf(!PG_URL)('SqlModule (postgres via TEST_PG_URL)', () => {
 
     @Post('/', { body: CreateTodo })
     async create(ctx: Ctx<'/', { body: typeof CreateTodo }>) {
-      const [row] = await this.sql`insert into bunavel_todos ${this.sql(ctx.body)} returning id, title`;
+      const [row] =
+        await this.sql`insert into bunavel_todos ${this.sql(ctx.body)} returning id, title`;
       ctx.status(201);
       return row;
     }
@@ -119,10 +143,15 @@ describe.skipIf(!PG_URL)('SqlModule (postgres via TEST_PG_URL)', () => {
   test('end to end through a controller, using a temp table', async () => {
     // max: 1 keeps every query on one connection, so the TEMP table is visible to all of them
     // and disappears when the pool closes. Nothing persists in the database.
-    @Module({ imports: [SqlModule.forRoot({ url: PG_URL!, max: 1 })], controllers: [TodosController] })
+    @Module({
+      imports: [SqlModule.forRoot({ url: PG_URL!, max: 1 })],
+      controllers: [TodosController],
+    })
     class M {}
     const app = await Bunavel.create(M);
-    await app.get(Sql)`create temp table bunavel_todos (id serial primary key, title text not null)`;
+    await app.get(
+      Sql,
+    )`create temp table bunavel_todos (id serial primary key, title text not null)`;
     const server = await app.listen({ port: 0, reusePort: false });
 
     const res = await fetch(new URL('/todos', server.url), {
@@ -132,7 +161,9 @@ describe.skipIf(!PG_URL)('SqlModule (postgres via TEST_PG_URL)', () => {
     });
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({ id: 1, title: 'ship bunavel' });
-    expect(await (await fetch(new URL('/todos', server.url))).json()).toEqual([{ id: 1, title: 'ship bunavel' }]);
+    expect(await (await fetch(new URL('/todos', server.url))).json()).toEqual([
+      { id: 1, title: 'ship bunavel' },
+    ]);
     await app.close();
   });
 });

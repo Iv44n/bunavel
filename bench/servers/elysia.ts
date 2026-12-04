@@ -1,5 +1,15 @@
 import { Elysia, status } from 'elysia';
-import { CreateUser, DomainError, Order, OrderQuery, PORT, PROJECTS, ability, userFromAuthorization, type BenchUser } from './schema';
+import {
+  CreateUser,
+  DomainError,
+  Order,
+  OrderQuery,
+  PORT,
+  PROJECTS,
+  ability,
+  userFromAuthorization,
+  type BenchUser,
+} from './schema';
 
 const UNAUTHORIZED = { statusCode: 401, message: 'Unauthorized' };
 const FORBIDDEN = { statusCode: 403, message: 'Forbidden' };
@@ -21,7 +31,10 @@ const secure = new Elysia()
         auth: true,
         // Elysia can't infer one macro's resolve (auth's `user`) inside another; see its macro docs.
         beforeHandle(ctx) {
-          const { user, params } = ctx as unknown as { user: BenchUser; params: Record<string, string> };
+          const { user, params } = ctx as unknown as {
+            user: BenchUser;
+            params: Record<string, string>;
+          };
           if (!check(user, ...resolve({ params }))) return status(403, FORBIDDEN);
         },
       };
@@ -32,7 +45,12 @@ const secure = new Elysia()
     set.headers['x-api-version'] = '1';
   })
   .get('/me', ({ user }) => user, { auth: true })
-  .get('/projects/:id', ({ params }) => PROJECTS.get(params.id), { can: ['project.view', ({ params }: { params: Record<string, string> }) => [PROJECTS.get(params.id!)]] })
+  .get('/projects/:id', ({ params }) => PROJECTS.get(params.id), {
+    can: [
+      'project.view',
+      ({ params }: { params: Record<string, string> }) => [PROJECTS.get(params.id!)],
+    ],
+  })
   .post(
     '/orders',
     ({ query, body, set, cookie }) => {

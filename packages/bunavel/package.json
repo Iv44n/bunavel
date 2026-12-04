@@ -2,6 +2,7 @@
   "name": "bunavel",
   "version": "0.0.1",
   "description": "A NestJS-style framework built on Bun primitives.",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -15,14 +16,13 @@
     "./auth/better-auth": "./src/better-auth.ts"
   },
   "dependencies": {
+    "@bunavel/auth": "workspace:*",
+    "@bunavel/config": "workspace:*",
     "@bunavel/core": "workspace:*",
     "@bunavel/http": "workspace:*",
-    "@bunavel/sql": "workspace:*",
     "@bunavel/redis": "workspace:*",
-    "@bunavel/storage": "workspace:*",
-    "@bunavel/config": "workspace:*",
     "@bunavel/schedule": "workspace:*",
-    "@bunavel/auth": "workspace:*"
-  },
-  "license": "MIT"
+    "@bunavel/sql": "workspace:*",
+    "@bunavel/storage": "workspace:*"
+  }
 }

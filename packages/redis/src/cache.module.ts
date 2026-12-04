@@ -15,7 +15,9 @@ export interface CacheStore {
 /** Throws unless `ttl` is a finite number >= 0 (0 = no expiry). */
 export function assertTtl(ttl: number, where: string): void {
   if (!Number.isFinite(ttl) || ttl < 0) {
-    throw new RangeError(`${where}: TTL must be a finite number of seconds >= 0 (0 = no expiry), got ${ttl}`);
+    throw new RangeError(
+      `${where}: TTL must be a finite number of seconds >= 0 (0 = no expiry), got ${ttl}`,
+    );
   }
 }
 
@@ -39,7 +41,8 @@ export class MemoryStore implements CacheStore {
 
   constructor(options: MemoryStoreOptions = {}) {
     this.maxEntries = options.maxEntries ?? Infinity;
-    if (!(this.maxEntries >= 1)) throw new RangeError(`MemoryStore: maxEntries must be >= 1, got ${options.maxEntries}`);
+    if (!(this.maxEntries >= 1))
+      throw new RangeError(`MemoryStore: maxEntries must be >= 1, got ${options.maxEntries}`);
     const every = options.sweepIntervalMs ?? 60_000;
     if (every > 0) {
       this.timer = setInterval(() => this.sweep(), every);
@@ -79,7 +82,10 @@ export class MemoryStore implements CacheStore {
   async set(key: string, value: string, ttlSeconds: number) {
     assertTtl(ttlSeconds, 'MemoryStore.set');
     this.entries.delete(key);
-    this.entries.set(key, { value, expiresAt: ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : 0 });
+    this.entries.set(key, {
+      value,
+      expiresAt: ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : 0,
+    });
     // O(1): Map iteration order is insertion order, so the first key is the oldest write.
     // Expired entries are left to the periodic sweep instead of scanning here.
     if (this.entries.size > this.maxEntries) {
@@ -110,7 +116,8 @@ export class RedisStore implements CacheStore {
   async set(key: string, value: string, ttlSeconds: number) {
     assertTtl(ttlSeconds, 'RedisStore.set');
     // PX (milliseconds) so fractional TTLs work; EX only accepts whole seconds.
-    if (ttlSeconds > 0) await this.client.set(key, value, 'PX', Math.max(1, Math.ceil(ttlSeconds * 1000)));
+    if (ttlSeconds > 0)
+      await this.client.set(key, value, 'PX', Math.max(1, Math.ceil(ttlSeconds * 1000)));
     else await this.client.set(key, value);
   }
   async del(key: string) {
@@ -233,7 +240,15 @@ export class CacheModule {
           }
         : {
             provide: Cache,
-            useFactory: () => new Cache(new MemoryStore({ maxEntries: options.maxEntries, sweepIntervalMs: options.sweepIntervalMs }), ttl, prefix),
+            useFactory: () =>
+              new Cache(
+                new MemoryStore({
+                  maxEntries: options.maxEntries,
+                  sweepIntervalMs: options.sweepIntervalMs,
+                }),
+                ttl,
+                prefix,
+              ),
           };
     return { module: CacheModule, global: true, providers: [provider], exports: [Cache] };
   }

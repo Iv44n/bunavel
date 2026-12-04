@@ -2,11 +2,20 @@ import type { BunRequest, Server } from 'bun';
 import type { StandardSchemaV1 } from '@bunavel/core';
 import { Context, type RouteInfo } from './context';
 import { getCatchTypes } from './decorators';
-import { BadRequestException, ForbiddenException, HttpException, ValidationException, type ValidationIssue } from './exceptions';
+import {
+  BadRequestException,
+  ForbiddenException,
+  HttpException,
+  ValidationException,
+  type ValidationIssue,
+} from './exceptions';
 import type { CanActivate, ExceptionFilter, Interceptor, RouteSchemas } from './types';
 
 type Step = (ctx: Context) => unknown;
-export type BunHandler = (req: BunRequest, server: Server<unknown>) => Response | undefined | Promise<Response | undefined>;
+export type BunHandler = (
+  req: BunRequest,
+  server: Server<unknown>,
+) => Response | undefined | Promise<Response | undefined>;
 
 /** Return this from a handler that has taken over the request (e.g. a WebSocket upgrade). */
 export const NO_RESPONSE: unique symbol = Symbol.for('bunavel:no-response');
@@ -116,9 +125,16 @@ function withValidation(schemas: RouteSchemas, next: Step): Step {
   const { params, query, headers, body } = schemas;
   // Each stage is only included when its schema exists.
   const stages: Array<(ctx: Context) => unknown> = [];
-  if (params) stages.push((ctx) => then(validate(params, ctx.req.params, 'params'), (v) => (ctx._params = v)));
-  if (query) stages.push((ctx) => then(validate(query, ctx.query, 'query'), (v) => (ctx._query = v)));
-  if (headers) stages.push((ctx) => then(validate(headers, Object.fromEntries(ctx.headers), 'headers'), () => undefined));
+  if (params)
+    stages.push((ctx) =>
+      then(validate(params, ctx.req.params, 'params'), (v) => (ctx._params = v)),
+    );
+  if (query)
+    stages.push((ctx) => then(validate(query, ctx.query, 'query'), (v) => (ctx._query = v)));
+  if (headers)
+    stages.push((ctx) =>
+      then(validate(headers, Object.fromEntries(ctx.headers), 'headers'), () => undefined),
+    );
   if (body) {
     stages.push((ctx) =>
       ctx
@@ -154,7 +170,12 @@ export function toResponse(value: unknown, ctx: Context): Response {
   if (ctx._status === 0 && ctx._headers === undefined) {
     if (typeof value === 'string') return new Response(value);
     if (value === undefined || value === null) return new Response(null, { status: 204 });
-    if (value instanceof Blob || value instanceof ReadableStream || value instanceof ArrayBuffer || value instanceof Uint8Array) {
+    if (
+      value instanceof Blob ||
+      value instanceof ReadableStream ||
+      value instanceof ArrayBuffer ||
+      value instanceof Uint8Array
+    ) {
       return new Response(value);
     }
     return Response.json(value);
@@ -162,8 +183,14 @@ export function toResponse(value: unknown, ctx: Context): Response {
 
   const init: ResponseInit = { status: ctx._status || undefined, headers: ctx._headers };
   if (typeof value === 'string') return new Response(value, init);
-  if (value === undefined || value === null) return new Response(null, { ...init, status: ctx._status || 204 });
-  if (value instanceof Blob || value instanceof ReadableStream || value instanceof ArrayBuffer || value instanceof Uint8Array) {
+  if (value === undefined || value === null)
+    return new Response(null, { ...init, status: ctx._status || 204 });
+  if (
+    value instanceof Blob ||
+    value instanceof ReadableStream ||
+    value instanceof ArrayBuffer ||
+    value instanceof Uint8Array
+  ) {
     return new Response(value, init);
   }
   return Response.json(value, init);
@@ -183,7 +210,9 @@ function createErrorHandler(
     const ctor = typeof error === 'object' && error !== null ? error.constructor : Object;
     let hit = cache.get(ctor);
     if (hit === undefined) {
-      hit = entries.find((e) => e.types.length === 0 || e.types.some((t) => error instanceof t))?.filter ?? null;
+      hit =
+        entries.find((e) => e.types.length === 0 || e.types.some((t) => error instanceof t))
+          ?.filter ?? null;
       cache.set(ctor, hit);
     }
     return hit;
@@ -200,7 +229,8 @@ function createErrorHandler(
     if (!filter) return fallback(error, ctx);
     try {
       const out = filter.catch(error, ctx);
-      if (out instanceof Promise) return out.then((v) => toResponse(v, ctx)).catch((e: unknown) => fallback(e, ctx));
+      if (out instanceof Promise)
+        return out.then((v) => toResponse(v, ctx)).catch((e: unknown) => fallback(e, ctx));
       return toResponse(out, ctx);
     } catch (e) {
       return fallback(e, ctx);

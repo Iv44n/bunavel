@@ -1,6 +1,30 @@
-import { Bunavel, Catch, Controller, Get, Module, Post, UseGuards, UseInterceptors, inject, type Context, type Ctx, type ExceptionFilter, type Interceptor } from '../../packages/bunavel/src/index';
+import {
+  Bunavel,
+  Catch,
+  Controller,
+  Get,
+  Module,
+  Post,
+  UseGuards,
+  UseInterceptors,
+  inject,
+  type Context,
+  type Ctx,
+  type ExceptionFilter,
+  type Interceptor,
+} from '../../packages/bunavel/src/index';
 import { AuthGuard, AuthModule, Can, Policy } from '../../packages/bunavel/src/auth';
-import { CreateUser, DomainError, Order, OrderQuery, PORT, PROJECTS, canViewProject, userFromAuthorization, type BenchUser } from './schema';
+import {
+  CreateUser,
+  DomainError,
+  Order,
+  OrderQuery,
+  PORT,
+  PROJECTS,
+  canViewProject,
+  userFromAuthorization,
+  type BenchUser,
+} from './schema';
 
 class UsersService {
   find(id: string) {
@@ -82,7 +106,11 @@ class DomainErrorFilter implements ExceptionFilter<DomainError> {
 }
 
 @Module({
-  imports: [AuthModule.forRoot({ authenticate: (ctx) => userFromAuthorization(ctx.headers.get('authorization')) })],
+  imports: [
+    AuthModule.forRoot({
+      authenticate: (ctx) => userFromAuthorization(ctx.headers.get('authorization')),
+    }),
+  ],
   providers: [UsersService, ProjectPolicy],
   controllers: [AppController, SecureController],
 })

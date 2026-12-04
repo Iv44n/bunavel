@@ -1,4 +1,11 @@
-import { S3Client, type S3File, type S3FilePresignOptions, type S3ListObjectsResponse, type S3Options, type S3Stats } from 'bun';
+import {
+  S3Client,
+  type S3File,
+  type S3FilePresignOptions,
+  type S3ListObjectsResponse,
+  type S3Options,
+  type S3Stats,
+} from 'bun';
 import { Module, type DynamicModule, type ModuleImport, type Token } from '@bunavel/core';
 import { S3Disk, type Disk, type StorageData, type StorageListInput } from './disk';
 
@@ -25,19 +32,25 @@ export interface StorageAsyncOptions {
   /** Modules whose exports the factory needs (Nest's forRootAsync convention). */
   imports?: ModuleImport[];
   inject?: Token[];
-  useFactory: (...deps: never[]) => Omit<StorageOptions, 'global'> | Promise<Omit<StorageOptions, 'global'>>;
+  useFactory: (
+    ...deps: never[]
+  ) => Omit<StorageOptions, 'global'> | Promise<Omit<StorageOptions, 'global'>>;
   /** Default true. */
   global?: boolean;
 }
 
 function isDisk(value: StorageDiskConfig): value is Disk {
   const v = value as Partial<Disk>;
-  return typeof v.write === 'function' && typeof v.list === 'function' && typeof v.presign === 'function';
+  return (
+    typeof v.write === 'function' && typeof v.list === 'function' && typeof v.presign === 'function'
+  );
 }
 
 /** Drops undefined values, so `endpoint: process.env.UNSET` keeps the shared endpoint instead of wiping it. */
 function defined(options: S3Options): S3Options {
-  return Object.fromEntries(Object.entries(options).filter(([, v]) => v !== undefined)) as S3Options;
+  return Object.fromEntries(
+    Object.entries(options).filter(([, v]) => v !== undefined),
+  ) as S3Options;
 }
 
 function toDisk(config: StorageDiskConfig, shared: S3Options): Disk {
@@ -68,7 +81,8 @@ export class Storage implements Disk {
     if (entries.length === 0) throw new Error('StorageModule: `disks` is empty');
     this.disks = new Map(entries);
 
-    const name = defaultName ?? (this.disks.has('default') || entries.length > 1 ? 'default' : entries[0]![0]);
+    const name =
+      defaultName ?? (this.disks.has('default') || entries.length > 1 ? 'default' : entries[0]![0]);
     const disk = this.disks.get(name);
     if (!disk) {
       throw new Error(
@@ -85,7 +99,10 @@ export class Storage implements Disk {
   disk(name?: string): Disk {
     if (name === undefined) return this.defaultDisk;
     const disk = this.disks.get(name);
-    if (!disk) throw new Error(`Storage: unknown disk "${name}" (configured: ${[...this.disks.keys()].join(', ')})`);
+    if (!disk)
+      throw new Error(
+        `Storage: unknown disk "${name}" (configured: ${[...this.disks.keys()].join(', ')})`,
+      );
     return disk;
   }
 
@@ -102,7 +119,9 @@ export class Storage implements Disk {
     const { disk: name, ...s3Options } = options ?? {};
     const disk = this.disk(name);
     if (!(disk instanceof S3Disk)) {
-      throw new TypeError(`Storage.file(): disk "${name ?? this.defaultName}" is not an S3Disk; use stream()/bytes()/text() for portable reads`);
+      throw new TypeError(
+        `Storage.file(): disk "${name ?? this.defaultName}" is not an S3Disk; use stream()/bytes()/text() for portable reads`,
+      );
     }
     return disk.file(key, s3Options);
   }
@@ -152,7 +171,9 @@ export class StorageModule {
   }
 
   static forRootAsync(options: StorageAsyncOptions): DynamicModule {
-    const factory = options.useFactory as (...deps: unknown[]) => StorageOptions | Promise<StorageOptions>;
+    const factory = options.useFactory as (
+      ...deps: unknown[]
+    ) => StorageOptions | Promise<StorageOptions>;
     return {
       module: StorageModule,
       global: options.global ?? true,

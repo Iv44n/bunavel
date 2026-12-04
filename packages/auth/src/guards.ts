@@ -1,5 +1,12 @@
 import { inject, Injectable } from '@bunavel/core';
-import { SetMetadata, UnauthorizedException, UseGuards, type CanActivate, type Context, type User } from '@bunavel/http';
+import {
+  SetMetadata,
+  UnauthorizedException,
+  UseGuards,
+  type CanActivate,
+  type Context,
+  type User,
+} from '@bunavel/http';
 import { Authenticator, isThenable, lookupUser } from './authenticator';
 import { AUTHORIZE_USER, Gate } from './gate';
 import type { Ability, AbilityArgs } from './types';
@@ -30,7 +37,8 @@ export class AuthGuard implements CanActivate {
   }
 
   private allow(ctx: Context, user: User | undefined): boolean {
-    if (user === undefined && ctx.route.metadata.get(IS_PUBLIC) !== true) throw new UnauthorizedException();
+    if (user === undefined && ctx.route.metadata.get(IS_PUBLIC) !== true)
+      throw new UnauthorizedException();
     return true;
   }
 }
@@ -49,7 +57,9 @@ abstract class AbilityGuard implements CanActivate {
   // Each step stays synchronous unless it returns a promise (authenticator, args resolver, policy).
   canActivate(ctx: Context): boolean | Promise<boolean> {
     const user = lookupUser(ctx, this.authenticator);
-    return user instanceof Promise ? user.then((u) => this.withUser(ctx, u)) : this.withUser(ctx, user);
+    return user instanceof Promise
+      ? user.then((u) => this.withUser(ctx, u))
+      : this.withUser(ctx, user);
   }
 
   private withUser(ctx: Context, user: User | undefined): boolean | Promise<boolean> {
@@ -69,7 +79,13 @@ abstract class AbilityGuard implements CanActivate {
     const done =
       gate instanceof Gate && gate.authorize === STOCK_AUTHORIZE
         ? gate[AUTHORIZE_USER](user, this.ability, args)
-        : (gate.authorize as (subject: Context, ability: string, ...rest: unknown[]) => Promise<void>)(ctx, this.ability, ...args);
+        : (
+            gate.authorize as (
+              subject: Context,
+              ability: string,
+              ...rest: unknown[]
+            ) => Promise<void>
+          )(ctx, this.ability, ...args);
     return isThenable(done) ? Promise.resolve(done).then(() => true) : true;
   }
 }
@@ -84,11 +100,12 @@ type ArgsResolver<A extends string> = (ctx: Context) => AbilityArgs<A> | Promise
  *
  * Abilities that take arguments need a resolver for them.
  */
-type ResolverParam<A extends string> = unknown[] extends AbilityArgs<A>
-  ? [resolve?: ArgsResolver<A>] // untyped abilities: resolver optional
-  : AbilityArgs<A> extends []
-    ? []
-    : [resolve: ArgsResolver<A>];
+type ResolverParam<A extends string> =
+  unknown[] extends AbilityArgs<A>
+    ? [resolve?: ArgsResolver<A>] // untyped abilities: resolver optional
+    : AbilityArgs<A> extends []
+      ? []
+      : [resolve: ArgsResolver<A>];
 
 export function Can<A extends Ability>(ability: A, ...resolver: ResolverParam<A>) {
   const resolveArgs = resolver[0] as ((ctx: Context) => unknown[] | Promise<unknown[]>) | undefined;

@@ -1,7 +1,27 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { Bunavel, Controller, Module, Post, UnauthorizedException, UseGuards, inject, type Application, type CanActivate, type Context, type Ctx } from 'bunavel';
+import {
+  Bunavel,
+  Controller,
+  Module,
+  Post,
+  UnauthorizedException,
+  UseGuards,
+  inject,
+  type Application,
+  type CanActivate,
+  type Context,
+  type Ctx,
+} from 'bunavel';
 import { z } from 'zod';
-import { SubscribeMessage, WebSocketGateway, WsServer, type OnGatewayConnection, type OnGatewayDisconnect, type WsClient, type WsCtx } from 'bunavel/ws';
+import {
+  SubscribeMessage,
+  WebSocketGateway,
+  WsServer,
+  type OnGatewayConnection,
+  type OnGatewayDisconnect,
+  type WsClient,
+  type WsCtx,
+} from 'bunavel/ws';
 
 const USER = Symbol('user');
 
@@ -44,7 +64,10 @@ class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   @SubscribeMessage('say', Say)
   say(ctx: WsCtx<typeof Say>) {
-    ctx.client.broadcast(`room:${ctx.data.room}`, 'said', { from: ctx.client.state.get(USER), text: ctx.data.text });
+    ctx.client.broadcast(`room:${ctx.data.room}`, 'said', {
+      from: ctx.client.state.get(USER),
+      text: ctx.data.text,
+    });
   }
 
   @SubscribeMessage('boom')
@@ -59,7 +82,9 @@ class AnnounceController {
 
   @Post('/:room')
   announce(ctx: Ctx<'/:room'>) {
-    return { delivered: this.ws.to(`room:${ctx.params.room}`, 'announcement', { text: 'hello room' }) };
+    return {
+      delivered: this.ws.to(`room:${ctx.params.room}`, 'announcement', { text: 'hello room' }),
+    };
   }
 }
 
@@ -85,13 +110,15 @@ function connect(token?: string): Promise<{ ws: WebSocket; next: () => Promise<M
       if (w) w(m);
       else queue.push(m);
     };
-    const next = () => new Promise<Msg>((r) => (queue.length ? r(queue.shift()!) : waiters.push(r)));
+    const next = () =>
+      new Promise<Msg>((r) => (queue.length ? r(queue.shift()!) : waiters.push(r)));
     ws.onopen = () => resolve({ ws, next });
     ws.onerror = () => reject(new Error('connection failed'));
   });
 }
 
-const send = (ws: WebSocket, event: string, data?: unknown) => ws.send(JSON.stringify({ event, data }));
+const send = (ws: WebSocket, event: string, data?: unknown) =>
+  ws.send(JSON.stringify({ event, data }));
 
 beforeAll(async () => {
   app = await Bunavel.create(AppModule);
@@ -101,7 +128,14 @@ afterAll(() => app.close());
 
 describe('WebSocket gateways', () => {
   test('guard rejects the upgrade with a normal HTTP error', async () => {
-    const res = await fetch(new URL('/chat', base), { headers: { upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' } });
+    const res = await fetch(new URL('/chat', base), {
+      headers: {
+        upgrade: 'websocket',
+        connection: 'Upgrade',
+        'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        'sec-websocket-version': '13',
+      },
+    });
     expect(res.status).toBe(401);
     await expect(connect()).rejects.toThrow();
   });
@@ -124,20 +158,30 @@ describe('WebSocket gateways', () => {
     send(ws, 'join', { room: '' });
     const m = await next();
     expect(m.event).toBe('exception');
-    expect(m.data).toMatchObject({ status: 'error', message: 'Validation failed', issues: [{ path: 'room' }] });
+    expect(m.data).toMatchObject({
+      status: 'error',
+      message: 'Validation failed',
+      issues: [{ path: 'room' }],
+    });
     ws.close();
   });
 
   test('unknown event, malformed JSON and thrown errors become exception events', async () => {
     const { ws, next } = await connect('eve');
     send(ws, 'nope');
-    expect(await next()).toMatchObject({ event: 'exception', data: { message: 'Unknown event "nope"' } });
+    expect(await next()).toMatchObject({
+      event: 'exception',
+      data: { message: 'Unknown event "nope"' },
+    });
     ws.send('not json');
     expect((await next()).event).toBe('exception');
     const original = console.error;
     console.error = () => {};
     send(ws, 'boom');
-    expect(await next()).toMatchObject({ event: 'exception', data: { message: 'Internal server error' } });
+    expect(await next()).toMatchObject({
+      event: 'exception',
+      data: { message: 'Internal server error' },
+    });
     console.error = original;
     ws.close();
   });
@@ -170,7 +214,12 @@ describe('WebSocket gateways', () => {
   });
 
   test('gateway route appears in the route list', () => {
-    expect(app.routeList()).toContainEqual({ method: 'GET', path: '/chat', controller: 'ChatGateway', handler: 'websocket' });
+    expect(app.routeList()).toContainEqual({
+      method: 'GET',
+      path: '/chat',
+      controller: 'ChatGateway',
+      handler: 'websocket',
+    });
   });
 });
 

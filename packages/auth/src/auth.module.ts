@@ -30,7 +30,13 @@ class AuthMount implements Mountable {
 }
 
 const providers = [
-  { provide: Authenticator, useFactory: (o: AuthModuleOptions) => ({ authenticate: (ctx: RequestContext) => o.authenticate(ctx) }), inject: [AUTH_OPTIONS] },
+  {
+    provide: Authenticator,
+    useFactory: (o: AuthModuleOptions) => ({
+      authenticate: (ctx: RequestContext) => o.authenticate(ctx),
+    }),
+    inject: [AUTH_OPTIONS],
+  },
   Gate,
   AuthGuard,
   AuthMount,
@@ -44,7 +50,12 @@ const exports = [Authenticator, Gate, AuthGuard, AUTH_OPTIONS];
 @Module({})
 export class AuthModule {
   static forRoot(options: AuthModuleOptions): DynamicModule {
-    return { module: AuthModule, global: true, providers: [{ provide: AUTH_OPTIONS, useValue: options }, ...providers], exports };
+    return {
+      module: AuthModule,
+      global: true,
+      providers: [{ provide: AUTH_OPTIONS, useValue: options }, ...providers],
+      exports,
+    };
   }
 
   static forRootAsync(options: {
@@ -56,7 +67,10 @@ export class AuthModule {
       module: AuthModule,
       global: true,
       imports: options.imports ?? [],
-      providers: [{ provide: AUTH_OPTIONS, useFactory: options.useFactory, inject: options.inject ?? [] }, ...providers],
+      providers: [
+        { provide: AUTH_OPTIONS, useFactory: options.useFactory, inject: options.inject ?? [] },
+        ...providers,
+      ],
       exports,
     };
   }

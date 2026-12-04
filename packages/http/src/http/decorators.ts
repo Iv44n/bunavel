@@ -1,7 +1,15 @@
 import { ownList, readMeta } from '@bunavel/core/internal';
 import type { CtxCheck } from '@bunavel/core/internal';
 import type { Class } from '@bunavel/core';
-import type { CanActivate, Ctx, Enhancer, ExceptionFilter, HttpMethod, Interceptor, RouteSchemas } from './types';
+import type {
+  CanActivate,
+  Ctx,
+  Enhancer,
+  ExceptionFilter,
+  HttpMethod,
+  Interceptor,
+  RouteSchemas,
+} from './types';
 
 const CONTROLLER = Symbol.for('bunavel:controller');
 const ROUTES = Symbol.for('bunavel:routes');
@@ -61,7 +69,12 @@ function route(method: HttpMethod) {
       _value: (this: This, ctx: C) => unknown,
       ctx: ClassMethodDecoratorContext<This, (this: This, ctx: C) => unknown>,
     ): CtxCheck<C, Ctx<P, S>> => {
-      ownList<RouteDef>(ctx.metadata, ROUTES).push({ method, path: path ?? '', key: ctx.name, schemas });
+      ownList<RouteDef>(ctx.metadata, ROUTES).push({
+        method,
+        path: path ?? '',
+        key: ctx.name,
+        schemas,
+      });
       return undefined as CtxCheck<C, Ctx<P, S>>;
     };
 }
@@ -87,7 +100,8 @@ function enhancer(kind: EnhancerKind, items: unknown[]) {
 }
 
 export const UseGuards = (...guards: Enhancer<CanActivate>[]) => enhancer('guard', guards);
-export const UseInterceptors = (...interceptors: Enhancer<Interceptor>[]) => enhancer('interceptor', interceptors);
+export const UseInterceptors = (...interceptors: Enhancer<Interceptor>[]) =>
+  enhancer('interceptor', interceptors);
 export const UseFilters = (...filters: Enhancer<ExceptionFilter>[]) => enhancer('filter', filters);
 
 /** Attach arbitrary metadata, readable by guards via `ctx.route.metadata.get(key)`. */

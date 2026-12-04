@@ -24,7 +24,11 @@ export interface GatewayOptions {
 }
 
 export type GatewayDef = { path: string; options: GatewayOptions };
-export type MessageDef = { event: string; key: string | symbol; schema: StandardSchemaV1 | undefined };
+export type MessageDef = {
+  event: string;
+  key: string | symbol;
+  schema: StandardSchemaV1 | undefined;
+};
 
 /**
  * Validates one allowlist entry and returns its normalized `scheme://host[:port]`. Only exact
@@ -34,7 +38,14 @@ export type MessageDef = { event: string; key: string | symbol; schema: Standard
  */
 export function normalizeAllowedOrigin(entry: unknown, path: string): string {
   const url = typeof entry === 'string' && URL.canParse(entry) ? new URL(entry) : undefined;
-  const exact = url !== undefined && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password && !/[*,]/.test(url.hostname);
+  const exact =
+    url !== undefined &&
+    url.pathname === '/' &&
+    !url.search &&
+    !url.hash &&
+    !url.username &&
+    !url.password &&
+    !/[*,]/.test(url.hostname);
   if (!url || !exact || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
     throw new Error(
       `@WebSocketGateway('${path}'): origin entry ${JSON.stringify(entry)} must be an exact http(s) origin like 'https://app.example.com'; ` +
@@ -48,13 +59,22 @@ export function normalizeAllowedOrigin(entry: unknown, path: string): string {
 export function WebSocketGateway(path: string, options: GatewayOptions = {}) {
   const max = options.maxPayloadLength;
   if (max !== undefined && !(Number.isInteger(max) && max > 0)) {
-    throw new Error(`@WebSocketGateway('${path}'): maxPayloadLength must be a positive integer (bytes), got ${max}`);
+    throw new Error(
+      `@WebSocketGateway('${path}'): maxPayloadLength must be a positive integer (bytes), got ${max}`,
+    );
   }
   const origin: unknown = options.origin;
   if (Array.isArray(origin)) {
     for (const entry of origin) normalizeAllowedOrigin(entry, path);
-  } else if (!(origin === undefined || origin === '*' || origin === 'same-origin' || typeof origin === 'function')) {
-    throw new Error(`@WebSocketGateway('${path}'): origin must be '*', 'same-origin', a function, or an array of origins like 'https://app.example.com'`);
+  } else if (!(
+    origin === undefined ||
+    origin === '*' ||
+    origin === 'same-origin' ||
+    typeof origin === 'function'
+  )) {
+    throw new Error(
+      `@WebSocketGateway('${path}'): origin must be '*', 'same-origin', a function, or an array of origins like 'https://app.example.com'`,
+    );
   }
   return (_target: Class, ctx: ClassDecoratorContext) => {
     ctx.metadata[GATEWAY] = { path, options } satisfies GatewayDef;
@@ -66,7 +86,10 @@ export function WebSocketGateway(path: string, options: GatewayOptions = {}) {
  * validated and `ctx.data` is typed from it; a mismatched handler won't compile.
  * A returned value is sent back to the sender as `{ event, data: <value> }`.
  */
-export function SubscribeMessage<const S extends StandardSchemaV1 | undefined = undefined>(event: string, schema?: S) {
+export function SubscribeMessage<const S extends StandardSchemaV1 | undefined = undefined>(
+  event: string,
+  schema?: S,
+) {
   return <This, C>(
     _value: (this: This, ctx: C) => unknown,
     ctx: ClassMethodDecoratorContext<This, (this: This, ctx: C) => unknown>,

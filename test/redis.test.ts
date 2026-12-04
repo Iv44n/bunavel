@@ -53,7 +53,9 @@ describe('Cache (memory store)', () => {
       await Bun.sleep(20);
       return { n: 42 };
     };
-    const results = await Promise.all(Array.from({ length: 10 }, () => cache.wrap('hot', 60, compute)));
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () => cache.wrap('hot', 60, compute)),
+    );
     expect(calls).toBe(1);
     expect(results.every((r) => r.n === 42)).toBe(true);
     // Subsequent calls hit the cache.
@@ -167,14 +169,23 @@ describe('Cache (memory store)', () => {
 
 describe('RedisModule', () => {
   test('fails startup with a clear error when Redis is unreachable', async () => {
-    @Module({ imports: [RedisModule.forRoot({ url: 'redis://127.0.0.1:1', connectionTimeout: 500, autoReconnect: false })] })
+    @Module({
+      imports: [
+        RedisModule.forRoot({
+          url: 'redis://127.0.0.1:1',
+          connectionTimeout: 500,
+          autoReconnect: false,
+        }),
+      ],
+    })
     class M {}
     await expect(Bunavel.create(M)).rejects.toThrow(/RedisModule: could not connect/);
   });
 });
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
-if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL) throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
+if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
+  throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
 
 describe.skipIf(!REDIS_URL)('RedisModule + CacheModule against a real Redis', () => {
   test('default and named connections, health check, redis-backed cache, shutdown', async () => {

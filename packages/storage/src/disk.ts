@@ -1,4 +1,12 @@
-import type { S3Client, S3File, S3FilePresignOptions, S3ListObjectsOptions, S3ListObjectsResponse, S3Options, S3Stats } from 'bun';
+import type {
+  S3Client,
+  S3File,
+  S3FilePresignOptions,
+  S3ListObjectsOptions,
+  S3ListObjectsResponse,
+  S3Options,
+  S3Stats,
+} from 'bun';
 
 /** Anything `S3Client.write()` accepts: strings, buffers, Blobs, files, Requests, Responses... */
 export type StorageData = Parameters<S3Client['write']>[1];
@@ -43,7 +51,8 @@ export function normalizeKey(key: string): string {
   if (typeof key !== 'string') throw new TypeError('Storage: key must be a string');
   const normalized = key.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   if (normalized === '') throw new TypeError('Storage: key must not be empty');
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(normalized)) throw new TypeError(`Storage: invalid key "${key}" (pass a key, not a URL)`);
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(normalized))
+    throw new TypeError(`Storage: invalid key "${key}" (pass a key, not a URL)`);
   if (normalized.split('/').some((part) => part === '.' || part === '..')) {
     throw new TypeError(`Storage: invalid key "${key}" ("." and ".." segments are not allowed)`);
   }
@@ -120,8 +129,10 @@ type MemoryObject = { bytes: Uint8Array; type: string; lastModified: Date; etag:
 
 async function toBytes(data: StorageData): Promise<Uint8Array> {
   if (typeof data === 'string') return new TextEncoder().encode(data);
-  if (data instanceof ArrayBuffer || data instanceof SharedArrayBuffer) return new Uint8Array(data.slice(0));
-  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+  if (data instanceof ArrayBuffer || data instanceof SharedArrayBuffer)
+    return new Uint8Array(data.slice(0));
+  if (ArrayBuffer.isView(data))
+    return new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
   return data.bytes();
 }
 
@@ -174,7 +185,8 @@ export class MemoryDisk implements Disk {
     const bytes = await toBytes(data);
     const etag = `"${new Bun.CryptoHasher('md5').update(bytes).digest('hex')}"`;
     // An explicit type is normalized as Bun's client does (e.g. application/json gains ;charset=utf-8).
-    const type = options?.type !== undefined ? new Blob([], { type: options.type }).type : typeOfKey(key);
+    const type =
+      options?.type !== undefined ? new Blob([], { type: options.type }).type : typeOfKey(key);
     this.objects.set(key, { bytes, type, lastModified: new Date(), etag });
     return bytes.byteLength;
   }
@@ -212,20 +224,34 @@ export class MemoryDisk implements Disk {
   }
 
   async list(input?: StorageListInput): Promise<S3ListObjectsResponse> {
-    const { prefix = '', delimiter, startAfter, continuationToken, maxKeys: requested = 1000 } = listOptions(input) ?? {};
-    const maxKeys = Number.isFinite(requested) ? Math.max(0, Math.min(1000, Math.floor(requested))) : 1000;
+    const {
+      prefix = '',
+      delimiter,
+      startAfter,
+      continuationToken,
+      maxKeys: requested = 1000,
+    } = listOptions(input) ?? {};
+    const maxKeys = Number.isFinite(requested)
+      ? Math.max(0, Math.min(1000, Math.floor(requested)))
+      : 1000;
     // A continuation token after a common prefix ("a/c/") resumes past everything under it;
     // startAfter is a plain key comparison, as in S3.
     let after = startAfter;
     let skipUnder: string | undefined;
     if (continuationToken !== undefined) {
       const isPrefix = continuationToken.startsWith(PREFIX_TOKEN);
-      if (!isPrefix && !continuationToken.startsWith(KEY_TOKEN)) throw new TypeError('MemoryDisk.list(): invalid continuationToken');
+      if (!isPrefix && !continuationToken.startsWith(KEY_TOKEN))
+        throw new TypeError('MemoryDisk.list(): invalid continuationToken');
       after = continuationToken.slice(PREFIX_TOKEN.length);
       if (isPrefix) skipUnder = after;
     }
     const keys = [...this.objects.keys()]
-      .filter((k) => k.startsWith(prefix) && (after === undefined || byUtf8(k, after) > 0) && !(skipUnder && k.startsWith(skipUnder)))
+      .filter(
+        (k) =>
+          k.startsWith(prefix) &&
+          (after === undefined || byUtf8(k, after) > 0) &&
+          !(skipUnder && k.startsWith(skipUnder)),
+      )
       .sort(byUtf8);
     const contents: NonNullable<S3ListObjectsResponse['contents']> = [];
     const prefixes = new Set<string>();
@@ -245,7 +271,13 @@ export class MemoryDisk implements Disk {
         token = PREFIX_TOKEN + common;
       } else {
         const obj = this.objects.get(key)!;
-        contents.push({ key, size: obj.bytes.byteLength, eTag: obj.etag, lastModified: obj.lastModified.toISOString(), storageClass: 'STANDARD' });
+        contents.push({
+          key,
+          size: obj.bytes.byteLength,
+          eTag: obj.etag,
+          lastModified: obj.lastModified.toISOString(),
+          storageClass: 'STANDARD',
+        });
         token = KEY_TOKEN + key;
       }
     }
@@ -266,7 +298,10 @@ export class MemoryDisk implements Disk {
   /** A fake, unsigned `memory://` URL carrying the expiry and method, for assertions. */
   presign(key: string, options?: S3FilePresignOptions): string {
     key = normalizeKey(key);
-    const params = new URLSearchParams({ 'X-Amz-Expires': String(options?.expiresIn ?? 86_400), method: options?.method ?? 'GET' });
+    const params = new URLSearchParams({
+      'X-Amz-Expires': String(options?.expiresIn ?? 86_400),
+      method: options?.method ?? 'GET',
+    });
     return `memory://${this.bucket}/${key.split('/').map(encodeURIComponent).join('/')}?${params}`;
   }
 }

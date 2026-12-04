@@ -1,6 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { z } from 'zod';
-import { Bunavel, Controller, Get, Module, Post, Test, inject, type Application, type Ctx } from 'bunavel';
+import {
+  Bunavel,
+  Controller,
+  Get,
+  Module,
+  Post,
+  Test,
+  inject,
+  type Application,
+  type Ctx,
+} from 'bunavel';
 import { AppModule, CONFIG, UsersService } from '../examples/basic/app';
 
 let app: Application;
@@ -183,7 +193,10 @@ describe('controller inheritance does not leak routes into the parent', () => {
     @Module({ controllers: [BaseController, ChildController] })
     class M {}
     const a = await Bunavel.create(M);
-    const paths = a.routeList().map((r) => r.path).sort();
+    const paths = a
+      .routeList()
+      .map((r) => r.path)
+      .sort();
     expect(paths).toEqual(['/base/a', '/child/a', '/child/b']);
   });
 });

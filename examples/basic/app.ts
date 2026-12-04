@@ -174,6 +174,9 @@ export class HealthController {
 export class UsersModule {}
 
 @Module({
-  imports: [ConfigModule.forRoot(async () => ({ apiKey: 'secret', greeting: 'Hello' })), UsersModule],
+  imports: [
+    ConfigModule.forRoot(async () => ({ apiKey: 'secret', greeting: 'Hello' })),
+    UsersModule,
+  ],
 })
 export class AppModule {}

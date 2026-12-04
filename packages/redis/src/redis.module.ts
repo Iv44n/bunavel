@@ -30,7 +30,12 @@ export interface RedisAsyncOptions {
   useFactory: (...deps: never[]) => RedisOptions | Promise<RedisOptions>;
 }
 
-export type RedisHealth = { name: string; status: 'up' | 'down'; latencyMs?: number; error?: string };
+export type RedisHealth = {
+  name: string;
+  status: 'up' | 'down';
+  latencyMs?: number;
+  error?: string;
+};
 
 const tokens = new Map<string, InjectionToken<Redis>>();
 function tokenFor(name: string | undefined): Token<Redis> {
@@ -44,7 +49,11 @@ const managerTokens = new Map<string, InjectionToken<RedisConnectionManager>>();
 function managerTokenFor(name: string | undefined): InjectionToken<RedisConnectionManager> {
   const key = name ?? 'default';
   let t = managerTokens.get(key);
-  if (!t) managerTokens.set(key, (t = new InjectionToken<RedisConnectionManager>(`RedisConnectionManager(${key})`)));
+  if (!t)
+    managerTokens.set(
+      key,
+      (t = new InjectionToken<RedisConnectionManager>(`RedisConnectionManager(${key})`)),
+    );
   return t;
 }
 
@@ -58,7 +67,10 @@ async function connect(options: RedisOptions): Promise<Redis> {
       await withTimeout(client.ping(), healthTimeout);
     } catch (error) {
       client.close();
-      throw new Error(`RedisModule: could not connect${name ? ` (${name})` : ''}: ${(error as Error).message}`, { cause: error });
+      throw new Error(
+        `RedisModule: could not connect${name ? ` (${name})` : ''}: ${(error as Error).message}`,
+        { cause: error },
+      );
     }
   }
   return client;
@@ -107,10 +119,13 @@ export class RedisModule {
   }
 
   static forRootAsync(options: RedisAsyncOptions): DynamicModule {
-    const factory = options.useFactory as (...deps: unknown[]) => RedisOptions | Promise<RedisOptions>;
+    const factory = options.useFactory as (
+      ...deps: unknown[]
+    ) => RedisOptions | Promise<RedisOptions>;
     return RedisModule.build(options.name, {
       inject: options.inject,
-      useFactory: async (...deps: unknown[]) => connect({ name: options.name, ...(await factory(...deps)) }),
+      useFactory: async (...deps: unknown[]) =>
+        connect({ name: options.name, ...(await factory(...deps)) }),
     });
   }
 
@@ -125,7 +140,11 @@ export class RedisModule {
       global: true,
       providers: [
         { provide: token, ...factory },
-        { provide: managerToken, useFactory: (client: Redis) => new RedisConnectionManager(name ?? 'default', client), inject: [token] },
+        {
+          provide: managerToken,
+          useFactory: (client: Redis) => new RedisConnectionManager(name ?? 'default', client),
+          inject: [token],
+        },
       ],
       exports: [token, managerToken],
     };
@@ -136,7 +155,9 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 
 function checkHealthTimeout(ms: unknown): void {
   if (typeof ms !== 'number' || Number.isNaN(ms) || ms < 0) {
-    throw new Error(`RedisModule: healthTimeout must be a number of ms >= 0 (0 or Infinity disables it), got ${String(ms)}`);
+    throw new Error(
+      `RedisModule: healthTimeout must be a number of ms >= 0 (0 or Infinity disables it), got ${String(ms)}`,
+    );
   }
 }
 

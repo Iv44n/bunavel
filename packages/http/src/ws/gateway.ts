@@ -20,24 +20,35 @@ export interface CompiledGateway {
   onDisconnect: ((client: WsClient, code: number, reason: string) => unknown) | undefined;
 }
 
-function hasMethod<K extends string>(obj: object, key: K): obj is Record<K, (...args: never[]) => unknown> {
+function hasMethod<K extends string>(
+  obj: object,
+  key: K,
+): obj is Record<K, (...args: never[]) => unknown> {
   return typeof (obj as Record<string, unknown>)[key] === 'function';
 }
 
-export function compileGateway(instance: object, messages: MessageDef[], maxPayloadLength = DEFAULT_MAX_PAYLOAD): CompiledGateway {
+export function compileGateway(
+  instance: object,
+  messages: MessageDef[],
+  maxPayloadLength = DEFAULT_MAX_PAYLOAD,
+): CompiledGateway {
   const handlers: CompiledGateway['handlers'] = new Map();
   const record = instance as Record<string | symbol, unknown>;
   for (const m of messages) {
     const fn = record[m.key];
-    if (typeof fn !== 'function') throw new Error(`${instance.constructor.name}.${String(m.key)} is not a method`);
-    if (handlers.has(m.event)) throw new Error(`Duplicate @SubscribeMessage('${m.event}') in ${instance.constructor.name}`);
+    if (typeof fn !== 'function')
+      throw new Error(`${instance.constructor.name}.${String(m.key)} is not a method`);
+    if (handlers.has(m.event))
+      throw new Error(`Duplicate @SubscribeMessage('${m.event}') in ${instance.constructor.name}`);
     handlers.set(m.event, { fn: fn.bind(instance) as MessageHandler, schema: m.schema });
   }
   return {
     name: instance.constructor.name,
     maxPayloadLength,
     handlers,
-    onConnect: hasMethod(instance, 'handleConnection') ? (c) => (instance as OnGatewayConnection).handleConnection(c) : undefined,
+    onConnect: hasMethod(instance, 'handleConnection')
+      ? (c) => (instance as OnGatewayConnection).handleConnection(c)
+      : undefined,
     onDisconnect: hasMethod(instance, 'handleDisconnect')
       ? (c, code, reason) => (instance as OnGatewayDisconnect).handleDisconnect(c, code, reason)
       : undefined,
@@ -45,7 +56,8 @@ export function compileGateway(instance: object, messages: MessageDef[], maxPayl
 }
 
 function exceptionPayload(error: unknown): { status: 'error'; message: string; issues?: unknown } {
-  if (error instanceof ValidationException) return { status: 'error', message: 'Validation failed', issues: error.issues };
+  if (error instanceof ValidationException)
+    return { status: 'error', message: 'Validation failed', issues: error.issues };
   if (error instanceof HttpException) return { status: 'error', message: error.message };
   return { status: 'error', message: 'Internal server error' };
 }
@@ -53,7 +65,11 @@ function exceptionPayload(error: unknown): { status: 'error'; message: string; i
 function parse(raw: string | Buffer): { event: string; data: unknown } | undefined {
   try {
     const msg: unknown = JSON.parse(typeof raw === 'string' ? raw : raw.toString());
-    if (typeof msg === 'object' && msg !== null && typeof (msg as { event?: unknown }).event === 'string') {
+    if (
+      typeof msg === 'object' &&
+      msg !== null &&
+      typeof (msg as { event?: unknown }).event === 'string'
+    ) {
       return msg as { event: string; data: unknown };
     }
   } catch {}
@@ -91,7 +107,9 @@ export function createWebSocketHandler(
 ): WebSocketRuntime {
   const open = new Set<WsClient>();
   let closing = false;
-  const bunLimit = gateways.length ? Math.max(...gateways.map((g) => g.maxPayloadLength)) : undefined;
+  const bunLimit = gateways.length
+    ? Math.max(...gateways.map((g) => g.maxPayloadLength))
+    : undefined;
   const fail = (client: WsClient, error: unknown, where: string) => {
     if (!(error instanceof HttpException)) onUnhandled(error, where);
     client.send('exception', exceptionPayload(error));
@@ -107,7 +125,9 @@ export function createWebSocketHandler(
     const call = (value: unknown) => {
       const out = handler.fn({ client, event, data: value, server });
       if (out instanceof Promise) {
-        out.then((v) => v !== undefined && client.send(event, v)).catch((e: unknown) => fail(client, e, where));
+        out
+          .then((v) => v !== undefined && client.send(event, v))
+          .catch((e: unknown) => fail(client, e, where));
       } else if (out !== undefined) {
         client.send(event, out);
       }
@@ -115,7 +135,8 @@ export function createWebSocketHandler(
     try {
       if (!handler.schema) return call(data);
       const validated = validate(handler.schema, data);
-      if (validated instanceof Promise) validated.then(call).catch((e: unknown) => fail(client, e, where));
+      if (validated instanceof Promise)
+        validated.then(call).catch((e: unknown) => fail(client, e, where));
       else call(validated);
     } catch (error) {
       fail(client, error, where);
@@ -148,14 +169,23 @@ export function createWebSocketHandler(
       if (!client) return;
       const gw = gateways[ws.data.gateway]!;
       // Bun already enforces the largest limit; only measure for gateways with a smaller one.
-      if (gw.maxPayloadLength < bunLimit! && (typeof raw === 'string' ? Buffer.byteLength(raw) : raw.byteLength) > gw.maxPayloadLength) {
-        client.send('exception', { status: 'error', message: `Message exceeds ${gw.maxPayloadLength} bytes` });
+      if (
+        gw.maxPayloadLength < bunLimit! &&
+        (typeof raw === 'string' ? Buffer.byteLength(raw) : raw.byteLength) > gw.maxPayloadLength
+      ) {
+        client.send('exception', {
+          status: 'error',
+          message: `Message exceeds ${gw.maxPayloadLength} bytes`,
+        });
         ws.close(1009, 'Message too big');
         return;
       }
       const msg = parse(raw);
       if (!msg) {
-        client.send('exception', { status: 'error', message: 'Expected JSON {"event": string, "data"?: any}' });
+        client.send('exception', {
+          status: 'error',
+          message: 'Expected JSON {"event": string, "data"?: any}',
+        });
         return;
       }
       run(client, gw, msg.event, msg.data);
