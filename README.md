@@ -8,6 +8,16 @@ Prototype of a NestJS-style framework built directly on Bun primitives.
 - **Validation:** Standard Schema, so zod, valibot or arktype work. `Ctx<'/users/:id', { body: typeof Schema }>` types the handler, and a mismatch is a compile error.
 - **Guards, interceptors, filters:** guards, onion-style async interceptors (no RxJS), and exception filters with selection cached per error type. Also `SetMetadata`, lifecycle hooks, and `Test.createTestingModule().overrideProvider()`.
 
+## Testing without a port
+
+`app.handle()` sends a request through the same compiled handlers `listen()` serves, so guards, validation, interceptors, filters and 404s all behave identically. Routing follows Bun's rules: exact paths, then static over `:param` over `*`, and HEAD falls back to GET. A test checks this against a live `Bun.serve`. No port is opened and no supertest is needed.
+
+```ts
+const app = await Test.createTestingModule(AppModule).overrideProvider(Users).useValue(fakeUsers).compile();
+const res = await app.handle('/users', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ada' }) });
+expect(res.status).toBe(201);
+```
+
 ## Packages
 
 | Package | What it is |

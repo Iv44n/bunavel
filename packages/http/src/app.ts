@@ -1,9 +1,10 @@
-import type { Server } from 'bun';
+import type { BunRequest, Server } from 'bun';
 import { type ModuleRef } from '@bunavel/core';
 import { Container } from '@bunavel/core/internal';
 import type { ModuleImport } from '@bunavel/core';
 import type { Class, Provider, Token } from '@bunavel/core';
 import { compileRoute, NO_RESPONSE, type BunHandler } from './http/compiler';
+import { Router, type Routes } from './http/router';
 import type { Context } from './http/context';
 import { getControllerPrefix, getEnhancers, getRoutes, type EnhancerDef } from './http/decorators';
 import type { CanActivate, Enhancer, ExceptionFilter, HttpMethod, Interceptor } from './http/types';
@@ -43,7 +44,6 @@ export interface RouteEntry {
   handler: string;
 }
 
-type Routes = Record<string, Partial<Record<HttpMethod, BunHandler>>>;
 
 function joinPath(...parts: string[]): string {
   const joined = parts
@@ -59,6 +59,7 @@ export class Application {
   private readonly globalFilters: Enhancer<ExceptionFilter>[] = [];
   private server: Server<unknown> | undefined;
   private routeTable: Routes | undefined;
+  private router: Router | undefined;
   private readonly entries: RouteEntry[] = [];
   private readonly gateways: CompiledGateway[] = [];
   private ws: WebSocketRuntime | undefined;
@@ -91,6 +92,44 @@ export class Application {
   useGlobalFilters(...filters: Enhancer<ExceptionFilter>[]): this {
     this.globalFilters.push(...filters);
     return this;
+  }
+
+  /**
+   * Dispatch a request in-process through the exact handlers listen() serves:
+   * same routing rules as Bun.serve, guards, pipes, interceptors, filters, 404s.
+   * No port is opened, so tests are fast and parallel-safe (Nest users: this
+   * replaces supertest). WebSocket upgrades answer 426; use listen() for those.
+   *
+   *   const res = await app.handle('/users/1');
+   *   const res = await app.handle('/users', { method: 'POST', body: JSON.stringify(dto), headers: { 'content-type': 'application/json' } });
+   */
+  async handle(input: Request | string, init?: RequestInit): Promise<Response> {
+    await this.init();
+    const request = typeof input === 'string' ? new Request(input.startsWith('/') ? `http://localhost${input}` : input, init) : init ? new Request(input, init) : input;
+    const url = new URL(request.url);
+    const match = (this.router ??= new Router(this.routes())).match(request.method, url.pathname);
+    if (!match) return notFound();
+    // Give the plain Request the two fields Bun adds to routed requests.
+    const cookies = new Bun.CookieMap(request.headers.get('cookie') ?? '');
+    Object.defineProperties(request, {
+      params: { value: match.params, configurable: true },
+      cookies: { value: cookies, configurable: true },
+    });
+    let response: Response | undefined;
+    try {
+      response = await match.handler(request as BunRequest, inProcessServer);
+    } catch (error) {
+      return uncaught(error);
+    }
+    if (!response) return new Response('Expected a WebSocket upgrade', { status: 426 });
+    // Bun.serve turns ctx.cookies.set()/delete() into Set-Cookie headers; do the same.
+    const setCookies = cookies.toSetCookieHeaders();
+    if (setCookies.length > 0 || request.method === 'HEAD') {
+      const headers = new Headers(response.headers);
+      for (const c of setCookies) headers.append('set-cookie', c);
+      response = new Response(request.method === 'HEAD' ? null : response.body, { status: response.status, statusText: response.statusText, headers });
+    }
+    return response;
   }
 
   /** The compiled route table: exactly what gets handed to Bun.serve({ routes }). */
@@ -138,11 +177,8 @@ export class Application {
       hostname: opts.hostname,
       reusePort: opts.reusePort ?? true,
       routes: this.routes(),
-      fetch: () => Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 }),
-      error: (error: Error) => {
-        console.error('[bunavel] Uncaught server error:', error);
-        return Response.json({ statusCode: 500, message: 'Internal Server Error' }, { status: 500 });
-      },
+      fetch: notFound,
+      error: uncaught,
       websocket: ws.handler,
     }) as Server<unknown>;
     wsServer.attach(this.server);
@@ -304,6 +340,22 @@ export class Application {
     }
   }
 }
+
+const notFound = () => Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 });
+
+const uncaught = (error: unknown) => {
+  console.error('[bunavel] Uncaught server error:', error);
+  return Response.json({ statusCode: 500, message: 'Internal Server Error' }, { status: 500 });
+};
+
+/**
+ * Stand-in for the Bun server during app.handle(): no client address, and
+ * upgrades always decline. Only these members are reached by the pipeline.
+ */
+const inProcessServer = {
+  requestIP: () => null,
+  upgrade: () => false,
+} satisfies Pick<Server<unknown>, 'requestIP' | 'upgrade'> as unknown as Server<unknown>;
 
 /** Framework-provided globals (WsServer, ...), scanned before the app's root module. */
 @Module({})
