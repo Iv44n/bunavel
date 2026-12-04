@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { Sql, SqlModule } from 'bunavel/sql';
 
 const PG_URL = process.env.TEST_PG_URL;
+if (process.env.TEST_REQUIRE_SERVICES && !PG_URL) throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
 
 class TodoRepo {
   private readonly sql = inject(Sql);

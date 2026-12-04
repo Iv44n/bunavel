@@ -174,6 +174,7 @@ describe('RedisModule', () => {
 });
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
+if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL) throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
 
 describe.skipIf(!REDIS_URL)('RedisModule + CacheModule against a real Redis', () => {
   test('default and named connections, health check, redis-backed cache, shutdown', async () => {
