@@ -8,8 +8,13 @@ import type { OnGatewayConnection, OnGatewayDisconnect, WsCtx } from './types';
 
 type MessageHandler = (ctx: WsCtx<StandardSchemaV1 | undefined>) => unknown;
 
+/** Bun's default per-message limit. */
+export const DEFAULT_MAX_PAYLOAD = 16 * 1024 * 1024;
+
 export interface CompiledGateway {
   name: string;
+  /** Enforced per gateway; Bun is configured with the largest limit of all gateways. */
+  maxPayloadLength: number;
   handlers: Map<string, { fn: MessageHandler; schema: StandardSchemaV1 | undefined }>;
   onConnect: ((client: WsClient) => unknown) | undefined;
   onDisconnect: ((client: WsClient, code: number, reason: string) => unknown) | undefined;
@@ -19,7 +24,7 @@ function hasMethod<K extends string>(obj: object, key: K): obj is Record<K, (...
   return typeof (obj as Record<string, unknown>)[key] === 'function';
 }
 
-export function compileGateway(instance: object, messages: MessageDef[]): CompiledGateway {
+export function compileGateway(instance: object, messages: MessageDef[], maxPayloadLength = DEFAULT_MAX_PAYLOAD): CompiledGateway {
   const handlers: CompiledGateway['handlers'] = new Map();
   const record = instance as Record<string | symbol, unknown>;
   for (const m of messages) {
@@ -30,6 +35,7 @@ export function compileGateway(instance: object, messages: MessageDef[]): Compil
   }
   return {
     name: instance.constructor.name,
+    maxPayloadLength,
     handlers,
     onConnect: hasMethod(instance, 'handleConnection') ? (c) => (instance as OnGatewayConnection).handleConnection(c) : undefined,
     onDisconnect: hasMethod(instance, 'handleDisconnect')
@@ -72,12 +78,20 @@ function validate(schema: StandardSchemaV1, value: unknown): unknown {
 }
 
 /** The single Bun `websocket` handler; dispatches to the connection's gateway. */
+export interface WebSocketRuntime {
+  handler: WebSocketHandler<SocketData>;
+  /** Close every open connection (used on shutdown so server.stop() can finish). */
+  closeAll(code: number, reason: string): void;
+}
+
 export function createWebSocketHandler(
   gateways: CompiledGateway[],
   server: WsServer,
   onUnhandled: (error: unknown, where: string) => void,
-  options: { maxPayloadLength?: number },
-): WebSocketHandler<SocketData> {
+): WebSocketRuntime {
+  const open = new Set<WsClient>();
+  let closing = false;
+  const bunLimit = gateways.length ? Math.max(...gateways.map((g) => g.maxPayloadLength)) : undefined;
   const fail = (client: WsClient, error: unknown, where: string) => {
     if (!(error instanceof HttpException)) onUnhandled(error, where);
     client.send('exception', exceptionPayload(error));
@@ -93,7 +107,7 @@ export function createWebSocketHandler(
     const call = (value: unknown) => {
       const out = handler.fn({ client, event, data: value, server });
       if (out instanceof Promise) {
-        out.then((v) => v !== undefined && client.send(event, v), (e) => fail(client, e, where));
+        out.then((v) => v !== undefined && client.send(event, v)).catch((e: unknown) => fail(client, e, where));
       } else if (out !== undefined) {
         client.send(event, out);
       }
@@ -101,18 +115,25 @@ export function createWebSocketHandler(
     try {
       if (!handler.schema) return call(data);
       const validated = validate(handler.schema, data);
-      if (validated instanceof Promise) validated.then(call, (e) => fail(client, e, where));
+      if (validated instanceof Promise) validated.then(call).catch((e: unknown) => fail(client, e, where));
       else call(validated);
     } catch (error) {
       fail(client, error, where);
     }
   };
 
-  return {
-    maxPayloadLength: options.maxPayloadLength,
+  const handler: WebSocketHandler<SocketData> = {
+    maxPayloadLength: bunLimit,
     open(ws: ServerWebSocket<SocketData>) {
+      // An upgrade that finished after shutdown began (e.g. behind a slow async guard):
+      // close without ever "connecting", so no handleConnection/handleDisconnect pair fires.
+      if (closing) {
+        ws.close(1001, 'Server shutting down');
+        return;
+      }
       const client = new WsClient(ws);
       ws.data.client = client;
+      open.add(client);
       const gw = gateways[ws.data.gateway]!;
       if (!gw.onConnect) return;
       try {
@@ -123,23 +144,41 @@ export function createWebSocketHandler(
       }
     },
     message(ws: ServerWebSocket<SocketData>, raw: string | Buffer) {
-      const client = ws.data.client!;
+      const client = ws.data.client;
+      if (!client) return;
+      const gw = gateways[ws.data.gateway]!;
+      // Bun already enforces the largest limit; only measure for gateways with a smaller one.
+      if (gw.maxPayloadLength < bunLimit! && (typeof raw === 'string' ? Buffer.byteLength(raw) : raw.byteLength) > gw.maxPayloadLength) {
+        client.send('exception', { status: 'error', message: `Message exceeds ${gw.maxPayloadLength} bytes` });
+        ws.close(1009, 'Message too big');
+        return;
+      }
       const msg = parse(raw);
       if (!msg) {
         client.send('exception', { status: 'error', message: 'Expected JSON {"event": string, "data"?: any}' });
         return;
       }
-      run(client, gateways[ws.data.gateway]!, msg.event, msg.data);
+      run(client, gw, msg.event, msg.data);
     },
     close(ws: ServerWebSocket<SocketData>, code: number, reason: string) {
+      const client = ws.data.client;
+      if (!client || !open.delete(client)) return;
       const gw = gateways[ws.data.gateway]!;
-      if (!gw.onDisconnect || !ws.data.client) return;
+      if (!gw.onDisconnect) return;
       try {
-        const r = gw.onDisconnect(ws.data.client, code, reason);
+        const r = gw.onDisconnect(client, code, reason);
         if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleDisconnect`));
       } catch (e) {
         onUnhandled(e, `${gw.name}.handleDisconnect`);
       }
+    },
+  };
+
+  return {
+    handler,
+    closeAll(code, reason) {
+      closing = true;
+      for (const client of open) client.close(code, reason);
     },
   };
 }

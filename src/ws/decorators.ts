@@ -17,6 +17,10 @@ export type MessageDef = { event: string; key: string | symbol; schema: Standard
 
 /** Marks a provider as a WebSocket gateway served at `path` (upgrade on GET). */
 export function WebSocketGateway(path: string, options: GatewayOptions = {}) {
+  const max = options.maxPayloadLength;
+  if (max !== undefined && !(Number.isInteger(max) && max > 0)) {
+    throw new Error(`@WebSocketGateway('${path}'): maxPayloadLength must be a positive integer (bytes), got ${max}`);
+  }
   return (_target: Class, ctx: ClassDecoratorContext) => {
     ctx.metadata[GATEWAY] = { path, options } satisfies GatewayDef;
   };

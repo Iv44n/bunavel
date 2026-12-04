@@ -1,7 +1,7 @@
 import './core/metadata';
 
 export { Bunavel, Test, Application } from './app';
-export type { OnModuleInit, OnApplicationBootstrap, OnApplicationShutdown, ListenOptions, RouteEntry } from './app';
+export type { OnModuleInit, OnApplicationBootstrap, OnModuleDestroy, BeforeApplicationShutdown, OnApplicationShutdown, ListenOptions, RouteEntry } from './app';
 export { inject, ModuleRef } from './di/container';
 export { Module, Injectable } from './di/module';
 export type { DynamicModule, ModuleOptions, ModuleImport } from './di/module';
