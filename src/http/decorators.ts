@@ -1,4 +1,5 @@
 import { ownList, readMeta } from '../core/metadata';
+import type { CtxCheck } from '../core/types';
 import type { Class } from '../di/tokens';
 import type { CanActivate, Ctx, Enhancer, ExceptionFilter, HttpMethod, Interceptor, RouteSchemas } from './types';
 
@@ -32,11 +33,12 @@ function route(method: HttpMethod) {
   // The returned decorator constrains the decorated method's signature, so a
   // handler whose `ctx` type doesn't match the path/schemas is a compile error.
   return <const P extends string = '', const S extends RouteSchemas = {}>(path?: P, schemas?: S) =>
-    <This>(
-      _value: (this: This, ctx: Ctx<P, S>) => unknown,
-      ctx: ClassMethodDecoratorContext<This, (this: This, ctx: Ctx<P, S>) => unknown>,
-    ) => {
+    <This, C>(
+      _value: (this: This, ctx: C) => unknown,
+      ctx: ClassMethodDecoratorContext<This, (this: This, ctx: C) => unknown>,
+    ): CtxCheck<C, Ctx<P, S>> => {
       ownList<RouteDef>(ctx.metadata, ROUTES).push({ method, path: path ?? '', key: ctx.name, schemas });
+      return undefined as CtxCheck<C, Ctx<P, S>>;
     };
 }
 

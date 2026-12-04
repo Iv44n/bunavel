@@ -213,4 +213,15 @@ class TypeChecks {
     return ctx.body;
   }
 }
+const Wide = z.object({ n: z.number(), extra: z.string() });
+
+@Controller()
+class SubsetTypeCheck {
+  // @ts-expect-error — handler expects a wider body ({ n, extra }) than the schema produces
+  @Post('/', { body: Body })
+  wider(ctx: Ctx<'/', { body: typeof Wide }>) {
+    return ctx.body.extra;
+  }
+}
 void TypeChecks;
+void SubsetTypeCheck;
