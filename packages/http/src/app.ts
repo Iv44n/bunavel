@@ -1,0 +1,344 @@
+import type { Server } from 'bun';
+import { type ModuleRef } from '@bunavel/core';
+import { Container } from '@bunavel/core/internal';
+import type { ModuleImport } from '@bunavel/core';
+import type { Class, Provider, Token } from '@bunavel/core';
+import { compileRoute, NO_RESPONSE, type BunHandler } from './http/compiler';
+import type { Context } from './http/context';
+import { getControllerPrefix, getEnhancers, getRoutes, type EnhancerDef } from './http/decorators';
+import type { CanActivate, Enhancer, ExceptionFilter, HttpMethod, Interceptor } from './http/types';
+import type { SocketData } from './ws/client';
+import { getGateway, getMessages } from './ws/decorators';
+import { compileGateway, createWebSocketHandler, type CompiledGateway, type WebSocketRuntime } from './ws/gateway';
+import { WsServer } from './ws/server';
+import { Module } from '@bunavel/core';
+
+export interface OnModuleInit {
+  onModuleInit(): unknown;
+}
+export interface OnApplicationBootstrap {
+  onApplicationBootstrap(): unknown;
+}
+export interface OnModuleDestroy {
+  onModuleDestroy(): unknown;
+}
+export interface BeforeApplicationShutdown {
+  beforeApplicationShutdown(signal?: string): unknown;
+}
+export interface OnApplicationShutdown {
+  onApplicationShutdown(signal?: string): unknown;
+}
+
+export interface ListenOptions {
+  port?: number;
+  hostname?: string;
+  /** Default true. Lets several processes share a port (one per core). */
+  reusePort?: boolean;
+}
+
+export interface RouteEntry {
+  method: HttpMethod;
+  path: string;
+  controller: string;
+  handler: string;
+}
+
+type Routes = Record<string, Partial<Record<HttpMethod, BunHandler>>>;
+
+function joinPath(...parts: string[]): string {
+  const joined = parts
+    .flatMap((p) => p.split('/'))
+    .filter(Boolean)
+    .join('/');
+  return `/${joined}`;
+}
+
+export class Application {
+  private readonly globalGuards: Enhancer<CanActivate>[] = [];
+  private readonly globalInterceptors: Enhancer<Interceptor>[] = [];
+  private readonly globalFilters: Enhancer<ExceptionFilter>[] = [];
+  private server: Server<unknown> | undefined;
+  private routeTable: Routes | undefined;
+  private readonly entries: RouteEntry[] = [];
+  private readonly gateways: CompiledGateway[] = [];
+  private ws: WebSocketRuntime | undefined;
+  private initializing: Promise<void> | undefined;
+  private closing: Promise<void> | undefined;
+  /** How long close() waits for in-flight requests before forcing connections shut. */
+  shutdownTimeout = 10_000;
+  onUnhandledError: (error: unknown, ctx: Context) => void = (error, ctx) => {
+    console.error(`[bunavel] Unhandled error in ${ctx.route.method} ${ctx.route.path}:`, error);
+  };
+
+  constructor(
+    private readonly container: Container,
+    private readonly root: ModuleRef,
+  ) {}
+
+  /** Resolve a provider from the root module (or anywhere it can see). */
+  get<T>(token: Token<T>): T {
+    return this.root.get(token) as T;
+  }
+
+  useGlobalGuards(...guards: Enhancer<CanActivate>[]): this {
+    this.globalGuards.push(...guards);
+    return this;
+  }
+  useGlobalInterceptors(...interceptors: Enhancer<Interceptor>[]): this {
+    this.globalInterceptors.push(...interceptors);
+    return this;
+  }
+  useGlobalFilters(...filters: Enhancer<ExceptionFilter>[]): this {
+    this.globalFilters.push(...filters);
+    return this;
+  }
+
+  /** The compiled route table: exactly what gets handed to Bun.serve({ routes }). */
+  routes(): Routes {
+    return (this.routeTable ??= this.compile());
+  }
+
+  routeList(): readonly RouteEntry[] {
+    this.routes();
+    return this.entries;
+  }
+
+  /**
+   * Compile routes, run onModuleInit for enhancers created during compilation,
+   * then onApplicationBootstrap. Idempotent. listen() calls it; call it directly
+   * for apps without HTTP (queue workers, cron-only processes).
+   */
+  init(): Promise<void> {
+    if (this.closing) return Promise.reject(new Error('Application is closing'));
+    // A failed init is not cached, so it can be retried (hooks that already succeeded don't run again).
+    return (this.initializing ??= this.runInit().catch((error: unknown) => {
+      this.initializing = undefined;
+      throw error;
+    }));
+  }
+
+  private async runInit(): Promise<void> {
+    this.routes();
+    await this.container.runHook('onModuleInit');
+    await this.container.runHook('onApplicationBootstrap');
+  }
+
+  async listen(portOrOptions: number | ListenOptions = 3000): Promise<Server<unknown>> {
+    const opts = typeof portOrOptions === 'number' ? { port: portOrOptions } : portOrOptions;
+    // Fully initialize (routes and gateways compiled, onModuleInit and
+    // onApplicationBootstrap done) before accepting a single request.
+    await this.init();
+    // close() may have been called while init() was running.
+    if (this.closing) throw new Error('Application was closed before it started listening');
+    const wsServer = this.root.get(WsServer) as WsServer;
+    const ws = (this.ws = createWebSocketHandler(this.gateways, wsServer, (e, where) => console.error(`[bunavel] Unhandled error in ${where}:`, e)));
+    // Always configured: an idle websocket handler costs nothing until a gateway upgrades.
+    this.server = Bun.serve({
+      port: opts.port ?? 3000,
+      hostname: opts.hostname,
+      reusePort: opts.reusePort ?? true,
+      routes: this.routes(),
+      fetch: () => Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 }),
+      error: (error: Error) => {
+        console.error('[bunavel] Uncaught server error:', error);
+        return Response.json({ statusCode: 500, message: 'Internal Server Error' }, { status: 500 });
+      },
+      websocket: ws.handler,
+    }) as Server<unknown>;
+    wsServer.attach(this.server);
+    return this.server;
+  }
+
+  enableShutdownHooks(signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT']): this {
+    for (const s of signals) {
+      process.once(s, () => {
+        // close() is idempotent: a second signal waits for the same shutdown.
+        this.close(s)
+          .catch((error: unknown) => console.error('[bunavel] Error during shutdown:', error))
+          .finally(() => process.exit(0));
+      });
+    }
+    return this;
+  }
+
+  /** Graceful shutdown. Safe to call more than once; every caller awaits the same run. */
+  close(signal?: string): Promise<void> {
+    return (this.closing ??= this.shutdown(signal));
+  }
+
+  /**
+   * Nest's order: onModuleDestroy → beforeApplicationShutdown → stop the server →
+   * onApplicationShutdown. Each phase runs in reverse construction order
+   * (dependents before dependencies), and a throwing hook never skips the rest.
+   * Work that needs open connections (draining jobs) belongs in
+   * beforeApplicationShutdown; closing connections belongs in onApplicationShutdown.
+   */
+  private async shutdown(signal?: string): Promise<void> {
+    // Let an in-flight init()/listen() settle first, so it can't bind a port after we stop.
+    await this.initializing?.catch(() => {});
+    await this.container.runHook('onModuleDestroy', undefined, { reverse: true, isolate: true });
+    await this.container.runHook('beforeApplicationShutdown', signal, { reverse: true, isolate: true });
+    const server = this.server;
+    if (server) {
+      // Open websockets would keep stop() pending forever.
+      this.ws?.closeAll(1001, 'Server shutting down');
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        // setTimeout clamps delays above 2^31-1 ms (and Infinity) to ~1 ms, so those mean "no timeout".
+        const bounded = Number.isFinite(this.shutdownTimeout) && this.shutdownTimeout <= 2 ** 31 - 1;
+        const timedOut = new Promise<true>((resolve) => {
+          if (bounded) timer = setTimeout(() => resolve(true), this.shutdownTimeout);
+        });
+        const forced = await Promise.race([server.stop().then(() => false), timedOut]);
+        if (forced) await server.stop(true);
+      } catch (error) {
+        console.error('[bunavel] Error stopping the server:', error);
+      } finally {
+        // Cleared as soon as the stop settles, so it can't keep the process alive.
+        clearTimeout(timer);
+        (this.root.get(WsServer) as WsServer).attach(undefined);
+      }
+    }
+    await this.container.runHook('onApplicationShutdown', signal, { reverse: true, isolate: true });
+  }
+
+  private compile(): Routes {
+    // Start clean so a retry after a failed compile can't duplicate entries.
+    this.entries.length = 0;
+    this.gateways.length = 0;
+    const routes: Routes = {};
+    for (const mod of this.container.modules) {
+      for (const controllerClass of mod.controllers) {
+        this.compileController(mod, controllerClass, routes);
+      }
+      for (const record of mod.records.values()) {
+        if (typeof record.token === 'function' && getGateway(record.token)) this.compileGatewayRoute(mod, record.token as Class, routes);
+      }
+    }
+    return routes;
+  }
+
+  private compileGatewayRoute(mod: ModuleRef, gatewayClass: Class, routes: Routes): void {
+    const def = getGateway(gatewayClass)!;
+    const instance = mod.get(gatewayClass) as object;
+    const index = this.gateways.push(compileGateway(instance, getMessages(gatewayClass), def.options.maxPayloadLength)) - 1;
+
+    const path = joinPath(def.path);
+    const enhancers = getEnhancers(gatewayClass);
+    const methodLevel = enhancers.find((e) => e.key !== undefined && e.kind !== 'metadata');
+    if (methodLevel) {
+      throw new Error(
+        `${gatewayClass.name}.${String(methodLevel.key)}: method-level @Use${methodLevel.kind === 'guard' ? 'Guards' : methodLevel.kind === 'filter' ? 'Filters' : 'Interceptors'}() ` +
+          'is not supported on gateway messages yet. Put it on the gateway class (it runs on the upgrade request).',
+      );
+    }
+    const resolve = <T>(items: unknown[]): T[] => items.map((e) => (typeof e === 'function' ? (mod.instantiate(e as Class<T>) as T) : (e as T)));
+    const classItems = (kind: EnhancerDef['kind']) => enhancers.filter((e) => e.key === undefined && e.kind === kind).flatMap((e) => e.items);
+    // Global guards protect gateways too, so a global auth guard can't be bypassed by connecting over WebSocket.
+    const guards = [...resolve<CanActivate>(this.globalGuards), ...resolve<CanActivate>(classItems('guard'))];
+    const filters = [...resolve<ExceptionFilter>(classItems('filter')), ...resolve<ExceptionFilter>(this.globalFilters)];
+
+    // The upgrade is an ordinary GET route, so guards (auth, rate limits) run on
+    // the upgrade request and can reject with a normal HTTP error response.
+    const handler = compileRoute({
+      info: { controller: gatewayClass, handler: 'upgrade', method: 'GET', path, metadata: new Map(classItems('metadata') as Array<[unknown, unknown]>) },
+      handler: (ctx) => {
+        const data: SocketData = { gateway: index, client: undefined, state: ctx.state, url: ctx.req.url };
+        return ctx.server.upgrade(ctx.req, { data }) ? NO_RESPONSE : new Response('Expected a WebSocket upgrade', { status: 426 });
+      },
+      schemas: undefined,
+      guards,
+      interceptors: [],
+      filters,
+      onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
+    });
+    const slot = (routes[path] ??= {});
+    if (slot.GET) throw new Error(`Gateway ${gatewayClass.name} conflicts with an existing GET ${path} route`);
+    slot.GET = handler;
+    this.entries.push({ method: 'GET', path, controller: gatewayClass.name, handler: 'websocket' });
+  }
+
+  private compileController(mod: ModuleRef, controllerClass: Class, routes: Routes): void {
+    const prefix = getControllerPrefix(controllerClass);
+    if (prefix === undefined) throw new Error(`${controllerClass.name} is listed in controllers but has no @Controller()`);
+
+    const instance = mod.instantiate(controllerClass) as Record<string | symbol, unknown>;
+    const enhancers = getEnhancers(controllerClass);
+    const resolve = <T>(items: unknown[]): T[] =>
+      items.map((e) => (typeof e === 'function' ? (mod.instantiate(e as Class<T>) as T) : (e as T)));
+    const pick = (defs: EnhancerDef[], kind: EnhancerDef['kind']) => defs.filter((d) => d.kind === kind).flatMap((d) => d.items);
+
+    const classDefs = enhancers.filter((e) => e.key === undefined);
+    const globalGuards = resolve<CanActivate>(this.globalGuards);
+    const globalInterceptors = resolve<Interceptor>(this.globalInterceptors);
+    const globalFilters = resolve<ExceptionFilter>(this.globalFilters);
+
+    for (const def of getRoutes(controllerClass)) {
+      const method = instance[def.key];
+      if (typeof method !== 'function') throw new Error(`${controllerClass.name}.${String(def.key)} is not a method`);
+
+      const methodDefs = enhancers.filter((e) => e.key === def.key);
+      const path = joinPath(prefix, def.path);
+      const metadata = new Map(
+        [...pick(classDefs, 'metadata'), ...pick(methodDefs, 'metadata')] as Array<[unknown, unknown]>,
+      );
+
+      const handler = compileRoute({
+        info: { controller: controllerClass, handler: String(def.key), method: def.method, path, metadata },
+        handler: method.bind(instance) as (ctx: Context) => unknown,
+        schemas: def.schemas,
+        guards: [...globalGuards, ...resolve<CanActivate>(pick(classDefs, 'guard')), ...resolve<CanActivate>(pick(methodDefs, 'guard'))],
+        interceptors: [
+          ...globalInterceptors,
+          ...resolve<Interceptor>(pick(classDefs, 'interceptor')),
+          ...resolve<Interceptor>(pick(methodDefs, 'interceptor')),
+        ],
+        filters: [...resolve<ExceptionFilter>(pick(methodDefs, 'filter')), ...resolve<ExceptionFilter>(pick(classDefs, 'filter')), ...globalFilters],
+        onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
+      });
+
+      const slot = (routes[path] ??= {});
+      if (slot[def.method]) throw new Error(`Duplicate route ${def.method} ${path} (in ${controllerClass.name}.${String(def.key)})`);
+      slot[def.method] = handler;
+      this.entries.push({ method: def.method, path, controller: controllerClass.name, handler: String(def.key) });
+    }
+  }
+}
+
+/** Framework-provided globals (WsServer, ...), scanned before the app's root module. */
+@Module({})
+class BunavelCoreModule {}
+
+async function boot(root: ModuleImport, overrides?: Map<Token, Provider>): Promise<Application> {
+  const container = new Container();
+  if (overrides) container.setOverrides(overrides);
+  await container.scan({ module: BunavelCoreModule, global: true, providers: [WsServer], exports: [WsServer] });
+  const rootRef = await container.scan(root);
+  await container.init();
+  // Controllers are instantiated eagerly so their onModuleInit runs with providers'.
+  for (const m of container.modules) for (const c of m.controllers) m.instantiate(c);
+  await container.runHook('onModuleInit');
+  return new Application(container, rootRef);
+}
+
+export const Bunavel = {
+  create: (root: ModuleImport) => boot(root),
+};
+
+/** Nest-style testing module: override providers before anything is instantiated. */
+export const Test = {
+  createTestingModule(root: ModuleImport) {
+    const overrides = new Map<Token, Provider>();
+    const builder = {
+      overrideProvider<T>(token: Token<T>) {
+        return {
+          useValue: (value: T) => (overrides.set(token, { provide: token, useValue: value }), builder),
+          useClass: (cls: Class<T>) => (overrides.set(token, { provide: token, useClass: cls }), builder),
+          useFactory: (factory: () => T | Promise<T>) => (overrides.set(token, { provide: token, useFactory: factory }), builder),
+        };
+      },
+      compile: () => boot(root, overrides),
+    };
+    return builder;
+  },
+};

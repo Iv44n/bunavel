@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Bunavel, Module, inject, type Application } from 'bunavel';
-import { Cron, Interval, ScheduleModule, SchedulerRegistry, Timeout, type ScheduleLogger } from '../src/schedule';
+import { Cron, Interval, ScheduleModule, SchedulerRegistry, Timeout, type ScheduleLogger } from 'bunavel/schedule';
 
 const sleep = (ms: number) => Bun.sleep(ms);
 

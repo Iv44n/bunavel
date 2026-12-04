@@ -1,0 +1,17 @@
+{
+  "name": "@bunavel/http",
+  "version": "0.0.1",
+  "description": "Controllers, the Bun.serve route compiler, application lifecycle and WebSocket gateways.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ws": "./src/ws/index.ts"
+  },
+  "license": "MIT",
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*"
+  }
+}

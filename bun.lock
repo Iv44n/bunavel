@@ -5,20 +5,101 @@
     "": {
       "name": "bunavel",
       "dependencies": {
-        "zod": "^4.6.7",
+        "bunavel": "workspace:*",
       },
       "devDependencies": {
         "@types/bun": "latest",
         "typescript": "^5.9.0",
+        "zod": "^4.6.7",
+      },
+    },
+    "packages/bunavel": {
+      "name": "bunavel",
+      "version": "0.0.1",
+      "dependencies": {
+        "@bunavel/config": "workspace:*",
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
+        "@bunavel/redis": "workspace:*",
+        "@bunavel/schedule": "workspace:*",
+        "@bunavel/sql": "workspace:*",
+      },
+    },
+    "packages/config": {
+      "name": "@bunavel/config",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+      },
+    },
+    "packages/core": {
+      "name": "@bunavel/core",
+      "version": "0.0.1",
+    },
+    "packages/http": {
+      "name": "@bunavel/http",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+      },
+    },
+    "packages/redis": {
+      "name": "@bunavel/redis",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+      },
+    },
+    "packages/schedule": {
+      "name": "@bunavel/schedule",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+      },
+    },
+    "packages/sql": {
+      "name": "@bunavel/sql",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
       },
     },
   },
   "packages": {
+    "@bunavel/config": ["@bunavel/config@workspace:packages/config"],
+
+    "@bunavel/core": ["@bunavel/core@workspace:packages/core"],
+
+    "@bunavel/http": ["@bunavel/http@workspace:packages/http"],
+
+    "@bunavel/redis": ["@bunavel/redis@workspace:packages/redis"],
+
+    "@bunavel/schedule": ["@bunavel/schedule@workspace:packages/schedule"],
+
+    "@bunavel/sql": ["@bunavel/sql@workspace:packages/sql"],
+
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
     "@types/node": ["@types/node@26.6.11", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="],
 
     "bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
+
+    "bunavel": ["bunavel@workspace:packages/bunavel"],
 
     "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 

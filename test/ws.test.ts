@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { Bunavel, Controller, Module, Post, UnauthorizedException, UseGuards, inject, type Application, type CanActivate, type Context, type Ctx } from 'bunavel';
 import { z } from 'zod';
-import { SubscribeMessage, WebSocketGateway, WsServer, type OnGatewayConnection, type OnGatewayDisconnect, type WsClient, type WsCtx } from '../src/ws';
+import { SubscribeMessage, WebSocketGateway, WsServer, type OnGatewayConnection, type OnGatewayDisconnect, type WsClient, type WsCtx } from 'bunavel/ws';
 
 const USER = Symbol('user');
 

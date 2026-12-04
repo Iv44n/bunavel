@@ -1,0 +1,23 @@
+{
+  "name": "bunavel",
+  "version": "0.0.1",
+  "description": "A NestJS-style framework built on Bun primitives.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ws": "./src/ws.ts",
+    "./sql": "./src/sql.ts",
+    "./redis": "./src/redis.ts",
+    "./config": "./src/config.ts",
+    "./schedule": "./src/schedule.ts"
+  },
+  "dependencies": {
+    "@bunavel/core": "workspace:*",
+    "@bunavel/http": "workspace:*",
+    "@bunavel/sql": "workspace:*",
+    "@bunavel/redis": "workspace:*",
+    "@bunavel/config": "workspace:*",
+    "@bunavel/schedule": "workspace:*"
+  },
+  "license": "MIT"
+}

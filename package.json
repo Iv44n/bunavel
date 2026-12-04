@@ -1,21 +1,21 @@
 {
-  "name": "bunavel",
-  "version": "0.0.1",
+  "name": "bunavel-monorepo",
+  "private": true,
   "type": "module",
-  "module": "src/index.ts",
-  "exports": {
-    ".": "./src/index.ts"
-  },
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev": "bun --watch examples/basic/main.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "zod": "^4.6.7"
+    "bunavel": "workspace:*"
   },
   "devDependencies": {
     "@types/bun": "latest",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "zod": "^4.6.7"
   }
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
 import { Bunavel, Module, Test, inject } from 'bunavel';
-import { ConfigModule, ConfigValidationError, defineConfig, registerAs } from '../src/config';
+import { ConfigModule, ConfigValidationError, defineConfig, registerAs } from 'bunavel/config';
 
 const EnvSchema = z.object({
   PORT: z.coerce.number().int().default(3000),

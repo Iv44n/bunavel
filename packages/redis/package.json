@@ -1,0 +1,16 @@
+{
+  "name": "@bunavel/redis",
+  "version": "0.0.1",
+  "description": "RedisModule and CacheModule on Bun's native Redis client.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "license": "MIT",
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*"
+  }
+}

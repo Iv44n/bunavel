@@ -14,7 +14,7 @@ import {
   SetMetadata,
   type Context,
 } from 'bunavel';
-import { SubscribeMessage, WebSocketGateway, type WsCtx } from '../src/ws';
+import { SubscribeMessage, WebSocketGateway, type WsCtx } from 'bunavel/ws';
 
 const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
   const original = console.error;
@@ -335,7 +335,7 @@ describe('gateways', () => {
 describe('second review fixes', () => {
   test('close() does not keep the process alive afterwards', async () => {
     const script = `
-      import { Bunavel, Module } from '${import.meta.dir}/../src/index.ts';
+      import { Bunavel, Module } from 'bunavel';
       @Module({}) class M {}
       const app = await Bunavel.create(M);
       await app.listen({ port: 0, reusePort: false });

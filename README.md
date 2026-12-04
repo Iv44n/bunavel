@@ -8,11 +8,25 @@ Prototype of a NestJS-style framework built directly on Bun primitives.
 - **Validation:** Standard Schema, so zod, valibot or arktype work. `Ctx<'/users/:id', { body: typeof Schema }>` types the handler, and a mismatch is a compile error.
 - **Guards, interceptors, filters:** guards, onion-style async interceptors (no RxJS), and exception filters with selection cached per error type. Also `SetMetadata`, lifecycle hooks, and `Test.createTestingModule().overrideProvider()`.
 
+## Packages
+
+| Package | What it is |
+|---|---|
+| `bunavel` | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/config`, `bunavel/schedule` |
+| `@bunavel/core` | DI container, modules, metadata (zero dependencies) |
+| `@bunavel/http` | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways |
+| `@bunavel/sql` | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite) |
+| `@bunavel/redis` | `RedisModule` and `CacheModule` on `Bun.redis` |
+| `@bunavel/config` | Typed config validated with Standard Schema |
+| `@bunavel/schedule` | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron` |
+
+Every package depends only on `@bunavel/core`. The tests in `test/` import public package names only, so they double as a check that the exports work.
+
 ```bash
 bun test            # behaviour + DI tests
 bun run typecheck   # also enforces the @ts-expect-error handler-typing checks
 bun run dev         # examples/basic
-cd bench && bun install && bun run.ts   # raw Bun / bunavel / elysia / hono / nest+fastify
+bun install && cd bench && bun install && bun run.ts   # raw Bun / bunavel / elysia / hono / nest+fastify
 ```
 
 The bench uses `oha` if it's on PATH, and falls back to a built-in Bun client otherwise. Each server is a single Bun process, which is single-threaded. At around 100k req/s the server's core is saturated and `oha` is not. Runs vary by about ±10%, so read small differences as ties.

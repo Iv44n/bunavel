@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { Bunavel, Module, inject } from 'bunavel';
-import { Cache, CacheModule, MemoryStore, Redis, RedisModule } from '../src/redis';
+import { Cache, CacheModule, MemoryStore, Redis, RedisModule } from 'bunavel/redis';
 
 describe('Cache (memory store)', () => {
   test('get/set/has/del round-trip JSON values', async () => {
@@ -122,7 +122,7 @@ describe('Cache (memory store)', () => {
     const cache = new Cache(new MemoryStore({ sweepIntervalMs: 0 }));
     await expect(cache.set('k', 1, -1)).rejects.toThrow(/TTL must be a finite number/);
     await expect(cache.set('k', 1, Number.NaN)).rejects.toThrow(/TTL/);
-    expect(() => cache.wrap('k', -5, () => 1)).toThrow(/TTL/);
+    await expect(cache.wrap('k', -5, () => 1)).rejects.toThrow(/TTL/);
     expect(() => new Cache(new MemoryStore(), -1)).toThrow(/TTL/);
     expect(() => CacheModule.forRoot({ ttl: Infinity })).toThrow(/TTL/);
     await cache.set('half', 'v', 0.03);

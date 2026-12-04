@@ -1,4 +1,4 @@
-import { Bunavel, Controller, Get, Module, Post, inject, type Ctx } from '../../src/index';
+import { Bunavel, Controller, Get, Module, Post, inject, type Ctx } from '../../packages/bunavel/src/index';
 import { CreateUser, PORT } from './schema';
 
 class UsersService {

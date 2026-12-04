@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { Bunavel, Controller, Get, Module, Post, inject, type Ctx } from 'bunavel';
 import { z } from 'zod';
-import { Sql, SqlModule } from '../src/sql';
+import { Sql, SqlModule } from 'bunavel/sql';
 
 const PG_URL = process.env.TEST_PG_URL;
 
