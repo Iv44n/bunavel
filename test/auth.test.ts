@@ -1,9 +1,9 @@
 import { Database } from 'bun:sqlite';
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { betterAuth as createBetterAuth } from 'better-auth';
 import { getMigrations } from 'better-auth/db/migration';
 import { Bunavel, Controller, Get, Injectable, InjectionToken, Module, Post, Test, UseGuards, inject, type RequestContext, type Ctx, type Mountable, Mount, type User } from 'bunavel';
-import { AuthGuard, AuthModule, Can, Gate, Policy, Public, resolveUser } from 'bunavel/auth';
+import { AuthGuard, AuthModule, Can, Gate, Policy, Public, resolveUser, type Ability, type AbilityArgs } from 'bunavel/auth';
 import { betterAuth, currentSession } from 'bunavel/auth/better-auth';
 import type { adminStatement, statement, TestAuth } from './fixtures/better-auth';
 import type { ProjectPolicy } from './better-auth-roles.test';
@@ -321,6 +321,187 @@ describe('review fixes', () => {
       app.mount(bad, () => new Response());
       expect(() => app.routes()).toThrow(/Invalid mount path/);
     }
+  });
+});
+
+/** A library-style thenable (Prisma/Drizzle/Knex queries): not a native Promise. */
+// oxlint-disable-next-line unicorn/no-thenable -- deliberately a thenable
+const thenable = <T>(value: T) => ({ then: (resolve: (v: T) => unknown) => resolve(value) });
+
+describe('synchronous fast path', () => {
+  test('a thenable authenticator result is awaited, not taken as the user', async () => {
+    @Controller('/t')
+    class T {
+      @Get('/')
+      t(ctx: Ctx<'/'>) {
+        return { id: ctx.user?.id ?? null };
+      }
+    }
+    for (const [value, status] of [
+      [null, 401],
+      [users.k1, 200],
+    ] as const) {
+      @Module({ imports: [AuthModule.forRoot({ authenticate: () => thenable(value) as never })], controllers: [T] })
+      class M {}
+      const app = await Bunavel.create(M);
+      app.useGlobalGuards(AuthGuard);
+      const res = await app.handle('/t');
+      expect(res.status).toBe(status);
+      if (status === 200) expect(await res.json()).toEqual({ id: 'u1' });
+    }
+  });
+
+  test('arrays (e.g. empty query rows) are anonymous', async () => {
+    @Controller('/a')
+    class A {
+      @Get('/')
+      a() {
+        return 'secret';
+      }
+    }
+    @Module({ imports: [AuthModule.forRoot({ authenticate: () => [] as never })], controllers: [A] })
+    class M {}
+    const app = await Bunavel.create(M);
+    app.useGlobalGuards(AuthGuard);
+    expect((await app.handle('/a')).status).toBe(401);
+  });
+
+  test('a thenable verdict from a policy or before() is honoured', async () => {
+    const app = await apiKeyApp();
+    const gate = app.get(Gate);
+    gate.define('report.export', () => thenable(false) as never);
+    expect(await gate.allows(users.kadmin!, 'report.export', 'csv')).toBe(false);
+    gate.before(() => thenable(true) as never);
+    expect(await gate.allows(users.k1!, 'report.export', 'csv')).toBe(true);
+  });
+
+  test("a before() registered during an async check doesn't displace the policy's before()", async () => {
+    const app = await apiKeyApp();
+    const gate = app.get(Gate);
+    // ArticlePolicy.before allows admins; the policy method itself would deny this admin.
+    let release: (() => void) | undefined;
+    gate.before(() => new Promise<undefined>((resolve) => (release = () => resolve(undefined))));
+    const pending = gate.allows(users.kadmin!, 'article.update', { id: '9', authorId: 'someone-else' });
+    // oxlint-disable-next-line eslint/no-unmodified-loop-condition -- set by the before() callback
+    while (!release) await Bun.sleep(0); // the check is now suspended in the async before()
+    gate.before(() => undefined);
+    release!();
+    expect(await pending).toBe(true);
+  });
+
+  test('@Can uses a replaced Gate: a test double, or a subclass overriding authorize()', async () => {
+    const seen: string[] = [];
+    const app = await Test.createTestingModule(
+      (() => {
+        @Module({ imports: [AuthModule.forRoot({ authenticate: (ctx) => users[ctx.headers.get('x-api-key') ?? ''] ?? null }), ArticlesModule] })
+        class M {}
+        return M;
+      })(),
+    )
+      .overrideProvider(Gate)
+      .useValue({ authorize: async (_user: unknown, ability: string) => void seen.push(ability) } as unknown as Gate)
+      .compile();
+    app.useGlobalGuards(AuthGuard);
+    expect((await app.handle('/articles/dashboard', as('k1'))).status).toBe(200);
+    expect(seen).toEqual(['dashboard.view']);
+
+    let subjectHadHeaders = false;
+    class AuditedGate extends Gate {
+      override async authorize<A extends Ability>(subject: Parameters<Gate['authorize']>[0], ability: A, ...args: AbilityArgs<A>) {
+        // An override still receives the request context (URL, headers, session), not just the user.
+        subjectHadHeaders = (subject as { headers?: unknown }).headers instanceof Headers;
+        seen.push(`audited:${ability}`);
+        return super.authorize(subject, ability, ...args);
+      }
+    }
+    const audited = await Test.createTestingModule(
+      (() => {
+        @Module({ imports: [AuthModule.forRoot({ authenticate: (ctx) => users[ctx.headers.get('x-api-key') ?? ''] ?? null }), ArticlesModule] })
+        class M {}
+        return M;
+      })(),
+    )
+      .overrideProvider(Gate)
+      .useClass(AuditedGate)
+      .compile();
+    audited.useGlobalGuards(AuthGuard);
+    expect((await audited.handle('/articles/1/publish', as('k1', 'POST'))).status).toBe(200);
+    expect(seen).toContain('audited:article.publish');
+    expect(subjectHadHeaders).toBe(true);
+  });
+
+  test('a spy on a policy method applies even after the ability was first checked', async () => {
+    const app = await apiKeyApp();
+    expect((await app.handle('/articles/1/publish', as('k1', 'POST'))).status).toBe(200);
+    const spy = spyOn(ArticlePolicy.prototype, 'publish').mockReturnValue(false);
+    try {
+      expect((await app.handle('/articles/1/publish', as('k1', 'POST'))).status).toBe(403);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('a spy on Gate.prototype.authorize sees @Can checks', async () => {
+    const app = await apiKeyApp();
+    const spy = spyOn(Gate.prototype, 'authorize');
+    try {
+      expect((await app.handle('/articles/1/publish', as('k1', 'POST'))).status).toBe(200);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('the stock Gate authorizes synchronously when the checks are synchronous', async () => {
+    const app = await apiKeyApp();
+    await app.init();
+    const gate = app.get(Gate) as unknown as Record<symbol, (user: AppUser, ability: string, args: unknown[]) => unknown>;
+    const AUTHORIZE_USER = Symbol.for('bunavel:gate:authorize-user');
+    expect(gate[AUTHORIZE_USER]!(users.kadmin!, 'dashboard.view', [])).toBeUndefined(); // not a promise
+    expect(gate[AUTHORIZE_USER]!(users.k1!, 'article.publish', ['1'])).toBeUndefined();
+    expect(() => gate[AUTHORIZE_USER]!(users.k2!, 'article.publish', ['1'])).toThrow(/Not allowed/);
+  });
+
+  test('a synchronously throwing authenticator becomes a 500, and is retried next time', async () => {
+    let calls = 0;
+    @Controller('/boom')
+    class B {
+      @Get('/')
+      b() {
+        return 'ok';
+      }
+    }
+    @Module({
+      imports: [
+        AuthModule.forRoot({
+          authenticate: () => {
+            if (++calls === 1) throw new Error('db down');
+            return users.k1!;
+          },
+        }),
+      ],
+      controllers: [B],
+    })
+    class M {}
+    const app = await Bunavel.create(M);
+    app.useGlobalGuards(AuthGuard);
+    const original = console.error;
+    console.error = () => {};
+    try {
+      expect((await app.handle('/boom')).status).toBe(500);
+    } finally {
+      console.error = original;
+    }
+    expect((await app.handle('/boom')).status).toBe(200);
+  });
+
+  test('a synchronous authenticator and policy keep guards promise-free', async () => {
+    const app = await apiKeyApp();
+    await app.init();
+    const guard = app.get(AuthGuard);
+    const ctx = { user: undefined, headers: new Headers({ 'x-api-key': 'k1' }), route: { metadata: new Map() } } as never;
+    expect(guard.canActivate(ctx)).toBe(true); // a plain boolean, not a promise
   });
 });
 
