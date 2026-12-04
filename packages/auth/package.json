@@ -1,0 +1,23 @@
+{
+  "name": "@bunavel/auth",
+  "version": "0.0.1",
+  "description": "Authentication guards, a Laravel-style Gate with policies, and Better Auth integration for bunavel.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./better-auth": "./src/better-auth.ts"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^",
+    "@bunavel/http": "workspace:^",
+    "better-auth": ">=1.3"
+  },
+  "peerDependenciesMeta": {
+    "better-auth": { "optional": true }
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*",
+    "@bunavel/http": "workspace:*"
+  },
+  "license": "MIT"
+}

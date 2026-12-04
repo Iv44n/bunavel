@@ -8,6 +8,47 @@ Prototype of a NestJS-style framework built directly on Bun primitives.
 - **Validation:** Standard Schema, so zod, valibot or arktype work. `Ctx<'/users/:id', { body: typeof Schema }>` types the handler, and a mismatch is a compile error.
 - **Guards, interceptors, filters:** guards, onion-style async interceptors (no RxJS), and exception filters with selection cached per error type. Also `SetMetadata`, lifecycle hooks, and `Test.createTestingModule().overrideProvider()`.
 
+## Auth
+
+`bunavel/auth` uses Nest's model for authentication (a guard sets `ctx.user`) and Laravel's model for authorization (a Gate with policies).
+
+```ts
+// Type ctx.user and the ability names once, app-wide.
+declare module 'bunavel' {
+  interface Register {
+    user: typeof auth.$Infer.Session.user;
+    policies: { post: PostPolicy };          // → 'post.update', 'post.delete', ...
+  }
+}
+
+@Policy('post')
+export class PostPolicy {
+  private readonly posts = inject(PostsService);           // policies are providers
+  before(user: User) { if (user.role === 'admin') return true; }
+  update(user: User, post: Post) { return post.authorId === user.id; }
+}
+
+@Module({ imports: [AuthModule.forRoot({ ...betterAuth(auth) })], providers: [PostPolicy], ... })
+class AppModule {}
+
+app.useGlobalGuards(AuthGuard);                             // 401 unless @Public()
+
+@Post('/:id')
+async update(ctx: Ctx<'/:id'>) {
+  const post = await this.posts.find(ctx.params.id);
+  if (!post) throw new NotFoundException();
+  await this.gate.authorize(ctx, 'post.update', post);      // typed: 403 if denied
+}
+
+@Get('/admin')
+@Can('dashboard.view')                                      // route-level check
+admin() {}
+```
+
+- **Better Auth.** `betterAuth(auth)` from `bunavel/auth/better-auth` mounts Better Auth's handler at its `basePath` (default `/api/auth`) and resolves the session into `ctx.user`. `better-auth` is an optional peer dependency, and it runs on `bun:sqlite`.
+- **Any other scheme.** For JWTs, API keys or anything else, pass `AuthModule.forRoot({ authenticate: (ctx) => user | null })`.
+- **Mounting other handlers.** `app.mount(path, fetch)` (or a `@Mount()` provider) serves any fetch-style handler under a prefix, such as a Hono app or a webhook relay.
+
 ## Testing without a port
 
 `app.handle()` sends a request through the same compiled handlers `listen()` serves, so guards, validation, interceptors, filters and 404s all behave identically. Routing follows Bun's rules: exact paths, then static over `:param` over `*`, and HEAD falls back to GET. A test checks this against a live `Bun.serve`. No port is opened and no supertest is needed.

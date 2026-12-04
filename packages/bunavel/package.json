@@ -9,7 +9,9 @@
     "./sql": "./src/sql.ts",
     "./redis": "./src/redis.ts",
     "./config": "./src/config.ts",
-    "./schedule": "./src/schedule.ts"
+    "./schedule": "./src/schedule.ts",
+    "./auth": "./src/auth.ts",
+    "./auth/better-auth": "./src/better-auth.ts"
   },
   "dependencies": {
     "@bunavel/core": "workspace:*",
@@ -17,7 +19,8 @@
     "@bunavel/sql": "workspace:*",
     "@bunavel/redis": "workspace:*",
     "@bunavel/config": "workspace:*",
-    "@bunavel/schedule": "workspace:*"
+    "@bunavel/schedule": "workspace:*",
+    "@bunavel/auth": "workspace:*"
   },
   "license": "MIT"
 }

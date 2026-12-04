@@ -19,5 +19,8 @@
     "packages/*/src",
     "examples",
     "test"
+  ],
+  "exclude": [
+    "test/types"
   ]
 }
