@@ -2,10 +2,15 @@ import type { Server } from 'bun';
 import { Container, type ModuleRef } from './di/container';
 import type { ModuleImport } from './di/module';
 import type { Class, Provider, Token } from './di/tokens';
-import { compileRoute, type BunHandler } from './http/compiler';
+import { compileRoute, NO_RESPONSE, type BunHandler } from './http/compiler';
 import type { Context } from './http/context';
 import { getControllerPrefix, getEnhancers, getRoutes, type EnhancerDef } from './http/decorators';
 import type { CanActivate, Enhancer, ExceptionFilter, HttpMethod, Interceptor } from './http/types';
+import type { SocketData } from './ws/client';
+import { getGateway, getMessages } from './ws/decorators';
+import { compileGateway, createWebSocketHandler, type CompiledGateway } from './ws/gateway';
+import { WsServer } from './ws/server';
+import { Module } from './di/module';
 
 export interface OnModuleInit {
   onModuleInit(): unknown;
@@ -52,6 +57,8 @@ export class Application {
   private server: Server<unknown> | undefined;
   private routeTable: Routes | undefined;
   private readonly entries: RouteEntry[] = [];
+  private readonly gateways: CompiledGateway[] = [];
+  private maxPayloadLength: number | undefined;
   private shuttingDown = false;
   onUnhandledError: (error: unknown, ctx: Context) => void = (error, ctx) => {
     console.error(`[bunavel] Unhandled error in ${ctx.route.method} ${ctx.route.path}:`, error);
@@ -92,17 +99,26 @@ export class Application {
 
   async listen(portOrOptions: number | ListenOptions = 3000): Promise<Server<unknown>> {
     const opts = typeof portOrOptions === 'number' ? { port: portOrOptions } : portOrOptions;
-    this.server = Bun.serve({
+    const base = {
       port: opts.port ?? 3000,
       hostname: opts.hostname,
       reusePort: opts.reusePort ?? true,
       routes: this.routes(),
       fetch: () => Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 }),
-      error: (error) => {
+      error: (error: Error) => {
         console.error('[bunavel] Uncaught server error:', error);
         return Response.json({ statusCode: 500, message: 'Internal Server Error' }, { status: 500 });
       },
-    });
+    };
+    const wsServer = this.root.get(WsServer) as WsServer;
+    // Always configured: an idle websocket handler costs nothing until a gateway upgrades.
+    this.server = Bun.serve({
+      ...base,
+      websocket: createWebSocketHandler(this.gateways, wsServer, (e, where) => console.error(`[bunavel] Unhandled error in ${where}:`, e), {
+        maxPayloadLength: this.maxPayloadLength,
+      }),
+    }) as Server<unknown>;
+    wsServer.attach(this.server);
     for (const m of this.container.modules) {
       for (const i of m.instances()) if (has(i, 'onApplicationBootstrap')) await i.onApplicationBootstrap();
     }
@@ -122,6 +138,7 @@ export class Application {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
     await this.server?.stop();
+    (this.root.get(WsServer) as WsServer).attach(undefined);
     // Reverse dependency order: importers shut down before the modules they use.
     for (const m of [...this.container.modules].reverse()) {
       for (const i of m.instances()) if (has(i, 'onApplicationShutdown')) await i.onApplicationShutdown(signal);
@@ -134,8 +151,43 @@ export class Application {
       for (const controllerClass of mod.controllers) {
         this.compileController(mod, controllerClass, routes);
       }
+      for (const record of mod.records.values()) {
+        if (typeof record.token === 'function' && getGateway(record.token)) this.compileGatewayRoute(mod, record.token as Class, routes);
+      }
     }
     return routes;
+  }
+
+  private compileGatewayRoute(mod: ModuleRef, gatewayClass: Class, routes: Routes): void {
+    const def = getGateway(gatewayClass)!;
+    const instance = mod.get(gatewayClass) as object;
+    const index = this.gateways.push(compileGateway(instance, getMessages(gatewayClass))) - 1;
+    if (def.options.maxPayloadLength) this.maxPayloadLength = Math.max(this.maxPayloadLength ?? 0, def.options.maxPayloadLength);
+
+    const path = joinPath(def.path);
+    const guards = getEnhancers(gatewayClass)
+      .filter((e) => e.key === undefined && e.kind === 'guard')
+      .flatMap((e) => e.items)
+      .map((g) => (typeof g === 'function' ? (mod.instantiate(g as Class<CanActivate>) as CanActivate) : (g as CanActivate)));
+
+    // The upgrade is an ordinary GET route, so guards (auth, rate limits) run on
+    // the upgrade request and can reject with a normal HTTP error response.
+    const handler = compileRoute({
+      info: { controller: gatewayClass, handler: 'upgrade', method: 'GET', path, metadata: new Map() },
+      handler: (ctx) => {
+        const data: SocketData = { gateway: index, client: undefined, state: ctx.state, url: ctx.req.url };
+        return ctx.server.upgrade(ctx.req, { data }) ? NO_RESPONSE : new Response('Expected a WebSocket upgrade', { status: 426 });
+      },
+      schemas: undefined,
+      guards,
+      interceptors: [],
+      filters: [],
+      onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
+    });
+    const slot = (routes[path] ??= {});
+    if (slot.GET) throw new Error(`Gateway ${gatewayClass.name} conflicts with an existing GET ${path} route`);
+    slot.GET = handler;
+    this.entries.push({ method: 'GET', path, controller: gatewayClass.name, handler: 'websocket' });
   }
 
   private compileController(mod: ModuleRef, controllerClass: Class, routes: Routes): void {
@@ -185,9 +237,14 @@ export class Application {
   }
 }
 
+/** Framework-provided globals (WsServer, ...), scanned before the app's root module. */
+@Module({})
+class BunavelCoreModule {}
+
 async function boot(root: ModuleImport, overrides?: Map<Token, Provider>): Promise<Application> {
   const container = new Container();
   if (overrides) container.setOverrides(overrides);
+  await container.scan({ module: BunavelCoreModule, global: true, providers: [WsServer], exports: [WsServer] });
   const rootRef = await container.scan(root);
   await container.init();
   // Controllers are instantiated eagerly so their onModuleInit runs with providers'.

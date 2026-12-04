@@ -6,7 +6,10 @@ import { BadRequestException, ForbiddenException, HttpException, ValidationExcep
 import type { CanActivate, ExceptionFilter, Interceptor, RouteSchemas } from './types';
 
 type Step = (ctx: Context) => unknown;
-export type BunHandler = (req: BunRequest, server: Server<unknown>) => Response | Promise<Response>;
+export type BunHandler = (req: BunRequest, server: Server<unknown>) => Response | undefined | Promise<Response | undefined>;
+
+/** Return this from a handler that has taken over the request (e.g. a WebSocket upgrade). */
+export const NO_RESPONSE: unique symbol = Symbol('bunavel:no-response');
 
 export interface CompileInput {
   info: RouteInfo;
@@ -137,6 +140,7 @@ function withValidation(schemas: RouteSchemas, next: Step): Step {
 
 export function toResponse(value: unknown, ctx: Context): Response {
   if (value instanceof Response) return value;
+  if (value === NO_RESPONSE) return undefined as unknown as Response;
 
   // Fast path: handler didn't touch status/headers.
   if (ctx._status === 0 && ctx._headers === undefined) {
