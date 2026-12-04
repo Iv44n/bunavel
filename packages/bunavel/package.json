@@ -8,6 +8,7 @@
     "./ws": "./src/ws.ts",
     "./sql": "./src/sql.ts",
     "./redis": "./src/redis.ts",
+    "./storage": "./src/storage.ts",
     "./config": "./src/config.ts",
     "./schedule": "./src/schedule.ts",
     "./auth": "./src/auth.ts",
@@ -18,6 +19,7 @@
     "@bunavel/http": "workspace:*",
     "@bunavel/sql": "workspace:*",
     "@bunavel/redis": "workspace:*",
+    "@bunavel/storage": "workspace:*",
     "@bunavel/config": "workspace:*",
     "@bunavel/schedule": "workspace:*",
     "@bunavel/auth": "workspace:*"

@@ -87,15 +87,54 @@ const res = await app.handle('/users', { method: 'POST', headers: { 'content-typ
 expect(res.status).toBe(201);
 ```
 
+## Storage
+
+`bunavel/storage` wraps Bun's native S3 client (`Bun.S3Client`, no AWS SDK). It works with AWS S3, R2, MinIO, Tigris and other S3-compatible services.
+
+```ts
+@Module({
+  imports: [
+    StorageModule.forRoot({
+      endpoint: 'https://<account>.r2.cloudflarestorage.com',   // shared by every S3 disk below
+      accessKeyId, secretAccessKey,
+      disks: { uploads: { bucket: 'uploads' }, backups: { bucket: 'backups', region: 'eu-west-1' } },
+      default: 'uploads',
+    }),
+  ],
+})
+class AppModule {}
+
+class Avatars {
+  private readonly storage = inject(Storage);
+
+  async save(id: string, file: File) {
+    await this.storage.write(`avatars/${id}`, file, { type: file.type });   // default disk
+    return this.storage.presign(`avatars/${id}`, { expiresIn: 3600 });
+  }
+  backup(key: string, data: Blob) {
+    return this.storage.disk('backups').write(key, data);
+  }
+}
+```
+
+- **Options are Bun's `S3Options`.** `forRoot()` with no options uses `Bun.s3`, which reads `S3_*` / `AWS_*` env vars. `forRootAsync({ imports, inject, useFactory })` works as it does in the other modules. Without `disks`, the top-level options build a single disk named `default`.
+- **Methods.** `write`, `text`, `json`, `bytes`, `stream`, `exists`, `stat`, `delete`, `list(prefix | options)` (one page; follow `nextContinuationToken`) and `presign(key, { expiresIn, method })`. On S3 disks, `file(key)` returns the native lazy `S3File`.
+- **Serving files.** `new Response(storage.file(key))` answers with a **302 redirect to a presigned URL**. That is Bun's behaviour. To proxy the bytes yourself, return `new Response(storage.stream(key))`.
+- **Missing keys** reject with an error whose `code` is `'NoSuchKey'`. `delete()` of a missing key succeeds.
+- **Keys** are normalized the way Bun's client sends them (backslashes become `/`; leading and trailing slashes are dropped, so `dir/` is stored as `dir`). Empty keys, `.`/`..` segments and URL-like keys (`s3://`, `https://`, any `scheme://`) are rejected, so a key built from user input can't leave the bucket path. `list()` prefixes get the same leading-slash handling. Without an explicit `type`, the content type comes from the key's extension, not from the data.
+- **Shared options.** Top-level options apply to every disk configured with S3 options, including `sessionToken`, `acl` and `virtualHostedStyle`; set those per disk when disks point at different providers. An `undefined` per-disk value (an unset env var) keeps the shared one.
+- **Tests.** A disk can be a `Disk` instance, so `new Storage({ disks: { default: new MemoryDisk() } })` works with `overrideProvider(Storage).useValue(...)`. `MemoryDisk` passes the same behaviour suite as a real S3 disk. It has no `file()`, so code that should run against both should use `stream()` and `bytes()`.
+
 ## Packages
 
 | Package | What it is |
 |---|---|
-| `bunavel` | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/config`, `bunavel/schedule` |
+| `bunavel` | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule` |
 | `@bunavel/core` | DI container, modules, metadata (zero dependencies) |
 | `@bunavel/http` | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways |
 | `@bunavel/sql` | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite) |
 | `@bunavel/redis` | `RedisModule` and `CacheModule` on `Bun.redis` |
+| `@bunavel/storage` | `StorageModule` and named disks on `Bun.S3Client` |
 | `@bunavel/config` | Typed config validated with Standard Schema |
 | `@bunavel/schedule` | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron` |
 

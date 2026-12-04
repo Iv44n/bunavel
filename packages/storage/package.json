@@ -1,0 +1,16 @@
+{
+  "name": "@bunavel/storage",
+  "version": "0.0.1",
+  "description": "StorageModule on Bun's native S3 client.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "license": "MIT",
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*"
+  }
+}

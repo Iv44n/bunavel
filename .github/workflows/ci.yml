@@ -54,17 +54,32 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      s3:
+        # S3-compatible emulator for test/storage.test.ts (the image ships its own health check).
+        image: ministackorg/ministack:1.5.9
+        ports:
+          - 4566:4566
     env:
-      # test/sql.test.ts and test/redis.test.ts skip their real-server suites unless these are set;
+      # test/sql.test.ts, test/redis.test.ts and test/storage.test.ts skip their real-server suites unless these are set;
       # TEST_REQUIRE_SERVICES turns a missing URL into a failure so CI can't go green on skips.
       TEST_REQUIRE_SERVICES: '1'
       TEST_PG_URL: postgres://bunavel:bunavel@localhost:5432/bunavel
       TEST_REDIS_URL: redis://localhost:6379
+      TEST_S3_ENDPOINT: http://localhost:4566
+      TEST_S3_BUCKET: bunavel-test
+      TEST_S3_ACCESS_KEY_ID: test
+      TEST_S3_SECRET_ACCESS_KEY: test
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
+      - name: Create the S3 test bucket
+        run: aws --endpoint-url "$TEST_S3_ENDPOINT" s3api create-bucket --bucket "$TEST_S3_BUCKET"
+        env:
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_DEFAULT_REGION: us-east-1
       # Real-server suites use short TTL sleeps; retry absorbs a stalled shared runner.
       - run: bun test --retry=2
