@@ -56,8 +56,10 @@ async function waitUp(url: string) {
  * header, full cookie) before it is timed. Error paths are not compared: e.g. Elysia validates
  * before its auth hook runs, so an unauthenticated bad body gets 422 there and 401 elsewhere.
  * Each server is written the way its users would write it, so the work isn't byte-identical:
- * bunavel and Nest go through a DI'd policy class (and look the project up twice), Hono and
- * Elysia check inline, and raw/Nest write the Set-Cookie header literally.
+ * every framework except raw Bun.serve runs a reusable policy layer resolved once per route
+ * (bunavel @Policy/@Can, Elysia `can` macro, Hono `can()` middleware, Nest SetMetadata +
+ * Reflector guard) and looks the project up twice; raw checks inline. Raw and Nest write the
+ * Set-Cookie header literally.
  */
 const reference = new Map<string, string>();
 async function check(server: string, s: Scenario) {

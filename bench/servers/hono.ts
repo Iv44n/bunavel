@@ -1,7 +1,7 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { setCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
-import { CreateUser, DomainError, Order, OrderQuery, PORT, PROJECTS, canViewProject, userFromAuthorization, type BenchUser } from './schema';
+import { CreateUser, DomainError, Order, OrderQuery, PORT, PROJECTS, ability, userFromAuthorization, type BenchUser } from './schema';
 
 type Env = { Variables: { user: BenchUser } };
 const auth = createMiddleware<Env>(async (c, next) => {
@@ -10,6 +10,14 @@ const auth = createMiddleware<Env>(async (c, next) => {
   c.set('user', user);
   await next();
 });
+/** Policy middleware: `can('project.view', (c) => [args])`, the ability resolved once per route. */
+const can = (name: string, resolve: (c: Context<Env>) => unknown[]) => {
+  const check = ability(name);
+  return createMiddleware<Env>(async (c, next) => {
+    if (!check(c.get('user'), ...resolve(c))) return c.json({ statusCode: 403, message: 'Forbidden' }, 403);
+    await next();
+  });
+};
 const version = createMiddleware(async (c, next) => {
   c.header('x-api-version', '1');
   await next();
@@ -27,11 +35,13 @@ const app = new Hono<Env>()
     throw new DomainError('sku-1 is out of stock');
   })
   .get('/me', auth, version, (c) => c.json(c.get('user')))
-  .get('/projects/:id', auth, version, (c) => {
-    const project = PROJECTS.get(c.req.param('id'));
-    if (!canViewProject(c.get('user'), project)) return c.json({ statusCode: 403, message: 'Forbidden' }, 403);
-    return c.json(project);
-  })
+  .get(
+    '/projects/:id',
+    auth,
+    version,
+    can('project.view', (c) => [PROJECTS.get(c.req.param('id')!)]),
+    (c) => c.json(PROJECTS.get(c.req.param('id'))),
+  )
   .post('/orders', auth, version, async (c) => {
     const q = OrderQuery.safeParse(c.req.query());
     if (!q.success) return c.json({ issues: q.error.issues }, 400);

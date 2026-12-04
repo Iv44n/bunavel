@@ -15,6 +15,7 @@ import {
   Query,
   Req,
   Res,
+  SetMetadata,
   UnauthorizedException,
   UseGuards,
   UseInterceptors,
@@ -26,11 +27,11 @@ import {
   type NestInterceptor,
   type PipeTransform,
 } from '@nestjs/common';
-import { HttpAdapterHost, NestFactory } from '@nestjs/core';
+import { HttpAdapterHost, NestFactory, Reflector } from '@nestjs/core';
 import { FastifyAdapter } from '@nestjs/platform-fastify';
 import { NodeAdapter } from '@nestjs/platform-node';
 import type { z } from 'zod';
-import { CreateUser, DomainError, Order, OrderQuery, PORT, PROJECTS, canViewProject, userFromAuthorization, type BenchUser } from '../schema';
+import { CreateUser, DomainError, Order, OrderQuery, PORT, PROJECTS, ability, userFromAuthorization, type AbilityCheck, type BenchUser } from '../schema';
 
 class ZodPipe implements PipeTransform {
   constructor(private readonly schema: z.ZodType) {}
@@ -95,19 +96,20 @@ class AuthGuard implements CanActivate {
   }
 }
 
-@Injectable()
-class ProjectPolicy {
-  view(user: BenchUser, project: { ownerId: string } | undefined) {
-    return canViewProject(user, project);
-  }
-}
+/** Nest docs' authorization pattern: route metadata + a generic guard that reads it with the Reflector. */
+type PolicyHandler = { check: AbilityCheck; resolve: (req: AuthedRequest) => unknown[] };
+const CHECK_POLICY = 'check_policy';
+const CheckPolicy = (name: string, resolve: PolicyHandler['resolve']) =>
+  SetMetadata(CHECK_POLICY, { check: ability(name), resolve } satisfies PolicyHandler);
 
 @Injectable()
-class CanViewProjectGuard implements CanActivate {
-  constructor(private readonly policy: ProjectPolicy) {}
+class PoliciesGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
   canActivate(context: ExecutionContext) {
+    const handler = this.reflector.get<PolicyHandler | undefined>(CHECK_POLICY, context.getHandler());
+    if (!handler) return true;
     const req = context.switchToHttp().getRequest<AuthedRequest>();
-    if (!this.policy.view(req.user!, PROJECTS.get(req.params.id!))) throw new ForbiddenException();
+    if (!handler.check(req.user!, ...handler.resolve(req))) throw new ForbiddenException();
     return true;
   }
 }
@@ -130,7 +132,8 @@ class SecureController {
   }
 
   @Get('/projects/:id')
-  @UseGuards(CanViewProjectGuard)
+  @UseGuards(PoliciesGuard)
+  @CheckPolicy('project.view', (req) => [PROJECTS.get(req.params.id!)])
   project(@Param('id') id: string) {
     return PROJECTS.get(id);
   }
@@ -157,7 +160,7 @@ class DomainErrorFilter implements ExceptionFilter {
   }
 }
 
-@Module({ providers: [UsersService, ProjectPolicy, CanViewProjectGuard], controllers: [AppController, SecureController] })
+@Module({ providers: [UsersService], controllers: [AppController, SecureController] })
 class AppModule {}
 
 const adapter = process.env.ADAPTER ?? 'fastify';

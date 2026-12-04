@@ -21,3 +21,24 @@ export const Order = z.object({ sku: z.string().min(1), qty: z.number().int().po
 export class DomainError extends Error {
   readonly code = 'OUT_OF_STOCK';
 }
+
+/**
+ * A policy class + "ability" lookup, used by the Hono, Elysia and Nest servers so every framework
+ * runs a reusable policy layer (resolved once per route, called per request), like bunavel's
+ * @Policy/@Can, rather than an inline function call. Raw Bun.serve stays inline as the floor.
+ */
+export class ProjectPolicy {
+  view(user: BenchUser, project: { ownerId: string } | undefined) {
+    return canViewProject(user, project);
+  }
+}
+const policies: Record<string, object> = { project: new ProjectPolicy() };
+export type AbilityCheck = (user: BenchUser, ...args: unknown[]) => boolean;
+/** Resolve 'policy.method' once; the returned check is what runs per request. */
+export function ability(name: string): AbilityCheck {
+  const dot = name.indexOf('.');
+  const policy = policies[name.slice(0, dot)] as Record<string, unknown> | undefined;
+  const method = policy?.[name.slice(dot + 1)];
+  if (typeof method !== 'function') throw new Error(`Unknown ability '${name}'`);
+  return (user, ...args) => method.call(policy, user, ...args) === true;
+}
