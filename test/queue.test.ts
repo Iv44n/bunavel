@@ -270,6 +270,44 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     redis.close();
   });
 
+  test('handlers receive an AbortSignal that worker.cancelJob() aborts', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+
+    @Processor('cancellable')
+    class Cancellable {
+      process(_job: Job, _token?: string, signal?: AbortSignal) {
+        signals.push(signal);
+        return new Promise((_, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => reject(new Error(`aborted: ${String(signal.reason)}`)),
+            {
+              once: true,
+            },
+          );
+        });
+      }
+    }
+
+    @Module({
+      imports: [
+        QueueModule.forRoot({ connection: REDIS_URL, prefix: prefix() }),
+        QueueModule.registerQueue({ name: 'cancellable' }),
+      ],
+      providers: [Cancellable],
+    })
+    class M {}
+    const app = await boot(M);
+    const queue = app.get(queueToken('cancellable'));
+    const job = await queue.add('work', {});
+    await until(() => signals.length === 1);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(app.get(QueueRegistry).getWorker('cancellable')!.cancelJob(job.id!, 'stop')).toBe(true);
+    await until(async () => (await job.getState()) === 'failed');
+    expect(signals[0]!.aborted).toBe(true);
+    expect((await queue.getJob(job.id!))!.failedReason).toBe('aborted: stop');
+  });
+
   test('typed jobs: @Process dispatch, data validated (defaults applied), invalid data fails without retrying', async () => {
     // unknownJobs.maxWait 0: an undeclared name fails at once too (deferral has its own test).
     const seen: unknown[] = [];
