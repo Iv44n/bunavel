@@ -1,4 +1,6 @@
-import type { BunRequest, Server } from 'bun';
+import type { BunRequest, HTMLBundle, Server } from 'bun';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { type ModuleRef } from '@bunavel/core';
 import { Container } from '@bunavel/core/internal';
 import type { ModuleImport } from '@bunavel/core';
@@ -31,6 +33,7 @@ import {
 } from './http/middleware';
 import { decodeParam, Router, type Routes } from './http/router';
 import { serveStatic, staticDef, type StaticAssetsOptions, type StaticDef } from './http/static';
+import { htmlDef, htmlInProcess, type HtmlDef, type HtmlOptions } from './http/html';
 import { Context, type RouteInfo } from './http/context';
 import {
   getControllerPrefix,
@@ -88,6 +91,15 @@ export interface ListenOptions {
    * (SSE, a slow report) call `ctx.server.timeout(ctx.req, 0)` instead.
    */
   idleTimeout?: number;
+  /**
+   * Bun's development mode, for HTML pages (useHtml()): `true` re-bundles a page on each
+   * request with source maps and hot module reloading; `{ hmr: false }` turns HMR off;
+   * `{ console: true }` also echoes the browser's console to the terminal. `false` bundles
+   * each page once, minified, on its first request. Default: on unless
+   * `NODE_ENV=production` (Bun's own default). bunavel's own error responses are the same
+   * either way.
+   */
+  development?: Bun.Serve.Development;
 }
 
 export interface RouteEntry {
@@ -121,6 +133,9 @@ export class Application {
   private readonly entries: RouteEntry[] = [];
   private readonly mounts: MountDef[] = [];
   private readonly statics: StaticDef[] = [];
+  private readonly htmlPages: HtmlDef[] = [];
+  /** Route keys served by an HTML page: its bundle (for listen()) and an in-process handler (for handle()). */
+  private htmlRoutes = new Map<string, HtmlRoute>();
   /** The 404 handler's last step: root-prefix static files, then the JSON 404. */
   private notFoundLast: (ctx: Context) => Response | Promise<Response> = notFound;
   private readonly gateways: CompiledGateway[] = [];
@@ -208,6 +223,53 @@ export class Application {
   }
 
   /**
+   * Serve HTML pages bundled by Bun (`import index from './index.html'`): Bun bundles the
+   * page's scripts and stylesheets (TS, TSX, JSX, CSS) and serves them itself, with hot
+   * reloading in development (see ListenOptions.development). A path ending in `/*` is a
+   * single-page app: it answers GETs no route, mount or static prefix claims, except under
+   * `exclude` prefixes (default `['/api']`) and controller prefixes, which keep the JSON 404.
+   * Bun serves these pages natively, so middleware, guards and filters don't run on them.
+   *
+   *   app.useHtml('/', index);
+   *   app.useHtml({ '/': home, '/dashboard': dashboard });
+   *   app.useHtml('/*', index); // SPA fallback for client-side routes
+   */
+  useHtml(path: string, page: HTMLBundle, options?: HtmlOptions): this;
+  useHtml(pages: Record<string, HTMLBundle>, options?: HtmlOptions): this;
+  useHtml(
+    pathOrPages: string | Record<string, HTMLBundle>,
+    pageOrOptions?: HTMLBundle | HtmlOptions,
+    maybeOptions?: HtmlOptions,
+  ): this {
+    const single = typeof pathOrPages === 'string';
+    const pages: Array<[string, unknown]> = single
+      ? [[pathOrPages, pageOrOptions]]
+      : Object.entries(pathOrPages);
+    const options: HtmlOptions | undefined = single ? maybeOptions : (pageOrOptions as HtmlOptions);
+    if (this.routeTable) {
+      throw new Error(
+        `useHtml('${pages[0]?.[0]}') must be called before listen(), init() or handle()`,
+      );
+    }
+    // With a map, the options belong to its wildcard pages: there must be one.
+    if (!single && options?.exclude !== undefined && !pages.some(([p]) => p.endsWith('/*'))) {
+      throw new Error(
+        `useHtml({ ${pages.map(([p]) => `'${p}'`).join(', ')} }): 'exclude' only applies to a wildcard page like '/*'`,
+      );
+    }
+    const defs = pages.map(([path, page]) =>
+      htmlDef(path, page, single || path.endsWith('/*') ? options : undefined),
+    );
+    for (const def of defs) {
+      if (this.htmlPages.some((d) => d.path === def.path)) {
+        throw new Error(`useHtml('${def.path}'): '${def.path}' already serves an HTML page`);
+      }
+      this.htmlPages.push(def);
+    }
+    return this;
+  }
+
+  /**
    * Dispatch a request in-process through the exact handlers listen() serves:
    * same routing rules as Bun.serve, guards, pipes, interceptors, filters, 404s.
    * No port is opened, so tests are fast and parallel-safe (Nest users: this
@@ -225,7 +287,7 @@ export class Application {
           ? new Request(input, init)
           : input;
     const url = new URL(request.url);
-    const match = (this.router ??= new Router(this.routes())).match(
+    const match = (this.router ??= new Router(this.withHtml((p) => p.inProcess))).match(
       request.method,
       url.pathname,
     ) ?? { handler: this.notFoundRoute, params: {} };
@@ -249,7 +311,10 @@ export class Application {
     return response;
   }
 
-  /** The compiled route table: exactly what gets handed to Bun.serve({ routes }). */
+  /**
+   * The compiled route table: what gets handed to Bun.serve({ routes }), apart from HTML
+   * pages (useHtml()), which listen() adds as Bun's own route values.
+   */
   routes(): Routes {
     return (this.routeTable ??= this.compile());
   }
@@ -297,7 +362,12 @@ export class Application {
       hostname: opts.hostname,
       reusePort: opts.reusePort ?? false,
       idleTimeout: opts.idleTimeout,
-      routes: this.routes(),
+      development: opts.development ?? process.env.NODE_ENV !== 'production',
+      // HTML pages go in as { GET: bundle, HEAD: bundle } next to the path's other methods.
+      // Bun accepts a bundle per method (probed against Bun.serve in development, runtime
+      // bundling and `bun build` output), though its types only list a bundle as a whole
+      // route value, which would also answer POST, PUT and DELETE with the page.
+      routes: this.withHtml((p) => p.bundle) as unknown as Routes,
       fetch: this.notFoundFetch(),
       error: uncaught,
       websocket: ws.handler,
@@ -396,6 +466,7 @@ export class Application {
     }
     for (const m of mounts) this.compileMount(m, routes);
     for (const d of this.statics) this.compileStatic(d, routes);
+    this.compileHtml(routes);
     for (const g of this.middleware.groups) {
       for (const t of g.include) {
         // A config-disabled mount (path null) legitimately has no routes.
@@ -661,6 +732,129 @@ export class Application {
           redirect,
           false,
         ) ?? ((req, server) => redirect(new Context(req, server, bareInfo)));
+    }
+  }
+
+  /** The route table with each HTML page's GET and HEAD set to `pick(page)`. */
+  private withHtml<T>(
+    pick: (page: HtmlRoute) => T,
+  ): Record<string, Partial<Record<HttpMethod, BunHandler | T>>> {
+    const routes = this.routes();
+    if (this.htmlRoutes.size === 0) return routes;
+    const out: Record<string, Partial<Record<HttpMethod, BunHandler | T>>> = { ...routes };
+    for (const [key, page] of this.htmlRoutes) {
+      const value = pick(page);
+      out[key] = { ...routes[key], GET: value, HEAD: value };
+    }
+    return out;
+  }
+
+  /**
+   * useHtml() pages. Bun serves them natively, outside the compiled table, so conflicts are
+   * checked here: a GET route, mount, static prefix or gateway on the same path is an
+   * error, as is a root static directory holding the base of a wildcard page (root files
+   * are served by the 404 handler, which the page would replace). A wildcard page reserves
+   * its exclude prefixes and the controller prefixes under it: GETs there go to the route
+   * that matched them before (a ':param'), else to the 404 handling.
+   */
+  private compileHtml(routes: Routes): void {
+    const pages = new Map<string, HtmlRoute>();
+    this.htmlRoutes = pages;
+    if (this.htmlPages.length === 0) return;
+    const claimed = (key: string) =>
+      routes[key]?.GET !== undefined || routes[key]?.HEAD !== undefined;
+    const owner = (key: string) => {
+      const e = this.entries.find(
+        (x) => x.path === key && (x.method === 'GET' || x.method === '*'),
+      );
+      if (!e) return 'a route';
+      return e.controller === 'static'
+        ? `useStaticAssets('${e.handler}')`
+        : `${e.controller}.${e.handler}`;
+    };
+    const add = (key: string, def: HtmlDef) => {
+      pages.set(key, { bundle: def.bundle, inProcess: htmlInProcess(def) });
+      this.entries.push({
+        method: 'GET',
+        path: key,
+        controller: 'html',
+        handler: def.bundle.index,
+      });
+    };
+    for (const def of this.htmlPages) {
+      if (claimed(def.path)) {
+        throw new Error(
+          `useHtml('${def.path}'): GET '${def.path}' is already served by ${owner(def.path)}`,
+        );
+      }
+      // Root static files are served for GETs no route claims, which a wildcard page takes.
+      const root = this.statics.find(
+        (s) =>
+          s.key === undefined &&
+          def.base !== undefined &&
+          (def.base === '' || existsSync(join(s.dir, def.base))),
+      );
+      if (root) {
+        throw new Error(
+          `useHtml('${def.path}') would shadow ${def.base === '' ? 'every file' : `the files under '${def.base}/'`} ` +
+            `of useStaticAssets('${root.dir}'). Give the static files a prefix, e.g. { prefix: '/assets' }`,
+        );
+      }
+      add(def.path, def);
+    }
+    // '/app/*' doesn't match '/app' itself (Bun's rule): serve the page there too, unless taken.
+    for (const def of this.htmlPages) {
+      if (def.base && !pages.has(def.base) && !claimed(def.base)) add(def.base, def);
+    }
+    const controllerPrefixes = new Set<string>();
+    for (const mod of this.container.modules) {
+      for (const c of mod.controllers) {
+        // The literal part before any ':param': '/orgs/:id/members' reserves '/orgs'.
+        const segs = joinPath(getControllerPrefix(c) ?? '').split('/');
+        const at = segs.findIndex((s) => s.startsWith(':'));
+        const literal = (at === -1 ? segs : segs.slice(0, at)).join('/');
+        if (literal !== '' && literal !== '/') controllerPrefixes.add(literal);
+      }
+    }
+    // A reserved route is literal, so Bun ranks it above ':param' routes that matched these
+    // paths before ('/settings' under GET '/:username'). It dispatches to whatever would have
+    // answered without it, with that route's params, and to the 404 handling only on no match.
+    const before: Routes = Object.fromEntries(
+      Object.entries(routes).map(([key, slot]) => [key, { ...slot }]),
+    );
+    let fallback: Router | undefined;
+    const reserved: BunHandler = (req, server) => {
+      const match = (fallback ??= new Router(before)).match(req.method, pathnameOf(req.url));
+      if (!match) return this.notFoundRoute(req, server);
+      Object.defineProperty(req, 'params', { value: match.params, configurable: true });
+      return match.handler(req, server);
+    };
+    const reserve = (key: string, def: HtmlDef) => {
+      if (claimed(key)) return; // a route of its own already answers there
+      if (pages.has(key)) {
+        if (!key.endsWith('/*')) return; // an exact page beats the reservation
+        throw new Error(
+          `useHtml('${key}') lies inside '${key.slice(0, -2)}', which useHtml('${def.path}') ` +
+            'keeps for the JSON 404 (an exclude or a controller prefix)',
+        );
+      }
+      (routes[key] ??= {}).GET = reserved;
+      this.entries.push({ method: 'GET', path: key, controller: 'html', handler: 'notFound' });
+    };
+    for (const def of this.htmlPages) {
+      if (def.base === undefined) continue;
+      if (controllerPrefixes.has(def.base)) {
+        throw new Error(
+          `useHtml('${def.path}'): '${def.base}' is a controller prefix, whose unmatched paths ` +
+            'keep the JSON 404, so no client-side route would get the page. Move one of them',
+        );
+      }
+      const under = (p: string) => def.base === '' || p.startsWith(`${def.base}/`);
+      for (const p of new Set([...def.exclude, ...controllerPrefixes])) {
+        if (!under(p)) continue;
+        reserve(p, def);
+        reserve(`${p}/*`, def);
+      }
     }
   }
 
@@ -955,6 +1149,7 @@ export class Application {
 
 const notFound = () => Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 });
 
+type HtmlRoute = { bundle: HTMLBundle; inProcess: BunHandler };
 type MountDef = { path: string; fetch: Mountable['fetch']; owner: string; controller?: Function };
 type MiddlewarePlan = {
   global: MiddlewareFunction[];
