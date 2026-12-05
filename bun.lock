@@ -47,6 +47,7 @@
         "@bunavel/events": "workspace:*",
         "@bunavel/http": "workspace:*",
         "@bunavel/inngest": "workspace:*",
+        "@bunavel/locks": "workspace:*",
         "@bunavel/mail": "workspace:*",
         "@bunavel/openapi": "workspace:*",
         "@bunavel/queue": "workspace:*",
@@ -114,6 +115,20 @@
       "optionalPeers": [
         "@inngest/test",
       ],
+    },
+    "packages/locks": {
+      "name": "@bunavel/locks",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/redis": "workspace:*",
+        "@bunavel/sql": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/redis": "workspace:^",
+        "@bunavel/sql": "workspace:^",
+      },
     },
     "packages/mail": {
       "name": "@bunavel/mail",
@@ -294,6 +309,8 @@
     "@bunavel/http": ["@bunavel/http@workspace:packages/http"],
 
     "@bunavel/inngest": ["@bunavel/inngest@workspace:packages/inngest"],
+
+    "@bunavel/locks": ["@bunavel/locks@workspace:packages/locks"],
 
     "@bunavel/mail": ["@bunavel/mail@workspace:packages/mail"],
 

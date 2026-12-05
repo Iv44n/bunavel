@@ -1,0 +1,21 @@
+{
+  "name": "@bunavel/locks",
+  "version": "0.0.1",
+  "description": "Distributed locks for bunavel: leases with fencing tokens, @OnOneInstance, @WithoutOverlapping and @LeaderElection, with Postgres (Bun.sql), Redis (Bun.redis) and in-memory stores.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*",
+    "@bunavel/redis": "workspace:*",
+    "@bunavel/sql": "workspace:*"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^",
+    "@bunavel/redis": "workspace:^",
+    "@bunavel/sql": "workspace:^"
+  }
+}

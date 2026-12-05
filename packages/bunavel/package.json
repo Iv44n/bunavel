@@ -22,7 +22,9 @@
     "./queue": "./src/queue.ts",
     "./mail": "./src/mail.ts",
     "./testing": "./src/testing.ts",
-    "./resilience": "./src/resilience.ts"
+    "./resilience": "./src/resilience.ts",
+    "./locks": "./src/locks.ts",
+    "./locks/testing": "./src/locks-testing.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -31,6 +33,7 @@
     "@bunavel/events": "workspace:*",
     "@bunavel/http": "workspace:*",
     "@bunavel/inngest": "workspace:*",
+    "@bunavel/locks": "workspace:*",
     "@bunavel/mail": "workspace:*",
     "@bunavel/openapi": "workspace:*",
     "@bunavel/queue": "workspace:*",
