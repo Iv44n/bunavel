@@ -15,12 +15,14 @@
     "./auth": "./src/auth.ts",
     "./auth/better-auth": "./src/better-auth.ts",
     "./openapi": "./src/openapi.ts",
-    "./throttler": "./src/throttler.ts"
+    "./throttler": "./src/throttler.ts",
+    "./events": "./src/events.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
     "@bunavel/config": "workspace:*",
     "@bunavel/core": "workspace:*",
+    "@bunavel/events": "workspace:*",
     "@bunavel/http": "workspace:*",
     "@bunavel/openapi": "workspace:*",
     "@bunavel/redis": "workspace:*",

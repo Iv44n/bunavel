@@ -3,6 +3,7 @@
 import { Controller, Get, type Ctx } from 'bunavel';
 import { Can, type Gate } from 'bunavel/auth';
 import { HasAdminPermission, HasPermission, currentSession } from 'bunavel/auth/better-auth';
+import { EventEmitter, OnEvent } from 'bunavel/events';
 
 @Controller('/x')
 export class Untyped {
@@ -28,5 +29,23 @@ export class Untyped {
   async c(gate: Gate, ctx: Ctx<'/'>) {
     await gate.authorize(ctx, 'whatever', 1, 'two');
     await gate.allows(ctx, 'no-args');
+  }
+}
+
+// Events without Register['events']: any name, any payload, listeners pick their type.
+export class UntypedEvents {
+  @OnEvent('order.created')
+  a(order: { id: number }) {
+    return order.id;
+  }
+
+  @OnEvent(['a', 'b.*'])
+  b() {}
+
+  c(events: EventEmitter) {
+    events.emit('order.created', { id: 1 });
+    events.emit('order.created');
+    void events.emitAsync('x', 1);
+    events.on('x', (n: number) => n);
   }
 }

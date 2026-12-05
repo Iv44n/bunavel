@@ -358,7 +358,7 @@ class Logger {}
   - **Warning: streamed bodies.** The hook runs as soon as the handler returns its `Response`, before a `ReadableStream` or SSE body has been sent. Don't close resources a stream still reads in `onRequestDestroy`. Instead, close them when the stream finishes (its `cancel()` or last `pull()`). `@Sse()` routes are the exception: on a request-scoped route, the scope ends when the event stream ends (finished, failed or closed by the client). If the response is replaced or dropped before streaming (middleware returning another `Response`, an error, a client that already left), the scope ends right away. Middleware may re-wrap the same stream (`new Response(res.body, res)`), but a body piped through a transform (compression) counts as a different response. With `app.handle()`, read or cancel an SSE response's body, or its scope never ends.
 - **WebSocket gateways** that are request-scoped get one instance per connection (transient ones too), built when the socket opens in the upgrade request's scope, so they share instances with the gateway's guards. `REQUEST` is the upgrade request. The scope ends after `handleDisconnect`. Messages don't get scopes of their own.
 - **Factories** that are request-scoped or transient run per request or per injection, so they must be synchronous. Put async setup in a singleton factory and inject that. Their `inject` tokens are checked at boot. Module classes and `@Mount()` providers are built once and can't be request-scoped: that is an error at boot.
-- **Discovered decorators need singletons.** `@Cron`/`@Interval`/`@Timeout` jobs and `@Policy` classes have one long-lived instance. If such a class is request-scoped (declared or bubbled) or transient, boot fails and names the chain; it isn't silently skipped. Explorers can use `moduleRef.nonSingletons()` for the same check.
+- **Discovered decorators need singletons.** `@Cron`/`@Interval`/`@Timeout` jobs, `@OnEvent` listeners and `@Policy` classes have one long-lived instance. If such a class is request-scoped (declared or bubbled) or transient, boot fails and names the chain; it isn't silently skipped. Explorers can use `moduleRef.nonSingletons()` for the same check.
 - **Testing.** `overrideProvider(X).useClass(Fake)` and `.useFactory()` keep `X`'s scope unless `Fake` declares its own; `.useValue()` is a singleton. `app.resolve(Token, new RequestScope(fakeRequest))` (Nest's `moduleRef.resolve()`) builds request-scoped providers outside a request. Pass the same scope to share instances, and call `scope.end()` to run `onRequestDestroy`. After that, the scope can't resolve anything.
 - **Cost.** Scopes are plain objects, not AsyncLocalStorage: constructors are synchronous, so the container knows which request it is building for. Routes that use nothing request-scoped compile exactly as before, and an app without scoped providers pays nothing (measured: same ns/request as before). A scoped route pays for building its instances (about 200–300 ns for a small graph) and stays promise-free if its stages are synchronous.
 
@@ -491,22 +491,71 @@ class Orders {
 - **Shutdown** closes the subscriber connection in `onApplicationShutdown`; later `subscribe()` calls reject.
 - **No pattern subscriptions.** Bun 1.4.5 sends `PSUBSCRIBE` but never passes the matching messages to a listener, so there is no `psubscribe()` here.
 
+## Events
+
+`bunavel/events` follows `@nestjs/event-emitter`: in-process events that decouple one part of the app from another. It isn't a queue: nothing is persisted or retried. It has no dependencies (no `eventemitter2`).
+
+```ts
+declare module 'bunavel' {
+  interface Register {
+    events: { 'order.created': Order; 'order.paid': { id: string; at: Date } }; // optional
+  }
+}
+
+@Module({ imports: [EventsModule.forRoot()] }) // global; or forRoot({ wildcard: false, delimiter: ':' })
+class AppModule {}
+
+class Orders {
+  private readonly events = inject(EventEmitter);
+
+  async create(input: NewOrder) {
+    const order = await this.save(input);
+    this.events.emit('order.created', order); // typed: a wrong payload is a compile error
+    const results = await this.events.emitAsync('order.created', order); // waits for every listener
+  }
+}
+
+class Mailer {
+  @OnEvent('order.created')
+  welcome(order: Order) {} // parameter checked against Register
+
+  @OnEvent(['order.created', 'order.paid'], { async: true })
+  audit(payload: unknown, event: string | symbol) {} // second argument: the event name
+
+  @OnEvent('order.**', { suppressErrors: false, prependListener: true })
+  everything(payload: unknown) {}
+}
+
+const off = events.on('user.*', (user, event) => {}); // also once(), off(), removeAllListeners()
+off();
+```
+
+- **Listeners.** `@OnEvent(name | names, options)` on a provider or controller method, or `on()`/`once()` at runtime (they return an unsubscribe function). A listener gets `(payload, eventName)`. Listeners run synchronously in registration order; `prependListener` puts one first; `async: true` runs it after the current task (`setImmediate`), so `emit()` returns first. A listener added or removed during an emit (`once` ones included) applies from the next one; a `once` listener is never called twice, even by a nested emit. `emit()` returns whether any listener ran.
+- **Wildcards.** On by default (Nest's default is off). With the `.` delimiter, `*` matches one segment and `**` any number, including none: `order.*` matches `order.created`, `order.**` also matches `order` and `order.item.added`, and `**` matches every string name. Symbol names are exact: they never match a pattern. Only whole segments are wildcards (`order*` is a plain name), and `*` also matches an empty segment (`order.*` matches `order.`). An exact name is one `Map` lookup. With wildcard listeners, each emitted name's matching list is computed once and cached until listeners change.
+- **Typing.** Register `events` in the app's `Register` (as for `user`, `policies`...) and `emit()`, `emitAsync()`, `on()` and `@OnEvent()` check payloads for those names. Several names give a union. Other names and wildcard patterns still work with an `unknown` payload, and their listeners may declare whatever type they expect. A name typed as a union (`'order.created' | 'order.paid'`) isn't correlated with its payload (a TypeScript limitation): a payload for either name is accepted, so emit with a literal name. Nest leaves payloads untyped.
+- **Errors.** A listener that throws or rejects is logged with the event and listener (`listener Mailer.welcome for "order.created" failed`) and never stops the other listeners. `emit()` never throws and never leaves an unhandled rejection because of a listener. `emitAsync()` resolves with every result (`undefined` for a failed listener). With `suppressErrors: false` on a listener, its error makes `emitAsync()` reject once every listener has settled; further failures are logged. That is Nest's rule for `emitAsync()`. In Nest the same listener would also turn `emit()` into an unhandled rejection; here `emit()` logs it. Pass `logger` to `forRoot()` to route the logs.
+- **Ready before bootstrap.** Every provider and controller is built before the first `onModuleInit` hook, so their `@OnEvent` listeners are registered then. Guards, interceptors and filters that only routes use are built by `app.init()` (or `listen()`), and registered at the latest when bootstrap starts. Until bootstrap is over, every `emit()` first registers listeners of anything built since, so Nest's `EventEmitterReadinessWatcher` isn't needed. An event emitted from an `onModuleInit` hook reaches every provider and controller listener; route-only guards, interceptors and filters don't exist yet then, so they hear events from `onApplicationBootstrap` on. A listener's own `onModuleInit` may not have run yet either, so emit in `onApplicationBootstrap` when listeners depend on their own init. Don't emit from a constructor: providers built after it aren't registered yet.
+- **Singletons only.** A request-scoped (declared or bubbled) or transient class with `@OnEvent` fails boot, naming the chain, like `@Cron` and `@OnRedisMessage`. `@OnEvent` on a static or `#private` method throws. An override decorated again replaces all of the parent's events for that method (re-list any you still want); an undecorated override keeps it (and runs the override).
+- **Shutdown.** In its `beforeApplicationShutdown`, the emitter waits for listeners still running (async ones, returned promises) for up to `shutdownTimeout` (default 10 s, finite and >= 0). Emit shutdown events from `onModuleDestroy`: those are drained. Listeners started later (another provider's `beforeApplicationShutdown` that runs after the emitter's, or `onApplicationShutdown`) aren't waited for, and may find no listeners. In `onApplicationShutdown` it removes every listener, decorated or manual, so nothing outlives the app and apps in the same process (tests) never share listeners. After that, `emit()` does nothing and `on()`/`once()` throw. `events.idle()` waits for running listeners in tests.
+  - **Closing from a listener.** A listener that `await`s `app.close()` is still running while the emitter drains, so shutdown waits for it until `shutdownTimeout` and logs a timeout (with a hint). Call `void app.close()` (or `enableShutdownHooks()` and send a signal) without awaiting it in the listener.
+
 ## Packages
 
-| Package              | What it is                                                                                                                                                                                                                            |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bunavel`            | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler` |
-| `@bunavel/core`      | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                   |
-| `@bunavel/http`      | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                             |
-| `@bunavel/sql`       | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                    |
-| `@bunavel/redis`     | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                         |
-| `@bunavel/storage`   | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                     |
-| `@bunavel/config`    | Typed config validated with Standard Schema                                                                                                                                                                                           |
-| `@bunavel/schedule`  | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                        |
-| `@bunavel/openapi`   | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                      |
-| `@bunavel/throttler` | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                      |
+| Package              | What it is                                                                                                                                                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bunavel`            | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler`, `bunavel/events` |
+| `@bunavel/core`      | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                                     |
+| `@bunavel/http`      | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                                               |
+| `@bunavel/sql`       | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                                      |
+| `@bunavel/redis`     | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                                           |
+| `@bunavel/storage`   | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                                       |
+| `@bunavel/config`    | Typed config validated with Standard Schema                                                                                                                                                                                                             |
+| `@bunavel/schedule`  | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                                          |
+| `@bunavel/openapi`   | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                                        |
+| `@bunavel/throttler` | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                                        |
+| `@bunavel/events`    | `EventsModule`, `EventEmitter` and `@OnEvent`: in-process events with wildcards and typed payloads                                                                                                                                                      |
 
-Every package depends only on `@bunavel/core` (`@bunavel/auth` and `@bunavel/openapi` also on `@bunavel/http`). The tests in `test/` import public package names only, so they double as a check that the exports work.
+Every package depends only on `@bunavel/core` (`@bunavel/auth` and `@bunavel/openapi` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type). The tests in `test/` import public package names only, so they double as a check that the exports work.
 
 ```bash
 bun test            # behaviour + DI tests

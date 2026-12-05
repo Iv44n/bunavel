@@ -39,6 +39,7 @@
         "@bunavel/auth": "workspace:*",
         "@bunavel/config": "workspace:*",
         "@bunavel/core": "workspace:*",
+        "@bunavel/events": "workspace:*",
         "@bunavel/http": "workspace:*",
         "@bunavel/openapi": "workspace:*",
         "@bunavel/redis": "workspace:*",
@@ -61,6 +62,18 @@
     "packages/core": {
       "name": "@bunavel/core",
       "version": "0.0.1",
+    },
+    "packages/events": {
+      "name": "@bunavel/events",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
+      },
     },
     "packages/http": {
       "name": "@bunavel/http",
@@ -161,6 +174,8 @@
     "@bunavel/config": ["@bunavel/config@workspace:packages/config"],
 
     "@bunavel/core": ["@bunavel/core@workspace:packages/core"],
+
+    "@bunavel/events": ["@bunavel/events@workspace:packages/events"],
 
     "@bunavel/http": ["@bunavel/http@workspace:packages/http"],
 
