@@ -16,7 +16,8 @@
     "./auth/better-auth": "./src/better-auth.ts",
     "./openapi": "./src/openapi.ts",
     "./throttler": "./src/throttler.ts",
-    "./events": "./src/events.ts"
+    "./events": "./src/events.ts",
+    "./inngest": "./src/inngest.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -24,6 +25,7 @@
     "@bunavel/core": "workspace:*",
     "@bunavel/events": "workspace:*",
     "@bunavel/http": "workspace:*",
+    "@bunavel/inngest": "workspace:*",
     "@bunavel/openapi": "workspace:*",
     "@bunavel/redis": "workspace:*",
     "@bunavel/schedule": "workspace:*",

@@ -610,9 +610,10 @@ export class Application {
           else
             mounts.push({
               path: instance.path,
-              fetch: (req) => instance.fetch(req),
+              fetch: (req, server) => instance.fetch(req, server),
               owner: record.token.name,
               controller: record.token,
+              exact: instance.exact === true,
             });
         }
       }
@@ -1127,9 +1128,9 @@ export class Application {
       );
     }
     const base = m.path === '/' ? '' : m.path.replace(/\/$/, '');
-    const plain: BunHandler = (req) => {
+    const plain: BunHandler = (req, server) => {
       try {
-        const out = m.fetch(req);
+        const out = m.fetch(req, server);
         return out instanceof Promise ? out.catch(uncaught) : out;
       } catch (error) {
         return uncaught(error);

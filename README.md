@@ -75,7 +75,7 @@ admin() {}
 
 - **Plain roles, like Nest's `@Roles` recipe.** `@Roles('admin')` (several mean any of them; stack two to require both) reads the user your auth resolved: Better Auth's admin plugin `user.role`, comma-separated for several, or a `user.roles` array. Pass `AuthModule.forRoot({ roles: (user) => [...] })` for anything else, and register `roles: 'admin' | 'user'` in `Register` to type-check the names. It answers 401 without a user and 403 without the role. On a class and a method, both apply; in Nest's recipe the method's replaces the class's. Use `@HasPermission` for organization roles, and `@Can` for rules about a specific resource.
 - **Any other scheme.** For JWTs, API keys or anything else, pass `AuthModule.forRoot({ authenticate: (ctx) => user | null })`.
-- **Mounting other handlers.** `app.mount(path, fetch)` (or a `@Mount()` provider) serves any fetch-style handler under a prefix, such as a Hono app or a webhook relay. `app.mount(path, fetch, { exact: true })` serves only `path` and `path/`, leaving what's under it to the app.
+- **Mounting other handlers.** `app.mount(path, fetch)` (or a `@Mount()` provider) serves any fetch-style handler under a prefix, such as a Hono app or a webhook relay. `app.mount(path, fetch, { exact: true })` serves only `path` and `path/`, leaving what's under it to the app (a `@Mount()` provider sets `exact = true` for the same). The handler also gets Bun's `server` as its second argument, e.g. for `server.timeout(req, 0)`.
 
 ### Passwords
 
@@ -539,23 +539,80 @@ off();
 - **Shutdown.** In its `beforeApplicationShutdown`, the emitter waits for listeners still running (async ones, returned promises) for up to `shutdownTimeout` (default 10 s, finite and >= 0). Emit shutdown events from `onModuleDestroy`: those are drained. Listeners started later (another provider's `beforeApplicationShutdown` that runs after the emitter's, or `onApplicationShutdown`) aren't waited for, and may find no listeners. In `onApplicationShutdown` it removes every listener, decorated or manual, so nothing outlives the app and apps in the same process (tests) never share listeners. After that, `emit()` does nothing and `on()`/`once()` throw. `events.idle()` waits for running listeners in tests.
   - **Closing from a listener.** A listener that `await`s `app.close()` is still running while the emitter drains, so shutdown waits for it until `shutdownTimeout` and logs a timeout (with a hint). Call `void app.close()` (or `enableShutdownHooks()` and send a signal) without awaiting it in the listener.
 
+## Inngest
+
+`bunavel/inngest` serves [Inngest](https://www.inngest.com/docs) functions from provider methods. Inngest runs durable, multi-step workflows: Inngest stores each `step.run()` result, retries a failed step on its own, and lets a function sleep for days or wait for another event, with no worker or Redis of yours involved. Use it for workflows that span time or services (onboarding sequences, payment flows, fan-out with retries). For plain background jobs on your own Redis, use `@bunavel/queue` (BullMQ).
+
+Inngest's NestJS guide builds functions at module level and mounts `serve()` from `inngest/express` with a raised body limit. Here the functions are provider methods with DI, and the handler is mounted for you:
+
+```ts
+// Inngest's NestJS guide
+export const inngest = new Inngest({ id: 'my-app' });
+const helloWorld = inngest.createFunction(
+  { id: 'hello-world', triggers: [{ event: 'test/hello.world' }] },
+  async ({ event, step }) => {
+    /* no access to Nest providers */
+  },
+);
+app.useBodyParser('json', { limit: '10mb' });
+app.use('/api/inngest', serve({ client: inngest, functions: [helloWorld] }));
+
+// bunavel
+export const orderPlaced = eventType('shop/order.placed', {
+  schema: z.object({ orderId: z.string() }),
+});
+export const events = [orderPlaced];
+declare module 'bunavel' {
+  interface Register {
+    inngestEvents: typeof events;
+  }
+} // types send()
+
+class Orders {
+  private readonly payments = inject(Payments);
+
+  @InngestFunction({ id: 'process-order', triggers: [orderPlaced], retries: 3, concurrency: 10 })
+  async process({ event, step }: InngestContext<[typeof orderPlaced]>) {
+    const charge = await step.run('charge', () => this.payments.charge(event.data.orderId));
+    await step.sleep('wait-a-day', '1d');
+    await step.run('follow-up', () => this.payments.receipt(charge.id));
+  }
+}
+
+@Module({
+  imports: [InngestModule.forRoot({ id: 'my-app', events, functions: [helloWorld] })], // serves /api/inngest
+  providers: [Payments, Orders],
+})
+class AppModule {}
+
+await inject(Inngest).send({ name: 'shop/order.placed', data: { orderId: 'o_1' } }); // typed and validated
+```
+
+- **Functions.** `@InngestFunction(options)` takes everything `createFunction()` does: `triggers` (`eventType()`, `cron()`, `invoke()`), `concurrency`, `throttle`, `debounce`, `rateLimit`, `retries`, `cancelOn` and so on. The method gets the SDK's context (`event`, `step`, `runId`, `attempt`, `logger`...). Type it with `InngestContext<triggers>`: a context that doesn't match the triggers is a compile error. Methods are collected at bootstrap. Boot fails if such a class is request-scoped or transient, or if two functions share an id. Functions made with `inngest.createFunction()` go in `functions`, and their ids are checked against the methods' too, so code ported from Inngest's guides works unchanged. Create them on a client with the same `id`. A subclass that re-decorates an overridden method replaces the inherited function. A decorated base method inherited by two providers registers the same id twice, which fails boot.
+- **Events.** Event types are the SDK's own `eventType()`, with any Standard Schema (zod, valibot...) or `staticSchema<T>()`. Once they are registered in `Register['inngestEvents']`, `send()` accepts only those names, with their data, plus any `eventType().create()` result. Passing the same list as `events` also validates plain `{ name, data }` payloads before they are sent, as `.create()` does. Triggers written as `{ event: 'name' }` for a registered event are typed like its `eventType()`.
+- **The client.** `inject(Inngest)` is the SDK's `Inngest` client (`send()`, `createFunction()`...). `InngestModule.forRoot()` takes every client option; `forRootAsync({ imports, inject, useFactory })` reads them from DI. `InngestRegistry` lists the served functions.
+- **The route.** The SDK's Bun handler (`inngest/bun`) is mounted at `path` (default `/api/inngest`), on that exact path, for GET (introspection), POST (runs) and PUT (sync). `path: null` mounts nothing, for an app that only sends events. The route has no body limit of its own: only `listen({ maxRequestBodySize })` applies (Bun's default is 128 MB, and an Inngest run's state is at most 32 MiB). `app.use()` middleware runs on it, so an auth middleware must let it through (Inngest signs its requests instead). Middleware that reads the raw `ctx.req` body breaks mounted routes, this one included, because the body can only be read once. For a run (POST), the idle timeout is turned off once the request body has been read in full, because a step can run longer than Bun's `idleTimeout`; an upload that stalls is still reset. After the run it is set back to the module's `idleTimeout` (default 10 s, Bun's default), so keep that equal to `listen({ idleTimeout })`.
+- **Local development.** Run the dev server and point it at the app: `bunx inngest-cli@latest dev -u http://localhost:3000/api/inngest`, or `docker run -p 8288:8288 inngest/inngest inngest dev -u http://host.docker.internal:3000/api/inngest`. Start the app with `INNGEST_DEV=1` (or `isDev: true`), since the SDK defaults to cloud mode. The dev UI is at http://localhost:8288.
+- **Production.** Set `INNGEST_SIGNING_KEY` and `INNGEST_EVENT_KEY` from the Inngest dashboard (plus `INNGEST_SIGNING_KEY_FALLBACK` while rotating keys). The client reads them from the environment; `signingKey` and `eventKey` options also work. In cloud mode, every request to the route (runs, introspection and syncs) must carry Inngest's signature, and unsigned ones get a 401. The SDK on its own accepts unsigned syncs and registers the URL built from the request's `Host` header, so anyone could point Inngest at another host. bunavel turns that off unless you set `serve: { enableUnauthedSync: true }` or `INNGEST_ENABLE_UNAUTHED_SYNC=true` (or `1`; any other value, empty included, leaves it off). After a deploy, sync the app from the Inngest dashboard or with its REST API (`POST /v2/apps/{appId}/syncs`): Inngest then calls the route, and the SDK accepts signed syncs. If a sync gets a 401, check that `INNGEST_SIGNING_KEY` is the key of the environment you're syncing to before reaching for `enableUnauthedSync`. Set `serve: { serveOrigin: 'https://api.example.com' }` (or `INNGEST_SERVE_ORIGIN`) so the URL Inngest is given comes from your config, not the `Host` header, with the right scheme behind a proxy that terminates TLS; add `servePath` if the proxy changes the path.
+
 ## Packages
 
-| Package              | What it is                                                                                                                                                                                                                                              |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bunavel`            | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler`, `bunavel/events` |
-| `@bunavel/core`      | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                                     |
-| `@bunavel/http`      | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                                               |
-| `@bunavel/sql`       | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                                      |
-| `@bunavel/redis`     | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                                           |
-| `@bunavel/storage`   | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                                       |
-| `@bunavel/config`    | Typed config validated with Standard Schema                                                                                                                                                                                                             |
-| `@bunavel/schedule`  | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                                          |
-| `@bunavel/openapi`   | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                                        |
-| `@bunavel/throttler` | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                                        |
-| `@bunavel/events`    | `EventsModule`, `EventEmitter` and `@OnEvent`: in-process events with wildcards and typed payloads                                                                                                                                                      |
+| Package              | What it is                                                                                                                                                                                                                                                                 |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bunavel`            | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler`, `bunavel/events`, `bunavel/inngest` |
+| `@bunavel/core`      | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                                                        |
+| `@bunavel/http`      | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                                                                  |
+| `@bunavel/sql`       | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                                                         |
+| `@bunavel/redis`     | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                                                              |
+| `@bunavel/storage`   | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                                                          |
+| `@bunavel/config`    | Typed config validated with Standard Schema                                                                                                                                                                                                                                |
+| `@bunavel/schedule`  | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                                                             |
+| `@bunavel/openapi`   | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                                                           |
+| `@bunavel/throttler` | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                                                           |
+| `@bunavel/events`    | `EventsModule`, `EventEmitter` and `@OnEvent`: in-process events with wildcards and typed payloads                                                                                                                                                                         |
+| `@bunavel/inngest`   | `InngestModule`, `@InngestFunction` on providers, typed events; the SDK's serve handler mounted on the app                                                                                                                                                                 |
 
-Every package depends only on `@bunavel/core` (`@bunavel/auth` and `@bunavel/openapi` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type). The tests in `test/` import public package names only, so they double as a check that the exports work.
+Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi` and `@bunavel/inngest` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK). The tests in `test/` import public package names only, so they double as a check that the exports work.
 
 ```bash
 bun test            # behaviour + DI tests

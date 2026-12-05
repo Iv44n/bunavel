@@ -1,5 +1,6 @@
 import { ownList, readMeta } from '@bunavel/core/internal';
 import type { CtxCheck } from '@bunavel/core/internal';
+import type { Server } from 'bun';
 import type { Class } from '@bunavel/core';
 import type {
   CanActivate,
@@ -22,7 +23,10 @@ const MOUNT = Symbol.for('bunavel:mount');
 export interface Mountable {
   /** Path prefix to serve; null disables the mount (for config-driven mounts). */
   readonly path: string | null;
-  fetch(req: Request): Response | Promise<Response>;
+  /** Serve only `path` and `path/`, not what's under it (like `app.mount(path, fetch, { exact: true })`). */
+  readonly exact?: boolean;
+  /** `server` is Bun's (a stand-in under `app.handle()`), e.g. for `server.timeout(req, 0)`. */
+  fetch(req: Request, server: Server<unknown>): Response | Promise<Response>;
 }
 
 /**

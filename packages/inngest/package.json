@@ -1,0 +1,21 @@
+{
+  "name": "@bunavel/inngest",
+  "version": "0.0.1",
+  "description": "Inngest durable functions for bunavel: InngestModule, @InngestFunction on providers, typed events, and the serve handler mounted on the app.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "inngest": "^4.27.0"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*",
+    "@bunavel/http": "workspace:*"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^",
+    "@bunavel/http": "workspace:^"
+  }
+}
