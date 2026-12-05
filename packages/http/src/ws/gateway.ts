@@ -2,9 +2,9 @@ import type { ServerWebSocket, WebSocketHandler } from 'bun';
 import type { StandardSchemaV1 } from '@bunavel/core';
 import { HttpException, ValidationException } from '../http/exceptions';
 import { WsClient, type SocketData } from './client';
-import type { MessageDef } from './decorators';
+import type { GatewayOptions, MessageDef } from './decorators';
 import type { WsServer } from './server';
-import type { OnGatewayConnection, OnGatewayDisconnect, WsCtx } from './types';
+import type { OnGatewayConnection, OnGatewayDisconnect, OnGatewayDrain, WsCtx } from './types';
 
 type MessageHandler = (ctx: WsCtx<StandardSchemaV1 | undefined>) => unknown;
 
@@ -18,6 +18,61 @@ export interface CompiledGateway {
   handlers: Map<string, { fn: MessageHandler; schema: StandardSchemaV1 | undefined }>;
   onConnect: ((client: WsClient) => unknown) | undefined;
   onDisconnect: ((client: WsClient, code: number, reason: string) => unknown) | undefined;
+  onDrain: ((client: WsClient) => unknown) | undefined;
+  /** Options Bun only takes for the whole server (see serverWideOptions). */
+  shared: Pick<GatewayOptions, SharedOption>;
+}
+
+/** Gateway options that Bun applies to every connection of the server, not per gateway. */
+type SharedOption = 'backpressureLimit' | 'closeOnBackpressureLimit' | 'perMessageDeflate';
+const SHARED_OPTIONS: readonly SharedOption[] = [
+  'backpressureLimit',
+  'closeOnBackpressureLimit',
+  'perMessageDeflate',
+];
+
+/**
+ * A comparable form of a shared option. perMessageDeflate is normalized per Bun's docs:
+ * `true` means `{ compress: 'shared', decompress: 'shared' }`, `false` disables both, and
+ * per direction `true`/`false` mean `'shared'`/`'disable'`.
+ */
+function canonical(key: SharedOption, value: unknown): string {
+  if (key !== 'perMessageDeflate') return JSON.stringify(value);
+  const side = (v: unknown) => (v === true ? 'shared' : v === false ? 'disable' : (v ?? 'default'));
+  if (typeof value === 'boolean') return JSON.stringify([side(value), side(value)]);
+  const { compress, decompress } = value as { compress?: unknown; decompress?: unknown };
+  return JSON.stringify([side(compress), side(decompress)]);
+}
+
+/**
+ * Bun takes one websocket handler per server, so these options can't differ between
+ * gateways. Each is taken from whichever gateways set it; two gateways setting different
+ * values is a boot error rather than one silently winning.
+ */
+export function serverWideOptions(
+  gateways: CompiledGateway[],
+): Pick<WebSocketHandler<SocketData>, SharedOption> {
+  const out: Pick<WebSocketHandler<SocketData>, SharedOption> = {};
+  for (const key of SHARED_OPTIONS) {
+    let from: CompiledGateway | undefined;
+    for (const gw of gateways) {
+      const value = gw.shared[key];
+      if (value === undefined) continue;
+      if (!from) {
+        from = gw;
+        continue;
+      }
+      if (canonical(key, value) !== canonical(key, from.shared[key])) {
+        throw new Error(
+          `@WebSocketGateway ${from.name} and ${gw.name} set different ${key} values ` +
+            `(${JSON.stringify(from.shared[key])} vs ${JSON.stringify(value)}). Bun applies ${key} ` +
+            'to the whole server, so set it on one gateway or give them all the same value',
+        );
+      }
+    }
+    if (from) Object.assign(out, { [key]: from.shared[key] });
+  }
+  return out;
 }
 
 function hasMethod<K extends string>(
@@ -30,7 +85,7 @@ function hasMethod<K extends string>(
 export function compileGateway(
   instance: object,
   messages: MessageDef[],
-  maxPayloadLength = DEFAULT_MAX_PAYLOAD,
+  options: GatewayOptions = {},
 ): CompiledGateway {
   const handlers: CompiledGateway['handlers'] = new Map();
   const record = instance as Record<string | symbol, unknown>;
@@ -44,7 +99,7 @@ export function compileGateway(
   }
   return {
     name: instance.constructor.name,
-    maxPayloadLength,
+    maxPayloadLength: options.maxPayloadLength ?? DEFAULT_MAX_PAYLOAD,
     handlers,
     onConnect: hasMethod(instance, 'handleConnection')
       ? (c) => (instance as OnGatewayConnection).handleConnection(c)
@@ -52,6 +107,14 @@ export function compileGateway(
     onDisconnect: hasMethod(instance, 'handleDisconnect')
       ? (c, code, reason) => (instance as OnGatewayDisconnect).handleDisconnect(c, code, reason)
       : undefined,
+    onDrain: hasMethod(instance, 'handleDrain')
+      ? (c) => (instance as OnGatewayDrain).handleDrain(c)
+      : undefined,
+    shared: {
+      backpressureLimit: options.backpressureLimit,
+      closeOnBackpressureLimit: options.closeOnBackpressureLimit,
+      perMessageDeflate: options.perMessageDeflate,
+    },
   };
 }
 
@@ -144,6 +207,7 @@ export function createWebSocketHandler(
   };
 
   const handler: WebSocketHandler<SocketData> = {
+    ...serverWideOptions(gateways),
     maxPayloadLength: bunLimit,
     open(ws: ServerWebSocket<SocketData>) {
       // An upgrade that finished after shutdown began (e.g. behind a slow async guard):
@@ -203,6 +267,22 @@ export function createWebSocketHandler(
       }
     },
   };
+
+  // Only registered when some gateway implements handleDrain.
+  if (gateways.some((g) => g.onDrain)) {
+    handler.drain = (ws: ServerWebSocket<SocketData>) => {
+      const client = ws.data.client;
+      if (!client) return;
+      const gw = gateways[ws.data.gateway]!;
+      if (!gw.onDrain) return;
+      try {
+        const r = gw.onDrain(client);
+        if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleDrain`));
+      } catch (e) {
+        onUnhandled(e, `${gw.name}.handleDrain`);
+      }
+    };
+  }
 
   return {
     handler,

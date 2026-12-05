@@ -30,8 +30,42 @@ export class WsClient {
     return this.socket.remoteAddress;
   }
 
-  send(event: string, data?: unknown): void {
-    this.socket.send(JSON.stringify({ event, data }));
+  /**
+   * Sends `{ event, data }` to this client and returns Bun's send status:
+   * - `> 0`: bytes sent
+   * - `-1`: queued, but the client is reading slower than you send (backpressure). Stop or
+   *   slow down until the gateway's `handleDrain(client)` runs.
+   * - `0`: dropped, because the connection is closed or already buffers more than the
+   *   gateway's `backpressureLimit`
+   *
+   * `compress` applies permessage-deflate when the gateway enables `perMessageDeflate` and
+   * the client negotiated it.
+   */
+  send(event: string, data?: unknown, compress = false): number {
+    return this.socket.send(JSON.stringify({ event, data }), compress);
+  }
+
+  /** Bytes queued for this client that Bun hasn't written to the socket yet. */
+  get bufferedAmount(): number {
+    return this.socket.getBufferedAmount();
+  }
+
+  /**
+   * Stop reading this client's messages, so a fast sender sees TCP backpressure while you
+   * catch up (messages already read are still delivered). Sending still works. The idle
+   * timeout is suspended while paused, so a peer that vanished isn't noticed (no close,
+   * no handleDisconnect) until resume().
+   */
+  pause(): void {
+    this.socket.pause();
+  }
+
+  resume(): void {
+    this.socket.resume();
+  }
+
+  get isPaused(): boolean {
+    return this.socket.isPaused;
   }
 
   /** Join a room. Fan-out happens natively in Bun via `server.publish`. */
@@ -47,9 +81,13 @@ export class WsClient {
     return this.socket.isSubscribed(topic);
   }
 
-  /** Broadcast to a room, excluding this client. */
-  broadcast(topic: string, event: string, data?: unknown): void {
-    this.socket.publish(topic, JSON.stringify({ event, data }));
+  /**
+   * Broadcast to a room, excluding this client. Returns Bun's status for the whole fan-out:
+   * `0` if no one else is in the room or the message was dropped for at least one member,
+   * `-1` if at least one member is backpressured, otherwise the bytes sent.
+   */
+  broadcast(topic: string, event: string, data?: unknown, compress = false): number {
+    return this.socket.publish(topic, JSON.stringify({ event, data }), compress);
   }
 
   close(code?: number, reason?: string): void {

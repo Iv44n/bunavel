@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Bunavel, Controller, Get, Module, Post, type MiddlewareConsumer } from 'bunavel';
+import { parseRange } from '../packages/http/src/http/static';
 
 const base = mkdtempSync(join(tmpdir(), 'bunavel-static-'));
 const pub = join(base, 'public');
@@ -536,5 +537,26 @@ describe('useStaticAssets', () => {
     expect(() => app.useStaticAssets(pub, { prefix: '/assets/' })).toThrow(/already served/);
     await app.init();
     expect(() => app.useStaticAssets(pub)).toThrow(/before listen/);
+  });
+});
+
+describe('parseRange (used for files embedded in a compiled executable)', () => {
+  test('single ranges, suffixes, open ends, clamping and unsatisfiable starts', () => {
+    expect(parseRange(null, 10)).toBeUndefined();
+    expect(parseRange('bytes=0-3', 10)).toEqual([0, 3]);
+    expect(parseRange('bytes=4-', 10)).toEqual([4, 9]);
+    expect(parseRange('bytes=-3', 10)).toEqual([7, 9]);
+    expect(parseRange('bytes=-30', 10)).toEqual([0, 9]);
+    expect(parseRange('bytes=5-99', 10)).toEqual([5, 9]);
+    expect(parseRange('bytes=10-', 10)).toBe('unsatisfiable');
+    expect(parseRange('bytes=10-12', 10)).toBe('unsatisfiable');
+    expect(parseRange('bytes=-0', 10)).toBe('unsatisfiable');
+    expect(parseRange('bytes=0-', 0)).toBe('unsatisfiable');
+    expect(parseRange('bytes=-5', 0)).toBe('unsatisfiable');
+  });
+
+  test('malformed or multiple ranges are ignored (the whole file is served)', () => {
+    for (const header of ['bytes=5-2', 'bytes=-', 'bytes=0-1,3-4', 'items=0-1', 'bytes=a-b', ''])
+      expect(parseRange(header, 10)).toBeUndefined();
   });
 });

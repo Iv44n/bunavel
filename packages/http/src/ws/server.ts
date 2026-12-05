@@ -12,11 +12,21 @@ export class WsServer {
     this.server = server;
   }
 
-  /** Send to everyone in a room. Returns false if the server isn't listening yet. */
-  to(topic: string, event: string, data?: unknown): boolean {
-    if (!this.server) return false;
-    this.server.publish(topic, JSON.stringify({ event, data }));
-    return true;
+  /**
+   * Send to everyone in a room. Returns Bun's status for the whole fan-out, so a truthy
+   * result means every member got the message or has it queued:
+   * - `> 0`: bytes sent
+   * - `-1`: sent, but at least one member is backpressured (queued for it)
+   * - `0`: nothing sent: the server isn't listening, the room is empty, or the message
+   *   was dropped for at least one member (over its `backpressureLimit`).
+   *   `subscriberCount(topic)` tells an empty room apart.
+   *
+   * Not compressed unless `compress` is true (Bun's `server.publish` defaults to compressing;
+   * short JSON messages usually grow when deflated).
+   */
+  to(topic: string, event: string, data?: unknown, compress = false): number {
+    if (!this.server) return 0;
+    return this.server.publish(topic, JSON.stringify({ event, data }), compress);
   }
 
   subscriberCount(topic: string): number {

@@ -1,4 +1,4 @@
-import type { BunRequest, HTMLBundle, Server } from 'bun';
+import type { BunRequest, HTMLBundle, Server, TLSOptions } from 'bun';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { type ModuleRef } from '@bunavel/core';
@@ -62,6 +62,7 @@ import {
 import {
   compileGateway,
   createWebSocketHandler,
+  serverWideOptions,
   type CompiledGateway,
   type WebSocketRuntime,
 } from './ws/gateway';
@@ -113,6 +114,14 @@ export interface ListenOptions {
    * answers 413 before a handler runs. Routes can lower it with `maxBodySize`, not raise it.
    */
   maxRequestBodySize?: number;
+  /**
+   * Serve HTTPS (and wss://) with Bun's built-in TLS. Passed to `Bun.serve({ tls })` as is:
+   * `key`/`cert` are the PEM *contents* (string, Buffer, `Bun.file()`, or arrays of those),
+   * plus `passphrase`, `ca`, `requestCert` (mTLS), `ciphers`... An array of entries, each
+   * with a `serverName`, serves several certificates by SNI. Every entry needs both a key and
+   * a cert: Bun would otherwise fall back to plain HTTP without a word.
+   */
+  tls?: TLSOptions | TLSOptions[] | null | false;
 }
 
 export interface RouteEntry {
@@ -408,6 +417,8 @@ export class Application {
 
   async listen(portOrOptions: number | ListenOptions = {}): Promise<Server<unknown>> {
     const opts = typeof portOrOptions === 'number' ? { port: portOrOptions } : portOrOptions;
+    // Before init(), so a bad TLS config fails before any onModuleInit/bootstrap hook runs.
+    const tls = checkTls(opts.tls);
     // Fully initialize (routes and gateways compiled, onModuleInit and
     // onApplicationBootstrap done) before accepting a single request.
     await this.init();
@@ -430,6 +441,7 @@ export class Application {
       // Bun accepts a bundle per method (probed against Bun.serve in development, runtime
       // bundling and `bun build` output), though its types only list a bundle as a whole
       // route value, which would also answer POST, PUT and DELETE with the page.
+      tls,
       routes: this.withHtml((p) => p.bundle) as unknown as Routes,
       fetch: this.notFoundFetch(),
       error: uncaught,
@@ -528,6 +540,8 @@ export class Application {
         }
       }
     }
+    // Fail at boot (also for init()/handle()), not first at listen(), on conflicting options.
+    serverWideOptions(this.gateways);
     for (const m of mounts) this.compileMount(m, routes);
     for (const d of this.statics) this.compileStatic(d, routes);
     this.compileHtml(routes);
@@ -1065,9 +1079,7 @@ export class Application {
     const def = getGateway(gatewayClass)!;
     const instance = mod.get(gatewayClass) as object;
     const index =
-      this.gateways.push(
-        compileGateway(instance, getMessages(gatewayClass), def.options.maxPayloadLength),
-      ) - 1;
+      this.gateways.push(compileGateway(instance, getMessages(gatewayClass), def.options)) - 1;
 
     const path = joinPath(def.path);
     const allowOrigin = originPolicy(def.options.origin, def.path);
@@ -1409,6 +1421,56 @@ export const Test = {
     return builder;
   },
 };
+
+/**
+ * Bun.serve silently serves plain HTTP when `tls` has no key or cert (an unset env var, an
+ * empty array), and accepts a key without a cert, then fails every handshake. Refuse both.
+ */
+function checkTls(tls: ListenOptions['tls']): TLSOptions | TLSOptions[] | undefined {
+  // Like Bun: no TLS. Lets `tls: useTls && {...}` work.
+  if (tls === undefined || tls === null || tls === false) return undefined;
+  const entries = Array.isArray(tls) ? tls : [tls];
+  if (entries.length === 0) throw new Error('listen({ tls }): the tls array is empty');
+  const empty = (v: unknown) =>
+    v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
+  entries.forEach((entry, i) => {
+    const at = Array.isArray(tls) ? `tls[${i}]` : 'tls';
+    // Typed as an object, but a JS caller can pass anything.
+    if (typeof entry !== 'object' || entry === null)
+      throw new Error(`listen({ tls }): ${at} must be an object`);
+    // Bun's deprecated path options. Refused rather than half-supported: `key: Bun.file(path)`
+    // does the same, and an unknown spelling would otherwise surface as "key is missing".
+    for (const [old, field] of [
+      ['keyFile', 'key'],
+      ['certFile', 'cert'],
+      ['caFile', 'ca'],
+    ] as const) {
+      if (entry[old] !== undefined) {
+        throw new Error(
+          `listen({ tls }): ${at}.${old} is not supported (deprecated in Bun). Use ${field}: Bun.file(path)`,
+        );
+      }
+    }
+    for (const field of ['key', 'cert'] as const) {
+      const value: unknown = entry[field];
+      if (empty(value)) {
+        throw new Error(
+          `listen({ tls }): ${at}.${field} is missing (an unset environment variable?). Pass the PEM contents: a string, Buffer or Bun.file(path)`,
+        );
+      }
+      // A string is PEM contents; one without a PEM header is almost always a file path.
+      for (const v of Array.isArray(value) ? value : [value]) {
+        if (typeof v === 'string' && !v.includes('-----BEGIN')) {
+          throw new Error(
+            // The value itself stays out of the message: it might be key material.
+            `listen({ tls }): ${at}.${field} is a string without a PEM header (-----BEGIN ...). For a file path, pass Bun.file(path)`,
+          );
+        }
+      }
+    }
+  });
+  return tls;
+}
 
 /**
  * Compiles a gateway's Origin policy into a check. No Origin header (non-browser clients)

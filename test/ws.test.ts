@@ -198,7 +198,9 @@ describe('WebSocket gateways', () => {
     expect(await b.next()).toEqual({ event: 'said', data: { from: 'a', text: 'hi' } });
 
     const res = await fetch(new URL('/announce/r1', base), { method: 'POST' });
-    expect(await res.json()).toEqual({ delivered: true });
+    // Bun's publish status: the bytes sent to the room.
+    const payload = JSON.stringify({ event: 'announcement', data: { text: 'hello room' } });
+    expect(await res.json()).toEqual({ delivered: payload.length });
     expect(await a.next()).toEqual({ event: 'announcement', data: { text: 'hello room' } });
     expect(await b.next()).toEqual({ event: 'announcement', data: { text: 'hello room' } });
     a.ws.close();
