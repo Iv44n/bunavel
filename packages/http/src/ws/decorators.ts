@@ -13,14 +13,21 @@ export interface GatewayOptions {
   /**
    * Which browser origins may connect. Browsers don't apply the same-origin policy to
    * WebSocket handshakes, so with cookie auth another site could open a socket as the user.
+   * - `'same-host'` (default): Origin's host and port must equal the request's Host header
+   *   (scheme ignored, so it works behind a proxy that terminates TLS but keeps Host)
    * - `'same-origin'`: Origin's scheme, host and port must match the request URL. Only for
    *   plain-HTTP deployments: behind a TLS-terminating or Host-rewriting proxy they never match.
    * - a list of origins, e.g. `['https://app.example.com']` (case and default ports normalized)
    * - a function `(origin, req) => boolean`; only `true` allows
-   * - `'*'` (default): any origin
+   * - `'*'`: any origin
    * Requests without an Origin header (non-browser clients) are always allowed.
    */
-  origin?: '*' | 'same-origin' | readonly string[] | ((origin: string, req: Request) => boolean);
+  origin?:
+    | '*'
+    | 'same-host'
+    | 'same-origin'
+    | readonly string[]
+    | ((origin: string, req: Request) => boolean);
 }
 
 export type GatewayDef = { path: string; options: GatewayOptions };
@@ -70,10 +77,11 @@ export function WebSocketGateway(path: string, options: GatewayOptions = {}) {
     origin === undefined ||
     origin === '*' ||
     origin === 'same-origin' ||
+    origin === 'same-host' ||
     typeof origin === 'function'
   )) {
     throw new Error(
-      `@WebSocketGateway('${path}'): origin must be '*', 'same-origin', a function, or an array of origins like 'https://app.example.com'`,
+      `@WebSocketGateway('${path}'): origin must be '*', 'same-host', 'same-origin', a function, or an array of origins like 'https://app.example.com'`,
     );
   }
   return (_target: Class, ctx: ClassDecoratorContext) => {

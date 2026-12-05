@@ -22,6 +22,8 @@ class U {
 
 @WebSocketGateway('/ws-same', { origin: 'same-origin' })
 class SameOrigin {}
+@WebSocketGateway('/ws-default')
+class DefaultOrigin {}
 @WebSocketGateway('/ws-list', { origin: ['https://App.Example.com:443'] })
 class Listed {}
 @WebSocketGateway('/ws-fn', { origin: (origin) => origin.endsWith('.example.com') })
@@ -29,7 +31,10 @@ class ByFunction {}
 @WebSocketGateway('/ws-async', { origin: (async () => true) as unknown as () => boolean })
 class AsyncFunction {}
 
-@Module({ controllers: [U], providers: [SameOrigin, Listed, ByFunction, AsyncFunction] })
+@Module({
+  controllers: [U],
+  providers: [SameOrigin, DefaultOrigin, Listed, ByFunction, AsyncFunction],
+})
 class AppModule {}
 
 describe('HTTP server', () => {
@@ -152,6 +157,46 @@ describe('WebSocket Origin policy', () => {
     } finally {
       await app.close();
     }
+  });
+
+  test("the default ('same-host') matches Origin's host to the Host header, any scheme", async () => {
+    const app = await Bunavel.create(AppModule);
+    const server = await app.listen({ port: 0 });
+    try {
+      const at = (headers: Record<string, string>) =>
+        fetch(new URL('/ws-default', server.url), { headers }).then((r) => r.status);
+      expect(await at({ origin: 'http://app.example.com', host: 'app.example.com' })).toBe(426);
+      // Behind a proxy terminating TLS: https origin, plain-HTTP request with the same Host.
+      expect(await at({ origin: 'https://app.example.com', host: 'App.Example.com:443' })).toBe(
+        426,
+      );
+      expect(
+        await at({ origin: 'http://app.example.com:8080', host: 'app.example.com:8080' }),
+      ).toBe(426);
+      expect(await at({ origin: 'https://evil.example', host: 'app.example.com' })).toBe(403);
+      expect(await at({ origin: 'https://app.example.com.evil', host: 'app.example.com' })).toBe(
+        403,
+      );
+      expect(await at({ origin: 'http://app.example.com:8080', host: 'app.example.com' })).toBe(
+        403,
+      );
+      expect(await at({ origin: 'null', host: 'app.example.com' })).toBe(403);
+      // Ports compare by effective value: plain HTTP on 443, and a default-port mismatch.
+      expect(await at({ origin: 'http://app.example.com:443', host: 'app.example.com:443' })).toBe(
+        426,
+      );
+      expect(await at({ origin: 'http://app.example.com', host: 'app.example.com:443' })).toBe(403);
+      expect(await at({ origin: 'http://app.example.com', host: 'x@app.example.com' })).toBe(403);
+      expect(await at({ host: 'app.example.com' })).toBe(426); // non-browser client: no Origin
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("'same-host' uses the URL's host for in-process requests without a Host header", async () => {
+    const app = await Bunavel.create(AppModule);
+    expect(await upgrade(app, '/ws-default', { origin: 'http://api.example.com' })).toBe(426);
+    expect(await upgrade(app, '/ws-default', { origin: 'http://evil.example' })).toBe(403);
   });
 
   test('an allowlist matches normalized origins exactly', async () => {
