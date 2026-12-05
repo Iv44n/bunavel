@@ -54,6 +54,7 @@
         "@bunavel/schedule": "workspace:*",
         "@bunavel/sql": "workspace:*",
         "@bunavel/storage": "workspace:*",
+        "@bunavel/testing": "workspace:*",
         "@bunavel/throttler": "workspace:*",
       },
     },
@@ -195,6 +196,18 @@
         "@bunavel/core": "workspace:^",
       },
     },
+    "packages/testing": {
+      "name": "@bunavel/testing",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
+      },
+    },
     "packages/throttler": {
       "name": "@bunavel/throttler",
       "version": "0.0.1",
@@ -272,6 +285,8 @@
     "@bunavel/sql": ["@bunavel/sql@workspace:packages/sql"],
 
     "@bunavel/storage": ["@bunavel/storage@workspace:packages/storage"],
+
+    "@bunavel/testing": ["@bunavel/testing@workspace:packages/testing"],
 
     "@bunavel/throttler": ["@bunavel/throttler@workspace:packages/throttler"],
 

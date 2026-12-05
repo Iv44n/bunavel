@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { RequestScope, RequestScopeRequiredError, type ModuleRef } from '@bunavel/core';
 import { Container } from '@bunavel/core/internal';
 import type { ModuleImport } from '@bunavel/core';
-import type { Class, Provider, Token } from '@bunavel/core';
+import type { Class, Token } from '@bunavel/core';
 import {
   compileRoute,
   composeMiddleware,
@@ -214,8 +214,8 @@ export class Application {
   };
 
   constructor(
-    private readonly container: Container,
-    private readonly root: ModuleRef,
+    protected readonly container: Container,
+    protected readonly root: ModuleRef,
   ) {}
 
   /** Resolve a provider from the root module (or anywhere it can see). */
@@ -1522,9 +1522,17 @@ const inProcessServer = {
 @Module({})
 class BunavelCoreModule {}
 
-async function boot(root: ModuleImport, overrides?: Map<Token, Provider>): Promise<Application> {
-  const container = new Container();
-  if (overrides) container.setOverrides(overrides);
+/**
+ * Scan `root` into `container`, resolve every provider, build controllers and module classes,
+ * and run onModuleInit. `Bunavel.create()` uses a fresh container; `@bunavel/testing` passes
+ * one with overrides set.
+ * @internal
+ */
+export async function bootstrap(
+  root: ModuleImport,
+  container: Container,
+  afterScan?: () => void,
+): Promise<ModuleRef> {
   await container.scan({
     module: BunavelCoreModule,
     global: true,
@@ -1532,6 +1540,8 @@ async function boot(root: ModuleImport, overrides?: Map<Token, Provider>): Promi
     exports: [WsServer],
   });
   const rootRef = await container.scan(root);
+  // Before anything is built (the testing module checks its overrides here).
+  afterScan?.();
   await container.init();
   // Controllers are instantiated eagerly so their onModuleInit runs with providers'
   // (request-scoped ones are built per request instead).
@@ -1542,37 +1552,13 @@ async function boot(root: ModuleImport, overrides?: Map<Token, Provider>): Promi
   await container.runHook('onModuleInit');
   // From here, a transient fetched outside a request (app.get) belongs to the caller.
   container.trackTransients = false;
-  return new Application(container, rootRef);
+  return rootRef;
 }
 
 export const Bunavel = {
-  create: (root: ModuleImport) => boot(root),
-};
-
-/** Nest-style testing module: override providers before anything is instantiated. */
-export const Test = {
-  createTestingModule(root: ModuleImport) {
-    const overrides = new Map<Token, Provider>();
-    const builder = {
-      overrideProvider<T>(token: Token<T>) {
-        return {
-          useValue: (value: T) => (
-            overrides.set(token, { provide: token, useValue: value }),
-            builder
-          ),
-          useClass: (cls: Class<T>) => (
-            overrides.set(token, { provide: token, useClass: cls }),
-            builder
-          ),
-          useFactory: (factory: () => T | Promise<T>) => (
-            overrides.set(token, { provide: token, useFactory: factory }),
-            builder
-          ),
-        };
-      },
-      compile: () => boot(root, overrides),
-    };
-    return builder;
+  async create(root: ModuleImport): Promise<Application> {
+    const container = new Container();
+    return new Application(container, await bootstrap(root, container));
   },
 };
 

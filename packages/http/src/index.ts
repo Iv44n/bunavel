@@ -1,6 +1,6 @@
 import '@bunavel/core';
 
-export { Bunavel, Test, Application } from './app';
+export { Bunavel, Application } from './app';
 export type {
   OnModuleInit,
   OnApplicationBootstrap,

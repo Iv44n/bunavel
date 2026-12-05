@@ -6,7 +6,8 @@ Prototype of a NestJS-style framework built directly on Bun primitives.
 - **DI:** Nest-style modules (imports, exports, global, dynamic `forRoot`), with Angular-style `inject()`. No `reflect-metadata`, no `experimentalDecorators`; uses TC39 standard decorators.
 - **Per request:** one `Context` allocation. Stages a route doesn't use don't exist in its compiled function. Fully synchronous routes allocate no Promises.
 - **Validation:** Standard Schema, so zod, valibot or arktype work. `Ctx<'/users/:id', { body: typeof Schema }>` types the handler, and a mismatch is a compile error.
-- **Guards, interceptors, filters:** guards, onion-style async interceptors (no RxJS), and exception filters with selection cached per error type. Also `SetMetadata`, lifecycle hooks, and `Test.createTestingModule().overrideProvider()`.
+- **Guards, interceptors, filters:** guards, onion-style async interceptors (no RxJS), and exception filters with selection cached per error type. Also `SetMetadata` and lifecycle hooks.
+- **Testing:** `bunavel/testing` has Nest's `Test.createTestingModule()` (provider, guard, interceptor, filter and module overrides, `useMocker`, `resolve()` for scoped providers) and a fetch-native `request(app)` helper. No port, no supertest.
 
 ## Auth
 
@@ -359,7 +360,7 @@ class Logger {}
 - **WebSocket gateways** that are request-scoped get one instance per connection (transient ones too), built when the socket opens in the upgrade request's scope, so they share instances with the gateway's guards. `REQUEST` is the upgrade request. The scope ends after `handleDisconnect`. Messages don't get scopes of their own.
 - **Factories** that are request-scoped or transient run per request or per injection, so they must be synchronous. Put async setup in a singleton factory and inject that. Their `inject` tokens are checked at boot. Module classes and `@Mount()` providers are built once and can't be request-scoped: that is an error at boot.
 - **Discovered decorators need singletons.** `@Cron`/`@Interval`/`@Timeout` jobs, `@OnEvent` listeners and `@Policy` classes have one long-lived instance. If such a class is request-scoped (declared or bubbled) or transient, boot fails and names the chain; it isn't silently skipped. Explorers can use `moduleRef.nonSingletons()` for the same check.
-- **Testing.** `overrideProvider(X).useClass(Fake)` and `.useFactory()` keep `X`'s scope unless `Fake` declares its own; `.useValue()` is a singleton. `app.resolve(Token, new RequestScope(fakeRequest))` (Nest's `moduleRef.resolve()`) builds request-scoped providers outside a request. Pass the same scope to share instances, and call `scope.end()` to run `onRequestDestroy`. After that, the scope can't resolve anything.
+- **Testing.** `overrideProvider(X).useClass(Fake)` and `.useFactory()` keep `X`'s scope unless `Fake` declares its own; `.useValue()` is a singleton. `app.resolve(Token, new RequestScope(fakeRequest))` (Nest's `moduleRef.resolve()`) builds request-scoped providers outside a request. Pass the same scope to share instances, and call `scope.end()` to run `onRequestDestroy`. After that, the scope can't resolve anything. A testing module's `resolve(Token)` also works without a scope (a new one per call). See [Testing](#testing).
 - **Cost.** Scopes are plain objects, not AsyncLocalStorage: constructors are synchronous, so the container knows which request it is building for. Routes that use nothing request-scoped compile exactly as before, and an app without scoped providers pays nothing (measured: same ns/request as before). A scoped route pays for building its instances (about 200–300 ns for a small graph) and stays promise-free if its stages are synchronous.
 
 ## Serving
@@ -408,15 +409,67 @@ bun build ./src/main.ts --compile --minify --sourcemap --bytecode --format=esm -
 - The binary loads `.env` and `bunfig.toml` from its working directory at startup (Bun's defaults). `tsconfig.json` and `package.json` are only used at build time.
 - `test/compile.test.ts` builds a small app with this command, runs it, and checks routes, validation, a gateway and embedded assets.
 
-## Testing without a port
+## Testing
 
-`app.handle()` sends a request through the same compiled handlers `listen()` serves, so guards, validation, interceptors, filters and 404s all behave identically. Routing follows Bun's rules: exact paths, then static over `:param` over `*`, and HEAD falls back to GET. A test checks this against a live `Bun.serve`. No port is opened and no supertest is needed.
+`bunavel/testing` follows `@nestjs/testing`. `Test.createTestingModule()` takes a module class, a dynamic module, or `{ imports, providers, controllers }`. Overrides are applied before anything is built, and `compile()` returns the application: `get()`, `resolve()`, `handle()`, `init()` and `close()` all work on it, with no `createNestApplication()` step (it exists and returns the same object).
 
 ```ts
+import { Test, request } from 'bunavel/testing';
+
 const app = await Test.createTestingModule(AppModule)
   .overrideProvider(Users)
-  .useValue(fakeUsers)
+  .useValue(fakeUsers) // or .useClass(FakeUsers), .useFactory({ factory: (cfg) => ..., inject: [Config] })
+  .overrideGuard(AuthGuard)
+  .useValue({ canActivate: (ctx) => ctx.headers.get('authorization') === 'test' })
   .compile();
+
+await request(app)
+  .get('/users/1')
+  .set('authorization', 'test')
+  .expect(200, { id: '1', name: 'Ada' });
+const user = await request(app).post('/users').send({ name: 'Ada' }).expect(201).json<User>();
+await request(app).get('/users/1').expect(403); // the fake guard refuses
+await app.close();
+```
+
+- **Where overrides apply.** Everywhere the token is used: every module that registers it (deep imports and global modules too), every `inject()` in constructors and field initializers, and classes the app builds on their own, such as guards, interceptors and filters from `@UseGuards()`/`@UseInterceptors()`/`@UseFilters()` and classes passed to `app.useGlobalGuards()`. An instance passed to a decorator (`@UseGuards(new AuthGuard())`) can't be overridden. bunavel has no pipes (validation is the route's schema), so there is no `overridePipe()`.
+- **Kinds.** `overrideProvider(token)` takes `useValue`, `useClass` or `useFactory({ factory, inject })`. Nest's form; `useFactory(() => value)` works for a factory without dependencies. `overrideGuard`, `overrideInterceptor` and `overrideFilter` take `useValue` or `useClass`. A replacement filter's own `@Catch()` decides what it catches (none: everything). `overrideModule(Mod).useModule(Other)` swaps a module wherever it is imported, including in `exports`. As in Nest, modules are matched by reference: pass the same `forRoot()` object the app imports, since a new call creates a different module.
+- **Overrides that match nothing fail** instead of being ignored. `compile()` throws for an `overrideModule()` that matched no import, and names the usual mistake: the class was passed when the app imports `X.forRoot()`, or a new `forRoot()` object was passed. It also throws for an `overrideProvider()` token that no module registers. A class can first be used late (as a guard, interceptor, filter or controller, or through `moduleRef.resolve()` inside a handler), so an unused class override is reported as a warning by `close()`.
+- **Scopes.** `useClass` and `useFactory` keep the original's scope unless the replacement declares its own (`@Injectable({ scope })`). `useValue` is a singleton. A factory can't replace a class that no module registers (a guard used only in `@UseGuards()`), because singleton factories are awaited during boot; that fails at `init()` with a message saying so.
+- **Typed.** `useValue` must be the token's type, `useClass` a class of it, and a factory's arguments are typed from `inject`. A guard override must have `canActivate`, an interceptor override `intercept`, a filter override `catch`. A partial fake needs a cast (`fake as unknown as Users`).
+- **Auto-mocking.** `.useMocker((token) => ...)` is called once for each dependency no module provides, and its value is shared by every module (`app.get(token)` returns it). Returning `undefined` leaves the token unresolved, which gives the usual error. Optional injections (`inject(X, { optional: true })`) and `REQUEST` are never mocked, and mocks get no lifecycle hooks.
+
+  ```ts
+  const app = await Test.createTestingModule({ controllers: [CatsController] })
+    .useMocker((token) => (token === CatsService ? { findAll: mock(() => ['test']) } : undefined))
+    .compile();
+  ```
+
+- **Request-scoped providers.** `app.resolve(Token)` builds a request-scoped or transient provider in a new scope on each call, so two calls give different instances (`REQUEST` is undefined there). Pass a scope to share instances or set the request: `app.resolve(Token, new RequestScope(fakeCtx))`, then `scope.end()` to run `onRequestDestroy`. `close()` ends the scopes `resolve()` created on its own (those that built something), and `resolve()` throws after `close()`. A token no module provides goes to the mocker, as with `get()`.
+
+  ```ts
+  @Injectable({ scope: Scope.REQUEST })
+  class Tenant {
+    readonly id = inject(REQUEST).headers.get('x-tenant');
+  }
+
+  const app = await Test.createTestingModule(AppModule)
+    .overrideProvider(Tenant)
+    .useClass(FakeTenant) // still request-scoped: FakeTenant declares no scope
+    .compile();
+  expect(app.resolve(Tenant)).not.toBe(app.resolve(Tenant));
+  await request(app).get('/invoices').set('x-tenant', 't1').expect(200); // one FakeTenant per request
+  ```
+
+- **Lifecycle.** As with `Bunavel.create()`: `compile()` runs `onModuleInit`, `init()` (or the first request) compiles routes and runs `onApplicationBootstrap`, and `close()` runs `onModuleDestroy`, `beforeApplicationShutdown` and `onApplicationShutdown`. Nothing listens, so nothing else needs closing. `await using app = await Test.createTestingModule(M).compile()` closes it when the block ends. Each `compile()` builds a new container, so testing modules in one process (or from one builder) share no instances.
+- **`request(app)`** works with any app, including one from `Bunavel.create()`. `.get/.post/.put/.patch/.delete/.head/.options(path)`, then `.set(name, value)` or `.set({...})`, `.query({...})` and `.send(body)`: objects are sent as JSON, while strings, `FormData`, `URLSearchParams`, `Blob`s and buffers are sent as is. `.send(undefined)` sends no body. `.expect(status)`, `.expect(status, body)` (deep-equal to the parsed JSON, or the exact text for a string; an `undefined` body checks nothing), `.expect(header, string | RegExp)` and `.expect((res) => ...)` are checked in order. A repeated header is compared as `Headers.get()` joins it (`a, b`), except `set-cookie`, which passes if any one cookie matches. Once the request is sent (awaited), `.expect()`, `.set()`, `.send()` and `.query()` throw. A failure names the request and shows what came back, and its stack points at the `.expect()` line. Awaiting gives `{ status, ok, headers, text, body, response }`; `.json<T>()` and `.text()` return the body; `.json()` on an empty or non-JSON body fails with the request named. The body is read in full, so for a stream (SSE) use `app.handle()` and read it yourself.
+- **Imports.** `Test` is also exported from `bunavel` for existing code. Prefer `bunavel/testing`: bundlers drop the unused root export, so production builds don't include it.
+
+### Requests without a port
+
+`app.handle()` sends a request through the same compiled handlers `listen()` serves, so guards, validation, interceptors, filters and 404s all behave identically. `request(app)` is built on it. Routing follows Bun's rules: exact paths, then static over `:param` over `*`, and HEAD falls back to GET. A test checks this against a live `Bun.serve`. WebSocket upgrades answer 426; use `listen()` for those.
+
+```ts
 const res = await app.handle('/users', {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
@@ -801,24 +854,25 @@ class Signup {
 
 ## Packages
 
-| Package              | What it is                                                                                                                                                                                                                                                                                                  |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bunavel`            | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler`, `bunavel/events`, `bunavel/inngest`, `bunavel/queue`, `bunavel/mail` |
-| `@bunavel/core`      | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                                                                                         |
-| `@bunavel/http`      | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                                                                                                   |
-| `@bunavel/sql`       | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                                                                                          |
-| `@bunavel/redis`     | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                                                                                               |
-| `@bunavel/storage`   | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                                                                                           |
-| `@bunavel/config`    | Typed config validated with Standard Schema                                                                                                                                                                                                                                                                 |
-| `@bunavel/schedule`  | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                                                                                              |
-| `@bunavel/openapi`   | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                                                                                            |
-| `@bunavel/throttler` | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                                                                                            |
-| `@bunavel/events`    | `EventsModule`, `EventEmitter` and `@OnEvent`: in-process events with wildcards and typed payloads                                                                                                                                                                                                          |
-| `@bunavel/inngest`   | `InngestModule`, `@InngestFunction` on providers, typed events; the SDK's serve handler mounted on the app                                                                                                                                                                                                  |
-| `@bunavel/queue`     | `QueueModule`, `@Processor`, typed jobs, `@Scheduled` job schedulers and a status handler on BullMQ (Bun's Redis client and ioredis)                                                                                                                                                                        |
-| `@bunavel/mail`      | `MailModule` and `Mailer`: Resend, Postmark, test and log transports over `fetch`, React Email templates, retries, fallback, batches and queued sending                                                                                                                                                     |
+| Package              | What it is                                                                                                                                                                                                                                                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bunavel`            | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler`, `bunavel/events`, `bunavel/inngest`, `bunavel/queue`, `bunavel/mail`, `bunavel/testing` |
+| `@bunavel/core`      | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                                                                                                            |
+| `@bunavel/http`      | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                                                                                                                      |
+| `@bunavel/sql`       | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                                                                                                             |
+| `@bunavel/redis`     | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                                                                                                                  |
+| `@bunavel/storage`   | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                                                                                                              |
+| `@bunavel/config`    | Typed config validated with Standard Schema                                                                                                                                                                                                                                                                                    |
+| `@bunavel/schedule`  | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                                                                                                                 |
+| `@bunavel/openapi`   | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                                                                                                               |
+| `@bunavel/throttler` | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                                                                                                               |
+| `@bunavel/events`    | `EventsModule`, `EventEmitter` and `@OnEvent`: in-process events with wildcards and typed payloads                                                                                                                                                                                                                             |
+| `@bunavel/inngest`   | `InngestModule`, `@InngestFunction` on providers, typed events; the SDK's serve handler mounted on the app                                                                                                                                                                                                                     |
+| `@bunavel/queue`     | `QueueModule`, `@Processor`, typed jobs, `@Scheduled` job schedulers and a status handler on BullMQ (Bun's Redis client and ioredis)                                                                                                                                                                                           |
+| `@bunavel/testing`   | `Test.createTestingModule()` with provider, guard, interceptor, filter and module overrides, `useMocker` and scoped `resolve()`; the `request(app)` helper                                                                                                                                                                     |
+| `@bunavel/mail`      | `MailModule` and `Mailer`: Resend, Postmark, test and log transports over `fetch`, React Email templates, retries, fallback, batches and queued sending                                                                                                                                                                        |
 
-Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi` and `@bunavel/inngest` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK; `@bunavel/queue` also on `bullmq` and `ioredis`, and only its subpath `bunavel/queue` loads them, not the root `bunavel` import; `@bunavel/mail` has no dependencies, with React Email, React and `@bunavel/queue` as optional peers imported only when used, through `bunavel/mail`). The tests in `test/` import public package names only, so they double as a check that the exports work.
+Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi`, `@bunavel/inngest` and `@bunavel/testing` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK; `@bunavel/queue` also on `bullmq` and `ioredis`, and only its subpath `bunavel/queue` loads them, not the root `bunavel` import; `@bunavel/mail` has no dependencies, with React Email, React and `@bunavel/queue` as optional peers imported only when used, through `bunavel/mail`). The tests in `test/` import public package names only, so they double as a check that the exports work.
 
 ```bash
 bun test            # behaviour + DI tests

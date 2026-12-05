@@ -103,7 +103,9 @@ export class ModuleRef {
   }
 
   get<T>(token: Token<T>, options?: InjectOptions): T | undefined {
-    const record = this.find(token);
+    // Optional dependencies are never auto-mocked: their absence is meaningful.
+    const record =
+      this.find(token) ?? (options?.optional ? undefined : this.container.mock(token, this));
     if (!record) {
       if (options?.optional) return undefined;
       throw new Error(
@@ -205,7 +207,8 @@ export class ModuleRef {
         `resolve(${tokenName(token)}) needs a RequestScope: new RequestScope(request)`,
       );
     }
-    return this.container.resolveIn(scope, this.find(token) ?? this.adHocRecord(token)) as T;
+    const record = this.find(token) ?? this.container.mock(token, this) ?? this.adHocRecord(token);
+    return this.container.resolveIn(scope, record) as T;
   }
 
   /**
@@ -240,7 +243,20 @@ export class ModuleRef {
     const cls = token as Class;
     let record = this.adHoc.get(cls);
     if (!record) {
-      record = createRecord(cls, cls, this, getInjectableScope(cls) ?? Scope.DEFAULT);
+      const { provider, scope } = this.container.registration(cls, cls);
+      if (
+        typeof provider === 'object' &&
+        'useFactory' in provider &&
+        scope !== Scope.REQUEST &&
+        scope !== Scope.TRANSIENT
+      ) {
+        // Singleton factories are awaited during init(); this record is created later.
+        throw new Error(
+          `overrideProvider(${cls.name}).useFactory(): ${cls.name} is not a provider of any module ` +
+            '(it is instantiated on its own, e.g. as a guard), so a factory cannot replace it. Use useValue() or useClass()',
+        );
+      }
+      record = createRecord(cls, provider, this, scope);
       this.adHoc.set(cls, record);
     }
     return record;
@@ -284,12 +300,30 @@ function providerToken(p: Provider): Token {
   return typeof p === 'function' ? p : p.provide;
 }
 
+/**
+ * Replacements applied while scanning, set by `@bunavel/testing` before `scan()`.
+ * @internal
+ */
+export interface ContainerOverrides {
+  /** By token: replaces the provider wherever it is registered or instantiated on its own. */
+  providers: Map<Token, Provider>;
+  /** By module class, dynamic module object or the promise an import list holds. */
+  modules: Map<unknown, ModuleImport>;
+  /** Supplies a value for a dependency no module provides (undefined: not mocked). */
+  mocker?: (token: Token) => unknown;
+}
+
 export class Container {
   /** Modules in dependency order (imports before importers). */
   readonly modules: ModuleRef[] = [];
   private readonly byKey = new Map<Class | DynamicModule, ModuleRef>();
   private readonly globals: ModuleRef[] = [];
-  private overrides = new Map<Token, Provider>();
+  /** @internal Set before scan(); see ContainerOverrides. */
+  overrides: ContainerOverrides | undefined;
+  /** @internal Values from the mocker, one per token, shared by every module. */
+  readonly mocks = new Map<Token, ProviderRecord>();
+  /** @internal Override keys (tokens, module keys) that matched something. */
+  readonly usedOverrides = new Set<unknown>();
   private readonly seen = new Set<unknown>();
   /**
    * Every distinct instance, in the order it finished constructing. A
@@ -364,12 +398,54 @@ export class Container {
     ));
   }
 
-  setOverrides(overrides: Map<Token, Provider>): void {
-    this.overrides = overrides;
+  /**
+   * The provider and scope to register for `token`, after overrides: an override keeps the
+   * original's scope unless it declares its own; a useValue override is one value, so it is
+   * a singleton.
+   * @internal
+   */
+  registration(token: Token, original: Provider): { provider: Provider; scope: Scope } {
+    const override = this.overrides?.providers.get(token);
+    if (override) this.usedOverrides.add(token);
+    const scope =
+      (override && declaredScope(override)) ??
+      (override && 'useValue' in override ? undefined : declaredScope(original)) ??
+      Scope.DEFAULT;
+    return { provider: override ?? original, scope };
+  }
+
+  /**
+   * A record for a token no module provides, from the testing mocker (if any). Not tracked:
+   * a mock gets no lifecycle hooks.
+   * @internal
+   */
+  mock(token: Token, from: ModuleRef): ProviderRecord | undefined {
+    const mocker = this.overrides?.mocker;
+    if (!mocker || token === REQUEST || token === ModuleRef) return undefined;
+    let record = this.mocks.get(token);
+    if (record) return record;
+    const value = mocker(token);
+    if (value === undefined) return undefined;
+    record = createRecord(token, { provide: token, useValue: value }, from, Scope.DEFAULT);
+    record.state = 'done';
+    record.instance = value;
+    this.mocks.set(token, record);
+    return record;
+  }
+
+  /** The module to scan in place of `entry` (overrides.modules), itself if not replaced. */
+  private async substitute(entry: ModuleImport): Promise<Class | DynamicModule> {
+    const modules = this.overrides?.modules;
+    if (!modules?.size) return entry;
+    const original = await entry;
+    const key = modules.has(entry) ? entry : modules.has(original) ? original : undefined;
+    if (key === undefined) return original;
+    this.usedOverrides.add(key);
+    return await modules.get(key)!;
   }
 
   async scan(root: ModuleImport): Promise<ModuleRef> {
-    return this.scanModule(await root, []);
+    return this.scanModule(await this.substitute(root), []);
   }
 
   private async scanModule(entry: Class | DynamicModule, path: string[]): Promise<ModuleRef> {
@@ -396,26 +472,34 @@ export class Container {
     this.byKey.set(entry, ref);
     if (ref.global) this.globals.push(ref);
 
+    // Imports an override swapped, with the type they replaced: `exports: [Original]` then
+    // re-exports the replacement. Per module, since overrides match one dynamic module object.
+    const swappedFrom = new Map<ModuleRef, Class>();
     for (const imp of opts.imports) {
-      const resolved = await imp;
-      ref.imports.push(await this.scanModule(resolved, [...path, type.name]));
+      const original = await imp;
+      const resolved = await this.substitute(imp);
+      const imported = await this.scanModule(resolved, [...path, type.name]);
+      ref.imports.push(imported);
+      if (resolved !== original) {
+        swappedFrom.set(imported, isDynamicModule(original) ? original.module : original);
+      }
     }
 
     for (const p of opts.providers) {
       const token = providerToken(p);
-      const override = this.overrides.get(token);
-      // An override keeps the original's scope unless it declares its own; a useValue
-      // override is one value, so it is a singleton.
-      const scope =
-        (override && declaredScope(override)) ??
-        (override && 'useValue' in override ? undefined : declaredScope(p)) ??
-        Scope.DEFAULT;
-      ref.records.set(token, createRecord(token, override ?? p, ref, scope));
+      const { provider, scope } = this.registration(token, p);
+      ref.records.set(token, createRecord(token, provider, ref, scope));
     }
     ref.controllers.push(...opts.controllers);
 
     for (const e of opts.exports) {
-      const value = await e;
+      const exported = await e;
+      // A replaced dynamic module (overrides.modules, keyed by the object or the promise the
+      // list holds) is exported as its replacement.
+      const replacement = isDynamicModule(exported)
+        ? (this.overrides?.modules.get(e) ?? this.overrides?.modules.get(exported))
+        : undefined;
+      const value = replacement === undefined ? exported : await replacement;
       if (
         isDynamicModule(value) ||
         (typeof value === 'function' && getModuleOptions(value as Class))
@@ -425,9 +509,11 @@ export class Container {
         // after imports: [ConfigModule.forRoot()]).
         // Prefer this module's own imports, so a static registration of the same class
         // elsewhere can't shadow the dynamic instance this module actually imported.
-        const exportedType = isDynamicModule(value) ? value.module : value;
+        // `exports: [Original]` also matches an import an override swapped for another module.
         const matches = ref.imports.filter((i) =>
-          isDynamicModule(value) ? i === this.byKey.get(key) : i.type === exportedType,
+          isDynamicModule(value)
+            ? i === this.byKey.get(key)
+            : i.type === value || swappedFrom.get(i) === value,
         );
         const fallback = this.byKey.get(key);
         if (matches.length === 0 && fallback) matches.push(fallback);
@@ -466,7 +552,7 @@ export class Container {
         const p = r.provider;
         if (typeof p !== 'object' || !('useFactory' in p)) continue;
         for (const dep of p.inject ?? []) {
-          if (!r.host.find(dep)) {
+          if (!(r.host.find(dep) ?? this.mock(dep, r.host))) {
             throw new Error(
               `Cannot resolve ${tokenName(dep)} (dependency of factory ${tokenName(r.token)}) in module ${r.host.name}`,
             );
@@ -537,7 +623,7 @@ export class Container {
       try {
         const deps: unknown[] = [];
         for (const dep of p.inject ?? []) {
-          const depRecord = r.host.find(dep);
+          const depRecord = r.host.find(dep) ?? this.mock(dep, r.host);
           if (!depRecord)
             throw new Error(
               `Cannot resolve ${tokenName(dep)} (dependency of factory ${tokenName(r.token)}) in module ${r.host.name}`,
