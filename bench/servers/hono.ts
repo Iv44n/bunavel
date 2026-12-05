@@ -1,13 +1,19 @@
 import { Hono, type Context } from 'hono';
+import { getConnInfo, serveStatic } from 'hono/bun';
 import { setCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
+import { requestId } from 'hono/request-id';
+import { rateLimiter } from 'hono-rate-limiter';
 import {
   CreateUser,
   DomainError,
+  GROUP,
   Order,
   OrderQuery,
   PORT,
   PROJECTS,
+  RATE_LIMIT,
+  STATIC_DIR,
   ability,
   userFromAuthorization,
   type BenchUser,
@@ -34,7 +40,41 @@ const version = createMiddleware(async (c, next) => {
   await next();
 });
 
-const app = new Hono<Env>()
+const app = new Hono<Env>();
+
+// Newer scenarios (one BENCH_GROUP per server process). Middleware before the routes, as Hono
+// runs handlers in registration order.
+if (GROUP === 'middleware') {
+  app.use(async (c, next) => {
+    c.header('x-global', '1');
+    await next();
+  });
+  app.use('/mw', async (c, next) => {
+    c.header('x-scoped', '1');
+    await next();
+  });
+  app.get('/mw', (c) => c.json({ mw: true }));
+}
+if (GROUP === 'static')
+  app.use(
+    '/static/*',
+    serveStatic({ root: STATIC_DIR, rewriteRequestPath: (path) => path.slice('/static'.length) }),
+  );
+if (GROUP === 'limit') {
+  app.use(requestId()); // Hono's built-in: valid incoming id, else crypto.randomUUID()
+  app.get(
+    '/limited',
+    rateLimiter<Env>({
+      windowMs: RATE_LIMIT.windowMs,
+      limit: RATE_LIMIT.limit,
+      standardHeaders: 'draft-6',
+      keyGenerator: (c) => getConnInfo(c).remote.address ?? '',
+    }),
+    (c) => c.json({ ok: true }),
+  );
+}
+
+app
   .get('/health', (c) => c.text('ok'))
   .get('/users/:id', (c) => c.json({ id: c.req.param('id'), name: 'Ada' }))
   .post('/users', async (c) => {

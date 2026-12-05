@@ -7,6 +7,24 @@ type Scenario = {
   body?: string;
   headers?: Record<string, string>;
   expect: number;
+  /**
+   * Scenarios with a group run against a separate server process started with
+   * BENCH_GROUP=<group>, so their extra setup (global middleware, static dirs, a throttler)
+   * never touches the core scenarios' numbers.
+   */
+  group?: string;
+  /** Response headers every server must send, with these exact values. */
+  expectHeaders?: Record<string, string>;
+  /** Response headers that must be present (values differ per server, e.g. random ids). */
+  present?: string[];
+  /**
+   * A rate-limited route: two more requests must show the remaining count going down
+   * (`RateLimit-Remaining` or `X-RateLimit-Remaining`), so a limiter that isn't counting fails.
+   */
+  counting?: boolean;
+  /** Servers (name prefixes) that run this scenario; the rest are skipped with `skipNote`. */
+  only?: string[];
+  skipNote?: string;
 };
 const auth = { authorization: 'Bearer t1' };
 const scenarios: Scenario[] = [
@@ -37,6 +55,48 @@ const scenarios: Scenario[] = [
     expect: 201,
   },
   { name: 'GET /boom (filter → 422)', method: 'GET', path: '/boom', expect: 422 },
+  // Newer feature scenarios, each in its own server process (see `group`).
+  {
+    name: 'GET /mw (2 middleware)',
+    method: 'GET',
+    path: '/mw',
+    expect: 200,
+    group: 'middleware',
+    expectHeaders: { 'x-global': '1', 'x-scoped': '1' },
+  },
+  {
+    name: 'GET static 1 KB',
+    method: 'GET',
+    path: '/static/1k.txt',
+    expect: 200,
+    group: 'static',
+  },
+  {
+    name: 'GET static 100 KB',
+    method: 'GET',
+    path: '/static/100k.txt',
+    expect: 200,
+    group: 'static',
+  },
+  {
+    name: 'GET /limited (req-id+throttle)',
+    method: 'GET',
+    path: '/limited',
+    expect: 200,
+    group: 'limit',
+    present: ['x-request-id'],
+    counting: true,
+  },
+  {
+    name: 'GET /scoped (Scope.REQUEST)',
+    method: 'GET',
+    path: '/scoped',
+    headers: { 'x-tenant': 'acme' },
+    expect: 200,
+    group: 'scoped',
+    only: ['bunavel', 'nest'],
+    skipNote: 'no DI container with request scopes',
+  },
 ];
 const only_scenarios = process.env.SCENARIOS?.split(',');
 const NEST = `${import.meta.dir}/servers/nest`;
@@ -55,6 +115,8 @@ const servers: Record<string, { cmd: string[]; cwd: string; env?: Record<string,
 
 const only = process.argv[2]?.split(',');
 const SECONDS = Number(process.env.SECONDS ?? 5);
+/** Full passes over the matrix; results.json gets the median req/s per row. */
+const RUNS = Math.max(1, Math.floor(Number(process.env.RUNS ?? 1)) || 1);
 const CLIENTS = Number(process.env.CLIENTS ?? 4);
 const CONNS = Number(process.env.CONNS ?? 32); // per client process
 const PORT = 4100;
@@ -72,7 +134,7 @@ async function waitUp(url: string) {
 
 /**
  * Every server must answer each scenario's happy path identically (status, JSON body, version
- * header, full cookie) before it is timed. Error paths are not compared: e.g. Elysia validates
+ * header, full cookie, plus `expectHeaders` checked against literal values) before it is timed. Error paths are not compared: e.g. Elysia validates
  * before its auth hook runs, so an unauthenticated bad body gets 422 there and 401 elsewhere.
  * Each server is written the way its users would write it, so the work isn't byte-identical:
  * every framework except raw Bun.serve runs a reusable policy layer resolved once per route
@@ -92,6 +154,22 @@ async function check(server: string, s: Scenario) {
   try {
     body = JSON.parse(text);
   } catch {}
+  for (const h of s.present ?? [])
+    if (!res.headers.get(h)) throw new Error(`${server} ${s.name}: no ${h} header`);
+  for (const [h, value] of Object.entries(s.expectHeaders ?? {}))
+    if (res.headers.get(h) !== value)
+      throw new Error(`${server} ${s.name}: ${h} is ${res.headers.get(h)}, expected ${value}`);
+  if (s.counting) {
+    const remaining = async () => {
+      const r = await fetch(`http://127.0.0.1:${PORT}${s.path}`, { headers: s.headers });
+      await r.arrayBuffer();
+      const v = r.headers.get('ratelimit-remaining') ?? r.headers.get('x-ratelimit-remaining');
+      return v === null ? NaN : Number(v);
+    };
+    const [a, b] = [await remaining(), await remaining()];
+    if (!(b < a))
+      throw new Error(`${server} ${s.name}: rate limit isn't counting (remaining ${a} then ${b})`);
+  }
   const shape = JSON.stringify({
     status: res.status,
     body,
@@ -186,52 +264,129 @@ async function measure(s: Scenario, seconds: number) {
   return { rps: total / seconds, p50: pct(0.5), p99: pct(0.99), errors };
 }
 
+// Static files for the 'static' group: deterministic text, exactly 1 KiB and 100 KiB.
+const STATIC_DIR = `${import.meta.dir}/public`;
+const line =
+  'The quick brown fox jumps over the lazy dog. 0123456789 abcdefghijklmnopqrstuvwxyz!\n';
+for (const [file, size] of [
+  ['1k.txt', 1024],
+  ['100k.txt', 100 * 1024],
+] as const)
+  await Bun.write(
+    `${STATIC_DIR}/${file}`,
+    line.repeat(Math.ceil(size / line.length)).slice(0, size),
+  );
+
 await $`bun build servers/nest/main.ts --target=node --packages=external --outdir=servers/nest/dist`
   .cwd(import.meta.dir)
   .quiet();
 
-const rows: Array<{
+type Row = {
   server: string;
   scenario: string;
   rps: number;
   p50: number;
   p99: number;
   errors: number;
-}> = [];
-const failed: Array<{ server: string; error: string }> = [];
+};
+const passes: Row[][] = [];
+const failed: Array<{ run: number; server: string; scenario?: string; error: string }> = [];
+const skipped: Array<{ server: string; scenario: string; reason: string }> = [];
+const supports = (server: string, s: Scenario) =>
+  !s.only || s.only.some((o) => server.startsWith(o));
+const groups = [...new Set(scenarios.map((s) => s.group ?? 'core'))];
 console.log(
-  `load generator: ${oha ? 'oha' : `built-in (${CLIENTS} procs × ${CONNS} conns)`} · ${SECONDS}s per scenario\n`,
+  `load generator: ${oha ? 'oha' : `built-in (${CLIENTS} procs × ${CONNS} conns)`} · ${SECONDS}s per scenario · ${RUNS} run(s)\n`,
 );
 
-for (const [name, cfg] of Object.entries(servers)) {
-  if (only && !only.some((o) => name.startsWith(o))) continue;
-  const proc = Bun.spawn(cfg.cmd, {
-    cwd: cfg.cwd,
-    env: { ...process.env, ...cfg.env, PORT: String(PORT), NODE_ENV: 'production' },
-    stdout: 'ignore',
-    stderr: 'inherit',
-  });
-  try {
-    await waitUp(`http://127.0.0.1:${PORT}/health`);
-    for (const s of scenarios) {
-      if (only_scenarios && !only_scenarios.some((o) => s.name.includes(o))) continue;
-      await check(name, s);
-      await measure(s, 1); // warm-up (JIT)
-      const r = await measure(s, SECONDS);
-      rows.push({ server: name, scenario: s.name, ...r });
-      console.log(
-        `${name.padEnd(24)} ${s.name.padEnd(28)} ${Math.round(r.rps).toLocaleString().padStart(9)} req/s  p50 ${r.p50.toFixed(2)}ms  p99 ${r.p99.toFixed(2)}ms${r.errors ? `  errors ${r.errors}` : ''}`,
+for (let pass = 1; pass <= RUNS; pass++) {
+  if (RUNS > 1) console.log(`--- run ${pass} of ${RUNS}`);
+  const rows: Row[] = [];
+  passes.push(rows);
+  for (const [name, cfg] of Object.entries(servers)) {
+    if (only && !only.some((o) => name.startsWith(o))) continue;
+    for (const group of groups) {
+      const todo = scenarios.filter(
+        (s) =>
+          (s.group ?? 'core') === group &&
+          !(only_scenarios && !only_scenarios.some((o) => s.name.includes(o))),
       );
+      for (const s of todo.filter((t) => !supports(name, t))) {
+        if (pass === 1)
+          skipped.push({ server: name, scenario: s.name, reason: s.skipNote ?? 'unsupported' });
+        console.log(`${name.padEnd(24)} ${s.name.padEnd(30)}   skipped (${s.skipNote})`);
+      }
+      const run = todo.filter((s) => supports(name, s));
+      if (run.length === 0) continue;
+      const proc = Bun.spawn(cfg.cmd, {
+        cwd: cfg.cwd,
+        env: {
+          ...process.env,
+          ...cfg.env,
+          PORT: String(PORT),
+          NODE_ENV: 'production',
+          BENCH_GROUP: group,
+          STATIC_DIR,
+        },
+        stdout: 'ignore',
+        stderr: 'inherit',
+      });
+      let next = 0; // index of the scenario in progress, so a failure can name what it left unmeasured
+      try {
+        await waitUp(`http://127.0.0.1:${PORT}/health`);
+        for (; next < run.length; next++) {
+          const s = run[next]!;
+          await check(name, s);
+          await measure(s, 1); // warm-up (JIT)
+          const r = await measure(s, SECONDS);
+          rows.push({ server: name, scenario: s.name, ...r });
+          console.log(
+            `${name.padEnd(24)} ${s.name.padEnd(30)} ${Math.round(r.rps).toLocaleString().padStart(9)} req/s  p50 ${r.p50.toFixed(2)}ms  p99 ${r.p99.toFixed(2)}ms${r.errors ? `  errors ${r.errors}` : ''}`,
+          );
+        }
+      } catch (error) {
+        // One broken server (or a parity mismatch) shouldn't discard the rows already measured.
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`${name} [${group}]: FAILED: ${message}`);
+        for (const [i, s] of run.entries()) {
+          if (i < next) continue;
+          failed.push({
+            run: pass,
+            server: name,
+            scenario: s.name,
+            error: i === next ? message : `not measured: an earlier scenario in '${group}' failed`,
+          });
+        }
+      } finally {
+        proc.kill();
+        await proc.exited;
+      }
     }
-  } catch (error) {
-    // One broken server (or a parity mismatch) shouldn't discard the rows already measured.
-    const message = error instanceof Error ? error.message : String(error);
-    failed.push({ server: name, error: message });
-    console.error(`${name}: FAILED: ${message}`);
-  } finally {
-    proc.kill();
-    await proc.exited;
   }
+}
+
+// Median req/s per row over the runs (latencies and errors from the median run). A cell whose
+// runs differ by more than 10% is listed; re-run that server (`RUNS=3 bun run.ts <server>`)
+// and take its median by hand.
+const median = (xs: number[]) => {
+  const v = [...xs].sort((a, b) => a - b);
+  const mid = v.length >> 1;
+  return v.length % 2 ? v[mid]! : (v[mid - 1]! + v[mid]!) / 2;
+};
+const byCell = new Map<string, Row[]>();
+for (const r of passes.flat()) {
+  const key = `${r.server}\u0000${r.scenario}`;
+  byCell.set(key, [...(byCell.get(key) ?? []), r]);
+}
+const rows = [...byCell.values()].map((cell) => {
+  const rps = median(cell.map((r) => r.rps));
+  const closest = cell.reduce((a, b) => (Math.abs(b.rps - rps) < Math.abs(a.rps - rps) ? b : a));
+  return { ...closest, rps, runs: cell.map((r) => Math.round(r.rps)) };
+});
+if (RUNS > 1) {
+  const noisy = rows.filter((r) => Math.max(...r.runs) > 1.1 * Math.min(...r.runs));
+  if (noisy.length > 0) console.log('\nruns differ by more than 10%:');
+  for (const r of noisy) console.log(`  ${r.server} · ${r.scenario}: ${r.runs.join(', ')} req/s`);
 }
 
 await Bun.write(
@@ -240,9 +395,13 @@ await Bun.write(
     {
       date: new Date().toISOString(),
       bun: Bun.version,
+      node: (await $`node --version`.nothrow().text()).trim() || null,
       loadgen: oha ? 'oha' : 'builtin',
+      settings: { seconds: SECONDS, clients: CLIENTS, conns: CONNS, runs: RUNS },
+      aggregation: 'median req/s of the runs per row',
       rows,
       failed,
+      skipped,
     },
     null,
     2,

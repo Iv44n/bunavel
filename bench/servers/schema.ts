@@ -48,3 +48,18 @@ export function ability(name: string): AbilityCheck {
   if (typeof method !== 'function') throw new Error(`Unknown ability '${name}'`);
   return (user, ...args) => method.call(policy, user, ...args) === true;
 }
+
+// ---- newer feature scenarios, each served by its own process (BENCH_GROUP, see run.ts) ----
+export const GROUP = process.env.BENCH_GROUP ?? 'core';
+/** Absolute path of the static directory run.ts writes (1k.txt, 100k.txt). */
+export const STATIC_DIR = process.env.STATIC_DIR ?? `${process.cwd()}/public`;
+/** A limit the bench never reaches, so it measures the cost of counting, not of refusing. */
+export const RATE_LIMIT = { limit: 1_000_000_000, windowMs: 60_000 };
+const SAFE_ID = /^[\w.:/+=@~-]{1,128}$/;
+const newId = typeof Bun === 'undefined' ? () => crypto.randomUUID() : () => Bun.randomUUIDv7();
+/**
+ * Request ids for servers without a built-in one (Elysia, Nest, raw), with bunavel's
+ * requestId() rules: a valid incoming X-Request-Id, else a new UUIDv7 (v4 on Node, which has no v7).
+ */
+export const requestIdFor = (incoming: string | null | undefined) =>
+  incoming && SAFE_ID.test(incoming) ? incoming : newId();

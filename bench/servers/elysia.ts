@@ -1,12 +1,18 @@
+import { staticPlugin } from '@elysiajs/static';
 import { Elysia, status } from 'elysia';
+import { rateLimit } from 'elysia-rate-limit';
 import {
   CreateUser,
   DomainError,
+  GROUP,
   Order,
   OrderQuery,
   PORT,
   PROJECTS,
+  RATE_LIMIT,
+  STATIC_DIR,
   ability,
+  requestIdFor,
   userFromAuthorization,
   type BenchUser,
 } from './schema';
@@ -61,7 +67,44 @@ const secure = new Elysia()
     { auth: true, query: OrderQuery, body: Order },
   );
 
-new Elysia()
+// Newer scenarios (one BENCH_GROUP per server process). Elysia hooks apply to the routes
+// registered after them, so these go first.
+const app = new Elysia();
+if (GROUP === 'middleware')
+  app
+    .onRequest(({ set }) => {
+      set.headers['x-global'] = '1';
+    })
+    .guard(
+      {
+        beforeHandle({ set }) {
+          set.headers['x-scoped'] = '1';
+        },
+      },
+      (scoped) => scoped.get('/mw', () => ({ mw: true })),
+    );
+// @elysiajs/static defaults: with NODE_ENV=production it registers one route per file and,
+// like its dev mode, caches each file's stat and ETag after the first request.
+if (GROUP === 'static') app.use(await staticPlugin({ assets: STATIC_DIR, prefix: '/static' }));
+if (GROUP === 'limit')
+  app
+    .onRequest(({ request, set }) => {
+      set.headers['x-request-id'] = requestIdFor(request.headers.get('x-request-id'));
+    })
+    .use(
+      new Elysia()
+        .use(
+          rateLimit({
+            duration: RATE_LIMIT.windowMs,
+            max: RATE_LIMIT.limit,
+            scoping: 'scoped', // this route only
+            injectServer: () => app.server, // the listening app's server, for requestIP()
+          }),
+        )
+        .get('/limited', () => ({ ok: true })),
+    );
+
+app
   .error({ DomainError })
   .onError(({ error, set }) => {
     if (error instanceof DomainError) {

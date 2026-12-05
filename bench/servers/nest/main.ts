@@ -8,6 +8,7 @@ import {
   ForbiddenException,
   Get,
   HttpCode,
+  Inject,
   Injectable,
   Module,
   Param,
@@ -15,6 +16,7 @@ import {
   Query,
   Req,
   Res,
+  Scope,
   SetMetadata,
   UnauthorizedException,
   UseGuards,
@@ -24,21 +26,30 @@ import {
   type CanActivate,
   type ExceptionFilter,
   type ExecutionContext,
+  type MiddlewareConsumer,
   type NestInterceptor,
+  type NestMiddleware,
+  type NestModule,
   type PipeTransform,
 } from '@nestjs/common';
-import { HttpAdapterHost, NestFactory, Reflector } from '@nestjs/core';
-import { FastifyAdapter } from '@nestjs/platform-fastify';
-import { NodeAdapter } from '@nestjs/platform-node';
+import { HttpAdapterHost, NestFactory, REQUEST, Reflector } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
+import { NodeAdapter, type NestNodeApplication } from '@nestjs/platform-node';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import type { z } from 'zod';
 import {
   CreateUser,
   DomainError,
+  GROUP,
   Order,
   OrderQuery,
   PORT,
   PROJECTS,
+  RATE_LIMIT,
+  STATIC_DIR,
   ability,
+  requestIdFor,
   userFromAuthorization,
   type AbilityCheck,
   type BenchUser,
@@ -189,17 +200,113 @@ class DomainErrorFilter implements ExceptionFilter {
   }
 }
 
-@Module({ providers: [UsersService], controllers: [AppController, SecureController] })
+// ---- newer feature scenarios (one BENCH_GROUP per server process) ----
+
+/** Connect-style middleware gets the raw response on every adapter (Node's ServerResponse API). */
+type RawResponse = Parameters<typeof setHeader>[0];
+type RawRequest = { headers: Record<string, string | string[] | undefined> };
+
+@Controller()
+class MiddlewareController {
+  @Get('/mw')
+  mw() {
+    return { mw: true };
+  }
+}
+
+@Injectable()
+class ScopedMiddleware implements NestMiddleware {
+  use(_req: RawRequest, res: RawResponse, next: () => void) {
+    setHeader(res, 'x-scoped', '1');
+    next();
+  }
+}
+
+@Module({ providers: [ScopedMiddleware], controllers: [MiddlewareController] })
+class MiddlewareModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(ScopedMiddleware).forRoutes('mw');
+  }
+}
+
+@Controller()
+@UseGuards(ThrottlerGuard)
+class LimitedController {
+  @Get('/limited')
+  limited() {
+    return { ok: true };
+  }
+}
+
+@Module({
+  imports: [ThrottlerModule.forRoot([{ ttl: RATE_LIMIT.windowMs, limit: RATE_LIMIT.limit }])],
+  controllers: [LimitedController],
+})
+class LimitModule {}
+
+@Injectable({ scope: Scope.REQUEST })
+class Tenant {
+  readonly id: string | undefined;
+  constructor(@Inject(REQUEST) req: AuthedRequest) {
+    this.id = req.headers['x-tenant'];
+  }
+}
+
+@Controller()
+class ScopedController {
+  constructor(private readonly tenant: Tenant) {} // makes the controller request-scoped too
+
+  @Get('/scoped')
+  scoped() {
+    return { tenant: this.tenant.id };
+  }
+}
+
+@Module({ providers: [Tenant], controllers: [ScopedController] })
+class ScopedModule {}
+
+const groupModules: Record<string, new () => unknown> = {
+  middleware: MiddlewareModule,
+  limit: LimitModule,
+  scoped: ScopedModule,
+};
+
+@Module({
+  imports: [groupModules[GROUP]].filter((m) => m !== undefined),
+  providers: [UsersService],
+  controllers: [AppController, SecureController],
+})
 class AppModule {}
 
 const adapter = process.env.ADAPTER ?? 'fastify';
 const app =
   adapter === 'express'
-    ? await NestFactory.create(AppModule, { logger: false })
-    : await NestFactory.create(
-        AppModule,
-        adapter === 'node' ? new NodeAdapter() : new FastifyAdapter(),
-        { logger: false },
-      );
+    ? await NestFactory.create<NestExpressApplication>(AppModule, { logger: false })
+    : adapter === 'node'
+      ? await NestFactory.create<NestNodeApplication>(AppModule, new NodeAdapter(), {
+          logger: false,
+        })
+      : await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter(), {
+          logger: false,
+        });
 app.useGlobalFilters(new DomainErrorFilter(app.get(HttpAdapterHost)));
+if (GROUP === 'middleware')
+  app.use((_req: RawRequest, res: RawResponse, next: () => void) => {
+    setHeader(res, 'x-global', '1');
+    next();
+  });
+if (GROUP === 'limit')
+  app.use((req: RawRequest, res: RawResponse, next: () => void) => {
+    const incoming = req.headers['x-request-id'];
+    setHeader(res, 'x-request-id', requestIdFor(typeof incoming === 'string' ? incoming : null));
+    next();
+  });
+if (GROUP === 'static') {
+  // Each adapter's documented way: serve-static (Express, Node adapter) or @fastify/static.
+  if (adapter === 'fastify')
+    (app as NestFastifyApplication).useStaticAssets({ root: STATIC_DIR, prefix: '/static/' });
+  else if (adapter === 'node')
+    (app as NestNodeApplication).useStaticAssets(STATIC_DIR, { prefix: '/static' });
+  else (app as NestExpressApplication).useStaticAssets(STATIC_DIR, { prefix: '/static' });
+}
 await app.listen(PORT, '127.0.0.1');

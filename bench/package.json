@@ -6,13 +6,18 @@
     "bench": "bun run.ts"
   },
   "dependencies": {
+    "@elysiajs/static": "^1.4.12",
+    "@fastify/static": "^10.1.10",
     "@nestjs/common": "^12.6.3",
     "@nestjs/core": "^12.6.3",
     "@nestjs/platform-express": "^12.6.3",
     "@nestjs/platform-fastify": "^12.6.3",
     "@nestjs/platform-node": "^12.6.3",
+    "@nestjs/throttler": "^6.8.0",
     "elysia": "^1.4.32",
+    "elysia-rate-limit": "4.6.3",
     "hono": "^4.13.23",
+    "hono-rate-limiter": "^0.5.4",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "zod": "^4.6.7"

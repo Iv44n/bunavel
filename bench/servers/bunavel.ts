@@ -3,24 +3,37 @@ import {
   Catch,
   Controller,
   Get,
+  Injectable,
   Module,
   Post,
+  REQUEST,
+  Scope,
   UseGuards,
   UseInterceptors,
   inject,
+  requestId,
+  type ConfiguresMiddleware,
   type Context,
   type Ctx,
   type ExceptionFilter,
   type Interceptor,
+  type Middleware,
+  type MiddlewareConsumer,
+  type ModuleImport,
+  type Next,
 } from '../../packages/bunavel/src/index';
 import { AuthGuard, AuthModule, Can, Policy } from '../../packages/bunavel/src/auth';
+import { ThrottlerGuard, ThrottlerModule } from '../../packages/bunavel/src/throttler';
 import {
   CreateUser,
   DomainError,
+  GROUP,
   Order,
   OrderQuery,
   PORT,
   PROJECTS,
+  RATE_LIMIT,
+  STATIC_DIR,
   canViewProject,
   userFromAuthorization,
   type BenchUser,
@@ -105,11 +118,76 @@ class DomainErrorFilter implements ExceptionFilter<DomainError> {
   }
 }
 
+// ---- newer feature scenarios (one BENCH_GROUP per server process) ----
+
+@Controller()
+class MiddlewareController {
+  @Get('/mw')
+  mw() {
+    return { mw: true };
+  }
+}
+
+@Injectable()
+class ScopedMiddleware implements Middleware {
+  use(ctx: Context, next: Next) {
+    ctx.header('x-scoped', '1');
+    return next();
+  }
+}
+
+@Module({ providers: [ScopedMiddleware], controllers: [MiddlewareController] })
+class MiddlewareModule implements ConfiguresMiddleware {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(ScopedMiddleware).forRoutes('/mw');
+  }
+}
+
+@Controller()
+@UseGuards(ThrottlerGuard)
+class LimitedController {
+  @Get('/limited')
+  limited() {
+    return { ok: true };
+  }
+}
+
+@Module({
+  imports: [ThrottlerModule.forRoot([{ ttl: RATE_LIMIT.windowMs, limit: RATE_LIMIT.limit }])],
+  controllers: [LimitedController],
+})
+class LimitModule {}
+
+@Injectable({ scope: Scope.REQUEST })
+class Tenant {
+  readonly id = inject(REQUEST).headers.get('x-tenant');
+}
+
+@Controller()
+class ScopedController {
+  private readonly tenant = inject(Tenant); // makes the controller request-scoped too
+
+  @Get('/scoped')
+  scoped() {
+    return { tenant: this.tenant.id };
+  }
+}
+
+@Module({ providers: [Tenant], controllers: [ScopedController] })
+class ScopedModule {}
+
+const groupModules: Record<string, ModuleImport> = {
+  middleware: MiddlewareModule,
+  limit: LimitModule,
+  scoped: ScopedModule,
+};
+
 @Module({
   imports: [
     AuthModule.forRoot({
       authenticate: (ctx) => userFromAuthorization(ctx.headers.get('authorization')),
     }),
+    ...[groupModules[GROUP]].filter((m) => m !== undefined),
   ],
   providers: [UsersService, ProjectPolicy],
   controllers: [AppController, SecureController],
@@ -118,4 +196,11 @@ class AppModule {}
 
 const app = await Bunavel.create(AppModule);
 app.useGlobalFilters(new DomainErrorFilter());
+if (GROUP === 'middleware')
+  app.use((ctx, next) => {
+    ctx.header('x-global', '1');
+    return next();
+  });
+if (GROUP === 'limit') app.use(requestId());
+if (GROUP === 'static') app.useStaticAssets(STATIC_DIR, { prefix: '/static' });
 await app.listen(PORT);
