@@ -1,4 +1,5 @@
 import type { BunRequest, Server } from 'bun';
+import { limitBody, type BodySource, type RequestFormData } from './upload';
 
 /**
  * App-wide type registry. Augment it once to type `ctx.user` everywhere:
@@ -21,6 +22,8 @@ export type User = Register extends { user: infer U } ? U : unknown;
 export class Context {
   /** Set by the validator when the route declares a body schema. */
   body: unknown = undefined;
+  /** Set when the route declares `files`: the uploaded files, by field name. */
+  files: unknown = undefined;
   /** Set by an authentication guard (like Passport's req.user); undefined when anonymous. */
   user: User | undefined = undefined;
   /** Set when the route has a params/query schema; otherwise read lazily. */
@@ -30,6 +33,7 @@ export class Context {
   _headers: Headers | undefined = undefined;
   private _state: Map<unknown, unknown> | undefined = undefined;
   private _bodyCache: Promise<unknown> | undefined = undefined;
+  private _formCache: Promise<RequestFormData> | undefined = undefined;
   /**
    * Set on mount routes: middleware may read the body, and the mounted handler
    * still needs the original stream, so reads go through a clone.
@@ -75,16 +79,50 @@ export class Context {
     return this;
   }
 
-  /** Parse the body once; later calls (validator, then handler) reuse it. */
+  /** Aborts when the client disconnects: pass it to long waits (SSE sources, upstream fetches). */
+  get signal(): AbortSignal {
+    return this.req.signal;
+  }
+
+  /**
+   * Parse the body once; later calls (validator, then handler) reuse it. JSON is parsed,
+   * forms become an object (files as Bun `File`s), anything else is text.
+   */
   readBody(): Promise<unknown> {
     if (this._bodyCache) return this._bodyCache;
-    if (!this._cloneBody) return (this._bodyCache = parseBody(this.req));
-    // Cloned now (before the mount reads the stream), but a consumed body rejects, not throws.
+    const type = this.req.headers.get('content-type') ?? '';
+    // Shares the parsed FormData with formData() (and the upload validator).
+    if (!type.includes('json') && type.includes('form'))
+      return (this._bodyCache = this.formData().then(formToObject));
     try {
-      return (this._bodyCache = parseBody(this.req.clone()));
+      const source = this.bodySource();
+      return (this._bodyCache =
+        source instanceof Promise ? source.then((r) => readAs(r, type)) : readAs(source, type));
     } catch (error) {
       return (this._bodyCache = Promise.reject(error));
     }
+  }
+
+  /** The body as Bun's native `FormData` (multipart or urlencoded), parsed once. */
+  formData(): Promise<RequestFormData> {
+    if (this._formCache) return this._formCache;
+    try {
+      const source = this.bodySource();
+      return (this._formCache =
+        source instanceof Promise ? source.then((r) => r.formData()) : source.formData());
+    } catch (error) {
+      return (this._formCache = Promise.reject(error));
+    }
+  }
+
+  /**
+   * The request to read the body from: a clone on mounts (cloned now, before the mounted
+   * handler reads the stream; a consumed body throws), capped by the route's body limit.
+   */
+  private bodySource(): BodySource | Promise<BodySource> {
+    const req = this._cloneBody ? this.req.clone() : this.req;
+    const limit = this.route.maxBodySize;
+    return limit === undefined ? req : limitBody(req, limit);
   }
 
   ip(): string | undefined {
@@ -98,6 +136,8 @@ export interface RouteInfo {
   method: string;
   path: string;
   metadata: ReadonlyMap<unknown, unknown>;
+  /** Largest body the route reads, in bytes (`maxBodySize`, or derived from `files`). */
+  maxBodySize?: number;
 }
 
 function parseQuery(url: string): Record<string, string> {
@@ -108,15 +148,13 @@ function parseQuery(url: string): Record<string, string> {
   return out;
 }
 
-async function parseBody(req: Request): Promise<unknown> {
-  const type = req.headers.get('content-type') ?? '';
-  // Bun's native req.json() is measurably faster than text() + JSON.parse.
-  if (type.includes('json')) return req.json();
-  if (type.includes('form')) {
-    const form = await req.formData();
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of form) out[k] = v;
-    return out;
-  }
-  return req.text();
+// Bun's native req.json() is measurably faster than text() + JSON.parse.
+const readAs = (req: BodySource, type: string): Promise<unknown> =>
+  type.includes('json') ? req.json() : req.text();
+
+function formToObject(form: RequestFormData): Record<string, unknown> {
+  // No prototype: a field named __proto__ is just a field.
+  const out: Record<string, unknown> = Object.create(null);
+  for (const [k, v] of form) out[k] = v;
+  return out;
 }

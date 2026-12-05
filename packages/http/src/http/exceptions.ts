@@ -28,11 +28,13 @@ export class UnauthorizedException extends make(401, 'Unauthorized') {}
 export class ForbiddenException extends make(403, 'Forbidden') {}
 export class NotFoundException extends make(404, 'Not Found') {}
 export class ConflictException extends make(409, 'Conflict') {}
+export class PayloadTooLargeException extends make(413, 'Payload Too Large') {}
+export class UnsupportedMediaTypeException extends make(415, 'Unsupported Media Type') {}
 export class UnprocessableEntityException extends make(422, 'Unprocessable Entity') {}
 export class InternalServerErrorException extends make(500, 'Internal Server Error') {}
 
 export type ValidationIssue = {
-  in: 'body' | 'query' | 'params' | 'headers';
+  in: 'body' | 'query' | 'params' | 'headers' | 'files';
   path: string;
   message: string;
 };

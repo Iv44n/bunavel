@@ -6,10 +6,13 @@ import {
   BadRequestException,
   ForbiddenException,
   HttpException,
+  UnsupportedMediaTypeException,
   ValidationException,
   type ValidationIssue,
 } from './exceptions';
 import type { MiddlewareFunction } from './middleware';
+import { sse, type SseOptions, type SseSource } from './sse';
+import { checkContentLength, extractUpload, isMultipart, malformedMultipart } from './upload';
 import type { CanActivate, ExceptionFilter, Interceptor, RouteSchemas } from './types';
 
 type Step = (ctx: Context) => unknown;
@@ -40,6 +43,8 @@ export interface CompileInput {
   /** Answers a request the selector refuses (normally the app's 404 handling). */
   onMismatch?: BunHandler;
   onUnhandled: (error: unknown, ctx: Context) => void;
+  /** An @Sse() route: what the pipeline (interceptors included) produces is streamed as events. */
+  sse?: SseOptions;
 }
 
 /**
@@ -51,7 +56,16 @@ export function compileRoute(input: CompileInput): BunHandler {
   const { info, schemas, guards, interceptors } = input;
 
   let run: Step = input.handler;
-  if (schemas && (schemas.body || schemas.query || schemas.params || schemas.headers)) {
+  if (input.sse) {
+    // Bun serves HEAD with the GET handler: answer with the headers only, without starting a
+    // source nobody will read (an events.on() iterator would never be closed).
+    const handler = run;
+    run = (ctx) => (ctx.req.method === 'HEAD' ? [] : handler(ctx));
+  }
+  if (
+    schemas &&
+    (schemas.body || schemas.query || schemas.params || schemas.headers || schemas.files)
+  ) {
     run = withValidation(schemas, run);
   }
   for (let i = interceptors.length - 1; i >= 0; i--) {
@@ -63,9 +77,27 @@ export function compileRoute(input: CompileInput): BunHandler {
     const inner = run;
     run = (ctx) => runGuards(guards, 0, ctx, inner);
   }
+  const limit = info.maxBodySize;
+  if (limit !== undefined) {
+    // Before guards and the handler, so a handler reading ctx.req directly is covered too
+    // (for a declared Content-Length; chunked bodies are counted by ctx.readBody()/formData()).
+    const inner = run;
+    run = (ctx) => {
+      checkContentLength(ctx.req, limit);
+      return inner(ctx);
+    };
+  }
 
   const handleError = createErrorHandler(input.filters, input.onUnhandled);
   const pipeline = run;
+  const sseOptions = input.sse;
+  // A Response (from a guard-less early return or an interceptor) passes through unchanged.
+  const finish: (value: unknown, ctx: Context) => Response = sseOptions
+    ? (value, ctx) =>
+        value instanceof Response
+          ? value
+          : sse(ctx, value as SseSource, sseOptions, (e) => input.onUnhandled(e, ctx))
+    : toResponse;
 
   const respond = (ctx: Context): Response | Promise<Response> => {
     try {
@@ -76,7 +108,7 @@ export function compileRoute(input: CompileInput): BunHandler {
         return out.then(
           (value) => {
             try {
-              return toResponse(value, ctx);
+              return finish(value, ctx);
             } catch (error) {
               return handleError(error, ctx);
             }
@@ -84,7 +116,7 @@ export function compileRoute(input: CompileInput): BunHandler {
           (error: unknown) => handleError(error, ctx),
         );
       }
-      return toResponse(out, ctx);
+      return finish(out, ctx);
     } catch (error) {
       return handleError(error, ctx);
     }
@@ -226,8 +258,46 @@ function unwrap(result: StandardSchemaV1.Result<unknown>, where: Where): unknown
 const then = (value: unknown, fn: (v: unknown) => unknown): unknown =>
   value instanceof Promise ? value.then(fn) : fn(value);
 
+const topKey = (issue: StandardSchemaV1.Issue): PropertyKey | undefined => {
+  const key = issue.path?.[0];
+  return typeof key === 'object' ? key.key : key;
+};
+
+/**
+ * Validates multipart text fields. A field sent once arrives as a string even when the schema
+ * wants an array (`tags=a` for `z.array(z.string())`): when validation fails on such fields,
+ * it's retried with them wrapped in arrays, and the original issues stand if that fails too.
+ * Works with any Standard Schema library; costs nothing when the first validation passes.
+ */
+function validateFields(schema: StandardSchemaV1, fields: Record<string, unknown>): unknown {
+  return then(schema['~standard'].validate(fields), (value) => {
+    const first = value as StandardSchemaV1.Result<unknown>;
+    if (!first.issues) return first.value;
+    const keys = new Set<string>();
+    for (const issue of first.issues) {
+      const name = topKey(issue);
+      if (typeof name === 'string' && typeof fields[name] === 'string') keys.add(name);
+    }
+    if (keys.size === 0) return unwrap(first, 'body');
+    const retry: Record<string, unknown> = Object.assign(Object.create(null), fields);
+    for (const key of keys) retry[key] = [fields[key]];
+    return then(schema['~standard'].validate(retry), (second) => {
+      const r = second as StandardSchemaV1.Result<unknown>;
+      if (!r.issues) return r.value;
+      // Report the retry's issues, except that a field still failing once wrapped keeps its
+      // original (unwrapped) issue, so messages describe what the client actually sent.
+      const stillFailing = new Set<PropertyKey | undefined>(r.issues.map(topKey));
+      const issues = [
+        ...first.issues.filter((i) => keys.has(String(topKey(i))) && stillFailing.has(topKey(i))),
+        ...r.issues.filter((i) => !keys.has(String(topKey(i)))),
+      ];
+      return unwrap({ issues }, 'body');
+    });
+  });
+}
+
 function withValidation(schemas: RouteSchemas, next: Step): Step {
-  const { params, query, headers, body } = schemas;
+  const { params, query, headers, body, files } = schemas;
   // Each stage is only included when its schema exists.
   const stages: Array<(ctx: Context) => unknown> = [];
   if (params)
@@ -240,12 +310,36 @@ function withValidation(schemas: RouteSchemas, next: Step): Step {
     stages.push((ctx) =>
       then(validate(headers, Object.fromEntries(ctx.headers), 'headers'), () => undefined),
     );
-  if (body) {
+  if (files) {
+    stages.push((ctx) => {
+      if (!isMultipart(ctx.req))
+        throw new UnsupportedMediaTypeException('Expected a multipart/form-data body');
+      return ctx
+        .formData()
+        .catch((error: unknown) => {
+          // A body over the route's limit keeps its 413.
+          throw error instanceof HttpException ? error : malformedMultipart();
+        })
+        .then((form) => {
+          const upload = extractUpload(form, files);
+          ctx.files = upload.files;
+          // The text fields are the body, validated next when the route has a body schema.
+          ctx.body = upload.fields;
+        });
+    });
+  }
+  if (body && files) {
+    stages.push((ctx) =>
+      then(validateFields(body, ctx.body as Record<string, unknown>), (v) => (ctx.body = v)),
+    );
+  } else if (body) {
     stages.push((ctx) =>
       ctx
         .readBody()
-        .catch(() => {
-          throw new BadRequestException('Malformed request body');
+        .catch((error: unknown) => {
+          throw error instanceof HttpException
+            ? error
+            : new BadRequestException('Malformed request body');
         })
         .then((raw) => validate(body, raw, 'body'))
         .then((v) => (ctx.body = v)),

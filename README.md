@@ -183,14 +183,59 @@ await Bun.write('openapi.json', JSON.stringify(OpenApiModule.createDocument(app,
 - **Not documented:** mounts, static files and WebSocket gateways, whose requests bunavel doesn't see the shape of. Add them by hand with `paths: { ... }` (merged over the generated ones), along with `components`, `servers` and `tags`. The served document and docs page are exact mounts (the path and `path/`; anything under them is still the app's): they never appear in it, `app.use()` middleware (CORS) runs on them, and guards don't. Behind a proxy that adds a prefix, set `docs.specUrl`.
 - The document is built on the first request and cached; `transform(doc)` can edit it first. `app.routeDefinitions()` (from `bunavel`) gives the same compiled-route details (schemas, guards, metadata, kind) to other tools.
 
+## File uploads
+
+Nest's `FileInterceptor` + `@UploadedFile()`, as route options. Multipart bodies are parsed by Bun's native `formData()`, and files arrive as Bun `File`s.
+
+```ts
+const AvatarFiles = { avatar: UploadedFile({ maxSize: '2mb', types: ['image/*'], extensions: ['.png', '.jpg'] }) };
+const GalleryFiles = { photos: UploadedFiles({ maxCount: 10, maxSize: '5mb' }), cover: UploadedFile({ optional: true }) };
+const Profile = z.object({ name: z.string(), tags: z.array(z.string()).optional() });
+
+@Post('/avatar', { files: AvatarFiles, body: Profile })
+async avatar(ctx: Ctx<'/avatar', { files: typeof AvatarFiles; body: typeof Profile }>) {
+  const file = ctx.files.avatar;                        // File (File | undefined if optional, File[] for UploadedFiles)
+  const key = `avatars/${randomFilename(file)}`;        // UUIDv7 + extension; never the client's name
+  await this.storage.write(key, file, { type: file.type }); // S3 / R2 / MinIO via bunavel/storage
+  await Bun.write(`./uploads/${randomFilename(file)}`, file); // or the local disk
+  return { key, name: ctx.body.name };
+}
+```
+
+- **Errors.** Too large (a file over `maxSize`, more than `maxCount` files, a body over the limit) answers **413**. A missing required file, two files where one is expected, a file under an undeclared field, text in a file field, or a wrong type or extension answers **400**, listing every issue as `{ in: 'files', path, message }`. A non-multipart body answers **415**, a malformed one 400. A browser's empty file input counts as no file.
+- **Text fields** become `ctx.body` (a repeated field becomes an array), validated by the route's `body` schema when there is one. A field sent once is a string, so when validation fails on it the field is retried as a one-item array: `tags=a` satisfies `z.array(z.string())`. This works with any Standard Schema library and costs nothing when the first validation passes.
+- **Types.** Bun sets `File.type` from the file name's extension and ignores the part's `Content-Type` header (as of Bun 1.4.5), so `types` is a friendlier way to filter by name (`'*/*'` accepts anything, even no type). Neither it nor `extensions` proves what the bytes are: check the content (magic bytes, an image decoder) when it matters.
+- **Body limits.** Bun's `formData()` buffers the whole body, so limits are enforced before parsing. `app.listen({ maxRequestBodySize })` sets Bun's server-wide cap (default 128 MB; Bun answers 413 itself). `maxBodySize: '10mb'` on a route lowers it for that route, for any body (JSON too): a larger `Content-Length` is refused before reading, and a chunked body is counted as it's read. When every file rule sets `maxSize` (and `maxCount` for `UploadedFiles`), a route gets a limit by default: those files' total, 512 bytes of part headers per file, and 1 MiB for fields. The `Content-Length` check runs before guards and the handler, so it also covers a handler reading `ctx.req` directly; a chunked body read that way is only capped by Bun's server-wide limit, so read it with `ctx.readBody()` or `ctx.formData()`.
+- **Without `files`**, `ctx.formData()` returns Bun's parsed `FormData` and `ctx.readBody()` an object (files included); they share one parse, and both work in middleware in front of a mount.
+
+## Server-Sent Events
+
+Nest's `@Sse()`, with async generators instead of Observables:
+
+```ts
+@Sse('/prices', { keepAlive: 15_000, retry: 3000 })
+async *prices(ctx: Ctx<'/prices'>) {
+  let id = Number(ctx.headers.get('last-event-id') ?? 0);
+  while (!ctx.signal.aborted) {
+    yield { data: await this.feed.next(ctx.signal), event: 'price', id: ++id };
+  }
+}
+```
+
+- **Values.** A string becomes `data:` lines (one per line), an object with a `data` key, or made only of message fields (`event` or Nest's `type`, `id`, `retry`, `comment`, so `{ retry: 1000 }` and `{ event: 'done' }` work), is a message, and anything else is sent as JSON data. A domain object that happens to use only those keys (`{ id: 7, type: 'click' }`) would be framed as a message with no data, so wrap it: `{ data: obj }`. Event names and ids with line breaks are refused, so data can't forge fields.
+- **The connection.** The route turns off Bun's idle timeout for the request (`server.timeout(req, 0)`), sends a comment straight away (Bun sends headers with the first bytes), and sends `: keep-alive` comments after `keepAlive` ms of silence (default 15000, `false` disables). Headers: `text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`; `ctx.status()` and `ctx.header()` apply.
+- **Disconnects** stop the generator: Bun calls its `return()`, so `finally` runs. A generator parked in an `await` only stops when that settles, so pass `ctx.signal` (the request's `AbortSignal`) to long waits.
+- **Pipeline.** Guards, validation, middleware and filters run before the stream starts, so a rejected request gets a normal JSON error. Interceptors receive the iterable and may wrap it. An error mid-stream (an `HttpException` too) ends the stream (an `EventSource` reconnects) and goes to `app.onUnhandledError`. `HEAD` answers with the headers only: the handler doesn't run (with `sse()` on a plain route, the source is closed unread).
+- **Elsewhere.** `return sse(ctx, iterable, options)` streams from any route; `formatSse(message)` frames one message (for example to publish preformatted events).
+
 ## Serving
 
 ```ts
 await app.listen(); // $BUN_PORT, $PORT, $NODE_PORT, else 3000 (Bun's own default)
-await app.listen({ port: 8080, idleTimeout: 30 });
+await app.listen({ port: 8080, idleTimeout: 30, maxRequestBodySize: 50 * 1024 * 1024 });
 ```
 
-- **`idleTimeout`** (seconds, Bun default 10, max 255, 0 disables) also covers a request whose handler hasn't written anything yet, so a slow report or upstream call is reset after 10 s by default. For a single long-lived request such as SSE, call `ctx.server.timeout(ctx.req, 0)` in the handler.
+- **`idleTimeout`** (seconds, Bun default 10, max 255, 0 disables) also covers a request whose handler hasn't written anything yet, so a slow report or upstream call is reset after 10 s by default. For a single long-lived request, call `ctx.server.timeout(ctx.req, 0)` in the handler (`@Sse()` routes do this for you).
 - **`reusePort`** is off by default; pass `reusePort: true` to run one process per core on Linux. (It used to default to on, but on macOS that lets a second server silently bind a port that's already in use.)
 - **WebSocket origins.** Browsers don't apply the same-origin policy to WebSocket handshakes, so with cookie auth another site could open a socket as the signed-in user. By default (`'same-host'`) a browser may only connect from a page on the same host: the `Origin` header's host and port must equal the request's `Host` header. The scheme is ignored, so this still works behind a proxy that terminates TLS and keeps `Host`. For a frontend on another domain, list exact origins, `@WebSocketGateway('/ws', { origin: ['https://app.example.com'] })`, or pass a function that returns `true` to allow (for wildcards or app schemes like `capacitor://`). `'same-origin'` also compares the scheme against the request URL, so it only works for plain-HTTP deployments. `'*'` allows any origin. Requests without an `Origin` header (non-browser clients) are always allowed. This default replaced `'*'`: a refused connection logs one warning per gateway naming the Origin and Host. Behind a proxy that rewrites `Host` (nginx's default `proxy_pass` sends the upstream name), or with a frontend on another port such as a Vite dev server, list the allowed origins. App schemes like `capacitor://` need a function.
 - **Static files.** `app.useStaticAssets('./public', { prefix: '/static' })` (Nest's name) serves a directory for GET and HEAD: Content-Type from the extension, Last-Modified and ETag with 304s, range requests, and `index.html` for directories. Non-canonical paths (`..`, `%2F`), dotfiles (`.env`, `.git`) and symlinks leading out of the directory are refused. Middleware runs as on any route (CORS, logging); guards don't. Routes and controllers take precedence. With the default root prefix, files are served for GET requests no route claims, and everything else still gets the app's 404. A root directory can't be combined with a `GET /*` route (a single-page-app fallback) or a root mount, which would shadow every file: give the files a prefix instead. File names must match exactly, including case and Unicode normalization (a name stored decomposed, as some macOS tools write it, must be requested that way). Several root directories may be registered (tried in order); a miss under a prefix falls back to them, not to a shorter prefix. A prefix inside a broader GET wildcard route (`/api/files` under `/api/*`) is an error at boot. Responses carry `Cache-Control: public, max-age=0`, so browsers revalidate and see a deploy at once.

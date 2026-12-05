@@ -35,6 +35,7 @@ import { decodeParam, Router, type Routes } from './http/router';
 import { serveStatic, staticDef, type StaticAssetsOptions, type StaticDef } from './http/static';
 import { htmlDef, htmlInProcess, type HtmlDef, type HtmlOptions } from './http/html';
 import { Context, type RouteInfo } from './http/context';
+import { routeBodyLimit } from './http/upload';
 import {
   getControllerPrefix,
   getEnhancers,
@@ -107,6 +108,11 @@ export interface ListenOptions {
    * either way.
    */
   development?: Bun.Serve.Development;
+  /**
+   * Largest request body Bun accepts on any route, in bytes (Bun's default is 128 MB). Bun
+   * answers 413 before a handler runs. Routes can lower it with `maxBodySize`, not raise it.
+   */
+  maxRequestBodySize?: number;
 }
 
 export interface RouteEntry {
@@ -419,6 +425,7 @@ export class Application {
       reusePort: opts.reusePort ?? false,
       idleTimeout: opts.idleTimeout,
       development: opts.development ?? process.env.NODE_ENV !== 'production',
+      maxRequestBodySize: opts.maxRequestBodySize,
       // HTML pages go in as { GET: bundle, HEAD: bundle } next to the path's other methods.
       // Bun accepts a bundle per method (probed against Bun.serve in development, runtime
       // bundling and `bun build` output), though its types only list a bundle as a whole
@@ -1184,10 +1191,12 @@ export class Application {
           method: def.method,
           path,
           metadata,
+          maxBodySize: def.schemas ? routeBodyLimit(def.schemas) : undefined,
         },
         handler: method.bind(instance) as (ctx: Context) => unknown,
         schemas: def.schemas,
         guards,
+        sse: def.sse,
         interceptors: [
           ...globalInterceptors,
           ...resolve<Interceptor>(pick(classDefs, 'interceptor')),

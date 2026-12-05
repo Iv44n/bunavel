@@ -28,6 +28,18 @@ export type {
   MiddlewareConfigProxy,
 } from './http/middleware';
 export * from './http/exceptions';
+export { UploadedFile, UploadedFiles, randomFilename, parseSize } from './http/upload';
+export type {
+  FileOptions,
+  SingleFileOptions,
+  MultipleFilesOptions,
+  FileRule,
+  FilesSpec,
+  Size,
+  UploadedFilesOf,
+} from './http/upload';
+export { sse, formatSse } from './http/sse';
+export type { SseMessage, SseOptions, SseSource } from './http/sse';
 export type {
   Ctx,
   RequestContext,

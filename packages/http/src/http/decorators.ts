@@ -10,6 +10,7 @@ import type {
   Interceptor,
   RouteSchemas,
 } from './types';
+import { checkSseOptions, type SseOptions, type SseSource } from './sse';
 
 const CONTROLLER = Symbol.for('bunavel:controller');
 const ROUTES = Symbol.for('bunavel:routes');
@@ -45,6 +46,8 @@ export type RouteDef = {
   path: string;
   key: string | symbol;
   schemas: RouteSchemas | undefined;
+  /** Set by @Sse(). */
+  sse?: SseOptions;
 };
 
 type EnhancerKind = 'guard' | 'interceptor' | 'filter' | 'metadata';
@@ -86,6 +89,44 @@ export const Patch = route('PATCH');
 export const Delete = route('DELETE');
 export const Head = route('HEAD');
 export const Options = route('OPTIONS');
+
+/**
+ * A GET route streaming Server-Sent Events (Nest's `@Sse()`). The handler returns an async
+ * generator (or any iterable, or a promise of one); each value becomes an event: strings and
+ * JSON as `data:`, objects with a `data` key as full messages (`event`, `id`, `retry`).
+ * Guards, interceptors and middleware run as on any route, before the stream starts.
+ *
+ *   @Sse('/ticks', { keepAlive: 15_000 })
+ *   async *ticks(ctx: Ctx<'/ticks'>) {
+ *     for (let i = 0; !ctx.signal.aborted; i++) { yield { data: { i }, event: 'tick' }; await Bun.sleep(1000); }
+ *   }
+ */
+export function Sse<const P extends string = '', const S extends RouteSchemas & SseOptions = {}>(
+  path?: P,
+  options?: S,
+) {
+  return <This, C>(
+    _value: (this: This, ctx: C) => SseSource | Response | Promise<SseSource | Response>,
+    ctx: ClassMethodDecoratorContext<
+      This,
+      (this: This, ctx: C) => SseSource | Response | Promise<SseSource | Response>
+    >,
+  ): CtxCheck<C, Ctx<P, SchemasOf<S>>> => {
+    const { keepAlive, retry, ...schemas } = options ?? {};
+    checkSseOptions({ keepAlive, retry });
+    ownList<RouteDef>(ctx.metadata, ROUTES).push({
+      method: 'GET',
+      path: path ?? '',
+      key: ctx.name,
+      schemas,
+      sse: { keepAlive, retry },
+    });
+    return undefined as CtxCheck<C, Ctx<P, SchemasOf<S>>>;
+  };
+}
+
+/** The route-schema part of @Sse() options (the SSE settings don't affect `ctx`). */
+type SchemasOf<S> = Omit<S, keyof SseOptions>;
 
 type ClassOrMethodContext = ClassDecoratorContext | ClassMethodDecoratorContext;
 
