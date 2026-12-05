@@ -214,6 +214,17 @@ export class Gate {
     if (this.policies) return this.policies;
     const found = new Map<string, Record<string, unknown>>();
     for (const mod of this.moduleRef.container.modules) {
+      // The gate keeps one instance per policy: a request-scoped or transient one would be
+      // silently missing, so it fails boot instead.
+      for (const { cls, reason } of mod.nonSingletons()) {
+        const name = readMeta<string>(cls, POLICY);
+        if (name !== undefined) {
+          throw new Error(
+            `Policy '${name}' (${cls.name}) is ${reason}. Policies must be singletons: ` +
+              'take the request (ctx) as an argument instead of injecting request-scoped providers',
+          );
+        }
+      }
       for (const instance of mod.instances()) {
         if (
           typeof instance !== 'object' ||

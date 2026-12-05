@@ -12,6 +12,7 @@ export type {
   RouteDefinition,
 } from './app';
 export { Context } from './http/context';
+export { REQUEST } from './http/scope';
 export type { RouteInfo, Register, User } from './http/context';
 export * from './http/decorators';
 export type { Routes } from './http/router';

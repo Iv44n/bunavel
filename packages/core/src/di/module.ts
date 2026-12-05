@@ -1,4 +1,5 @@
 import { readMeta } from '../core/metadata';
+import type { Scope } from './scope';
 import type { Class, Provider, Token } from './tokens';
 
 const MODULE = Symbol.for('bunavel:module');
@@ -26,11 +27,24 @@ export function Module(options: ModuleOptions) {
   };
 }
 
-/** Optional marker; any class can be a provider since deps come from `inject()`. */
-export function Injectable() {
+export interface InjectableOptions {
+  /** `Scope.REQUEST`: one instance per request; `Scope.TRANSIENT`: one per injection. */
+  scope?: Scope;
+}
+
+/**
+ * Optional marker; any class can be a provider since deps come from `inject()`. Pass
+ * `{ scope }` to change its lifetime (also works on controllers, guards and gateways).
+ */
+export function Injectable(options: InjectableOptions = {}) {
   return (_target: Class, ctx: ClassDecoratorContext) => {
-    ctx.metadata[INJECTABLE] = true;
+    ctx.metadata[INJECTABLE] = options;
   };
+}
+
+/** The scope declared with `@Injectable({ scope })`, if any. */
+export function getInjectableScope(target: Function): Scope | undefined {
+  return readMeta<InjectableOptions>(target, INJECTABLE)?.scope;
 }
 
 export function getModuleOptions(target: Class): ModuleOptions | undefined {

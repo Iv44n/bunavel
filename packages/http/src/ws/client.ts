@@ -1,4 +1,5 @@
 import type { ServerWebSocket } from 'bun';
+import type { RequestScope } from '@bunavel/core';
 
 export type SocketData = {
   /** Index into the compiled gateway table. */
@@ -7,6 +8,10 @@ export type SocketData = {
   /** Copied from the upgrade request's ctx.state (e.g. the authenticated user). */
   state: Map<unknown, unknown>;
   url: string;
+  /** A request-scoped gateway's scope: taken over from the upgrade request, ended on close. */
+  scope: RequestScope | undefined;
+  /** That gateway's instance for this connection. */
+  instance?: object;
 };
 
 let nextId = 0;

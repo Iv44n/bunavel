@@ -9,3 +9,4 @@ export type * from './core/standard-schema';
 export * from './di/container';
 export * from './di/module';
 export * from './di/tokens';
+export * from './di/scope';

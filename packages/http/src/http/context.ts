@@ -1,4 +1,5 @@
 import type { BunRequest, Server } from 'bun';
+import type { RequestScope } from '@bunavel/core';
 import { isMultipart, limitBody, type BodySource, type RequestFormData } from './upload';
 import { BadRequestException, HttpException } from './exceptions';
 
@@ -43,6 +44,12 @@ export class Context {
    * @internal
    */
   _cloneBody = false;
+  /**
+   * This request's provider instances. Only routes that use request-scoped providers set
+   * it (declared, not initialized, so other routes don't pay for the field).
+   * @internal
+   */
+  declare _scope: RequestScope | undefined;
 
   constructor(
     readonly req: BunRequest,

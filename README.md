@@ -320,6 +320,48 @@ app.mapErrors(
 - **SQL errors are mapped by default** for Bun.sql on Postgres (SQLSTATE in `errno`), MySQL (error number in `errno`) and SQLite (extended `code`), and for `bun:sqlite`. SQLite reports one code for both foreign-key directions, so both get 409. Response bodies hold only the generic message, since database messages name tables, columns and values. Use `sqlErrors({ expose: true })` in development to add them. Change statuses or messages with `sqlErrors({ responses: { foreignKey: { status: 422 } } })`. Passing your own `sqlErrors()` replaces the default, and `app.disableDefaultErrorMappings()` removes it. Mapped errors keep the original as `cause` and don't reach `onUnhandledError`. Instead, `onMappedError(original, mapped, ctx, kind)` runs. By default it warns, with the route and request id, for `notNull`, `check`, `invalidValue` and `missingReference`, since those usually mean missing validation. It stays quiet for `unique`, `foreignKey` and `exclusion`, which are normal races. Pass your own `sqlErrors({ onMappedError })` to log differently. A body already read by middleware (`ctx.req.text()` instead of `ctx.readBody()`) is a server bug, and answers a logged 500, not a 400. `classifySqlError(e)` returns `'unique'`, `'foreignKey'` and so on for use in your own code.
 - **Validation** of route schemas needs nothing; it already answers 400. `validationErrors()` covers schemas you call in your own code. It is off by default: a schema that fails on server-side data would otherwise answer 400 and show its issues to the client.
 
+## Provider scopes
+
+Nest's `Scope.DEFAULT`, `Scope.REQUEST` and `Scope.TRANSIENT`, with the same bubbling rules.
+
+```ts
+@Injectable({ scope: Scope.REQUEST })
+class Tenant implements OnRequestDestroy {
+  readonly id = inject(REQUEST).headers.get('x-tenant'); // REQUEST is the route's Context
+  onRequestDestroy() {} // runs when this request's response is ready
+}
+
+class Billing {
+  private readonly tenant = inject(Tenant); // now request-scoped too (bubbling)
+}
+
+@Controller('/invoices') // request-scoped as well: built per request, only on its own routes
+class InvoicesController {
+  private readonly billing = inject(Billing);
+}
+
+const db = {
+  provide: DB,
+  scope: Scope.REQUEST,
+  inject: [REQUEST],
+  useFactory: (req: Context) => connect(req),
+};
+
+@Injectable({ scope: Scope.TRANSIENT }) // a new instance per injecting class
+class Logger {}
+```
+
+- **Bubbling.** Anything that injects a request-scoped provider (or `REQUEST`) becomes request-scoped: services, factories, aliases, controllers, guards, interceptors, filters, middleware classes and gateways. It is worked out at boot, by noticing which constructors ask for something request-scoped. `app.get(Billing)` then throws `RequestScopeRequiredError`, naming the chain.
+- **One instance per request** is shared by every stage of the request: middleware, guards, interceptors, the handler and filters. A request-scoped guard on a singleton controller only builds the guard per request.
+- **Transient** providers get a new instance per injecting class. One built at boot (or for a route's guards and interceptors) lives as long as the app and gets lifecycle hooks. One built during a request belongs to that request. One fetched later with `app.get()` belongs to the caller: it isn't tracked and gets no hooks.
+- **Lifecycle.** As in Nest, request instances get no `onModuleInit`/`onModuleDestroy`. Instead, `onRequestDestroy()` runs once the response object is ready, dependents first. It also runs after error responses. It can be async, and a throwing hook is logged without affecting the response.
+  - **Warning: streamed bodies.** The hook runs as soon as the handler returns its `Response`, before a `ReadableStream` or SSE body has been sent. Don't close resources a stream still reads in `onRequestDestroy`. Instead, close them when the stream finishes (its `cancel()` or last `pull()`). `@Sse()` routes are the exception: on a request-scoped route, the scope ends when the event stream ends (finished, failed or closed by the client). If the response is replaced or dropped before streaming (middleware returning another `Response`, an error, a client that already left), the scope ends right away. Middleware may re-wrap the same stream (`new Response(res.body, res)`), but a body piped through a transform (compression) counts as a different response. With `app.handle()`, read or cancel an SSE response's body, or its scope never ends.
+- **WebSocket gateways** that are request-scoped get one instance per connection (transient ones too), built when the socket opens in the upgrade request's scope, so they share instances with the gateway's guards. `REQUEST` is the upgrade request. The scope ends after `handleDisconnect`. Messages don't get scopes of their own.
+- **Factories** that are request-scoped or transient run per request or per injection, so they must be synchronous. Put async setup in a singleton factory and inject that. Their `inject` tokens are checked at boot. Module classes and `@Mount()` providers are built once and can't be request-scoped: that is an error at boot.
+- **Discovered decorators need singletons.** `@Cron`/`@Interval`/`@Timeout` jobs and `@Policy` classes have one long-lived instance. If such a class is request-scoped (declared or bubbled) or transient, boot fails and names the chain; it isn't silently skipped. Explorers can use `moduleRef.nonSingletons()` for the same check.
+- **Testing.** `overrideProvider(X).useClass(Fake)` and `.useFactory()` keep `X`'s scope unless `Fake` declares its own; `.useValue()` is a singleton. `app.resolve(Token, new RequestScope(fakeRequest))` (Nest's `moduleRef.resolve()`) builds request-scoped providers outside a request. Pass the same scope to share instances, and call `scope.end()` to run `onRequestDestroy`. After that, the scope can't resolve anything.
+- **Cost.** Scopes are plain objects, not AsyncLocalStorage: constructors are synchronous, so the container knows which request it is building for. Routes that use nothing request-scoped compile exactly as before, and an app without scoped providers pays nothing (measured: same ns/request as before). A scoped route pays for building its instances (about 200–300 ns for a small graph) and stays promise-free if its stages are synchronous.
+
 ## Serving
 
 ```ts

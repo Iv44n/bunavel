@@ -16,6 +16,8 @@ export interface CompiledGateway {
   /** Enforced per gateway; Bun is configured with the largest limit of all gateways. */
   maxPayloadLength: number;
   handlers: Map<string, { fn: MessageHandler; schema: StandardSchemaV1 | undefined }>;
+  /** Builds a request-scoped gateway's instance for a new connection (before onConnect). */
+  prepare: ((client: WsClient) => unknown) | undefined;
   onConnect: ((client: WsClient) => unknown) | undefined;
   onDisconnect: ((client: WsClient, code: number, reason: string) => unknown) | undefined;
   onDrain: ((client: WsClient) => unknown) | undefined;
@@ -82,39 +84,81 @@ function hasMethod<K extends string>(
   return typeof (obj as Record<string, unknown>)[key] === 'function';
 }
 
+/**
+ * `target` is the gateway instance, or for a request-scoped gateway a function returning
+ * the connection's instance (then methods are looked up on the class prototype).
+ */
 export function compileGateway(
-  instance: object,
+  cls: Function,
+  target: object | ((client: WsClient) => object),
   messages: MessageDef[],
   options: GatewayOptions = {},
 ): CompiledGateway {
   const handlers: CompiledGateway['handlers'] = new Map();
-  const record = instance as Record<string | symbol, unknown>;
+  const build = typeof target === 'function' ? target : undefined;
+  // One instance per connection, built at open() and kept on the socket.
+  const perConnection = build
+    ? (client: WsClient) => (client.socket.data.instance ??= build(client))
+    : undefined;
+  const shape = (perConnection ? cls.prototype : target) as Record<string | symbol, unknown>;
   for (const m of messages) {
-    const fn = record[m.key];
-    if (typeof fn !== 'function')
-      throw new Error(`${instance.constructor.name}.${String(m.key)} is not a method`);
+    const fn = shape[m.key];
+    if (typeof fn !== 'function') throw new Error(`${cls.name}.${String(m.key)} is not a method`);
     if (handlers.has(m.event))
-      throw new Error(`Duplicate @SubscribeMessage('${m.event}') in ${instance.constructor.name}`);
-    handlers.set(m.event, { fn: fn.bind(instance) as MessageHandler, schema: m.schema });
+      throw new Error(`Duplicate @SubscribeMessage('${m.event}') in ${cls.name}`);
+    const key = m.key;
+    handlers.set(m.event, {
+      fn: perConnection
+        ? (ctx) => (perConnection(ctx.client) as Record<string | symbol, MessageHandler>)[key]!(ctx)
+        : (fn.bind(target) as MessageHandler),
+      schema: m.schema,
+    });
+  }
+  const maxPayloadLength = options.maxPayloadLength ?? DEFAULT_MAX_PAYLOAD;
+  const shared = {
+    backpressureLimit: options.backpressureLimit,
+    closeOnBackpressureLimit: options.closeOnBackpressureLimit,
+    perMessageDeflate: options.perMessageDeflate,
+  };
+  if (perConnection) {
+    // Hooks are checked on each connection's instance (they may be arrow-function fields).
+    return {
+      name: cls.name,
+      maxPayloadLength,
+      handlers,
+      shared,
+      prepare: perConnection,
+      onConnect: (c) => {
+        const instance = perConnection(c);
+        if (hasMethod(instance, 'handleConnection'))
+          return (instance as OnGatewayConnection).handleConnection(c);
+      },
+      onDisconnect: (c, code, reason) => {
+        const instance = perConnection(c);
+        if (hasMethod(instance, 'handleDisconnect'))
+          return (instance as OnGatewayDisconnect).handleDisconnect(c, code, reason);
+      },
+      onDrain: (c) => {
+        const instance = perConnection(c);
+        if (hasMethod(instance, 'handleDrain')) return (instance as OnGatewayDrain).handleDrain(c);
+      },
+    };
   }
   return {
-    name: instance.constructor.name,
-    maxPayloadLength: options.maxPayloadLength ?? DEFAULT_MAX_PAYLOAD,
+    name: cls.name,
+    maxPayloadLength,
     handlers,
-    onConnect: hasMethod(instance, 'handleConnection')
-      ? (c) => (instance as OnGatewayConnection).handleConnection(c)
+    prepare: undefined,
+    onConnect: hasMethod(shape, 'handleConnection')
+      ? (c) => (target as OnGatewayConnection).handleConnection(c)
       : undefined,
-    onDisconnect: hasMethod(instance, 'handleDisconnect')
-      ? (c, code, reason) => (instance as OnGatewayDisconnect).handleDisconnect(c, code, reason)
+    onDisconnect: hasMethod(shape, 'handleDisconnect')
+      ? (c, code, reason) => (target as OnGatewayDisconnect).handleDisconnect(c, code, reason)
       : undefined,
-    onDrain: hasMethod(instance, 'handleDrain')
-      ? (c) => (instance as OnGatewayDrain).handleDrain(c)
+    onDrain: hasMethod(shape, 'handleDrain')
+      ? (c) => (target as OnGatewayDrain).handleDrain(c)
       : undefined,
-    shared: {
-      backpressureLimit: options.backpressureLimit,
-      closeOnBackpressureLimit: options.closeOnBackpressureLimit,
-      perMessageDeflate: options.perMessageDeflate,
-    },
+    shared,
   };
 }
 
@@ -213,13 +257,24 @@ export function createWebSocketHandler(
       // An upgrade that finished after shutdown began (e.g. behind a slow async guard):
       // close without ever "connecting", so no handleConnection/handleDisconnect pair fires.
       if (closing) {
+        void ws.data.scope?.end();
         ws.close(1001, 'Server shutting down');
         return;
       }
       const client = new WsClient(ws);
+      const gw = gateways[ws.data.gateway]!;
+      if (gw.prepare) {
+        try {
+          gw.prepare(client);
+        } catch (e) {
+          // Never connected: close() then just ends the scope.
+          onUnhandled(e, `${gw.name} (building the connection's instance)`);
+          ws.close(1011, 'Internal error');
+          return;
+        }
+      }
       ws.data.client = client;
       open.add(client);
-      const gw = gateways[ws.data.gateway]!;
       if (!gw.onConnect) return;
       try {
         const r = gw.onConnect(client);
@@ -256,15 +311,22 @@ export function createWebSocketHandler(
     },
     close(ws: ServerWebSocket<SocketData>, code: number, reason: string) {
       const client = ws.data.client;
-      if (!client || !open.delete(client)) return;
+      // A request-scoped gateway's instances live until here (after handleDisconnect).
+      const scope = ws.data.scope;
+      const endScope = () => void scope?.end();
+      if (!client || !open.delete(client)) return endScope();
       const gw = gateways[ws.data.gateway]!;
-      if (!gw.onDisconnect) return;
+      if (!gw.onDisconnect) return endScope();
       try {
         const r = gw.onDisconnect(client, code, reason);
-        if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleDisconnect`));
+        if (r instanceof Promise) {
+          r.catch((e) => onUnhandled(e, `${gw.name}.handleDisconnect`)).finally(endScope);
+          return;
+        }
       } catch (e) {
         onUnhandled(e, `${gw.name}.handleDisconnect`);
       }
+      endScope();
     },
   };
 

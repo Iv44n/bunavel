@@ -1,7 +1,7 @@
 import type { BunRequest, HTMLBundle, Server, TLSOptions } from 'bun';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { type ModuleRef } from '@bunavel/core';
+import { RequestScope, RequestScopeRequiredError, type ModuleRef } from '@bunavel/core';
 import { Container } from '@bunavel/core/internal';
 import type { ModuleImport } from '@bunavel/core';
 import type { Class, Provider, Token } from '@bunavel/core';
@@ -10,6 +10,7 @@ import {
   composeMiddleware,
   createErrorHandler,
   NO_RESPONSE,
+  withScope,
   type BunHandler,
   type MiddlewareSelector,
 } from './http/compiler';
@@ -38,6 +39,14 @@ import { Context, type RouteInfo } from './http/context';
 import { routeBodyLimit } from './http/upload';
 import { isSqlErrorsMapper, sqlErrors, type ErrorMapper } from './http/errors';
 import {
+  bindFilter,
+  bindGuard,
+  bindInterceptor,
+  isScoped,
+  scopedMiddleware,
+  scopeGetter,
+} from './http/scope';
+import {
   getControllerPrefix,
   getEnhancers,
   getRoutes,
@@ -53,7 +62,7 @@ import type {
   Interceptor,
   RouteSchemas,
 } from './http/types';
-import type { SocketData } from './ws/client';
+import type { SocketData, WsClient } from './ws/client';
 import {
   getGateway,
   getMessages,
@@ -176,6 +185,8 @@ export class Application {
   private fallbackErrors: ReturnType<typeof createErrorHandler> | undefined;
   /** Resolved at compile time from mapErrors() and the defaults. */
   private mappers: ErrorMapper[] = [];
+  /** Some global filter is request-scoped, so 404/mount middleware chains need a scope. */
+  private fallbackScoped = false;
   private server: Server<unknown> | undefined;
   private routeTable: Routes | undefined;
   private router: Router | undefined;
@@ -210,6 +221,16 @@ export class Application {
   /** Resolve a provider from the root module (or anywhere it can see). */
   get<T>(token: Token<T>): T {
     return this.root.get(token) as T;
+  }
+
+  /**
+   * Resolve a provider inside a request scope (Nest's `moduleRef.resolve()`), e.g. a
+   * request-scoped service in a test: `app.resolve(Svc, new RequestScope(fakeRequest))`.
+   * Pass the same scope to share instances; end it with `scope.end()` to run
+   * onRequestDestroy hooks (an ended scope can't resolve anything more).
+   */
+  resolve<T>(token: Token<T>, scope: RequestScope): T {
+    return this.root.resolve(token, scope);
   }
 
   useGlobalGuards(...guards: Enhancer<CanActivate>[]): this {
@@ -554,6 +575,16 @@ export class Application {
   }
 
   private compile(): Routes {
+    // Transients built for routes (guards, interceptors) live as long as the app.
+    this.container.trackTransients = true;
+    try {
+      return this.compileRoutes();
+    } finally {
+      this.container.trackTransients = false;
+    }
+  }
+
+  private compileRoutes(): Routes {
     // Start clean so a retry after a failed compile can't duplicate entries.
     this.entries.length = 0;
     this.definitions.length = 0;
@@ -573,7 +604,7 @@ export class Application {
         if (typeof record.token !== 'function') continue;
         if (getGateway(record.token)) this.compileGatewayRoute(mod, record.token as Class, routes);
         else if (isMount(record.token)) {
-          const instance = mod.get(record.token as Class<Mountable>);
+          const instance = singleton(mod, record.token as Class<Mountable>, 'Mount');
           if (!instance) throw new Error(`Mount ${record.token.name} could not be resolved`);
           if (instance.path === null) disabledMounts.add(record.token);
           else
@@ -670,7 +701,11 @@ export class Application {
    * module order. Decided at boot when every target is (see decide()); otherwise a selector
    * that checks the path-dependent targets per request, caching one array per selection.
    */
-  private planMiddleware(shape: RouteShape): MiddlewareFunction[] | MiddlewareSelector {
+  private planMiddleware(shape: RouteShape): {
+    plan: MiddlewareFunction[] | MiddlewareSelector;
+    /** Some middleware that may run here is request-scoped. */
+    scoped: boolean;
+  } {
     type Entry = {
       fns: MiddlewareFunction[];
       include: RouteTarget[] | null;
@@ -699,6 +734,7 @@ export class Application {
         exclude: exclude.filter(([, d]) => d === 'maybe').map(([t]) => t),
       });
     }
+    const scoped = entries.some((e) => e.fns.some(isScoped));
     const fixed = entries.every((e) => e.include === null && e.exclude.length === 0)
       ? entries.flatMap((e) => e.fns)
       : undefined;
@@ -707,9 +743,9 @@ export class Application {
     // path is unambiguous, however its own middleware was decided: Bun routes on the raw path
     // ('/public/../admin/x' → '/public/*') but hands over a normalized req.url.
     const strict = template !== undefined && /[:*]/.test(template) && this.middleware.pathTargeted;
-    if (fixed && !strict) return fixed;
+    if (fixed && !strict) return { plan: fixed, scoped };
     const byMask = new Map<string, MiddlewareFunction[]>();
-    return (req) => {
+    const plan: MiddlewareSelector = (req) => {
       if (template !== undefined) {
         const path = pathnameOf(req.url);
         // With a missing or unparseable Host, Bun leaves '..' unresolved in req.url: refuse.
@@ -731,6 +767,7 @@ export class Application {
         byMask.set(mask, (fns = entries.filter((_, k) => mask[k] === '1').flatMap((e) => e.fns)));
       return fns;
     };
+    return { plan, scoped };
   }
 
   /** A handler for mounts and 404s (no compiled route): last, wrapped in the planned middleware. */
@@ -740,16 +777,23 @@ export class Application {
     last: (ctx: Context) => Response | Promise<Response>,
     cloneBody: boolean,
   ): BunHandler | undefined {
-    const plan = this.planMiddleware(shape);
+    const { plan, scoped: middlewareScoped } = this.planMiddleware(shape);
     if (Array.isArray(plan) && plan.length === 0) return undefined;
     const handleError = this.fallbackErrorHandler();
+    const scoped = middlewareScoped || this.fallbackScoped;
     const context = (req: BunRequest, server: Server<unknown>) => {
       const ctx = new Context(req, server, info);
       ctx._cloneBody = cloneBody;
       return ctx;
     };
+    type Responder = (ctx: Context) => Response | Promise<Response>;
+    // Chains that may reach request-scoped middleware or filters run inside a scope.
+    const compose = (fns: MiddlewareFunction[]): Responder => {
+      const chain = composeMiddleware(fns, last, handleError);
+      return scoped ? (ctx) => withScope(ctx, chain) : chain;
+    };
     if (Array.isArray(plan)) {
-      const chain = composeMiddleware(plan, last, handleError);
+      const chain = compose(plan);
       return (req, server) => chain(context(req, server));
     }
     const chains = new WeakMap<
@@ -762,7 +806,7 @@ export class Application {
       const ctx = context(req, server);
       if (fns.length === 0) return last(ctx);
       let chain = chains.get(fns);
-      if (!chain) chains.set(fns, (chain = composeMiddleware(fns, last, handleError)));
+      if (!chain) chains.set(fns, (chain = compose(fns)));
       return chain(ctx);
     };
   }
@@ -1042,7 +1086,7 @@ export class Application {
     const filters: ExceptionFilter[] = [];
     for (const f of this.globalFilters) {
       try {
-        filters.push(...resolveGlobal<ExceptionFilter>([f], this.root));
+        filters.push(bindFilter(this.root, f));
       } catch (error) {
         const name = typeof f === 'function' ? f.name : (f.constructor?.name ?? 'filter');
         console.warn(
@@ -1051,6 +1095,7 @@ export class Application {
         );
       }
     }
+    this.fallbackScoped = filters.some(isScoped);
     return (this.fallbackErrors = createErrorHandler(
       filters,
       (e, ctx) => this.onUnhandledError(e, ctx),
@@ -1125,9 +1170,21 @@ export class Application {
 
   private compileGatewayRoute(mod: ModuleRef, gatewayClass: Class, routes: Routes): void {
     const def = getGateway(gatewayClass)!;
-    const instance = mod.get(gatewayClass) as object;
+    // A request-scoped gateway gets one instance per connection, built in the upgrade
+    // request's scope (the same instances its guards saw), which lives until the socket closes.
+    const binding = mod.binding(gatewayClass as Class<object>);
+    const perConnection = binding.scoped;
     const index =
-      this.gateways.push(compileGateway(instance, getMessages(gatewayClass), def.options)) - 1;
+      this.gateways.push(
+        compileGateway(
+          gatewayClass,
+          binding.scoped
+            ? (client: WsClient) => binding.get(client.socket.data.scope!)
+            : binding.instance,
+          getMessages(gatewayClass),
+          def.options,
+        ),
+      ) - 1;
 
     const path = joinPath(def.path);
     const allowOrigin = originPolicy(def.options.origin, def.path);
@@ -1139,21 +1196,15 @@ export class Application {
           'is not supported on gateway messages yet. Put it on the gateway class (it runs on the upgrade request).',
       );
     }
-    const resolve = <T>(items: unknown[]): T[] =>
-      items.map((e) =>
-        typeof e === 'function' ? (mod.instantiate(e as Class<T>) as T) : (e as T),
-      );
     const classItems = (kind: EnhancerDef['kind']) =>
       enhancers.filter((e) => e.key === undefined && e.kind === kind).flatMap((e) => e.items);
     // Global guards protect gateways too, so a global auth guard can't be bypassed by connecting over WebSocket.
-    const guards = [
-      ...resolve<CanActivate>(this.globalGuards),
-      ...resolve<CanActivate>(classItems('guard')),
-    ];
-    const filters = [
-      ...resolve<ExceptionFilter>(classItems('filter')),
-      ...resolve<ExceptionFilter>(this.globalFilters),
-    ];
+    const guards = [...this.globalGuards, ...classItems('guard')].map((e) =>
+      bindGuard(mod, e as Enhancer<CanActivate>),
+    );
+    const filters = [...classItems('filter'), ...this.globalFilters].map((e) =>
+      bindFilter(mod, e as Enhancer<ExceptionFilter>),
+    );
     const metadata = new Map(classItems('metadata') as Array<[unknown, unknown]>);
 
     // The upgrade is an ordinary GET route, so guards (auth, rate limits) run on
@@ -1171,15 +1222,19 @@ export class Application {
         // before upgrading so another site can't ride the user's cookies (CSWSH).
         if (allowOrigin && !allowOrigin(ctx.req))
           return new Response('Origin not allowed', { status: 403 });
+        const scope = perConnection ? ctx._scope : undefined;
         const data: SocketData = {
           gateway: index,
           client: undefined,
           state: ctx.state,
           url: ctx.req.url,
+          scope,
         };
-        return ctx.server.upgrade(ctx.req, { data })
-          ? NO_RESPONSE
-          : new Response('Expected a WebSocket upgrade', { status: 426 });
+        if (!ctx.server.upgrade(ctx.req, { data }))
+          return new Response('Expected a WebSocket upgrade', { status: 426 });
+        // The connection owns the scope now; it ends when the socket closes.
+        if (scope) scope.detached = true;
+        return NO_RESPONSE;
       },
       schemas: undefined,
       guards,
@@ -1187,6 +1242,7 @@ export class Application {
       filters,
       onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
       mappers: this.mappers,
+      scoped: binding.scoped || guards.some(isScoped) || filters.some(isScoped),
     });
     const slot = (routes[path] ??= {});
     if (slot.GET)
@@ -1203,24 +1259,38 @@ export class Application {
     if (prefix === undefined)
       throw new Error(`${controllerClass.name} is listed in controllers but has no @Controller()`);
 
-    const instance = mod.instantiate(controllerClass) as Record<string | symbol, unknown>;
+    // A controller that injects anything request-scoped is request-scoped itself: one
+    // instance per request, built only on its own routes.
+    const binding = mod.bindingOnce(controllerClass as Class<Record<string | symbol, unknown>>);
     const enhancers = getEnhancers(controllerClass);
-    const resolve = <T>(items: unknown[]): T[] =>
-      items.map((e) =>
-        typeof e === 'function' ? (mod.instantiate(e as Class<T>) as T) : (e as T),
-      );
     const pick = (defs: EnhancerDef[], kind: EnhancerDef['kind']) =>
       defs.filter((d) => d.kind === kind).flatMap((d) => d.items);
+    const guardsOf = (items: unknown[]) =>
+      items.map((e) => bindGuard(mod, e as Enhancer<CanActivate>));
+    const interceptorsOf = (items: unknown[]) =>
+      items.map((e) => bindInterceptor(mod, e as Enhancer<Interceptor>));
+    const filtersOf = (items: unknown[]) =>
+      items.map((e) => bindFilter(mod, e as Enhancer<ExceptionFilter>));
 
     const classDefs = enhancers.filter((e) => e.key === undefined);
-    const globalGuards = resolve<CanActivate>(this.globalGuards);
-    const globalInterceptors = resolve<Interceptor>(this.globalInterceptors);
-    const globalFilters = resolve<ExceptionFilter>(this.globalFilters);
+    const globalGuards = guardsOf(this.globalGuards);
+    const globalInterceptors = interceptorsOf(this.globalInterceptors);
+    const globalFilters = filtersOf(this.globalFilters);
 
     for (const def of getRoutes(controllerClass)) {
-      const method = instance[def.key];
+      const method = binding.scoped
+        ? (controllerClass.prototype as Record<string | symbol, unknown>)[def.key]
+        : binding.instance[def.key];
       if (typeof method !== 'function')
         throw new Error(`${controllerClass.name}.${String(def.key)} is not a method`);
+      let handler: (ctx: Context) => unknown;
+      if (binding.scoped) {
+        const get = scopeGetter(binding);
+        const key = def.key;
+        handler = (ctx) => (get(ctx)[key] as (ctx: Context) => unknown)(ctx);
+      } else {
+        handler = method.bind(binding.instance) as (ctx: Context) => unknown;
+      }
 
       const methodDefs = enhancers.filter((e) => e.key === def.key);
       const path = joinPath(prefix, def.path);
@@ -1242,10 +1312,27 @@ export class Application {
 
       const guards = [
         ...globalGuards,
-        ...resolve<CanActivate>(pick(classDefs, 'guard')),
-        ...resolve<CanActivate>(pick(methodDefs, 'guard')),
+        ...guardsOf(pick(classDefs, 'guard')),
+        ...guardsOf(pick(methodDefs, 'guard')),
       ];
-      const handler = compileRoute({
+      const interceptors = [
+        ...globalInterceptors,
+        ...interceptorsOf(pick(classDefs, 'interceptor')),
+        ...interceptorsOf(pick(methodDefs, 'interceptor')),
+      ];
+      const filters = [
+        ...filtersOf(pick(methodDefs, 'filter')),
+        ...filtersOf(pick(classDefs, 'filter')),
+        ...globalFilters,
+      ];
+      // Bun serves HEAD with the GET handler, so a GET route's middleware sees HEAD requests too.
+      const middleware = this.planMiddleware({
+        methods: def.method === 'GET' ? ['GET', 'HEAD'] : [def.method],
+        template: path,
+        controller: controllerClass,
+      });
+
+      const compiled = compileRoute({
         info: {
           controller: controllerClass,
           handler: String(def.key),
@@ -1254,30 +1341,23 @@ export class Application {
           metadata,
           maxBodySize: def.schemas ? routeBodyLimit(def.schemas) : undefined,
         },
-        handler: method.bind(instance) as (ctx: Context) => unknown,
+        handler,
         schemas: def.schemas,
         guards,
         sse: def.sse,
-        interceptors: [
-          ...globalInterceptors,
-          ...resolve<Interceptor>(pick(classDefs, 'interceptor')),
-          ...resolve<Interceptor>(pick(methodDefs, 'interceptor')),
-        ],
-        filters: [
-          ...resolve<ExceptionFilter>(pick(methodDefs, 'filter')),
-          ...resolve<ExceptionFilter>(pick(classDefs, 'filter')),
-          ...globalFilters,
-        ],
+        interceptors,
+        filters,
         onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
         mappers: this.mappers,
         // A request the selector refuses goes through the normal 404 handling.
         onMismatch: (req, server) => this.notFoundRoute(req, server),
-        // Bun serves HEAD with the GET handler, so a GET route's middleware sees HEAD requests too.
-        middleware: this.planMiddleware({
-          methods: def.method === 'GET' ? ['GET', 'HEAD'] : [def.method],
-          template: path,
-          controller: controllerClass,
-        }),
+        middleware: middleware.plan,
+        scoped:
+          binding.scoped ||
+          middleware.scoped ||
+          guards.some(isScoped) ||
+          interceptors.some(isScoped) ||
+          filters.some(isScoped),
       });
 
       const slot = (routes[path] ??= {});
@@ -1285,7 +1365,7 @@ export class Application {
         throw new Error(
           `Duplicate route ${def.method} ${path} (in ${controllerClass.name}.${String(def.key)})`,
         );
-      slot[def.method] = handler;
+      slot[def.method] = compiled;
       this.record(
         {
           method: def.method,
@@ -1367,18 +1447,38 @@ function withCookies(response: Response, cookies: Bun.CookieMap): Response {
   });
 }
 
-function resolveGlobal<T>(items: Enhancer<T>[], mod: ModuleRef): T[] {
-  return items.map((e) => (typeof e === 'function' ? (mod.instantiate(e as Class<T>) as T) : e));
+/** A provider that has to be a singleton (mounts, module classes): a clear error otherwise. */
+function singleton<T>(mod: ModuleRef, cls: Class<T>, what: string): T {
+  try {
+    return mod.instantiate(cls);
+  } catch (error) {
+    if (!(error instanceof RequestScopeRequiredError)) throw error;
+    const why =
+      error.chain.length > 1
+        ? `it injects ${error.chain.slice(1).join(' → ')}`
+        : 'it is declared request-scoped';
+    throw new Error(
+      `${what} ${cls.name} can't be request-scoped (${why}): ` +
+        'it is built once at boot. Inject the request-scoped provider where requests are handled instead',
+      { cause: error },
+    );
+  }
 }
 
 /** Class → DI instance's use(); instance → its use(); function → itself. */
 function toMiddlewareFunction(item: MiddlewareItem, mod: ModuleRef): MiddlewareFunction {
   if (typeof item === 'function' && isClass(item)) {
-    const instance = mod.instantiate(item as Class<Middleware>);
-    if (typeof instance.use !== 'function') {
+    const binding = mod.binding(item as Class<Middleware>);
+    // A request-scoped one is checked on each request's instance (use may be an arrow field).
+    if (!binding.scoped && typeof binding.instance.use !== 'function') {
       throw new Error(`Middleware ${item.name} needs a use(ctx, next) method`);
     }
-    const fn: MiddlewareFunction = (ctx, next) => instance.use(ctx, next);
+    let fn: MiddlewareFunction;
+    if (binding.scoped) fn = scopedMiddleware(scopeGetter(binding), item.name);
+    else {
+      const instance = binding.instance;
+      fn = (ctx, next) => instance.use(ctx, next);
+    }
     Object.defineProperty(fn, 'name', { value: item.name });
     return fn;
   }
@@ -1432,12 +1532,15 @@ async function boot(root: ModuleImport, overrides?: Map<Token, Provider>): Promi
   });
   const rootRef = await container.scan(root);
   await container.init();
-  // Controllers are instantiated eagerly so their onModuleInit runs with providers'.
-  for (const m of container.modules) for (const c of m.controllers) m.instantiate(c);
+  // Controllers are instantiated eagerly so their onModuleInit runs with providers'
+  // (request-scoped ones are built per request instead).
+  for (const m of container.modules) for (const c of m.controllers) m.bindingOnce(c);
   // Like Nest, every module class is instantiated and gets lifecycle hooks, in dependency
   // order (imports initialize first and are destroyed last).
-  for (const m of container.modules) m.instantiate(m.type);
+  for (const m of container.modules) singleton(m, m.type, 'Module');
   await container.runHook('onModuleInit');
+  // From here, a transient fetched outside a request (app.get) belongs to the caller.
+  container.trackTransients = false;
   return new Application(container, rootRef);
 }
 

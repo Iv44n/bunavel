@@ -1,4 +1,17 @@
-import { getModuleOptions, isDynamicModule, type DynamicModule, type ModuleImport } from './module';
+import {
+  getInjectableScope,
+  getModuleOptions,
+  isDynamicModule,
+  type DynamicModule,
+  type ModuleImport,
+} from './module';
+import {
+  REQUEST,
+  RequestScope,
+  RequestScopeRequiredError,
+  Scope,
+  type OnRequestDestroy,
+} from './scope';
 import { InjectionToken, tokenName, type Class, type Provider, type Token } from './tokens';
 
 type ProviderRecord = {
@@ -7,13 +20,34 @@ type ProviderRecord = {
   host: ModuleRef;
   state: 'pending' | 'resolving' | 'done';
   instance?: unknown;
+  /** As declared (provider object, else `@Injectable({ scope })`, else DEFAULT). */
+  scope: Scope;
+  /**
+   * Only exists inside a request: declared Scope.REQUEST, or found at boot to depend on
+   * something request-scoped (Nest's scope bubbling). Then `chain` says through what.
+   */
+  requestBound: boolean;
+  chain?: string[];
 };
+
+/**
+ * A static instance, or (for request-scoped classes) a way to get the instance of a
+ * given request. The HTTP layer compiles the first kind straight into routes.
+ */
+export type Binding<T> =
+  | { scoped: false; instance: T }
+  | { scoped: true; get(scope: RequestScope): T };
 
 // The module whose provider is currently being constructed. `inject()` reads it,
 // which is how constructor/field-initializer injection works without
 // reflect-metadata or parameter decorators.
 let current: ModuleRef | null = null;
+// The request whose instances are being built (null at boot and for singletons).
+// Constructors are synchronous, so a plain variable is enough: no AsyncLocalStorage.
+let currentScope: RequestScope | null = null;
 const resolving: Token[] = [];
+// Request-scoped and transient records under construction (circular dependency check).
+const constructing = new Set<ProviderRecord>();
 
 /** Thrown when a class injects a factory provider that hasn't been awaited yet. */
 class PendingFactoryError extends Error {
@@ -56,7 +90,7 @@ export class ModuleRef {
   readonly exportedTokens = new Set<Token>();
   readonly exportedModules: ModuleRef[] = [];
   readonly controllers: Class[] = [];
-  private readonly adHoc = new Map<Class, unknown>();
+  private readonly adHoc = new Map<Class, ProviderRecord>();
 
   constructor(
     readonly type: Class,
@@ -82,6 +116,7 @@ export class ModuleRef {
 
   /** Lookup order: own providers → exports of imported modules → global modules. */
   find(token: Token): ProviderRecord | undefined {
+    if (token === REQUEST) return this.container.requestRecord(this);
     return (
       this.records.get(token) ??
       this.findInImports(token, new Set()) ??
@@ -112,24 +147,127 @@ export class ModuleRef {
 
   /**
    * Instantiate a class in this module's injection context without registering
-   * it as a provider (controllers, guards, interceptors). Cached per module.
+   * it as a provider (controllers, guards, interceptors). Cached per module
+   * (unless it is transient). Throws for request-scoped classes: use binding().
    */
   instantiate<T>(cls: Class<T>): T {
-    const registered = this.find(cls);
-    if (registered) return this.container.resolve(registered) as T;
-    if (this.adHoc.has(cls)) return this.adHoc.get(cls) as T;
-    const instance = runInContext(this, () => new cls());
-    this.adHoc.set(cls, instance);
-    this.container.track(instance);
-    return instance;
+    return this.container.resolve(this.find(cls) ?? this.adHocRecord(cls)) as T;
+  }
+
+  /**
+   * Like instantiate() (or get() for a registered token), but a request-scoped result
+   * comes back as a per-request getter instead of an error.
+   */
+  binding<T>(token: Token<T>): Binding<T> {
+    const record = this.find(token) ?? this.adHocRecord(token);
+    try {
+      return { scoped: false, instance: this.container.resolve(record) as T };
+    } catch (error) {
+      if (!(error instanceof RequestScopeRequiredError) || !record.requestBound) throw error;
+    }
+    const container = this.container;
+    if (record.scope !== Scope.TRANSIENT) {
+      return { scoped: true, get: (scope) => container.resolveIn(scope, record) as T };
+    }
+    // A transient that bubbled to request scope: one instance per request for this
+    // binding (a controller, a gateway connection), not one per call.
+    const key = {};
+    return {
+      scoped: true,
+      get(scope) {
+        let instance = scope.instances.get(key);
+        if (instance === undefined) {
+          instance = container.resolveIn(scope, record);
+          scope.instances.set(key, instance);
+        }
+        return instance as T;
+      },
+    };
+  }
+
+  private readonly memo = new Map<Token, Binding<unknown>>();
+
+  /** binding(), computed once per token (controllers: built at boot, reused by routes). */
+  bindingOnce<T>(token: Token<T>): Binding<T> {
+    let b = this.memo.get(token);
+    if (!b) this.memo.set(token, (b = this.binding(token)));
+    return b as Binding<T>;
+  }
+
+  /**
+   * Resolve a token inside a request scope, like Nest's `moduleRef.resolve()`: pass the
+   * same scope to share instances, or a new one for fresh instances. Singletons come back
+   * as is. An ended scope is refused.
+   */
+  resolve<T>(token: Token<T>, scope: RequestScope): T {
+    if (!(scope instanceof RequestScope)) {
+      throw new Error(
+        `resolve(${tokenName(token)}) needs a RequestScope: new RequestScope(request)`,
+      );
+    }
+    return this.container.resolveIn(scope, this.find(token) ?? this.adHocRecord(token)) as T;
+  }
+
+  /**
+   * Providers that discovery (instances()) can't see because they aren't singletons:
+   * request-scoped (declared or bubbled) or transient. Explorers that look for decorated
+   * classes (@Cron, @Policy...) check these and fail boot instead of skipping them.
+   */
+  nonSingletons(): Array<{ cls: Function; reason: string }> {
+    const out: Array<{ cls: Function; reason: string }> = [];
+    for (const r of [...this.records.values(), ...this.adHoc.values()]) {
+      if (!r.requestBound && r.scope !== Scope.TRANSIENT) continue;
+      const p = r.provider;
+      const cls = typeof p === 'function' ? p : 'useClass' in p ? p.useClass : undefined;
+      if (!cls) continue;
+      const reason = !r.requestBound
+        ? 'transient'
+        : r.chain
+          ? `request-scoped (it injects ${r.chain.join(' → ')})`
+          : 'request-scoped';
+      out.push({ cls, reason });
+    }
+    return out;
+  }
+
+  private adHocRecord(token: Token): ProviderRecord {
+    if (typeof token !== 'function') {
+      throw new Error(
+        `Cannot resolve ${tokenName(token)} in module ${this.name}. ` +
+          'Is it listed in providers, or exported by an imported module?',
+      );
+    }
+    const cls = token as Class;
+    let record = this.adHoc.get(cls);
+    if (!record) {
+      record = createRecord(cls, cls, this, getInjectableScope(cls) ?? Scope.DEFAULT);
+      this.adHoc.set(cls, record);
+    }
+    return record;
   }
 
   instances(): unknown[] {
     const out: unknown[] = [];
     for (const r of this.records.values()) if (r.state === 'done') out.push(r.instance);
-    for (const v of this.adHoc.values()) out.push(v);
+    for (const r of this.adHoc.values()) if (r.state === 'done') out.push(r.instance);
     return out;
   }
+}
+
+function createRecord(
+  token: Token,
+  provider: Provider,
+  host: ModuleRef,
+  scope: Scope,
+): ProviderRecord {
+  return { token, provider, host, state: 'pending', scope, requestBound: scope === Scope.REQUEST };
+}
+
+function declaredScope(p: Provider): Scope | undefined {
+  if (typeof p === 'function') return getInjectableScope(p);
+  if ('useClass' in p) return p.scope ?? getInjectableScope(p.useClass);
+  if ('useFactory' in p) return p.scope;
+  return undefined;
 }
 
 function runInContext<T>(ref: ModuleRef, fn: () => T): T {
@@ -160,6 +298,12 @@ export class Container {
    * (useExisting) don't appear twice.
    */
   readonly instantiated: unknown[] = [];
+  /**
+   * Transients built while this is true (boot and route compilation) live as long as the
+   * app and get lifecycle hooks. Ones built later outside a request (app.get(Transient))
+   * are the caller's: not tracked, so they don't pile up or get onModuleDestroy.
+   */
+  trackTransients = true;
 
   /** @internal */
   track(instance: unknown): void {
@@ -204,6 +348,22 @@ export class Container {
     }
   }
 
+  private request: ProviderRecord | undefined;
+
+  /**
+   * REQUEST is a built-in request-scoped provider visible from every module, so it bubbles
+   * like any other (classes, factory `inject: [REQUEST]`, aliases).
+   * @internal
+   */
+  requestRecord(host: ModuleRef): ProviderRecord {
+    return (this.request ??= createRecord(
+      REQUEST,
+      { provide: REQUEST, useFactory: () => currentScope?.request },
+      host,
+      Scope.REQUEST,
+    ));
+  }
+
   setOverrides(overrides: Map<Token, Provider>): void {
     this.overrides = overrides;
   }
@@ -243,8 +403,14 @@ export class Container {
 
     for (const p of opts.providers) {
       const token = providerToken(p);
-      const provider = this.overrides.get(token) ?? p;
-      ref.records.set(token, { token, provider, host: ref, state: 'pending' });
+      const override = this.overrides.get(token);
+      // An override keeps the original's scope unless it declares its own; a useValue
+      // override is one value, so it is a singleton.
+      const scope =
+        (override && declaredScope(override)) ??
+        (override && 'useValue' in override ? undefined : declaredScope(p)) ??
+        Scope.DEFAULT;
+      ref.records.set(token, createRecord(token, override ?? p, ref, scope));
     }
     ref.controllers.push(...opts.controllers);
 
@@ -294,6 +460,20 @@ export class Container {
    * results synchronously.
    */
   async init(): Promise<void> {
+    // Missing factory dependencies fail boot, even for factories only built per request.
+    for (const m of this.modules) {
+      for (const r of m.records.values()) {
+        const p = r.provider;
+        if (typeof p !== 'object' || !('useFactory' in p)) continue;
+        for (const dep of p.inject ?? []) {
+          if (!r.host.find(dep)) {
+            throw new Error(
+              `Cannot resolve ${tokenName(dep)} (dependency of factory ${tokenName(r.token)}) in module ${r.host.name}`,
+            );
+          }
+        }
+      }
+    }
     // Factories whose deps aren't classes go first: a class constructor may inject
     // any factory, so having them ready avoids constructing a class twice (once
     // to discover the missing factory, once for real). The retry in resolveAsync
@@ -310,10 +490,20 @@ export class Container {
         return d !== undefined && (typeof d.provider === 'function' || 'useClass' in d.provider);
       });
     };
-    for (const r of factories) if (!needsClass(r)) await this.resolveAsync(r);
-    for (const r of factories) await this.resolveAsync(r);
+    for (const r of factories) if (!needsClass(r)) await this.resolveAtBoot(r);
+    for (const r of factories) await this.resolveAtBoot(r);
     for (const m of this.modules) {
-      for (const r of m.records.values()) await this.resolveAsync(r);
+      for (const r of m.records.values()) await this.resolveAtBoot(r);
+    }
+  }
+
+  /** A provider that turns out to be request-scoped is left for requests to build. */
+  private async resolveAtBoot(r: ProviderRecord): Promise<void> {
+    if (r.requestBound || r.scope === Scope.TRANSIENT) return;
+    try {
+      await this.resolveAsync(r);
+    } catch (error) {
+      if (!(error instanceof RequestScopeRequiredError)) throw error;
     }
   }
 
@@ -337,6 +527,8 @@ export class Container {
 
   private async resolveAsyncOnce(r: ProviderRecord): Promise<unknown> {
     if (r.state === 'done') return r.instance;
+    // Built per request / per injection, synchronously.
+    if (r.requestBound || r.scope === Scope.TRANSIENT) return this.resolve(r);
     const p = r.provider;
     if (typeof p === 'object' && 'useFactory' in p) {
       if (r.state === 'resolving') throw this.circular(r.token);
@@ -359,7 +551,7 @@ export class Container {
         return r.instance;
       } catch (error) {
         r.state = 'pending';
-        throw error;
+        throw error instanceof RequestScopeRequiredError ? this.bubble(r, error) : error;
       } finally {
         resolving.pop();
       }
@@ -369,31 +561,131 @@ export class Container {
 
   resolve(r: ProviderRecord): unknown {
     if (r.state === 'done') return r.instance;
+    if (r.requestBound) return this.resolveScoped(r);
+    if (r.scope === Scope.TRANSIENT) return this.construct(r, currentScope);
     if (r.state === 'resolving') throw this.circular(r.token);
     const p = r.provider;
     if (typeof p === 'object' && 'useFactory' in p) throw new PendingFactoryError(r);
     r.state = 'resolving';
     resolving.push(r.token);
+    // A singleton never captures a request's instances, even if first built during one.
+    const scope = currentScope;
+    currentScope = null;
+    let bound: RequestScopeRequiredError;
     try {
-      if (typeof p === 'function') r.instance = runInContext(r.host, () => new p());
-      else if ('useClass' in p) r.instance = runInContext(r.host, () => new p.useClass());
-      else if ('useValue' in p) r.instance = p.useValue;
-      else r.instance = r.host.get(p.useExisting);
+      r.instance = this.create(r);
       r.state = 'done';
       this.track(r.instance);
       return r.instance;
     } catch (err) {
       r.state = 'pending';
-      throw err;
+      if (!(err instanceof RequestScopeRequiredError)) throw err;
+      bound = this.bubble(r, err);
     } finally {
+      currentScope = scope;
       resolving.pop();
     }
+    // It needs a request after all: build it in this one, if there is one.
+    if (scope) return this.resolveScoped(r);
+    throw bound;
+  }
+
+  /** Resolve a record as part of `scope` (one request). */
+  resolveIn(scope: RequestScope, r: ProviderRecord): unknown {
+    if (r.state === 'done') return r.instance;
+    if (scope.ended)
+      throw new Error(`Cannot resolve ${tokenName(r.token)}: its request scope has ended`);
+    // Already built for this request (the common case for stand-ins called per request).
+    const hit = scope.instances.get(r);
+    if (hit !== undefined) return hit;
+    const prev = currentScope;
+    currentScope = scope;
+    try {
+      return this.resolve(r);
+    } finally {
+      currentScope = prev;
+    }
+  }
+
+  /** Scope bubbling: r depends on something request-scoped, so it is request-scoped too. */
+  private bubble(r: ProviderRecord, error: RequestScopeRequiredError): RequestScopeRequiredError {
+    r.requestBound = true;
+    r.chain = error.chain;
+    return new RequestScopeRequiredError([tokenName(r.token), ...error.chain]);
+  }
+
+  private resolveScoped(r: ProviderRecord): unknown {
+    const scope = currentScope;
+    if (!scope) throw new RequestScopeRequiredError([tokenName(r.token), ...(r.chain ?? [])]);
+    if (r.scope === Scope.TRANSIENT) return this.construct(r, scope);
+    const instances = scope.instances;
+    const hit = instances.get(r);
+    if (hit !== undefined || instances.has(r)) return hit;
+    const instance = this.construct(r, scope);
+    instances.set(r, instance);
+    return instance;
+  }
+
+  /** A new instance of a request-scoped or transient record, owned by `scope` if given. */
+  private construct(r: ProviderRecord, scope: RequestScope | null): unknown {
+    if (constructing.has(r)) throw this.circular(r.token);
+    constructing.add(r);
+    resolving.push(r.token);
+    try {
+      const instance = this.create(r);
+      if (!scope) {
+        if (this.trackTransients) this.track(instance);
+      } else if (ownsInstance(r.provider) && hasDestroyHook(instance)) {
+        (scope.destroyable ??= []).push(instance);
+      }
+      return instance;
+    } catch (error) {
+      // A transient built at boot that needs a request: it (and its consumer) bubble up.
+      if (!scope && error instanceof RequestScopeRequiredError) throw this.bubble(r, error);
+      throw error;
+    } finally {
+      constructing.delete(r);
+      resolving.pop();
+    }
+  }
+
+  private create(r: ProviderRecord): unknown {
+    const p = r.provider;
+    if (typeof p === 'function') return runInContext(r.host, () => new p());
+    if ('useClass' in p) return runInContext(r.host, () => new p.useClass());
+    if ('useValue' in p) return p.useValue;
+    if ('useExisting' in p) return r.host.get(p.useExisting);
+    // Only request-scoped and transient factories get here (singletons are awaited at boot).
+    const deps = (p.inject ?? []).map((dep) => r.host.get(dep));
+    const factory = p.useFactory as (...args: unknown[]) => unknown;
+    // In the host module's context, so inject() inside the factory body works too.
+    const out = runInContext(r.host, () => factory(...deps));
+    if (out instanceof Promise) {
+      throw new Error(
+        `${tokenName(r.token)} is a ${r.requestBound ? 'request-scoped' : 'transient'} factory and returned a Promise. ` +
+          'It runs on every request (or injection), so it must be synchronous: move the async part into a singleton factory and inject that',
+      );
+    }
+    return out;
   }
 
   private circular(token: Token): Error {
     const chain = [...resolving, token].map(tokenName).join(' → ');
     return new Error(`Circular dependency detected: ${chain}`);
   }
+}
+
+/** Aliases and values are owned (and cleaned up) by whoever made them, not this record. */
+function ownsInstance(p: Provider): boolean {
+  return typeof p === 'function' || !('useExisting' in p || 'useValue' in p);
+}
+
+function hasDestroyHook(instance: unknown): instance is OnRequestDestroy {
+  return (
+    typeof instance === 'object' &&
+    instance !== null &&
+    typeof (instance as { onRequestDestroy?: unknown }).onRequestDestroy === 'function'
+  );
 }
 
 function tokenNameOf(v: unknown): string {

@@ -13,6 +13,16 @@ export class ScheduleExplorer {
     const seen = new Set<object>();
     const started = [];
     for (const mod of this.moduleRef.container.modules) {
+      // A job needs one long-lived instance: fail boot rather than silently never run it.
+      for (const { cls, reason } of mod.nonSingletons()) {
+        const def = getScheduled(cls)[0];
+        if (def) {
+          throw new Error(
+            `${cls.name}.${String(def.key)} is a scheduled job, but ${cls.name} is ${reason}. ` +
+              'Scheduled jobs need a singleton: move the job to a class without request-scoped dependencies',
+          );
+        }
+      }
       for (const instance of mod.instances()) {
         if (typeof instance !== 'object' || instance === null || seen.has(instance)) continue;
         seen.add(instance);
