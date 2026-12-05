@@ -207,7 +207,7 @@ async avatar(ctx: Ctx<'/avatar', { files: typeof AvatarFiles; body: typeof Profi
 - **Text fields** become `ctx.body` (a repeated field becomes an array), validated by the route's `body` schema when there is one. A field sent once is a string, so when validation fails on it the field is retried as a one-item array: `tags=a` satisfies `z.array(z.string())`. This works with any Standard Schema library and costs nothing when the first validation passes.
 - **Types.** Bun sets `File.type` from the file name's extension and ignores the part's `Content-Type` header (as of Bun 1.4.5), so `types` is a friendlier way to filter by name (`'*/*'` accepts anything, even no type). Neither it nor `extensions` proves what the bytes are: check the content (magic bytes, an image decoder) when it matters.
 - **Body limits.** Bun's `formData()` buffers the whole body, so limits are enforced before parsing. `app.listen({ maxRequestBodySize })` sets Bun's server-wide cap (default 128 MB; Bun answers 413 itself). `maxBodySize: '10mb'` on a route lowers it for that route, for any body (JSON too): a larger `Content-Length` is refused before reading, and a chunked body is counted as it's read. When every file rule sets `maxSize` (and `maxCount` for `UploadedFiles`), a route gets a limit by default: those files' total, 512 bytes of part headers per file, and 1 MiB for fields. The `Content-Length` check runs before guards and the handler, so it also covers a handler reading `ctx.req` directly; a chunked body read that way is only capped by Bun's server-wide limit, so read it with `ctx.readBody()` or `ctx.formData()`.
-- **Without `files`**, `ctx.formData()` returns Bun's parsed `FormData` and `ctx.readBody()` an object (files included); they share one parse, and both work in middleware in front of a mount.
+- **Without `files`**, `ctx.formData()` returns Bun's parsed `FormData` and `ctx.readBody()` an object (files included); they share one parse, and both work in middleware in front of a mount. `ctx.bodyCached` is true once either has read the body; `ctx.req.bodyUsed && !ctx.bodyCached` means code read `ctx.req` directly and the body is gone.
 
 ## Server-Sent Events
 
@@ -300,7 +300,7 @@ Register it first, so other middleware and the handler can read the id.
 
 ## Error mapping
 
-Known errors that aren't `HttpException`s get proper responses instead of 500s. Mappers run before exception filters pick a handler, so a filter that formats `HttpException`s also formats mapped errors. A filter whose `@Catch()` names the original error type still receives the original. Catch-all filters (`@Catch()` with no types) now receive the mapped `HttpException`; the original error is its `cause`. Mappers must return an `HttpException`. Anything else they return is ignored. An error thrown inside an SSE stream after it has started can't change the response; it is logged as unhandled and ends the stream.
+Known errors that aren't `HttpException`s get proper responses instead of 500s. Mappers run before exception filters pick a handler, so a filter that formats `HttpException`s also formats mapped errors. A filter whose `@Catch()` names the original error type still receives the original. Catch-all filters (`@Catch()` with no types) now receive the mapped `HttpException`; the original error is its `cause`. Mappers must return an `HttpException`. Anything else they return is ignored. Modules can add mappers too: a provider calls `inject(ErrorMappers).add(mapper)` in its constructor (`ResilienceModule` does), and those run after the app's own and before the built-in ones. An error thrown inside an SSE stream after it has started can't change the response; it is logged as unhandled and ends the stream.
 
 ```ts
 app.mapErrors(
@@ -951,27 +951,135 @@ class Signup {
 
   An SMTP failure from Nodemailer isn't a `MailTransportError`, so the Mailer treats it as a network error with an unknown outcome. Custom transports are not `idempotent` by default and SMTP has no idempotency key, so such a failure is neither retried nor sent through another transport unless `retryUnknown` or `fallbackOnUnknown` is set. To classify its errors (for example, an SMTP 4xx reply that surely wasn't delivered), throw `MailTransportError`s from `send`.
 
+## Resilience
+
+`bunavel/resilience` follows `@nestjs/resilience`: `ResilienceModule.forRoot()`, `@Retry`, `@Timeout`, `@CircuitBreaker`, `@Bulkhead`, `@Fallback`, `@Resilience(preset)` and `ResilienceService` for policies in code. Nest's decorators only work on entrypoints (they are applied by a global interceptor, and do nothing on providers); here they wrap the method itself, so they work on routes, gateway handlers, queue processors and **any provider method**, and a route without them is compiled exactly as before.
+
+```ts
+@Module({
+  imports: [
+    ResilienceModule.forRoot({
+      defaults: { timeout: '5s', retry: { attempts: 3 } }, // fill in stages a decorator or preset enables
+      presets: {
+        carrier: {
+          retry: { attempts: 3, backoff: { delay: '200ms' } },
+          timeout: '2s',
+          circuitBreaker: {
+            failureRateThreshold: 50,
+            slidingWindow: { type: 'time', size: '30s' },
+          },
+          bulkhead: { maxConcurrent: 20, maxQueue: 50, queueTimeout: '1s' },
+          outboundRateLimit: { limit: 100, interval: '1s', maxWait: '250ms' },
+        },
+      },
+      // mapErrors: true, logger: console, events: true (through bunavel/events when present)
+    }),
+  ],
+})
+class AppModule {}
+
+@Controller('/quotes')
+class QuotesController {
+  private readonly carrier = inject(CarrierClient);
+
+  @Get('/:id')
+  @Resilience('carrier') // every stage of the preset; its breaker is shared with other users of 'carrier'
+  @Timeout('1.5s') // a decorator wins over the preset for its own stage
+  @Fallback('cached')
+  async quote(ctx: Ctx<'/:id'>) {
+    return this.carrier.quote(ctx.params.id, currentAttempt().signal);
+  }
+
+  cached(error: unknown, ctx: Ctx<'/:id'>) {
+    return this.cache.get(ctx.params.id); // (error, ...the handler's arguments)
+  }
+}
+
+class CarrierClient {
+  @Retry({ attempts: 4, retryIf: (e) => !(e instanceof InvalidQuote) })
+  @CircuitBreaker({ name: 'carrier-api', minimumCalls: 20, openDuration: '30s' })
+  async quote(id: string, signal?: AbortSignal) {
+    // `signal` is this attempt's: aborted on timeout, and when the caller's signal aborts.
+    return (await fetch(`${this.base}/quotes/${id}`, { signal })).json();
+  }
+}
+
+// In code: wrap any call, e.g. an outbound fetch.
+const policy = inject(ResilienceService).preset('carrier'); // or .create({ retry: {...}, timeout: '1s' }, 'name')
+const res = await policy.execute(({ signal, attempt }) => fetch(url, { signal }), {
+  source: 'carrier.rates',
+  fallback: () => cachedRates,
+});
+```
+
+**Stage order**, outermost first: **fallback → retry → circuit breaker → outbound rate limit → bulkhead → timeout** → the method. This is the order Nest documents ("fallback is the outermost stage", "the retry wraps the breaker"), made explicit:
+
+- Fallback sees everything, including open breakers and full bulkheads.
+- Every attempt passes through the breaker, so each one is recorded and an open breaker stops the retries at once. Rejections (`CircuitOpenError`, `BulkheadFullError`, `RateLimitedError`) are never retried.
+- The rate limiter counts real outgoing calls, retries included, as the remote side does. It sits outside the bulkhead, so a call waiting for its turn holds no slot.
+- Backoff sleeps hold neither a token nor a slot. The timeout is innermost, so it applies **per attempt**, and a timed-out attempt gives its slot back.
+
+| Decorator                       | Options (defaults)                                                                                                                                                                                                                  |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@Retry()`                      | `attempts` (3, the first included), `backoff` (`delay` 200ms, `factor` 2, `maxDelay` 30s, `jitter` `'full'`, or `'none'` when `factor` is 1; or a function `(attempt, error) => duration`), `retryIf(error, attempt)`, `idempotent` |
+| `@Timeout(duration)`            | Per attempt. A bare `@Timeout()` takes the preset's, then `defaults.timeout`, then 5 s.                                                                                                                                             |
+| `@CircuitBreaker()`             | `name` (`Class.method`), `failureRateThreshold` (50 %), `minimumCalls` (10), `slidingWindow` (`{ type: 'count', size: 20 }` or `{ type: 'time', size: '30s' }`), `openDuration` (30s), `halfOpenMaxCalls` (1), `recordIf(error)`    |
+| `@Bulkhead()`                   | `name` (`Class.method`), `maxConcurrent` (10), `maxQueue` (0), `queueTimeout` (none)                                                                                                                                                |
+| `@Fallback(method \| fn, opts)` | A method of the same class or a function, called as `(error, ...args)`; `handleIf(error)`                                                                                                                                           |
+| `@Resilience(preset)`           | Every stage of a preset, `outboundRateLimit` (`limit` per `interval`, `maxWait` 0) included                                                                                                                                         |
+
+- **Durations** are ms or strings: `'200ms'`, `'1.5s'`, `'30s'`, `'5m'`. Bad options throw where they are written (the decorator, `forRoot()`, `create()`), and an unknown preset or a missing fallback method fails boot.
+- **Resolution is per stage:** the method's decorator, else the class's, else the preset; `defaults` fill in fields but never turn a stage on. `@Retry(false)`, `@Timeout(false)`... turn off a stage a class or preset sets. The decorators also go on a controller, gateway or processor class, where they apply to every route, `@SubscribeMessage` and `@Process` handler. On a class with no handlers they throw: decorate methods there.
+- **Retry rules (as Nest).** On HTTP, only GET, HEAD and OPTIONS are retried; `@Retry({ idempotent: true })` (or a preset's) opts another method in. On gateway and queue handlers only a decorator's retry runs, not a preset's (BullMQ has its own `attempts`). Provider methods and policies always retry, so wrap only what is safe to repeat. Client errors (4xx, from `status` or `statusCode`) aren't retried and don't count against the breaker, except 408 and 429, which are pushback. Timeouts count as failures. The caller aborting (client disconnect, job cancelled) stops everything and counts as nothing. On a route, only the handler runs again: guards, middleware, validation and interceptors run once per request. A retried route must read the body with `ctx.readBody()` or `ctx.formData()`, which cache it; `ctx.req.json()` consumes it on the first attempt. A handler that read `ctx.req` itself isn't retried: its first error is answered, and a warning is logged once. `@Retry` on a route that will never retry (POST without `idempotent`) logs a warning at boot.
+- **Breakers** are lazy (no timers): an open breaker turns half-open on the first call after `openDuration`. It then admits `halfOpenMaxCalls` probes. Any failure reopens it, and that many successes close it with an empty window. A probe that never settles keeps it half-open, so pair a breaker with a timeout. A `recordIf` that throws counts the call as a failure. A count window smaller than `minimumCalls` throws, since the breaker could never open. A time window slides in tenths of its size. `retryOnResult(result, attempt)` (policies and presets only) retries on a returned value, such as a 503 `Response`.
+
+**Attempt signal without AsyncLocalStorage.** bunavel doesn't use ALS, so the attempt reaches the method in two ways, with no change for callers:
+
+1. `currentAttempt()` returns `{ signal, attempt, source }`. Call it synchronously at the top of the method, before any `await`, as with `inject()` in a constructor; after an await it throws. Works everywhere, routes included.
+2. **The signal slot.** If the call's last argument is an `AbortSignal` (`fetch(id, signal)`), or for a queue handler the job's signal (`(job, token, signal)`), the method receives the attempt's signal in that slot instead. It is aborted on timeout (with the `TimeoutError` as reason) and when the caller's signal aborts. A caller that passes no signal is unaffected. On routes, `ctx.signal` (the client's) is the parent of every attempt's signal.
+
+A parameter decorator like Nest's `@Signal()` doesn't exist in TC39 decorators, and an injectable `ResilienceContext` can't tell concurrent calls apart without ALS. The attempt's `AbortController` is made only when something reads its signal; until then a timeout costs one timer.
+
+**Errors.** Typed for any caller, and mapped for HTTP through the app's error mapping (they reach filters as the mapped `HttpException`, with the original as `cause`). `mapErrors: false` turns that off, and `app.mapErrors(resilienceErrors())` adds it by hand. Gateways get an `exception` event with the same message.
+
+| Error               | `code`          | HTTP | Header        |
+| ------------------- | --------------- | ---- | ------------- |
+| `TimeoutError`      | `TIMEOUT`       | 504  |               |
+| `CircuitOpenError`  | `CIRCUIT_OPEN`  | 503  | `Retry-After` |
+| `BulkheadFullError` | `BULKHEAD_FULL` | 503  |               |
+| `RateLimitedError`  | `RATE_LIMITED`  | 503  | `Retry-After` |
+
+`Retry-After` is in whole seconds, at least 1, as the throttler sends it. An outbound rate limit answers 503, not the throttler's 429: the client didn't send too many requests, the server ran out of budget for a dependency. Bodies are `{ statusCode, message, code }`. All of them extend `ResilienceError` (`code`, `policy`, `source`), with `timeoutMs`, `retryAfterMs`, or `reason`/`active`/`queued`.
+
+- **Observability.** `service.onEvent(listener)` receives every event (`retry`, `timeout`, `circuit-open`, `circuit-half-open`, `circuit-closed`, `circuit-rejected`, `bulkhead-rejected`, `rate-limited`, `fallback`) with `type`, `policy`, `source` and the details (`attempt`, `delayMs`, `retryAfterMs`...). With `EventsModule` in the app, they are also emitted as `resilience.<type>` (`@OnEvent('resilience.circuit-open')`). `@bunavel/events` is an optional peer, loaded only if installed. The logger (default: the console; `logger: false`) logs breaker transitions, with openings as warnings. `service.circuitBreakers()` lists breakers with `state`, `await stats()` (calls, failures, failure rate, `retryAfterMs`), `trip()` and `reset()`. `bulkheads()` and `rateLimiters()` list the others.
+- **State** is per process and per app, as in Nest. Two apps in one process (tests) don't share breakers. A breaker store is pluggable (`forRoot({ store })`, `CircuitBreakerStore`). Its methods may return promises and it owns the state machine, so a shared Redis store (one Lua script per method) can be added without API changes. Only the in-memory store exists today. Bulkheads and rate limiters are in-process.
+- **Inheritance.** A subclass inherits decorated methods. Class-level decorators merge down the chain, and the nearest class wins per stage. An override replaces the method together with its decorators: decorate the override again, or call `super.method()`, which runs through the parent's policies, with state of its own (names and sources use the declaring class, so a one-slot bulkhead on both doesn't deadlock). Class-level decorators are the exception: at boot they also wrap a subclass's own handlers and handlers it overrides without decorators. Two classes with the same name get `Name#2` in sources and state names; the numbering follows the order classes are first resolved (provider order), so give same-named classes an explicit `name` (`@CircuitBreaker({ name })`, `@Bulkhead({ name })`) when metrics or `circuitBreaker(name)` lookups depend on it. When an override calls `super.method()` before its first `await` (`return super.x(ctx)`), the class-level layer runs once, in the outer call, and the inner call keeps only its own method decorators. A super call made after an `await` can't be tied to the outer call without AsyncLocalStorage, so the class layer runs twice (a class `@Retry({ attempts: 3 })` gives up to 9 runs): call super before awaiting, or put the decorators on the methods instead of the class. Stacked decorators make one wrapper. Applying the same decorator twice, or using one on a static method, throws. Name clash: `@Timeout` also exists in `bunavel/schedule`, so alias one of them if a file needs both.
+- **Outside DI** (`new Service()`, scripts), the decorators work with their own options and a default `ResilienceService`. Presets need the module. Inherited class-level decorators reach a subclass's new handlers only in an app (they are wrapped at boot).
+- **Testing.** `breaker.trip()` opens a breaker without producing failures. bun's `jest.useFakeTimers()` moves `Date.now()` too, so open durations and time windows can be stepped through with `jest.advanceTimersByTime()`. To change presets in a test, import `ResilienceModule.forRoot()` with the test's own options.
+- **Cost** (in-process `app.handle()`, Apple M2 Max, Bun 1.4.5): a plain async route takes about 0.9 µs. `@Retry` adds about 0.4 µs. `@Timeout`, or retry, timeout and breaker stacked, add about 0.8 µs. A preset with all five stages adds about 0.9 µs. Routes without decorators are unchanged: sync ones stay promise-free.
+
 ## Packages
 
-| Package              | What it is                                                                                                                                                                                                                                                                                                                                                |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bunavel`            | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler`, `bunavel/events`, `bunavel/inngest`, `bunavel/inngest/testing`, `bunavel/queue`, `bunavel/mail`, `bunavel/testing` |
-| `@bunavel/core`      | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                                                                                                                                       |
-| `@bunavel/http`      | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                                                                                                                                                 |
-| `@bunavel/sql`       | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                                                                                                                                        |
-| `@bunavel/redis`     | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                                                                                                                                             |
-| `@bunavel/storage`   | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                                                                                                                                         |
-| `@bunavel/config`    | Typed config validated with Standard Schema                                                                                                                                                                                                                                                                                                               |
-| `@bunavel/schedule`  | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                                                                                                                                            |
-| `@bunavel/openapi`   | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                                                                                                                                          |
-| `@bunavel/throttler` | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                                                                                                                                          |
-| `@bunavel/events`    | `EventsModule`, `EventEmitter` and `@OnEvent`: in-process events with wildcards and typed payloads                                                                                                                                                                                                                                                        |
-| `@bunavel/inngest`   | `InngestModule`, `@InngestFunction` on providers, typed events; the SDK's serve handler mounted on the app or a Connect worker; `@bunavel/inngest/testing` runs functions in tests                                                                                                                                                                        |
-| `@bunavel/queue`     | `QueueModule`, `@Processor`, typed jobs, `@Scheduled` job schedulers and a status handler on BullMQ (Bun's Redis client and ioredis)                                                                                                                                                                                                                      |
-| `@bunavel/testing`   | `Test.createTestingModule()` with provider, guard, interceptor, filter and module overrides, `useMocker` and scoped `resolve()`; the `request(app)` helper                                                                                                                                                                                                |
-| `@bunavel/mail`      | `MailModule` and `Mailer`: Resend, Postmark, test and log transports over `fetch`, React Email templates, retries, fallback, batches and queued sending                                                                                                                                                                                                   |
+| Package               | What it is                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bunavel`             | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler`, `bunavel/events`, `bunavel/inngest`, `bunavel/inngest/testing`, `bunavel/queue`, `bunavel/mail`, `bunavel/testing`, `bunavel/resilience` |
+| `@bunavel/core`       | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                                                                                                                                                             |
+| `@bunavel/http`       | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                                                                                                                                                                       |
+| `@bunavel/sql`        | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                                                                                                                                                              |
+| `@bunavel/redis`      | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                                                                                                                                                                   |
+| `@bunavel/storage`    | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                                                                                                                                                               |
+| `@bunavel/config`     | Typed config validated with Standard Schema                                                                                                                                                                                                                                                                                                                                     |
+| `@bunavel/schedule`   | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                                                                                                                                                                  |
+| `@bunavel/openapi`    | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                                                                                                                                                                |
+| `@bunavel/throttler`  | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                                                                                                                                                                |
+| `@bunavel/events`     | `EventsModule`, `EventEmitter` and `@OnEvent`: in-process events with wildcards and typed payloads                                                                                                                                                                                                                                                                              |
+| `@bunavel/inngest`    | `InngestModule`, `@InngestFunction` on providers, typed events; the SDK's serve handler mounted on the app or a Connect worker; `@bunavel/inngest/testing` runs functions in tests                                                                                                                                                                                              |
+| `@bunavel/queue`      | `QueueModule`, `@Processor`, typed jobs, `@Scheduled` job schedulers and a status handler on BullMQ (Bun's Redis client and ioredis)                                                                                                                                                                                                                                            |
+| `@bunavel/testing`    | `Test.createTestingModule()` with provider, guard, interceptor, filter and module overrides, `useMocker` and scoped `resolve()`; the `request(app)` helper                                                                                                                                                                                                                      |
+| `@bunavel/mail`       | `MailModule` and `Mailer`: Resend, Postmark, test and log transports over `fetch`, React Email templates, retries, fallback, batches and queued sending                                                                                                                                                                                                                         |
+| `@bunavel/resilience` | `ResilienceModule`, `@Retry`, `@Timeout`, `@CircuitBreaker`, `@Bulkhead`, `@Fallback`, presets and `ResilienceService` policies, on routes, gateways, processors and any provider method                                                                                                                                                                                        |
 
-Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi`, `@bunavel/inngest` and `@bunavel/testing` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK, with `@inngest/test` as an optional peer loaded only by `bunavel/inngest/testing`; `@bunavel/queue` also on `bullmq` and `ioredis`, and only its subpath `bunavel/queue` loads them, not the root `bunavel` import; `@bunavel/mail` has no dependencies, with React Email, React and `@bunavel/queue` as optional peers imported only when used, through `bunavel/mail`). The tests in `test/` import public package names only, so they double as a check that the exports work.
+Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi`, `@bunavel/inngest`, `@bunavel/testing` and `@bunavel/resilience` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK, with `@inngest/test` as an optional peer loaded only by `bunavel/inngest/testing`; `@bunavel/queue` also on `bullmq` and `ioredis`, and only its subpath `bunavel/queue` loads them, not the root `bunavel` import; `@bunavel/mail` has no dependencies, with React Email, React and `@bunavel/queue` as optional peers imported only when used, through `bunavel/mail`; `@bunavel/resilience` has `@bunavel/events` as an optional peer). The tests in `test/` import public package names only, so they double as a check that the exports work.
 
 ```bash
 bun test            # behaviour + DI tests

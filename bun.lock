@@ -51,6 +51,7 @@
         "@bunavel/openapi": "workspace:*",
         "@bunavel/queue": "workspace:*",
         "@bunavel/redis": "workspace:*",
+        "@bunavel/resilience": "workspace:*",
         "@bunavel/schedule": "workspace:*",
         "@bunavel/sql": "workspace:*",
         "@bunavel/storage": "workspace:*",
@@ -171,6 +172,23 @@
         "@bunavel/core": "workspace:^",
       },
     },
+    "packages/resilience": {
+      "name": "@bunavel/resilience",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/events": "workspace:*",
+        "@bunavel/http": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/events": "workspace:^",
+        "@bunavel/http": "workspace:^",
+      },
+      "optionalPeers": [
+        "@bunavel/events",
+      ],
+    },
     "packages/schedule": {
       "name": "@bunavel/schedule",
       "version": "0.0.1",
@@ -284,6 +302,8 @@
     "@bunavel/queue": ["@bunavel/queue@workspace:packages/queue"],
 
     "@bunavel/redis": ["@bunavel/redis@workspace:packages/redis"],
+
+    "@bunavel/resilience": ["@bunavel/resilience@workspace:packages/resilience"],
 
     "@bunavel/schedule": ["@bunavel/schedule@workspace:packages/schedule"],
 

@@ -95,6 +95,15 @@ export class Context {
   }
 
   /**
+   * The body was read through readBody() or formData(), so both can be called again (the
+   * result is cached). False when nothing read it yet, or when code read `ctx.req` directly,
+   * which leaves `ctx.req.bodyUsed` true and the body gone for anyone after it.
+   */
+  get bodyCached(): boolean {
+    return this._bodyCache !== undefined || this._formCache !== undefined;
+  }
+
+  /**
    * Parse the body once; later calls (validator, then handler) reuse it. JSON is parsed,
    * forms become an object (files as Bun `File`s), anything else is text.
    */

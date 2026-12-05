@@ -47,6 +47,8 @@ export class UnsupportedMediaTypeException extends make(415, 'Unsupported Media 
 export class UnprocessableEntityException extends make(422, 'Unprocessable Entity') {}
 export class TooManyRequestsException extends make(429, 'Too Many Requests') {}
 export class InternalServerErrorException extends make(500, 'Internal Server Error') {}
+export class ServiceUnavailableException extends make(503, 'Service Unavailable') {}
+export class GatewayTimeoutException extends make(504, 'Gateway Timeout') {}
 
 export type ValidationIssue = {
   in: 'body' | 'query' | 'params' | 'headers' | 'files';

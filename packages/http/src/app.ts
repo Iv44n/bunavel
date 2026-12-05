@@ -42,7 +42,7 @@ import { serveStatic, staticDef, type StaticAssetsOptions, type StaticDef } from
 import { htmlDef, htmlInProcess, type HtmlDef, type HtmlOptions } from './http/html';
 import { Context, type RouteInfo } from './http/context';
 import { routeBodyLimit } from './http/upload';
-import { isSqlErrorsMapper, sqlErrors, type ErrorMapper } from './http/errors';
+import { ErrorMappers, isSqlErrorsMapper, sqlErrors, type ErrorMapper } from './http/errors';
 import {
   bindFilter,
   bindGuard,
@@ -285,9 +285,9 @@ export class Application {
     return this;
   }
 
-  /** Custom mappers first, then the defaults the app hasn't replaced. */
+  /** Custom mappers first, then modules' (ErrorMappers), then the defaults the app hasn't replaced. */
   private resolvedMappers(): ErrorMapper[] {
-    const mappers = [...this.errorMappers];
+    const mappers = [...this.errorMappers, ...(this.root.get(ErrorMappers) as ErrorMappers).all()];
     if (this.defaultErrorMappings && !mappers.some(isSqlErrorsMapper)) mappers.push(sqlErrors());
     return mappers;
   }
@@ -1561,10 +1561,11 @@ export async function bootstrap(
     global: true,
     providers: [
       WsServer,
+      ErrorMappers,
       { provide: SHUTDOWN_SIGNAL, useValue: shutdown.signal },
       { provide: SHUTDOWN_CONTROLLER, useValue: shutdown },
     ],
-    exports: [WsServer, SHUTDOWN_SIGNAL, SHUTDOWN_CONTROLLER],
+    exports: [WsServer, ErrorMappers, SHUTDOWN_SIGNAL, SHUTDOWN_CONTROLLER],
   });
   const rootRef = await container.scan(root);
   // Before anything is built (the testing module checks its overrides here).

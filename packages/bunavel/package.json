@@ -21,7 +21,8 @@
     "./inngest/testing": "./src/inngest-testing.ts",
     "./queue": "./src/queue.ts",
     "./mail": "./src/mail.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./resilience": "./src/resilience.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -34,6 +35,7 @@
     "@bunavel/openapi": "workspace:*",
     "@bunavel/queue": "workspace:*",
     "@bunavel/redis": "workspace:*",
+    "@bunavel/resilience": "workspace:*",
     "@bunavel/schedule": "workspace:*",
     "@bunavel/sql": "workspace:*",
     "@bunavel/storage": "workspace:*",

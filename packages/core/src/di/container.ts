@@ -84,6 +84,14 @@ export function inject<T>(token: Token<T>, options?: InjectOptions): T | undefin
   return current.get(token, options);
 }
 
+/**
+ * @internal The module whose provider is being constructed right now, or null outside an
+ * injection context. Lets decorators bind an instance to its app without throwing.
+ */
+export function currentModuleRef(): ModuleRef | null {
+  return current;
+}
+
 export class ModuleRef {
   readonly records = new Map<Token, ProviderRecord>();
   readonly imports: ModuleRef[] = [];
