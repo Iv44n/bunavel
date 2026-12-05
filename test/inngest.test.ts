@@ -1,16 +1,20 @@
 import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test';
 import {
   Bunavel,
+  Controller,
   Injectable,
   InjectionToken,
   Module,
+  Post,
   REQUEST,
   Scope,
   inject,
+  validationErrors,
   type Application,
 } from 'bunavel';
 import {
   Inngest,
+  InngestEventValidationError,
   InngestFunction,
   InngestModule,
   InngestRegistry,
@@ -20,6 +24,7 @@ import {
   type InngestContext,
   type InngestModuleOptions,
 } from 'bunavel/inngest';
+import { EventEmitter, EventsModule, OnEvent } from 'bunavel/events';
 import { z } from 'zod';
 
 // ---- events, declared once ----
@@ -421,6 +426,58 @@ describe('serving functions', () => {
   });
 });
 
+describe('onFailure', () => {
+  class Alerts {
+    readonly sent: string[] = [];
+    notify(message: string) {
+      this.sent.push(message);
+    }
+  }
+
+  class Billing {
+    readonly alerts = inject(Alerts);
+
+    @InngestFunction({
+      id: 'charge',
+      triggers: [ping],
+      retries: 0,
+      // `this` is the provider instance, as in the handler.
+      onFailure(this: Billing, { error }) {
+        this.alerts.notify(`charge failed: ${error.message}`);
+        return 'alerted';
+      },
+    })
+    async charge() {
+      throw new Error('card declined');
+    }
+  }
+
+  test('runs with the provider as `this`, so injected services work', async () => {
+    @Module({
+      imports: [InngestModule.forRoot({ id: 'test-app', ...devClient })],
+      providers: [Alerts, Billing],
+    })
+    class FailureApp {}
+    const app = await boot(FailureApp);
+    const failed = {
+      name: 'inngest/function.failed',
+      data: {
+        function_id: 'test-app-charge',
+        run_id: 'run_0',
+        error: { name: 'Error', message: 'card declined' },
+        event: { name: 'test/ping', data: { n: 1 } },
+      },
+    };
+    const res = await app.handle(
+      '/api/inngest?fnId=test-app-charge-failure&stepId=step',
+      runRequest('test-app-charge-failure', failed),
+    );
+    expect(res.status).toBe(206);
+    expect(await res.json()).toMatchObject([{ op: 'RunComplete', data: 'alerted' }]);
+    expect(app.get(Alerts).sent).toEqual(['charge failed: card declined']);
+  });
+});
+
 describe('sending events', () => {
   test('inject(Inngest) sends typed events; plain payloads are validated by their schema', async () => {
     const app = await boot(AppModule);
@@ -439,10 +496,98 @@ describe('sending events', () => {
       name: 'test/ping';
       data: { n: number };
     };
-    await expect(inngest.send(bad)).rejects.toThrow(/expected number/);
+    const error = await inngest.send(bad).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(InngestEventValidationError);
+    expect(error).toMatchObject({
+      name: 'InngestEventValidationError',
+      eventName: 'test/ping',
+      issues: [{ path: ['n'], message: expect.stringContaining('expected number') }],
+      message: expect.stringMatching(
+        /^Invalid data for Inngest event "test\/ping": n: .*expected number/,
+      ),
+    });
+    // An eventType().create() of an event not passed as `events`: the SDK's message.
+    const other = eventType('other/thing', { schema: z.object({ a: z.number() }) });
+    await expect(
+      inngest.send(other.create({ a: 'x' } as unknown as { a: number })),
+    ).rejects.toBeInstanceOf(InngestEventValidationError);
     // Rejected before anything reached Inngest.
     await Bun.sleep(10);
     expect(hits).toHaveLength(0);
+  });
+
+  test('validationErrors() maps a refused send to a 400 with the issues', async () => {
+    @Controller('/orders')
+    class OrdersController {
+      private readonly inngest = inject(Inngest);
+      @Post('/')
+      async place() {
+        await this.inngest.send({
+          name: 'shop/order.placed',
+          data: { orderId: 'o1', total: 'free' } as unknown as { orderId: string; total: number },
+        });
+        return { ok: true };
+      }
+    }
+    @Module({
+      imports: [InngestModule.forRoot({ id: 'test-app', ...devClient, events: inngestEvents })],
+      controllers: [OrdersController],
+    })
+    class Http {}
+    const app = await Bunavel.create(Http);
+    apps.push(app);
+    app.mapErrors(validationErrors());
+    await app.init();
+    const res = await app.handle('/orders', { method: 'POST' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({
+      message: 'Validation failed',
+      issues: [{ path: 'total', message: expect.stringContaining('expected number') }],
+    });
+  });
+});
+
+describe('forwarding in-process events (the README recipe)', () => {
+  type PlacedOrder = { id: string; total: number };
+
+  // The recipe, as in the README.
+  class ForwardOrders {
+    private readonly inngest = inject(Inngest);
+
+    @OnEvent('order.placed', { suppressErrors: false })
+    async forward(order: PlacedOrder) {
+      await this.inngest.send({
+        name: 'shop/order.placed',
+        data: { orderId: order.id, total: order.total },
+      });
+    }
+  }
+
+  @Module({
+    imports: [
+      EventsModule.forRoot(),
+      InngestModule.forRoot({ id: 'test-app', ...devClient, events: inngestEvents }),
+    ],
+    providers: [ForwardOrders],
+  })
+  class Forwarding {}
+
+  test('an emit becomes an Inngest event; emitAsync() surfaces a failed send', async () => {
+    const app = await boot(Forwarding);
+    const events = app.get(EventEmitter);
+
+    events.emit('order.placed', { id: 'o_9', total: 12 } satisfies PlacedOrder);
+    await events.idle();
+    expect(hits.filter((h) => h.path.startsWith('/e/')).map((h) => h.body)).toMatchObject([
+      [{ name: 'shop/order.placed', data: { orderId: 'o_9', total: 12 } }],
+    ]);
+
+    // Invalid data is refused by the event's schema before anything is sent.
+    hits.length = 0;
+    await expect(
+      events.emitAsync('order.placed', { id: 'o_10', total: 'free' } as unknown as PlacedOrder),
+    ).rejects.toThrow(/expected number/);
+    expect(hits.filter((h) => h.path.startsWith('/e/'))).toHaveLength(0);
   });
 });
 

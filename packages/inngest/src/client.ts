@@ -72,6 +72,32 @@ export interface InngestClientOptions extends ClientOptions {
 }
 
 /**
+ * `send()` refused an event whose data doesn't match its schema; nothing was sent. `issues`
+ * are the schema's (Standard Schema: `{ message, path }`), so `validationErrors()` from
+ * `bunavel` maps this error to a 400 with them, like any schema error thrown in a handler.
+ */
+export class InngestEventValidationError extends Error {
+  override readonly name = 'InngestEventValidationError';
+
+  constructor(
+    /** The event's name. */
+    readonly eventName: string,
+    readonly issues: readonly StandardSchemaV1.Issue[],
+  ) {
+    super(
+      `Invalid data for Inngest event "${eventName}": ${issues
+        .map((i) => {
+          const path = (i.path ?? [])
+            .map((p) => String(typeof p === 'object' && p !== null ? p.key : p))
+            .join('.');
+          return path ? `${path}: ${i.message}` : i.message;
+        })
+        .join(', ')}`,
+    );
+  }
+}
+
+/**
  * The Inngest client (`inject(Inngest)`): the SDK's `Inngest` class, with `send()` typed
  * by the events registered in `Register['inngestEvents']`, and plain `{ name, data }`
  * payloads of those events validated by their schema like `eventType().create()`.
@@ -88,14 +114,40 @@ export class Inngest extends SdkInngest {
 
   override send(payload: InngestSendPayload, options?: SendOptions): SendResult;
   override send(payload: SendEventPayload, options?: SendOptions): SendResult {
-    if (this.#events.size === 0) return super.send(payload, options);
+    // send() runs each payload's validate() before sending anything. Ours throw an
+    // InngestEventValidationError with the schema's issues; the SDK's join them into a message.
     const one = (p: object): object => {
-      if ('validate' in p) return p;
-      const { name, data, ...rest } = p as { name?: unknown; data?: unknown };
+      const { name, data, validate, ...rest } = p as {
+        name?: unknown;
+        data?: unknown;
+        validate?: unknown;
+      };
       const type = typeof name === 'string' ? this.#events.get(name) : undefined;
-      if (!type) return p;
-      // .create() attaches the SDK's own validate(), which send() runs before sending.
-      return type.create(data as never, rest as never);
+      if (type?.schema) {
+        const schema = type.schema;
+        return {
+          ...type.create(data as never, rest as never),
+          validate: async () => {
+            const result = await schema['~standard'].validate(data);
+            if (result.issues) throw new InngestEventValidationError(name as string, result.issues);
+          },
+        };
+      }
+      if (typeof validate !== 'function') return p;
+      // An eventType().create() result of an event not passed as `events`: keep the SDK's
+      // check, with its message as the one issue.
+      return {
+        ...p,
+        validate: async () => {
+          try {
+            await (validate as () => Promise<void>)();
+          } catch (error) {
+            throw new InngestEventValidationError(String(name), [
+              { message: error instanceof Error ? error.message : String(error) },
+            ]);
+          }
+        },
+      };
     };
     const mapped = Array.isArray(payload)
       ? payload.map((p: object) => one(p))

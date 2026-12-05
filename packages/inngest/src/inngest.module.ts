@@ -8,18 +8,34 @@ import {
   type Token,
 } from '@bunavel/core';
 import type { Server } from 'bun';
-import { Mount, type Mountable } from '@bunavel/http';
+import { Mount, SHUTDOWN_SIGNAL, type Mountable } from '@bunavel/http';
 import type { InngestFunction, RegisterOptions } from 'inngest';
 import { serve } from 'inngest/bun';
+import type { ConnectionState, WorkerConnection } from 'inngest/connect';
 import { Inngest, type InngestClientOptions } from './client';
+import { startConnection, type ConnectHandle, type InngestConnectOptions } from './connect';
 import { getInngestFunctions } from './decorators';
 
 type Awaitable<T> = T | Promise<T>;
 
 export interface InngestModuleOptions extends InngestClientOptions {
   /**
+   * How Inngest reaches the functions. `'serve'` (default): Inngest calls the app over
+   * HTTP at `path`. `'connect'`: after bootstrap the app opens an outbound WebSocket to
+   * Inngest (`inngest/connect`) and runs steps over it; nothing is mounted unless `path`
+   * is set as well.
+   */
+  mode?: 'serve' | 'connect';
+  /**
+   * Options for `mode: 'connect'`, passed to the SDK's `connect()` (`instanceId`,
+   * `maxWorkerConcurrency`, `gatewayUrl`, `isolateExecution`...), plus `shutdownTimeout`
+   * for draining in-flight steps on `app.close()`.
+   */
+  connect?: InngestConnectOptions;
+  /**
    * Where the SDK's serve handler is mounted (GET introspection, POST runs, PUT sync).
-   * Default `'/api/inngest'`. `null` mounts nothing (an app that only sends events).
+   * Default `'/api/inngest'`, or `null` with `mode: 'connect'`. `null` mounts nothing (an
+   * app that only sends events, or a Connect worker).
    */
   path?: string | null;
   /**
@@ -51,8 +67,11 @@ export class InngestRegistry {
   private readonly moduleRef = inject(ModuleRef);
   private readonly options = inject(INNGEST_OPTIONS);
   private readonly client = inject(Inngest);
+  private readonly shutdown = inject(SHUTDOWN_SIGNAL);
   private readonly byId = new Map<string, InngestFunction.Any>();
   private handler: ((req: Request) => Promise<Response>) | undefined;
+  private collected = false;
+  private conn: ConnectHandle | undefined;
 
   /** The served functions, in registration order. */
   list(): InngestFunction.Any[] {
@@ -83,8 +102,98 @@ export class InngestRegistry {
     return this.handler(req);
   }
 
-  onApplicationBootstrap(): void {
-    if (this.handler) return;
+  /**
+   * With `mode: 'connect'`: the SDK's worker connection once it is first active (undefined
+   * before that, and in serve mode). It has `state`, `connectionId` and `getDebugState()`.
+   */
+  get connection(): WorkerConnection | undefined {
+    return this.conn?.connection;
+  }
+
+  /**
+   * With `mode: 'connect'`: `'CONNECTING'` until the first connection is up, then the SDK's
+   * state (`'ACTIVE'`, `'RECONNECTING'`, `'CLOSING'`, `'CLOSED'`...). Undefined in serve mode
+   * and before bootstrap. `=== 'ACTIVE'` makes a readiness check.
+   */
+  get connectionState(): `${ConnectionState}` | undefined {
+    return this.conn?.state();
+  }
+
+  /**
+   * With `mode: 'connect'`: resolves once the worker connection is first active. Rejects if
+   * the SDK gives up (it retries network and auth failures forever) or the app closes first.
+   */
+  connected(): Promise<WorkerConnection> {
+    if (!this.conn)
+      return Promise.reject(
+        new Error(
+          this.options.mode === 'connect'
+            ? 'Inngest Connect starts at bootstrap (app.init() / app.listen())'
+            : "InngestModule isn't in connect mode (mode: 'connect')",
+        ),
+      );
+    return this.conn.ready;
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    const mode: unknown = this.options.mode;
+    if (mode !== undefined && mode !== 'serve' && mode !== 'connect')
+      throw new Error(`InngestModule: mode must be 'serve' or 'connect', got ${String(mode)}`);
+    if (mode !== 'connect' && this.options.connect)
+      throw new Error("InngestModule: `connect` options need mode: 'connect'");
+    this.collect();
+    // Built in connect mode too: `path` may mount the HTTP handler alongside.
+    this.handler ??= serve({
+      ...this.options.serve,
+      // The SDK accepts unsigned PUTs in cloud mode by default and registers the URL built
+      // from the request's Host: anyone could point Inngest at another host. Only signed
+      // requests (Inngest Cloud's syncs are signed) get through unless the app opts in.
+      // Always an explicit boolean: the SDK treats an env value it can't parse ("", "yes")
+      // as unset and defaults to true.
+      enableUnauthedSync:
+        this.options.serve?.enableUnauthedSync ??
+        envOptIn(process.env.INNGEST_ENABLE_UNAUTHED_SYNC),
+      client: this.client,
+      functions: this.list(),
+    });
+    if (this.options.mode !== 'connect' || this.conn) return;
+    const conn = startConnection(this.client, this.list(), this.options.connect);
+    this.conn = conn;
+    if (!this.options.connect?.failOnError) return;
+    // app.close() during boot waits for init(): stop waiting (and connecting) then, or a close
+    // while Inngest is unreachable would hang as long as the outage lasts.
+    const abort = () => void conn.close();
+    if (this.shutdown.aborted) abort();
+    else this.shutdown.addEventListener('abort', abort, { once: true });
+    try {
+      await conn.ready;
+    } catch (error) {
+      // A retried init() starts a new connection (unless the app is closing).
+      if (!this.shutdown.aborted) this.conn = undefined;
+      throw new Error(
+        `Inngest Connect failed to connect: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    } finally {
+      this.shutdown.removeEventListener('abort', abort);
+    }
+  }
+
+  /**
+   * With `mode: 'connect'`: stop taking new steps and wait for in-flight ones (up to
+   * `connect.shutdownTimeout`), while the rest of the app is still up.
+   */
+  async beforeApplicationShutdown(): Promise<void> {
+    await this.conn?.close();
+  }
+
+  /**
+   * Collect the functions; idempotent. Bootstrap calls it, and so does
+   * `@bunavel/inngest/testing`, which runs functions without bootstrapping the app.
+   * @internal
+   */
+  collect(): void {
+    if (this.collected) return;
     const owners = new Map<string, string>();
     const functions: InngestFunction.Any[] = [];
     const add = (fn: InngestFunction.Any, owner: string) => {
@@ -134,7 +243,14 @@ export class InngestRegistry {
               `Duplicate Inngest function id "${def.config.id}": ${previous} and ${owner}. Function ids must be unique within an app`,
             );
           // Triggers may be a readonly tuple (from `const` inference); the SDK only reads them.
-          const config = def.config as Parameters<Inngest['createFunction']>[0];
+          let config = def.config as Parameters<Inngest['createFunction']>[0];
+          // onFailure gets the provider as `this` too, so it can use injected services.
+          const onFailure: unknown = config.onFailure;
+          if (typeof onFailure === 'function')
+            config = {
+              ...config,
+              onFailure: (ctx: unknown) => Reflect.apply(onFailure, instance, [ctx]),
+            } as typeof config;
           const fn = this.client.createFunction(config, (ctx: unknown) =>
             Reflect.apply(method, instance, [ctx]),
           ) as unknown as InngestFunction.Any;
@@ -145,19 +261,7 @@ export class InngestRegistry {
 
     // Only after every check passed, so a failed boot can be retried cleanly.
     for (const fn of functions) this.byId.set(fn.opts.id, fn);
-    this.handler = serve({
-      ...this.options.serve,
-      // The SDK accepts unsigned PUTs in cloud mode by default and registers the URL built
-      // from the request's Host: anyone could point Inngest at another host. Only signed
-      // requests (Inngest Cloud's syncs are signed) get through unless the app opts in.
-      // Always an explicit boolean: the SDK treats an env value it can't parse ("", "yes")
-      // as unset and defaults to true.
-      enableUnauthedSync:
-        this.options.serve?.enableUnauthedSync ??
-        envOptIn(process.env.INNGEST_ENABLE_UNAUTHED_SYNC),
-      client: this.client,
-      functions,
-    });
+    this.collected = true;
   }
 }
 
@@ -168,7 +272,8 @@ class InngestMount implements Mountable {
   private readonly registry = inject(InngestRegistry);
   readonly exact = true;
   get path(): string | null {
-    return this.options.path === undefined ? '/api/inngest' : this.options.path;
+    if (this.options.path !== undefined) return this.options.path;
+    return this.options.mode === 'connect' ? null : '/api/inngest';
   }
   async fetch(req: Request, server: Server<unknown>): Promise<Response> {
     let forward = req;
@@ -206,6 +311,8 @@ function envOptIn(value: string | undefined): boolean {
 
 function clientOptions(options: InngestModuleOptions): InngestClientOptions {
   const {
+    mode: _mode,
+    connect: _connect,
     path: _path,
     functions: _functions,
     serve: _serve,

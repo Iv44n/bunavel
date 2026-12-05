@@ -1,7 +1,12 @@
 import type { BunRequest, HTMLBundle, Server, TLSOptions } from 'bun';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { RequestScope, RequestScopeRequiredError, type ModuleRef } from '@bunavel/core';
+import {
+  InjectionToken,
+  RequestScope,
+  RequestScopeRequiredError,
+  type ModuleRef,
+} from '@bunavel/core';
 import { Container } from '@bunavel/core/internal';
 import type { ModuleImport } from '@bunavel/core';
 import type { Class, Token } from '@bunavel/core';
@@ -216,7 +221,12 @@ export class Application {
   constructor(
     protected readonly container: Container,
     protected readonly root: ModuleRef,
-  ) {}
+  ) {
+    // Registered by bootstrap(): every entry point (Bunavel.create, the testing module) shares
+    // it, and an app built without it fails here rather than never aborting SHUTDOWN_SIGNAL.
+    this.shutdownController = root.get(SHUTDOWN_CONTROLLER) as AbortController;
+  }
+  private readonly shutdownController: AbortController;
 
   /** Resolve a provider from the root module (or anywhere it can see). */
   get<T>(token: Token<T>): T {
@@ -542,6 +552,8 @@ export class Application {
    * beforeApplicationShutdown; closing connections belongs in onApplicationShutdown.
    */
   private async shutdown(signal?: string): Promise<void> {
+    // Tell bootstrap hooks still waiting on something outside the app to stop waiting.
+    this.shutdownController.abort(signal ?? 'close');
     // Let an in-flight init()/listen() settle first, so it can't bind a port after we stop.
     await this.initializing?.catch(() => {});
     await this.container.runHook('onModuleDestroy', undefined, { reverse: true, isolate: true });
@@ -1518,6 +1530,16 @@ const inProcessServer = {
   | 'pendingWebSockets'
 > as unknown as Server<unknown>;
 
+/**
+ * Aborted when `app.close()` is called, before shutdown waits for an `init()` still running.
+ * A bootstrap hook that waits on something outside the app (a broker, a connection) races
+ * it, so a close during boot ends that wait instead of hanging: `inject(SHUTDOWN_SIGNAL)`.
+ * The abort reason is the signal name passed to close() (e.g. `'SIGTERM'`), if any.
+ */
+export const SHUTDOWN_SIGNAL = new InjectionToken<AbortSignal>('SHUTDOWN_SIGNAL');
+/** The controller behind SHUTDOWN_SIGNAL, which the Application aborts. Not exported. */
+const SHUTDOWN_CONTROLLER = new InjectionToken<AbortController>('SHUTDOWN_CONTROLLER');
+
 /** Framework-provided globals (WsServer, ...), scanned before the app's root module. */
 @Module({})
 class BunavelCoreModule {}
@@ -1533,11 +1555,16 @@ export async function bootstrap(
   container: Container,
   afterScan?: () => void,
 ): Promise<ModuleRef> {
+  const shutdown = new AbortController();
   await container.scan({
     module: BunavelCoreModule,
     global: true,
-    providers: [WsServer],
-    exports: [WsServer],
+    providers: [
+      WsServer,
+      { provide: SHUTDOWN_SIGNAL, useValue: shutdown.signal },
+      { provide: SHUTDOWN_CONTROLLER, useValue: shutdown },
+    ],
+    exports: [WsServer, SHUTDOWN_SIGNAL, SHUTDOWN_CONTROLLER],
   });
   const rootRef = await container.scan(root);
   // Before anything is built (the testing module checks its overrides here).

@@ -11,6 +11,7 @@ import {
   type CanActivate,
   type DynamicModule,
   type ExceptionFilter,
+  SHUTDOWN_SIGNAL,
   SetMetadata,
   type Context,
 } from 'bunavel';
@@ -513,6 +514,32 @@ describe('third review fixes', () => {
     // The port is free: nothing was bound.
     const probe = Bun.serve({ port, fetch: () => new Response('ok') });
     probe.stop(true);
+  });
+
+  test('SHUTDOWN_SIGNAL aborts when close() is called, so a bootstrap wait can end', async () => {
+    const seen: string[] = [];
+    class WaitsForBroker {
+      private readonly shutdown = inject(SHUTDOWN_SIGNAL);
+      onApplicationBootstrap() {
+        // Waits on something outside the app that never answers, unless the app closes.
+        return new Promise<void>((_, reject) => {
+          this.shutdown.addEventListener('abort', () => {
+            seen.push(String(this.shutdown.reason));
+            reject(new Error('closed while waiting for the broker'));
+          });
+        });
+      }
+    }
+    @Module({ providers: [WaitsForBroker] })
+    class M {}
+    const app = await Bunavel.create(M);
+    expect(app.get(SHUTDOWN_SIGNAL).aborted).toBe(false);
+    const init = app.init();
+    await Bun.sleep(10);
+    await app.close('SIGTERM'); // returns: shutdown doesn't wait forever for init()
+    await expect(init).rejects.toThrow('closed while waiting for the broker');
+    expect(seen).toEqual(['SIGTERM']);
+    expect(app.get(SHUTDOWN_SIGNAL).aborted).toBe(true);
   });
 
   test('an upgrade that completes after shutdown starts gets neither connect nor disconnect hooks', async () => {

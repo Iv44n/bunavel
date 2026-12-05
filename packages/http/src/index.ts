@@ -1,6 +1,6 @@
 import '@bunavel/core';
 
-export { Bunavel, Application } from './app';
+export { Bunavel, Application, SHUTDOWN_SIGNAL } from './app';
 export type {
   OnModuleInit,
   OnApplicationBootstrap,

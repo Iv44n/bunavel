@@ -1,4 +1,4 @@
-export { Inngest } from './client';
+export { Inngest, InngestEventValidationError } from './client';
 export type {
   InngestClientOptions,
   InngestContext,
@@ -12,6 +12,7 @@ export { InngestFunction } from './decorators';
 export type { InngestFunctionConfig } from './decorators';
 export { InngestModule, InngestRegistry, INNGEST_OPTIONS } from './inngest.module';
 export type { InngestModuleOptions } from './inngest.module';
+export type { InngestConnectOptions } from './connect';
 // The SDK's trigger and error helpers, so apps need one import.
 export {
   cron,

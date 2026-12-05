@@ -18,6 +18,7 @@
     "./throttler": "./src/throttler.ts",
     "./events": "./src/events.ts",
     "./inngest": "./src/inngest.ts",
+    "./inngest/testing": "./src/inngest-testing.ts",
     "./queue": "./src/queue.ts",
     "./mail": "./src/mail.ts",
     "./testing": "./src/testing.ts"
