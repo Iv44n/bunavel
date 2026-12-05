@@ -26,7 +26,9 @@ export class ScheduleExplorer {
       for (const instance of mod.instances()) {
         if (typeof instance !== 'object' || instance === null || seen.has(instance)) continue;
         seen.add(instance);
-        const ctor = instance.constructor;
+        const ctor: unknown = instance.constructor;
+        // A useValue object may have no constructor (Object.create(null)).
+        if (typeof ctor !== 'function') continue;
         for (const def of getScheduled(ctor)) {
           const method = (instance as Record<string | symbol, unknown>)[def.key];
           if (typeof method !== 'function') continue;

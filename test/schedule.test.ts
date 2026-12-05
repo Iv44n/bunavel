@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { Bunavel, Module, inject, type Application } from 'bunavel';
+import { Bunavel, InjectionToken, Module, inject, type Application } from 'bunavel';
 import {
   Cron,
   Interval,
@@ -191,6 +191,21 @@ describe('decorated jobs', () => {
     const app = await start(Root);
     await sleep(40);
     expect(app.get(Inner).hits).toBeGreaterThanOrEqual(1);
+  });
+
+  test('a useValue provider without a constructor is skipped', async () => {
+    class Job {
+      @Interval(1000, { name: 'still-found' })
+      run() {}
+    }
+    @Module({
+      imports: [ScheduleModule.forRoot()],
+      providers: [Job, { provide: new InjectionToken<object>('V'), useValue: Object.create(null) }],
+    })
+    class M {}
+
+    const app = await start(M);
+    expect(app.get(SchedulerRegistry).has('still-found')).toBe(true);
   });
 });
 

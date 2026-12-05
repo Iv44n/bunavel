@@ -524,14 +524,17 @@ export class RedisPubSubExplorer {
       for (const instance of mod.instances()) {
         if (typeof instance !== 'object' || instance === null || seen.has(instance)) continue;
         seen.add(instance);
-        for (const def of getListeners(instance.constructor)) {
+        const ctor: unknown = instance.constructor;
+        // A useValue object may have no constructor (Object.create(null)).
+        if (typeof ctor !== 'function') continue;
+        for (const def of getListeners(ctor)) {
           const method = (instance as Record<string | symbol, unknown>)[def.key];
           if (typeof method !== 'function') continue;
           const name = def.options.connection;
           const pubsub = this.moduleRef.get(pubsubTokenFor(name), { optional: true });
           if (!pubsub)
             throw new Error(
-              `@OnRedisMessage on ${instance.constructor.name}.${String(def.key)}: ` +
+              `@OnRedisMessage on ${ctor.name}.${String(def.key)}: ` +
                 (name
                   ? `no Redis connection named "${name}". Register it with RedisModule.forRoot({ name }).`
                   : 'no default Redis connection. Register it with RedisModule.forRoot().'),

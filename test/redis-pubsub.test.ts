@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { RedisClient } from 'bun';
 import { connect, createServer, type Socket } from 'node:net';
-import { Bunavel, Injectable, Module, Scope, inject, type Application } from 'bunavel';
+import {
+  Bunavel,
+  Injectable,
+  InjectionToken,
+  Module,
+  Scope,
+  inject,
+  type Application,
+} from 'bunavel';
 import { OnRedisMessage, Redis, RedisModule, RedisPubSub, type PubSubLogger } from 'bunavel/redis';
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
@@ -591,6 +599,30 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
     await svc.main.publish(ch, 'cross');
     await until(() => got.length === 1);
     expect(svc.main.connected).toBe(false);
+  });
+
+  test('@OnRedisMessage discovery skips a useValue provider without a constructor', async () => {
+    const ch = unique();
+    class Listener {
+      seen: string[] = [];
+      @OnRedisMessage(ch)
+      on(message: string) {
+        this.seen.push(message);
+      }
+    }
+    @Module({
+      imports: [RedisModule.forRoot(REDIS_URL!)],
+      providers: [
+        Listener,
+        { provide: new InjectionToken<object>('V'), useValue: Object.create(null) },
+      ],
+    })
+    class M {}
+    const app = await Bunavel.create(M);
+    apps.push(app);
+    await app.init();
+    await app.get(RedisPubSub).publish(ch, 'hi');
+    await until(() => app.get(Listener).seen.length === 1);
   });
 
   test('@OnRedisMessage subscribes methods at bootstrap and stops on shutdown', async () => {
