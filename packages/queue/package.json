@@ -1,0 +1,20 @@
+{
+  "name": "@bunavel/queue",
+  "version": "0.0.1",
+  "description": "Background jobs for bunavel on BullMQ: QueueModule, @Processor, typed jobs, job schedulers, on Bun's native Redis client.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "bullmq": "^6.7.12",
+    "ioredis": "^6.1.1"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^"
+  }
+}

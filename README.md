@@ -595,6 +595,111 @@ await inject(Inngest).send({ name: 'shop/order.placed', data: { orderId: 'o_1' }
 - **Local development.** Run the dev server and point it at the app: `bunx inngest-cli@latest dev -u http://localhost:3000/api/inngest`, or `docker run -p 8288:8288 inngest/inngest inngest dev -u http://host.docker.internal:3000/api/inngest`. Start the app with `INNGEST_DEV=1` (or `isDev: true`), since the SDK defaults to cloud mode. The dev UI is at http://localhost:8288.
 - **Production.** Set `INNGEST_SIGNING_KEY` and `INNGEST_EVENT_KEY` from the Inngest dashboard (plus `INNGEST_SIGNING_KEY_FALLBACK` while rotating keys). The client reads them from the environment; `signingKey` and `eventKey` options also work. In cloud mode, every request to the route (runs, introspection and syncs) must carry Inngest's signature, and unsigned ones get a 401. The SDK on its own accepts unsigned syncs and registers the URL built from the request's `Host` header, so anyone could point Inngest at another host. bunavel turns that off unless you set `serve: { enableUnauthedSync: true }` or `INNGEST_ENABLE_UNAUTHED_SYNC=true` (or `1`; any other value, empty included, leaves it off). After a deploy, sync the app from the Inngest dashboard or with its REST API (`POST /v2/apps/{appId}/syncs`): Inngest then calls the route, and the SDK accepts signed syncs. If a sync gets a 401, check that `INNGEST_SIGNING_KEY` is the key of the environment you're syncing to before reaching for `enableUnauthedSync`. Set `serve: { serveOrigin: 'https://api.example.com' }` (or `INNGEST_SERVE_ORIGIN`) so the URL Inngest is given comes from your config, not the `Host` header, with the right scheme behind a proxy that terminates TLS; add `servePath` if the proxy changes the path.
 
+## Queues
+
+`bunavel/queue` follows `@nestjs/bullmq` on BullMQ 6: `forRoot`, `registerQueue`, `@Processor`, `@OnWorkerEvent`, `@QueueEventsListener`, `JOB_REF`. It supports BullMQ only, not the legacy Bull package. On top of that, jobs are typed by name and validated with Standard Schema, and `@Scheduled` runs a method once per tick across every instance.
+
+```ts
+export const AudioQueue = defineQueue('audio', {
+  transcode: z.object({ file: z.string(), bitrate: z.number().default(128) }),
+  thumbnail: z.object({ at: z.number() }),
+});
+
+@Module({
+  imports: [
+    QueueModule.forRoot({ connection: process.env.REDIS_URL, defaultJobOptions: { attempts: 3 } }),
+    QueueModule.registerQueue(AudioQueue), // or { name: 'email' } for an untyped queue
+  ],
+  providers: [Uploads, AudioConsumer, AudioEvents, Reports],
+})
+class AppModule {}
+
+class Uploads {
+  private readonly audio = inject(queueToken(AudioQueue)); // the BullMQ Queue, typed
+
+  done(file: string) {
+    return this.audio.add('transcode', { file }, { delay: 1000 }); // name and data are typechecked
+  }
+}
+
+@Processor(AudioQueue, { concurrency: 4 }) // any BullMQ WorkerOptions
+class AudioConsumer {
+  @Process('transcode')
+  transcode(job: JobOf<typeof AudioQueue, 'transcode'>) {
+    return encode(job.data.file, job.data.bitrate); // validated: bitrate defaulted to 128
+  }
+
+  process(job: Job) {} // optional: jobs whose name has no @Process method
+
+  @OnWorkerEvent('failed')
+  onFailed(job: Job | undefined, error: Error) {}
+}
+
+@QueueEventsListener(AudioQueue) // events from every process, through Redis
+class AudioEvents {
+  @OnQueueEvent('completed')
+  onCompleted({ jobId, returnvalue }: { jobId: string; returnvalue: unknown }) {}
+}
+
+class Reports {
+  @Scheduled('0 3 * * *', { tz: 'UTC' }) // or { every: 60_000 }
+  nightly(job: Job) {}
+}
+```
+
+- **Config.** `forRoot({ connection, prefix, defaultJobOptions, client })` takes a URL or RedisModule-style options (`{ url, tls, connectionTimeout, ... }`, defaulting to `REDIS_URL` / `VALKEY_URL`). `forRoot({ configKey: 'other', ... })` names a second config, and queues choose it with `registerQueue({ name, configKey })`. `forRootAsync({ configKey?, imports, inject, useFactory })` follows the other modules' async convention. `backendFactory` (e.g. BullMQ's `createPostgresBackend`) is passed through, along with its `connection`. By default each queue's connection is checked at boot, so a bad URL fails startup (`verifyConnection`, `healthTimeout`, default 5000 ms). Every component gets its own connections: one per Queue and FlowProducer, two per Worker (BullMQ adds a blocking one), and one per QueueEvents. (Handed a client, BullMQ's QueueEvents leaves it idle and blocks on a duplicate, so QueueModule passes it options instead and no idle connection is opened.) An app with one queue, processor, listener, flow producer and `@Scheduled` method opens 8: those 5, plus the `@Scheduled` queue and its worker's two.
+- **Injection.** `inject(queueToken('email'))` returns the BullMQ `Queue`. `inject(queueToken(AudioQueue))` returns it as a `TypedQueue`, where `add`, `addBulk` and `upsertJobScheduler` only accept the declared names, each with its schema's input type. The typing exists only at compile time: the object is the Queue itself, and `TypedQueue` extends `Queue`, so it can be passed wherever a `Queue` is expected. One hole: a name typed as a union is accepted with either job's data (`q.add(name as 'a' | 'b', dataOfB)` compiles). Registering the same queue from several modules shares one Queue. `registerFlowProducer({ name })` with `inject(flowProducerToken(name))` gives a BullMQ `FlowProducer`. BullMQ's classes and types are re-exported, so `Job` and `Queue` need no separate import.
+- **Validation.** Before calling a handler, the worker validates `job.data` against the job's schema and passes on the schema's output (defaults, coercions). Invalid data fails the job with an `UnrecoverableError`, so it is not retried: `Invalid data for job "thumbnail" (id 7) on queue "audio": at: Invalid input: expected number, received string`. A name the queue doesn't declare is put back instead (see **Deploys**). The producer side is checked only at compile time. In a flow, a child that fails validation leaves its parent in `waiting-children` for good, unless the child is added with `failParentOnFailure: true` (or `ignoreDependencyOnFailure` / `removeDependencyOnFailure`).
+- **Dispatch.** Jobs go to the `@Process(name)` method for their name, else to `process(job)`. With neither, the job is put back for another worker (see **Deploys**), and if none takes it, it fails with an error naming the methods the class has. Handlers get `(job, token, signal)`, and what they return is the job's result. Boot fails, before any worker starts, in these cases: a `@Processor` for a queue that isn't registered, two processors for one queue, a `@Process` name that the queue's schema lacks, or a class with no handler.
+- **Request-scoped processors.** A `@Processor` class that is request-scoped (declared or bubbled) gets a new scope per job. `inject(JOB_REF)` returns the job anywhere in that scope, and injecting it makes the class request-scoped. The scope ends (`onRequestDestroy`) when the job settles, whether it succeeds or fails. Transient processors also get a new instance per job, and so do request-scoped `@Scheduled` classes. `@OnWorkerEvent` and `@QueueEventsListener` need a singleton, so on a scoped class boot fails.
+- **`@Scheduled` vs `@Cron`.** `@Cron` (`bunavel/schedule`) runs in every process: with three instances, a nightly job runs three times. `@Scheduled` upserts a BullMQ job scheduler, keyed `ClassName.method` (or `{ name }`), on an internal queue (`scheduler: { queue: 'bunavel-scheduled', concurrency: 10 }`). Each tick becomes one job that one instance runs. Ticks retry with `jobOptions`, survive restarts and show in the status handler. Patterns take 5 or 6 fields (BullMQ's cron-parser). Without `tz`, they use the local time zone of whichever process computes the next run. At boot, a scheduler is upserted only if its stored settings (pattern or `every`, `tz`, `limit`, `data`, `jobOptions`) changed, so restarts don't reset `limit`'s count or fire `immediately` again; changing only `immediately` is not applied to an existing scheduler. Boot never removes schedulers (see **Deploys**): call `inject(QueueRegistry).pruneSchedulers()` once every instance runs the new code to remove those no method declares, or set `scheduler: { prune: true }` to do it at every boot if versions never overlap. Apps that share a Redis must not share a scheduler queue: give each its own `prefix` or `scheduler: { queue: 'billing-scheduled' }`. Otherwise each app's worker takes the other's ticks and has to put them back.
+- **Deploys.** During a rolling deploy, old and new instances share queues. A job this process can't run (a name its schema or `@Process` methods lack, or a tick for a `@Scheduled` method it doesn't have) is a job from another version, not a bad job. So it is put back, delayed, for a worker that knows it, with a warning on the first put-back. Put-backs don't count as attempts. The bound is a deadline, not a count: the job keeps being put back until `unknownJobs.maxWait` after its first put-back (default 10 minutes), then fails with an `UnrecoverableError`. The delay doubles from `unknownJobs.delay` (default 1000 ms) up to 30 s, so 10 minutes is about 24 put-backs. The first put-back is recorded in the job's log. Failing or reaching a handler closes the window there, so a later put-back (after `job.retry()` or a retryable failure) starts a new one. On a backend that can't store job logs, the bound is instead the number of put-backs the delay schedule fits in `maxWait`, counted from the job's attempt counters (stalls count too). That count never resets, so there a `job.retry()` or a retryable failure after earlier put-backs gets no new ones. A deadline matters because each put-back goes to whichever worker takes it. With 1 new instance among 10 old ones, a job misses the new one on all 25 tries (the first run and 24 put-backs) about 7% of the time (0.9^25). A 31 s budget gave 6 tries and lost about 53%. The real odds are worse, because on an idle queue the worker that put a job back usually takes it again: it is woken when the job is due, while an idle worker checks only every `drainDelay` (5 s). What makes it safe is the deadline: once every old instance has stopped, the next put-back reaches a new one. So deploy workers before producers, and set `maxWait` above your longest deploy. Invalid data for a known name is a bug, so it fails at once. `unknownJobs: { maxWait: 0 }` fails unknown jobs at once too. Boot never prunes job schedulers, because an old instance would remove the new version's schedulers and the new one would remove the old one's on every boot. Ticks for a method an instance lacks are put back the same way.
+- **Lifecycle.** Workers, listeners and schedulers start in `onApplicationBootstrap`, after every module has initialized (`app.listen()` or `app.init()`). `forRoot({ manualRegistration: true })` defers that until you call `inject(QueueRegistry).register()`. On `app.close()` (or `enableShutdownHooks()`), each worker stops taking jobs and waits up to `shutdownTimeout` (default 30 s) for its active ones. That happens in `beforeApplicationShutdown`, while other modules' connections are still open. The QueueEvents listeners close next. Queues, flow producers and every connection close in `onApplicationShutdown`. A worker waits for every job it has fetched, including one whose handler hasn't started yet. If nothing is running and the worker still hasn't closed after 2 s, Redis is taken to be unreachable and its connections are dropped, so `close()` returns promptly. A job cut off by `shutdownTimeout` is logged. When its handler finishes, the worker's connections are closed again, so nothing keeps the process alive. A `register()` that fails is rolled back, so it can be called again.
+- **Delivery is at least once.** A job can run more than once. A worker that crashes, loses Redis mid-job or is cut off by `shutdownTimeout` leaves the job active. When its lock expires (`lockDuration`, checked every `stalledInterval`; default 30 s each), another worker finds it stalled and runs it again, up to `maxStalledCount` times. Write handlers to be idempotent, or pass `jobId` to deduplicate adds. QueueEvents are best effort: a listener reads from the moment it starts (`$`), and events trimmed from the stream are gone.
+- **Status.** `app.mount('/admin/queues', app.get(QueueStatus).fetch)` serves JSON for every queue: counts per state, `paused`, and the most recent failures (`id`, `name`, `failedReason`, `attemptsMade`, timestamps, but no job data). `?queue=audio,email` filters (404 for an unknown queue), and `?failed=20` sets how many failures to return (0 to 100, default 10). Mounts skip guards, so protect the path with path middleware, or call `inject(QueueStatus).summary()` from a guarded controller instead. For a UI, mount bull-board yourself through its Hono adapter. It isn't a dependency here, and this sketch hasn't been tested:
+
+  ```ts
+  const board = new HonoAdapter(serveStatic).setBasePath('/admin/board'); // @bull-board/hono, hono/bun
+  createBullBoard({
+    queues: app
+      .get(QueueRegistry)
+      .queues()
+      .map((q) => new BullMQAdapter(q)),
+    serverAdapter: board,
+  });
+  app.mount('/admin/board', new Hono().route('/admin/board', board.registerPlugin()).fetch);
+  ```
+
+- **Sandboxed processors** work on Bun 1.4.5, both as child processes and with `useWorkerThreads: true`. That includes a `.ts` processor file and a processor that crashes, which fails only its own job. They run outside the DI container, so `@Processor` doesn't create them. Construct BullMQ's `Worker` with a file path yourself, and close it on shutdown:
+
+  ```ts
+  new Worker('audio', join(import.meta.dir, 'transcode.ts'), {
+    connection: { url },
+    useWorkerThreads: true,
+  });
+  ```
+
+### Redis clients
+
+BullMQ can run on Bun's native `RedisClient` (through `createBunRedisClient`) or on ioredis. bunavel uses Bun's client wherever it passed the probes below and falls back to ioredis per component. The probes ran on Bun 1.4.5, BullMQ 6.7.12 and Redis 7.2, with plain BullMQ, killing connections with `CLIENT KILL` and restarting Redis with AOF on:
+
+| Probe                                                                | Bun client                                                                              | ioredis                           |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------- |
+| Worker: `CLIENT KILL` while busy (200–310 jobs)                      | pass: none lost; 0–3 jobs in flight lost their lock and waited for stall recovery       | pass: same                        |
+| Worker: `CLIENT KILL` while it starts up (1–2 ms after `new Worker`) | **fail**: hangs for good, `running` but never fetches (5 of 6 runs)                     | pass (every run)                  |
+| Worker: Redis restart, 1.5 s and 12 s down (210 jobs)                | pass: resumed about 1.1 s after Redis was back                                          | pass: resumed after 0.2–0.5 s     |
+| Stalled job (worker process `SIGKILL`ed mid-job)                     | pass: `stalled`, then completed by another worker                                       | pass                              |
+| QueueEvents after a dropped connection                               | **degraded**: no events for 5 s; events in that gap are lost if none had arrived before | pass: back within about 70–250 ms |
+| Queue / FlowProducer: drop during startup                            | pass: one flow `add()` rejected `Connection closed` (retryable), never hangs            | pass                              |
+| FlowProducer parent and children, `getChildrenValues()`              | pass                                                                                    | pass                              |
+| Job schedulers, `every` and `pattern`, two instances                 | pass: one scheduler each, every tick ran once                                           | pass                              |
+| `close()` with active jobs, and `close(true)`                        | pass: waits for them, or returns at once leaving them active                            | pass                              |
+| Sandboxed: child process and worker threads, `.ts` file              | pass                                                                                    | pass                              |
+
+- **Defaults.** Queues and flow producers use Bun's client. Workers (including the `@Scheduled` worker) and QueueEvents use ioredis. `forRoot({ client: 'bun' | 'ioredis' })` sets one driver for a whole config, and `registerQueue({ client })`, `@Processor(q, { client })` and `@QueueEventsListener(q, { client })` override it per component.
+- **Why ioredis is a dependency** (not an optional peer): two of the four components need it by default, so an optional peer would make the defaults fail on a fresh install. It is pure JS. Apps that set `client: 'bun'` everywhere never open an ioredis connection.
+- **Bun client caveats** (with `client: 'bun'`). A worker can hang if its connection drops while it starts. QueueEvents go blind for 5 s after every disconnect: Bun rejects the pending `XREAD`, and BullMQ waits 5 s before reading again. `idleTimeout` can't be set, because Bun never reconnects after it fires and BullMQ's blocking reads would stop. Cluster and Sentinel aren't supported by Bun's client.
+
 ## Packages
 
 | Package              | What it is                                                                                                                                                                                                                                                                 |
@@ -611,8 +716,9 @@ await inject(Inngest).send({ name: 'shop/order.placed', data: { orderId: 'o_1' }
 | `@bunavel/throttler` | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                                                           |
 | `@bunavel/events`    | `EventsModule`, `EventEmitter` and `@OnEvent`: in-process events with wildcards and typed payloads                                                                                                                                                                         |
 | `@bunavel/inngest`   | `InngestModule`, `@InngestFunction` on providers, typed events; the SDK's serve handler mounted on the app                                                                                                                                                                 |
+| `@bunavel/queue`     | `QueueModule`, `@Processor`, typed jobs, `@Scheduled` job schedulers and a status handler on BullMQ (Bun's Redis client and ioredis)                                                                                                                                       |
 
-Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi` and `@bunavel/inngest` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK). The tests in `test/` import public package names only, so they double as a check that the exports work.
+Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi` and `@bunavel/inngest` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK; `@bunavel/queue` also on `bullmq` and `ioredis`, and only its subpath `bunavel/queue` loads them, not the root `bunavel` import). The tests in `test/` import public package names only, so they double as a check that the exports work.
 
 ```bash
 bun test            # behaviour + DI tests
