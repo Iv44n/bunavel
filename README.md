@@ -75,7 +75,7 @@ admin() {}
 
 - **Plain roles, like Nest's `@Roles` recipe.** `@Roles('admin')` (several mean any of them; stack two to require both) reads the user your auth resolved: Better Auth's admin plugin `user.role`, comma-separated for several, or a `user.roles` array. Pass `AuthModule.forRoot({ roles: (user) => [...] })` for anything else, and register `roles: 'admin' | 'user'` in `Register` to type-check the names. It answers 401 without a user and 403 without the role. On a class and a method, both apply; in Nest's recipe the method's replaces the class's. Use `@HasPermission` for organization roles, and `@Can` for rules about a specific resource.
 - **Any other scheme.** For JWTs, API keys or anything else, pass `AuthModule.forRoot({ authenticate: (ctx) => user | null })`.
-- **Mounting other handlers.** `app.mount(path, fetch)` (or a `@Mount()` provider) serves any fetch-style handler under a prefix, such as a Hono app or a webhook relay.
+- **Mounting other handlers.** `app.mount(path, fetch)` (or a `@Mount()` provider) serves any fetch-style handler under a prefix, such as a Hono app or a webhook relay. `app.mount(path, fetch, { exact: true })` serves only `path` and `path/`, leaving what's under it to the app.
 
 ### Passwords
 
@@ -141,6 +141,47 @@ app.use(cors); // global: every route, mount and 404
 - Path middleware isn't an authorization boundary. As in Express and Nest, an encoded slash stays inside one segment for excludes and for decisions made at boot (`forRoutes('/files/private/:name')` doesn't cover `/files/private%2Fsecret` on a `'/files/:key'` route, though Bun hands the handler `key = 'private/secret'`); only includes checked per request also try the decoded path. For authorization, use guards (`@UseGuards`, `@Can`): they attach to the handler itself, not to a path pattern.
 - Mounted apps (`@Mount()`, `app.mount()`) have no bunavel handler for a guard to attach to, so path middleware is the only bunavel layer in front of them. Give them their own auth, as you would an Express sub-app inside Nest.
 - **Cost:** middleware is compiled into each route at boot, and synchronous middleware add no promises (about 50 ns each). Apps that only target classes or `'*'` pay nothing else. Once any target is a specific path, routes with a `:param` or wildcard (and mounts) also check per request that the path Bun routed on is the one middleware is matched against (a few hundred ns), and refuse ambiguous ones (leftover `..`, backslashes, a leading `//`) as 404s.
+
+## OpenAPI
+
+`bunavel/openapi` generates an OpenAPI 3.1 document from the compiled routes and the schemas they already validate with, using `@nestjs/swagger`'s decorator names.
+
+```ts
+import {
+  ApiBearerAuth,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+  OpenApiModule,
+} from 'bunavel/openapi';
+
+@Controller('/users')
+@ApiTags('Users') // default tag: the controller name minus 'Controller'
+class UsersController {
+  @Get('/:id', { params: IdParams, query: Fields }) // → path + query parameters
+  @ApiOperation({ summary: 'Find a user', description: '...' }) // deprecated, operationId
+  @ApiOkResponse({ type: User }) // a Standard Schema; isArray, contentType, headers too
+  @ApiNotFoundResponse()
+  find(ctx: Ctx<'/:id', { params: typeof IdParams }>) {}
+}
+
+OpenApiModule.setup(app, {
+  // before listen(): /openapi.json and /docs (Scalar)
+  info: { title: 'Cats', version: '1.0.0' },
+  securitySchemes: { bearer: { type: 'http', scheme: 'bearer' } },
+  security: [{ bearer: [] }], // for routes behind a guard
+  docs: { ui: 'swagger-ui' }, // or false; CDN majors pinned, scriptUrl overrides
+});
+await Bun.write('openapi.json', JSON.stringify(OpenApiModule.createDocument(app, { info })));
+```
+
+- **Schemas to JSON Schema** through [Standard JSON Schema](https://standardschema.dev/json-schema) (`~standard.jsonSchema`, target `draft-2020-12`, OpenAPI 3.1's dialect): zod 4.2+ works without configuration, as should other implementers (ArkType 2.1.28+, Valibot's `toStandardJsonSchema()`), and nothing depends on zod. For other libraries pass `schemaConverter: (schema, { io }) => jsonSchema | undefined`. Requests use a schema's input type and responses its output type. Named schemas (zod's `.meta({ id })`) and recursive ones become `components.schemas` refs; when the output shape differs from the input (zod closes objects and requires defaulted fields) it is named `UserOutput`. A schema that can't be converted (a transform's output, `z.date()`) is documented as any value with a warning; `libraryOptions` is passed through (`{ unrepresentable: 'any' }` for zod).
+- **Paths and parameters.** `:id` becomes `{id}`; a final `*` or `*name` becomes a path parameter (`{wildcard}` / `{name}`) described as the rest of the path. Templates OpenAPI considers equal (`GET /p/:id`, `POST /p/:pid`) share one path with the first route's names. `params`, `query` and `headers` object schemas are listed property by property (`Authorization`, `Accept` and `Content-Type` are left to security and content types, as the spec says; header names match case-insensitively). `@ApiParam`, `@ApiQuery`, `@ApiHeader` and `@ApiBody` describe or add what a schema doesn't (a multipart upload, an unvalidated header).
+- **Operations.** operationIds default to Nest's `Controller_method` (`operationIdFactory` to change it; duplicates get `_2`). `@ApiExcludeEndpoint()` and `@ApiExcludeController()` hide routes. A route with no success response declared gets a plain `200`; routes that validate get a `400` with the validation issues shape, routes behind guards a `403`, and routes with a security requirement a `401` (`errorResponses: false` turns these off).
+- **Security.** The `security` option applies to routes with any guard (global, controller or route) unless they're `@Public()` (which also drops controller-level requirements and the automatic 401/403); open routes stay open, so there is no document-level requirement. `@ApiBearerAuth()`, `@ApiCookieAuth()` and `@ApiSecurity(name, scopes)` declare a route's requirements explicitly (several are alternatives); `@ApiBearerAuth()` defines its `http` bearer scheme if you didn't.
+- **Not documented:** mounts, static files and WebSocket gateways, whose requests bunavel doesn't see the shape of. Add them by hand with `paths: { ... }` (merged over the generated ones), along with `components`, `servers` and `tags`. The served document and docs page are exact mounts (the path and `path/`; anything under them is still the app's): they never appear in it, `app.use()` middleware (CORS) runs on them, and guards don't. Behind a proxy that adds a prefix, set `docs.specUrl`.
+- The document is built on the first request and cached; `transform(doc)` can edit it first. `app.routeDefinitions()` (from `bunavel`) gives the same compiled-route details (schemas, guards, metadata, kind) to other tools.
 
 ## Serving
 
@@ -233,18 +274,19 @@ class Avatars {
 
 ## Packages
 
-| Package             | What it is                                                                                                                                                                    |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bunavel`           | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule` |
-| `@bunavel/core`     | DI container, modules, metadata (zero dependencies)                                                                                                                           |
-| `@bunavel/http`     | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                     |
-| `@bunavel/sql`      | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                            |
-| `@bunavel/redis`    | `RedisModule` and `CacheModule` on `Bun.redis`                                                                                                                                |
-| `@bunavel/storage`  | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                             |
-| `@bunavel/config`   | Typed config validated with Standard Schema                                                                                                                                   |
-| `@bunavel/schedule` | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                |
+| Package             | What it is                                                                                                                                                                                                       |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bunavel`           | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi` |
+| `@bunavel/core`     | DI container, modules, metadata (zero dependencies)                                                                                                                                                              |
+| `@bunavel/http`     | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                        |
+| `@bunavel/sql`      | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                               |
+| `@bunavel/redis`    | `RedisModule` and `CacheModule` on `Bun.redis`                                                                                                                                                                   |
+| `@bunavel/storage`  | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                |
+| `@bunavel/config`   | Typed config validated with Standard Schema                                                                                                                                                                      |
+| `@bunavel/schedule` | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                   |
+| `@bunavel/openapi`  | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                 |
 
-Every package depends only on `@bunavel/core`. The tests in `test/` import public package names only, so they double as a check that the exports work.
+Every package depends only on `@bunavel/core` (`@bunavel/auth` and `@bunavel/openapi` also on `@bunavel/http`). The tests in `test/` import public package names only, so they double as a check that the exports work.
 
 ```bash
 bun test            # behaviour + DI tests

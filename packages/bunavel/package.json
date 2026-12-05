@@ -13,13 +13,15 @@
     "./config": "./src/config.ts",
     "./schedule": "./src/schedule.ts",
     "./auth": "./src/auth.ts",
-    "./auth/better-auth": "./src/better-auth.ts"
+    "./auth/better-auth": "./src/better-auth.ts",
+    "./openapi": "./src/openapi.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
     "@bunavel/config": "workspace:*",
     "@bunavel/core": "workspace:*",
     "@bunavel/http": "workspace:*",
+    "@bunavel/openapi": "workspace:*",
     "@bunavel/redis": "workspace:*",
     "@bunavel/schedule": "workspace:*",
     "@bunavel/sql": "workspace:*",

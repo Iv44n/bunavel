@@ -40,6 +40,7 @@
         "@bunavel/config": "workspace:*",
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
+        "@bunavel/openapi": "workspace:*",
         "@bunavel/redis": "workspace:*",
         "@bunavel/schedule": "workspace:*",
         "@bunavel/sql": "workspace:*",
@@ -68,6 +69,18 @@
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
+      },
+    },
+    "packages/openapi": {
+      "name": "@bunavel/openapi",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
       },
     },
     "packages/redis": {
@@ -137,6 +150,8 @@
     "@bunavel/core": ["@bunavel/core@workspace:packages/core"],
 
     "@bunavel/http": ["@bunavel/http@workspace:packages/http"],
+
+    "@bunavel/openapi": ["@bunavel/openapi@workspace:packages/openapi"],
 
     "@bunavel/redis": ["@bunavel/redis@workspace:packages/redis"],
 

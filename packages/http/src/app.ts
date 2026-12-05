@@ -43,7 +43,14 @@ import {
   type EnhancerDef,
   type Mountable,
 } from './http/decorators';
-import type { CanActivate, Enhancer, ExceptionFilter, HttpMethod, Interceptor } from './http/types';
+import type {
+  CanActivate,
+  Enhancer,
+  ExceptionFilter,
+  HttpMethod,
+  Interceptor,
+  RouteSchemas,
+} from './http/types';
 import type { SocketData } from './ws/client';
 import {
   getGateway,
@@ -109,6 +116,28 @@ export interface RouteEntry {
   handler: string;
 }
 
+/**
+ * A compiled route with the details tools need, such as OpenAPI generation (see
+ * `routeDefinitions()`). `routeList()` is the printable summary of the same routes.
+ */
+export interface RouteDefinition {
+  kind: 'controller' | 'gateway' | 'mount' | 'static';
+  method: HttpMethod | '*';
+  path: string;
+  /** The controller, gateway or @Mount() class; undefined for app.mount() and static files. */
+  controller: Function | undefined;
+  handler: string;
+  /** Validation schemas declared on the route (controllers only). */
+  schemas: RouteSchemas | undefined;
+  /** Every guard that runs on the route, resolved: global, then class, then method. */
+  guards: readonly CanActivate[];
+  /** SetMetadata() values, class then method (what guards read from ctx.route.metadata). */
+  metadata: ReadonlyMap<unknown, unknown>;
+}
+
+const NO_GUARDS: readonly CanActivate[] = [];
+const NO_METADATA: ReadonlyMap<unknown, unknown> = new Map();
+
 function joinPath(...parts: string[]): string {
   const joined = parts
     .flatMap((p) => p.split('/'))
@@ -131,6 +160,7 @@ export class Application {
   private routeTable: Routes | undefined;
   private router: Router | undefined;
   private readonly entries: RouteEntry[] = [];
+  private readonly definitions: RouteDefinition[] = [];
   private readonly mounts: MountDef[] = [];
   private readonly statics: StaticDef[] = [];
   private readonly htmlPages: HtmlDef[] = [];
@@ -189,11 +219,13 @@ export class Application {
    * Serve every method under `path` (and `path/*`) with a fetch-style handler:
    * Better Auth's `auth.handler`, a Hono app's `app.fetch`, etc. Call before
    * listen()/init(). Mounted handlers bypass guards, interceptors and filters.
+   * `{ exact: true }` serves only `path` and `path/`, leaving what's under it to the app
+   * (other routes, static files, the 404).
    */
-  mount(path: string, fetch: Mountable['fetch']): this {
+  mount(path: string, fetch: Mountable['fetch'], options?: { exact?: boolean }): this {
     if (this.routeTable)
       throw new Error(`mount('${path}') must be called before listen(), init() or handle()`);
-    this.mounts.push({ path, fetch, owner: 'mount' });
+    this.mounts.push({ path, fetch, owner: 'mount', exact: options?.exact === true });
     return this;
   }
 
@@ -324,6 +356,30 @@ export class Application {
     return this.entries;
   }
 
+  /** Every compiled route with its schemas, guards and metadata (compiles routes if needed). */
+  routeDefinitions(): readonly RouteDefinition[] {
+    this.routes();
+    return this.definitions;
+  }
+
+  /** Records a compiled route in routeList() and routeDefinitions(). */
+  private record(
+    entry: RouteEntry,
+    detail: Pick<RouteDefinition, 'kind'> & Partial<RouteDefinition>,
+  ): void {
+    this.entries.push(entry);
+    this.definitions.push({
+      method: entry.method,
+      path: entry.path,
+      handler: entry.handler,
+      controller: undefined,
+      schemas: undefined,
+      guards: NO_GUARDS,
+      metadata: NO_METADATA,
+      ...detail,
+    });
+  }
+
   /**
    * Compile routes, run onModuleInit for enhancers created during compilation,
    * then onApplicationBootstrap. Idempotent. listen() calls it; call it directly
@@ -436,6 +492,7 @@ export class Application {
   private compile(): Routes {
     // Start clean so a retry after a failed compile can't duplicate entries.
     this.entries.length = 0;
+    this.definitions.length = 0;
     this.gateways.length = 0;
     const routes: Routes = {};
     this.fallbackErrors = undefined;
@@ -667,7 +724,10 @@ export class Application {
             "Give the static files a prefix, e.g. { prefix: '/assets' }",
         );
       }
-      this.entries.push({ method: 'GET', path: '/*', controller: 'static', handler: d.dir });
+      this.record(
+        { method: 'GET', path: '/*', controller: 'static', handler: d.dir },
+        { kind: 'static' },
+      );
       return;
     }
     // A broader GET wildcard ('/api/*' over '/api/files') would never see misses under the
@@ -715,7 +775,10 @@ export class Application {
         false,
       ) ?? ((req, server) => serve(req).then((res) => res ?? this.notFoundRoute(req, server)));
     slot.GET = slot.HEAD = handler;
-    this.entries.push({ method: 'GET', path: d.key, controller: 'static', handler: d.dir });
+    this.record(
+      { method: 'GET', path: d.key, controller: 'static', handler: d.dir },
+      { kind: 'static' },
+    );
     // The bare prefix redirects to the directory, as a subdirectory does.
     const bare = (routes[d.prefix] ??= {});
     if (!bare.GET && !bare.HEAD) {
@@ -961,7 +1024,14 @@ export class Application {
     const controller = m.controller ?? m.fetch;
     // The mounted handler owns its own errors; middleware errors go through global filters.
     const methods: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
-    for (const path of base === '' ? ['/', '/*'] : [base, `${base}/*`]) {
+    const paths = m.exact
+      ? base === ''
+        ? ['/']
+        : [base, `${base}/`]
+      : base === ''
+        ? ['/', '/*']
+        : [base, `${base}/*`];
+    for (const path of paths) {
       const slot = (routes[path] ??= {});
       for (const method of methods) {
         if (slot[method])
@@ -977,7 +1047,10 @@ export class Application {
             true,
           ) ?? plain;
       }
-      this.entries.push({ method: '*', path, controller: m.owner, handler: 'fetch' });
+      this.record(
+        { method: '*', path, controller: m.owner, handler: 'fetch' },
+        { kind: 'mount', controller: m.controller },
+      );
     }
   }
 
@@ -1014,6 +1087,7 @@ export class Application {
       ...resolve<ExceptionFilter>(classItems('filter')),
       ...resolve<ExceptionFilter>(this.globalFilters),
     ];
+    const metadata = new Map(classItems('metadata') as Array<[unknown, unknown]>);
 
     // The upgrade is an ordinary GET route, so guards (auth, rate limits) run on
     // the upgrade request and can reject with a normal HTTP error response.
@@ -1023,7 +1097,7 @@ export class Application {
         handler: 'upgrade',
         method: 'GET',
         path,
-        metadata: new Map(classItems('metadata') as Array<[unknown, unknown]>),
+        metadata,
       },
       handler: (ctx) => {
         // Browsers don't apply the same-origin policy to WebSocket handshakes: check Origin
@@ -1050,7 +1124,10 @@ export class Application {
     if (slot.GET)
       throw new Error(`Gateway ${gatewayClass.name} conflicts with an existing GET ${path} route`);
     slot.GET = handler;
-    this.entries.push({ method: 'GET', path, controller: gatewayClass.name, handler: 'websocket' });
+    this.record(
+      { method: 'GET', path, controller: gatewayClass.name, handler: 'websocket' },
+      { kind: 'gateway', controller: gatewayClass, guards, metadata },
+    );
   }
 
   private compileController(mod: ModuleRef, controllerClass: Class, routes: Routes): void {
@@ -1095,6 +1172,11 @@ export class Application {
         ...pick(methodDefs, 'metadata'),
       ] as Array<[unknown, unknown]>);
 
+      const guards = [
+        ...globalGuards,
+        ...resolve<CanActivate>(pick(classDefs, 'guard')),
+        ...resolve<CanActivate>(pick(methodDefs, 'guard')),
+      ];
       const handler = compileRoute({
         info: {
           controller: controllerClass,
@@ -1105,11 +1187,7 @@ export class Application {
         },
         handler: method.bind(instance) as (ctx: Context) => unknown,
         schemas: def.schemas,
-        guards: [
-          ...globalGuards,
-          ...resolve<CanActivate>(pick(classDefs, 'guard')),
-          ...resolve<CanActivate>(pick(methodDefs, 'guard')),
-        ],
+        guards,
         interceptors: [
           ...globalInterceptors,
           ...resolve<Interceptor>(pick(classDefs, 'interceptor')),
@@ -1137,12 +1215,15 @@ export class Application {
           `Duplicate route ${def.method} ${path} (in ${controllerClass.name}.${String(def.key)})`,
         );
       slot[def.method] = handler;
-      this.entries.push({
-        method: def.method,
-        path,
-        controller: controllerClass.name,
-        handler: String(def.key),
-      });
+      this.record(
+        {
+          method: def.method,
+          path,
+          controller: controllerClass.name,
+          handler: String(def.key),
+        },
+        { kind: 'controller', controller: controllerClass, schemas: def.schemas, guards, metadata },
+      );
     }
   }
 }
@@ -1150,7 +1231,14 @@ export class Application {
 const notFound = () => Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 });
 
 type HtmlRoute = { bundle: HTMLBundle; inProcess: BunHandler };
-type MountDef = { path: string; fetch: Mountable['fetch']; owner: string; controller?: Function };
+type MountDef = {
+  path: string;
+  fetch: Mountable['fetch'];
+  owner: string;
+  controller?: Function;
+  /** Only the path itself (and path/), not what's under it. */
+  exact?: boolean;
+};
 type MiddlewarePlan = {
   global: MiddlewareFunction[];
   groups: ResolvedGroup[];

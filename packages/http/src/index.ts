@@ -9,6 +9,7 @@ export type {
   OnApplicationShutdown,
   ListenOptions,
   RouteEntry,
+  RouteDefinition,
 } from './app';
 export { Context } from './http/context';
 export type { RouteInfo, Register, User } from './http/context';
