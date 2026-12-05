@@ -14,6 +14,7 @@ export { Context } from './http/context';
 export type { RouteInfo, Register, User } from './http/context';
 export * from './http/decorators';
 export type { Routes } from './http/router';
+export type { StaticAssetsOptions } from './http/static';
 export { MiddlewareConsumer } from './http/middleware';
 export type {
   Middleware,

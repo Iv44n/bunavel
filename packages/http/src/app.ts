@@ -30,6 +30,7 @@ import {
   type RouteTarget,
 } from './http/middleware';
 import { decodeParam, Router, type Routes } from './http/router';
+import { serveStatic, staticDef, type StaticAssetsOptions, type StaticDef } from './http/static';
 import { Context, type RouteInfo } from './http/context';
 import {
   getControllerPrefix,
@@ -119,6 +120,9 @@ export class Application {
   private router: Router | undefined;
   private readonly entries: RouteEntry[] = [];
   private readonly mounts: MountDef[] = [];
+  private readonly statics: StaticDef[] = [];
+  /** The 404 handler's last step: root-prefix static files, then the JSON 404. */
+  private notFoundLast: (ctx: Context) => Response | Promise<Response> = notFound;
   private readonly gateways: CompiledGateway[] = [];
   private ws: WebSocketRuntime | undefined;
   private initializing: Promise<void> | undefined;
@@ -175,6 +179,31 @@ export class Application {
     if (this.routeTable)
       throw new Error(`mount('${path}') must be called before listen(), init() or handle()`);
     this.mounts.push({ path, fetch, owner: 'mount' });
+    return this;
+  }
+
+  /**
+   * Serve a directory's files under a URL prefix (Nest's `app.useStaticAssets()`): GET and
+   * HEAD, Content-Type from the extension, Last-Modified and ETag with 304s, Range requests,
+   * `index.html` for directories. Non-canonical paths ('..', '%2F'), dotfiles and symlinks
+   * out of `dir` are refused. Middleware runs as on any route; guards and filters don't.
+   * Routes and controllers take precedence; with the default root prefix, files are served
+   * for GETs no route claims, before the 404.
+   *
+   *   app.useStaticAssets('./public', { prefix: '/static' });
+   */
+  useStaticAssets(dir: string, options?: StaticAssetsOptions): this {
+    if (this.routeTable)
+      throw new Error(
+        `useStaticAssets('${dir}') must be called before listen(), init() or handle()`,
+      );
+    const def = staticDef(dir, options);
+    if (
+      this.statics.some((d) => d.key === def.key && (def.key !== undefined || d.dir === def.dir))
+    ) {
+      throw new Error(`useStaticAssets('${dir}'): '${def.prefix || '/'}' is already served`);
+    }
+    this.statics.push(def);
     return this;
   }
 
@@ -366,6 +395,7 @@ export class Application {
       }
     }
     for (const m of mounts) this.compileMount(m, routes);
+    for (const d of this.statics) this.compileStatic(d, routes);
     for (const g of this.middleware.groups) {
       for (const t of g.include) {
         // A config-disabled mount (path null) legitimately has no routes.
@@ -458,8 +488,10 @@ export class Application {
     for (const g of this.middleware.groups) {
       const include = g.include.map((t) => [t, decide(t, shape)] as const);
       // Hits: real route definitions, plus targets that always apply to 404s (CORS on '*').
+      // (A root-prefix static directory may serve any path, so 'maybe' counts there too.)
+      const anyPath = shape.template !== undefined || this.statics.some((s) => s.key === undefined);
       for (const [t, d] of include) {
-        if (shape.template !== undefined ? d !== 'never' : d === 'always') g.hits.add(t);
+        if (anyPath ? d !== 'never' : d === 'always') g.hits.add(t);
       }
       if (include.every(([, d]) => d === 'never')) continue;
       const exclude = g.exclude.map((t) => [t, decide(t, shape)] as const);
@@ -541,11 +573,116 @@ export class Application {
   }
 
   /**
+   * A useStaticAssets() prefix: GET and HEAD under it, wrapped in the planned middleware
+   * like any route (other methods and missing files get the normal 404 handling).
+   */
+  private compileStatic(d: StaticDef, routes: Routes): void {
+    if (d.key === undefined) {
+      // Root files are served by the 404 handler, which a GET '/*' route or root mount
+      // would never reach.
+      const shadows = Object.entries(routes).filter(
+        ([key, slot]) => /^\/\*\w*$/.test(key) && (slot.GET || slot.HEAD),
+      );
+      for (const [key, slot] of Object.entries(routes)) {
+        if (/^\/:\w+$/.test(key) && (slot.GET || slot.HEAD)) {
+          console.warn(
+            `[bunavel] useStaticAssets('${d.dir}'): GET '${key}' answers every top-level path, so top-level files are never served`,
+          );
+        }
+      }
+      if (shadows.length > 0) {
+        throw new Error(
+          `useStaticAssets('${d.dir}'): a GET '/*' route (or a root mount) would shadow every file. ` +
+            "Give the static files a prefix, e.g. { prefix: '/assets' }",
+        );
+      }
+      this.entries.push({ method: 'GET', path: '/*', controller: 'static', handler: d.dir });
+      return;
+    }
+    // A broader GET wildcard ('/api/*' over '/api/files') would never see misses under the
+    // prefix: Bun prefers the longer static route.
+    for (const [key, s] of Object.entries(routes)) {
+      const base = key.replace(/\/\*\w*$/, '');
+      // '/*' itself is fine (Bun prefers the longer '/assets/*'), as are other static dirs.
+      const own = this.statics.some((o) => o.key === key);
+      if (
+        base !== key &&
+        base !== '' &&
+        !own &&
+        (s.GET || s.HEAD) &&
+        d.prefix.startsWith(`${base}/`)
+      ) {
+        throw new Error(
+          `useStaticAssets('${d.dir}', { prefix: '${d.prefix}' }) sits under GET '${key}', which ` +
+            'would stop receiving requests there; use a prefix outside it',
+        );
+      }
+    }
+    const slot = (routes[d.key] ??= {});
+    // Only GET and HEAD are claimed: a POST route under the same prefix can coexist.
+    if (slot.GET || slot.HEAD) {
+      throw new Error(`useStaticAssets('${d.dir}'): GET '${d.key}' is already a route`);
+    }
+    const serve = serveStatic(d);
+    const info: RouteInfo = {
+      controller: serveStatic,
+      handler: 'static',
+      method: 'GET',
+      path: d.key,
+      metadata: new Map(),
+    };
+    // A miss falls back like any unmatched GET (root-prefix files, then the 404), with or
+    // without middleware.
+    // Read at request time, so compile order doesn't matter.
+    const last = async (ctx: Context): Promise<Response> =>
+      (await serve(ctx.req)) ?? this.notFoundLast(ctx);
+    const handler: BunHandler =
+      this.withMiddleware(
+        { methods: ['GET', 'HEAD'], template: d.key, controller: undefined },
+        info,
+        last,
+        false,
+      ) ?? ((req, server) => serve(req).then((res) => res ?? this.notFoundRoute(req, server)));
+    slot.GET = slot.HEAD = handler;
+    this.entries.push({ method: 'GET', path: d.key, controller: 'static', handler: d.dir });
+    // The bare prefix redirects to the directory, as a subdirectory does.
+    const bare = (routes[d.prefix] ??= {});
+    if (!bare.GET && !bare.HEAD) {
+      const redirect = (ctx: Context) =>
+        new Response(null, {
+          status: 301,
+          headers: { location: `${d.prefix}/${new URL(ctx.req.url, 'http://localhost').search}` },
+        });
+      const bareInfo: RouteInfo = { ...info, path: d.prefix };
+      bare.GET = bare.HEAD =
+        this.withMiddleware(
+          { methods: ['GET', 'HEAD'], template: d.prefix, controller: undefined },
+          bareInfo,
+          redirect,
+          false,
+        ) ?? ((req, server) => redirect(new Context(req, server, bareInfo)));
+    }
+  }
+
+  /**
    * The 404 handler: app.use() middleware, plus module middleware whose path targets match
    * the request (e.g. a CORS middleware on '*' answers preflights for paths without an
    * OPTIONS route). Class targets never apply: no controller handled the request.
    */
   private compileNotFound(): BunHandler {
+    // A root-prefix useStaticAssets() serves files here, for GETs no route claims.
+    const roots = this.statics.filter((d) => d.key === undefined).map(serveStatic);
+    const last: (ctx: Context) => Response | Promise<Response> =
+      roots.length === 0
+        ? notFound
+        : async (ctx) => {
+            for (const serve of roots) {
+              const res = await serve(ctx.req);
+              if (res) return res;
+            }
+            return notFound();
+          };
+    this.notFoundLast = last;
     const plans = new Map<string, BunHandler>();
     const planFor = (method: string): BunHandler => {
       let plan = plans.get(method);
@@ -558,7 +695,9 @@ export class Application {
           metadata: new Map(),
         };
         const shape: RouteShape = { methods: [method], template: undefined, controller: undefined };
-        plan = this.withMiddleware(shape, info, notFound, false) ?? notFound;
+        plan =
+          this.withMiddleware(shape, info, last, false) ??
+          (last === notFound ? notFound : (req, server) => last(new Context(req, server, info)));
         plans.set(method, plan);
       }
       return plan;
@@ -1052,15 +1191,6 @@ function originPolicy(
   };
 }
 
-/** Normalized `scheme://host[:port]`, or undefined for `null`/garbage (which then never matches). */
-function parseOrigin(value: string): string | undefined {
-  try {
-    const origin = new URL(value).origin;
-    return origin === 'null' ? undefined : origin;
-  } catch {
-    return undefined;
-  }
-}
 function hostOf(url: string): string | null {
   try {
     return new URL(url).host;
@@ -1072,4 +1202,14 @@ function hostOf(url: string): string | null {
 /** A Host header trimmed and lowercased (ports are compared by the caller). */
 function normalizeHost(host: string): string {
   return host.trim().toLowerCase();
+}
+
+/** Normalized `scheme://host[:port]`, or undefined for `null`/garbage (which then never matches). */
+function parseOrigin(value: string): string | undefined {
+  try {
+    const origin = new URL(value).origin;
+    return origin === 'null' ? undefined : origin;
+  } catch {
+    return undefined;
+  }
 }
