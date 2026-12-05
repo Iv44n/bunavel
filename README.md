@@ -77,6 +77,33 @@ admin() {}
 - **Any other scheme.** For JWTs, API keys or anything else, pass `AuthModule.forRoot({ authenticate: (ctx) => user | null })`.
 - **Mounting other handlers.** `app.mount(path, fetch)` (or a `@Mount()` provider) serves any fetch-style handler under a prefix, such as a Hono app or a webhook relay.
 
+### Passwords
+
+`Passwords` hashes with `Bun.password`, which runs on Bun's worker threads and needs no native addon. The default is argon2id; bcrypt is an option.
+
+```ts
+@Module({ imports: [PasswordsModule.forRoot()] })            // or forRoot({ algorithm: 'bcrypt', cost: 12 })
+
+private readonly passwords = inject(Passwords);
+
+const hash = await this.passwords.hash(input);               // $argon2id$v=19$m=65536,t=2,p=1$...
+const { valid, rehash } = await this.passwords.verifyAndRehash(input, user.passwordHash);
+if (rehash) await this.users.update(user.id, { passwordHash: rehash });   // settings changed: upgrade on login
+```
+
+- `verify` accepts any argon2 or bcrypt hash (`$2a$`/`$2b$`/`$2y$` too), so hashes imported from other systems keep working. Bun pre-hashes bcrypt input longer than 72 bytes with SHA-512, but PHP and Node's bcrypt cut it at 72 bytes. So when a longer password fails against a bcrypt hash, its first 72 UTF-8 bytes are tried too. `$2x$` hashes come from crypt_blowfish's sign-extension bug and Bun would check them wrongly, so they aren't treated as bcrypt: they go to `fallback`, or throw. A missing hash (`null`, `undefined` or `''`, e.g. an OAuth-only user) returns `false`. `needsRehash(hash)` is synchronous and flags hashes made with another algorithm or cost.
+- For hashes from an older scheme, pass `fallback: (password, hash) => boolean`. `needsRehash` flags them, so `verifyAndRehash` upgrades them on the next login. Without a fallback, an unknown format throws instead of reading as a wrong password.
+- Bad settings (an unknown `algorithm`, `memoryCost` or `timeCost` outside Bun's range, bcrypt `cost` outside 4–31) throw at boot, not at the first login. Passwords are hashed as given, with no Unicode normalization.
+- `hashPassword`, `verifyPassword` and `needsRehash` are also plain functions, for use outside DI.
+
+**With Better Auth.** `bunPassword()` from `bunavel/auth/better-auth` plugs this into Better Auth's `emailAndPassword.password` hook:
+
+```ts
+betterAuth({ emailAndPassword: { enabled: true, password: bunPassword() } });
+```
+
+New and changed passwords are stored as argon2id. Existing Better Auth scrypt hashes go to Better Auth's own verifier (loaded from `better-auth/crypto` on first use), so current users can still sign in. Each user moves to argon2id the next time their password is set, changed or reset. Better Auth's hook only answers yes or no, so a plain sign-in can't rewrite the hash. Input is NFKC-normalized, the same as Better Auth's default. If the normalized form fails against an argon2 or bcrypt hash, the raw input is tried too, for hashes made without normalization (imported, or from `Passwords`). While users are migrating, response timing is uneven: sign-ins for unknown emails cost an argon2id hash, while legacy users cost a scrypt check. Timing can therefore hint at which accounts are still unmigrated.
+
 ## Middleware
 
 Nest's `MiddlewareConsumer`, with Bun-native signatures: middleware get the request `Context` and a `next()` that returns the final `Response`.
