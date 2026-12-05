@@ -1,6 +1,7 @@
 import { RedisClient, type RedisOptions as BunRedisOptions } from 'bun';
 import { Module, type DynamicModule } from '@bunavel/core';
 import { InjectionToken, type Token } from '@bunavel/core';
+import { RedisPubSub, RedisPubSubExplorer, pubsubTokenFor } from './pubsub';
 
 /**
  * Injection token AND type for the default connection: `inject(Redis)` returns
@@ -62,6 +63,13 @@ async function connect(options: RedisOptions): Promise<Redis> {
   checkHealthTimeout(healthTimeout);
   const client = new RedisClient(url, clientOptions) as Redis;
   healthTimeouts.set(client, healthTimeout);
+  // duplicate() would copy idleTimeout, and Bun never reconnects after it fires, so a quiet
+  // pub/sub channel would drop and lose messages. Subscribers get a client without it.
+  if (clientOptions.idleTimeout)
+    subscriberFactories.set(
+      client,
+      () => new RedisClient(url, { ...clientOptions, idleTimeout: 0 }),
+    );
   if (verifyConnection) {
     try {
       await withTimeout(client.ping(), healthTimeout);
@@ -113,6 +121,11 @@ export class RedisModule {
     return managerTokenFor(name);
   }
 
+  /** Pub/sub for a connection: `inject(RedisPubSub)`, or `inject(RedisModule.pubsub('name'))`. */
+  static pubsub(name?: string): Token<RedisPubSub> {
+    return pubsubTokenFor(name);
+  }
+
   static forRoot(options: RedisOptions | string = {}): DynamicModule {
     const opts: RedisOptions = typeof options === 'string' ? { url: options } : options;
     return RedisModule.build(opts.name, { useFactory: () => connect(opts) });
@@ -135,6 +148,7 @@ export class RedisModule {
   ): DynamicModule {
     const token = tokenFor(name);
     const managerToken = managerTokenFor(name);
+    const pubsubToken = pubsubTokenFor(name);
     return {
       module: RedisModule,
       global: true,
@@ -145,8 +159,16 @@ export class RedisModule {
           useFactory: (client: Redis) => new RedisConnectionManager(name ?? 'default', client),
           inject: [token],
         },
+        // Opens no connection until the first subscribe().
+        {
+          provide: pubsubToken,
+          useFactory: (client: Redis) =>
+            new RedisPubSub(name ?? 'default', client, subscriberFactories.get(client)),
+          inject: [token],
+        },
+        RedisPubSubExplorer,
       ],
-      exports: [token, managerToken],
+      exports: [token, managerToken, pubsubToken],
     };
   }
 }
@@ -163,6 +185,9 @@ function checkHealthTimeout(ms: unknown): void {
 
 /** healthTimeout per client, set by connect() and read by its connection manager. */
 const healthTimeouts = new WeakMap<object, number>();
+
+/** Subscriber-connection factory per client, set by connect() when the base sets idleTimeout. */
+const subscriberFactories = new WeakMap<object, () => RedisClient>();
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   // 0 disables; so does anything setTimeout can't hold (it would clamp >2^31-1 to 1ms and fire at once).

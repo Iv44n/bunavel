@@ -467,6 +467,30 @@ class Avatars {
 - **Shared options.** Top-level options apply to every disk configured with S3 options, including `sessionToken`, `acl` and `virtualHostedStyle`; set those per disk when disks point at different providers. An `undefined` per-disk value (an unset env var) keeps the shared one.
 - **Tests.** A disk can be a `Disk` instance, so `new Storage({ disks: { default: new MemoryDisk() } })` works with `overrideProvider(Storage).useValue(...)`. `MemoryDisk` passes the same behaviour suite as a real S3 disk. It has no `file()`, so code that should run against both should use `stream()` and `bytes()`.
 
+## Redis pub/sub
+
+`RedisModule.forRoot()` also provides `RedisPubSub` (`RedisModule.pubsub('name')` for a named connection). A Bun `RedisClient` with subscriptions can't run other commands, so subscriptions get their own connection, made with Bun's `duplicate()` on the first `subscribe()`. The shared `Redis` client keeps working, and `publish()` goes through it.
+
+```ts
+class Orders {
+  private readonly pubsub = inject(RedisPubSub);
+
+  async watch() {
+    const off = await this.pubsub.subscribe('orders', (message, channel) => {});
+    await this.pubsub.publishJson('orders', { id: 1 }); // or publish(channel, string)
+    await off(); // UNSUBSCRIBEs once the channel's last handler is gone
+  }
+
+  @OnRedisMessage('orders:created', { json: true }) // subscribed at app.listen() / app.init()
+  onCreated(order: { id: number }) {}
+}
+```
+
+- **Handlers.** `subscribe(channel | channels, handler)` resolves once Redis confirms, to an idempotent unsubscribe function. Several handlers on a channel share one `SUBSCRIBE`. A handler that throws or rejects is logged (`pubsub.logger`) and doesn't affect the others or the connection; without this, Bun reports it as an uncaught error. `subscribeJson()` parses each message and logs and skips invalid JSON.
+- **Reconnects.** Bun reconnects a dropped connection but doesn't restore its subscriptions, so `RedisPubSub` re-sends them on every reconnect. If Bun gives up (`maxRetries`), it retries at once, then backs off from `pubsub.reconnectDelay` (default 1000 ms, doubling to 30 s), warning at most every 30 s. `duplicate()` would copy the base connection's `idleTimeout`, after which Bun never reconnects, so when it is set the subscriber is built without it. Messages published while disconnected are lost: Redis pub/sub delivers at most once. Use a stream or a queue when every message matters. A channel the Redis user may not read (ACL `NOPERM`) makes Bun close the subscriber connection, so that `subscribe()` rejects with `Connection closed` rather than the server's message; other channels are restored on the reconnect.
+- **Shutdown** closes the subscriber connection in `onApplicationShutdown`; later `subscribe()` calls reject.
+- **No pattern subscriptions.** Bun 1.4.5 sends `PSUBSCRIBE` but never passes the matching messages to a listener, so there is no `psubscribe()` here.
+
 ## Packages
 
 | Package              | What it is                                                                                                                                                                                                                            |
@@ -475,7 +499,7 @@ class Avatars {
 | `@bunavel/core`      | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                   |
 | `@bunavel/http`      | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                             |
 | `@bunavel/sql`       | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                    |
-| `@bunavel/redis`     | `RedisModule` and `CacheModule` on `Bun.redis`                                                                                                                                                                                        |
+| `@bunavel/redis`     | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                         |
 | `@bunavel/storage`   | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                     |
 | `@bunavel/config`    | Typed config validated with Standard Schema                                                                                                                                                                                           |
 | `@bunavel/schedule`  | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                        |
