@@ -36,6 +36,7 @@ import { serveStatic, staticDef, type StaticAssetsOptions, type StaticDef } from
 import { htmlDef, htmlInProcess, type HtmlDef, type HtmlOptions } from './http/html';
 import { Context, type RouteInfo } from './http/context';
 import { routeBodyLimit } from './http/upload';
+import { isSqlErrorsMapper, sqlErrors, type ErrorMapper } from './http/errors';
 import {
   getControllerPrefix,
   getEnhancers,
@@ -166,11 +167,15 @@ export class Application {
   private readonly globalInterceptors: Enhancer<Interceptor>[] = [];
   private readonly globalFilters: Enhancer<ExceptionFilter>[] = [];
   private readonly globalMiddleware: MiddlewareItem[] = [];
+  private readonly errorMappers: ErrorMapper[] = [];
+  private defaultErrorMappings = true;
   /** Resolved at compile time: app.use() middleware, then every module's configure() groups. */
   private middleware: MiddlewarePlan = { global: [], groups: [], pathTargeted: false };
   /** Serves unmatched requests; wraps app.use() and catch-all module middleware when there is any. */
   private notFoundRoute: BunHandler = notFound;
   private fallbackErrors: ReturnType<typeof createErrorHandler> | undefined;
+  /** Resolved at compile time from mapErrors() and the defaults. */
+  private mappers: ErrorMapper[] = [];
   private server: Server<unknown> | undefined;
   private routeTable: Routes | undefined;
   private router: Router | undefined;
@@ -190,7 +195,11 @@ export class Application {
   /** How long close() waits for in-flight requests before forcing connections shut. */
   shutdownTimeout = 10_000;
   onUnhandledError: (error: unknown, ctx: Context) => void = (error, ctx) => {
-    console.error(`[bunavel] Unhandled error in ${ctx.route.method} ${ctx.route.path}:`, error);
+    const id = ctx.requestId === undefined ? '' : ` [${ctx.requestId}]`;
+    console.error(
+      `[bunavel] Unhandled error in ${ctx.route.method} ${ctx.route.path}${id}:`,
+      error,
+    );
   };
 
   constructor(
@@ -214,6 +223,42 @@ export class Application {
   useGlobalFilters(...filters: Enhancer<ExceptionFilter>[]): this {
     this.globalFilters.push(...filters);
     return this;
+  }
+
+  /**
+   * Turn known non-HTTP errors into HTTP responses instead of 500s. Each mapper returns an
+   * HttpException or undefined; the first hit wins, and exception filters then see the
+   * mapped exception (a filter whose @Catch() names the original type still gets the original).
+   * Database constraint errors are mapped by default (`sqlErrors()`); passing your own
+   * `sqlErrors({...})` replaces that default. Call before listen(), init() or handle().
+   *
+   *   app.mapErrors(validationErrors(), (e) => e instanceof OutOfStock ? new ConflictException('Out of stock') : undefined);
+   */
+  mapErrors(...mappers: ErrorMapper[]): this {
+    if (this.routeTable)
+      throw new Error('mapErrors() must be called before listen(), init() or handle()');
+    for (const m of mappers) {
+      if (typeof m !== 'function') throw new Error('app.mapErrors(): expected mapper functions');
+    }
+    this.errorMappers.push(...mappers);
+    return this;
+  }
+
+  /** Drop the built-in mappings (`sqlErrors()`), keeping only those passed to mapErrors(). */
+  disableDefaultErrorMappings(): this {
+    if (this.routeTable)
+      throw new Error(
+        'disableDefaultErrorMappings() must be called before listen(), init() or handle()',
+      );
+    this.defaultErrorMappings = false;
+    return this;
+  }
+
+  /** Custom mappers first, then the defaults the app hasn't replaced. */
+  private resolvedMappers(): ErrorMapper[] {
+    const mappers = [...this.errorMappers];
+    if (this.defaultErrorMappings && !mappers.some(isSqlErrorsMapper)) mappers.push(sqlErrors());
+    return mappers;
   }
 
   /**
@@ -515,6 +560,7 @@ export class Application {
     this.gateways.length = 0;
     const routes: Routes = {};
     this.fallbackErrors = undefined;
+    this.mappers = this.resolvedMappers();
     this.middleware = this.collectMiddleware();
     this.notFoundRoute = this.compileNotFound();
     const mounts = [...this.mounts];
@@ -1005,8 +1051,10 @@ export class Application {
         );
       }
     }
-    return (this.fallbackErrors = createErrorHandler(filters, (e, ctx) =>
-      this.onUnhandledError(e, ctx),
+    return (this.fallbackErrors = createErrorHandler(
+      filters,
+      (e, ctx) => this.onUnhandledError(e, ctx),
+      this.mappers,
     ));
   }
 
@@ -1138,6 +1186,7 @@ export class Application {
       interceptors: [],
       filters,
       onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
+      mappers: this.mappers,
     });
     const slot = (routes[path] ??= {});
     if (slot.GET)
@@ -1220,6 +1269,7 @@ export class Application {
           ...globalFilters,
         ],
         onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
+        mappers: this.mappers,
         // A request the selector refuses goes through the normal 404 handling.
         onMismatch: (req, server) => this.notFoundRoute(req, server),
         // Bun serves HEAD with the GET handler, so a GET route's middleware sees HEAD requests too.

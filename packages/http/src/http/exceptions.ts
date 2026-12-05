@@ -1,10 +1,24 @@
+export interface HttpExceptionOptions {
+  /** Extra response headers, e.g. `Retry-After` or `WWW-Authenticate`. */
+  headers?: ResponseInit['headers'];
+  /** The underlying error (kept for logging; never sent to the client). */
+  cause?: unknown;
+}
+
 export class HttpException extends Error {
+  readonly headers: ResponseInit['headers'] | undefined;
+
   constructor(
     readonly status: number,
     readonly body: string | Record<string, unknown>,
+    options?: HttpExceptionOptions,
   ) {
-    super(typeof body === 'string' ? body : String(body.message ?? `HTTP ${status}`));
+    super(
+      typeof body === 'string' ? body : String(body.message ?? `HTTP ${status}`),
+      options?.cause === undefined ? undefined : { cause: options.cause },
+    );
     this.name = new.target.name;
+    this.headers = options?.headers;
   }
 
   toResponse(): Response {
@@ -12,14 +26,14 @@ export class HttpException extends Error {
       typeof this.body === 'string'
         ? { statusCode: this.status, message: this.body }
         : { statusCode: this.status, ...this.body };
-    return Response.json(payload, { status: this.status });
+    return Response.json(payload, { status: this.status, headers: this.headers });
   }
 }
 
 const make = (status: number, fallback: string) =>
   class extends HttpException {
-    constructor(body: string | Record<string, unknown> = fallback) {
-      super(status, body);
+    constructor(body: string | Record<string, unknown> = fallback, options?: HttpExceptionOptions) {
+      super(status, body, options);
     }
   };
 
@@ -31,6 +45,7 @@ export class ConflictException extends make(409, 'Conflict') {}
 export class PayloadTooLargeException extends make(413, 'Payload Too Large') {}
 export class UnsupportedMediaTypeException extends make(415, 'Unsupported Media Type') {}
 export class UnprocessableEntityException extends make(422, 'Unprocessable Entity') {}
+export class TooManyRequestsException extends make(429, 'Too Many Requests') {}
 export class InternalServerErrorException extends make(500, 'Internal Server Error') {}
 
 export type ValidationIssue = {

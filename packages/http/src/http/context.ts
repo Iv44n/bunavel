@@ -1,5 +1,6 @@
 import type { BunRequest, Server } from 'bun';
-import { limitBody, type BodySource, type RequestFormData } from './upload';
+import { isMultipart, limitBody, type BodySource, type RequestFormData } from './upload';
+import { BadRequestException, HttpException } from './exceptions';
 
 /**
  * App-wide type registry. Augment it once to type `ctx.user` everywhere:
@@ -26,6 +27,8 @@ export class Context {
   files: unknown = undefined;
   /** Set by an authentication guard (like Passport's req.user); undefined when anonymous. */
   user: User | undefined = undefined;
+  /** Set by the `requestId()` middleware: the request's X-Request-Id (incoming or generated). */
+  requestId: string | undefined = undefined;
   /** Set when the route has a params/query schema; otherwise read lazily. */
   _params: unknown = undefined;
   _query: unknown = undefined;
@@ -97,7 +100,9 @@ export class Context {
     try {
       const source = this.bodySource();
       return (this._bodyCache =
-        source instanceof Promise ? source.then((r) => readAs(r, type)) : readAs(source, type));
+        source instanceof Promise
+          ? source.then((r) => readAs(r, type), malformed())
+          : readAs(source, type));
     } catch (error) {
       return (this._bodyCache = Promise.reject(error));
     }
@@ -108,8 +113,9 @@ export class Context {
     if (this._formCache) return this._formCache;
     try {
       const source = this.bodySource();
-      return (this._formCache =
-        source instanceof Promise ? source.then((r) => r.formData()) : source.formData());
+      return (this._formCache = (
+        source instanceof Promise ? source.then((r) => r.formData()) : source.formData()
+      ).catch(malformed(isMultipart(this.req) ? 'Malformed multipart body' : undefined)));
     } catch (error) {
       return (this._formCache = Promise.reject(error));
     }
@@ -120,6 +126,7 @@ export class Context {
    * handler reads the stream; a consumed body throws), capped by the route's body limit.
    */
   private bodySource(): BodySource | Promise<BodySource> {
+    if (this.req.bodyUsed) throw new BodyConsumedError();
     const req = this._cloneBody ? this.req.clone() : this.req;
     const limit = this.route.maxBodySize;
     return limit === undefined ? req : limitBody(req, limit);
@@ -148,9 +155,31 @@ function parseQuery(url: string): Record<string, string> {
   return out;
 }
 
+/**
+ * Thrown when the request body was already consumed (middleware read `ctx.req` directly):
+ * a server bug, so it answers a logged 500 rather than a 400.
+ */
+export class BodyConsumedError extends TypeError {
+  constructor() {
+    super('Request body was already read; read it with ctx.readBody() or ctx.formData()');
+    this.name = 'BodyConsumedError';
+  }
+}
+
+/**
+ * Malformed JSON, form data, or a body cut off mid-stream is the client's fault: a 400.
+ * HttpExceptions (a 413 from the body limit) and a consumed body keep their own status.
+ */
+const malformed =
+  (message = 'Malformed request body') =>
+  (error: unknown): never => {
+    if (error instanceof HttpException || error instanceof BodyConsumedError) throw error;
+    throw new BadRequestException(message, { cause: error });
+  };
+
 // Bun's native req.json() is measurably faster than text() + JSON.parse.
 const readAs = (req: BodySource, type: string): Promise<unknown> =>
-  type.includes('json') ? req.json() : req.text();
+  (type.includes('json') ? req.json() : req.text()).catch(malformed());
 
 function formToObject(form: RequestFormData): Record<string, unknown> {
   // No prototype: a field named __proto__ is just a field.

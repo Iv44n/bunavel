@@ -40,6 +40,10 @@ export type {
 } from './http/upload';
 export { sse, formatSse } from './http/sse';
 export type { SseMessage, SseOptions, SseSource } from './http/sse';
+export { classifySqlError, sqlErrors, validationErrors } from './http/errors';
+export type { ErrorMapper, SqlErrorKind, SqlErrorsOptions } from './http/errors';
+export { requestId } from './http/request-id';
+export type { RequestIdOptions } from './http/request-id';
 export type {
   Ctx,
   RequestContext,

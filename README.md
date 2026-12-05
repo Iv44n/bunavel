@@ -228,6 +228,98 @@ async *prices(ctx: Ctx<'/prices'>) {
 - **Pipeline.** Guards, validation, middleware and filters run before the stream starts, so a rejected request gets a normal JSON error. Interceptors receive the iterable and may wrap it. An error mid-stream (an `HttpException` too) ends the stream (an `EventSource` reconnects) and goes to `app.onUnhandledError`. `HEAD` answers with the headers only: the handler doesn't run (with `sse()` on a plain route, the source is closed unread).
 - **Elsewhere.** `return sse(ctx, iterable, options)` streams from any route; `formatSse(message)` frames one message (for example to publish preformatted events).
 
+## Rate limiting
+
+`bunavel/throttler` follows `@nestjs/throttler`: named limits, a guard, `@Throttle()` and `@SkipThrottle()`.
+
+```ts
+@Module({
+  imports: [
+    ThrottlerModule.forRoot([
+      { name: 'short', ttl: seconds(1), limit: 3 },
+      { name: 'long', ttl: minutes(1), limit: 100 },
+    ]),
+  ],
+})
+class AppModule {}
+
+app.useGlobalGuards(ThrottlerGuard); // or @UseGuards(ThrottlerGuard) per controller
+
+@Post('/login')
+@Throttle({ short: { limit: 1 }, long: { limit: (ctx) => (ctx.user ? 50 : 10) } })
+login() {}
+
+@Get('/health')
+@SkipThrottle() // every limit; @SkipThrottle({ short: true }) for one, @SkipThrottle(false) to undo a class-level skip
+health() {}
+```
+
+A method's `@SkipThrottle` always wins over its controller's. Within the same level, a named skip wins over an all-skip.
+
+- **Counting.** A fixed window per limit, client and route (`ttl` in ms; `seconds()`, `minutes()`, `hours()` help). Every limit applies. Over a limit, `ThrottlerException` (429, a `TooManyRequestsException`) carries `Retry-After`. Allowed responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` for the limit closest to running out, and `RateLimit-Policy` lists them all (`3;w=1, 100;w=60`). Turn those off with `headers: false`.
+- **Stores.** The default `MemoryThrottlerStorage` is synchronous, so a sync route stays promise-free. It needs no timers. It keeps a FIFO per window length, so expired windows are dropped as new ones start, at amortized O(1) per new window. It holds at most `maxKeys` windows (default 100,000). At capacity, expired windows go first, then the live window that started earliest. The window being counted is never the one dropped. Each process counts separately. For several instances, pass `RedisThrottlerStorage` on `Bun.redis`. It runs INCR and PEXPIRE in one Lua script (EVALSHA), so two instances can't both open a window, and no key is left without a TTL. Each call waits at most `timeout` ms (default 1000). Without that limit, Bun's client would queue commands while it reconnects, and requests would hang for about 30 s. When Redis is down or slow, requests fail quickly with a 500: limits fail closed.
+
+  ```ts
+  ThrottlerModule.forRootAsync({
+    inject: [Redis],
+    useFactory: (redis: Redis) => ({ throttlers: [...], storage: new RedisThrottlerStorage(redis) }),
+  })
+  ```
+
+- **Limit functions** must return an integer >= 0. Anything else (undefined, NaN) answers 500 rather than letting requests through. 0 blocks every request.
+- **Who is counted.** By default, the client IP from `server.requestIP()`. IPv4-mapped addresses (`::ffff:1.2.3.4`, which Bun reports for IPv4 clients) are unmapped, and IPv6 clients are grouped by /64 (`ipv6Subnet`). Proxy headers are ignored unless you set `trustProxy`. `trustProxy: 1` (or the number of proxies you run) takes that entry of `X-Forwarded-For` counted from the right, so entries a client prepends are never used. `trustProxy: { header: 'cf-connecting-ip' }` reads a header your CDN sets. A port on a forwarded value (`1.2.3.4:80`, `[2001:db8::1]:443`) is removed. A value that isn't an IP address falls back to the socket address. IPv6 addresses are keyed in canonical form. Behind a proxy without `trustProxy`, every client shares the proxy's bucket. Requests without an address (Unix sockets, `app.handle()`) share one bucket. To count by something else, pass `getTracker: (ctx) => ctx.user?.id`, which falls back to the IP when it returns undefined, or extend `ThrottlerGuard` and override `getTracker` or `generateKey`, as in Nest.
+- **Skipping.** `skipIf: (ctx) => boolean`, either module-wide or on a single limit.
+
+## Request IDs
+
+```ts
+app.use(requestId()); // or requestId({ header: 'x-correlation-id', trustIncoming: false })
+```
+
+The id is the incoming `X-Request-Id` when it is valid: 1 to 128 characters from `A-Z a-z 0-9 - _ . : / + = @ ~`, so spaces, quotes and newlines can't get into logs. Otherwise it is a new `Bun.randomUUIDv7()`, which is time-ordered, so ids sort by arrival. It is set on `ctx.requestId` and sent back on every response, including errors and 404s. The default unhandled-error log already includes it. To log it yourself, read it from the context:
+
+```ts
+app.use(async (ctx, next) => {
+  const start = performance.now();
+  const res = await next();
+  console.log(
+    JSON.stringify({
+      id: ctx.requestId,
+      method: ctx.req.method,
+      status: res.status,
+      ms: performance.now() - start,
+    }),
+  );
+  return res;
+});
+app.onUnhandledError = (error, ctx) => logger.error({ requestId: ctx.requestId, err: error });
+```
+
+Register it first, so other middleware and the handler can read the id.
+
+## Error mapping
+
+Known errors that aren't `HttpException`s get proper responses instead of 500s. Mappers run before exception filters pick a handler, so a filter that formats `HttpException`s also formats mapped errors. A filter whose `@Catch()` names the original error type still receives the original. Catch-all filters (`@Catch()` with no types) now receive the mapped `HttpException`; the original error is its `cause`. Mappers must return an `HttpException`. Anything else they return is ignored. An error thrown inside an SSE stream after it has started can't change the response; it is logged as unhandled and ends the stream.
+
+```ts
+app.mapErrors(
+  validationErrors(), // opt-in: zod/valibot parse() errors thrown in handlers → 400 with issues
+  (e) => (e instanceof OutOfStock ? new ConflictException('Out of stock') : undefined),
+);
+```
+
+| Error                                                                   | Response                             |
+| ----------------------------------------------------------------------- | ------------------------------------ |
+| Unique or primary key                                                   | 409 `Already exists`                 |
+| Foreign key: row still referenced (or the database doesn't say which)   | 409 `Conflicts with related records` |
+| Foreign key: referenced row missing (Postgres, MySQL)                   | 422 `Related record not found`       |
+| Not null / check                                                        | 422                                  |
+| Malformed value (`'abc'` as uuid, too long, out of range, STRICT types) | 400 `Invalid value`                  |
+| Malformed JSON or form body (`ctx.readBody()` or a body schema)         | 400 `Malformed request body`         |
+
+- **SQL errors are mapped by default** for Bun.sql on Postgres (SQLSTATE in `errno`), MySQL (error number in `errno`) and SQLite (extended `code`), and for `bun:sqlite`. SQLite reports one code for both foreign-key directions, so both get 409. Response bodies hold only the generic message, since database messages name tables, columns and values. Use `sqlErrors({ expose: true })` in development to add them. Change statuses or messages with `sqlErrors({ responses: { foreignKey: { status: 422 } } })`. Passing your own `sqlErrors()` replaces the default, and `app.disableDefaultErrorMappings()` removes it. Mapped errors keep the original as `cause` and don't reach `onUnhandledError`. Instead, `onMappedError(original, mapped, ctx, kind)` runs. By default it warns, with the route and request id, for `notNull`, `check`, `invalidValue` and `missingReference`, since those usually mean missing validation. It stays quiet for `unique`, `foreignKey` and `exclusion`, which are normal races. Pass your own `sqlErrors({ onMappedError })` to log differently. A body already read by middleware (`ctx.req.text()` instead of `ctx.readBody()`) is a server bug, and answers a logged 500, not a 400. `classifySqlError(e)` returns `'unique'`, `'foreignKey'` and so on for use in your own code.
+- **Validation** of route schemas needs nothing; it already answers 400. `validationErrors()` covers schemas you call in your own code. It is off by default: a schema that fails on server-side data would otherwise answer 400 and show its issues to the client.
+
 ## Serving
 
 ```ts
@@ -335,17 +427,18 @@ class Avatars {
 
 ## Packages
 
-| Package             | What it is                                                                                                                                                                                                       |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bunavel`           | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi` |
-| `@bunavel/core`     | DI container, modules, metadata (zero dependencies)                                                                                                                                                              |
-| `@bunavel/http`     | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                        |
-| `@bunavel/sql`      | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                               |
-| `@bunavel/redis`    | `RedisModule` and `CacheModule` on `Bun.redis`                                                                                                                                                                   |
-| `@bunavel/storage`  | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                |
-| `@bunavel/config`   | Typed config validated with Standard Schema                                                                                                                                                                      |
-| `@bunavel/schedule` | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                   |
-| `@bunavel/openapi`  | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                 |
+| Package              | What it is                                                                                                                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bunavel`            | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler` |
+| `@bunavel/core`      | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                   |
+| `@bunavel/http`      | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                             |
+| `@bunavel/sql`       | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                    |
+| `@bunavel/redis`     | `RedisModule` and `CacheModule` on `Bun.redis`                                                                                                                                                                                        |
+| `@bunavel/storage`   | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                     |
+| `@bunavel/config`    | Typed config validated with Standard Schema                                                                                                                                                                                           |
+| `@bunavel/schedule`  | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                        |
+| `@bunavel/openapi`   | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                      |
+| `@bunavel/throttler` | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                      |
 
 Every package depends only on `@bunavel/core` (`@bunavel/auth` and `@bunavel/openapi` also on `@bunavel/http`). The tests in `test/` import public package names only, so they double as a check that the exports work.
 

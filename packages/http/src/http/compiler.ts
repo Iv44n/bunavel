@@ -1,15 +1,15 @@
 import type { BunRequest, Server } from 'bun';
 import type { StandardSchemaV1 } from '@bunavel/core';
-import { Context, type RouteInfo } from './context';
+import { BodyConsumedError, Context, type RouteInfo } from './context';
 import { getCatchTypes } from './decorators';
 import {
-  BadRequestException,
   ForbiddenException,
   HttpException,
   UnsupportedMediaTypeException,
   ValidationException,
   type ValidationIssue,
 } from './exceptions';
+import type { ErrorMapper } from './errors';
 import type { MiddlewareFunction } from './middleware';
 import { sse, type SseOptions, type SseSource } from './sse';
 import { checkContentLength, extractUpload, isMultipart, malformedMultipart } from './upload';
@@ -45,6 +45,8 @@ export interface CompileInput {
   onUnhandled: (error: unknown, ctx: Context) => void;
   /** An @Sse() route: what the pipeline (interceptors included) produces is streamed as events. */
   sse?: SseOptions;
+  /** Turn known non-HTTP errors (database constraints, ...) into HttpExceptions. */
+  mappers?: ErrorMapper[];
 }
 
 /**
@@ -88,7 +90,7 @@ export function compileRoute(input: CompileInput): BunHandler {
     };
   }
 
-  const handleError = createErrorHandler(input.filters, input.onUnhandled);
+  const handleError = createErrorHandler(input.filters, input.onUnhandled, input.mappers);
   const pipeline = run;
   const sseOptions = input.sse;
   // A Response (from a guard-less early return or an interceptor) passes through unchanged.
@@ -317,8 +319,10 @@ function withValidation(schemas: RouteSchemas, next: Step): Step {
       return ctx
         .formData()
         .catch((error: unknown) => {
-          // A body over the route's limit keeps its 413.
-          throw error instanceof HttpException ? error : malformedMultipart();
+          // A body over the route's limit keeps its 413, and a consumed body its 500.
+          throw error instanceof HttpException || error instanceof BodyConsumedError
+            ? error
+            : malformedMultipart();
         })
         .then((form) => {
           const upload = extractUpload(form, files);
@@ -334,13 +338,9 @@ function withValidation(schemas: RouteSchemas, next: Step): Step {
     );
   } else if (body) {
     stages.push((ctx) =>
+      // readBody() already answers 400 for a malformed body and keeps 413/500 as they are.
       ctx
         .readBody()
-        .catch((error: unknown) => {
-          throw error instanceof HttpException
-            ? error
-            : new BadRequestException('Malformed request body');
-        })
         .then((raw) => validate(body, raw, 'body'))
         .then((v) => (ctx.body = v)),
     );
@@ -362,7 +362,8 @@ function withValidation(schemas: RouteSchemas, next: Step): Step {
 // ------------------------------------------------------------------ response
 
 export function toResponse(value: unknown, ctx: Context): Response {
-  if (value instanceof Response) return value;
+  if (value instanceof Response)
+    return ctx._headers === undefined ? value : withHeaders(value, ctx);
   if (value === NO_RESPONSE) return undefined as unknown as Response;
 
   // Fast path: handler didn't touch status/headers.
@@ -395,26 +396,66 @@ export function toResponse(value: unknown, ctx: Context): Response {
   return Response.json(value, init);
 }
 
+/**
+ * Headers set with ctx.header() (by a guard, interceptor or the handler) also apply to a
+ * Response the handler built itself; the Response's own headers win.
+ */
+function withHeaders(res: Response, ctx: Context): Response {
+  const extra = ctx._headers!;
+  const merge = (into: Headers) => {
+    // Set-Cookie is the one header that repeats: add ctx's cookies to the Response's own.
+    for (const cookie of extra.getSetCookie()) into.append('set-cookie', cookie);
+    for (const [name, value] of extra) {
+      if (name !== 'set-cookie' && !into.has(name)) into.set(name, value);
+    }
+  };
+  try {
+    merge(res.headers);
+    return res;
+  } catch {
+    // Immutable headers (a Response from fetch()): copy into a new Response.
+    const headers = new Headers(res.headers);
+    merge(headers);
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  }
+}
+
 // -------------------------------------------------------------------- errors
 
 export function createErrorHandler(
   filters: ExceptionFilter[],
   onUnhandled: (error: unknown, ctx: Context) => void,
+  mappers: readonly ErrorMapper[] = [],
 ): (error: unknown, ctx: Context) => Response | Promise<Response> {
-  const entries = filters.map((f) => ({ filter: f, types: getCatchTypes(f.constructor) }));
+  type Entry = { filter: ExceptionFilter; types: Function[] };
+  const entries: Entry[] = filters.map((f) => ({
+    filter: f,
+    types: getCatchTypes(f.constructor),
+  }));
   // Filter selection is cached per error constructor (Nest scans with instanceof every time).
-  const cache = new Map<Function, ExceptionFilter | null>();
+  const cache = new Map<Function, Entry | null>();
 
-  const select = (error: unknown): ExceptionFilter | null => {
+  const select = (error: unknown): Entry | null => {
+    if (entries.length === 0) return null;
     const ctor = typeof error === 'object' && error !== null ? error.constructor : Object;
     let hit = cache.get(ctor);
     if (hit === undefined) {
       hit =
-        entries.find((e) => e.types.length === 0 || e.types.some((t) => error instanceof t))
-          ?.filter ?? null;
+        entries.find((e) => e.types.length === 0 || e.types.some((t) => error instanceof t)) ??
+        null;
       cache.set(ctor, hit);
     }
     return hit;
+  };
+
+  /** The first mapper's HttpException, or undefined. A throwing mapper is itself unhandled. */
+  const map = (error: unknown, ctx: Context): HttpException | undefined => {
+    for (const mapper of mappers) {
+      const mapped: unknown = mapper(error, ctx);
+      // Anything but an HttpException (a plain Error, a Response) is ignored.
+      if (mapped instanceof HttpException) return mapped;
+    }
+    return undefined;
   };
 
   const fallback = (error: unknown, ctx: Context): Response => {
@@ -424,8 +465,23 @@ export function createErrorHandler(
   };
 
   return (error, ctx) => {
-    const filter = entries.length ? select(error) : null;
-    if (!filter) return fallback(error, ctx);
+    let entry = select(error);
+    // Mappers run first, so filters that format HttpExceptions also see mapped errors. A filter
+    // that names the error's type in @Catch(...) still receives the original.
+    if (mappers.length > 0 && !(error instanceof HttpException) && !entry?.types.length) {
+      let mapped: HttpException | undefined;
+      try {
+        mapped = map(error, ctx);
+      } catch (e) {
+        return fallback(e, ctx);
+      }
+      if (mapped !== undefined) {
+        error = mapped;
+        entry = select(mapped);
+      }
+    }
+    if (!entry) return fallback(error, ctx);
+    const filter = entry.filter;
     try {
       const out = filter.catch(error, ctx);
       if (out instanceof Promise)
