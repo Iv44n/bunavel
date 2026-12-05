@@ -18,7 +18,8 @@
     "./throttler": "./src/throttler.ts",
     "./events": "./src/events.ts",
     "./inngest": "./src/inngest.ts",
-    "./queue": "./src/queue.ts"
+    "./queue": "./src/queue.ts",
+    "./mail": "./src/mail.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -27,6 +28,7 @@
     "@bunavel/events": "workspace:*",
     "@bunavel/http": "workspace:*",
     "@bunavel/inngest": "workspace:*",
+    "@bunavel/mail": "workspace:*",
     "@bunavel/openapi": "workspace:*",
     "@bunavel/queue": "workspace:*",
     "@bunavel/redis": "workspace:*",
