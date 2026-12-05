@@ -30,6 +30,12 @@ export class Context {
   _headers: Headers | undefined = undefined;
   private _state: Map<unknown, unknown> | undefined = undefined;
   private _bodyCache: Promise<unknown> | undefined = undefined;
+  /**
+   * Set on mount routes: middleware may read the body, and the mounted handler
+   * still needs the original stream, so reads go through a clone.
+   * @internal
+   */
+  _cloneBody = false;
 
   constructor(
     readonly req: BunRequest,
@@ -71,7 +77,14 @@ export class Context {
 
   /** Parse the body once; later calls (validator, then handler) reuse it. */
   readBody(): Promise<unknown> {
-    return (this._bodyCache ??= parseBody(this.req));
+    if (this._bodyCache) return this._bodyCache;
+    if (!this._cloneBody) return (this._bodyCache = parseBody(this.req));
+    // Cloned now (before the mount reads the stream), but a consumed body rejects, not throws.
+    try {
+      return (this._bodyCache = parseBody(this.req.clone()));
+    } catch (error) {
+      return (this._bodyCache = Promise.reject(error));
+    }
   }
 
   ip(): string | undefined {

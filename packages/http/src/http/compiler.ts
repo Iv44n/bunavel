@@ -9,9 +9,12 @@ import {
   ValidationException,
   type ValidationIssue,
 } from './exceptions';
+import type { MiddlewareFunction } from './middleware';
 import type { CanActivate, ExceptionFilter, Interceptor, RouteSchemas } from './types';
 
 type Step = (ctx: Context) => unknown;
+export type MiddlewareSelector = (req: BunRequest) => MiddlewareFunction[] | null;
+
 export type BunHandler = (
   req: BunRequest,
   server: Server<unknown>,
@@ -28,6 +31,14 @@ export interface CompileInput {
   interceptors: Interceptor[];
   /** Most specific first: method → controller → global. */
   filters: ExceptionFilter[];
+  /**
+   * Outermost first. They see the final response, including ones produced by filters.
+   * A selector picks them per request (path-dependent targets); it returns the same array
+   * for the same selection, and null when the request no longer fits the route (404).
+   */
+  middleware?: MiddlewareFunction[] | MiddlewareSelector;
+  /** Answers a request the selector refuses (normally the app's 404 handling). */
+  onMismatch?: BunHandler;
   onUnhandled: (error: unknown, ctx: Context) => void;
 }
 
@@ -56,8 +67,7 @@ export function compileRoute(input: CompileInput): BunHandler {
   const handleError = createErrorHandler(input.filters, input.onUnhandled);
   const pipeline = run;
 
-  return (req, server) => {
-    const ctx = new Context(req, server, info);
+  const respond = (ctx: Context): Response | Promise<Response> => {
     try {
       const out = pipeline(ctx);
       if (out instanceof Promise) {
@@ -79,6 +89,101 @@ export function compileRoute(input: CompileInput): BunHandler {
       return handleError(error, ctx);
     }
   };
+
+  const middleware = input.middleware;
+  if (typeof middleware === 'function') {
+    const chains = new WeakMap<MiddlewareFunction[], Responder>();
+    return (req, server) => {
+      const fns = middleware(req);
+      if (fns === null) {
+        return input.onMismatch
+          ? input.onMismatch(req, server)
+          : Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 });
+      }
+      const ctx = new Context(req, server, info);
+      if (fns.length === 0) return respond(ctx);
+      let chain = chains.get(fns);
+      if (!chain) chains.set(fns, (chain = composeMiddleware(fns, respond, handleError)));
+      return chain(ctx);
+    };
+  }
+  if (middleware?.length) {
+    const chain = composeMiddleware(middleware, respond, handleError);
+    return (req, server) => chain(new Context(req, server, info));
+  }
+  return (req, server) => respond(new Context(req, server, info));
+}
+
+const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  (typeof value === 'object' || typeof value === 'function') &&
+  value !== null &&
+  typeof (value as { then?: unknown }).then === 'function';
+
+type Responder = (ctx: Context) => Response | Promise<Response>;
+
+/**
+ * Wraps `last` in middleware, outermost first. Each middleware's own throw goes through
+ * `handleError`, so outer middleware still receive a response from next(). Stays
+ * synchronous (no promises) when every middleware and `last` are.
+ */
+export function composeMiddleware(
+  middleware: MiddlewareFunction[],
+  last: Responder,
+  handleError: (error: unknown, ctx: Context) => Response | Promise<Response>,
+): Responder {
+  const at = (i: number, ctx: Context): Response | Promise<Response> => {
+    if (i === middleware.length) return last(ctx);
+    const fn = middleware[i]!;
+    let called = false;
+    let done = false;
+    let nextResult: Response | Promise<Response> | undefined;
+    const next = () => {
+      const name = fn.name || '(anonymous)';
+      if (done) {
+        // The caller is detached (a timer, a floating promise), so a throw would go uncaught:
+        // report it and hand back a 500 instead. The handler doesn't run.
+        return handleError(
+          new Error(`Middleware ${name} called next() after it had already finished`),
+          ctx,
+        );
+      }
+      if (called) throw new Error(`Middleware ${name} called next() more than once`);
+      called = true;
+      return (nextResult = at(i + 1, ctx));
+    };
+    const settle = (value: unknown): Response | Promise<Response> => {
+      done = true;
+      if (value instanceof Response) return value;
+      if (value === undefined) {
+        if (called) return nextResult!;
+        return handleError(
+          new Error(
+            `Middleware ${fn.name || '(anonymous)'} neither returned a response nor called next()`,
+          ),
+          ctx,
+        );
+      }
+      try {
+        return toResponse(value, ctx);
+      } catch (error) {
+        return handleError(error, ctx);
+      }
+    };
+    try {
+      const out = fn(ctx, next);
+      // Any thenable, not just native promises, is awaited rather than serialized.
+      return isThenable(out)
+        ? Promise.resolve(out).then(settle, (error: unknown) => {
+            done = true;
+            return handleError(error, ctx);
+          })
+        : settle(out);
+    } catch (error) {
+      done = true;
+      return handleError(error, ctx);
+    }
+  };
+  return (ctx) => at(0, ctx);
 }
 
 function runGuards(guards: CanActivate[], start: number, ctx: Context, next: Step): unknown {
@@ -198,7 +303,7 @@ export function toResponse(value: unknown, ctx: Context): Response {
 
 // -------------------------------------------------------------------- errors
 
-function createErrorHandler(
+export function createErrorHandler(
   filters: ExceptionFilter[],
   onUnhandled: (error: unknown, ctx: Context) => void,
 ): (error: unknown, ctx: Context) => Response | Promise<Response> {

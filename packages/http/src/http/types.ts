@@ -11,10 +11,13 @@ export interface RouteSchemas {
   headers?: StandardSchemaV1;
 }
 
+/** Like Bun, a segment's param is named after its last ':' ('/:from-:to' → to). */
+type LastColon<K extends string> = K extends `${string}:${infer R}` ? LastColon<R> : K;
+
 type ParamKeys<P extends string> = P extends `${string}:${infer K}/${infer Rest}`
-  ? K | ParamKeys<`/${Rest}`>
+  ? LastColon<K> | ParamKeys<`/${Rest}`>
   : P extends `${string}:${infer K}`
-    ? K
+    ? LastColon<K>
     : never;
 
 export type PathParams<P extends string> = { [K in ParamKeys<P>]: string };

@@ -3,9 +3,34 @@ import { type ModuleRef } from '@bunavel/core';
 import { Container } from '@bunavel/core/internal';
 import type { ModuleImport } from '@bunavel/core';
 import type { Class, Provider, Token } from '@bunavel/core';
-import { compileRoute, NO_RESPONSE, type BunHandler } from './http/compiler';
-import { Router, type Routes } from './http/router';
-import type { Context } from './http/context';
+import {
+  compileRoute,
+  composeMiddleware,
+  createErrorHandler,
+  NO_RESPONSE,
+  type BunHandler,
+  type MiddlewareSelector,
+} from './http/compiler';
+import {
+  checkItem,
+  decide,
+  fitsTemplate,
+  hasAmbiguousSegments,
+  isCatchAll,
+  isClass,
+  pathOf,
+  MiddlewareConsumer,
+  requestMatches,
+  type ConfiguresMiddleware,
+  type Middleware,
+  type MiddlewareFunction,
+  type MiddlewareGroup,
+  type MiddlewareItem,
+  type RouteShape,
+  type RouteTarget,
+} from './http/middleware';
+import { decodeParam, Router, type Routes } from './http/router';
+import { Context, type RouteInfo } from './http/context';
 import {
   getControllerPrefix,
   getEnhancers,
@@ -83,11 +108,17 @@ export class Application {
   private readonly globalGuards: Enhancer<CanActivate>[] = [];
   private readonly globalInterceptors: Enhancer<Interceptor>[] = [];
   private readonly globalFilters: Enhancer<ExceptionFilter>[] = [];
+  private readonly globalMiddleware: MiddlewareItem[] = [];
+  /** Resolved at compile time: app.use() middleware, then every module's configure() groups. */
+  private middleware: MiddlewarePlan = { global: [], groups: [], pathTargeted: false };
+  /** Serves unmatched requests; wraps app.use() and catch-all module middleware when there is any. */
+  private notFoundRoute: BunHandler = notFound;
+  private fallbackErrors: ReturnType<typeof createErrorHandler> | undefined;
   private server: Server<unknown> | undefined;
   private routeTable: Routes | undefined;
   private router: Router | undefined;
   private readonly entries: RouteEntry[] = [];
-  private readonly mounts: Array<{ path: string; fetch: Mountable['fetch']; owner: string }> = [];
+  private readonly mounts: MountDef[] = [];
   private readonly gateways: CompiledGateway[] = [];
   private ws: WebSocketRuntime | undefined;
   private initializing: Promise<void> | undefined;
@@ -122,6 +153,20 @@ export class Application {
   }
 
   /**
+   * Global middleware: runs first on every request, including mounts and 404s (not
+   * WebSocket upgrades). Classes resolve through DI in the root module. Call before
+   * listen(), init() or handle(). For per-route middleware, implement
+   * `configure(consumer)` on a module.
+   */
+  use(...middleware: MiddlewareItem[]): this {
+    if (this.routeTable)
+      throw new Error('use() must be called before listen(), init() or handle()');
+    for (const m of middleware) checkItem(m, 'app.use');
+    this.globalMiddleware.push(...middleware);
+    return this;
+  }
+
+  /**
    * Serve every method under `path` (and `path/*`) with a fetch-style handler:
    * Better Auth's `auth.handler`, a Hono app's `app.fetch`, etc. Call before
    * listen()/init(). Mounted handlers bypass guards, interceptors and filters.
@@ -151,14 +196,11 @@ export class Application {
           ? new Request(input, init)
           : input;
     const url = new URL(request.url);
-    const match = (this.router ??= new Router(this.routes())).match(request.method, url.pathname);
-    if (!match) return notFound();
-    // Give the plain Request the two fields Bun adds to routed requests.
-    const cookies = new Bun.CookieMap(request.headers.get('cookie') ?? '');
-    Object.defineProperties(request, {
-      params: { value: match.params, configurable: true },
-      cookies: { value: cookies, configurable: true },
-    });
+    const match = (this.router ??= new Router(this.routes())).match(
+      request.method,
+      url.pathname,
+    ) ?? { handler: this.notFoundRoute, params: {} };
+    const cookies = withRouteFields(request, match.params);
     let response: Response | undefined;
     try {
       response = await match.handler(request as BunRequest, inProcessServer);
@@ -167,15 +209,12 @@ export class Application {
       response = uncaught(error);
     }
     if (!response) return new Response('Expected a WebSocket upgrade', { status: 426 });
-    // Bun.serve turns ctx.cookies.set()/delete() into Set-Cookie headers; do the same.
-    const setCookies = cookies.toSetCookieHeaders();
-    if (setCookies.length > 0 || request.method === 'HEAD') {
-      const headers = new Headers(response.headers);
-      for (const c of setCookies) headers.append('set-cookie', c);
-      response = new Response(request.method === 'HEAD' ? null : response.body, {
+    response = withCookies(response, cookies);
+    if (request.method === 'HEAD') {
+      response = new Response(null, {
         status: response.status,
         statusText: response.statusText,
-        headers,
+        headers: response.headers,
       });
     }
     return response;
@@ -230,7 +269,7 @@ export class Application {
       reusePort: opts.reusePort ?? false,
       idleTimeout: opts.idleTimeout,
       routes: this.routes(),
-      fetch: notFound,
+      fetch: this.notFoundFetch(),
       error: uncaught,
       websocket: ws.handler,
     }) as Server<unknown>;
@@ -300,7 +339,11 @@ export class Application {
     this.entries.length = 0;
     this.gateways.length = 0;
     const routes: Routes = {};
+    this.fallbackErrors = undefined;
+    this.middleware = this.collectMiddleware();
+    this.notFoundRoute = this.compileNotFound();
     const mounts = [...this.mounts];
+    const disabledMounts = new Set<Function>();
     for (const mod of this.container.modules) {
       for (const controllerClass of mod.controllers) {
         this.compileController(mod, controllerClass, routes);
@@ -311,23 +354,262 @@ export class Application {
         else if (isMount(record.token)) {
           const instance = mod.get(record.token as Class<Mountable>);
           if (!instance) throw new Error(`Mount ${record.token.name} could not be resolved`);
-          if (instance.path !== null)
+          if (instance.path === null) disabledMounts.add(record.token);
+          else
             mounts.push({
               path: instance.path,
               fetch: (req) => instance.fetch(req),
               owner: record.token.name,
+              controller: record.token,
             });
         }
       }
     }
     for (const m of mounts) this.compileMount(m, routes);
+    for (const g of this.middleware.groups) {
+      for (const t of g.include) {
+        // A config-disabled mount (path null) legitimately has no routes.
+        if (!g.hits.has(t) && !(typeof t === 'function' && disabledMounts.has(t))) {
+          console.warn(
+            `[bunavel] ${g.module}: middleware forRoutes(${describeTarget(t)}) matches no routes`,
+          );
+        }
+      }
+    }
     return routes;
   }
 
-  private compileMount(
-    m: { path: string; fetch: Mountable['fetch']; owner: string },
-    routes: Routes,
-  ): void {
+  /**
+   * Resolve app.use() middleware and call each module's configure(consumer). Module order:
+   * global modules, then by import depth from the root (root first), so app-level
+   * middleware (auth, request context) runs before feature modules' middleware.
+   */
+  private collectMiddleware(): MiddlewarePlan {
+    const global = this.globalMiddleware.map((m) => toMiddlewareFunction(m, this.root));
+    const groups: ResolvedGroup[] = [];
+    // Module classes were constructed in boot() (dependency order); configure root-first.
+    for (const mod of this.modulesRootFirst()) {
+      const instance = mod.instantiate(mod.type) as Partial<ConfiguresMiddleware>;
+      if (typeof instance.configure !== 'function') continue;
+      const consumer = new MiddlewareConsumer();
+      const result: unknown = instance.configure(consumer);
+      if (result instanceof Promise) {
+        throw new Error(
+          `${mod.name}.configure() must be synchronous (it runs while routes compile)`,
+        );
+      }
+      for (const g of consumer.groups) {
+        for (const t of g.include) {
+          if (
+            typeof t === 'function' &&
+            getControllerPrefix(t as Class) === undefined &&
+            !isMount(t)
+          ) {
+            throw new Error(
+              `${mod.name}.configure(): forRoutes(${t.name}) is not a @Controller() or @Mount() class`,
+            );
+          }
+        }
+        groups.push({
+          ...g,
+          fns: g.items.map((m) => toMiddlewareFunction(m, mod)),
+          module: mod.name,
+          hits: new Set(),
+        });
+      }
+    }
+    const pathTargeted = groups.some((g) =>
+      [...g.include, ...g.exclude].some((t) => typeof t !== 'function' && !isCatchAll(pathOf(t))),
+    );
+    return { global, groups, pathTargeted };
+  }
+
+  private modulesRootFirst(): ModuleRef[] {
+    const depth = new Map<ModuleRef, number>([[this.root, 0]]);
+    const queue = [this.root];
+    for (let i = 0; i < queue.length; i++) {
+      const mod = queue[i]!;
+      for (const imported of mod.imports) {
+        if (depth.has(imported)) continue;
+        depth.set(imported, depth.get(mod)! + 1);
+        queue.push(imported);
+      }
+    }
+    const rank = (m: ModuleRef) => (m.global ? -1 : (depth.get(m) ?? Number.MAX_SAFE_INTEGER));
+    // Array.prototype.sort is stable: ties keep container (dependency) order.
+    return [...this.container.modules].sort((a, b) => rank(a) - rank(b));
+  }
+
+  /**
+   * The middleware for one route: app.use() first, then each module group that applies, in
+   * module order. Decided at boot when every target is (see decide()); otherwise a selector
+   * that checks the path-dependent targets per request, caching one array per selection.
+   */
+  private planMiddleware(shape: RouteShape): MiddlewareFunction[] | MiddlewareSelector {
+    type Entry = {
+      fns: MiddlewareFunction[];
+      include: RouteTarget[] | null;
+      exclude: RouteTarget[];
+    };
+    const entries: Entry[] = [];
+    if (this.middleware.global.length > 0) {
+      entries.push({ fns: this.middleware.global, include: null, exclude: [] });
+    }
+    for (const g of this.middleware.groups) {
+      const include = g.include.map((t) => [t, decide(t, shape)] as const);
+      // Hits: real route definitions, plus targets that always apply to 404s (CORS on '*').
+      for (const [t, d] of include) {
+        if (shape.template !== undefined ? d !== 'never' : d === 'always') g.hits.add(t);
+      }
+      if (include.every(([, d]) => d === 'never')) continue;
+      const exclude = g.exclude.map((t) => [t, decide(t, shape)] as const);
+      if (exclude.some(([, d]) => d === 'always')) continue;
+      entries.push({
+        fns: g.fns,
+        include: include.some(([, d]) => d === 'always')
+          ? null
+          : include.filter(([, d]) => d === 'maybe').map(([t]) => t),
+        exclude: exclude.filter(([, d]) => d === 'maybe').map(([t]) => t),
+      });
+    }
+    const fixed = entries.every((e) => e.include === null && e.exclude.length === 0)
+      ? entries.flatMap((e) => e.fns)
+      : undefined;
+    const template = shape.template;
+    // Once any middleware is path-targeted, every param/wildcard route checks that the request
+    // path is unambiguous, however its own middleware was decided: Bun routes on the raw path
+    // ('/public/../admin/x' → '/public/*') but hands over a normalized req.url.
+    const strict = template !== undefined && /[:*]/.test(template) && this.middleware.pathTargeted;
+    if (fixed && !strict) return fixed;
+    const byMask = new Map<string, MiddlewareFunction[]>();
+    return (req) => {
+      if (template !== undefined) {
+        const path = pathnameOf(req.url);
+        // With a missing or unparseable Host, Bun leaves '..' unresolved in req.url: refuse.
+        if (hasAmbiguousSegments(path)) return null;
+        if (!fitsTemplate(template, path, req.params, decodeParam)) return null;
+      }
+      if (fixed) return fixed;
+      const path = pathnameOf(req.url);
+      let mask = '';
+      for (const e of entries) {
+        const on =
+          (e.include === null ||
+            e.include.some((t) => requestMatches(t, req.method, path, 'include'))) &&
+          !e.exclude.some((t) => requestMatches(t, req.method, path, 'exclude'));
+        mask += on ? '1' : '0';
+      }
+      let fns = byMask.get(mask);
+      if (!fns)
+        byMask.set(mask, (fns = entries.filter((_, k) => mask[k] === '1').flatMap((e) => e.fns)));
+      return fns;
+    };
+  }
+
+  /** A handler for mounts and 404s (no compiled route): last, wrapped in the planned middleware. */
+  private withMiddleware(
+    shape: RouteShape,
+    info: RouteInfo,
+    last: (ctx: Context) => Response | Promise<Response>,
+    cloneBody: boolean,
+  ): BunHandler | undefined {
+    const plan = this.planMiddleware(shape);
+    if (Array.isArray(plan) && plan.length === 0) return undefined;
+    const handleError = this.fallbackErrorHandler();
+    const context = (req: BunRequest, server: Server<unknown>) => {
+      const ctx = new Context(req, server, info);
+      ctx._cloneBody = cloneBody;
+      return ctx;
+    };
+    if (Array.isArray(plan)) {
+      const chain = composeMiddleware(plan, last, handleError);
+      return (req, server) => chain(context(req, server));
+    }
+    const chains = new WeakMap<
+      MiddlewareFunction[],
+      (ctx: Context) => Response | Promise<Response>
+    >();
+    return (req, server) => {
+      const fns = plan(req);
+      if (fns === null) return this.notFoundRoute(req, server) as Response | Promise<Response>;
+      const ctx = context(req, server);
+      if (fns.length === 0) return last(ctx);
+      let chain = chains.get(fns);
+      if (!chain) chains.set(fns, (chain = composeMiddleware(fns, last, handleError)));
+      return chain(ctx);
+    };
+  }
+
+  /**
+   * The 404 handler: app.use() middleware, plus module middleware whose path targets match
+   * the request (e.g. a CORS middleware on '*' answers preflights for paths without an
+   * OPTIONS route). Class targets never apply: no controller handled the request.
+   */
+  private compileNotFound(): BunHandler {
+    const plans = new Map<string, BunHandler>();
+    const planFor = (method: string): BunHandler => {
+      let plan = plans.get(method);
+      if (!plan) {
+        const info: RouteInfo = {
+          controller: notFound,
+          handler: 'notFound',
+          method,
+          path: '*',
+          metadata: new Map(),
+        };
+        const shape: RouteShape = { methods: [method], template: undefined, controller: undefined };
+        plan = this.withMiddleware(shape, info, notFound, false) ?? notFound;
+        plans.set(method, plan);
+      }
+      return plan;
+    };
+    const built = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map(planFor);
+    if (built.every((h) => h === notFound)) return notFound;
+    return (req, server) => planFor(req.method)(req, server);
+  }
+
+  /**
+   * Error handling for middleware on 404s and mounts, which belong to no controller module:
+   * global filters resolved in the root module, once per compile. A filter that can't be
+   * resolved there (it needs a provider root can't see) is skipped for these chains with a
+   * warning, rather than failing boot.
+   */
+  private fallbackErrorHandler(): ReturnType<typeof createErrorHandler> {
+    if (this.fallbackErrors) return this.fallbackErrors;
+    const filters: ExceptionFilter[] = [];
+    for (const f of this.globalFilters) {
+      try {
+        filters.push(...resolveGlobal<ExceptionFilter>([f], this.root));
+      } catch (error) {
+        const name = typeof f === 'function' ? f.name : (f.constructor?.name ?? 'filter');
+        console.warn(
+          `[bunavel] Global filter ${name} can't be resolved from the root module (${(error as Error).message}); ` +
+            'errors from middleware on 404s and mounts skip it',
+        );
+      }
+    }
+    return (this.fallbackErrors = createErrorHandler(filters, (e, ctx) =>
+      this.onUnhandledError(e, ctx),
+    ));
+  }
+
+  /**
+   * Bun.serve's fetch fallback gets a plain Request: no params, no cookies, and cookie
+   * changes aren't applied (that's routes-only). Add both so 404 middleware behaves like a route.
+   */
+  private notFoundFetch(): (req: Request, server: Server<unknown>) => Response | Promise<Response> {
+    if (this.notFoundRoute === notFound) return notFound;
+    const route = this.notFoundRoute;
+    return (req, server) => {
+      const cookies = withRouteFields(req, {});
+      const out = route(req as BunRequest, server) as Response | Promise<Response>;
+      return out instanceof Promise
+        ? out.then((r) => withCookies(r, cookies))
+        : withCookies(out, cookies);
+    };
+  }
+
+  private compileMount(m: MountDef, routes: Routes): void {
     // Validate before normalizing: '' or '//' must not silently become a catch-all for every route.
     if (!m.path.startsWith('/') || /\/\/|[*:]/.test(m.path)) {
       throw new Error(
@@ -335,7 +617,7 @@ export class Application {
       );
     }
     const base = m.path === '/' ? '' : m.path.replace(/\/$/, '');
-    const handler: BunHandler = (req) => {
+    const plain: BunHandler = (req) => {
       try {
         const out = m.fetch(req);
         return out instanceof Promise ? out.catch(uncaught) : out;
@@ -343,6 +625,8 @@ export class Application {
         return uncaught(error);
       }
     };
+    const controller = m.controller ?? m.fetch;
+    // The mounted handler owns its own errors; middleware errors go through global filters.
     const methods: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
     for (const path of base === '' ? ['/', '/*'] : [base, `${base}/*`]) {
       const slot = (routes[path] ??= {});
@@ -351,7 +635,14 @@ export class Application {
           throw new Error(
             `Duplicate route ${method} ${path} (mount by ${m.owner} conflicts with an existing route)`,
           );
-        slot[method] = handler;
+        const info: RouteInfo = { controller, handler: 'fetch', method, path, metadata: new Map() };
+        slot[method] =
+          this.withMiddleware(
+            { methods: [method], template: path, controller },
+            info,
+            (ctx) => plain(ctx.req, ctx.server) as Response | Promise<Response>,
+            true,
+          ) ?? plain;
       }
       this.entries.push({ method: '*', path, controller: m.owner, handler: 'fetch' });
     }
@@ -455,6 +746,17 @@ export class Application {
 
       const methodDefs = enhancers.filter((e) => e.key === def.key);
       const path = joinPath(prefix, def.path);
+      const segs = path.split('/');
+      const badStar = segs.findIndex(
+        (seg, k) => seg.includes('*') && !(k === segs.length - 1 && /^\*\w*$/.test(seg)),
+      );
+      if (badStar !== -1) {
+        throw new Error(
+          `${controllerClass.name}.${String(def.key)}: '${path}': a wildcard must be the whole final ` +
+            "segment, '*' (or '*name'). Bun would treat '*.png' or '**' as a plain wildcard matching " +
+            "every path, and never match a '*' mid-path; filter inside the handler instead",
+        );
+      }
       const metadata = new Map([
         ...pick(classDefs, 'metadata'),
         ...pick(methodDefs, 'metadata'),
@@ -486,6 +788,14 @@ export class Application {
           ...globalFilters,
         ],
         onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
+        // A request the selector refuses goes through the normal 404 handling.
+        onMismatch: (req, server) => this.notFoundRoute(req, server),
+        // Bun serves HEAD with the GET handler, so a GET route's middleware sees HEAD requests too.
+        middleware: this.planMiddleware({
+          methods: def.method === 'GET' ? ['GET', 'HEAD'] : [def.method],
+          template: path,
+          controller: controllerClass,
+        }),
       });
 
       const slot = (routes[path] ??= {});
@@ -505,6 +815,85 @@ export class Application {
 }
 
 const notFound = () => Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 });
+
+type MountDef = { path: string; fetch: Mountable['fetch']; owner: string; controller?: Function };
+type MiddlewarePlan = {
+  global: MiddlewareFunction[];
+  groups: ResolvedGroup[];
+  /** Some group targets specific paths (not just classes or '*'): routes check paths strictly. */
+  pathTargeted: boolean;
+};
+
+type ResolvedGroup = MiddlewareGroup & {
+  fns: MiddlewareFunction[];
+  module: string;
+  /** Include targets that matched at least one route (the rest get a boot warning). */
+  hits: Set<RouteTarget>;
+};
+
+function describeTarget(t: RouteTarget): string {
+  if (typeof t === 'function') return t.name;
+  if (typeof t === 'string') return `'${t}'`;
+  return `{ path: '${t.path}'${t.method ? `, method: '${t.method}'` : ''} }`;
+}
+
+/** The path of an absolute URL by slicing: Bun builds req.url from an unvalidated Host header. */
+function pathnameOf(url: string): string {
+  // Bun hands back a relative URL when Host is empty or malformed: never look for a scheme then.
+  const scheme = url.startsWith('/') ? -1 : url.indexOf('://');
+  const start = url.indexOf('/', scheme === -1 ? 0 : scheme + 3);
+  if (start === -1) return '/';
+  let end = url.length;
+  for (const c of ['?', '#']) {
+    const at = url.indexOf(c, start);
+    if (at !== -1 && at < end) end = at;
+  }
+  return url.slice(start, end);
+}
+
+/** Give a plain Request the two fields Bun adds to routed requests; returns its cookie map. */
+function withRouteFields(request: Request, params: Record<string, string>): Bun.CookieMap {
+  const cookies = new Bun.CookieMap(request.headers.get('cookie') ?? '');
+  Object.defineProperties(request, {
+    params: { value: params, configurable: true },
+    cookies: { value: cookies, configurable: true },
+  });
+  return cookies;
+}
+
+/** Bun.serve turns ctx.cookies.set()/delete() into Set-Cookie headers on routes; do the same elsewhere. */
+function withCookies(response: Response, cookies: Bun.CookieMap): Response {
+  const setCookies = cookies.toSetCookieHeaders();
+  if (setCookies.length === 0) return response;
+  const headers = new Headers(response.headers);
+  for (const c of setCookies) headers.append('set-cookie', c);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function resolveGlobal<T>(items: Enhancer<T>[], mod: ModuleRef): T[] {
+  return items.map((e) => (typeof e === 'function' ? (mod.instantiate(e as Class<T>) as T) : e));
+}
+
+/** Class → DI instance's use(); instance → its use(); function → itself. */
+function toMiddlewareFunction(item: MiddlewareItem, mod: ModuleRef): MiddlewareFunction {
+  if (typeof item === 'function' && isClass(item)) {
+    const instance = mod.instantiate(item as Class<Middleware>);
+    if (typeof instance.use !== 'function') {
+      throw new Error(`Middleware ${item.name} needs a use(ctx, next) method`);
+    }
+    const fn: MiddlewareFunction = (ctx, next) => instance.use(ctx, next);
+    Object.defineProperty(fn, 'name', { value: item.name });
+    return fn;
+  }
+  if (typeof item === 'function') return item as MiddlewareFunction;
+  const fn: MiddlewareFunction = (ctx, next) => item.use(ctx, next);
+  Object.defineProperty(fn, 'name', { value: item.constructor?.name ?? 'middleware' });
+  return fn;
+}
 
 const uncaught = (error: unknown) => {
   console.error('[bunavel] Uncaught server error:', error);
@@ -552,6 +941,9 @@ async function boot(root: ModuleImport, overrides?: Map<Token, Provider>): Promi
   await container.init();
   // Controllers are instantiated eagerly so their onModuleInit runs with providers'.
   for (const m of container.modules) for (const c of m.controllers) m.instantiate(c);
+  // Like Nest, every module class is instantiated and gets lifecycle hooks, in dependency
+  // order (imports initialize first and are destroyed last).
+  for (const m of container.modules) m.instantiate(m.type);
   await container.runHook('onModuleInit');
   return new Application(container, rootRef);
 }

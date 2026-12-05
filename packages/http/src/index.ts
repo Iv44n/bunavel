@@ -14,6 +14,16 @@ export { Context } from './http/context';
 export type { RouteInfo, Register, User } from './http/context';
 export * from './http/decorators';
 export type { Routes } from './http/router';
+export { MiddlewareConsumer } from './http/middleware';
+export type {
+  Middleware,
+  MiddlewareFunction,
+  MiddlewareItem,
+  Next,
+  RouteTarget,
+  ConfiguresMiddleware,
+  MiddlewareConfigProxy,
+} from './http/middleware';
 export * from './http/exceptions';
 export type {
   Ctx,

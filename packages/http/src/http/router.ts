@@ -61,14 +61,16 @@ export class Router {
 }
 
 function parse(path: string): Segment[] {
+  // Like Bun, any final segment starting with '*' ('*', '*path') is a wildcard.
   return path
     .split('/')
     .slice(1)
-    .map((value) =>
-      value === '*'
+    .map((value, i, all) =>
+      value.startsWith('*') && i === all.length - 1
         ? { kind: WILDCARD, value }
         : value.startsWith(':')
-          ? { kind: PARAM, value: value.slice(1) }
+          ? // Like Bun, a segment is named after its last ':' ('/:from-:to' → to).
+            { kind: PARAM, value: value.slice(value.lastIndexOf(':') + 1) }
           : { kind: STATIC, value },
     );
 }
@@ -117,7 +119,8 @@ const encoder = new TextEncoder();
  * (`a%2` → `a�2`). Bytes then decode as UTF-8, where an ill-formed sequence (overlong,
  * surrogate, out of range, truncated) becomes a single U+FFFD and a BOM is kept.
  */
-function decodeParam(part: string): string {
+/** @internal Also used to check per-request middleware decisions against Bun's params. */
+export function decodeParam(part: string): string {
   if (!part.includes('%')) return part;
   try {
     return decodeURIComponent(part);

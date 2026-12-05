@@ -76,6 +76,44 @@ admin() {}
 - **Any other scheme.** For JWTs, API keys or anything else, pass `AuthModule.forRoot({ authenticate: (ctx) => user | null })`.
 - **Mounting other handlers.** `app.mount(path, fetch)` (or a `@Mount()` provider) serves any fetch-style handler under a prefix, such as a Hono app or a webhook relay.
 
+## Middleware
+
+Nest's `MiddlewareConsumer`, with Bun-native signatures: middleware get the request `Context` and a `next()` that returns the final `Response`.
+
+```ts
+@Injectable()
+class RequestId implements Middleware {
+  async use(ctx: Context, next: Next) {
+    const res = await next(); // already includes error responses from guards and filters
+    res.headers.set('x-request-id', crypto.randomUUID());
+    return res;
+  }
+}
+
+@Module({ controllers: [CatsController] })
+class AppModule implements ConfiguresMiddleware {
+  configure(consumer: MiddlewareConsumer) {
+    consumer
+      .apply(RequestId, (ctx, next) =>
+        ctx.headers.get('x-key') ? next() : new Response(null, { status: 401 }),
+      )
+      .exclude({ path: '/cats/health', method: 'GET' })
+      .forRoutes(CatsController, '/admin/*');
+  }
+}
+
+app.use(cors); // global: every route, mount and 404
+```
+
+- **Targets** are path patterns (`'/cats'`, `'/cats/:id'`, `'/admin/*'` for the path and everything under it, `'*'`), controller or `@Mount()` classes, or `{ path, method }` (a `GET` target also covers `HEAD`). Patterns describe request paths, as in Express: where a pattern covers a whole route it's decided at boot (zero cost per request); where it covers only some of a route's paths (`'/files/private/*'` on `'/files/:bucket/:key'`, or anything under a mount) it's checked per request. Matching can't be dodged with `..` segments, backslashes or percent-encoded characters (an encoded slash is the exception, below). Other spellings (`'/admin*'`, regex groups) are rejected at boot, and a target that matches no route logs a warning.
+- **Order:** `app.use()` middleware, then module middleware (global modules, then the root module, then imported modules by depth; within a module, `configure()` order), then guards, interceptors and the handler.
+- **Answer early** by returning a `Response` (or throwing an `HttpException`), or call `next()`. Express-style `next(); return;` also works.
+- **404s** run `app.use()` middleware and module middleware whose path targets match the request (`'*'`, or `{ path: '*', method: 'OPTIONS' }` for CORS preflights). On mounts, a body read with `ctx.readBody()` is still there for the mounted handler (reading `ctx.req` directly consumes it).
+- **Dynamic modules** configure once per registration, so `Key.forRoot('a')` and `Key.forRoot('b')` each apply their own middleware, with their own providers. WebSocket upgrades run none: use guards on the gateway.
+- Path middleware isn't an authorization boundary. As in Express and Nest, an encoded slash stays inside one segment for excludes and for decisions made at boot (`forRoutes('/files/private/:name')` doesn't cover `/files/private%2Fsecret` on a `'/files/:key'` route, though Bun hands the handler `key = 'private/secret'`); only includes checked per request also try the decoded path. For authorization, use guards (`@UseGuards`, `@Can`): they attach to the handler itself, not to a path pattern.
+- Mounted apps (`@Mount()`, `app.mount()`) have no bunavel handler for a guard to attach to, so path middleware is the only bunavel layer in front of them. Give them their own auth, as you would an Express sub-app inside Nest.
+- **Cost:** middleware is compiled into each route at boot, and synchronous middleware add no promises (about 50 ns each). Apps that only target classes or `'*'` pay nothing else. Once any target is a specific path, routes with a `:param` or wildcard (and mounts) also check per request that the path Bun routed on is the one middleware is matched against (a few hundred ns), and refuse ambiguous ones (leftover `..`, backslashes, a leading `//`) as 404s.
+
 ## Serving
 
 ```ts
