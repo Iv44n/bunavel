@@ -73,6 +73,7 @@ admin() {}
   - **Permission names are type-checked** against your `statement`, which Better Auth itself does not do.
   - **Resource rules stay in policies.** "Owner, or has `project:delete` in this org" lives in a policy that injects `BetterAuthPermissions` and calls `has(user, { project: ['delete'] })`.
 
+- **Plain roles, like Nest's `@Roles` recipe.** `@Roles('admin')` (several mean any of them; stack two to require both) reads the user your auth resolved: Better Auth's admin plugin `user.role`, comma-separated for several, or a `user.roles` array. Pass `AuthModule.forRoot({ roles: (user) => [...] })` for anything else, and register `roles: 'admin' | 'user'` in `Register` to type-check the names. It answers 401 without a user and 403 without the role. On a class and a method, both apply; in Nest's recipe the method's replaces the class's. Use `@HasPermission` for organization roles, and `@Can` for rules about a specific resource.
 - **Any other scheme.** For JWTs, API keys or anything else, pass `AuthModule.forRoot({ authenticate: (ctx) => user | null })`.
 - **Mounting other handlers.** `app.mount(path, fetch)` (or a `@Mount()` provider) serves any fetch-style handler under a prefix, such as a Hono app or a webhook relay.
 

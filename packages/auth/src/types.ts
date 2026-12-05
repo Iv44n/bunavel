@@ -8,12 +8,16 @@ import type { Register, User } from '@bunavel/http';
  *       user: AppUser;
  *       policies: { post: PostPolicy };              // → 'post.update', 'post.delete', ...
  *       abilities: { 'dashboard.view': [] };         // → gate.define('dashboard.view', ...)
+ *       roles: 'admin' | 'user';                      // → @Roles('admin')
  *     }
  *   }
  *
  * Without it, abilities are plain strings and arguments are unknown[].
  */
 type Policies = Register extends { policies: infer P } ? P : {};
+
+/** Role names from `Register['roles']` (e.g. `'admin' | 'user'`), or `string`. */
+export type Role = Register extends { roles: infer R extends string } ? R : string;
 type Defined = Register extends { abilities: infer A } ? A : {};
 
 type PolicyMethods<T> = {

@@ -1,5 +1,6 @@
 import { inject, Injectable } from '@bunavel/core';
 import {
+  ForbiddenException,
   SetMetadata,
   UnauthorizedException,
   UseGuards,
@@ -7,9 +8,10 @@ import {
   type Context,
   type User,
 } from '@bunavel/http';
+import { AUTH_OPTIONS } from './tokens';
 import { Authenticator, isThenable, lookupUser } from './authenticator';
 import { AUTHORIZE_USER, Gate } from './gate';
-import type { Ability, AbilityArgs } from './types';
+import type { Ability, AbilityArgs, Role } from './types';
 
 const IS_PUBLIC = Symbol.for('bunavel:auth:public');
 
@@ -114,5 +116,62 @@ export function Can<A extends Ability>(ability: A, ...resolver: ResolverParam<A>
     readonly resolveArgs = resolveArgs;
   };
   Object.defineProperty(guard, 'name', { value: `Can(${ability})` });
+  return UseGuards(guard);
+}
+
+/** Default role lookup: `user.roles` (array), else `user.role` split on commas (Better Auth). */
+function defaultRoles(user: User): readonly string[] {
+  if (typeof user !== 'object' || user === null) return [];
+  const { roles, role } = user as { roles?: unknown; role?: unknown };
+  if (Array.isArray(roles) && roles.length > 0) {
+    return roles.filter((r): r is string => typeof r === 'string');
+  }
+  if (typeof role === 'string') return role.split(',').map((r) => r.trim());
+  if (Array.isArray(role)) return role.filter((r): r is string => typeof r === 'string');
+  return [];
+}
+
+/** Base for @Roles(): one subclass per decorator use, so several can stack (all must pass). */
+abstract class RolesGuard implements CanActivate {
+  private readonly authenticator = inject(Authenticator);
+  // Optional: an app may provide its own Authenticator without AuthModule.forRoot().
+  private readonly options = inject(AUTH_OPTIONS, { optional: true });
+  abstract readonly roles: readonly string[];
+
+  canActivate(ctx: Context): boolean | Promise<boolean> {
+    const user = lookupUser(ctx, this.authenticator);
+    return user instanceof Promise ? user.then((u) => this.check(u)) : this.check(user);
+  }
+
+  private check(user: User | undefined): boolean {
+    if (user === undefined) throw new UnauthorizedException();
+    // Called as a method, so an options object (or service) can use `this`.
+    const result: unknown = this.options?.roles ? this.options.roles(user) : defaultRoles(user);
+    if (isThenable(result)) {
+      throw new Error('AuthModule roles() must be synchronous: return the roles, not a promise');
+    }
+    // Anything but an array denies: a string would make includes() a substring test.
+    const held: readonly string[] = Array.isArray(result) ? result : [];
+    if (!this.roles.some((r) => held.includes(r))) throw new ForbiddenException('Missing role');
+    return true;
+  }
+}
+
+/**
+ * Require one of these roles (Nest's @Roles recipe): 401 without a user, 403 otherwise.
+ * Roles come from the user your auth resolved (Better Auth's admin plugin: `user.role`);
+ * stack two @Roles() to require both. On a class and a method both apply (Nest's recipe
+ * lets the method's replace the class's). For organization roles use @HasPermission, and for
+ * checks on a specific resource, @Can with a policy.
+ *
+ *   @Roles('admin')
+ *   @Roles('admin', 'moderator')   // either
+ */
+export function Roles(...roles: [Role, ...Role[]]) {
+  if (roles.length === 0) throw new Error('@Roles() needs at least one role');
+  const guard = class extends RolesGuard {
+    readonly roles = roles;
+  };
+  Object.defineProperty(guard, 'name', { value: `Roles(${roles.join(', ')})` });
   return UseGuards(guard);
 }

@@ -1,21 +1,26 @@
 import { Module, type DynamicModule, type ModuleImport, type Token } from '@bunavel/core';
-import { InjectionToken } from '@bunavel/core';
 import { inject } from '@bunavel/core';
 import { Mount, type Mountable, type RequestContext, type User } from '@bunavel/http';
 import { Authenticator } from './authenticator';
 import { Gate } from './gate';
 import { AuthGuard } from './guards';
+import { AUTH_OPTIONS } from './tokens';
 
 type Awaitable<T> = T | Promise<T>;
 
 export interface AuthModuleOptions {
   /** Resolve the request's user, or null/undefined for anonymous requests. */
   authenticate(ctx: RequestContext): Awaitable<User | null | undefined>;
+  /**
+   * The user's roles, for @Roles(). Default: `user.roles` (an array), or `user.role` split
+   * on commas (Better Auth's admin plugin stores several roles as 'admin,user').
+   */
+  roles?(user: User): readonly string[] | null | undefined;
   /** Serve an auth server (e.g. Better Auth) under a path prefix. */
   mount?: { path: string; fetch(req: Request): Response | Promise<Response> };
 }
 
-export const AUTH_OPTIONS = new InjectionToken<AuthModuleOptions>('AUTH_OPTIONS');
+export { AUTH_OPTIONS };
 
 /** Mounts `options.mount` (if any) via the app's mount mechanism. */
 @Mount()
