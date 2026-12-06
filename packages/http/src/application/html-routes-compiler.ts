@@ -1,3 +1,4 @@
+import type { Container } from '@bunavel/core/internal';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BunHandler } from '../http/compiler/compiler.types';
@@ -9,14 +10,27 @@ import { Router, type Routes } from '../http/router/router';
 import { joinPath } from '../utils/join-path';
 import { pathnameOf } from '../utils/pathname-of';
 import type { HtmlRoute } from './application.types';
-import { StaticAndMountRoutes } from './static-and-mount-routes';
+import type { ApplicationConfig } from './application-config';
+import type { FallbackCompiler } from './fallback-compiler';
+import type { RouteRegistry } from './route-registry';
 
-export abstract class HtmlRoutes extends StaticAndMountRoutes {
-  /** The route table with each HTML page's GET and HEAD set to `pick(page)`. */
-  protected withHtml<T>(
+/** useHtml() pages: checked against the compiled routes, and served beside them. */
+export class HtmlRoutesCompiler {
+  /** Route keys served by an HTML page: its bundle (for listen()) and an in-process handler (for handle()). */
+  private htmlRoutes = new Map<string, HtmlRoute>();
+
+  constructor(
+    private readonly container: Container,
+    private readonly config: ApplicationConfig,
+    private readonly registry: RouteRegistry,
+    private readonly fallback: FallbackCompiler,
+  ) {}
+
+  /** `routes` with each HTML page's GET and HEAD set to `pick(page)`. */
+  withHtml<T>(
+    routes: Routes,
     pick: (page: HtmlRoute) => T,
   ): Record<string, Partial<Record<HttpMethod, BunHandler | T>>> {
-    const routes = this.routes();
     if (this.htmlRoutes.size === 0) return routes;
     const out: Record<string, Partial<Record<HttpMethod, BunHandler | T>>> = { ...routes };
     for (const [key, page] of this.htmlRoutes) {
@@ -34,14 +48,14 @@ export abstract class HtmlRoutes extends StaticAndMountRoutes {
    * its exclude prefixes and the controller prefixes under it: GETs there go to the route
    * that matched them before (a ':param'), else to the 404 handling.
    */
-  protected compileHtml(routes: Routes): void {
+  compile(routes: Routes): void {
     const pages = new Map<string, HtmlRoute>();
     this.htmlRoutes = pages;
-    if (this.htmlPages.length === 0) return;
+    if (this.config.htmlPages.length === 0) return;
     const claimed = (key: string) =>
       routes[key]?.GET !== undefined || routes[key]?.HEAD !== undefined;
     const owner = (key: string) => {
-      const e = this.entries.find(
+      const e = this.registry.entries.find(
         (x) => x.path === key && (x.method === 'GET' || x.method === '*'),
       );
       if (!e) return 'a route';
@@ -51,21 +65,21 @@ export abstract class HtmlRoutes extends StaticAndMountRoutes {
     };
     const add = (key: string, def: HtmlDef) => {
       pages.set(key, { bundle: def.bundle, inProcess: htmlInProcess(def) });
-      this.entries.push({
+      this.registry.list({
         method: 'GET',
         path: key,
         controller: 'html',
         handler: def.bundle.index,
       });
     };
-    for (const def of this.htmlPages) {
+    for (const def of this.config.htmlPages) {
       if (claimed(def.path)) {
         throw new Error(
           `useHtml('${def.path}'): GET '${def.path}' is already served by ${owner(def.path)}`,
         );
       }
       // Root static files are served for GETs no route claims, which a wildcard page takes.
-      const root = this.statics.find(
+      const root = this.config.statics.find(
         (s) =>
           s.key === undefined &&
           def.base !== undefined &&
@@ -80,7 +94,7 @@ export abstract class HtmlRoutes extends StaticAndMountRoutes {
       add(def.path, def);
     }
     // '/app/*' doesn't match '/app' itself (Bun's rule): serve the page there too, unless taken.
-    for (const def of this.htmlPages) {
+    for (const def of this.config.htmlPages) {
       if (def.base && !pages.has(def.base) && !claimed(def.base)) add(def.base, def);
     }
     const controllerPrefixes = new Set<string>();
@@ -102,7 +116,7 @@ export abstract class HtmlRoutes extends StaticAndMountRoutes {
     let fallback: Router | undefined;
     const reserved: BunHandler = (req, server) => {
       const match = (fallback ??= new Router(before)).match(req.method, pathnameOf(req.url));
-      if (!match) return this.notFoundRoute(req, server);
+      if (!match) return this.fallback.notFoundRoute(req, server);
       Object.defineProperty(req, 'params', { value: match.params, configurable: true });
       return match.handler(req, server);
     };
@@ -116,9 +130,9 @@ export abstract class HtmlRoutes extends StaticAndMountRoutes {
         );
       }
       (routes[key] ??= {}).GET = reserved;
-      this.entries.push({ method: 'GET', path: key, controller: 'html', handler: 'notFound' });
+      this.registry.list({ method: 'GET', path: key, controller: 'html', handler: 'notFound' });
     };
-    for (const def of this.htmlPages) {
+    for (const def of this.config.htmlPages) {
       if (def.base === undefined) continue;
       if (controllerPrefixes.has(def.base)) {
         throw new Error(
@@ -134,7 +148,4 @@ export abstract class HtmlRoutes extends StaticAndMountRoutes {
       }
     }
   }
-
-  /** Application's public routes(), which withHtml() reads. */
-  abstract routes(): Routes;
 }

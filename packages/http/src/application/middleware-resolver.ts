@@ -1,4 +1,5 @@
 import type { Class, ModuleRef } from '@bunavel/core';
+import type { Container } from '@bunavel/core/internal';
 import type { MiddlewareSelector } from '../http/compiler/compiler.types';
 import { getControllerPrefix } from '../http/decorators/controller.decorator';
 import { isMount } from '../http/decorators/mount.decorator';
@@ -20,17 +21,37 @@ import { toMiddlewareFunction } from '../http/middleware/to-middleware-function'
 import { decodeParam } from '../http/router/decode-param';
 import { isScoped } from '../http/scope';
 import { pathnameOf } from '../utils/pathname-of';
-import { ApplicationState } from './application-state';
+import type { ApplicationConfig } from './application-config';
 import type { MiddlewarePlan, ResolvedGroup } from './application.types';
 
-export abstract class MiddlewarePlanner extends ApplicationState {
+/** Decides which middleware runs on each route (Nest's MiddlewareResolver). */
+export class MiddlewareResolver {
+  /** Resolved at compile time: app.use() middleware, then every module's configure() groups. */
+  private middleware: MiddlewarePlan = { global: [], groups: [], pathTargeted: false };
+
+  constructor(
+    private readonly container: Container,
+    private readonly root: ModuleRef,
+    private readonly config: ApplicationConfig,
+  ) {}
+
+  /** Module middleware groups of the last collect(), with the targets that matched a route. */
+  get groups(): readonly ResolvedGroup[] {
+    return this.middleware.groups;
+  }
+
+  /** Re-resolves the middleware for a new compile (a failed collect keeps the last plan). */
+  collect(): void {
+    this.middleware = this.collectMiddleware();
+  }
+
   /**
    * Resolve app.use() middleware and call each module's configure(consumer). Module order:
    * global modules, then by import depth from the root (root first), so app-level
    * middleware (auth, request context) runs before feature modules' middleware.
    */
-  protected collectMiddleware(): MiddlewarePlan {
-    const global = this.globalMiddleware.map((m) => toMiddlewareFunction(m, this.root));
+  private collectMiddleware(): MiddlewarePlan {
+    const global = this.config.globalMiddleware.map((m) => toMiddlewareFunction(m, this.root));
     const groups: ResolvedGroup[] = [];
     // Module classes were constructed in boot() (dependency order); configure root-first.
     for (const mod of this.modulesRootFirst()) {
@@ -90,7 +111,7 @@ export abstract class MiddlewarePlanner extends ApplicationState {
    * module order. Decided at boot when every target is (see decide()); otherwise a selector
    * that checks the path-dependent targets per request, caching one array per selection.
    */
-  protected planMiddleware(shape: RouteShape): {
+  resolve(shape: RouteShape): {
     plan: MiddlewareFunction[] | MiddlewareSelector;
     /** Some middleware that may run here is request-scoped. */
     scoped: boolean;
@@ -108,7 +129,8 @@ export abstract class MiddlewarePlanner extends ApplicationState {
       const include = g.include.map((t) => [t, decide(t, shape)] as const);
       // Hits: real route definitions, plus targets that always apply to 404s (CORS on '*').
       // (A root-prefix static directory may serve any path, so 'maybe' counts there too.)
-      const anyPath = shape.template !== undefined || this.statics.some((s) => s.key === undefined);
+      const anyPath =
+        shape.template !== undefined || this.config.statics.some((s) => s.key === undefined);
       for (const [t, d] of include) {
         if (anyPath ? d !== 'never' : d === 'always') g.hits.add(t);
       }

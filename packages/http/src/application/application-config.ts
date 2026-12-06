@@ -1,0 +1,34 @@
+import type { Context } from '../http/context';
+import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
+import type { HtmlDef } from '../http/html/html.interface';
+import type { CanActivate } from '../http/interfaces/can-activate.interface';
+import type { Enhancer } from '../http/interfaces/enhancer.interface';
+import type { ExceptionFilter } from '../http/interfaces/exception-filter.interface';
+import type { Interceptor } from '../http/interfaces/interceptor.interface';
+import type { MiddlewareItem } from '../http/middleware/middleware.interface';
+import type { StaticDef } from '../http/static/static.interface';
+import type { MountDef } from './application.types';
+
+/**
+ * What the app was configured with before routes compile (Nest's ApplicationConfig): global
+ * enhancers and middleware, error mappers, mounts, static directories and HTML pages.
+ */
+export class ApplicationConfig {
+  readonly globalGuards: Enhancer<CanActivate>[] = [];
+  readonly globalInterceptors: Enhancer<Interceptor>[] = [];
+  readonly globalFilters: Enhancer<ExceptionFilter>[] = [];
+  readonly globalMiddleware: MiddlewareItem[] = [];
+  readonly errorMappers: ErrorMapper[] = [];
+  defaultErrorMappings = true;
+  readonly mounts: MountDef[] = [];
+  readonly statics: StaticDef[] = [];
+  readonly htmlPages: HtmlDef[] = [];
+
+  constructor(
+    /**
+     * Calls the app's onUnhandledError, looked up on each call: compiled routes keep this
+     * function, so assigning `app.onUnhandledError` after compiling still takes effect.
+     */
+    readonly onUnhandled: (error: unknown, ctx: Context) => void,
+  ) {}
+}

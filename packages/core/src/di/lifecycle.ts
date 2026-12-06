@@ -1,14 +1,18 @@
-import { ContainerState } from './container-state';
-
 /** Lifecycle hooks (onModuleInit, onApplicationShutdown...) over every tracked instance. */
-export abstract class ContainerLifecycle extends ContainerState {
+export class LifecycleHooks {
+  /** Per hook, the instances it already ran on. */
+  private readonly hooksRun = new Map<string, Set<unknown>>();
+
+  /** `instantiated`: the container's tracked instances (read on each run). */
+  constructor(private readonly instantiated: readonly unknown[]) {}
+
   /**
    * Call `hook` on every instance that has it, in construction order (or
    * reverse), at most once per instance, so instances created later (e.g.
    * guards built during route compilation) can be caught up by a second call.
    * With `isolate`, a throwing hook is logged and the rest still run.
    */
-  async runHook(
+  async run(
     hook: string,
     arg?: unknown,
     options: { reverse?: boolean; isolate?: boolean; concurrent?: boolean } = {},

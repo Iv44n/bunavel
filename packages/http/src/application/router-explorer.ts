@@ -2,6 +2,7 @@ import type { Class, ModuleRef } from '@bunavel/core';
 import { compileRoute } from '../http/compiler/compile-route';
 import { NO_RESPONSE } from '../http/compiler/response';
 import type { Context } from '../http/context';
+import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
 import { getControllerPrefix } from '../http/decorators/controller.decorator';
 import { type EnhancerDef, getEnhancers } from '../http/decorators/enhancer.decorator';
 import { getRoutes } from '../http/decorators/route.decorators';
@@ -18,17 +19,36 @@ import { getMessages } from '../ws/decorators/subscribe-message.decorator';
 import { getGateway } from '../ws/decorators/web-socket-gateway.decorator';
 import { compileGateway } from '../ws/gateway/compile-gateway';
 import { originPolicy } from '../ws/origin-policy';
-import { HtmlRoutes } from './html-routes';
+import type { ApplicationConfig } from './application-config';
+import type { FallbackCompiler } from './fallback-compiler';
+import type { MiddlewareResolver } from './middleware-resolver';
+import type { RouteRegistry } from './route-registry';
 
-export abstract class ControllerRoutes extends HtmlRoutes {
-  protected compileGatewayRoute(mod: ModuleRef, gatewayClass: Class, routes: Routes): void {
+/**
+ * Compiles a controller's routes, and a gateway's upgrade route, with their guards,
+ * interceptors, filters and middleware (Nest's RouterExplorer).
+ */
+export class RouterExplorer {
+  constructor(
+    private readonly config: ApplicationConfig,
+    private readonly registry: RouteRegistry,
+    private readonly middleware: MiddlewareResolver,
+    private readonly fallback: FallbackCompiler,
+  ) {}
+
+  compileGateway(
+    mod: ModuleRef,
+    gatewayClass: Class,
+    routes: Routes,
+    mappers: ErrorMapper[],
+  ): void {
     const def = getGateway(gatewayClass)!;
     // A request-scoped gateway gets one instance per connection, built in the upgrade
     // request's scope (the same instances its guards saw), which lives until the socket closes.
     const binding = mod.binding(gatewayClass as Class<object>);
     const perConnection = binding.scoped;
     const index =
-      this.gateways.push(
+      this.registry.gateways.push(
         compileGateway(
           gatewayClass,
           binding.scoped
@@ -52,10 +72,10 @@ export abstract class ControllerRoutes extends HtmlRoutes {
     const classItems = (kind: EnhancerDef['kind']) =>
       enhancers.filter((e) => e.key === undefined && e.kind === kind).flatMap((e) => e.items);
     // Global guards protect gateways too, so a global auth guard can't be bypassed by connecting over WebSocket.
-    const guards = [...this.globalGuards, ...classItems('guard')].map((e) =>
+    const guards = [...this.config.globalGuards, ...classItems('guard')].map((e) =>
       bindGuard(mod, e as Enhancer<CanActivate>),
     );
-    const filters = [...classItems('filter'), ...this.globalFilters].map((e) =>
+    const filters = [...classItems('filter'), ...this.config.globalFilters].map((e) =>
       bindFilter(mod, e as Enhancer<ExceptionFilter>),
     );
     const metadata = new Map(classItems('metadata') as Array<[unknown, unknown]>);
@@ -93,21 +113,26 @@ export abstract class ControllerRoutes extends HtmlRoutes {
       guards,
       interceptors: [],
       filters,
-      onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
-      mappers: this.mappers,
+      onUnhandled: this.config.onUnhandled,
+      mappers,
       scoped: binding.scoped || guards.some(isScoped) || filters.some(isScoped),
     });
     const slot = (routes[path] ??= {});
     if (slot.GET)
       throw new Error(`Gateway ${gatewayClass.name} conflicts with an existing GET ${path} route`);
     slot.GET = handler;
-    this.record(
+    this.registry.record(
       { method: 'GET', path, controller: gatewayClass.name, handler: 'websocket' },
       { kind: 'gateway', controller: gatewayClass, guards, metadata },
     );
   }
 
-  protected compileController(mod: ModuleRef, controllerClass: Class, routes: Routes): void {
+  compileController(
+    mod: ModuleRef,
+    controllerClass: Class,
+    routes: Routes,
+    mappers: ErrorMapper[],
+  ): void {
     const prefix = getControllerPrefix(controllerClass);
     if (prefix === undefined)
       throw new Error(`${controllerClass.name} is listed in controllers but has no @Controller()`);
@@ -126,9 +151,9 @@ export abstract class ControllerRoutes extends HtmlRoutes {
       items.map((e) => bindFilter(mod, e as Enhancer<ExceptionFilter>));
 
     const classDefs = enhancers.filter((e) => e.key === undefined);
-    const globalGuards = guardsOf(this.globalGuards);
-    const globalInterceptors = interceptorsOf(this.globalInterceptors);
-    const globalFilters = filtersOf(this.globalFilters);
+    const globalGuards = guardsOf(this.config.globalGuards);
+    const globalInterceptors = interceptorsOf(this.config.globalInterceptors);
+    const globalFilters = filtersOf(this.config.globalFilters);
 
     for (const def of getRoutes(controllerClass)) {
       const method = binding.scoped
@@ -179,7 +204,7 @@ export abstract class ControllerRoutes extends HtmlRoutes {
         ...globalFilters,
       ];
       // Bun serves HEAD with the GET handler, so a GET route's middleware sees HEAD requests too.
-      const middleware = this.planMiddleware({
+      const middleware = this.middleware.resolve({
         methods: def.method === 'GET' ? ['GET', 'HEAD'] : [def.method],
         template: path,
         controller: controllerClass,
@@ -200,10 +225,10 @@ export abstract class ControllerRoutes extends HtmlRoutes {
         sse: def.sse,
         interceptors,
         filters,
-        onUnhandled: (e, ctx) => this.onUnhandledError(e, ctx),
-        mappers: this.mappers,
+        onUnhandled: this.config.onUnhandled,
+        mappers,
         // A request the selector refuses goes through the normal 404 handling.
-        onMismatch: (req, server) => this.notFoundRoute(req, server),
+        onMismatch: (req, server) => this.fallback.notFoundRoute(req, server),
         middleware: middleware.plan,
         scoped:
           binding.scoped ||
@@ -219,7 +244,7 @@ export abstract class ControllerRoutes extends HtmlRoutes {
           `Duplicate route ${def.method} ${path} (in ${controllerClass.name}.${String(def.key)})`,
         );
       slot[def.method] = compiled;
-      this.record(
+      this.registry.record(
         {
           method: def.method,
           path,

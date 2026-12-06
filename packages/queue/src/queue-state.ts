@@ -1,5 +1,4 @@
 import type { FlowProducer, QueueEvents } from 'bullmq';
-import type { Container } from '@bunavel/core/internal';
 import type { QueueEntry, Running, RunningWorker } from './interfaces/queue-runtime.interface';
 import type { ResolvedQueueConfig } from './interfaces/resolved-queue-config.interface';
 
@@ -17,4 +16,5 @@ export class QueueState {
   closing: Promise<void> | undefined = undefined;
 }
 
-export const states = new WeakMap<Container, QueueState>();
+/** Keyed by the app's container (`moduleRef.container`). */
+export const states = new WeakMap<object, QueueState>();

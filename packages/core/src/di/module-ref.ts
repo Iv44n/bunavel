@@ -3,9 +3,9 @@ import type { Class, Token } from '../core.types';
 import { RequestScopeRequiredError } from '../errors/request-scope-required.error';
 import type { Binding } from '../interfaces/binding.interface';
 import type { InjectOptions } from '../interfaces/inject-options.interface';
+import type { ModuleContainer } from '../interfaces/module-container.interface';
 import type { Provider } from '../interfaces/provider.interface';
 import { tokenName } from '../utils/token-name';
-import type { Container } from './container';
 import { RequestScope } from './request-scope';
 
 export type ProviderRecord = {
@@ -34,7 +34,7 @@ export class ModuleRef {
 
   constructor(
     readonly type: Class,
-    readonly container: Container,
+    readonly container: ModuleContainer<ModuleRef, ProviderRecord>,
     readonly global: boolean,
   ) {}
 

@@ -29,3 +29,14 @@ export type ResolvedGroup = MiddlewareGroup & {
   /** Include targets that matched at least one route (the rest get a boot warning). */
   hits: Set<RouteTarget>;
 };
+
+/** What Application plugs into ApplicationContext's init() and close(). */
+export type ContextHost = {
+  /** init()'s first step, before onModuleInit and onApplicationBootstrap. */
+  prepare(): void;
+  /**
+   * close()'s step between beforeApplicationShutdown and onApplicationShutdown: stop
+   * accepting requests. Returns undefined when there is nothing to stop.
+   */
+  stop(timeout: number): Promise<void> | undefined;
+};

@@ -2,24 +2,31 @@ import { Scope } from '../core.constants';
 import { RequestScopeRequiredError } from '../errors/request-scope-required.error';
 import type { Token } from '../core.types';
 import { tokenName } from '../utils/token-name';
-import { Injector, PendingFactoryError, resolving } from './injector';
-import type { ProviderRecord } from './module-ref';
+import { bubble, circular, PendingFactoryError, resolving } from './injector';
+import type { ModuleRef, ProviderRecord } from './module-ref';
 
-/** Boot: resolves every provider, awaiting async factories along the way. */
-export abstract class InstanceLoader extends Injector {
+/** The container as the loader uses it. */
+type LoaderHost = Pick<ModuleRef['container'], 'modules' | 'mock' | 'resolve'> & {
+  track(instance: unknown): void;
+};
+
+/** Boot: resolves every provider, awaiting async factories along the way (Nest's InstanceLoader). */
+export class InstanceLoader {
+  constructor(private readonly container: LoaderHost) {}
+
   /**
    * Resolve every provider. Async factories are awaited first (they declare
    * their deps explicitly), so class providers can then `inject()` their
    * results synchronously.
    */
-  async init(): Promise<void> {
+  async load(): Promise<void> {
     // Missing factory dependencies fail boot, even for factories only built per request.
-    for (const m of this.modules) {
+    for (const m of this.container.modules) {
       for (const r of m.records.values()) {
         const p = r.provider;
         if (typeof p !== 'object' || !('useFactory' in p)) continue;
         for (const dep of p.inject ?? []) {
-          if (!(r.host.find(dep) ?? this.mock(dep, r.host))) {
+          if (!(r.host.find(dep) ?? this.container.mock(dep, r.host))) {
             throw new Error(
               `Cannot resolve ${tokenName(dep)} (dependency of factory ${tokenName(r.token)}) in module ${r.host.name}`,
             );
@@ -31,7 +38,7 @@ export abstract class InstanceLoader extends Injector {
     // any factory, so having them ready avoids constructing a class twice (once
     // to discover the missing factory, once for real). The retry in resolveAsync
     // remains as a fallback for factory → class → factory chains.
-    const factories = this.modules.flatMap((m) =>
+    const factories = this.container.modules.flatMap((m) =>
       [...m.records.values()].filter(
         (r) => typeof r.provider === 'object' && 'useFactory' in r.provider,
       ),
@@ -45,7 +52,7 @@ export abstract class InstanceLoader extends Injector {
     };
     for (const r of factories) if (!needsClass(r)) await this.resolveAtBoot(r);
     for (const r of factories) await this.resolveAtBoot(r);
-    for (const m of this.modules) {
+    for (const m of this.container.modules) {
       for (const r of m.records.values()) await this.resolveAtBoot(r);
     }
   }
@@ -81,16 +88,16 @@ export abstract class InstanceLoader extends Injector {
   private async resolveAsyncOnce(r: ProviderRecord): Promise<unknown> {
     if (r.state === 'done') return r.instance;
     // Built per request / per injection, synchronously.
-    if (r.requestBound || r.scope === Scope.TRANSIENT) return this.resolve(r);
+    if (r.requestBound || r.scope === Scope.TRANSIENT) return this.container.resolve(r);
     const p = r.provider;
     if (typeof p === 'object' && 'useFactory' in p) {
-      if (r.state === 'resolving') throw this.circular(r.token);
+      if (r.state === 'resolving') throw circular(r.token);
       r.state = 'resolving';
       resolving.push(r.token);
       try {
         const deps: unknown[] = [];
         for (const dep of p.inject ?? []) {
-          const depRecord = r.host.find(dep) ?? this.mock(dep, r.host);
+          const depRecord = r.host.find(dep) ?? this.container.mock(dep, r.host);
           if (!depRecord)
             throw new Error(
               `Cannot resolve ${tokenName(dep)} (dependency of factory ${tokenName(r.token)}) in module ${r.host.name}`,
@@ -100,15 +107,15 @@ export abstract class InstanceLoader extends Injector {
         const factory = p.useFactory as (...args: unknown[]) => unknown;
         r.instance = await factory(...deps);
         r.state = 'done';
-        this.track(r.instance);
+        this.container.track(r.instance);
         return r.instance;
       } catch (error) {
         r.state = 'pending';
-        throw error instanceof RequestScopeRequiredError ? this.bubble(r, error) : error;
+        throw error instanceof RequestScopeRequiredError ? bubble(r, error) : error;
       } finally {
         resolving.pop();
       }
     }
-    return this.resolve(r);
+    return this.container.resolve(r);
   }
 }

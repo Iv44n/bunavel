@@ -6,14 +6,23 @@ import { serveStatic } from '../http/static/serve-static';
 import type { StaticDef } from '../http/static/static.interface';
 import { uncaught } from '../utils/uncaught';
 import type { MountDef } from './application.types';
-import { FallbackRoutes } from './fallback-routes';
+import type { ApplicationConfig } from './application-config';
+import type { FallbackCompiler } from './fallback-compiler';
+import type { RouteRegistry } from './route-registry';
 
-export abstract class StaticAndMountRoutes extends FallbackRoutes {
+/** Routes for useStaticAssets() directories and mounted fetch handlers (app.mount(), @Mount()). */
+export class StaticAndMountCompiler {
+  constructor(
+    private readonly config: ApplicationConfig,
+    private readonly registry: RouteRegistry,
+    private readonly fallback: FallbackCompiler,
+  ) {}
+
   /**
    * A useStaticAssets() prefix: GET and HEAD under it, wrapped in the planned middleware
    * like any route (other methods and missing files get the normal 404 handling).
    */
-  protected compileStatic(d: StaticDef, routes: Routes): void {
+  compileStatic(d: StaticDef, routes: Routes): void {
     if (d.key === undefined) {
       // Root files are served by the 404 handler, which a GET '/*' route or root mount
       // would never reach.
@@ -33,7 +42,7 @@ export abstract class StaticAndMountRoutes extends FallbackRoutes {
             "Give the static files a prefix, e.g. { prefix: '/assets' }",
         );
       }
-      this.record(
+      this.registry.record(
         { method: 'GET', path: '/*', controller: 'static', handler: d.dir },
         { kind: 'static' },
       );
@@ -44,7 +53,7 @@ export abstract class StaticAndMountRoutes extends FallbackRoutes {
     for (const [key, s] of Object.entries(routes)) {
       const base = key.replace(/\/\*\w*$/, '');
       // '/*' itself is fine (Bun prefers the longer '/assets/*'), as are other static dirs.
-      const own = this.statics.some((o) => o.key === key);
+      const own = this.config.statics.some((o) => o.key === key);
       if (
         base !== key &&
         base !== '' &&
@@ -75,16 +84,17 @@ export abstract class StaticAndMountRoutes extends FallbackRoutes {
     // without middleware.
     // Read at request time, so compile order doesn't matter.
     const last = async (ctx: Context): Promise<Response> =>
-      (await serve(ctx.req)) ?? this.notFoundLast(ctx);
+      (await serve(ctx.req)) ?? this.fallback.notFoundLast(ctx);
     const handler: BunHandler =
-      this.withMiddleware(
+      this.fallback.withMiddleware(
         { methods: ['GET', 'HEAD'], template: d.key, controller: undefined },
         info,
         last,
         false,
-      ) ?? ((req, server) => serve(req).then((res) => res ?? this.notFoundRoute(req, server)));
+      ) ??
+      ((req, server) => serve(req).then((res) => res ?? this.fallback.notFoundRoute(req, server)));
     slot.GET = slot.HEAD = handler;
-    this.record(
+    this.registry.record(
       { method: 'GET', path: d.key, controller: 'static', handler: d.dir },
       { kind: 'static' },
     );
@@ -98,7 +108,7 @@ export abstract class StaticAndMountRoutes extends FallbackRoutes {
         });
       const bareInfo: RouteInfo = { ...info, path: d.prefix };
       bare.GET = bare.HEAD =
-        this.withMiddleware(
+        this.fallback.withMiddleware(
           { methods: ['GET', 'HEAD'], template: d.prefix, controller: undefined },
           bareInfo,
           redirect,
@@ -107,7 +117,7 @@ export abstract class StaticAndMountRoutes extends FallbackRoutes {
     }
   }
 
-  protected compileMount(m: MountDef, routes: Routes): void {
+  compileMount(m: MountDef, routes: Routes): void {
     // Validate before normalizing: '' or '//' must not silently become a catch-all for every route.
     if (!m.path.startsWith('/') || /\/\/|[*:]/.test(m.path)) {
       throw new Error(
@@ -142,14 +152,14 @@ export abstract class StaticAndMountRoutes extends FallbackRoutes {
           );
         const info: RouteInfo = { controller, handler: 'fetch', method, path, metadata: new Map() };
         slot[method] =
-          this.withMiddleware(
+          this.fallback.withMiddleware(
             { methods: [method], template: path, controller },
             info,
             (ctx) => plain(ctx.req, ctx.server) as Response | Promise<Response>,
             true,
           ) ?? plain;
       }
-      this.record(
+      this.registry.record(
         { method: '*', path, controller: m.owner, handler: 'fetch' },
         { kind: 'mount', controller: m.controller },
       );

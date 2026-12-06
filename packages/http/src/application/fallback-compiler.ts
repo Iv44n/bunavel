@@ -1,9 +1,11 @@
+import type { ModuleRef } from '@bunavel/core';
 import type { BunRequest, Server } from 'bun';
 import type { BunHandler } from '../http/compiler/compiler.types';
 import { createErrorHandler } from '../http/compiler/error-handler';
 import { composeMiddleware } from '../http/compiler/middleware-chain';
 import { withScope } from '../http/compiler/request-scope';
 import { Context, type RouteInfo } from '../http/context';
+import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
 import type { ExceptionFilter } from '../http/interfaces/exception-filter.interface';
 import type { MiddlewareFunction } from '../http/middleware/middleware.interface';
 import type { RouteShape } from '../http/middleware/route-matching';
@@ -12,17 +14,50 @@ import { serveStatic } from '../http/static/serve-static';
 import { notFound } from '../utils/not-found';
 import { withCookies } from '../utils/with-cookies';
 import { withRouteFields } from '../utils/with-route-fields';
-import { MiddlewarePlanner } from './middleware-planner';
+import type { ApplicationConfig } from './application-config';
+import type { MiddlewareResolver } from './middleware-resolver';
 
-export abstract class FallbackRoutes extends MiddlewarePlanner {
+/**
+ * Handling for requests no compiled route answers (the 404), and the middleware chains of
+ * handlers outside controllers (mounts, static files). Compiled handlers read notFoundRoute
+ * and notFoundLast from here when a request comes in, never a copy taken while compiling.
+ */
+export class FallbackCompiler {
+  /** Serves unmatched requests; wraps app.use() and catch-all module middleware when there is any. */
+  notFoundRoute: BunHandler = notFound;
+  /** The 404 handler's last step: root-prefix static files, then the JSON 404. */
+  notFoundLast: (ctx: Context) => Response | Promise<Response> = notFound;
+  private fallbackErrors: ReturnType<typeof createErrorHandler> | undefined;
+  /** Resolved at compile time from mapErrors() and the defaults. */
+  private mappers: ErrorMapper[] = [];
+  /** Some global filter is request-scoped, so 404/mount middleware chains need a scope. */
+  private fallbackScoped = false;
+
+  constructor(
+    private readonly root: ModuleRef,
+    private readonly config: ApplicationConfig,
+    private readonly middleware: MiddlewareResolver,
+  ) {}
+
+  /** Start a compile: the global filters are bound again, on first use. */
+  reset(): void {
+    this.fallbackErrors = undefined;
+  }
+
+  /** Compiles the 404 handler with this compile's error mappers. */
+  compile(mappers: ErrorMapper[]): void {
+    this.mappers = mappers;
+    this.notFoundRoute = this.compileNotFound();
+  }
+
   /** A handler for mounts and 404s (no compiled route): last, wrapped in the planned middleware. */
-  protected withMiddleware(
+  withMiddleware(
     shape: RouteShape,
     info: RouteInfo,
     last: (ctx: Context) => Response | Promise<Response>,
     cloneBody: boolean,
   ): BunHandler | undefined {
-    const { plan, scoped: middlewareScoped } = this.planMiddleware(shape);
+    const { plan, scoped: middlewareScoped } = this.middleware.resolve(shape);
     if (Array.isArray(plan) && plan.length === 0) return undefined;
     const handleError = this.fallbackErrorHandler();
     const scoped = middlewareScoped || this.fallbackScoped;
@@ -61,9 +96,9 @@ export abstract class FallbackRoutes extends MiddlewarePlanner {
    * the request (e.g. a CORS middleware on '*' answers preflights for paths without an
    * OPTIONS route). Class targets never apply: no controller handled the request.
    */
-  protected compileNotFound(): BunHandler {
+  private compileNotFound(): BunHandler {
     // A root-prefix useStaticAssets() serves files here, for GETs no route claims.
-    const roots = this.statics.filter((d) => d.key === undefined).map(serveStatic);
+    const roots = this.config.statics.filter((d) => d.key === undefined).map(serveStatic);
     const last: (ctx: Context) => Response | Promise<Response> =
       roots.length === 0
         ? notFound
@@ -108,7 +143,7 @@ export abstract class FallbackRoutes extends MiddlewarePlanner {
   private fallbackErrorHandler(): ReturnType<typeof createErrorHandler> {
     if (this.fallbackErrors) return this.fallbackErrors;
     const filters: ExceptionFilter[] = [];
-    for (const f of this.globalFilters) {
+    for (const f of this.config.globalFilters) {
       try {
         filters.push(bindFilter(this.root, f));
       } catch (error) {
@@ -122,7 +157,7 @@ export abstract class FallbackRoutes extends MiddlewarePlanner {
     this.fallbackScoped = filters.some(isScoped);
     return (this.fallbackErrors = createErrorHandler(
       filters,
-      (e, ctx) => this.onUnhandledError(e, ctx),
+      this.config.onUnhandled,
       this.mappers,
     ));
   }
@@ -131,10 +166,7 @@ export abstract class FallbackRoutes extends MiddlewarePlanner {
    * Bun.serve's fetch fallback gets a plain Request: no params, no cookies, and cookie
    * changes aren't applied (that's routes-only). Add both so 404 middleware behaves like a route.
    */
-  protected notFoundFetch(): (
-    req: Request,
-    server: Server<unknown>,
-  ) => Response | Promise<Response> {
+  notFoundFetch(): (req: Request, server: Server<unknown>) => Response | Promise<Response> {
     if (this.notFoundRoute === notFound) return notFound;
     const route = this.notFoundRoute;
     return (req, server) => {
