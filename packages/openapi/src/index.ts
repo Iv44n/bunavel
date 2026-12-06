@@ -1,10 +1,14 @@
 import '@bunavel/core';
 
-export { OpenApiModule, docsHtml } from './module';
-export type { DocsUiOptions, OpenApiHandle, OpenApiSetupOptions } from './module';
-export { createDocument, toOpenApiPath } from './document';
-export type { OpenApiDocumentOptions } from './document';
-export { hasJsonSchema, toJsonSchema, SchemaConversionError } from './schema';
+export { OpenApiModule } from './openapi.module';
+export { docsHtml } from './docs-ui';
+export type { DocsUiOptions, OpenApiHandle, OpenApiSetupOptions } from './interfaces';
+export { createDocument } from './document.builder';
+export { toOpenApiPath } from './utils/to-openapi-path.util';
+export type { OpenApiDocumentOptions } from './interfaces';
+export { hasJsonSchema } from './utils/has-json-schema.util';
+export { toJsonSchema } from './utils/to-json-schema.util';
+export { SchemaConversionError } from './schema-conversion.error';
 export {
   ApiAcceptedResponse,
   ApiBadRequestResponse,
@@ -38,7 +42,8 @@ export type {
   ApiOperationOptions,
   ApiParameterOptions,
   ApiResponseOptions,
-  ResponseStatus,
-  TypeSchema,
-} from './decorators';
-export type * from './types';
+} from './interfaces';
+export type { ResponseStatus, TypeSchema } from './openapi.types';
+export type * from './interfaces/standard-json-schema.interface';
+export type { JsonSchema, SchemaLike, SchemaIO, SchemaConverter } from './openapi.types';
+export type * from './interfaces/open-api-spec.interface';

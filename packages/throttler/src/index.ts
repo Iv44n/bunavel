@@ -1,21 +1,22 @@
-export {
-  ThrottlerModule,
-  ThrottlerGuard,
-  ThrottlerException,
-  THROTTLER_OPTIONS,
-} from './throttler.module';
+export { ThrottlerModule } from './throttler.module';
+export { ThrottlerGuard } from './throttler.guard';
+export { ThrottlerException } from './throttler.exception';
+export { THROTTLER_OPTIONS } from './throttler.constants';
 export type {
   ThrottlerOptions,
   ThrottlerModuleOptions,
   ResolvedThrottlerOptions,
-} from './throttler.module';
-export { Throttle, SkipThrottle, seconds, minutes, hours, days } from './decorators';
-export type { Limit, ThrottleOverride } from './decorators';
+} from './interfaces';
+export { Throttle, SkipThrottle } from './decorators';
+export { seconds, minutes, hours, days } from './utils';
+export type { Limit } from './throttler.types';
+export type { ThrottleOverride } from './interfaces';
 export { ThrottlerStorage, MemoryThrottlerStorage, RedisThrottlerStorage } from './storage';
 export type {
   ThrottlerRecord,
   MemoryThrottlerStorageOptions,
   RedisThrottlerStorageOptions,
-} from './storage';
-export { clientIp, normalizeIp } from './ip';
-export type { ClientIpOptions, TrustProxy } from './ip';
+} from './interfaces';
+export { clientIp, normalizeIp } from './utils';
+export type { ClientIpOptions } from './interfaces';
+export type { TrustProxy } from './throttler.types';
