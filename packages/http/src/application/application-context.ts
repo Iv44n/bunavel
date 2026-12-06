@@ -1,9 +1,13 @@
+import { constants } from 'node:os';
 import type { ModuleRef, RequestScope, Token } from '@bunavel/core';
 import type { Container } from '@bunavel/core/internal';
 import { SHUTDOWN_CONTROLLER } from '../shutdown/shutdown.constants';
 import type { ContextHost } from './application.types';
 
 const NO_HOST: ContextHost = { prepare: () => {}, stop: () => undefined };
+
+/** A repeat signal this soon after the first is taken as the same Ctrl-C (terminal plus forward). */
+const REPEAT_SIGNAL_WINDOW_MS = 1500;
 
 /**
  * The application without HTTP (Nest's NestApplicationContext): provider lookup, init()
@@ -68,9 +72,17 @@ export class ApplicationContext {
   }
 
   enableShutdownHooks(signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT']): this {
+    let first: number | undefined;
     for (const s of signals) {
-      process.once(s, () => {
-        // close() is idempotent: a second signal waits for the same shutdown.
+      process.on(s, () => {
+        const now = Date.now();
+        // A repeat within the window (the terminal's Ctrl-C plus a forwarded one) waits for the
+        // same shutdown: close() is idempotent. A later one means the user gave up waiting.
+        if (first !== undefined && now - first > REPEAT_SIGNAL_WINDOW_MS) {
+          console.error('[bunavel] forced exit: shutdown still running');
+          process.exit(128 + (constants.signals[s] ?? 0));
+        }
+        first ??= now;
         this.close(s)
           .catch((error: unknown) => console.error('[bunavel] Error during shutdown:', error))
           .finally(() => process.exit(0));

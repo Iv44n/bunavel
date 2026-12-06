@@ -600,3 +600,40 @@ describe('third review fixes', () => {
     );
   });
 });
+
+test('enableShutdownHooks: a second SIGINT waits for the shutdown already running', async () => {
+  const proc = Bun.spawn([process.execPath, `${import.meta.dir}/fixtures/shutdown-twice.ts`], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const reader = proc.stdout.getReader();
+  let text = '';
+  while (!text.includes('READY')) text += new TextDecoder().decode((await reader.read()).value);
+  proc.kill('SIGINT');
+  await Bun.sleep(100);
+  proc.kill('SIGINT'); // the terminal's Ctrl-C plus a forwarded one, or an impatient user
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    text += new TextDecoder().decode(value);
+  }
+  expect([await proc.exited, proc.signalCode]).toEqual([0, null]);
+  expect(text).toContain('SHUTDOWN DONE SIGINT');
+}, 15_000);
+
+test('enableShutdownHooks: a signal well after the first forces the exit of a hung shutdown', async () => {
+  const proc = Bun.spawn([process.execPath, `${import.meta.dir}/fixtures/shutdown-twice.ts`], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+    env: { ...process.env, HANG: '1' },
+  });
+  const reader = proc.stdout.getReader();
+  let text = '';
+  while (!text.includes('READY')) text += new TextDecoder().decode((await reader.read()).value);
+  proc.kill('SIGINT');
+  await Bun.sleep(3000);
+  expect(proc.exitCode).toBeNull(); // still waiting on the hung hook
+  proc.kill('SIGINT');
+  expect(await proc.exited).toBe(130);
+  expect(await new Response(proc.stderr).text()).toContain('forced exit: shutdown still running');
+}, 15_000);
