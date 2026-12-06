@@ -1,14 +1,13 @@
 import type { SQL } from 'bun';
 import { inject } from '@bunavel/core';
 import { OutboxStore } from './dialects/outbox-store';
-import { OutboxTransactionRequiredError } from './errors';
 import type { OutboxMessageInput } from './interfaces/outbox-message.interface';
 import type { OutboxStats } from './interfaces/outbox-stats.interface';
 import { OUTBOX_OPTIONS } from './outbox.constants';
-import type { OutboxTransaction } from './outbox.types';
+import type { OutboxTransaction, OutboxTransactionLike } from './outbox.types';
 import { OutboxRelay } from './relay/outbox.relay';
 import { buildRow } from './utils/build-row';
-import { isTransaction } from './utils/is-transaction';
+import { transactionHandle } from './utils/transaction-handle';
 
 /**
  * The producing side (Nest's `Outbox`): `inject(Outbox)`.
@@ -33,14 +32,15 @@ export class Outbox {
 
   /**
    * Write messages in `tx`, the handle of `sql.begin((tx) => ...)` (a savepoint's works
-   * too). Resolves their ids. On Postgres it also sends `NOTIFY` in the transaction, which
+   * too), or a Drizzle transaction on Bun.sql (`db.transaction((tx) => ...)`, a savepoint's,
+   * or `DrizzleTransactionHost.tx` inside one). Resolves their ids. On Postgres it also sends `NOTIFY` in the transaction, which
    * the server delivers on commit (and drops on rollback), waking listening relays.
    */
   async add(
-    tx: OutboxTransaction,
+    transaction: OutboxTransactionLike,
     messages: OutboxMessageInput | readonly OutboxMessageInput[],
   ): Promise<string[]> {
-    if (!isTransaction(tx)) throw new OutboxTransactionRequiredError('Outbox.add');
+    const tx = transactionHandle(transaction, 'Outbox.add');
     const list = Array.isArray(messages) ? messages : [messages as OutboxMessageInput];
     const rows = list.map(buildRow);
     if (rows.length === 0) return [];

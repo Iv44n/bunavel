@@ -21,6 +21,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "better-auth": "^1.7.29",
+    "drizzle-orm": "^0.45.4",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
     "react": "^19.3.1",

@@ -53,4 +53,5 @@ export type {
   OutboxHeaders,
   OutboxStatus,
   OutboxTransaction,
+  OutboxTransactionLike,
 } from './outbox.types';

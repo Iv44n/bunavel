@@ -3,12 +3,23 @@ export class OutboxError extends Error {
   override name = 'OutboxError';
 }
 
-/** `add()` or `processInTransaction()` got a client that isn't a `sql.begin()` transaction. */
+const GOT = {
+  connection: 'got the connection itself',
+  database:
+    "got a Drizzle database, or a transaction whose Bun.sql handle isn't a sql.begin() one (pass the transaction, not the database; Drizzle's v1 MySQL driver runs transactions on a reserved connection, which can't carry outbox writes)",
+  unknown:
+    'got something with no Bun.sql handle (a Drizzle transaction has one only on its bun-sql drivers, as session.client)',
+} as const;
+
+/**
+ * `add()` or `processInTransaction()` got a client that isn't a `sql.begin()` transaction (or
+ * a Drizzle transaction on one).
+ */
 export class OutboxTransactionRequiredError extends OutboxError {
   override name = 'OutboxTransactionRequiredError';
-  constructor(where: string) {
+  constructor(where: string, got: keyof typeof GOT = 'connection') {
     super(
-      `${where} needs the transaction handle of sql.begin((tx) => ...), so the message commits or rolls back with your writes; got the connection itself`,
+      `${where} needs the transaction handle of sql.begin((tx) => ...) or a Drizzle transaction on Bun.sql, so the message commits or rolls back with your writes; ${GOT[got]}`,
     );
   }
 }

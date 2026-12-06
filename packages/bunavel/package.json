@@ -30,13 +30,15 @@
     "./locks": "./src/locks.ts",
     "./locks/testing": "./src/locks-testing.ts",
     "./health": "./src/health.ts",
-    "./outbox": "./src/outbox.ts"
+    "./outbox": "./src/outbox.ts",
+    "./drizzle": "./src/drizzle.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
     "@bunavel/cli": "workspace:*",
     "@bunavel/config": "workspace:*",
     "@bunavel/core": "workspace:*",
+    "@bunavel/drizzle": "workspace:*",
     "@bunavel/events": "workspace:*",
     "@bunavel/health": "workspace:*",
     "@bunavel/http": "workspace:*",

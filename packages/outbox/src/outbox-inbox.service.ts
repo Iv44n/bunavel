@@ -1,11 +1,10 @@
 import type { SQL } from 'bun';
 import { inject } from '@bunavel/core';
 import { OutboxStore } from './dialects/outbox-store';
-import { OutboxTransactionRequiredError } from './errors';
 import type { InboxResult } from './interfaces/inbox-result.interface';
 import { MAX_ID_LENGTH, MAX_NAME_LENGTH } from './outbox.constants';
-import type { Duration, OutboxTransaction } from './outbox.types';
-import { isTransaction } from './utils/is-transaction';
+import type { Duration, OutboxTransaction, OutboxTransactionLike } from './outbox.types';
+import { transactionHandle } from './utils/transaction-handle';
 import { toMs } from './utils/to-ms';
 
 /**
@@ -20,23 +19,23 @@ export class OutboxInbox {
    * Exactly-once for writes in the same database: inserts `(consumer, id)` in your
    * transaction, then runs `work(tx)`. The record commits with your writes, or rolls back
    * with them. A second delivery (even a concurrent one, which waits for the first to commit)
-   * finds the record and resolves `{ duplicate: true }` without running `work`.
+   * finds the record and resolves `{ duplicate: true }` without running `work`. `tx` may be a
+   * Drizzle transaction on Bun.sql too; `work` gets back what was passed.
    */
-  async processInTransaction<T>(
-    tx: OutboxTransaction,
+  async processInTransaction<T, X extends OutboxTransactionLike = OutboxTransaction>(
+    tx: X,
     consumer: string,
     messageId: string,
-    work: (tx: OutboxTransaction) => T | Promise<T>,
+    work: (tx: X) => T | Promise<T>,
   ): Promise<InboxResult<T>> {
-    if (!isTransaction(tx))
-      throw new OutboxTransactionRequiredError('OutboxInbox.processInTransaction');
+    const handle = transactionHandle(tx, 'OutboxInbox.processInTransaction');
     check(consumer, messageId);
     const fresh = await this.store.dialect.insertInbox(
-      tx,
+      handle,
       this.store.names,
       consumer,
       messageId,
-      this.store.now(tx),
+      this.store.now(handle),
     );
     if (!fresh) return { duplicate: true };
     return { duplicate: false, result: await work(tx) };

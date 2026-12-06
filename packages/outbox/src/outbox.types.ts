@@ -18,5 +18,11 @@ export type DeadLetterReason = 'exhausted' | 'rejected';
 /** A transaction handle from `sql.begin()` (or a savepoint's). */
 export type OutboxTransaction = SQL;
 
+/**
+ * What `Outbox.add()` writes in: a `sql.begin()` handle, or a Drizzle transaction on its
+ * `bun-sql` drivers (the handle under it is used).
+ */
+export type OutboxTransactionLike = OutboxTransaction | { transaction(...args: never[]): unknown };
+
 /** String headers carried with a message to its publisher. */
 export type OutboxHeaders = Record<string, string>;

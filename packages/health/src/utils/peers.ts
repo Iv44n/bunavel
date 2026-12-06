@@ -2,7 +2,7 @@ import type { Token } from '@bunavel/core';
 import type { RedisClient, SQL } from 'bun';
 
 /*
- * @bunavel/sql, /redis, /storage, /queue and /outbox are optional peers: imported only by the
+ * @bunavel/sql, /redis, /storage, /queue, /outbox and /drizzle are optional peers: imported only by the
  * indicator that needs one, the first time it runs. The shapes below are what the
  * indicators use of them, so this package typechecks (its sources ship as .ts) without
  * them installed. The specifiers stay literal so `bun build` still bundles a peer the app
@@ -97,5 +97,21 @@ export async function loadQueue(): Promise<{ QueueRegistry: Token<QueueRegistryL
     return await import('@bunavel/queue');
   } catch (error) {
     throw missing('@bunavel/queue', 'QueueModule', error);
+  }
+}
+
+/** What `drizzleCheck` uses of a DrizzleModule database: its manager's `ping()`. */
+export interface DrizzleManagerLike {
+  ping(signal?: AbortSignal): Promise<void>;
+}
+
+export async function loadDrizzle(): Promise<{
+  getConnectionManagerToken(name?: string): Token<DrizzleManagerLike>;
+}> {
+  try {
+    // @ts-ignore optional peer, may not be installed
+    return await import('@bunavel/drizzle');
+  } catch (error) {
+    throw missing('@bunavel/drizzle', 'DrizzleModule', error);
   }
 }

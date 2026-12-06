@@ -3,6 +3,7 @@ export { redisCheck, type RedisCheckOptions } from './redis.indicator';
 export { s3Check, type S3CheckOptions } from './s3.indicator';
 export { queueCheck, type QueueCheckOptions } from './queue.indicator';
 export { outboxCheck, type OutboxCheckOptions } from './outbox.indicator';
+export { drizzleCheck, type DrizzleCheckOptions } from './drizzle.indicator';
 export { memoryCheck, type MemoryCheckOptions } from './memory.indicator';
 export { diskCheck, type DiskCheckOptions } from './disk.indicator';
 export { httpCheck, type HttpCheckOptions } from './http.indicator';
