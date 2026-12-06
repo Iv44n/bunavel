@@ -1,74 +1,22 @@
-import type { EmitArgs, EventListener, EventName, EventPayload, NamesOf } from './types';
-
-export interface EventsLogger {
-  error(message: string, error: unknown): void;
-}
-
-const consoleLogger: EventsLogger = {
-  error: (m, e) => console.error(`[bunavel:events] ${m}`, e),
-};
-
-export interface EventEmitterOptions {
-  /**
-   * Treat `*` (one segment) and `**` (any number of segments, including none) in
-   * listener names as wildcards. Default `true` (Nest's default is `false`).
-   */
-  wildcard?: boolean;
-  /** Segment delimiter for wildcards. Default `'.'`. */
-  delimiter?: string;
-  logger?: EventsLogger;
-  /** Max ms to wait on shutdown for listeners still running. Default 10_000. */
-  shutdownTimeout?: number;
-}
-
-export interface ListenerOptions {
-  /** Run the listener after the current task (`setImmediate`), so `emit()` returns first. */
-  async?: boolean;
-  /** Put the listener before the ones already registered. */
-  prependListener?: boolean;
-  /**
-   * Default `true`: an error is logged and the listener's `emitAsync()` result is
-   * `undefined`. With `false`, `emitAsync()` rejects with it (after every listener
-   * settles). `emit()` always logs and never throws.
-   */
-  suppressErrors?: boolean;
-  /** Label in error logs. Default: the function's name. */
-  name?: string;
-}
-
-/** Removes the listener (every name it was registered for). Idempotent. */
-export type Unsubscribe = () => void;
-
-type Key = string | symbol;
-type Fn = (payload: unknown, event: Key) => unknown;
-
-interface Registration {
-  readonly fn: Function;
-  readonly once: boolean;
-  /** A `once` listener was called; removing one only applies from the next emit. */
-  consumed: boolean;
-  readonly entries: Entry[];
-}
-
-interface Entry {
-  readonly event: Key;
-  readonly fn: Fn;
-  readonly label: string;
-  readonly async: boolean;
-  readonly suppressErrors: boolean;
-  /** Global dispatch order: appended listeners count up, prepended ones count down. */
-  readonly order: number;
-  /** Pattern segments, when the name has a wildcard segment. */
-  readonly segments: readonly string[] | undefined;
-  readonly reg: Registration;
-}
-
-const NONE: readonly Entry[] = Object.freeze([]);
-/** Cached wildcard resolutions are dropped past this many distinct names. */
-const MAX_CACHED = 1000;
-
-/** @internal Set by the explorer: discovers `@OnEvent` methods before an early emit. */
-export const BEFORE_EMIT = Symbol('bunavel:events:before-emit');
+import { BEFORE_EMIT, consoleLogger, MAX_CACHED, NONE } from './events.constants';
+import type {
+  EmitArgs,
+  EventListener,
+  EventName,
+  EventPayload,
+  Fn,
+  Key,
+  NamesOf,
+  Unsubscribe,
+} from './events.types';
+import type { EventEmitterOptions } from './interfaces/event-emitter-options.interface';
+import type { EventsLogger } from './interfaces/events-logger.interface';
+import type { Entry, Registration } from './interfaces/listener-entry.interface';
+import type { ListenerOptions } from './interfaces/listener-options.interface';
+import { insert } from './utils/insert.util';
+import { isThenable } from './utils/is-thenable.util';
+import { matches } from './utils/matches.util';
+import { normalize } from './utils/normalize.util';
 
 /**
  * In-process event bus. Listener lists are copy-on-write, so `emit()` iterates
@@ -395,47 +343,4 @@ export class EventEmitter {
       // A broken logger must not break the emitter.
     }
   }
-}
-
-function insert(list: readonly Entry[], entry: Entry): readonly Entry[] {
-  // Appended entries have the highest order, prepended ones the lowest.
-  return entry.order < 0 ? [entry, ...list] : [...list, entry];
-}
-
-/** Segment match: `*` is one segment, `**` any number (including none). */
-function matches(p: readonly string[], n: readonly string[], i: number, j: number): boolean {
-  while (i < p.length) {
-    const s = p[i]!;
-    if (s === '**') {
-      while (p[i + 1] === '**') i++;
-      if (i === p.length - 1) return true;
-      for (let k = j; k <= n.length; k++) if (matches(p, n, i + 1, k)) return true;
-      return false;
-    }
-    if (j >= n.length || (s !== '*' && s !== n[j])) return false;
-    i++;
-    j++;
-  }
-  return j === n.length;
-}
-
-function normalize(event: Key | readonly Key[]): Key[] {
-  const list = typeof event === 'string' || typeof event === 'symbol' ? [event] : [...event];
-  if (list.length === 0) throw new TypeError('EventEmitter: at least one event name is required');
-  for (const e of list) {
-    if (typeof e === 'symbol') continue;
-    if (typeof e !== 'string' || e === '')
-      throw new TypeError(
-        `EventEmitter: event name must be a non-empty string or a symbol, got ${String(e)}`,
-      );
-  }
-  return [...new Set(list)];
-}
-
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    (typeof value === 'object' || typeof value === 'function') &&
-    value !== null &&
-    typeof (value as { then?: unknown }).then === 'function'
-  );
 }

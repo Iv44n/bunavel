@@ -1,27 +1,8 @@
 import { ownList, readMeta } from '@bunavel/core/internal';
-import type { EventListener, EventName, EventPayload, NamesOf } from './types';
-
-const LISTENERS = Symbol.for('bunavel:event-listeners');
-
-export interface OnEventOptions {
-  /** Run after the current task (`setImmediate`), so `emit()` returns first. */
-  async?: boolean;
-  /** Put this listener before the ones already registered. */
-  prependListener?: boolean;
-  /**
-   * Default `true`: an error is logged with the event and `Class.method`. With
-   * `false`, `emitAsync()` rejects with it. `emit()` always logs and never throws.
-   */
-  suppressErrors?: boolean;
-}
-
-export interface ListenerDef {
-  key: string | symbol;
-  events: Array<string | symbol>;
-  options: OnEventOptions;
-  /** Metadata object of the class that declared it. */
-  owner: object;
-}
+import { LISTENERS } from '../events.constants';
+import type { EventListener, EventName, EventPayload, NamesOf } from '../events.types';
+import type { ListenerDef } from '../interfaces/listener-def.interface';
+import type { OnEventOptions } from '../interfaces/on-event-options.interface';
 
 /**
  * Listen for an event (or several, or a wildcard pattern) on a singleton provider or

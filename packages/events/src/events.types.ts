@@ -41,3 +41,9 @@ export type EventListener<P, This = unknown> = unknown extends P
 
 /** Flattens `name | names[]` to the union of names. */
 export type NamesOf<E> = E extends readonly (infer N)[] ? N : E;
+
+/** Removes the listener (every name it was registered for). Idempotent. */
+export type Unsubscribe = () => void;
+
+export type Key = string | symbol;
+export type Fn = (payload: unknown, event: Key) => unknown;

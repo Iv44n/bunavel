@@ -5,10 +5,12 @@ export type {
   BackendQueueModuleOptions,
   QueueModuleAsyncOptions,
   RegisterFlowProducerOptions,
-} from './queue.module';
-export { QueueRegistry } from './registry';
-export type { QueueLogger, RegisterQueueOptions, ResolvedQueueConfig } from './registry';
-export { defineQueue, queueToken, flowProducerToken, JOB_REF } from './definition';
+} from './interfaces';
+export { QueueRegistry } from './queue.registry';
+export type { QueueLogger, RegisterQueueOptions, ResolvedQueueConfig } from './interfaces';
+export { defineQueue } from './define-queue';
+export { queueToken, flowProducerToken } from './utils';
+export { JOB_REF } from './queue.constants';
 export type {
   QueueDefinition,
   JobSchemas,
@@ -17,7 +19,7 @@ export type {
   JobOutput,
   JobOf,
   TypedQueue,
-} from './definition';
+} from './interfaces';
 export {
   Processor,
   Process,
@@ -26,16 +28,14 @@ export {
   OnQueueEvent,
   Scheduled,
 } from './decorators';
-export type {
-  ProcessorOptions,
-  QueueEventsListenerOptions,
-  ScheduleSpec,
-  ScheduledOptions,
-} from './decorators';
+export type { ProcessorOptions, QueueEventsListenerOptions, ScheduledOptions } from './interfaces';
+export type { ScheduleSpec } from './queue.types';
 export { DEFAULT_CLIENTS } from './connection';
-export type { QueueClient, QueueComponent, QueueConnectionOptions } from './connection';
-export { QueueStatus, JOB_STATES } from './status';
-export type { QueueSummary, FailedJobSummary, JobState } from './status';
+export type { QueueClient, QueueComponent, QueueConnectionOptions } from './queue.types';
+export { QueueStatus } from './queue-status';
+export { JOB_STATES } from './queue.constants';
+export type { QueueSummary, FailedJobSummary } from './interfaces';
+export type { JobState } from './queue.types';
 
 // BullMQ itself, so apps need no separate import (and get the same copy).
 export {

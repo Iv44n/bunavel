@@ -1,28 +1,9 @@
-import { RedisClient, type RedisOptions as BunRedisOptions } from 'bun';
-import { createBunRedisClient, type IRedisClient } from 'bullmq';
+import { RedisClient } from 'bun';
+import { createBunRedisClient } from 'bullmq';
 import IORedis, { type RedisOptions as IORedisOptions } from 'ioredis';
-
-/**
- * Which Redis driver a BullMQ component talks through.
- * - `'bun'`: Bun's native `RedisClient`, through BullMQ's `createBunRedisClient` adapter.
- * - `'ioredis'`: ioredis, BullMQ's original driver.
- */
-export type QueueClient = 'bun' | 'ioredis';
-
-/** The kinds of BullMQ component that open connections. */
-export type QueueComponent = 'queue' | 'worker' | 'events' | 'flow';
-
-/**
- * RedisModule-style connection options: a URL plus Bun's client options. `idleTimeout` is
- * left out: BullMQ keeps connections open and blocks on them (BZPOPMIN, XREAD), and Bun
- * never reconnects after an idle timeout fires.
- */
-export type QueueConnectionOptions = Omit<BunRedisOptions, 'idleTimeout'> & {
-  /** Defaults to REDIS_URL / VALKEY_URL / redis://localhost:6379 (Bun's defaults). */
-  url?: string;
-  /** Extra options for ioredis connections (workers and QueueEvents by default). */
-  ioredis?: IORedisOptions;
-};
+import type { OpenedConnection } from './interfaces/opened-connection.interface';
+import type { QueueClient, QueueComponent, QueueConnectionOptions } from './queue.types';
+import { defaultUrl } from './utils/default-url.util';
 
 /**
  * The default driver per component, from the probes in the README ("Redis clients"), on
@@ -40,26 +21,6 @@ export const DEFAULT_CLIENTS: Record<QueueComponent, QueueClient> = {
   worker: 'ioredis',
   events: 'ioredis',
 };
-
-export interface OpenedConnection {
-  readonly client: QueueClient;
-  /** A client instance, or (QueueEvents on ioredis) options BullMQ builds its own client from. */
-  readonly connection: IRedisClient | IORedis | (IORedisOptions & { url: string });
-  /** Close the connection. Call after closing the BullMQ component that uses it. */
-  close(): void;
-}
-
-export function normalizeConnection(
-  connection: string | QueueConnectionOptions | undefined,
-): QueueConnectionOptions {
-  if (connection === undefined) return {};
-  if (typeof connection === 'string') return { url: connection };
-  return connection;
-}
-
-function defaultUrl(): string {
-  return process.env.REDIS_URL || process.env.VALKEY_URL || 'redis://localhost:6379';
-}
 
 /**
  * A connection for one BullMQ component. Every component gets its own: BullMQ never closes a

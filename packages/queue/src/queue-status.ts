@@ -1,36 +1,9 @@
 import type { Queue } from 'bullmq';
 import { inject } from '@bunavel/core';
-import { QueueRegistry } from './registry';
-
-export const JOB_STATES = [
-  'waiting',
-  'active',
-  'delayed',
-  'prioritized',
-  'waiting-children',
-  'completed',
-  'failed',
-] as const;
-export type JobState = (typeof JOB_STATES)[number];
-
-export interface FailedJobSummary {
-  id: string | undefined;
-  name: string;
-  failedReason: string;
-  attemptsMade: number;
-  /** When the job was created (ms since epoch). */
-  timestamp: number;
-  finishedOn: number | undefined;
-}
-
-export interface QueueSummary {
-  name: string;
-  prefix: string;
-  paused: boolean;
-  counts: Record<JobState, number>;
-  /** Most recent failures first. Job data is left out: it may hold personal data. */
-  failed: FailedJobSummary[];
-}
+import type { QueueSummary } from './interfaces/queue-summary.interface';
+import { JOB_STATES } from './queue.constants';
+import { QueueRegistry } from './queue.registry';
+import type { JobState } from './queue.types';
 
 /**
  * Job counts per state and recent failures for every queue QueueModule created. Mount
