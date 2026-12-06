@@ -367,7 +367,11 @@ class Logger {}
 
 ```ts
 await app.listen(); // $BUN_PORT, $PORT, $NODE_PORT, else 3000 (Bun's own default)
-await app.listen({ port: 8080, idleTimeout: 30, maxRequestBodySize: 50 * 1024 * 1024 });
+await app.listen({
+  port: 8080,
+  idleTimeout: 30,
+  maxRequestBodySize: 50 * 1024 * 1024,
+});
 ```
 
 - **`idleTimeout`** (seconds, Bun default 10, max 255, 0 disables) also covers a request whose handler hasn't written anything yet, so a slow report or upstream call is reset after 10 s by default. For a single long-lived request, call `ctx.server.timeout(ctx.req, 0)` in the handler (`@Sse()` routes do this for you).
@@ -394,6 +398,7 @@ await app.listen({ port: 8080, idleTimeout: 30, maxRequestBodySize: 50 * 1024 * 
   - **Middleware, guards and filters don't run on pages.** Bun serves the HTML and its assets natively, without calling bunavel, and a handler can't return a bundle. Keep the HTML shell public, and protect the data it fetches from your API routes. `app.use()` middleware still runs on API routes and on the 404s under excluded prefixes.
   - **`app.handle()`.** In-process requests follow the same routing, but Bun bundles only inside `Bun.serve`. So a page answers `501` with an `x-bunavel-html: <route>` header, which still lets a test check that a path reaches it. When the app was built with `bun build`, `handle()` serves the built HTML instead, read from the manifest with its ETag.
 
+- **Shutdown.** `app.close(signal?)` (which `enableShutdownHooks()` calls on SIGTERM and SIGINT) runs: `SHUTDOWN_SIGNAL` aborts, `beforeShutdown` hooks, then Nest's `onModuleDestroy` → `beforeApplicationShutdown` → server stop → `onApplicationShutdown`. Nest's phases run one provider at a time in reverse construction order, so where a provider lands depends on the import graph. The first two steps don't. `SHUTDOWN_SIGNAL` (see **Closing during boot**) aborts synchronously before any hook runs, so it also suits stopping new work at once (failing readiness, aborting long steps). `BeforeShutdown.beforeShutdown(signal?)` hooks all run concurrently and are awaited before the first `onModuleDestroy`, while everything is still open and the server still serves. Use them to hold shutdown back, as `HealthModule`'s `shutdownDelay` does. A throwing hook is logged and doesn't stop the others. `app.beforeShutdownTimeout` (ms, default 30 000, `Infinity` for no limit) bounds the whole phase: once it passes, the overrun is logged and shutdown continues, so a hung hook can't stall `close()`. `beforeShutdown` isn't in Nest.
 - **Redis health.** `RedisModule.forRoot({ healthTimeout })` (default 5000 ms) bounds the boot-time connection check and `check()`; without it, Bun's reconnect backoff makes both take about 30 s to fail. `0` or `Infinity` disables it. It also caps how long boot waits for a Redis that is still starting.
 
 ## Single-file executable
@@ -421,7 +426,9 @@ const app = await Test.createTestingModule(AppModule)
   .overrideProvider(Users)
   .useValue(fakeUsers) // or .useClass(FakeUsers), .useFactory({ factory: (cfg) => ..., inject: [Config] })
   .overrideGuard(AuthGuard)
-  .useValue({ canActivate: (ctx) => ctx.headers.get('authorization') === 'test' })
+  .useValue({
+    canActivate: (ctx) => ctx.headers.get('authorization') === 'test',
+  })
   .compile();
 
 await request(app)
@@ -462,7 +469,7 @@ await app.close();
   await request(app).get('/invoices').set('x-tenant', 't1').expect(200); // one FakeTenant per request
   ```
 
-- **Lifecycle.** As with `Bunavel.create()`: `compile()` runs `onModuleInit`, `init()` (or the first request) compiles routes and runs `onApplicationBootstrap`, and `close()` runs `onModuleDestroy`, `beforeApplicationShutdown` and `onApplicationShutdown`. Nothing listens, so nothing else needs closing. `await using app = await Test.createTestingModule(M).compile()` closes it when the block ends. Each `compile()` builds a new container, so testing modules in one process (or from one builder) share no instances.
+- **Lifecycle.** As with `Bunavel.create()`: `compile()` runs `onModuleInit`, `init()` (or the first request) compiles routes and runs `onApplicationBootstrap`, and `close()` aborts `SHUTDOWN_SIGNAL` and runs `beforeShutdown`, `onModuleDestroy`, `beforeApplicationShutdown` and `onApplicationShutdown`. Nothing listens, so nothing else needs closing. `await using app = await Test.createTestingModule(M).compile()` closes it when the block ends. Each `compile()` builds a new container, so testing modules in one process (or from one builder) share no instances.
 - **`request(app)`** works with any app, including one from `Bunavel.create()`. `.get/.post/.put/.patch/.delete/.head/.options(path)`, then `.set(name, value)` or `.set({...})`, `.query({...})` and `.send(body)`: objects are sent as JSON, while strings, `FormData`, `URLSearchParams`, `Blob`s and buffers are sent as is. `.send(undefined)` sends no body. `.expect(status)`, `.expect(status, body)` (deep-equal to the parsed JSON, or the exact text for a string; an `undefined` body checks nothing), `.expect(header, string | RegExp)` and `.expect((res) => ...)` are checked in order. A repeated header is compared as `Headers.get()` joins it (`a, b`), except `set-cookie`, which passes if any one cookie matches. Once the request is sent (awaited), `.expect()`, `.set()`, `.send()` and `.query()` throw. A failure names the request and shows what came back, and its stack points at the `.expect()` line. Awaiting gives `{ status, ok, headers, text, body, response }`; `.json<T>()` and `.text()` return the body; `.json()` on an empty or non-JSON body fails with the request named. The body is read in full, so for a stream (SSE) use `app.handle()` and read it yourself.
 - **Imports.** `Test` is also exported from `bunavel` for existing code. Prefer `bunavel/testing`: bundlers drop the unused root export, so production builds don't include it.
 
@@ -625,7 +632,12 @@ declare module 'bunavel' {
 class Orders {
   private readonly payments = inject(Payments);
 
-  @InngestFunction({ id: 'process-order', triggers: [orderPlaced], retries: 3, concurrency: 10 })
+  @InngestFunction({
+    id: 'process-order',
+    triggers: [orderPlaced],
+    retries: 3,
+    concurrency: 10,
+  })
   async process({ event, step }: InngestContext<[typeof orderPlaced]>) {
     const charge = await step.run('charge', () => this.payments.charge(event.data.orderId));
     await step.sleep('wait-a-day', '1d');
@@ -639,7 +651,10 @@ class Orders {
 })
 class AppModule {}
 
-await inject(Inngest).send({ name: 'shop/order.placed', data: { orderId: 'o_1' } }); // typed and validated
+await inject(Inngest).send({
+  name: 'shop/order.placed',
+  data: { orderId: 'o_1' },
+}); // typed and validated
 ```
 
 - **Functions.** `@InngestFunction(options)` takes everything `createFunction()` does: `triggers` (`eventType()`, `cron()`, `invoke()`), `concurrency`, `throttle`, `debounce`, `rateLimit`, `retries`, `cancelOn` and so on. The method gets the SDK's context (`event`, `step`, `runId`, `attempt`, `logger`...). Type it with `InngestContext<triggers>`: a context that doesn't match the triggers is a compile error. An `onFailure` in the options runs with the provider instance as `this` too (declare it `onFailure(this: Orders, { error, event }) {}`), so it can use injected services. Methods are collected at bootstrap. Boot fails if such a class is request-scoped or transient, or if two functions share an id. Functions made with `inngest.createFunction()` go in `functions`, and their ids are checked against the methods' too, so code ported from Inngest's guides works unchanged. Create them on a client with the same `id`. A subclass that re-decorates an overridden method replaces the inherited function. A decorated base method inherited by two providers registers the same id twice, which fails boot.
@@ -664,7 +679,10 @@ const app = await Test.createTestingModule(AppModule)
 const run = await testInngestFunction(app, 'process-order', {
   events: [orderPlaced.create({ orderId: 'o_1' })], // or { name, data }; several = a batch
   steps: {
-    'wait-for-approval': () => ({ name: 'shop/order.approved', data: { by: 'ada' } }), // null = timed out
+    'wait-for-approval': () => ({
+      name: 'shop/order.approved',
+      data: { by: 'ada' },
+    }), // null = timed out
     ship: () => ({ trackingNo: 'T1' }), // a step.invoke() result
   },
 });
@@ -736,7 +754,10 @@ class ForwardOrders {
 
   @OnEvent('order.placed', { suppressErrors: false })
   async forward(order: Order) {
-    await this.inngest.send({ name: 'shop/order.placed', data: { orderId: order.id } }); // typed and validated
+    await this.inngest.send({
+      name: 'shop/order.placed',
+      data: { orderId: order.id },
+    }); // typed and validated
   }
 }
 
@@ -759,7 +780,10 @@ export const AudioQueue = defineQueue('audio', {
 
 @Module({
   imports: [
-    QueueModule.forRoot({ connection: process.env.REDIS_URL, defaultJobOptions: { attempts: 3 } }),
+    QueueModule.forRoot({
+      connection: process.env.REDIS_URL,
+      defaultJobOptions: { attempts: 3 },
+    }),
     QueueModule.registerQueue(AudioQueue), // or { name: 'email' } for an untyped queue
   ],
   providers: [Uploads, AudioConsumer, AudioEvents, Reports],
@@ -1063,7 +1087,11 @@ class QuotesController {
 
 class CarrierClient {
   @Retry({ attempts: 4, retryIf: (e) => !(e instanceof InvalidQuote) })
-  @CircuitBreaker({ name: 'carrier-api', minimumCalls: 20, openDuration: '30s' })
+  @CircuitBreaker({
+    name: 'carrier-api',
+    minimumCalls: 20,
+    openDuration: '30s',
+  })
   async quote(id: string, signal?: AbortSignal) {
     // `signal` is this attempt's: aborted on timeout, and when the caller's signal aborts.
     return (await fetch(`${this.base}/quotes/${id}`, { signal })).json();
@@ -1124,29 +1152,152 @@ A parameter decorator like Nest's `@Signal()` doesn't exist in TC39 decorators, 
 - **Testing.** `breaker.trip()` opens a breaker without producing failures. bun's `jest.useFakeTimers()` moves `Date.now()` too, so open durations and time windows can be stepped through with `jest.advanceTimersByTime()`. To change presets in a test, import `ResilienceModule.forRoot()` with the test's own options.
 - **Cost** (in-process `app.handle()`, Apple M2 Max, Bun 1.4.5): a plain async route takes about 0.9 µs. `@Retry` adds about 0.4 µs. `@Timeout`, or retry, timeout and breaker stacked, add about 0.8 µs. A preset with all five stages adds about 0.9 µs. Routes without decorators are unchanged: sync ones stay promise-free.
 
+## Health checks
+
+`bunavel/health` serves liveness and readiness endpoints in `@nestjs/terminus`'s response shape, and has a `HealthCheckService` for your own endpoints. Its indicators check SQL, Redis, S3, queues, memory, disk and HTTP. The SQL, Redis, S3 and queue indicators import their bunavel package the first time they run, so those packages are optional peers.
+
+```ts
+// @nestjs/terminus
+@Controller('health')
+class HealthController {
+  constructor(
+    private health: HealthCheckService,
+    private db: TypeOrmHealthIndicator,
+    private memory: MemoryHealthIndicator,
+  ) {}
+
+  @Get()
+  @HealthCheck()
+  check() {
+    return this.health.check([
+      () => this.db.pingCheck('database'),
+      () => this.memory.checkHeap('memory_heap', 150 * 1024 * 1024),
+    ]);
+  }
+}
+
+// bunavel: GET /health/live and GET /health/ready, no controller needed
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!),
+    RedisModule.forRoot(),
+    HealthModule.forRoot({
+      checks: [
+        sqlCheck({ name: 'database' }),
+        redisCheck(),
+        s3Check({ disk: 'uploads' }),
+        queueCheck(),
+        diskCheck({ path: '/', thresholdPercent: 0.9 }),
+        httpCheck('https://api.stripe.com/healthcheck', {
+          name: 'stripe',
+          timeout: 3000,
+        }),
+      ],
+      // path: '/health', timeout: 1000, cacheTtl: 1000, details: false,
+      // shutdownDelay: 5000 (keep it below app.beforeShutdownTimeout, 30 s by default)
+    }),
+  ],
+})
+class AppModule {}
+```
+
+With Redis not answering, `GET /health/ready` responds 503:
+
+```json
+{
+  "status": "error",
+  "info": { "database": { "status": "up" } },
+  "error": {
+    "redis": { "status": "down", "message": "timed out after 1000ms" }
+  },
+  "details": {
+    "database": { "status": "up" },
+    "redis": { "status": "down", "message": "timed out after 1000ms" }
+  }
+}
+```
+
+- **Endpoints.** `GET <path>/live` answers `{ status: 'ok', info: {}, error: {}, details: {} }` with a 200 while the process can serve a request. It checks no dependency, so a database outage doesn't make Kubernetes restart every pod. `GET <path>/ready` runs `checks` and answers 200 when all are up, or 503 with the failures under `error`. Both answer `HEAD` and send `cache-control: no-store`. Other methods get a 405. `path` defaults to `'/health'`. With `path: null` neither endpoint is served. The endpoints are mounts, so guards don't run on them and they don't appear in the OpenAPI document.
+- **Caching.** A readiness result is reused for `cacheTtl` ms (default 1000), and concurrent readiness requests share one run. Probers ask every few seconds, so a second of staleness changes nothing for them. But without it, every request to a busy or public `/ready` would hit the database, Redis and S3; with it, they get at most one round of checks per second. `cacheTtl: 0` runs the checks per request (concurrent requests still share a run). `check()` is never cached. Shutdown is never served from the cache.
+- **Response shape.** `info` holds the checks that are up, `error` the ones that are down, and `details` all of them, in order. Each entry is `{ status: 'up' | 'down', ...data }`, and a down entry also has a `message` and, when the error has one, a `code`. The overall `status` is `ok` (200), `error` (503) or `shutting_down` (503). Terminus's `degraded` isn't supported.
+- **Custom endpoints** (Terminus's `@HealthCheck()` controllers): `inject(HealthCheckService)`. `check([...])` resolves to the result and doesn't throw when a check fails. `respond([...])` returns it as a Response with a 200 or 503:
+
+  ```ts
+  @Controller('/status')
+  class StatusController {
+    private readonly health = inject(HealthCheckService);
+    // Built once: single flight is keyed by the indicator object.
+    private readonly checks = [sqlCheck(), memoryCheck({ heapUsed: '512mb' })];
+
+    @Get('/')
+    status() {
+      return this.health.respond(this.checks, { timeout: 2000 });
+    }
+  }
+  ```
+
+  `check()` also takes Terminus-style functions that return `{ [name]: { status, ...data } }`. One that throws is reported down under its function name.
+
+- **Timeouts.** Every check runs concurrently under its own timeout: `timeout` per indicator, otherwise `check(checks, { timeout })`, otherwise `forRoot({ timeout })`, which defaults to 1000 ms. A check still pending at its timeout is reported down with `timed out after 1000ms`, and the response doesn't wait for it. Each indicator gets an `AbortSignal` that aborts at the timeout. `httpCheck` passes it to `fetch`, and `sqlCheck` cancels its query with it.
+- **Single flight.** Bun's Redis and S3 clients take no signal, so a timed-out `PING` or `ListObjectsV2` stays open until the server answers or the connection drops. To stop probes from piling such requests up (with S3, enough of them reach Bun's cap on concurrent requests and stall every outbound `fetch` in the process), each indicator runs once at a time. A check that starts while the previous run is still pending joins it. Once a caller has timed out waiting for that run, later checks answer straight away with `previous check still pending`, without sending anything. That lasts until the stuck request ends, or until it is `staleAfter` old (default 5 × the check's timeout; `forRoot({ staleAfter })`). Then one fresh run starts, so a dependency that has recovered shows as up even while the old request is still open (Bun's S3 client can keep one for about 6 minutes). If that run gets stuck too, the next waits 2 × `staleAfter`, then 4 ×, and 8 × at most, so a long outage costs one request per indicator every 8 × `staleAfter` (40 s with the defaults). The first fresh run that answers shows recovery, and from then on the stuck requests no longer hold checks back. At most 16 runs per indicator are pending at any time, stuck ones included (far below Bun's limit of 256 concurrent requests). Past that, checks keep answering `previous check still pending` until the oldest stuck requests end. With the defaults, reaching 16 takes about 9 minutes of outage, longer than Bun keeps a request open. `queueCheck` single-flights each queue and worker part as well. This applies to every indicator, including `custom()` and Terminus-style functions, and is keyed by the indicator object. So reuse one object, as `forRoot({ checks })` does, rather than building a new indicator per request.
+- **Security.** Error messages are redacted before they're reported or logged. Anything URL-shaped, `user:password@host`, credentials after an authorization scheme (`Bearer`, `Basic`, `Token`, `ApiKey`, `Negotiate`, `NTLM`, `Digest`), bare JWTs, and the values of `key=value` / `key: value` / `"key": "value"` pairs whose key names a secret become `[redacted]`. A key names a secret when it ends with `password`, `passwd` or `secret` (`dbpassword`, `clientsecret`), when it is, or ends after a `_`, `-`, `.` or camelCase hump in, one of `key`, `keyid`, `pass`, `pwd`, `token`, `auth`, `authorization`, `session`, `cookie`, `signature`, `credential(s)` (so `client_secret`, `x-api-key`, `apiKey`, `AWSAccessKeyId`), or when it is `apikey`. Whole keys are matched, not substrings, so `monkey=3`, `keys: 4000`, `author=bob` and the `NoSuchKey:` code stay readable. A quoted value is redacted to its closing quote, JSON escapes included. An unquoted one is redacted to the line end, a `,` `;` `&`, or the next `key=` pair, so `password = my secret phrase` loses the whole phrase. For `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie`, everything to the line end is redacted, every cookie included. Without a scheme, `user:password@host` is always redacted when the host has a dot or a port or is `localhost`. With a single-label host (`postgres:hunter2@db`), it is redacted only when the password looks like a credential (6 characters or more, mixing letters with digits, cases or symbols) or the user is a common account (`postgres`, `root`, `admin`, `user`...), so `job 12:retry@worker-3` stays readable, but a plain-word password for another user (`app:secret@db`) gets through. Only the first 2000 characters are looked at, with bounded patterns, so a hostile message can't stall the event loop. Messages are capped at 300 characters. That is pattern matching, not a guarantee: a message can still name things that aren't secrets but that you may not want public. Postgres errors, for example, name the database or role (`database "app_prod" does not exist`). `httpCheck` reports neither its URL nor its host: a failed request reports only its error code (`ECONNREFUSED`, `ENOTFOUND`...). `details` defaults to `false` when `NODE_ENV=production`, which reduces every entry to `{ status }`. Set `details: true` to show data and messages there (behind a private probe port), or pass `check(checks, { details: true })` from a guarded controller. When a check goes down or comes back up, the change is logged once through `logger` (default `console`, `false` for none), with the same redacted message.
+- **Shutdown.** Readiness flips the moment shutdown starts: `HealthCheckService` listens to `SHUTDOWN_SIGNAL` (see **Serving**), which aborts before any hook runs, whatever the import order. From then on readiness answers 503 `shutting_down` at once without running any check, while liveness stays 200, so an orchestrator stops sending traffic without restarting the pod. `check()` answers `shutting_down` too, unless you pass `{ ignoreShutdown: true }` (use that for a custom liveness endpoint). `shutdownDelay` (ms, default 0) holds shutdown in a `beforeShutdown` hook, which is awaited before any module's `onModuleDestroy`. So the server keeps serving, with every resource still open, for that long after the flip, like Terminus's `gracefulShutdownTimeoutMs`. Keep it below `app.beforeShutdownTimeout` (30 s by default), which cuts the phase short. Load balancers need a few probe intervals to notice. All of this needs `app.enableShutdownHooks()`, so that SIGTERM runs `app.close()`. Without it, the process exits on SIGTERM without serving `shutting_down`.
+
+  ```yaml
+  # Kubernetes: the pod is removed from the Service when readiness fails
+  livenessProbe:
+    httpGet: { path: /health/live, port: 3000 }
+    periodSeconds: 10
+  readinessProbe:
+    httpGet: { path: /health/ready, port: 3000 }
+    periodSeconds: 5
+    failureThreshold: 1
+  lifecycle:
+    preStop: { sleep: { seconds: 5 } } # or shutdownDelay: 5000 in HealthModule
+  terminationGracePeriodSeconds: 45 # > preStop/shutdownDelay + drain + shutdownTimeout
+  ```
+
+  Kubernetes sends SIGTERM and starts removing the pod from its Services at the same time, so for a few seconds traffic can still arrive. A `preStop` sleep holds SIGTERM back during that window. `shutdownDelay` instead keeps serving after SIGTERM, with readiness already failing. Use one or the other.
+
+Indicators (each takes `name` and `timeout`; the name is the key in the response):
+
+| Indicator                                                         | Up when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Default name              |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `sqlCheck({ connection?, client? })`                              | `select 1` succeeds on the SqlModule connection (or the `Bun.sql` client you pass). On timeout the query is cancelled with `query.cancel()`.                                                                                                                                                                                                                                                                                                                                                                                  | `sql`, `sql:<connection>` |
+| `redisCheck({ connection?, client? })`                            | `PING` answers `PONG` on the RedisModule connection, named connections included (or the `RedisClient` you pass).                                                                                                                                                                                                                                                                                                                                                                                                              | `redis`, `redis:<conn>`   |
+| `s3Check({ disk?, client? })`                                     | A `ListObjectsV2` with `maxKeys: 1` succeeds on the StorageModule disk (or the `Bun.S3Client` / disk you pass), so the bucket exists and the credentials can list it (`s3:ListBucket`). Down reports S3's code: `NoSuchBucket`, `SignatureDoesNotMatch`, `ConnectionRefused`... StorageModule is found even when it isn't global.                                                                                                                                                                                             | `s3`, `s3:<disk>`         |
+| `queueCheck({ queues?, workers? })`                               | Every QueueModule queue (or those named) answers a read over its own connection. With `workers` (default true), every `@Processor` worker for those queues is also either paused (`worker.pause()`, reported up with `paused: true`) or running, not closing, with its connection answering. `data.queues` and `data.workers` give each part's state. Each part has 80% of the timeout, so when one hangs the others are still reported. No registered queue means up. Set `workers: false` in a process that only adds jobs. | `queue`                   |
+| `memoryCheck({ heapUsed?, rss? })`                                | `process.memoryUsage()` is under each threshold you set, in bytes or as `'150mb'`. On Bun, `heapUsed` is JavaScriptCore's heap. Watch `rss` on a liveness-style endpoint, not readiness: taking a leaking pod out of rotation doesn't restart it.                                                                                                                                                                                                                                                                             | `memory`                  |
+| `diskCheck({ path = '/', thresholdPercent?, minFree? })`          | `statfs(path)` from `node:fs/promises`, which Bun implements, shows at most `thresholdPercent` of the space used (a fraction: `0.9` is 90%, as in Terminus) and at least `minFree` free. Free means space unprivileged users can write (`bavail`).                                                                                                                                                                                                                                                                            | `disk`                    |
+| `httpCheck(url, { expectStatus?, method?, headers?, redirect? })` | `fetch(url)` with the timeout as its signal returns a status in `expectStatus` (a number, a list or a predicate; default any 2xx). The body is discarded and `statusCode` is reported. A failed request reports only its error code.                                                                                                                                                                                                                                                                                          | `http`                    |
+| `custom(name, (signal) => ..., { timeout? })`                     | The function returns `true`, nothing, or an object of data to report. It's down if it returns `false` or throws. Throw `new HealthCheckError(message, data)` to report data with the failure.                                                                                                                                                                                                                                                                                                                                 | (required)                |
+
+To write your own reusable indicator, implement `HealthIndicator`: `{ name, timeout?, check({ signal, timeout, resolve }) }`. `resolve(token)` returns a provider from the app (from any module, like Nest's `strict: false`), or `undefined`. The optional peers are typed with local interfaces, so `@bunavel/health` typechecks without them installed.
+
 ## Packages
 
-| Package               | What it is                                                                                                                                                                                                                                                                                                                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `bunavel`             | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler`, `bunavel/events`, `bunavel/inngest`, `bunavel/inngest/testing`, `bunavel/queue`, `bunavel/mail`, `bunavel/testing`, `bunavel/resilience`, `bunavel/locks` |
-| `@bunavel/core`       | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                                                                                                                                                                              |
-| `@bunavel/http`       | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                                                                                                                                                                                        |
-| `@bunavel/sql`        | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                                                                                                                                                                               |
-| `@bunavel/redis`      | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                                                                                                                                                                                    |
-| `@bunavel/storage`    | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                                                                                                                                                                                |
-| `@bunavel/config`     | Typed config validated with Standard Schema                                                                                                                                                                                                                                                                                                                                                      |
-| `@bunavel/schedule`   | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                                                                                                                                                                                   |
-| `@bunavel/openapi`    | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                                                                                                                                                                                 |
-| `@bunavel/throttler`  | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                                                                                                                                                                                 |
-| `@bunavel/events`     | `EventsModule`, `EventEmitter` and `@OnEvent`: in-process events with wildcards and typed payloads                                                                                                                                                                                                                                                                                               |
-| `@bunavel/inngest`    | `InngestModule`, `@InngestFunction` on providers, typed events; the SDK's serve handler mounted on the app or a Connect worker; `@bunavel/inngest/testing` runs functions in tests                                                                                                                                                                                                               |
-| `@bunavel/queue`      | `QueueModule`, `@Processor`, typed jobs, `@Scheduled` job schedulers and a status handler on BullMQ (Bun's Redis client and ioredis)                                                                                                                                                                                                                                                             |
-| `@bunavel/testing`    | `Test.createTestingModule()` with provider, guard, interceptor, filter and module overrides, `useMocker` and scoped `resolve()`; the `request(app)` helper                                                                                                                                                                                                                                       |
-| `@bunavel/mail`       | `MailModule` and `Mailer`: Resend, Postmark, test and log transports over `fetch`, React Email templates, retries, fallback, batches and queued sending                                                                                                                                                                                                                                          |
-| `@bunavel/resilience` | `ResilienceModule`, `@Retry`, `@Timeout`, `@CircuitBreaker`, `@Bulkhead`, `@Fallback`, presets and `ResilienceService` policies, on routes, gateways, processors and any provider method                                                                                                                                                                                                         |
-| `@bunavel/locks`      | `LocksModule`, `Locks`, `@OnOneInstance`, `@WithoutOverlapping`, `@LeaderElection`: leases with fencing tokens on Postgres (`Bun.sql`), Redis (`Bun.redis`) or memory; `bunavel/locks/testing` for a store contract suite                                                                                                                                                                        |
+| Package               | What it is                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bunavel`             | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler`, `bunavel/events`, `bunavel/inngest`, `bunavel/inngest/testing`, `bunavel/queue`, `bunavel/mail`, `bunavel/testing`, `bunavel/resilience`, `bunavel/locks`, `bunavel/health` |
+| `@bunavel/core`       | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                                                                                                                                                                                                |
+| `@bunavel/http`       | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                                                                                                                                                                                                          |
+| `@bunavel/sql`        | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                                                                                                                                                                                                 |
+| `@bunavel/redis`      | `RedisModule`, `CacheModule` and `RedisPubSub` on `Bun.redis`                                                                                                                                                                                                                                                                                                                                                      |
+| `@bunavel/storage`    | `StorageModule` and named disks on `Bun.S3Client`                                                                                                                                                                                                                                                                                                                                                                  |
+| `@bunavel/config`     | Typed config validated with Standard Schema                                                                                                                                                                                                                                                                                                                                                                        |
+| `@bunavel/schedule`   | `@Cron`, `@Interval`, `@Timeout` on `Bun.cron`                                                                                                                                                                                                                                                                                                                                                                     |
+| `@bunavel/openapi`    | OpenAPI 3.1 from routes and Standard Schemas, `@ApiTags`/`@ApiResponse`..., Scalar or Swagger UI                                                                                                                                                                                                                                                                                                                   |
+| `@bunavel/throttler`  | `ThrottlerModule`, `ThrottlerGuard`, `@Throttle`, `@SkipThrottle`; memory and `Bun.redis` stores                                                                                                                                                                                                                                                                                                                   |
+| `@bunavel/events`     | `EventsModule`, `EventEmitter` and `@OnEvent`: in-process events with wildcards and typed payloads                                                                                                                                                                                                                                                                                                                 |
+| `@bunavel/inngest`    | `InngestModule`, `@InngestFunction` on providers, typed events; the SDK's serve handler mounted on the app or a Connect worker; `@bunavel/inngest/testing` runs functions in tests                                                                                                                                                                                                                                 |
+| `@bunavel/queue`      | `QueueModule`, `@Processor`, typed jobs, `@Scheduled` job schedulers and a status handler on BullMQ (Bun's Redis client and ioredis)                                                                                                                                                                                                                                                                               |
+| `@bunavel/testing`    | `Test.createTestingModule()` with provider, guard, interceptor, filter and module overrides, `useMocker` and scoped `resolve()`; the `request(app)` helper                                                                                                                                                                                                                                                         |
+| `@bunavel/mail`       | `MailModule` and `Mailer`: Resend, Postmark, test and log transports over `fetch`, React Email templates, retries, fallback, batches and queued sending                                                                                                                                                                                                                                                            |
+| `@bunavel/resilience` | `ResilienceModule`, `@Retry`, `@Timeout`, `@CircuitBreaker`, `@Bulkhead`, `@Fallback`, presets and `ResilienceService` policies, on routes, gateways, processors and any provider method                                                                                                                                                                                                                           |
+| `@bunavel/locks`      | `LocksModule`, `Locks`, `@OnOneInstance`, `@WithoutOverlapping`, `@LeaderElection`: leases with fencing tokens on Postgres (`Bun.sql`), Redis (`Bun.redis`) or memory; `bunavel/locks/testing` for a store contract suite                                                                                                                                                                                          |
+| `@bunavel/health`     | `HealthModule` (`/health/live`, `/health/ready`) and `HealthCheckService` in Terminus's response shape; SQL, Redis, S3, queue, memory, disk, HTTP and custom indicators                                                                                                                                                                                                                                            |
 
-Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi`, `@bunavel/inngest`, `@bunavel/testing` and `@bunavel/resilience` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK, with `@inngest/test` as an optional peer loaded only by `bunavel/inngest/testing`; `@bunavel/queue` also on `bullmq` and `ioredis`, and only its subpath `bunavel/queue` loads them, not the root `bunavel` import; `@bunavel/mail` has no dependencies, with React Email, React and `@bunavel/queue` as optional peers imported only when used, through `bunavel/mail`; `@bunavel/resilience` has `@bunavel/events` as an optional peer; `@bunavel/locks` also on `@bunavel/sql` and `@bunavel/redis`, for their connection tokens). The tests in `test/` import public package names only, so they double as a check that the exports work.
+Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi`, `@bunavel/inngest`, `@bunavel/testing` and `@bunavel/resilience` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK, with `@inngest/test` as an optional peer loaded only by `bunavel/inngest/testing`; `@bunavel/queue` also on `bullmq` and `ioredis`, and only its subpath `bunavel/queue` loads them, not the root `bunavel` import; `@bunavel/mail` has no dependencies, with React Email, React and `@bunavel/queue` as optional peers imported only when used, through `bunavel/mail`; `@bunavel/resilience` has `@bunavel/events` as an optional peer; `@bunavel/locks` also on `@bunavel/sql` and `@bunavel/redis`, for their connection tokens; `@bunavel/health` also depends on `@bunavel/http`, with `@bunavel/sql`, `@bunavel/redis`, `@bunavel/storage` and `@bunavel/queue` as optional peers imported only by the indicators that use them). The tests in `test/` import public package names only, so they double as a check that the exports work.
 
 ```bash
 bun test            # behaviour + DI tests

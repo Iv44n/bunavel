@@ -45,6 +45,7 @@
         "@bunavel/config": "workspace:*",
         "@bunavel/core": "workspace:*",
         "@bunavel/events": "workspace:*",
+        "@bunavel/health": "workspace:*",
         "@bunavel/http": "workspace:*",
         "@bunavel/inngest": "workspace:*",
         "@bunavel/locks": "workspace:*",
@@ -85,6 +86,32 @@
         "@bunavel/core": "workspace:^",
         "@bunavel/http": "workspace:^",
       },
+    },
+    "packages/health": {
+      "name": "@bunavel/health",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
+        "@bunavel/queue": "workspace:*",
+        "@bunavel/redis": "workspace:*",
+        "@bunavel/sql": "workspace:*",
+        "@bunavel/storage": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
+        "@bunavel/queue": "workspace:^",
+        "@bunavel/redis": "workspace:^",
+        "@bunavel/sql": "workspace:^",
+        "@bunavel/storage": "workspace:^",
+      },
+      "optionalPeers": [
+        "@bunavel/queue",
+        "@bunavel/redis",
+        "@bunavel/sql",
+        "@bunavel/storage",
+      ],
     },
     "packages/http": {
       "name": "@bunavel/http",
@@ -305,6 +332,8 @@
     "@bunavel/core": ["@bunavel/core@workspace:packages/core"],
 
     "@bunavel/events": ["@bunavel/events@workspace:packages/events"],
+
+    "@bunavel/health": ["@bunavel/health@workspace:packages/health"],
 
     "@bunavel/http": ["@bunavel/http@workspace:packages/http"],
 

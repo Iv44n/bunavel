@@ -4,6 +4,7 @@ export { Bunavel, Application, SHUTDOWN_SIGNAL } from './app';
 export type {
   OnModuleInit,
   OnApplicationBootstrap,
+  BeforeShutdown,
   OnModuleDestroy,
   BeforeApplicationShutdown,
   OnApplicationShutdown,

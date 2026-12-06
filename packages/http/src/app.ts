@@ -90,6 +90,16 @@ export interface OnModuleInit {
 export interface OnApplicationBootstrap {
   onApplicationBootstrap(): unknown;
 }
+/**
+ * Holds shutdown back before the onModuleDestroy phase, while everything is still open and
+ * the server still serves (e.g. a pre-stop delay so load balancers drain). Hooks run
+ * concurrently, not in construction order, and shutdown awaits them all, so the wait comes
+ * before every module's onModuleDestroy whatever the import order. Not in Nest. To react at
+ * once instead, listen to `SHUTDOWN_SIGNAL`.
+ */
+export interface BeforeShutdown {
+  beforeShutdown(signal?: string): unknown;
+}
 export interface OnModuleDestroy {
   onModuleDestroy(): unknown;
 }
@@ -210,6 +220,11 @@ export class Application {
   private closing: Promise<void> | undefined;
   /** How long close() waits for in-flight requests before forcing connections shut. */
   shutdownTimeout = 10_000;
+  /**
+   * How long close() waits for `beforeShutdown` hooks before going on with shutdown anyway
+   * (logged). Default 30_000; Infinity waits forever. Keep pre-stop delays below it.
+   */
+  beforeShutdownTimeout = 30_000;
   onUnhandledError: (error: unknown, ctx: Context) => void = (error, ctx) => {
     const id = ctx.requestId === undefined ? '' : ` [${ctx.requestId}]`;
     console.error(
@@ -545,17 +560,42 @@ export class Application {
   }
 
   /**
-   * Nest's order: onModuleDestroy → beforeApplicationShutdown → stop the server →
-   * onApplicationShutdown. Each phase runs in reverse construction order
-   * (dependents before dependencies), and a throwing hook never skips the rest.
+   * SHUTDOWN_SIGNAL aborts, beforeShutdown (all at once), then Nest's order: onModuleDestroy →
+   * beforeApplicationShutdown → stop the server → onApplicationShutdown. Those phases run
+   * in reverse construction order (dependents before dependencies), and a throwing hook
+   * never skips the rest.
    * Work that needs open connections (draining jobs) belongs in
    * beforeApplicationShutdown; closing connections belongs in onApplicationShutdown.
    */
+  /** The beforeShutdown phase, bounded by beforeShutdownTimeout so a hung hook can't stall close(). */
+  private async runBeforeShutdown(signal: string | undefined): Promise<void> {
+    const hooks = this.container.runHook('beforeShutdown', signal, {
+      isolate: true,
+      concurrent: true,
+    });
+    const ms = this.beforeShutdownTimeout;
+    // setTimeout clamps delays above 2^31-1 ms (and Infinity) to ~1 ms: those mean no limit.
+    if (!(Number.isFinite(ms) && ms >= 0 && ms <= 2 ** 31 - 1)) return hooks;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), ms);
+    });
+    try {
+      if (await Promise.race([hooks.then(() => false), timedOut]))
+        console.error(
+          `[bunavel] beforeShutdown hooks still running after ${ms}ms (beforeShutdownTimeout); continuing shutdown`,
+        );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async shutdown(signal?: string): Promise<void> {
     // Tell bootstrap hooks still waiting on something outside the app to stop waiting.
     this.shutdownController.abort(signal ?? 'close');
     // Let an in-flight init()/listen() settle first, so it can't bind a port after we stop.
     await this.initializing?.catch(() => {});
+    await this.runBeforeShutdown(signal);
     await this.container.runHook('onModuleDestroy', undefined, { reverse: true, isolate: true });
     await this.container.runHook('beforeApplicationShutdown', signal, {
       reverse: true,

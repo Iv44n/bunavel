@@ -210,7 +210,8 @@ export class TestingModule extends Application {
 
   /**
    * Ends the scopes `resolve()` created (onRequestDestroy), then shuts down like the app:
-   * onModuleDestroy, beforeApplicationShutdown, onApplicationShutdown. Idempotent.
+   * SHUTDOWN_SIGNAL, beforeShutdown, onModuleDestroy, beforeApplicationShutdown,
+   * onApplicationShutdown. Idempotent.
    */
   override close(signal?: string): Promise<void> {
     return (this.closed ??= this.endScopes()
