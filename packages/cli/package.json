@@ -1,0 +1,14 @@
+{
+  "name": "@bunavel/cli",
+  "version": "0.0.1",
+  "description": "The bunavel command line: new, generate, start, build and info, with Nest-style monorepos.",
+  "license": "MIT",
+  "bin": {
+    "bunavel": "./src/bin.ts"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./config": "./src/config/index.ts"
+  }
+}

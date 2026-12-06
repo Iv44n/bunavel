@@ -40,8 +40,12 @@
     "packages/bunavel": {
       "name": "bunavel",
       "version": "0.0.1",
+      "bin": {
+        "bunavel": "./src/bin.ts",
+      },
       "dependencies": {
         "@bunavel/auth": "workspace:*",
+        "@bunavel/cli": "workspace:*",
         "@bunavel/config": "workspace:*",
         "@bunavel/core": "workspace:*",
         "@bunavel/events": "workspace:*",
@@ -60,6 +64,13 @@
         "@bunavel/storage": "workspace:*",
         "@bunavel/testing": "workspace:*",
         "@bunavel/throttler": "workspace:*",
+      },
+    },
+    "packages/cli": {
+      "name": "@bunavel/cli",
+      "version": "0.0.1",
+      "bin": {
+        "bunavel": "./src/bin.ts",
       },
     },
     "packages/config": {
@@ -358,6 +369,8 @@
     "@bufbuild/protobuf": ["@bufbuild/protobuf@2.17.0", "", {}, "sha512-hcPkSz6D7MiTU/5VBBhK+kxaYDoOdQ6yJRFJ3kS8Nydp+VZXfg1vrpABKPNod8bXMufsVCmiUJVIKFzCzta4uw=="],
 
     "@bunavel/auth": ["@bunavel/auth@workspace:packages/auth"],
+
+    "@bunavel/cli": ["@bunavel/cli@workspace:packages/cli"],
 
     "@bunavel/config": ["@bunavel/config@workspace:packages/config"],
 

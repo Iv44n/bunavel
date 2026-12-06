@@ -3,9 +3,13 @@
   "version": "0.0.1",
   "description": "A NestJS-style framework built on Bun primitives.",
   "license": "MIT",
+  "bin": {
+    "bunavel": "./src/bin.ts"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./cli": "./src/cli.ts",
     "./ws": "./src/ws.ts",
     "./sql": "./src/sql.ts",
     "./redis": "./src/redis.ts",
@@ -30,6 +34,7 @@
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
+    "@bunavel/cli": "workspace:*",
     "@bunavel/config": "workspace:*",
     "@bunavel/core": "workspace:*",
     "@bunavel/events": "workspace:*",
