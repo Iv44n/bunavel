@@ -52,6 +52,11 @@ export class ServerHost {
     return this.server;
   }
 
+  /** Hands the running server a new route table (fetch, error and websocket stay). */
+  reload(routes: Routes): void {
+    this.server?.reload({ routes } as Parameters<Server<unknown>['reload']>[0]);
+  }
+
   /** Stops accepting requests, waiting up to `timeout` ms for in-flight ones. Undefined if not listening. */
   stop(timeout: number): Promise<void> | undefined {
     const server = this.server;

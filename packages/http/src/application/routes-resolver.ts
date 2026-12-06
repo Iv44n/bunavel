@@ -16,9 +16,11 @@ import type { HtmlRoute } from './application.types';
 import { FallbackCompiler } from './fallback-compiler';
 import { HtmlRoutesCompiler } from './html-routes-compiler';
 import { MiddlewareResolver } from './middleware-resolver';
+import { NativeStaticRoutes } from './native-static-routes';
 import { RouteRegistry } from './route-registry';
 import { RouterExplorer } from './router-explorer';
 import { StaticAndMountCompiler } from './static-and-mount-compiler';
+import { StaticHandlers } from './static-handlers';
 
 /**
  * Builds the route table from every module's controllers, gateways and mounts plus the
@@ -32,6 +34,8 @@ export class RoutesResolver {
   private readonly html: HtmlRoutesCompiler;
   private readonly assets: StaticAndMountCompiler;
   private readonly explorer: RouterExplorer;
+  private readonly statics: StaticHandlers;
+  private readonly native: NativeStaticRoutes;
   private table: Routes | undefined;
 
   constructor(
@@ -40,9 +44,11 @@ export class RoutesResolver {
     private readonly config: ApplicationConfig,
   ) {
     this.middleware = new MiddlewareResolver(container, root, config);
-    this.fallback = new FallbackCompiler(root, config, this.middleware);
+    this.native = new NativeStaticRoutes(config, this.middleware);
+    this.statics = new StaticHandlers();
+    this.fallback = new FallbackCompiler(root, config, this.middleware, this.statics);
     this.html = new HtmlRoutesCompiler(container, config, this.registry, this.fallback);
-    this.assets = new StaticAndMountCompiler(config, this.registry, this.fallback);
+    this.assets = new StaticAndMountCompiler(config, this.registry, this.fallback, this.statics);
     this.explorer = new RouterExplorer(config, this.registry, this.middleware, this.fallback);
   }
 
@@ -62,6 +68,24 @@ export class RoutesResolver {
     pick: (page: HtmlRoute) => T,
   ): Record<string, Partial<Record<HttpMethod, BunHandler | T>>> {
     return this.html.withHtml(routes, pick);
+  }
+
+  /** `routes` with the static files Bun serves natively (for listen(); see NativeStaticRoutes). */
+  withNativeStatic<T>(
+    routes: Record<string, Partial<Record<HttpMethod, BunHandler | T>>>,
+  ): Record<string, Partial<Record<HttpMethod, BunHandler | T | Response>>> {
+    return this.native.withNative(routes, (def) => this.statics.watcher(def));
+  }
+
+  /** Keeps the native static routes in step with the disk, through `reload` (after listen()). */
+  attachNativeStatic(reload: (routes: Routes) => void): void {
+    this.native.attach(reload);
+  }
+
+  /** Stops watching static directories (the app is closing). */
+  closeStatic(): void {
+    this.native.close();
+    this.statics.close();
   }
 
   /** Custom mappers first, then modules' (ErrorMappers), then the defaults the app hasn't replaced. */
@@ -91,6 +115,8 @@ export class RoutesResolver {
     this.fallback.reset();
     const mappers = this.resolvedMappers();
     this.middleware.collect();
+    // Which directories Bun may serve natively (the files are scanned at listen()).
+    this.native.compile();
     this.fallback.compile(mappers);
     const mounts = [...this.config.mounts];
     const disabledMounts = new Set<Function>();

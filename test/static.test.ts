@@ -43,9 +43,9 @@ class AppModule {
   }
 }
 
-async function create() {
+async function create(native?: boolean) {
   const app = await Bunavel.create(AppModule);
-  app.useStaticAssets(pub, { prefix: '/static' });
+  app.useStaticAssets(pub, { prefix: '/static', native });
   return app;
 }
 
@@ -71,8 +71,8 @@ function raw(port: number, target: string): Promise<{ status: number; body: stri
 }
 
 describe('useStaticAssets', () => {
-  test('serves files with Content-Type, ETag and 304s; routes take precedence', async () => {
-    const app = await create();
+  test('serves files with Content-Type, ETag and 304s; routes take precedence (native: false)', async () => {
+    const app = await create(false);
     const server = await app.listen({ port: 0 });
     try {
       const res = await fetch(new URL('/static/app.js', server.url));
@@ -172,8 +172,8 @@ describe('useStaticAssets', () => {
     expect((await app.handle('/static/app.js/')).status).toBe(404); // a file has no trailing slash
   });
 
-  test('304 for If-None-Match and If-Modified-Since; Range is honoured live', async () => {
-    const app = await create();
+  test('304 for If-None-Match and If-Modified-Since; Range is honoured live (native: false)', async () => {
+    const app = await create(false);
     const first = await app.handle('/static/app.js');
     const etag = first.headers.get('etag')!;
     const modified = first.headers.get('last-modified')!;

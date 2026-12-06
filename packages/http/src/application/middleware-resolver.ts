@@ -106,6 +106,36 @@ export class MiddlewareResolver {
     return [...this.container.modules].sort((a, b) => rank(a) - rank(b));
   }
 
+  /** Some app.use() middleware runs on every request. */
+  get hasGlobal(): boolean {
+    return this.middleware.global.length > 0;
+  }
+
+  /** Some module middleware is aimed at specific paths (not only classes or catch-alls). */
+  get hasPathTargets(): boolean {
+    return this.middleware.groups.some((g) =>
+      g.include.some((t) => typeof t !== 'function' && !isCatchAll(pathOf(t))),
+    );
+  }
+
+  /**
+   * Whether middleware runs on a `method` request for `path` with no route of its own (a
+   * static file): `all` of it, or only module middleware aimed at specific paths, which
+   * `{ middleware: false }` still honours. Excludes apply; class targets never match.
+   */
+  matchesPath(method: string, path: string, all: boolean): boolean {
+    if (all && this.middleware.global.length > 0) return true;
+    return this.middleware.groups.some(
+      (g) =>
+        g.include.some(
+          (t) =>
+            typeof t !== 'function' &&
+            (all || !isCatchAll(pathOf(t))) &&
+            requestMatches(t, method, path, 'include'),
+        ) && !g.exclude.some((t) => requestMatches(t, method, path, 'exclude')),
+    );
+  }
+
   /**
    * The middleware for one route: app.use() first, then each module group that applies, in
    * module order. Decided at boot when every target is (see decide()); otherwise a selector

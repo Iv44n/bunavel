@@ -26,5 +26,23 @@ export function clientIp(ctx: RequestContext, options: ClientIpOptions = {}): st
     }
   }
   ip ??= ctx.server.requestIP(ctx.req)?.address;
-  return ip === undefined ? undefined : normalizeIp(ip, ipv6Subnet);
+  return ip === undefined ? undefined : normalizedOnce(ip, ipv6Subnet);
+}
+
+/** normalizeIp() results per subnet setting: clients repeat, and parsing IPv6 isn't free. */
+const normalized = new Map<number | false, Map<string, string>>();
+/** Entries per subnet setting; forwarded values are client-chosen, so the cache is bounded. */
+const MAX_CACHED = 10_000;
+
+function normalizedOnce(ip: string, subnet: number | false): string {
+  // Longer than any IPv6 text form (45 characters): not an address worth remembering.
+  if (ip.length > 45) return normalizeIp(ip, subnet);
+  let cache = normalized.get(subnet);
+  if (cache === undefined) normalized.set(subnet, (cache = new Map()));
+  let out = cache.get(ip);
+  if (out === undefined) {
+    if (cache.size >= MAX_CACHED) cache.clear();
+    cache.set(ip, (out = normalizeIp(ip, subnet)));
+  }
+  return out;
 }

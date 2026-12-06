@@ -51,7 +51,10 @@ export class Application extends ApplicationContext {
       prepare: () => {
         this.routes();
       },
-      stop: (timeout) => this.server.stop(timeout),
+      stop: (timeout) => {
+        this.resolver.closeStatic();
+        return this.server.stop(timeout);
+      },
     });
     this.server = new ServerHost(root);
     this.config = new ApplicationConfig((error, ctx) => this.onUnhandledError(error, ctx));
@@ -130,11 +133,12 @@ export class Application extends ApplicationContext {
 
   /**
    * Serve a directory's files under a URL prefix (Nest's `app.useStaticAssets()`): GET and
-   * HEAD, Content-Type from the extension, Last-Modified and ETag with 304s, Range requests,
+   * HEAD, Content-Type from the extension, a weak ETag and Last-Modified with 304s, Range requests,
    * `index.html` for directories. Non-canonical paths ('..', '%2F'), dotfiles and symlinks
    * out of `dir` are refused. Middleware runs as on any route; guards and filters don't.
    * Routes and controllers take precedence; with the default root prefix, files are served
-   * for GETs no route claims, before the 404.
+   * for GETs no route claims, before the 404. Where no middleware applies, Bun serves the
+   * files itself (see StaticAssetsOptions.native and .middleware).
    *
    *   app.useStaticAssets('./public', { prefix: '/static' });
    */
@@ -272,15 +276,22 @@ export class Application extends ApplicationContext {
     // Fully initialize (routes and gateways compiled, onModuleInit and
     // onApplicationBootstrap done) before accepting a single request.
     await this.init();
-    return this.server.start(opts, {
+    const server = this.server.start(opts, {
       tls,
       gateways: this.resolver.registry.gateways,
       // HTML pages go in as { GET: bundle, HEAD: bundle } next to the path's other methods.
       // Bun accepts a bundle per method (probed against Bun.serve in development, runtime
       // bundling and `bun build` output), though its types only list a bundle as a whole
       // route value, which would also answer POST, PUT and DELETE with the page.
-      routes: this.resolver.withHtml(this.routes(), (p) => p.bundle) as unknown as Routes,
+      // Static files Bun serves itself go in as { GET: Response, HEAD: Response } (see
+      // StaticAssetsOptions.native); app.handle() serves them from JavaScript instead.
+      routes: this.resolver.withNativeStatic(
+        this.resolver.withHtml(this.routes(), (p) => p.bundle),
+      ) as unknown as Routes,
       fetch: this.resolver.fallback.notFoundFetch(),
     });
+    // Changes on disk rebuild the native static routes (a no-op without any).
+    this.resolver.attachNativeStatic((routes) => this.server.reload(routes));
+    return server;
   }
 }

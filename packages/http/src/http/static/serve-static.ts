@@ -1,39 +1,40 @@
-import { readdir, realpath, stat } from 'node:fs/promises';
-import { resolve, sep } from 'node:path';
-import { parseRange } from './parse-range';
+import { statSync } from 'node:fs';
+import type { DirWatcher } from './dir-watcher';
 import { isEmbeddedPath } from './static-def';
 import type { StaticDef } from './static.interface';
+import { StaticLookup, type StaticTarget } from './static-lookup';
+import { parseStaticPath, searchOf, staticPathKey } from './static-path';
+import {
+  conditionalStatus,
+  embeddedResponse,
+  type FileHeaders,
+  fileHeaders,
+  hashStream,
+} from './static-response';
+
+/** Serves one static directory: a Response, or undefined for the 404 handling. @internal */
+export type StaticHandler = (req: Request) => Response | undefined | Promise<Response | undefined>;
+
+type FileTarget = StaticTarget & { kind: 'file' };
 
 /**
  * Serves `def.dir` for one request: a Response, or undefined when there is no such file
  * (the caller answers 404). GET and HEAD only. Refuses '.'/'..' and empty segments, an
  * encoded '/', '\\' or NUL, dotfiles (also when reached through a symlink), and anything
  * resolving outside the directory. A directory without a trailing slash redirects; with one
- * it serves index.html. Sends Last-Modified and a weak ETag and answers 304s; Bun handles
- * Range requests for file bodies.
+ * it serves index.html. Sends a weak ETag and Last-Modified and answers conditional
+ * requests as Bun does for natively served files; Bun handles Range for file bodies.
+ *
+ * Lookups are cached per path while `watcher` reports no change (see StaticLookup). A cached
+ * file is checked with one stat() per request, so a file changed or deleted before the
+ * watcher reports it is looked up again rather than served stale (or failing mid-response).
  */
-export function serveStatic(def: StaticDef): (req: Request) => Promise<Response | undefined> {
-  // Every segment must match a real name exactly: on a case-insensitive filesystem (macOS,
-  // Windows, a mounted volume, casefold dirs) '/PRIVATE/x' would otherwise open 'private/x'
-  // while middleware matched case-sensitively. Byte-exact, so an NFD/NFC respelling can't
-  // dodge a non-ASCII middleware pattern either. Listings are cached for a second.
-  const listings = new Map<string, { at: number; names: Set<string> }>();
-  const read = async (dir: string) => {
-    const hit = { at: Date.now(), names: new Set(await readdir(dir)) };
-    if (listings.size > 1000) listings.clear();
-    listings.set(dir, hit);
-    return hit;
-  };
-  const has = async (dir: string, name: string): Promise<boolean> => {
-    const cached = listings.get(dir);
-    // Only a positive hit is trusted: a miss re-reads, so a file written a moment ago is found.
-    if (cached && Date.now() - cached.at <= 1000 && cached.names.has(name)) return true;
-    return (await read(dir)).names.has(name);
-  };
+export function serveStatic(def: StaticDef, watcher?: DirWatcher): StaticHandler {
   // Embedded files: no symlinks to resolve, and a content hash stands in for the mtime
   // (always 0), so a rebuilt binary with a changed file still gets a new ETag.
   const embedded = isEmbeddedPath(def.dir);
-  const real = (p: string): Promise<string> => (embedded ? Promise.resolve(p) : realpath(p));
+  const lookup = new StaticLookup(def.dir, embedded, embedded ? undefined : watcher);
+  const headersOf = new WeakMap<FileTarget, FileHeaders>();
   // One hashing run per file, shared by concurrent first requests. Embedded files never
   // change while the process runs, so the result is cached for good.
   const hashes = new Map<string, Promise<string>>();
@@ -46,152 +47,56 @@ export function serveStatic(def: StaticDef): (req: Request) => Promise<Response 
     }
     return hash;
   };
-  const exactNames = async (dir: string, names: string[]): Promise<boolean> => {
-    let at = dir;
-    for (const name of names) {
-      if (!(await has(at, name))) return false;
-      at = resolve(at, name);
-    }
-    return true;
+  /** The cached target still describes the file on disk. */
+  const current = (t: FileTarget): boolean => {
+    if (embedded) return true;
+    const st = statSync(t.file, { throwIfNoEntry: false });
+    return st !== undefined && st.isFile() && st.size === t.size && st.mtimeMs === t.mtimeMs;
   };
-  return async (req) => {
+  const send = (req: Request, t: FileTarget, h: FileHeaders): Response => {
+    const status = conditionalStatus(req, h);
+    if (status !== undefined) return new Response(null, { status, headers: h.headers });
+    if (embedded) return embeddedResponse(req, Bun.file(t.file), t.size, h.etag, h.headers);
+    return new Response(Bun.file(t.file), { headers: h.headers });
+  };
+  type Out = Response | undefined | Promise<Response | undefined>;
+  const respond = (req: Request, key: string, t: StaticTarget | undefined): Out => {
+    if (t === undefined) return undefined;
+    if (t.kind === 'redirect') {
+      // The key is the path as sent, after its 'r'/'a' marker.
+      const location = `${key.slice(1)}/${searchOf(req.url)}`;
+      return new Response(null, { status: 301, headers: { location } });
+    }
+    const h = headersOf.get(t);
+    if (h !== undefined) return send(req, t, h);
+    if (!embedded) {
+      const fresh = fileHeaders(t.type, t.size, t.mtimeMs);
+      headersOf.set(t, fresh);
+      return send(req, t, fresh);
+    }
+    // A strong ETag for embedded files: it hashes the exact bytes, so it can also validate If-Range.
+    return contentHash(t.file).then(
+      (hash) => {
+        const strong = fileHeaders(t.type, t.size, t.mtimeMs, `"${t.size.toString(16)}-${hash}"`);
+        headersOf.set(t, strong);
+        return send(req, t, strong);
+      },
+      () => undefined,
+    );
+  };
+  // Synchronous (no promise) for a cached path, the common case.
+  return (req) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return undefined;
-    let url: URL;
-    try {
-      // Relative when Bun got no usable Host header (HTTP/1.0, 'Host: a b').
-      url = new URL(req.url, 'http://localhost');
-    } catch {
-      return undefined;
+    const key = staticPathKey(req.url);
+    const cached = lookup.cached(key);
+    if (cached === null) return undefined;
+    if (cached !== undefined) {
+      if (cached.kind !== 'file' || current(cached)) return respond(req, key, cached);
+      lookup.forget(key);
     }
-    // Bun leaves req.url relative and un-normalized when it got no usable Host. Serve only
-    // what the path literally says: '/x/../private' must not become '/private' here while
-    // middleware matched the raw path.
-    if (req.url.startsWith('/') && req.url.split(/[?#]/, 1)[0] !== url.pathname) return undefined;
-    if (!url.pathname.startsWith(`${def.prefix}/`)) return undefined;
-    const parts = url.pathname.slice(def.prefix.length + 1).split('/');
-    const decoded: string[] = [];
-    for (let i = 0; i < parts.length; i++) {
-      const seg = parts[i]!;
-      if (seg === '' && i !== parts.length - 1) return undefined;
-      // An encoded separator or NUL would let one segment name a path elsewhere.
-      if (/%(2f|5c|00)/i.test(seg)) return undefined;
-      let name: string;
-      try {
-        name = decodeURIComponent(seg);
-      } catch {
-        return undefined;
-      }
-      // Dotfiles ('.env', '.git') and '.'/'..' are never served, as with Express's default.
-      if (name.startsWith('.') || name.includes('\0') || name.includes('\\')) return undefined;
-      decoded.push(name);
-    }
-    let file: string;
-    let requested: string;
-    let info: Awaited<ReturnType<typeof stat>>;
-    let etag: string;
-    let modified: Date | undefined;
-    try {
-      // Resolved per request: a directory created, or a symlink re-pointed, after boot works.
-      const root = await real(def.dir);
-      // Inside the directory, and no dotfile on the way (a symlink may point at one).
-      const inside = (p: string) =>
-        (p === root || p.startsWith(root + sep)) &&
-        !p
-          .slice(root.length + 1)
-          .split(sep)
-          .some((part) => part.startsWith('.'));
-      requested = resolve(root, ...decoded);
-      file = await real(requested);
-      const names = decoded.filter((n) => n !== '');
-      if (!(await exactNames(root, names))) {
-        return undefined;
-      }
-      if (!inside(file)) return undefined;
-      info = await stat(file);
-      if (info.isDirectory()) {
-        if (!url.pathname.endsWith('/')) {
-          return new Response(null, {
-            status: 301,
-            headers: { location: `${url.pathname}/${url.search}` },
-          });
-        }
-        requested = resolve(requested, 'index.html');
-        file = await real(requested);
-        if (!(await exactNames(root, [...names, 'index.html']))) {
-          return undefined;
-        }
-        if (!inside(file)) return undefined;
-        info = await stat(file);
-      } else if (url.pathname.endsWith('/')) {
-        return undefined; // a file never has a trailing slash
-      }
-      if (!info.isFile()) return undefined;
-      if (embedded) {
-        // A strong ETag: it hashes the exact bytes, so it can also validate If-Range.
-        etag = `"${info.size.toString(16)}-${await contentHash(file)}"`;
-      } else {
-        etag = `W/"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"`;
-        modified = new Date(Math.floor(info.mtimeMs / 1000) * 1000);
-      }
-    } catch {
-      return undefined;
-    }
-    const headers: Record<string, string> = {
-      etag,
-      // Revalidate every time (like serve-static's max-age=0), so a deploy is seen at once.
-      'cache-control': 'public, max-age=0',
-      // From the name requested, not a symlink target's ('data.json' → 'data.abc').
-      'content-type': Bun.file(requested).type,
-    };
-    // Embedded files have no real mtime, so they send no Last-Modified and only ETags revalidate.
-    if (modified) headers['last-modified'] = modified.toUTCString();
-    const ifNoneMatch = req.headers.get('if-none-match');
-    const ifModifiedSince = req.headers.get('if-modified-since');
-    const fresh =
-      ifNoneMatch !== null
-        ? // Weak comparison (RFC 9110 13.1.2): W/"x" matches "x".
-          ifNoneMatch.split(',').some((t) => {
-            const tag = t.trim();
-            return tag === '*' || tag.replace(/^W\//, '') === etag.replace(/^W\//, '');
-          })
-        : modified !== undefined &&
-          ifModifiedSince !== null &&
-          Date.parse(ifModifiedSince) >= modified.getTime();
-    if (fresh) return new Response(null, { status: 304, headers });
-    // Bun answers Range requests itself for files on disk, but an embedded file is an
-    // in-memory Blob that it serves whole, so ranges are handled here.
-    if (embedded) return embeddedResponse(req, Bun.file(file), info.size, etag, headers);
-    return new Response(Bun.file(file), { headers });
+    const path = parseStaticPath(req.url, def.prefix);
+    if (path === undefined) return undefined;
+    const trailing = path.names[path.names.length - 1] === '';
+    return lookup.lookup(key, path.names, trailing).then((t) => respond(req, key, t));
   };
-}
-
-async function hashStream(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const hasher = new Bun.CryptoHasher('sha256');
-  for await (const chunk of stream) hasher.update(chunk);
-  return hasher.digest('hex').slice(0, 32);
-}
-
-function embeddedResponse(
-  req: Request,
-  blob: Blob,
-  size: number,
-  etag: string,
-  headers: Record<string, string>,
-): Response {
-  headers['accept-ranges'] = 'bytes';
-  // If-Range: the range only applies while the client's copy is current. Embedded files send
-  // no Last-Modified, so only an exact (strong) ETag qualifies; a date never does.
-  const ifRange = req.headers.get('if-range');
-  const range =
-    req.method === 'GET' && (ifRange === null || ifRange.trim() === etag)
-      ? parseRange(req.headers.get('range'), size)
-      : undefined;
-  if (range === undefined) return new Response(blob, { headers });
-  if (range === 'unsatisfiable') {
-    headers['content-range'] = `bytes */${size}`;
-    return new Response(null, { status: 416, headers });
-  }
-  const [start, end] = range;
-  headers['content-range'] = `bytes ${start}-${end}/${size}`;
-  return new Response(blob.slice(start, end + 1), { status: 206, headers });
 }

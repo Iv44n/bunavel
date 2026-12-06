@@ -9,6 +9,7 @@ import type { MountDef } from './application.types';
 import type { ApplicationConfig } from './application-config';
 import type { FallbackCompiler } from './fallback-compiler';
 import type { RouteRegistry } from './route-registry';
+import type { StaticHandlers } from './static-handlers';
 
 /** Routes for useStaticAssets() directories and mounted fetch handlers (app.mount(), @Mount()). */
 export class StaticAndMountCompiler {
@@ -16,6 +17,7 @@ export class StaticAndMountCompiler {
     private readonly config: ApplicationConfig,
     private readonly registry: RouteRegistry,
     private readonly fallback: FallbackCompiler,
+    private readonly statics: StaticHandlers,
   ) {}
 
   /**
@@ -72,7 +74,7 @@ export class StaticAndMountCompiler {
     if (slot.GET || slot.HEAD) {
       throw new Error(`useStaticAssets('${d.dir}'): GET '${d.key}' is already a route`);
     }
-    const serve = serveStatic(d);
+    const serve = this.statics.get(d);
     const info: RouteInfo = {
       controller: serveStatic,
       handler: 'static',
@@ -83,16 +85,25 @@ export class StaticAndMountCompiler {
     // A miss falls back like any unmatched GET (root-prefix files, then the 404), with or
     // without middleware.
     // Read at request time, so compile order doesn't matter.
-    const last = async (ctx: Context): Promise<Response> =>
-      (await serve(ctx.req)) ?? this.fallback.notFoundLast(ctx);
-    const handler: BunHandler =
-      this.fallback.withMiddleware(
-        { methods: ['GET', 'HEAD'], template: d.key, controller: undefined },
-        info,
-        last,
-        false,
-      ) ??
-      ((req, server) => serve(req).then((res) => res ?? this.fallback.notFoundRoute(req, server)));
+    const last = (ctx: Context): Response | Promise<Response> => {
+      const out = serve(ctx.req);
+      return out instanceof Promise
+        ? out.then((res) => res ?? this.fallback.notFoundLast(ctx))
+        : (out ?? this.fallback.notFoundLast(ctx));
+    };
+    const shape = { methods: ['GET', 'HEAD'], template: d.key, controller: undefined };
+    const plain: BunHandler = (req, server) => {
+      // A cached file is answered synchronously: no promise per request.
+      const out = serve(req);
+      return out instanceof Promise
+        ? out.then((res) => res ?? this.fallback.notFoundRoute(req, server))
+        : (out ?? this.fallback.notFoundRoute(req, server));
+    };
+    // { middleware: false }: the files skip catch-all middleware (a miss still gets the 404
+    // handling); middleware aimed at their paths still runs.
+    const handler: BunHandler = d.middleware
+      ? (this.fallback.withMiddleware(shape, info, last, false) ?? plain)
+      : this.fallback.withoutCatchAll(shape, info, last, plain);
     slot.GET = slot.HEAD = handler;
     this.registry.record(
       { method: 'GET', path: d.key, controller: 'static', handler: d.dir },
@@ -107,13 +118,12 @@ export class StaticAndMountCompiler {
           headers: { location: `${d.prefix}/${new URL(ctx.req.url, 'http://localhost').search}` },
         });
       const bareInfo: RouteInfo = { ...info, path: d.prefix };
-      bare.GET = bare.HEAD =
-        this.fallback.withMiddleware(
-          { methods: ['GET', 'HEAD'], template: d.prefix, controller: undefined },
-          bareInfo,
-          redirect,
-          false,
-        ) ?? ((req, server) => redirect(new Context(req, server, bareInfo)));
+      const bareShape = { ...shape, template: d.prefix };
+      const plainRedirect: BunHandler = (req, server) =>
+        redirect(new Context(req, server, bareInfo));
+      bare.GET = bare.HEAD = d.middleware
+        ? (this.fallback.withMiddleware(bareShape, bareInfo, redirect, false) ?? plainRedirect)
+        : this.fallback.withoutCatchAll(bareShape, bareInfo, redirect, plainRedirect);
     }
   }
 

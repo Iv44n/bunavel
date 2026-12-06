@@ -10,9 +10,11 @@ import type { ExceptionFilter } from '../http/interfaces/exception-filter.interf
 import type { MiddlewareFunction } from '../http/middleware/middleware.interface';
 import type { RouteShape } from '../http/middleware/route-matching';
 import { bindFilter, isScoped } from '../http/scope';
-import { serveStatic } from '../http/static/serve-static';
+import type { StaticHandler } from '../http/static/serve-static';
+import type { StaticHandlers } from './static-handlers';
 import { notFound } from '../utils/not-found';
 import { withCookies } from '../utils/with-cookies';
+import { pathnameOf } from '../utils/pathname-of';
 import { withRouteFields } from '../utils/with-route-fields';
 import type { ApplicationConfig } from './application-config';
 import type { MiddlewareResolver } from './middleware-resolver';
@@ -37,6 +39,7 @@ export class FallbackCompiler {
     private readonly root: ModuleRef,
     private readonly config: ApplicationConfig,
     private readonly middleware: MiddlewareResolver,
+    private readonly statics: StaticHandlers,
   ) {}
 
   /** Start a compile: the global filters are bound again, on first use. */
@@ -92,24 +95,61 @@ export class FallbackCompiler {
   }
 
   /**
+   * A `{ middleware: false }` static handler: `plain` (no middleware), except for requests
+   * that module middleware aimed at specific paths covers (auth on '/static/private/*'),
+   * which get the whole chain, as without the option.
+   */
+  withoutCatchAll(
+    shape: RouteShape,
+    info: RouteInfo,
+    last: (ctx: Context) => Response | Promise<Response>,
+    plain: BunHandler,
+  ): BunHandler {
+    const full = this.middleware.hasPathTargets
+      ? this.withMiddleware(shape, info, last, false)
+      : undefined;
+    if (!full) return plain;
+    return (req, server) =>
+      this.middleware.matchesPath(req.method, pathnameOf(req.url), false)
+        ? full(req, server)
+        : plain(req, server);
+  }
+
+  /**
    * The 404 handler: app.use() middleware, plus module middleware whose path targets match
    * the request (e.g. a CORS middleware on '*' answers preflights for paths without an
    * OPTIONS route). Class targets never apply: no controller handled the request.
    */
   private compileNotFound(): BunHandler {
-    // A root-prefix useStaticAssets() serves files here, for GETs no route claims.
-    const roots = this.config.statics.filter((d) => d.key === undefined).map(serveStatic);
+    // A root-prefix useStaticAssets() serves files here, for GETs no route claims: inside the
+    // 404's middleware, or before it for { middleware: false } directories (unless module
+    // middleware aimed at the path covers the request: then inside, as without the option).
+    const rootDefs = this.config.statics.filter((d) => d.key === undefined);
+    const roots = rootDefs.map((d) => this.statics.get(d));
+    // Only those registered before any default root directory go first: directories are
+    // tried in order, and a later { middleware: false } one must not beat an earlier one
+    // (whose middleware may refuse the request). `last` tries the rest, in order.
+    const lead = rootDefs.findIndex((d) => d.middleware);
+    const plain = rootDefs
+      .slice(0, lead === -1 ? rootDefs.length : lead)
+      .map((d) => this.statics.get(d));
+    const serveFrom = async (dirs: StaticHandler[], req: Request) => {
+      for (const serve of dirs) {
+        const res = await serve(req);
+        if (res) return res;
+      }
+      return undefined;
+    };
     const last: (ctx: Context) => Response | Promise<Response> =
       roots.length === 0
         ? notFound
-        : async (ctx) => {
-            for (const serve of roots) {
-              const res = await serve(ctx.req);
-              if (res) return res;
-            }
-            return notFound();
-          };
+        : async (ctx) => (await serveFrom(roots, ctx.req)) ?? notFound();
+    // A prefix directory's miss (inside its own middleware) tries every root directory.
     this.notFoundLast = last;
+    const targeted = this.middleware.hasPathTargets;
+    const servesPlain = (req: Request) =>
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      !(targeted && this.middleware.matchesPath(req.method, pathnameOf(req.url), false));
     const plans = new Map<string, BunHandler>();
     const planFor = (method: string): BunHandler => {
       let plan = plans.get(method);
@@ -130,6 +170,10 @@ export class FallbackCompiler {
       return plan;
     };
     const built = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map(planFor);
+    if (plain.length > 0) {
+      return async (req, server) =>
+        (servesPlain(req) && (await serveFrom(plain, req))) || planFor(req.method)(req, server);
+    }
     if (built.every((h) => h === notFound)) return notFound;
     return (req, server) => planFor(req.method)(req, server);
   }

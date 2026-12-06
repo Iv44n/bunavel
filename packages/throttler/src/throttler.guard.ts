@@ -21,6 +21,13 @@ type Plan = {
 /** What one throttler said about this request, for the headers. */
 type Outcome = { limit: number; ttl: number; record: ThrottlerRecord };
 
+/** RateLimit-Policy: every limit applied, as `limit;w=seconds`. */
+function policy(outcomes: Outcome[]): string {
+  let out = '';
+  for (const o of outcomes) out += `${out === '' ? '' : ', '}${o.limit};w=${secondsUntil(o.ttl)}`;
+  return out;
+}
+
 /**
  * A limit function's result. Anything but an integer >= 0 throws (a 500): undefined or NaN
  * would otherwise compare false against the hit count and let every request through.
@@ -82,10 +89,8 @@ export class ThrottlerGuard implements CanActivate {
 
   private ipTracker(ctx: Context): string {
     // No address (a Unix socket, app.handle()): one shared bucket, rather than no limit.
-    return (
-      clientIp(ctx, { trustProxy: this.options.trustProxy, ipv6Subnet: this.options.ipv6Subnet }) ??
-      'unknown'
-    );
+    // The options carry trustProxy and ipv6Subnet: no per-request options object.
+    return clientIp(ctx, this.options) ?? 'unknown';
   }
 
   private check(
@@ -131,7 +136,7 @@ export class ThrottlerGuard implements CanActivate {
       'ratelimit-limit': String(decisive.limit),
       'ratelimit-remaining': String(Math.max(0, decisive.limit - decisive.record.totalHits)),
       'ratelimit-reset': String(secondsUntil(decisive.record.timeToExpire)),
-      'ratelimit-policy': outcomes.map((o) => `${o.limit};w=${secondsUntil(o.ttl)}`).join(', '),
+      'ratelimit-policy': policy(outcomes),
     };
   }
 
@@ -147,9 +152,15 @@ export class ThrottlerGuard implements CanActivate {
         decisive = o;
       }
     }
-    for (const [name, value] of Object.entries(this.headers(outcomes, decisive))) {
-      ctx.header(name, value);
-    }
+    // Set one by one (no intermediate object): this runs on every allowed request.
+    ctx
+      .header('ratelimit-limit', String(decisive.limit))
+      .header(
+        'ratelimit-remaining',
+        String(Math.max(0, decisive.limit - decisive.record.totalHits)),
+      )
+      .header('ratelimit-reset', String(secondsUntil(decisive.record.timeToExpire)))
+      .header('ratelimit-policy', policy(outcomes));
   }
 
   /** The route's throttlers with @Throttle/@SkipThrottle applied; computed once per route. */

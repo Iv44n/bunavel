@@ -19,7 +19,14 @@ export function staticDef(dir: string, options: StaticAssetsOptions = {}): Stati
     // reported below
   }
   if (!isDir) throw new Error(`useStaticAssets('${dir}'): ${root} is not a directory`);
-  return { key: prefix === '' ? undefined : `${prefix}/*`, prefix, dir: root };
+  return {
+    key: prefix === '' ? undefined : `${prefix}/*`,
+    prefix,
+    dir: root,
+    // Embedded files live in memory, where Bun serves no ranges: they stay in JavaScript.
+    native: (options.native ?? true) && !isEmbeddedPath(root),
+    middleware: options.middleware ?? true,
+  };
 }
 
 /**
