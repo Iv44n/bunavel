@@ -2,7 +2,7 @@ import type { Token } from '@bunavel/core';
 import type { RedisClient, SQL } from 'bun';
 
 /*
- * @bunavel/sql, /redis, /storage and /queue are optional peers: imported only by the
+ * @bunavel/sql, /redis, /storage, /queue and /outbox are optional peers: imported only by the
  * indicator that needs one, the first time it runs. The shapes below are what the
  * indicators use of them, so this package typechecks (its sources ship as .ts) without
  * them installed. The specifiers stay literal so `bun build` still bundles a peer the app
@@ -67,6 +67,27 @@ export async function loadStorage(): Promise<{
     return await import('@bunavel/storage');
   } catch (error) {
     throw missing('@bunavel/storage', 'StorageModule', error);
+  }
+}
+
+/** What `outboxCheck` reads: `Outbox.stats()`. */
+export interface OutboxLike {
+  stats(): Promise<{
+    pending: number;
+    ready: number;
+    inFlight: number;
+    dead: number;
+    oldestPendingAgeMs: number | null;
+    lagMs: number;
+  }>;
+}
+
+export async function loadOutbox(): Promise<{ Outbox: Token<OutboxLike> }> {
+  try {
+    // @ts-ignore optional peer, may not be installed
+    return await import('@bunavel/outbox');
+  } catch (error) {
+    throw missing('@bunavel/outbox', 'OutboxModule', error);
   }
 }
 

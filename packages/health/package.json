@@ -1,7 +1,7 @@
 {
   "name": "@bunavel/health",
   "version": "0.0.1",
-  "description": "Health checks for bunavel: liveness and readiness endpoints, a Terminus-style HealthCheckService, and SQL, Redis, S3, queue, memory, disk and HTTP indicators.",
+  "description": "Health checks for bunavel: liveness and readiness endpoints, a Terminus-style HealthCheckService, and SQL, Redis, S3, queue, outbox, memory, disk and HTTP indicators.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -10,6 +10,7 @@
   "devDependencies": {
     "@bunavel/core": "workspace:*",
     "@bunavel/http": "workspace:*",
+    "@bunavel/outbox": "workspace:*",
     "@bunavel/queue": "workspace:*",
     "@bunavel/redis": "workspace:*",
     "@bunavel/sql": "workspace:*",
@@ -18,12 +19,16 @@
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
     "@bunavel/http": "workspace:^",
+    "@bunavel/outbox": "workspace:^",
     "@bunavel/queue": "workspace:^",
     "@bunavel/redis": "workspace:^",
     "@bunavel/sql": "workspace:^",
     "@bunavel/storage": "workspace:^"
   },
   "peerDependenciesMeta": {
+    "@bunavel/outbox": {
+      "optional": true
+    },
     "@bunavel/queue": {
       "optional": true
     },

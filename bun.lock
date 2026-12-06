@@ -51,6 +51,7 @@
         "@bunavel/locks": "workspace:*",
         "@bunavel/mail": "workspace:*",
         "@bunavel/openapi": "workspace:*",
+        "@bunavel/outbox": "workspace:*",
         "@bunavel/queue": "workspace:*",
         "@bunavel/redis": "workspace:*",
         "@bunavel/resilience": "workspace:*",
@@ -93,6 +94,7 @@
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
+        "@bunavel/outbox": "workspace:*",
         "@bunavel/queue": "workspace:*",
         "@bunavel/redis": "workspace:*",
         "@bunavel/sql": "workspace:*",
@@ -101,12 +103,14 @@
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
         "@bunavel/http": "workspace:^",
+        "@bunavel/outbox": "workspace:^",
         "@bunavel/queue": "workspace:^",
         "@bunavel/redis": "workspace:^",
         "@bunavel/sql": "workspace:^",
         "@bunavel/storage": "workspace:^",
       },
       "optionalPeers": [
+        "@bunavel/outbox",
         "@bunavel/queue",
         "@bunavel/redis",
         "@bunavel/sql",
@@ -189,6 +193,34 @@
         "@bunavel/core": "workspace:^",
         "@bunavel/http": "workspace:^",
       },
+    },
+    "packages/outbox": {
+      "name": "@bunavel/outbox",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/events": "workspace:*",
+        "@bunavel/http": "workspace:*",
+        "@bunavel/inngest": "workspace:*",
+        "@bunavel/locks": "workspace:*",
+        "@bunavel/queue": "workspace:*",
+        "@bunavel/sql": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/events": "workspace:^",
+        "@bunavel/http": "workspace:^",
+        "@bunavel/inngest": "workspace:^",
+        "@bunavel/locks": "workspace:^",
+        "@bunavel/queue": "workspace:^",
+        "@bunavel/sql": "workspace:^",
+      },
+      "optionalPeers": [
+        "@bunavel/events",
+        "@bunavel/inngest",
+        "@bunavel/locks",
+        "@bunavel/queue",
+      ],
     },
     "packages/queue": {
       "name": "@bunavel/queue",
@@ -344,6 +376,8 @@
     "@bunavel/mail": ["@bunavel/mail@workspace:packages/mail"],
 
     "@bunavel/openapi": ["@bunavel/openapi@workspace:packages/openapi"],
+
+    "@bunavel/outbox": ["@bunavel/outbox@workspace:packages/outbox"],
 
     "@bunavel/queue": ["@bunavel/queue@workspace:packages/queue"],
 

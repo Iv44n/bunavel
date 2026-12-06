@@ -59,17 +59,44 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      mysql:
+        # test/outbox-mysql.test.ts
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: bunavel
+          MYSQL_DATABASE: bunavel
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pbunavel"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: bunavel
+          MARIADB_DATABASE: bunavel
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
       s3:
         # S3-compatible emulator for test/storage.test.ts (the image ships its own health check).
         image: ministackorg/ministack:1.5.9
         ports:
           - 4566:4566
     env:
-      # test/sql.test.ts, test/redis.test.ts and test/storage.test.ts skip their real-server suites unless these are set;
+      # test/sql.test.ts, test/redis.test.ts, test/storage.test.ts and the outbox tests skip their real-server suites unless these are set;
       # TEST_REQUIRE_SERVICES turns a missing URL into a failure so CI can't go green on skips.
       TEST_REQUIRE_SERVICES: '1'
       TEST_PG_URL: postgres://bunavel:bunavel@localhost:5432/bunavel
       TEST_REDIS_URL: redis://localhost:6379
+      TEST_MYSQL_URL: mysql://root:bunavel@127.0.0.1:3306/bunavel?sslmode=require
+      TEST_MARIADB_URL: mariadb://root:bunavel@127.0.0.1:3307/bunavel
       TEST_S3_ENDPOINT: http://localhost:4566
       TEST_S3_BUCKET: bunavel-test
       TEST_S3_ACCESS_KEY_ID: test

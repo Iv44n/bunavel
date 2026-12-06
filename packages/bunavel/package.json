@@ -25,7 +25,8 @@
     "./resilience": "./src/resilience.ts",
     "./locks": "./src/locks.ts",
     "./locks/testing": "./src/locks-testing.ts",
-    "./health": "./src/health.ts"
+    "./health": "./src/health.ts",
+    "./outbox": "./src/outbox.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -38,6 +39,7 @@
     "@bunavel/locks": "workspace:*",
     "@bunavel/mail": "workspace:*",
     "@bunavel/openapi": "workspace:*",
+    "@bunavel/outbox": "workspace:*",
     "@bunavel/queue": "workspace:*",
     "@bunavel/redis": "workspace:*",
     "@bunavel/resilience": "workspace:*",
