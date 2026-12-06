@@ -1,11 +1,6 @@
 import { BulkheadFullError, RateLimitedError } from './errors';
-
-export interface BulkheadConfig {
-  maxConcurrent: number;
-  maxQueue: number;
-  /** undefined: wait as long as it takes. */
-  queueTimeoutMs: number | undefined;
-}
+import type { BulkheadConfig, BulkheadStats } from './interfaces/bulkhead.interface';
+import type { RateLimitConfig } from './interfaces/outbound-rate-limiter.interface';
 
 type Waiter = {
   resolve: () => void;
@@ -14,15 +9,6 @@ type Waiter = {
   signal: AbortSignal | undefined;
   onAbort: (() => void) | undefined;
 };
-
-/** A bulkhead's live numbers. */
-export interface BulkheadStats {
-  name: string;
-  active: number;
-  queued: number;
-  maxConcurrent: number;
-  maxQueue: number;
-}
 
 /**
  * Caps concurrent calls: `maxConcurrent` run, `maxQueue` wait in FIFO order (for at most
@@ -109,14 +95,6 @@ export class BulkheadState {
     this.onReject(error);
     return error;
   }
-}
-
-export interface RateLimitConfig {
-  /** Calls allowed per interval. */
-  limit: number;
-  intervalMs: number;
-  /** Longest a call may wait for its turn before RateLimitedError (0: reject right away). */
-  maxWaitMs: number;
 }
 
 /**

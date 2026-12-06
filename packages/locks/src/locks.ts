@@ -1,70 +1,20 @@
 import { hostname } from 'node:os';
-import { InjectionToken, ModuleRef, inject, type Token } from '@bunavel/core';
-import {
-  bindings,
-  getLeader,
-  getLockedMethods,
-  type DecoratedRunner,
-  type LeaderHooks,
-  type LeadershipLostReason,
-  type MethodPlan,
-} from './decorators';
-import { longTimeout, sleep, toMs, type Duration } from './duration';
-import {
-  LockNotAcquiredError,
-  LockStoreTimeoutError,
-  LocksError,
-  type LockLostError,
-} from './errors';
-import { Lock, type LockContext, type LockHost, type LocksLogger } from './lock';
-import {
-  MemoryLockStore,
-  isLockStore,
-  isLockStoreFactory,
-  type LockStore,
-  type LockStoreFactory,
-} from './store';
-
-/** Options after validation, as the Locks service reads them: `inject(LOCKS_OPTIONS)`. */
-export interface ResolvedLocksOptions {
-  /** Undefined: a new in-memory store per app. */
-  readonly store: LockStore | LockStoreFactory | undefined;
-  readonly ttl: number;
-  readonly storeTimeout: number;
-  readonly shutdownTimeout: number;
-  readonly handoverGrace: number;
-  readonly logger: LocksLogger;
-}
-
-export const LOCKS_OPTIONS = new InjectionToken<ResolvedLocksOptions>('LOCKS_OPTIONS');
-
-export interface AcquireOptions {
-  /** Lease length. Default: LocksModule's `ttl`. Renewed every `ttl / 3` while held. */
-  ttl?: Duration;
-  /** Keep retrying (with backoff) this long while the key is taken. Default 0: one try. */
-  wait?: Duration;
-  /** Stop waiting, including during a store call; acquire() rejects with its reason. */
-  signal?: AbortSignal;
-}
-
-type Lease = { lock: Lock; lastStart: number };
-
-const consoleLogger: LocksLogger = {
-  debug: (m) => console.debug(`[bunavel:locks] ${m}`),
-  warn: (m, e) =>
-    e === undefined
-      ? console.warn(`[bunavel:locks] ${m}`)
-      : console.warn(`[bunavel:locks] ${m}`, e),
-  error: (m, e) => console.error(`[bunavel:locks] ${m}`, e),
-};
-
-/** @internal */
-export const defaultLogger = consoleLogger;
-
-function checkKey(key: unknown): asserts key is string {
-  if (typeof key !== 'string' || key === '')
-    throw new TypeError(`Locks: key must be a non-empty string, got ${String(key)}`);
-}
+import { ModuleRef, inject } from '@bunavel/core';
+import { runDecoratedMethod, type DecoratedRunHost, type Lease } from './decorated-run';
+import type { Election } from './election';
+import { LockNotAcquiredError, LocksError, type LockLostError } from './errors';
+import type { AcquireOptions } from './interfaces/acquire-options.interface';
+import type { LockStore } from './interfaces/lock-store.interface';
+import type { DecoratedRunner, MethodPlan } from './interfaces/method-plan.interface';
+import { Lock, type LockHost } from './lock';
+import { LOCKS_OPTIONS } from './locks.constants';
+import { exploreLocks } from './locks.explorer';
+import { waitForRunning } from './shutdown';
+import { callStore } from './store-call';
+import { createStore } from './stores/create-store';
+import { checkKey } from './utils/check-key';
+import { sleep } from './utils/sleep';
+import { toMs } from './utils/to-ms';
 
 /**
  * Distributed locks (Nest's `Locks`): `inject(Locks)`.
@@ -101,6 +51,14 @@ export class Locks implements DecoratedRunner {
     logger: this.logger,
     call: (method, key, run) => this.call(method, key, run),
     forget: (lock, lost) => this.forget(lock, lost),
+  };
+  private readonly runHost: DecoratedRunHost = {
+    logger: this.logger,
+    ttl: this.options.ttl,
+    running: this.running,
+    isStopping: () => this.stopping,
+    ownership: (key, ttl) => this.ownership(key, ttl),
+    tryAcquire: (key, ttl) => this.tryAcquire(key, ttl),
   };
 
   /** Default lease length in ms. */
@@ -178,49 +136,7 @@ export class Locks implements DecoratedRunner {
     original: (...args: unknown[]) => unknown,
     args: unknown[],
   ): Promise<unknown> {
-    const name = `${instance.constructor.name}.${String(plan.method)}`;
-    if (this.stopping) {
-      this.logger.debug(`${name} skipped: the application is shutting down`);
-      return Promise.resolve(undefined);
-    }
-    const key = plan.key ?? name;
-    const run = (async () => {
-      let context: LockContext | undefined;
-      if (plan.oneInstance) {
-        const lease = await this.ownership(
-          `${key}:owner`,
-          plan.oneInstance.ttl ?? this.options.ttl,
-        );
-        if (!lease) {
-          this.logger.debug(`${name} skipped: another instance owns "${key}"`);
-          return undefined;
-        }
-        lease.lastStart = performance.now();
-        context = lease.lock.context;
-      }
-      let runLock: Lock | null = null;
-      if (plan.withoutOverlapping) {
-        runLock = await this.tryAcquire(key, plan.withoutOverlapping.ttl ?? this.options.ttl);
-        if (!runLock) {
-          this.logger.debug(`${name} skipped: "${key}" is already running`);
-          return undefined;
-        }
-        context = runLock.context;
-      }
-      try {
-        const callArgs = plan.context ? withContext(args, context!, plan.length, name) : args;
-        return await original.apply(instance, callArgs);
-      } finally {
-        if (runLock)
-          await runLock.release().catch((error: unknown) => {
-            this.logger.warn(`releasing "${key}" after ${name} failed`, error);
-          });
-      }
-    })();
-    this.running.add(run);
-    const forget = () => this.running.delete(run);
-    run.then(forget, forget);
-    return run;
+    return runDecoratedMethod(this.runHost, instance, plan, original, args);
   }
 
   /** The held ownership lease `key`, taking it if free. One store call at a time per key. */
@@ -296,50 +212,7 @@ export class Locks implements DecoratedRunner {
     signal?: AbortSignal,
     onLate?: (value: T) => void,
   ): Promise<T> {
-    const ms = this.options.storeTimeout;
-    return new Promise<T>((resolve, reject) => {
-      let settled = false;
-      const onAbort = () => {
-        if (settled) return;
-        finish();
-        reject(signal!.reason);
-      };
-      // During shutdown the timer holds the process open, so close() can finish its releases.
-      const cancel = longTimeout(
-        () => {
-          if (settled) return;
-          finish();
-          reject(new LockStoreTimeoutError(key, method, ms));
-        },
-        ms,
-        this.stopping,
-      );
-      const finish = () => {
-        settled = true;
-        cancel();
-        signal?.removeEventListener('abort', onAbort);
-      };
-      if (signal?.aborted) return onAbort();
-      signal?.addEventListener('abort', onAbort, { once: true });
-      let promise: Promise<T>;
-      try {
-        promise = Promise.resolve(run());
-      } catch (error) {
-        promise = Promise.reject(error);
-      }
-      promise.then(
-        (value) => {
-          if (settled) return onLate?.(value);
-          finish();
-          resolve(value);
-        },
-        (error: unknown) => {
-          if (settled) return;
-          finish();
-          reject(error);
-        },
-      );
-    });
+    return callStore(this.options.storeTimeout, this.stopping, method, key, run, signal, onLate);
   }
 
   private forget(lock: Lock, lost?: LockLostError): void {
@@ -388,21 +261,8 @@ export class Locks implements DecoratedRunner {
    */
   async beforeApplicationShutdown(): Promise<void> {
     this.stopping = true;
-    if (this.running.size > 0) {
-      let cancel: (() => void) | undefined;
-      const timedOut = new Promise<'timeout'>((resolve) => {
-        cancel = longTimeout(() => resolve('timeout'), this.options.shutdownTimeout, true);
-      });
-      const result = await Promise.race([
-        Promise.allSettled(this.running).then(() => 'done' as const),
-        timedOut,
-      ]);
-      cancel?.();
-      if (result === 'timeout')
-        this.logger.warn(
-          `shutdown: ${this.running.size} lock-decorated call(s) still running after ${this.options.shutdownTimeout}ms; releasing their locks`,
-        );
-    }
+    if (this.running.size > 0)
+      await waitForRunning(this.running, this.options.shutdownTimeout, this.logger);
     this.closed.abort(new LocksError('Locks: the application is shutting down'));
     // An ownership lease whose call started moments ago is kept for the rest of
     // `handoverGrace`, so instances whose scheduler fires the same tick a bit later skip it
@@ -419,277 +279,17 @@ export class Locks implements DecoratedRunner {
   // ---- discovery ----
 
   private explore(): void {
-    const modules = this.moduleRef.container.modules;
-    // Decorated methods and leaders need one long-lived instance: fail boot rather than
-    // leave them unbound.
-    for (const mod of modules) {
-      for (const { cls, reason } of mod.nonSingletons()) {
-        const method = getLockedMethods(cls)[0];
-        const leader = getLeader(cls);
-        if (method || leader) {
-          const what = method
-            ? `${cls.name}.${String(method.key)} is lock-decorated`
-            : `${cls.name} has @LeaderElection`;
-          throw new Error(
-            `${what}, but ${cls.name} is ${reason}. Locks need a singleton: move it to a class without request-scoped dependencies`,
-          );
-        }
-      }
-    }
-    for (const mod of modules) {
-      for (const instance of mod.instances()) {
-        if (typeof instance !== 'object' || instance === null || this.seen.has(instance)) continue;
-        this.seen.add(instance);
-        const ctor: unknown = instance.constructor;
-        // A useValue object may have no constructor (Object.create(null)).
-        if (typeof ctor !== 'function') continue;
-        const leader = getLeader(ctor);
-        if (getLockedMethods(ctor).length === 0 && !leader) continue;
-        const bound = bindings.get(instance);
-        if (bound && bound !== this)
-          throw new Error(
-            `${ctor.name}: this object is already a provider of another app's LocksModule; give each app its own instance`,
-          );
-        bindings.set(instance, this);
-        if (leader) {
-          this.elections.push(
-            new Election(
-              (key, ttl) => this.tryAcquire(key, ttl),
-              instance as LeaderHooks,
-              ctor.name,
-              leader.key,
-              leader.ttl ?? this.options.ttl,
-              this.options.shutdownTimeout,
-              this.logger,
-            ),
-          );
-        }
-      }
-    }
-  }
-}
-
-const issued = new WeakSet<object>();
-
-/**
- * Fill the method's `lock?: LockContext` slot (its last declared parameter, index
- * `length - 1`) when the caller left it out or passed undefined. Only for methods whose
- * decorator says `context: true`; the decorator's types make that slot an optional
- * LockContext. A slot holding anything else is refused rather than overwritten or
- * misread: it means a default parameter value before the context shifted `length`, or a
- * caller (such as an event emitter) passing more arguments than declared.
- */
-function withContext(
-  args: unknown[],
-  context: LockContext,
-  length: number,
-  name: string,
-): unknown[] {
-  const i = length - 1;
-  issued.add(context);
-  const current = args[i];
-  // A LockContext this package issued, forwarded by the caller (e.g. one decorated method
-  // passing its own `lock` on): replace it with this method's, whose key and fencing token
-  // are the ones this run holds. Keeping the caller's would fence writes with another key's
-  // token.
-  const forwarded = typeof current === 'object' && current !== null && issued.has(current);
-  if (args.length <= i || current === undefined || forwarded) {
-    const out = args.slice();
-    out.length = Math.max(out.length, i + 1);
-    out[i] = context;
-    return out;
-  }
-  throw new LocksError(
-    `${name}: its LockContext parameter (argument ${i + 1}) received ${typeof current}. ` +
-      "Declare the context as the method's last parameter, with no default values before it, " +
-      "and don't pass that argument",
-  );
-}
-
-function createStore(option: LockStore | LockStoreFactory | undefined): LockStore {
-  if (option === undefined) return new MemoryLockStore();
-  if (isLockStoreFactory(option)) {
-    const store = option.create(<T>(token: Token<T>) => inject(token, { optional: true }));
-    if (!isLockStore(store))
-      throw new Error(`LocksModule: the ${option.kind} store factory did not return a LockStore`);
-    return store;
-  }
-  return option;
-}
-
-/** Wait for `promise` up to `ms` (ref'd: used during shutdown). True if it settled. */
-async function settleWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
-  let cancel: (() => void) | undefined;
-  const timedOut = new Promise<false>((resolve) => {
-    cancel = longTimeout(() => resolve(false), ms, true);
-  });
-  const settled = promise.then(
-    () => true,
-    () => true,
-  );
-  const result = await Promise.race([settled, timedOut]);
-  cancel?.();
-  return result;
-}
-
-/**
- * One @LeaderElection provider's campaign. Campaign steps run one at a time, in order.
- * onLeadershipAcquired runs on its own (it may loop until `lock.signal` aborts), so a lost
- * lease is reported and shutdown proceeds while it is still running. A new term waits for
- * the previous term's hook to return, so two terms' hooks never overlap; not leading
- * meanwhile is the safe state.
- */
-class Election {
-  private lock: Lock | undefined;
-  /** onLeadershipAcquired calls that haven't returned yet (the current or an ended term). */
-  private readonly hooks = new Set<Promise<unknown>>();
-  private cancelRetry: (() => void) | undefined;
-  private stopped = false;
-  private started = false;
-  private chain: Promise<void> = Promise.resolve();
-
-  constructor(
-    private readonly acquire: (key: string, ttl: number) => Promise<Lock | null>,
-    private readonly instance: LeaderHooks,
-    private readonly name: string,
-    readonly key: string,
-    private readonly ttl: number,
-    private readonly shutdownTimeout: number,
-    private readonly logger: LocksLogger,
-  ) {}
-
-  get leading(): boolean {
-    return this.lock?.held === true;
-  }
-
-  start(): void {
-    if (this.started) return;
-    this.started = true;
-    this.campaign();
-  }
-
-  private enqueue(step: () => Promise<void>): Promise<void> {
-    return (this.chain = this.chain.then(step).catch((error: unknown) => {
-      this.logger.error(`${this.name}: leader election step failed`, error);
-    }));
-  }
-
-  private retry(): void {
-    if (this.stopped) return;
-    this.cancelRetry?.();
-    this.cancelRetry = longTimeout(() => this.campaign(), this.ttl / 3);
-  }
-
-  private campaign(): void {
-    void this.enqueue(async () => {
-      if (this.stopped || this.lock) return;
-      if (this.hooks.size > 0) {
-        // The previous term ended ('lost' or 'error') but its hook still runs: wait. A hook
-        // that never returns keeps this instance out of the election (safe, but say so once).
-        const warn = longTimeout(() => {
-          this.logger.warn(
-            `${this.name}: onLeadershipAcquired from a previous term of "${this.key}" is still running ` +
-              `${this.ttl}ms after its term ended; this instance won't campaign again until it returns ` +
-              '(return once lock.signal aborts)',
-          );
-        }, this.ttl);
-        await Promise.allSettled(this.hooks);
-        warn();
-        if (this.stopped || this.lock) return;
-      }
-      let lock: Lock | null;
-      try {
-        lock = await this.acquire(this.key, this.ttl);
-      } catch (error) {
-        this.logger.warn(`${this.name}: leader election for "${this.key}" failed; retrying`, error);
-        return this.retry();
-      }
-      if (!lock) return this.retry();
-      if (this.stopped) {
-        await lock.release().catch(() => {});
-        return;
-      }
-      this.lock = lock;
-      lock.signal.addEventListener('abort', () => this.onLost(lock), { once: true });
-      const hook = (async () => this.instance.onLeadershipAcquired?.(lock.context))();
-      this.hooks.add(hook);
-      hook.then(
-        () => this.hooks.delete(hook),
-        (error: unknown) => {
-          this.hooks.delete(hook);
-          this.onHookFailed(lock, error);
-        },
-      );
-    });
-  }
-
-  /** onLeadershipAcquired threw: abort the term's signal, report 'error', then release. */
-  private onHookFailed(lock: Lock, error: unknown): void {
-    this.logger.error(`${this.name}.onLeadershipAcquired failed; stepping down`, error);
-    void this.enqueue(async () => {
-      if (this.lock !== lock) return;
-      this.lock = undefined;
-      lock.abortSignal('error');
-      await this.lost('error');
-      await lock.release().catch(() => {});
-      this.retry();
-    });
-  }
-
-  /**
-   * The lease was lost. Reported at once, even if onLeadershipAcquired is still running:
-   * another instance may already lead, so the hook (watching `lock.signal`) must stop.
-   */
-  private onLost(lock: Lock): void {
-    void this.enqueue(async () => {
-      if (this.lock !== lock) return;
-      this.lock = undefined;
-      await this.lost('lost');
-      this.retry();
-    });
-  }
-
-  private async lost(reason: LeadershipLostReason): Promise<void> {
-    try {
-      await this.instance.onLeadershipLost?.(reason);
-    } catch (error) {
-      this.logger.error(`${this.name}.onLeadershipLost failed`, error);
-    }
-  }
-
-  /**
-   * Hand over: abort the term's signal (a hook looping on it returns), call
-   * onLeadershipLost('shutdown'), wait for every hook still running (this term's and any
-   * from an ended term), then release. Each wait is bounded by `shutdownTimeout`, so a hook
-   * that never returns can't hang app.close().
-   */
-  async stop(): Promise<void> {
-    this.stopped = true;
-    this.cancelRetry?.();
-    const lock = this.lock;
-    if (lock) {
-      this.lock = undefined;
-      lock.abortSignal('shutdown');
-      if (!(await settleWithin(this.lost('shutdown'), this.shutdownTimeout)))
-        this.logger.warn(
-          `${this.name}.onLeadershipLost('shutdown') still running after ${this.shutdownTimeout}ms`,
-        );
-      await this.waitForHooks();
-      await lock.release().catch((error: unknown) => {
-        this.logger.warn(`${this.name}: releasing leadership "${this.key}" failed`, error);
-      });
-    }
-    // A hook from an ended term may still run even when this instance no longer leads.
-    else await this.waitForHooks();
-    // A campaign step still in flight releases what it gets (it sees `stopped`).
-    await settleWithin(this.chain, this.shutdownTimeout);
-  }
-
-  private async waitForHooks(): Promise<void> {
-    if (this.hooks.size === 0) return;
-    if (!(await settleWithin(Promise.allSettled(this.hooks), this.shutdownTimeout)))
-      this.logger.warn(
-        `${this.name}.onLeadershipAcquired still running after ${this.shutdownTimeout}ms; releasing leadership anyway`,
-      );
+    exploreLocks(
+      {
+        runner: this,
+        seen: this.seen,
+        elections: this.elections,
+        ttl: this.options.ttl,
+        shutdownTimeout: this.options.shutdownTimeout,
+        logger: this.logger,
+        tryAcquire: (key, ttl) => this.tryAcquire(key, ttl),
+      },
+      this.moduleRef.container.modules,
+    );
   }
 }

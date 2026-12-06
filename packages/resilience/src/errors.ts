@@ -128,23 +128,3 @@ export function toHttpException(error: unknown): HttpException | undefined {
       );
   }
 }
-
-/**
- * HTTP status carried by an error (`status` or `statusCode`, as HttpException and most HTTP
- * clients set), if any.
- */
-export function statusOf(error: unknown): number | undefined {
-  if (typeof error !== 'object' || error === null) return undefined;
-  const e = error as { status?: unknown; statusCode?: unknown };
-  const s = typeof e.status === 'number' ? e.status : e.statusCode;
-  return typeof s === 'number' && Number.isInteger(s) ? s : undefined;
-}
-
-/**
- * A client error (4xx) means the request itself is wrong: retrying or blaming the dependency
- * won't help. 408 and 429 are the exception: they are pushback, so they count.
- */
-export function isClientError(error: unknown): boolean {
-  const s = statusOf(error);
-  return s !== undefined && s >= 400 && s < 500 && s !== 408 && s !== 429;
-}

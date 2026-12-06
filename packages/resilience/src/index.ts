@@ -1,30 +1,19 @@
-export { ResilienceModule, ResilienceExplorer } from './resilience.module';
-export {
-  ResilienceService,
-  Policy,
-  RESILIENCE_OPTIONS,
-  type Bulkhead as BulkheadHandle,
-  type OutboundRateLimiter,
-  type ExecuteOptions,
-  type ResolvedResilienceOptions,
-} from './service';
-export {
-  Retry,
-  Timeout,
-  CircuitBreaker,
-  Bulkhead,
-  Fallback,
-  Resilience,
-  type FallbackOptions,
-  type ResilienceDecorator,
-} from './decorators';
-export {
-  currentAttempt,
-  type AttemptContext,
-  type CircuitBreaker as CircuitBreakerHandle,
-  type ResilienceEvent,
-  type ResilienceEventType,
-} from './policy';
+export { ResilienceModule } from './resilience.module';
+export { ResilienceExplorer } from './resilience.explorer';
+export { ResilienceService } from './resilience.service';
+export { Policy } from './policy';
+export { RESILIENCE_OPTIONS } from './resilience.constants';
+export type {
+  Bulkhead as BulkheadHandle,
+  OutboundRateLimiter,
+  ExecuteOptions,
+  ResolvedResilienceOptions,
+} from './interfaces';
+export { Retry, Timeout, CircuitBreaker, Bulkhead, Fallback, Resilience } from './decorators';
+export type { FallbackOptions, ResilienceDecorator } from './interfaces';
+export { currentAttempt } from './attempt-context';
+export type { AttemptContext, CircuitBreaker as CircuitBreakerHandle } from './interfaces';
+export type { ResilienceEvent, ResilienceEventType } from './resilience.types';
 export {
   ResilienceError,
   TimeoutError,
@@ -34,24 +23,21 @@ export {
   resilienceErrors,
   type ResilienceErrorCode,
 } from './errors';
-export {
-  MemoryCircuitBreakerStore,
-  type CircuitBreakerStore,
-  type CircuitBreakerStats,
-  type CircuitState,
-  type BreakerConfig,
-  type BreakerAdmission,
-  type BreakerOutcome,
-  type BreakerTransition,
-} from './breaker';
-export type { BulkheadStats } from './limits';
-export type { Duration } from './duration';
+export { MemoryCircuitBreakerStore } from './breaker';
+export type { CircuitBreakerStore, CircuitBreakerStats, BreakerConfig } from './interfaces';
 export type {
-  BackoffFunction,
+  CircuitState,
+  BreakerAdmission,
+  BreakerOutcome,
+  BreakerTransition,
+} from './resilience.types';
+export type { BulkheadStats } from './interfaces';
+export type { Duration } from './resilience.types';
+export type { BackoffFunction, Jitter, SlidingWindow } from './resilience.types';
+export type {
   BackoffOptions,
   BulkheadOptions,
   CircuitBreakerOptions,
-  Jitter,
   PolicyOptions,
   PolicyRetryOptions,
   RateLimitOptions,
@@ -59,5 +45,4 @@ export type {
   ResilienceLogger,
   ResilienceModuleOptions,
   RetryOptions,
-  SlidingWindow,
-} from './options';
+} from './interfaces';

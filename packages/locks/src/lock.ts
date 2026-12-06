@@ -1,27 +1,8 @@
-import { longTimeout } from './duration';
 import { LockLostError, type LockLossCause } from './errors';
-import type { LockStore } from './store';
-
-/**
- * What a lock-protected method (or leader) gets: the key, the fencing token and a signal
- * that aborts with a LockLostError if the lease is lost.
- */
-export interface LockContext {
-  readonly key: string;
-  /**
-   * Greater than every token issued for this key before. Send it with each write the lock
-   * protects and have the write refuse a token lower than the last one it accepted.
-   */
-  readonly fencingToken: number;
-  /** Aborts (reason: LockLostError) when the lease is lost or released at shutdown. */
-  readonly signal: AbortSignal;
-}
-
-export interface LocksLogger {
-  debug(message: string): void;
-  warn(message: string, error?: unknown): void;
-  error(message: string, error: unknown): void;
-}
+import type { LockContext } from './interfaces/lock-context.interface';
+import type { LockStore } from './interfaces/lock-store.interface';
+import type { LocksLogger } from './interfaces/locks-logger.interface';
+import { longTimeout } from './utils/long-timeout';
 
 /** @internal What a Lock needs from the Locks service that issued it. */
 export interface LockHost {
