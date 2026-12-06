@@ -1,0 +1,148 @@
+import type { BunRequest, Server } from 'bun';
+import type { BunHandler } from '../http/compiler/compiler.types';
+import { createErrorHandler } from '../http/compiler/error-handler';
+import { composeMiddleware } from '../http/compiler/middleware-chain';
+import { withScope } from '../http/compiler/request-scope';
+import { Context, type RouteInfo } from '../http/context';
+import type { ExceptionFilter } from '../http/interfaces/exception-filter.interface';
+import type { MiddlewareFunction } from '../http/middleware/middleware.interface';
+import type { RouteShape } from '../http/middleware/route-matching';
+import { bindFilter, isScoped } from '../http/scope';
+import { serveStatic } from '../http/static/serve-static';
+import { notFound } from '../utils/not-found';
+import { withCookies } from '../utils/with-cookies';
+import { withRouteFields } from '../utils/with-route-fields';
+import { MiddlewarePlanner } from './middleware-planner';
+
+export abstract class FallbackRoutes extends MiddlewarePlanner {
+  /** A handler for mounts and 404s (no compiled route): last, wrapped in the planned middleware. */
+  protected withMiddleware(
+    shape: RouteShape,
+    info: RouteInfo,
+    last: (ctx: Context) => Response | Promise<Response>,
+    cloneBody: boolean,
+  ): BunHandler | undefined {
+    const { plan, scoped: middlewareScoped } = this.planMiddleware(shape);
+    if (Array.isArray(plan) && plan.length === 0) return undefined;
+    const handleError = this.fallbackErrorHandler();
+    const scoped = middlewareScoped || this.fallbackScoped;
+    const context = (req: BunRequest, server: Server<unknown>) => {
+      const ctx = new Context(req, server, info);
+      ctx._cloneBody = cloneBody;
+      return ctx;
+    };
+    type Responder = (ctx: Context) => Response | Promise<Response>;
+    // Chains that may reach request-scoped middleware or filters run inside a scope.
+    const compose = (fns: MiddlewareFunction[]): Responder => {
+      const chain = composeMiddleware(fns, last, handleError);
+      return scoped ? (ctx) => withScope(ctx, chain) : chain;
+    };
+    if (Array.isArray(plan)) {
+      const chain = compose(plan);
+      return (req, server) => chain(context(req, server));
+    }
+    const chains = new WeakMap<
+      MiddlewareFunction[],
+      (ctx: Context) => Response | Promise<Response>
+    >();
+    return (req, server) => {
+      const fns = plan(req);
+      if (fns === null) return this.notFoundRoute(req, server) as Response | Promise<Response>;
+      const ctx = context(req, server);
+      if (fns.length === 0) return last(ctx);
+      let chain = chains.get(fns);
+      if (!chain) chains.set(fns, (chain = compose(fns)));
+      return chain(ctx);
+    };
+  }
+
+  /**
+   * The 404 handler: app.use() middleware, plus module middleware whose path targets match
+   * the request (e.g. a CORS middleware on '*' answers preflights for paths without an
+   * OPTIONS route). Class targets never apply: no controller handled the request.
+   */
+  protected compileNotFound(): BunHandler {
+    // A root-prefix useStaticAssets() serves files here, for GETs no route claims.
+    const roots = this.statics.filter((d) => d.key === undefined).map(serveStatic);
+    const last: (ctx: Context) => Response | Promise<Response> =
+      roots.length === 0
+        ? notFound
+        : async (ctx) => {
+            for (const serve of roots) {
+              const res = await serve(ctx.req);
+              if (res) return res;
+            }
+            return notFound();
+          };
+    this.notFoundLast = last;
+    const plans = new Map<string, BunHandler>();
+    const planFor = (method: string): BunHandler => {
+      let plan = plans.get(method);
+      if (!plan) {
+        const info: RouteInfo = {
+          controller: notFound,
+          handler: 'notFound',
+          method,
+          path: '*',
+          metadata: new Map(),
+        };
+        const shape: RouteShape = { methods: [method], template: undefined, controller: undefined };
+        plan =
+          this.withMiddleware(shape, info, last, false) ??
+          (last === notFound ? notFound : (req, server) => last(new Context(req, server, info)));
+        plans.set(method, plan);
+      }
+      return plan;
+    };
+    const built = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map(planFor);
+    if (built.every((h) => h === notFound)) return notFound;
+    return (req, server) => planFor(req.method)(req, server);
+  }
+
+  /**
+   * Error handling for middleware on 404s and mounts, which belong to no controller module:
+   * global filters resolved in the root module, once per compile. A filter that can't be
+   * resolved there (it needs a provider root can't see) is skipped for these chains with a
+   * warning, rather than failing boot.
+   */
+  private fallbackErrorHandler(): ReturnType<typeof createErrorHandler> {
+    if (this.fallbackErrors) return this.fallbackErrors;
+    const filters: ExceptionFilter[] = [];
+    for (const f of this.globalFilters) {
+      try {
+        filters.push(bindFilter(this.root, f));
+      } catch (error) {
+        const name = typeof f === 'function' ? f.name : (f.constructor?.name ?? 'filter');
+        console.warn(
+          `[bunavel] Global filter ${name} can't be resolved from the root module (${(error as Error).message}); ` +
+            'errors from middleware on 404s and mounts skip it',
+        );
+      }
+    }
+    this.fallbackScoped = filters.some(isScoped);
+    return (this.fallbackErrors = createErrorHandler(
+      filters,
+      (e, ctx) => this.onUnhandledError(e, ctx),
+      this.mappers,
+    ));
+  }
+
+  /**
+   * Bun.serve's fetch fallback gets a plain Request: no params, no cookies, and cookie
+   * changes aren't applied (that's routes-only). Add both so 404 middleware behaves like a route.
+   */
+  protected notFoundFetch(): (
+    req: Request,
+    server: Server<unknown>,
+  ) => Response | Promise<Response> {
+    if (this.notFoundRoute === notFound) return notFound;
+    const route = this.notFoundRoute;
+    return (req, server) => {
+      const cookies = withRouteFields(req, {});
+      const out = route(req as BunRequest, server) as Response | Promise<Response>;
+      return out instanceof Promise
+        ? out.then((r) => withCookies(r, cookies))
+        : withCookies(out, cookies);
+    };
+  }
+}

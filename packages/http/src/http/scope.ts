@@ -1,8 +1,11 @@
+import { type Binding, REQUEST as CORE_REQUEST, type RequestScope } from '@bunavel/core/internal';
 import type { Class, InjectionToken, ModuleRef } from '@bunavel/core';
-import { REQUEST as CORE_REQUEST, type Binding, type RequestScope } from '@bunavel/core/internal';
 import type { Context } from './context';
-import type { MiddlewareFunction } from './middleware';
-import type { CanActivate, Enhancer, ExceptionFilter, Interceptor } from './types';
+import type { CanActivate } from './interfaces/can-activate.interface';
+import type { Enhancer } from './interfaces/enhancer.interface';
+import type { ExceptionFilter } from './interfaces/exception-filter.interface';
+import type { Interceptor } from './interfaces/interceptor.interface';
+import type { MiddlewareFunction } from './middleware/middleware.interface';
 
 /**
  * The current request's `Context`, for request-scoped providers (Nest's `REQUEST`):

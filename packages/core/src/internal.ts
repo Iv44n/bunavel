@@ -3,10 +3,45 @@
  * metadata helpers, type utilities). Not covered by semver; apps should
  * import from '@bunavel/core'.
  */
-export * from './core/metadata';
-export * from './core/types';
-export type * from './core/standard-schema';
-export * from './di/container';
-export * from './di/module';
-export * from './di/tokens';
-export * from './di/scope';
+// metadata
+import './polyfills/symbol-metadata';
+export { ownList } from './utils/own-list';
+export { readMeta } from './utils/read-meta';
+// type utilities
+export type { Exact, CtxCheck } from './core.types';
+export type * from './interfaces/standard-schema.interface';
+// container
+export type { Binding } from './interfaces/binding.interface';
+export { inject, currentModuleRef } from './di/injector';
+export { ModuleRef } from './di/module-ref';
+export type { ContainerOverrides } from './interfaces/container-overrides.interface';
+export { Container } from './di/container';
+export type { InjectOptions } from './interfaces/inject-options.interface';
+// modules
+export type {
+  ModuleOptions,
+  DynamicModule,
+  ModuleImport,
+} from './interfaces/module-options.interface';
+export { Module } from './decorators/module.decorator';
+export type { InjectableOptions } from './interfaces/injectable-options.interface';
+export { Injectable } from './decorators/injectable.decorator';
+export { getInjectableScope } from './utils/get-injectable-scope';
+export { getModuleOptions } from './utils/get-module-options';
+export { isDynamicModule } from './utils/is-dynamic-module';
+// tokens
+export type { Class, AbstractClass, Token } from './core.types';
+export { InjectionToken } from './di/injection-token';
+export type {
+  ClassProvider,
+  ValueProvider,
+  FactoryProvider,
+  ExistingProvider,
+  Provider,
+} from './interfaces/provider.interface';
+export { tokenName } from './utils/token-name';
+// scope
+export { Scope, REQUEST } from './core.constants';
+export type { OnRequestDestroy } from './interfaces/on-request-destroy.interface';
+export { RequestScope } from './di/request-scope';
+export { RequestScopeRequiredError } from './errors/request-scope-required.error';

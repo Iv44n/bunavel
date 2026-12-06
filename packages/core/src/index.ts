@@ -1,12 +1,22 @@
 // Public API. First-party packages use '@bunavel/core/internal' for the rest.
-import './core/metadata';
+import './polyfills/symbol-metadata';
 
-export { inject, ModuleRef } from './di/container';
-export type { InjectOptions } from './di/container';
-export { Module, Injectable } from './di/module';
-export type { DynamicModule, ModuleOptions, ModuleImport, InjectableOptions } from './di/module';
-export { Scope, RequestScope, RequestScopeRequiredError } from './di/scope';
-export type { OnRequestDestroy } from './di/scope';
-export { InjectionToken } from './di/tokens';
-export type { Class, AbstractClass, Token, Provider } from './di/tokens';
-export type { StandardSchemaV1 } from './core/standard-schema';
+export { inject } from './di/injector';
+export { ModuleRef } from './di/module-ref';
+export type { InjectOptions } from './interfaces/inject-options.interface';
+export { Module } from './decorators/module.decorator';
+export { Injectable } from './decorators/injectable.decorator';
+export type {
+  DynamicModule,
+  ModuleOptions,
+  ModuleImport,
+} from './interfaces/module-options.interface';
+export type { InjectableOptions } from './interfaces/injectable-options.interface';
+export { Scope } from './core.constants';
+export { RequestScope } from './di/request-scope';
+export { RequestScopeRequiredError } from './errors/request-scope-required.error';
+export type { OnRequestDestroy } from './interfaces/on-request-destroy.interface';
+export { InjectionToken } from './di/injection-token';
+export type { Class, AbstractClass, Token } from './core.types';
+export type { Provider } from './interfaces/provider.interface';
+export type { StandardSchemaV1 } from './interfaces/standard-schema.interface';

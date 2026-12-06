@@ -1,5 +1,5 @@
-import type { ServerWebSocket } from 'bun';
 import type { RequestScope } from '@bunavel/core';
+import type { ServerWebSocket } from 'bun';
 
 export type SocketData = {
   /** Index into the compiled gateway table. */
