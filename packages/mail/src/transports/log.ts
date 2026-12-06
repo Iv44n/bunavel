@@ -1,6 +1,6 @@
-import { formatAddress } from '../address';
-import type { PreparedMessage } from '../message';
-import type { MailTransport } from '../transport';
+import { formatAddress } from '../address/format-address';
+import type { PreparedMessage } from '../interfaces/prepared-message.interface';
+import type { MailTransport } from '../interfaces/transport.interface';
 
 export interface LogTransportOptions {
   /** Default `'log'`. */

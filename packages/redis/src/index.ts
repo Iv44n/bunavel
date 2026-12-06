@@ -1,12 +1,15 @@
-export { Redis, RedisModule, RedisConnectionManager } from './redis.module';
-export type { RedisOptions, RedisAsyncOptions, RedisHealth } from './redis.module';
-export { Cache, CacheModule, MemoryStore, RedisStore, assertTtl } from './cache.module';
-export type { CacheOptions, CacheStore, MemoryStoreOptions } from './cache.module';
-export { RedisPubSub, RedisPubSubExplorer, OnRedisMessage } from './pubsub';
-export type {
-  RedisMessageHandler,
-  RedisJsonHandler,
-  RedisUnsubscribe,
-  PubSubLogger,
-  OnRedisMessageOptions,
-} from './pubsub';
+export { RedisModule } from './redis.module';
+export { Redis } from './redis.constants';
+export { RedisConnectionManager } from './redis-connection-manager';
+export type { RedisOptions, RedisAsyncOptions, RedisHealth } from './interfaces';
+export { CacheModule } from './cache/cache.module';
+export { Cache } from './cache/cache.service';
+export { MemoryStore } from './cache/memory-store';
+export { RedisStore } from './cache/redis-store';
+export { assertTtl } from './utils/assert-ttl';
+export type { CacheOptions, CacheStore, MemoryStoreOptions } from './interfaces';
+export { RedisPubSub } from './pubsub/redis-pubsub';
+export { RedisPubSubExplorer } from './pubsub/redis-pubsub.explorer';
+export { OnRedisMessage } from './decorators';
+export type { RedisMessageHandler, RedisJsonHandler, RedisUnsubscribe } from './redis.types';
+export type { PubSubLogger, OnRedisMessageOptions } from './interfaces';

@@ -1,6 +1,7 @@
-export { MailModule, MAIL_OPTIONS } from './mail.module';
-export type { MailModuleOptions, MailModuleAsyncOptions } from './mail.module';
-export { Mailer } from './mailer';
+export { MailModule } from './mail.module';
+export { MAIL_OPTIONS } from './mail.constants';
+export type { MailModuleOptions, MailModuleAsyncOptions } from './interfaces';
+export { Mailer } from './mailer/mailer';
 export type {
   MailerOptions,
   RetryOptions,
@@ -9,25 +10,17 @@ export type {
   QueuedMail,
   MailJobOptions,
   MailJobData,
-} from './mailer';
-export type { MailQueueOptions } from './queue';
-export type {
-  MailMessage,
-  Attachment,
-  AttachmentContent,
-  PreparedMessage,
-  PreparedAttachment,
-} from './message';
-export { formatAddress, parseAddress } from './address';
-export type { Address, AddressInput, Recipients, AddressIssue } from './address';
-export { template } from './render';
-export type {
-  MailTemplate,
-  AnyMailTemplate,
-  ReactElementLike,
-  ReactContent,
-  RenderOptions,
-} from './render';
+} from './interfaces';
+export type { MailQueueOptions } from './interfaces';
+export type { MailMessage, Attachment, PreparedMessage, PreparedAttachment } from './interfaces';
+export type { AttachmentContent } from './mail.types';
+export { formatAddress } from './address/format-address';
+export { parseAddress } from './address/parse-address';
+export type { Address, AddressIssue } from './interfaces';
+export type { AddressInput, Recipients } from './mail.types';
+export { template } from './render/template';
+export type { MailTemplate, AnyMailTemplate, ReactElementLike, RenderOptions } from './interfaces';
+export type { ReactContent } from './mail.types';
 export {
   MailError,
   MailValidationError,
@@ -35,9 +28,10 @@ export {
   MailSendError,
   MailBatchError,
 } from './errors';
-export type { MailDelivery, MailTransportErrorOptions } from './errors';
-export { httpError, parseRetryAfter, readBody, toBase64 } from './transport';
-export type { MailTransport, TransportContext, TransportResult, SendResult } from './transport';
+export type { MailTransportErrorOptions } from './interfaces';
+export type { MailDelivery } from './mail.types';
+export { httpError, parseRetryAfter, readBody, toBase64 } from './utils';
+export type { MailTransport, TransportContext, TransportResult, SendResult } from './interfaces';
 export { resend } from './transports/resend';
 export type { ResendOptions } from './transports/resend';
 export { postmark } from './transports/postmark';

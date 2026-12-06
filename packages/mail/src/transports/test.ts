@@ -1,7 +1,11 @@
-import type { Address } from '../address';
-import { MailTransportError } from '../errors';
-import type { PreparedMessage } from '../message';
-import type { MailTransport, TransportContext, TransportResult } from '../transport';
+import { MailTransportError } from '../errors/mail-transport.error';
+import type { Address } from '../interfaces/address.interface';
+import type { PreparedMessage } from '../interfaces/prepared-message.interface';
+import type {
+  MailTransport,
+  TransportContext,
+  TransportResult,
+} from '../interfaces/transport.interface';
 
 /** A message the test transport accepted. */
 export interface SentMail extends PreparedMessage {

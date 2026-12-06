@@ -1,2 +1,4 @@
-export { Sql, SqlModule, SqlConnectionManager } from './sql.module';
-export type { SqlOptions, SqlAsyncOptions } from './sql.module';
+export { SqlModule } from './sql.module';
+export { Sql } from './sql.constants';
+export { SqlConnectionManager } from './sql-connection-manager';
+export type { SqlOptions, SqlAsyncOptions } from './interfaces';

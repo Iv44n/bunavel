@@ -1,49 +1,17 @@
-import {
-  InjectionToken,
-  Module,
-  type DynamicModule,
-  type ModuleImport,
-  type Token,
-} from '@bunavel/core';
-import {
-  Mailer,
-  QUEUE,
-  resolveMailerOptions,
-  type MailerOptions,
-  type MailQueueLink,
-} from './mailer';
-import {
-  MAIL_QUEUE,
-  mailQueueModule,
-  resolveQueueOptions,
-  type MailQueueOptions,
-  type ResolvedMailQueue,
-} from './queue';
-
-export interface MailModuleOptions extends MailerOptions {
-  /**
-   * Enable `mailer.queue()` through `@bunavel/queue` (needs `QueueModule.forRoot()` in the
-   * app): registers the queue (default name `'mail'`) and a processor that sends its jobs.
-   */
-  queue?: MailQueueOptions | true;
-}
-
-export interface MailModuleAsyncOptions {
-  /** Modules whose exports the factory needs. */
-  imports?: ModuleImport[];
-  inject?: Token[];
-  useFactory: (...deps: never[]) => MailerOptions | Promise<MailerOptions>;
-  /** Fixed here, not in the factory: the queue and its processor are registered before it runs. */
-  queue?: MailQueueOptions | true;
-}
-
-export const MAIL_OPTIONS = new InjectionToken<MailerOptions>('MAIL_OPTIONS');
-
-function createMailer(options: MailerOptions, link?: MailQueueLink): Mailer {
-  const mailer = new Mailer(options);
-  mailer[QUEUE] = link;
-  return mailer;
-}
+import { Module, type DynamicModule, type ModuleImport, type Token } from '@bunavel/core';
+import type { MailQueueLink } from './interfaces/mail-queue-link.interface';
+import type {
+  MailModuleAsyncOptions,
+  MailModuleOptions,
+} from './interfaces/mail-module-options.interface';
+import type { ResolvedMailQueue } from './interfaces/mail-queue-options.interface';
+import type { MailerOptions } from './interfaces/mailer-options.interface';
+import { MAIL_OPTIONS, MAIL_QUEUE } from './mail.constants';
+import { createMailer } from './mail.providers';
+import { Mailer } from './mailer/mailer';
+import { resolveMailerOptions } from './mailer/resolve-mailer-options';
+import { mailQueueModule } from './queue/mail-queue.module';
+import { resolveQueueOptions } from './queue/resolve-queue-options';
 
 /**
  * Email for the whole app: `inject(Mailer)` anywhere.

@@ -1,15 +1,13 @@
-import { formatAddress, type Address } from '../address';
-import { MailTransportError } from '../errors';
-import type { PreparedMessage } from '../message';
-import {
-  httpError,
-  providerOptions,
-  readBody,
-  toBase64,
-  USER_AGENT,
-  type MailTransport,
-  type TransportResult,
-} from '../transport';
+import { formatAddress } from '../address/format-address';
+import { MailTransportError } from '../errors/mail-transport.error';
+import type { Address } from '../interfaces/address.interface';
+import type { PreparedMessage } from '../interfaces/prepared-message.interface';
+import type { MailTransport, TransportResult } from '../interfaces/transport.interface';
+import { USER_AGENT } from '../mail.constants';
+import { httpError } from '../utils/http-error';
+import { providerOptions } from '../utils/provider-options';
+import { readBody } from '../utils/read-body';
+import { toBase64 } from '../utils/to-base64';
 
 export interface PostmarkOptions {
   /** A Server API token (the server's API Tokens tab). */
