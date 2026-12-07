@@ -35,7 +35,7 @@ export interface OpenApiDocumentOptions {
   schemaConverter?: SchemaConverter;
   /** Passed to `~standard.jsonSchema.input/output()` as `libraryOptions`. */
   libraryOptions?: Record<string, unknown>;
-  /** Default: `${controller}_${handler}`, Nest's default. Must be unique. */
+  /** Default: `${controller}_${handler}`. Must be unique. */
   operationIdFactory?: (controller: string, handler: string, method: string) => string;
   /**
    * Default true: document the errors bunavel itself produces: 400 for routes that validate,

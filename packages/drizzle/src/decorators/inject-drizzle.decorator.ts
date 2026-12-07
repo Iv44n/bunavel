@@ -2,8 +2,8 @@ import { inject } from '@bunavel/core';
 import { getDrizzleToken } from '../drizzle.constants';
 
 /**
- * `@nestjs/drizzle`'s `@InjectDrizzle()`, on a field (bunavel has no constructor parameter
- * decorators): the field is set to the database when the class is built by DI.
+ * Injects a database into a field (bunavel has no constructor parameter decorators): the field
+ * is set to the database when the class is built by DI.
  *
  *   class Users {
  *     @InjectDrizzle() private readonly db!: BunSQLDatabase<typeof schema>;

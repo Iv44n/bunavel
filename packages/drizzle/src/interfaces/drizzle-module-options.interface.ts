@@ -19,7 +19,7 @@ export interface DrizzleConnectionSource {
    * one needs drizzle-orm v1 and `safeIntegers: true` on the SqlModule connection.
    */
   sql?: true | string;
-  /** A database you built with `drizzle()` yourself (Nest's `db`). Borrowed. */
+  /** A database you built with `drizzle()` yourself. Borrowed. */
   db?: DrizzleDatabase;
 }
 

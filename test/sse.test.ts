@@ -54,7 +54,7 @@ class EventsController {
     yield 'two\nlines';
     yield { id: 1, name: 'json' }; // no `data` key: the object is the data
     yield { data: { ok: true }, event: 'status', id: 7 };
-    yield { data: 'x', type: 'nest-style', retry: 5000, comment: 'note' };
+    yield { data: 'x', type: 'custom-event', retry: 5000, comment: 'note' };
     yield undefined; // skipped
   }
 
@@ -237,7 +237,7 @@ describe.each(transports)('@Sse (%s)', (_, get) => {
         'data: two\ndata: lines\n\n' +
         'data: {"id":1,"name":"json"}\n\n' +
         'event: status\nid: 7\ndata: {"ok":true}\n\n' +
-        ': note\nevent: nest-style\nretry: 5000\ndata: x\n\n',
+        ': note\nevent: custom-event\nretry: 5000\ndata: x\n\n',
     );
   });
 

@@ -7,9 +7,9 @@ import { checkQueueName } from '../utils/check-queue-name.util';
 import { queueNameOf } from '../utils/queue-name-of.util';
 
 /**
- * Make a provider the consumer of a registered queue (Nest's `@Processor()`). Jobs go to
- * the `@Process(name)` method for their name, else to a `process(job)` method. Workers start
- * after bootstrap. A request-scoped or transient class gets a new instance per job.
+ * Make a provider the consumer of a registered queue. Jobs go to the `@Process(name)` method
+ * for their name, else to a `process(job)` method. Workers start after bootstrap. A
+ * request-scoped or transient class gets a new instance per job.
  *
  *   @Processor(AudioQueue, { concurrency: 4 })
  *   class AudioConsumer {

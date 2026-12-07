@@ -10,8 +10,8 @@ import type { StaticDef } from '../http/static/static.interface';
 import type { MountDef } from './application.types';
 
 /**
- * What the app was configured with before routes compile (Nest's ApplicationConfig): global
- * enhancers and middleware, error mappers, mounts, static directories and HTML pages.
+ * What the app was configured with before routes compile: global enhancers and middleware,
+ * error mappers, mounts, static directories and HTML pages.
  */
 export class ApplicationConfig {
   readonly globalGuards: Enhancer<CanActivate>[] = [];

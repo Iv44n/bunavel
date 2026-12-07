@@ -2,7 +2,7 @@ import type { LockDecoratorOptions } from '../interfaces/lock-decorator-options.
 import { lockDecorator } from './lock-method.wrapper';
 
 /**
- * Run this method on one instance of the app at a time (Nest's `@OnOneInstance()`). Made for
+ * Run this method on one instance of the app at a time. Made for
  * `@Cron`/`@Interval`/`@Timeout`, which fire on every instance, and works on any provider
  * method. The first instance to call it takes a lease named `<key>:owner` and keeps it
  * (renewing) while it is up, so it runs every later call too; other instances skip the call

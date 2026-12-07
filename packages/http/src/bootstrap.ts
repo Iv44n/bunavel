@@ -36,8 +36,8 @@ export async function bootstrap(
   // Controllers are instantiated eagerly so their onModuleInit runs with providers'
   // (request-scoped ones are built per request instead).
   for (const m of container.modules) for (const c of m.controllers) m.bindingOnce(c);
-  // Like Nest, every module class is instantiated and gets lifecycle hooks, in dependency
-  // order (imports initialize first and are destroyed last).
+  // Every module class is instantiated and gets lifecycle hooks, in dependency order (imports
+  // initialize first and are destroyed last).
   for (const m of container.modules) singleton(m, m.type, 'Module');
   await container.runHook('onModuleInit');
   // From here, a transient fetched outside a request (app.get) belongs to the caller.

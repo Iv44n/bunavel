@@ -1,4 +1,4 @@
-/** Nest's defaults and texts for the RMQ transport. */
+/** Defaults and texts for the RMQ transport. */
 export const RMQ_DEFAULT_URL = 'amqp://localhost';
 export const RMQ_DEFAULT_QUEUE = '';
 export const RMQ_DEFAULT_PREFETCH_COUNT = 0;
@@ -13,7 +13,7 @@ export const RMQ_SEPARATOR = '.';
 export const RMQ_WILDCARD_SINGLE = '*';
 export const RMQ_WILDCARD_ALL = '#';
 
-// Word for word as Nest logs them.
+// Word for word as @nestjs/microservices logs them.
 export const rmqNoEventHandler = (pattern: string): string =>
   `An unsupported event was received. It has been negative acknowledged, so it will not be re-delivered. Pattern: ${pattern}`;
 export const rmqNoMessageHandler = (pattern: string): string =>

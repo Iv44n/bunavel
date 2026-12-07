@@ -19,11 +19,11 @@ export class FrameError extends Error {
 }
 
 /**
- * Reads Nest's TCP framing, `<length>#<json>`, from a byte stream. The length counts the
- * JSON's characters (UTF-16 code units, JavaScript's `string.length`), not bytes, as Nest's
- * JsonSocket writes it, so bytes are decoded as a UTF-8 stream first: a character split
- * across reads is completed by the next one. Handles packets split over reads and several
- * packets in one read; the reader can stop between frames and resume later (backpressure).
+ * Reads the TCP framing of @nestjs/microservices, `<length>#<json>`, from a byte stream. The
+ * length counts the JSON's characters (UTF-16 code units, JavaScript's `string.length`), not
+ * bytes, so bytes are decoded as a UTF-8 stream first: a character split across reads is
+ * completed by the next one. Handles packets split over reads and several packets in one read;
+ * the reader can stop between frames and resume later (backpressure).
  */
 export class FrameDecoder {
   private buffer = '';
@@ -109,7 +109,7 @@ export class FrameDecoder {
   }
 }
 
-/** One frame: `<length>#<json>`, the length in characters as Nest counts it. */
+/** One frame: `<length>#<json>`, the length in characters (UTF-16 code units). */
 export function encodeFrame(value: unknown): string {
   const json = JSON.stringify(value);
   return `${json.length}#${json}`;

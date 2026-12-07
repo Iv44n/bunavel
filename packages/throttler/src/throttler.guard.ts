@@ -45,7 +45,7 @@ function computedLimit(plan: Plan, ctx: Context): number {
 }
 
 /**
- * Enforces the configured limits (Nest's ThrottlerGuard). Apply app-wide with
+ * Enforces the configured limits. Apply app-wide with
  * `app.useGlobalGuards(ThrottlerGuard)` or per controller with `@UseGuards(ThrottlerGuard)`.
  * Stays synchronous with the memory store and a synchronous tracker.
  *

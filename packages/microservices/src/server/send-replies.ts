@@ -4,12 +4,12 @@ import type { ErrorHandler, Outcome } from '../pipeline/pipeline.types';
 import { isAsyncIterable } from '../utils/is-async-iterable';
 
 /**
- * Writes a request's replies in Nest's packet shapes: one `{ response, isDisposed: true, id }`
- * for a value, `{ err, isDisposed: true, id }` for an error, and for an async iterable one
+ * Writes a request's replies as packets: one `{ response, isDisposed: true, id }` for a value,
+ * `{ err, isDisposed: true, id }` for an error, and for an async iterable one
  * `{ response, id }` per item then `{ isDisposed: true, id }`. An error midway goes through
- * the handler's filters and ends the stream. Resolves once the last packet is written: true
- * if the request ended with an internal error (Outcome's `internal`). `onFailure` gets the
- * failed outcome a request ended with, if any.
+ * the handler's filters and ends the stream. Resolves once the last packet is written: true if
+ * the request ended with an internal error (Outcome's `internal`). `onFailure` gets the failed
+ * outcome a request ended with, if any.
  */
 export async function sendReplies(
   outcome: Outcome,

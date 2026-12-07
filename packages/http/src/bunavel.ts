@@ -8,12 +8,11 @@ import {
 } from './application/microservice-host';
 import { bootstrap } from './bootstrap';
 
-/** The app factory (Nest's `NestFactory`). */
+/** The app factory. */
 export interface BunavelFactory {
   create(root: ModuleImport): Promise<Application>;
   /**
-   * A standalone microservice (Nest's `NestFactory.createMicroservice()`); needs
-   * `bunavel/microservices` imported:
+   * A standalone microservice; needs `bunavel/microservices` imported:
    *
    *   const app = await Bunavel.createMicroservice(AppModule, { transport: Transport.TCP, options: { port: 3001 } });
    *   await app.listen();

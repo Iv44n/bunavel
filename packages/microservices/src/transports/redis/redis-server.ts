@@ -6,14 +6,13 @@ import type { ServerLogger } from '../../server/microservice-server';
 import { serializeReply } from '../../server/reply-errors';
 import { openRedis, type RedisConnection, type Resolve } from './redis-connection';
 
-/** The channel Nest's Redis transport replies on. */
+/** The channel the Redis transport replies on. */
 export const replyChannel = (channel: string): string => `${channel}.reply`;
 
 /**
- * The Redis transport's server, on Bun's Redis client through RedisPubSub: subscribes to
- * each pattern's channel and publishes replies on `<channel>.reply`, as Nest's ServerRedis
- * does (one JSON packet per message). Delivery is Redis pub/sub's: at most once, to every
- * server subscribed.
+ * The Redis transport's server, on Bun's Redis client through RedisPubSub: subscribes to each
+ * pattern's channel and publishes replies on `<channel>.reply` (one JSON packet per message).
+ * Delivery is Redis pub/sub's: at most once, to every server subscribed.
  */
 export class RedisServerTransport implements ServerTransport {
   readonly name = 'REDIS';

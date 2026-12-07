@@ -10,7 +10,7 @@ export interface ReadPacket<T = unknown> {
 
 /**
  * What a server answers, once per value: `{ id, response }`, `{ id, err }`, and
- * `isDisposed: true` on the last one (Nest's packet shape).
+ * `isDisposed: true` on the last one (the @nestjs/microservices packet shape).
  */
 export interface WritePacket<T = unknown> {
   id?: string | number;

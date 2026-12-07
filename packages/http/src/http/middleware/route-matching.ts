@@ -47,7 +47,7 @@ export function segments(path: string): string[] {
   return out;
 }
 
-/** '*', '*splat', '{*splat}' and '(.*)' all mean "the rest" (Nest/path-to-regexp spellings). */
+/** '*', '*splat', '{*splat}' and '(.*)' all mean "the rest" (path-to-regexp spellings). */
 export const isWildcard = (seg: string) => /^(\*\w*|\{\*\w+\}|\(\.\*\))$/.test(seg);
 
 /** Matches a pattern against a route template ('/cats/:id'): ':x' never matches a template wildcard. */

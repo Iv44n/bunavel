@@ -1,11 +1,11 @@
 /** Metadata key of a class's `@MessagePattern` / `@EventPattern` handlers. */
 export const PATTERNS = Symbol.for('bunavel:microservices:patterns');
 
-/** The built-in transports (Nest's `Transport` enum). */
+/** The built-in transports. */
 export const Transport = {
   TCP: 'TCP',
   REDIS: 'REDIS',
-  /** Client and server in one process (bunavel only; Nest has no equivalent). */
+  /** Client and server in one process, with no sockets. */
   IN_PROCESS: 'IN_PROCESS',
   NATS: 'NATS',
   RMQ: 'RMQ',
@@ -13,7 +13,8 @@ export const Transport = {
 } as const;
 export type Transport = (typeof Transport)[keyof typeof Transport];
 
-// Error texts, word for word as Nest sends them, so Nest clients see the same thing.
+// Error texts, word for word as @nestjs/microservices sends them, so its clients see the same
+// thing.
 export const NO_MESSAGE_HANDLER =
   'There is no matching message handler defined in the remote service.';
 export const noEventHandler = (pattern: string): string =>
@@ -29,25 +30,25 @@ export const REDIS_DEFAULT_URL = 'redis://localhost:6379';
 export const IN_PROCESS_DEFAULT_NAME = 'default';
 export const NATS_DEFAULT_URL = 'nats://localhost:4222';
 
-/** Largest TCP frame, in characters of its JSON (Nest's default `maxBufferSize`). */
+/** Largest TCP frame, in characters of its JSON (default `maxBufferSize`). */
 export const DEFAULT_MAX_BUFFER_SIZE = 16 * 1024 * 1024;
-/** Longest packet id a server accepts (Nest's limit). */
+/** Longest packet id a server accepts (the limit @nestjs/microservices enforces). */
 export const MAX_PACKET_ID_LENGTH = 256;
-/** A string pattern is parsed as JSON only up to this length (Nest's limit). */
+/** A string pattern is parsed as JSON only up to this length, as @nestjs/microservices does. */
 export const MAX_JSON_PATTERN_LENGTH = 1024 * 1024;
 /** Default `ClientProxy` request timeout, in ms. */
 export const DEFAULT_REQUEST_TIMEOUT = 30_000;
 /** Default time `close()` waits for in-flight handlers, in ms. */
 export const DEFAULT_DRAIN_TIMEOUT = 10_000;
-/** Bytes buffered for one TCP peer beyond which it's dropped (Nest's `maxSendBufferSize`). */
+/** Bytes buffered for one TCP peer beyond which it's dropped. */
 export const DEFAULT_MAX_SEND_BUFFER = 128 * 1024 * 1024;
 /** Bytes buffered for one TCP peer beyond which replies wait and reading pauses. */
 export const DEFAULT_HIGH_WATER_MARK = 256 * 1024;
-/** ms a TCP peer may stay silent mid-frame (Nest's `incompleteMessageTimeout`). */
+/** ms a TCP peer may stay silent mid-frame. */
 export const DEFAULT_INCOMPLETE_MESSAGE_TIMEOUT = 30_000;
 /** ms a peer may leave its send queue backlogged before it's dropped. */
 export const DEFAULT_WRITE_STALL_TIMEOUT = 30_000;
-/** ms a TCP frame may take from its first byte to its last (Nest's `messageReceiveTimeout`). */
+/** ms a TCP frame may take from its first byte to its last. */
 export const DEFAULT_MESSAGE_RECEIVE_TIMEOUT = 300_000;
 /** ms close() waits for queued bytes to go out before dropping connections. */
 export const CLOSE_FLUSH_TIMEOUT = 1000;

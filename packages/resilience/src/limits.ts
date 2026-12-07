@@ -12,7 +12,7 @@ type Waiter = {
 
 /**
  * Caps concurrent calls: `maxConcurrent` run, `maxQueue` wait in FIFO order (for at most
- * `queueTimeout`), the rest are rejected with BulkheadFullError. In-process, as in Nest.
+ * `queueTimeout`), the rest are rejected with BulkheadFullError. In-process.
  */
 export class BulkheadState {
   private active = 0;

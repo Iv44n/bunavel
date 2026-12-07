@@ -1,4 +1,4 @@
-// `generate app` and `generate library`: Nest-style monorepo conversion, workspace libraries,
+// `generate app` and `generate library`: monorepo conversion, workspace libraries,
 // --project, and configs that can't be rewritten safely.
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
@@ -23,7 +23,7 @@ const files = (dir: string) =>
 const g = (...args: string[]) => runCli(['generate', ...args], app);
 
 describe('monorepo', () => {
-  test('generate app converts, Nest-style', async () => {
+  test('generate app converts a standard project into a monorepo', async () => {
     const r = await g('app', 'admin');
     expect(r.code).toBe(0);
     const own = `app${n - 1}`;

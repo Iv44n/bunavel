@@ -196,7 +196,7 @@ describe('db.transaction() guard on bun:sqlite', () => {
   });
 });
 
-describe('Nest parity', () => {
+describe('DrizzleModule registration', () => {
   test('two databases with one name fail boot', async () => {
     await expect(
       boot([

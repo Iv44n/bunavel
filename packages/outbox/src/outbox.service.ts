@@ -10,7 +10,7 @@ import { buildRow } from './utils/build-row';
 import { transactionHandle } from './utils/transaction-handle';
 
 /**
- * The producing side (Nest's `Outbox`): `inject(Outbox)`.
+ * The producing side: `inject(Outbox)`.
  *
  *   await sql.begin(async (tx) => {
  *     await tx`insert into orders ${tx(order)}`;

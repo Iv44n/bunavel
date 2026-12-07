@@ -18,7 +18,7 @@ export type ProviderRecord = {
   scope: Scope;
   /**
    * Only exists inside a request: declared Scope.REQUEST, or found at boot to depend on
-   * something request-scoped (Nest's scope bubbling). Then `chain` says through what.
+   * something request-scoped (scope bubbling). Then `chain` says through what.
    */
   requestBound: boolean;
   chain?: string[];
@@ -137,9 +137,8 @@ export class ModuleRef {
   }
 
   /**
-   * Resolve a token inside a request scope, like Nest's `moduleRef.resolve()`: pass the
-   * same scope to share instances, or a new one for fresh instances. Singletons come back
-   * as is. An ended scope is refused.
+   * Resolve a token inside a request scope: pass the same scope to share instances, or a new
+   * one for fresh instances. Singletons come back as is. An ended scope is refused.
    */
   resolve<T>(token: Token<T>, scope: RequestScope): T {
     if (!(scope instanceof RequestScope)) {

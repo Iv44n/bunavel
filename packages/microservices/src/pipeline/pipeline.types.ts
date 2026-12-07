@@ -9,7 +9,7 @@ export type RpcExceptionFilter = ExceptionFilter<never, RpcContext>;
 
 /**
  * What a handler produced: a value to reply with (maybe an async iterable), or an error to
- * send. `internal` marks an error no filter handled that isn't an RpcException (Nest's
+ * send. `internal` marks an error no filter handled that isn't an RpcException (an
  * "internal error": replied as Internal server error, or an event handler that failed so).
  * `rejected` marks an error (handled by a filter or not) raised before the handler method
  * ran: a guard denied the message, its payload failed validation, an interceptor threw.

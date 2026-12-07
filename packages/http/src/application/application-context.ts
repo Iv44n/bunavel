@@ -10,9 +10,9 @@ const NO_HOST: ContextHost = { prepare: () => {}, stop: () => undefined };
 const REPEAT_SIGNAL_WINDOW_MS = 1500;
 
 /**
- * The application without HTTP (Nest's NestApplicationContext): provider lookup, init()
- * and the shutdown sequence. Application extends it and plugs route compilation and the
- * server into init() and close() through a ContextHost.
+ * The application without HTTP: provider lookup, init() and the shutdown sequence. Application
+ * extends it and plugs route compilation and the server into init() and close() through a
+ * ContextHost.
  */
 export class ApplicationContext {
   /** How long close() waits for in-flight requests before forcing connections shut. */
@@ -42,10 +42,10 @@ export class ApplicationContext {
   }
 
   /**
-   * Resolve a provider inside a request scope (Nest's `moduleRef.resolve()`), e.g. a
-   * request-scoped service in a test: `app.resolve(Svc, new RequestScope(fakeRequest))`.
-   * Pass the same scope to share instances; end it with `scope.end()` to run
-   * onRequestDestroy hooks (an ended scope can't resolve anything more).
+   * Resolve a provider inside a request scope, e.g. a request-scoped service in a test:
+   * `app.resolve(Svc, new RequestScope(fakeRequest))`. Pass the same scope to share instances;
+   * end it with `scope.end()` to run onRequestDestroy hooks (an ended scope can't resolve
+   * anything more).
    */
   resolve<T>(token: Token<T>, scope: RequestScope): T {
     return this.root.resolve(token, scope);
@@ -120,11 +120,10 @@ export class ApplicationContext {
   }
 
   /**
-   * SHUTDOWN_SIGNAL aborts, beforeShutdown (all at once), then Nest's order: onModuleDestroy →
-   * beforeApplicationShutdown → stop the server → onApplicationShutdown. Those phases run
-   * in reverse construction order (dependents before dependencies), and a throwing hook
-   * never skips the rest.
-   * Work that needs open connections (draining jobs) belongs in
+   * SHUTDOWN_SIGNAL aborts, beforeShutdown (all at once), then onModuleDestroy →
+   * beforeApplicationShutdown → stop the server → onApplicationShutdown. Those phases run in
+   * reverse construction order (dependents before dependencies), and a throwing hook never
+   * skips the rest. Work that needs open connections (draining jobs) belongs in
    * beforeApplicationShutdown; closing connections belongs in onApplicationShutdown.
    */
   private async shutdown(signal?: string): Promise<void> {

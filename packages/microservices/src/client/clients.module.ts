@@ -26,8 +26,8 @@ export function clientToken(name: string | InjectionToken<ClientProxy>): Token<C
 }
 
 /**
- * The client registered under `name` (Nest's `@Inject('MATH_SERVICE') client: ClientProxy`).
- * Call it in a field initializer or constructor, like `inject()`.
+ * Returns the client registered under `name`. Call it in a field initializer or constructor,
+ * like `inject()`.
  *
  *   private readonly math = injectClient('MATH_SERVICE');
  */
@@ -43,7 +43,7 @@ class ClientsResolver {
 }
 
 export interface ClientsModuleOptions {
-  /** Make the clients injectable everywhere. Default false (Nest's `isGlobal`). */
+  /** Make the clients injectable everywhere. Default false. */
   isGlobal?: boolean;
 }
 

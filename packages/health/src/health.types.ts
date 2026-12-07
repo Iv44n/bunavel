@@ -13,15 +13,15 @@ export type HealthIndicatorResult = Record<string, HealthIndicatorDetails>;
 export type HealthData = Record<string, unknown>;
 
 /**
- * A Terminus-style indicator function: resolves to `{ [name]: { status, ...data } }`.
- * One that throws is reported down under its function name (or `check<index>`).
+ * An indicator function: resolves to `{ [name]: { status, ...data } }`. One that throws is
+ * reported down under its function name (or `check<index>`).
  */
 export type HealthIndicatorFunction = () => HealthIndicatorResult | Promise<HealthIndicatorResult>;
 
 /** What `HealthCheckService.check()` and `forRoot({ checks })` take. */
 export type HealthCheck = HealthIndicator | HealthIndicatorFunction;
 
-/** A byte count, or a string like `'150mb'` / `'1.5GB'` (binary units, like Terminus). */
+/** A byte count, or a string like `'150mb'` / `'1.5GB'` (binary units). */
 export type ByteSize =
   | number
   | `${number}${'b' | 'kb' | 'mb' | 'gb' | 'tb' | 'B' | 'KB' | 'MB' | 'GB' | 'TB'}`;

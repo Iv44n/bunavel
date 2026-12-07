@@ -2,8 +2,8 @@ import type { AmqpChannel, AmqpMessage } from '../transports/rmq/rmq-package';
 import type { RmqSettlements } from '../transports/rmq/rmq-settlements';
 
 /**
- * The RMQ transport's context (Nest's `RmqContext`): the delivery, the amqplib channel it
- * came on and its pattern. With `noAck: false`, acknowledge the message yourself, as in Nest:
+ * The RMQ transport's context: the delivery, the amqplib channel it came on and its
+ * pattern. With `noAck: false`, acknowledge the message yourself:
  *
  *   @MessagePattern('order.create')
  *   create(order: Order, ctx: RmqContext) {
@@ -34,7 +34,7 @@ export class RmqContext {
     return this.args[2];
   }
 
-  /** The message's string headers (Nest's `getMetadata()`); others are on `getMessage()`. */
+  /** The message's string headers; others are on `getMessage()`. */
   getMetadata(): Record<string, string> | undefined {
     const headers = this.args[0].properties.headers;
     if (typeof headers !== 'object' || headers === null) return undefined;

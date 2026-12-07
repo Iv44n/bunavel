@@ -51,11 +51,11 @@ export const queueOf = (options: RmqTransportOptions): string => options.queue ?
 export const exchangeOf = (options: RmqTransportOptions): string =>
   options.exchange ?? queueOf(options);
 
-/** Nest's `noAssert`: the top-level option, else `queueOptions.noAssert`. */
+/** `noAssert`: the top-level option, else `queueOptions.noAssert`. */
 export const noAssertOf = (options: RmqTransportOptions): boolean =>
   options.noAssert ?? options.queueOptions?.noAssert ?? false;
 
-/** A value that isn't a number (NaN from an unset env var) gets the default, as in Nest. */
+/** A value that isn't a number (NaN from an unset env var) gets the default. */
 export function maxMessageSizeOf(options: RmqTransportOptions): number {
   const size = options.maxMessageSize;
   return size == null || Number.isNaN(size) ? RMQ_DEFAULT_MAX_MESSAGE_SIZE : size;
@@ -65,7 +65,7 @@ export function maxMessageSizeOf(options: RmqTransportOptions): number {
 export const isTooLong = (value: unknown): boolean =>
   typeof value === 'string' && Buffer.byteLength(value) > RMQ_MAX_SHORT_STRING_LENGTH;
 
-/** A body as Nest reads it: JSON, else the text. */
+/** A body as JSON, else the text. */
 export function parseContent(content: Buffer): unknown {
   const text = content.toString();
   try {
@@ -75,11 +75,11 @@ export function parseContent(content: Buffer): unknown {
   }
 }
 
-/** Nest's MaxPacketLengthExceededException text. */
+/** The text @nestjs/microservices sends for a packet that is too long. */
 export const packetTooLong = (length: number): string =>
   `The packet length (${length}) exceeds the maximum allowed length`;
 
-/** Nest's MaxRmqShortStringLengthExceededException text. */
+/** The text @nestjs/microservices sends for an AMQP short string that is too long. */
 export const shortStringTooLong = (field: string, length: number): string =>
   `The RMQ ${field} length (${length} bytes) exceeds the maximum allowed ${RMQ_MAX_SHORT_STRING_LENGTH} bytes`;
 
@@ -96,7 +96,7 @@ const SHORT_STRINGS = [
   'appId',
 ];
 
-/** amqplib only throws on a longer short string deep inside the publish (Nest checks first). */
+/** amqplib only throws on a longer short string deep inside the publish, so check first. */
 export function assertShortStrings(options: PublishOptions, routingKey: string | undefined): void {
   const check = (field: string, value: unknown) => {
     if (isTooLong(value))

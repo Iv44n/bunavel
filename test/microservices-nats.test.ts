@@ -147,7 +147,7 @@ describe.skipIf(!NATS_URL)('NATS transport', () => {
     expect(events).toEqual([{ n: 1 }]);
   });
 
-  test('a request is a Nest packet on the subject, answered on its reply subject', async () => {
+  test('a request is a packet on the subject, answered on its reply subject', async () => {
     await startNats();
     const nc = await raw();
     const reply = await nc.request(
@@ -163,7 +163,7 @@ describe.skipIf(!NATS_URL)('NATS transport', () => {
     // A message another system published (no pattern, no data) is an event with it as data.
     events.length = 0;
     nc.publish(p('event'), JSON.stringify({ from: 'elsewhere' }));
-    // A Nest reply that strays onto a handler's subject is skipped, not run as an event.
+    // A reply packet that strays onto a handler's subject is skipped, not run as an event.
     nc.publish(p('event'), JSON.stringify({ id: 'x', response: 1, isDisposed: true }));
     await until(() => events.length === 1);
     await Bun.sleep(50);

@@ -7,10 +7,10 @@ import type { SseOptions, SseSource } from '../sse/sse.interface';
 import type { RouteDef } from './route.decorators';
 
 /**
- * A GET route streaming Server-Sent Events (Nest's `@Sse()`). The handler returns an async
- * generator (or any iterable, or a promise of one); each value becomes an event: strings and
- * JSON as `data:`, objects with a `data` key as full messages (`event`, `id`, `retry`).
- * Guards, interceptors and middleware run as on any route, before the stream starts.
+ * A GET route streaming Server-Sent Events. The handler returns an async generator (or any
+ * iterable, or a promise of one); each value becomes an event: strings and JSON as `data:`,
+ * objects with a `data` key as full messages (`event`, `id`, `retry`). Guards, interceptors
+ * and middleware run as on any route, before the stream starts.
  *
  *   @Sse('/ticks', { keepAlive: 15_000 })
  *   async *ticks(ctx: Ctx<'/ticks'>) {

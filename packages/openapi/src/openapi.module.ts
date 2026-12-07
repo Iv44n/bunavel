@@ -10,8 +10,8 @@ import { checkPath } from './utils/check-path.util';
 import { getOnly } from './utils/get-only.util';
 
 /**
- * Nest's `SwaggerModule`, for bunavel: build an OpenAPI 3.1 document from the routes, and
- * serve it with an optional docs page.
+ * Builds an OpenAPI 3.1 document from the routes and serves it, with an optional docs
+ * page.
  *
  *   OpenApiModule.setup(app, { info: { title: 'Cats', version: '1.0.0' } }); // /openapi.json + /docs
  *   const doc = OpenApiModule.createDocument(app, { info });                  // write it to a file

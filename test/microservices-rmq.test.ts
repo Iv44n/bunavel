@@ -138,7 +138,7 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
     expect(all).toEqual(Array.from({ length: 200 }, (_, i) => i + 1));
   });
 
-  test('on the wire: Nest packets, replyTo and correlationId, RmqContext, RmqRecord', async () => {
+  test('on the wire: packets, replyTo and correlationId, RmqContext, RmqRecord', async () => {
     const queue = uniqueQueue('wire');
     await startRmq(MathModule, { queue, queueOptions: { autoDelete: true } });
     const { channel } = await rawAmqp();

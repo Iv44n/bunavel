@@ -8,9 +8,8 @@ import { createRecord, ModuleRef, type ProviderRecord } from './module-ref';
 import type { TestingOverrides } from './testing-overrides';
 
 /**
- * Reads @Module() metadata into ModuleRefs (Nest's DependenciesScanner): imports, providers
- * (after testing overrides), controllers and exports. Each module is scanned once, however
- * many modules import it.
+ * Reads @Module() metadata into ModuleRefs: imports, providers (after testing overrides),
+ * controllers and exports. Each module is scanned once, however many modules import it.
  */
 export class DependenciesScanner {
   private readonly byKey = new Map<Class | DynamicModule, ModuleRef>();

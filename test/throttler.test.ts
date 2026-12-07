@@ -325,7 +325,7 @@ describe('ThrottlerGuard (memory store)', () => {
     expect((await app.handle('/a', { headers: { 'x-user': 'u1' } })).status).toBe(429);
   });
 
-  test('subclassing ThrottlerGuard overrides getTracker and generateKey (Nest style)', async () => {
+  test('subclassing ThrottlerGuard overrides getTracker and generateKey', async () => {
     const keys: string[] = [];
     class KeyedGuard extends ThrottlerGuard {
       protected override getTracker(ctx: Context) {

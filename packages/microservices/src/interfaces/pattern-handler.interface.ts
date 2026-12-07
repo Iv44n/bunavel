@@ -5,7 +5,7 @@ import type { Transport } from '../microservices.constants';
 export interface PatternOptions {
   /** Validate (and parse) the payload with a Standard Schema (zod, valibot...) before the handler runs. */
   schema?: StandardSchemaV1;
-  /** Only on servers of this transport (Nest's second argument). Default: every server. */
+  /** Only on servers of this transport. Default: every server. */
   transport?: Transport;
 }
 

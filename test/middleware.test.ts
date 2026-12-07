@@ -1066,7 +1066,7 @@ describe('module middleware', () => {
       });
     });
 
-    test("like Nest, an excluded ':param' takes a whole segment, encoded slash included", async () => {
+    test("an excluded ':param' takes a whole segment, encoded slash included", async () => {
       @Controller('/store')
       class Store {
         @Get('/:bucket/:key')
@@ -1119,7 +1119,7 @@ describe('module middleware', () => {
       expect(params.to).toBe('LAX-SFO');
     });
 
-    test("'*name' controller wildcards (the Nest 11 / Express 5 spelling) are allowed", async () => {
+    test("'*name' controller wildcards (the path-to-regexp 8 / Express 5 spelling) are allowed", async () => {
       @Controller('/files')
       class Files {
         @Get('/*path')

@@ -11,8 +11,8 @@ import { resolveOptions } from './utils/resolve-options.util';
 const exports = [THROTTLER_OPTIONS, ThrottlerStorage, ThrottlerGuard];
 
 /**
- * Rate limiting, as in @nestjs/throttler. Global: ThrottlerGuard, the store and the options
- * are injectable everywhere. Turn it on with `app.useGlobalGuards(ThrottlerGuard)`.
+ * Rate limiting with named limits. Global: ThrottlerGuard, the store and the options are
+ * injectable everywhere. Turn it on with `app.useGlobalGuards(ThrottlerGuard)`.
  *
  *   ThrottlerModule.forRoot([
  *     { name: 'short', ttl: seconds(1), limit: 3 },

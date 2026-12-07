@@ -18,8 +18,8 @@ import { within } from './utils/within.util';
 
 /**
  * Owns every Queue, Worker, QueueEvents and FlowProducer QueueModule creates, and their
- * connections. `register()` (Nest's `BullRegistrar.register()`) starts processors,
- * listeners and schedulers; it runs at bootstrap unless `manualRegistration` is set.
+ * connections. `register()` starts processors, listeners and schedulers; it runs at bootstrap
+ * unless `manualRegistration` is set.
  */
 export class QueueRegistry {
   private readonly moduleRef = inject(ModuleRef);
@@ -139,7 +139,7 @@ export class QueueRegistry {
     } = options;
     const existing = this.state.queues.get(name);
     if (existing) {
-      // Registered by several modules (as Nest users do): one Queue, if the registrations agree.
+      // Registered by several modules: one Queue, if the registrations agree.
       if (existing.config !== config || existing.prefix !== prefix)
         throw new Error(
           `QueueModule.registerQueue(): queue "${name}" is registered twice with different configs or prefixes`,

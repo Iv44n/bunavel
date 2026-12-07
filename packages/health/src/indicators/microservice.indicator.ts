@@ -14,9 +14,8 @@ export interface MicroserviceCheckOptions extends IndicatorOptions {
 }
 
 /**
- * Connects to a microservice (Nest's `MicroserviceHealthIndicator.pingCheck`): through a
- * `ClientsModule` client, or with a client of its own that is closed after each check.
- * Default name: `microservice`, or `microservice:<client>`.
+ * Connects to a microservice: through a `ClientsModule` client, or with a client of its own
+ * that is closed after each check. Default name: `microservice`, or `microservice:<client>`.
  */
 export function microserviceCheck(options: MicroserviceCheckOptions): HealthIndicator {
   const { client: clientName, transport } = options;

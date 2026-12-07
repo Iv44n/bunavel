@@ -30,10 +30,10 @@ const noReply: ReplyFn = () => {};
 const FLUSH_EVERY = 1024 * 1024;
 
 /**
- * The NATS transport's server, as Nest's ServerNats: subscribes to each pattern as a subject
- * (in the `queue` group, if given; wildcards work) and answers a request on the reply
- * subject it names, one JSON packet per NATS message. A message without a reply subject is
- * an event; a reply that strays onto a handler's subject is skipped.
+ * The NATS transport's server: subscribes to each pattern as a subject (in the `queue` group,
+ * if given; wildcards work) and answers a request on the reply subject it names, one JSON
+ * packet per NATS message. A message without a reply subject is an event; a reply that strays
+ * onto a handler's subject is skipped.
  *
  * nats.js buffers what is published without limit, so once about 1 MiB of replies went out
  * since the last flush, the next reply waits for a flush (shared by every reply): a streamed
@@ -119,7 +119,7 @@ export class NatsServerTransport implements ServerTransport {
     } catch {
       return this.logger.warn(`NATS: dropped a message that is not JSON on "${msg.subject}"`);
     }
-    // A reply of a Nest server published on a subject a handler listens to.
+    // A reply packet published on a subject a handler listens to.
     if (isNestReply(value)) return;
     let packet = toRequest(value, route);
     if (packet.id !== undefined && this.options.queue === undefined) {
@@ -128,7 +128,7 @@ export class NatsServerTransport implements ServerTransport {
       // has a message handler of its own is answered by it alone, not again by a wildcard.
       if (route !== msg.subject && this.routes.has(msg.subject) && answers(msg.subject)) return;
       // An event handler gets a request another subscription's message handler answers as
-      // an event (Nest's isAnsweredByMessageHandler).
+      // an event.
       if (
         !answers(route) &&
         [...this.routes].some((r) => r !== route && answers(r) && matchSubject(r, msg.subject))

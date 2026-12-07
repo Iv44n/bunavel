@@ -51,9 +51,9 @@ export interface TransactionHostOptions {
 }
 
 /**
- * Carries a database's transaction through async calls (AsyncLocalStorage), like
- * `@nestjs-cls/transactional`'s `TransactionHost`. Inside `withTransaction()` or a
- * `@Transactional()` method, `host.tx` is the transaction; anywhere else it is the database.
+ * Carries a database's transaction through async calls (AsyncLocalStorage). Inside
+ * `withTransaction()` or a `@Transactional()` method, `host.tx` is the transaction; anywhere
+ * else it is the database.
  *
  *   class Orders {
  *     private readonly host = inject(getTransactionHostToken<Db>());

@@ -1,9 +1,9 @@
 /**
- * Drops a peer that holds a frame half-sent, as Nest's JsonSocket does: one that stays silent
- * mid-frame for `idle` ms (`incompleteMessageTimeout`), or whose frame isn't complete
- * `deadline` ms after it began however steadily it trickles in (`messageReceiveTimeout`).
- * While reading is paused for backpressure the peer isn't held to either. One lazy timer per
- * connection, armed only while a frame is incomplete and re-armed when it fires early.
+ * Drops a peer that holds a frame half-sent: one that stays silent mid-frame for `idle` ms
+ * (`incompleteMessageTimeout`), or whose frame isn't complete `deadline` ms after it began
+ * however steadily it trickles in (`messageReceiveTimeout`). While reading is paused for
+ * backpressure the peer isn't held to either. One lazy timer per connection, armed only while
+ * a frame is incomplete and re-armed when it fires early.
  */
 export class FrameWatch {
   private timer: ReturnType<typeof setTimeout> | undefined;

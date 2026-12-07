@@ -9,7 +9,7 @@ export interface ReplySink<T> {
 export type StartRequest<T> = (sink: ReplySink<T>) => () => void;
 
 /**
- * What `ClientProxy.send()` returns, in place of Nest's Observable: await it for the reply
+ * What `ClientProxy.send()` returns, in place of an Observable: await it for the reply
  * (the last value, once the server says it's done), or iterate it for each value of a
  * streamed reply. Like an Observable it is cold: nothing is sent until it is awaited or
  * iterated, and awaiting it again doesn't send again. It can be awaited or iterated, not

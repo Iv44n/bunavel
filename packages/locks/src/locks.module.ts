@@ -9,7 +9,7 @@ import { LOCKS_OPTIONS } from './locks.constants';
 import { resolveOptions } from './utils/resolve-options';
 
 /**
- * Distributed locks, as in `@nestjs/locks`, with built-in stores:
+ * Distributed locks, with built-in stores:
  *
  *   LocksModule.forRoot({ store: postgresLockStore() }),   // or redisLockStore()
  *

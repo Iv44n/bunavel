@@ -11,7 +11,7 @@ export interface RmqUrl {
   vhost?: string;
 }
 
-/** amqp-connection-manager's options (Nest's `socketOptions`). */
+/** amqp-connection-manager's options (`socketOptions`). */
 export interface RmqSocketOptions {
   /** Default 5. */
   heartbeatIntervalInSeconds?: number;
@@ -35,14 +35,14 @@ export interface RmqQueueOptions {
   deadLetterRoutingKey?: string;
   maxLength?: number;
   maxPriority?: number;
-  /** Don't assert the queue (Nest reads it here as well as at the top level). */
+  /** Don't assert the queue (read here as well as at the top level). */
   noAssert?: boolean;
   [key: string]: unknown;
 }
 
 /**
- * The RabbitMQ transport's options, as Nest's `RmqOptions['options']` (client and server
- * share them; each ignores those of the other side).
+ * The RabbitMQ transport's options (client and server share them; each ignores those of
+ * the other side).
  */
 export interface RmqTransportOptions {
   /** Brokers to try, in order. Default: RMQ_URL, else `amqp://localhost`. */

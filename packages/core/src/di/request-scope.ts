@@ -2,9 +2,9 @@ import type { OnRequestDestroy } from '../interfaces/on-request-destroy.interfac
 import { runDestroy } from '../utils/run-destroy';
 
 /**
- * One request's provider instances (Nest's `ContextId`). The HTTP layer creates one per
- * request on routes that need it; create your own to resolve request-scoped providers
- * outside a request (tests, jobs): `moduleRef.resolve(Token, new RequestScope(fakeRequest))`.
+ * One request's provider instances. The HTTP layer creates one per request on routes that need
+ * it; create your own to resolve request-scoped providers outside a request (tests, jobs):
+ * `moduleRef.resolve(Token, new RequestScope(fakeRequest))`.
  */
 export class RequestScope {
   /** @internal Keyed by provider record. */

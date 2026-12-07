@@ -24,7 +24,7 @@ import { pathnameOf } from '../utils/pathname-of';
 import type { ApplicationConfig } from './application-config';
 import type { MiddlewarePlan, ResolvedGroup } from './application.types';
 
-/** Decides which middleware runs on each route (Nest's MiddlewareResolver). */
+/** Decides which middleware runs on each route. */
 export class MiddlewareResolver {
   /** Resolved at compile time: app.use() middleware, then every module's configure() groups. */
   private middleware: MiddlewarePlan = { global: [], groups: [], pathTargeted: false };

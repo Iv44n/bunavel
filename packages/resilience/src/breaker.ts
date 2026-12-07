@@ -102,7 +102,7 @@ type Entry = {
 
 /**
  * In-process breaker state: synchronous, no timers (an open breaker turns half-open on the
- * first call after `openDuration`). Each process keeps its own, as in Nest.
+ * first call after `openDuration`). Each process keeps its own.
  */
 export class MemoryCircuitBreakerStore implements CircuitBreakerStore {
   private readonly entries = new Map<string, Entry>();

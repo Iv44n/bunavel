@@ -47,7 +47,7 @@ function _typeChecks(health: HealthCheckService) {
   const checks: HealthCheck[] = [
     indicator,
     up('a'),
-    async () => ({ terminus: { status: 'up' as const } }),
+    async () => ({ upstream: { status: 'up' as const } }),
     memoryCheck({ heapUsed: '150mb', rss: 1024 }),
     diskCheck({ thresholdPercent: 0.9 }),
     httpCheck('https://example.com', { expectStatus: [200, 204] }),
@@ -139,7 +139,7 @@ describe('HealthModule endpoints', () => {
   });
 });
 
-describe('HealthCheckService (custom endpoints, like @HealthCheck())', () => {
+describe('HealthCheckService (custom endpoints)', () => {
   test('check() in a controller; respond() gives 200/503', async () => {
     @Controller('/status')
     class StatusController {
@@ -166,7 +166,7 @@ describe('HealthCheckService (custom endpoints, like @HealthCheck())', () => {
     await app.close();
   });
 
-  test('Terminus-style indicator functions', async () => {
+  test('indicator functions', async () => {
     const app = await boot();
     const health = app.get(HealthCheckService);
     const result = await health.check([
@@ -224,7 +224,7 @@ describe('HealthCheckService (custom endpoints, like @HealthCheck())', () => {
     const app = await boot();
     const health = app.get(HealthCheckService);
     await expect(health.check([up('a'), up('a')])).rejects.toThrow('two checks are named "a"');
-    // A Terminus-style function's keys are only known after it runs: a clash is a down entry.
+    // An indicator function's keys are only known after it runs: a clash is a down entry.
     const result = await health.check([
       up('a'),
       () => ({ a: { status: 'up' } }),

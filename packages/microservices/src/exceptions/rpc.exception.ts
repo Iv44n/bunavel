@@ -1,7 +1,7 @@
 /**
- * An error to send to the client (Nest's `RpcException`). A string is sent as
- * `{ status: 'error', message }`, an object as it is. Any other error a handler throws is
- * logged and sent as `{ status: 'error', message: 'Internal server error' }`.
+ * An error to send to the client. A string is sent as `{ status: 'error', message }`, an
+ * object as it is. Any other error a handler throws is logged and sent as
+ * `{ status: 'error', message: 'Internal server error' }`.
  *
  * `ClientProxy.send()` rejects with one too, holding what the server sent: `getError()`.
  */

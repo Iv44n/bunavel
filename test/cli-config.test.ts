@@ -38,7 +38,7 @@ describe('loadConfig', () => {
     expect(resolveProject(loaded).entryPath).toBe(join(dir, 'app', 'server.ts'));
   });
 
-  test('bunavel.json, for Nest familiarity; Nest type "application" means app', async () => {
+  test('bunavel.json; type "application" means app', async () => {
     const dir = project({
       'bunavel.json': JSON.stringify({
         monorepo: true,

@@ -4,9 +4,9 @@ import { WORKER_EVENTS } from '../queue.constants';
 import { addDef } from '../utils/add-def.util';
 
 /**
- * Listen to this processor's BullMQ Worker events (Nest's `@OnWorkerEvent()`): `'completed'`,
- * `'failed'`, `'progress'`, `'active'`, `'stalled'`, `'error'`... The method's parameters are
- * checked against BullMQ's `WorkerListener`. Needs a singleton processor.
+ * Listen to this processor's BullMQ Worker events: `'completed'`, `'failed'`, `'progress'`,
+ * `'active'`, `'stalled'`, `'error'`... The method's parameters are checked against BullMQ's
+ * `WorkerListener`. Needs a singleton processor.
  */
 export function OnWorkerEvent<E extends keyof WorkerListener>(event: E) {
   return <This>(

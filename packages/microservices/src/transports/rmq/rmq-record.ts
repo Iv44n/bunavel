@@ -1,7 +1,7 @@
 /**
- * A payload with per-message AMQP options (Nest's `RmqRecord`): `headers`, `priority`,
- * `persistent`, `expiration`... Send it as `data` from a client, or return it from a handler
- * to set the reply's options.
+ * A payload with per-message AMQP options: `headers`, `priority`, `persistent`,
+ * `expiration`... Send it as `data` from a client, or return it from a handler to set the
+ * reply's options.
  *
  *   client.send('report', new RmqRecordBuilder(input).setOptions({ priority: 3 }).build());
  */
@@ -12,7 +12,7 @@ export class RmqRecord<T = unknown> {
   ) {}
 }
 
-/** Builds an RmqRecord (Nest's `RmqRecordBuilder`). */
+/** Builds an RmqRecord. */
 export class RmqRecordBuilder<T = unknown> {
   private options: Record<string, unknown> | undefined;
 

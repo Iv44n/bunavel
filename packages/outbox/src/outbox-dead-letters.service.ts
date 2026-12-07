@@ -12,9 +12,9 @@ import type { OutboxRow } from './interfaces/outbox-dialect.interface';
 import { toDeadLetter } from './utils/rows';
 
 /**
- * Dead-lettered messages (Nest's `OutboxDeadLetters`): `inject(OutboxDeadLetters)`. They
- * stay in the message table with status `dead` until requeued or purged. A requeued
- * message keeps its id, so inboxes skip consumers that already handled it.
+ * Dead-lettered messages: `inject(OutboxDeadLetters)`. They stay in the message table with
+ * status `dead` until requeued or purged. A requeued message keeps its id, so inboxes skip
+ * consumers that already handled it.
  */
 export class OutboxDeadLetters {
   private readonly store = inject(OutboxStore);

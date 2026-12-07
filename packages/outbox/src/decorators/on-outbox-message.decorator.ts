@@ -9,11 +9,11 @@ import { HANDLERS, MAX_NAME_LENGTH } from '../outbox.constants';
 type Handler<This, P> = (this: This, payload: P, context: OutboxHandlerContext<P>) => unknown;
 
 /**
- * Handle outbox messages of `topic` in this process (Nest's `@OnOutboxMessage()`), on a
- * singleton provider method. The relay routes a message to the built-in `local` publisher
- * when a handler has its topic; every handler of the topic runs, concurrently. If any
- * throws, the message is retried, and handlers that already succeeded are skipped then (by
- * their inbox, keyed by `consumer`). The method gets `(payload, context)`.
+ * Handle outbox messages of `topic` in this process, on a singleton provider method. The relay
+ * routes a message to the built-in `local` publisher when a handler has its topic; every
+ * handler of the topic runs, concurrently. If any throws, the message is retried, and handlers
+ * that already succeeded are skipped then (by their inbox, keyed by `consumer`). The method
+ * gets `(payload, context)`.
  */
 export function OnOutboxMessage<P = unknown>(topic: string, options: OnOutboxMessageOptions) {
   if (typeof topic !== 'string' || topic === '')

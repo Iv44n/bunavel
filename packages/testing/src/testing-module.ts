@@ -37,7 +37,10 @@ export class TestingModule extends Application {
     }
   }
 
-  /** Nest's `moduleRef.createNestApplication()`: the testing module already is the app. */
+  /**
+   * Returns this, so test setups that call it keep working: the testing module already is the
+   * app.
+   */
   createNestApplication(): this {
     return this;
   }

@@ -8,7 +8,7 @@ import { OUTBOX_EXPORTS, outboxProviders } from './outbox.providers';
 import { resolveOptions } from './utils/resolve-options';
 
 /**
- * The transactional outbox, as in `@nestjs/outbox`, on Bun.sql:
+ * The transactional outbox, on Bun.sql:
  *
  *   OutboxModule.forRoot({ publishers: { jobs: queuePublisher({ queue: 'jobs' }) } }),
  *

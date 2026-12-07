@@ -15,7 +15,7 @@ import type { Interceptor } from './interfaces/interceptor.interface';
 import type { MiddlewareFunction } from './middleware/middleware.interface';
 
 /**
- * The current request's `Context`, for request-scoped providers (Nest's `REQUEST`):
+ * The current request's `Context`, for request-scoped providers:
  *
  *   @Injectable({ scope: Scope.REQUEST })
  *   class Tenant { readonly id = inject(REQUEST).headers.get('x-tenant'); }

@@ -8,7 +8,7 @@ import { formatBytes, parseBytes } from '../utils/sizes';
 export interface DiskCheckOptions extends IndicatorOptions {
   /** A path on the filesystem to check. Default `'/'`. */
   path?: string;
-  /** Down when more than this fraction is used: `0.9` = 90% (Terminus's `thresholdPercent`). */
+  /** Down when more than this fraction is used: `0.9` = 90%. */
   thresholdPercent?: number;
   /** Down when less than this is free to unprivileged users (bytes, or `'5gb'`). */
   minFree?: ByteSize;

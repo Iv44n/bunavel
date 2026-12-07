@@ -9,7 +9,7 @@ export interface DispatchResult {
   handled: boolean;
   /**
    * A handler failed with an error no filter handled that isn't an RpcException (replied as
-   * Internal server error), as Nest's `nackOnInternalError` reads it.
+   * Internal server error); the RMQ transport's `nackOnInternalError` reads it.
    */
   internalError: boolean;
   /**
@@ -75,7 +75,7 @@ export interface ReplyHandler {
   fail(error: Error): void;
 }
 
-/** A request on the wire: the pattern is already serialized (Nest sends it as a string). */
+/** A request on the wire: the pattern is already serialized (it is sent as a string). */
 export interface OutgoingRequest {
   pattern: string;
   data: unknown;

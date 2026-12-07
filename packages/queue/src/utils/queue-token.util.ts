@@ -8,9 +8,8 @@ import { queueNameOf } from './queue-name-of.util';
 const queueTokens = new Map<string, InjectionToken<unknown>>();
 
 /**
- * Injection token of a registered queue (Nest's `getQueueToken()`):
- * `inject(queueToken('audio'))` gives the BullMQ `Queue`; with a definition,
- * `inject(queueToken(AudioQueue))` gives it as a `TypedQueue`.
+ * Injection token of a registered queue: `inject(queueToken('audio'))` gives the BullMQ
+ * `Queue`; with a definition, `inject(queueToken(AudioQueue))` gives it as a `TypedQueue`.
  */
 export function queueToken<J extends JobSchemas>(
   queue: QueueDefinition<string, J>,

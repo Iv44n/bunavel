@@ -8,9 +8,9 @@ import { transactionHandle } from './utils/transaction-handle';
 import { toMs } from './utils/to-ms';
 
 /**
- * The receiving side (Nest's `OutboxInbox`): an idempotent consumer records each message
- * id it processed, per consumer name, and skips ids it has seen. `inject(OutboxInbox)` in
- * the service that consumes messages (a BullMQ processor, an Inngest function, a listener).
+ * The receiving side: an idempotent consumer records each message id it processed, per
+ * consumer name, and skips ids it has seen. `inject(OutboxInbox)` in the service that consumes
+ * messages (a BullMQ processor, an Inngest function, a listener).
  */
 export class OutboxInbox {
   private readonly store = inject(OutboxStore);

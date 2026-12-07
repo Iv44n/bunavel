@@ -1,7 +1,7 @@
 {
   "name": "bunavel",
   "version": "0.0.1",
-  "description": "A NestJS-style framework built on Bun primitives.",
+  "description": "A decorator, module and DI framework built on Bun primitives.",
   "license": "MIT",
   "bin": {
     "bunavel": "./src/bin.ts"

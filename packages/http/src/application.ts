@@ -139,13 +139,13 @@ export class Application extends ApplicationContext {
   }
 
   /**
-   * Serve a directory's files under a URL prefix (Nest's `app.useStaticAssets()`): GET and
-   * HEAD, Content-Type from the extension, a weak ETag and Last-Modified with 304s, Range requests,
-   * `index.html` for directories. Non-canonical paths ('..', '%2F'), dotfiles and symlinks
-   * out of `dir` are refused. Middleware runs as on any route; guards and filters don't.
-   * Routes and controllers take precedence; with the default root prefix, files are served
-   * for GETs no route claims, before the 404. Where no middleware applies, Bun serves the
-   * files itself (see StaticAssetsOptions.native and .middleware).
+   * Serve a directory's files under a URL prefix: GET and HEAD, Content-Type from the
+   * extension, a weak ETag and Last-Modified with 304s, Range requests, `index.html` for
+   * directories. Non-canonical paths ('..', '%2F'), dotfiles and symlinks out of `dir` are
+   * refused. Middleware runs as on any route; guards and filters don't. Routes and controllers
+   * take precedence; with the default root prefix, files are served for GETs no route claims,
+   * before the 404. Where no middleware applies, Bun serves the files itself (see
+   * StaticAssetsOptions.native and .middleware).
    *
    *   app.useStaticAssets('./public', { prefix: '/static' });
    */
@@ -214,10 +214,10 @@ export class Application extends ApplicationContext {
   }
 
   /**
-   * Dispatch a request in-process through the exact handlers listen() serves:
-   * same routing rules as Bun.serve, guards, pipes, interceptors, filters, 404s.
-   * No port is opened, so tests are fast and parallel-safe (Nest users: this
-   * replaces supertest). WebSocket upgrades answer 426; use listen() for those.
+   * Dispatch a request in-process through the exact handlers listen() serves: same routing
+   * rules as Bun.serve, guards, pipes, interceptors, filters, 404s. No port is opened, so
+   * tests are fast and parallel-safe, with no supertest. WebSocket upgrades answer 426; use
+   * listen() for those.
    *
    *   const res = await app.handle('/users/1');
    *   const res = await app.handle('/users', { method: 'POST', body: JSON.stringify(dto), headers: { 'content-type': 'application/json' } });

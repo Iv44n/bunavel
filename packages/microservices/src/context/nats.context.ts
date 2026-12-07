@@ -1,6 +1,6 @@
 import type { NatsHeaders } from '../transports/nats/nats-connection';
 
-/** The NATS transport's context (Nest's `NatsContext`): the subject and headers of a message. */
+/** The NATS transport's context: the subject and headers of a message. */
 export class NatsContext {
   constructor(
     private readonly subject: string,

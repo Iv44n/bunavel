@@ -4,7 +4,7 @@ import type { QueueModuleOptions } from './queue-module-options.interface';
 export interface QueueModuleAsyncOptions {
   /** Fixed here, not in the factory: tokens are built before it runs. */
   configKey?: string;
-  /** Modules whose exports the factory needs (Nest's forRootAsync convention). */
+  /** Modules whose exports the factory needs. */
   imports?: ModuleImport[];
   inject?: Token[];
   useFactory: (

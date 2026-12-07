@@ -12,7 +12,7 @@ import { configToken } from './utils/config-token.util';
 import { resolveConfig } from './utils/resolve-config.util';
 
 /**
- * BullMQ queues, workers and job schedulers, as in `@nestjs/bullmq`:
+ * BullMQ queues, workers and job schedulers:
  *
  *   QueueModule.forRoot({ connection: process.env.REDIS_URL }),
  *   QueueModule.registerQueue(AudioQueue),

@@ -10,7 +10,7 @@ import type { DrizzleOptionsFactory } from './interfaces/drizzle-options-factory
 import { validateOptions } from './utils/validate-options';
 
 /**
- * Drizzle ORM, as in `@nestjs/drizzle`, on Bun's drivers:
+ * Drizzle ORM on Bun's drivers:
  *
  *   DrizzleModule.forRoot({ connection: process.env.DATABASE_URL, schema }),
  *   DrizzleModule.forRoot({ sql: 'default', schema }), // share SqlModule's pool
@@ -68,7 +68,10 @@ type OptionsFactory = (
   ...deps: unknown[]
 ) => DrizzleFactoryOptions | Promise<DrizzleFactoryOptions>;
 
-/** Nest's three forRootAsync forms, as one factory plus the providers it needs. */
+/**
+ * The three forRootAsync forms (useFactory, useClass, useExisting), as one factory plus the
+ * providers it needs.
+ */
 function asyncFactory(
   options: DrizzleModuleAsyncOptions,
   where: string,

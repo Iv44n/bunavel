@@ -36,9 +36,9 @@ export const JOB_STATES = [
 ] as const;
 
 /**
- * The current job inside a request-scoped (or transient) processor and its dependencies,
- * like Nest's `JOB_REF`. Each job gets its own scope, so `inject(JOB_REF)` works in any
- * provider built for it, and injecting it makes the provider request-scoped. It is the same
- * token as `REQUEST`, which is the job inside a job's scope.
+ * The current job inside a request-scoped (or transient) processor and its dependencies. Each
+ * job gets its own scope, so `inject(JOB_REF)` works in any provider built for it, and
+ * injecting it makes the provider request-scoped. It is the same token as `REQUEST`, which is
+ * the job inside a job's scope.
  */
 export const JOB_REF = REQUEST as InjectionToken<Job>;

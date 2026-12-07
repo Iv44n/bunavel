@@ -1,6 +1,6 @@
 import type { Socket } from 'bun';
 
-/** The TCP transport's context (Nest's `TcpContext`): the connection a message came over. */
+/** The TCP transport's context: the connection a message came over. */
 export class TcpContext {
   constructor(
     private readonly socket: Socket<unknown>,

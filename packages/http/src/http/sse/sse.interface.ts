@@ -1,13 +1,13 @@
 /**
- * One server-sent event (Nest's `MessageEvent`). A yielded object is read as an event only
- * when it has a `data` key; any other value is the data itself (strings as-is, the rest as JSON).
+ * One server-sent event. A yielded object is read as an event only when it has a `data` key;
+ * any other value is the data itself (strings as-is, the rest as JSON).
  */
 export interface SseMessage {
   /** Strings are sent as-is (one `data:` line per line); anything else as JSON. */
   data?: unknown;
   /** The event name (`event:`): an `EventSource` delivers it to `addEventListener(name)`. */
   event?: string;
-  /** Nest's spelling of `event`. */
+  /** Alias of `event`; `event` wins when both are set. */
   type?: string;
   /** Sent back by a reconnecting `EventSource` as the `Last-Event-ID` header. */
   id?: string | number;

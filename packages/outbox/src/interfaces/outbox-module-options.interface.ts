@@ -99,7 +99,7 @@ export interface OutboxModuleOptions {
 }
 
 export interface OutboxModuleAsyncOptions {
-  /** Modules whose exports the factory needs (Nest's forRootAsync convention). */
+  /** Modules whose exports the factory needs. */
   imports?: ModuleImport[];
   inject?: Token[];
   useFactory: (...deps: never[]) => OutboxModuleOptions | Promise<OutboxModuleOptions>;

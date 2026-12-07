@@ -3,7 +3,7 @@ import type { QueueClient, QueueConnectionOptions } from '../queue.types';
 import type { QueueLogger } from './queue-logger.interface';
 
 interface QueueModuleBaseOptions {
-  /** Name this config (Nest's `forRoot(key, ...)`); queues pick it with `registerQueue({ configKey })`. */
+  /** Name this config; queues pick it with `registerQueue({ configKey })`. */
   configKey?: string;
   /** Redis key prefix. Default `'bull'` (BullMQ's). */
   prefix?: string;
@@ -21,8 +21,8 @@ interface QueueModuleBaseOptions {
   shutdownTimeout?: number;
   /**
    * Don't start processors, listeners and schedulers at bootstrap; call
-   * `inject(QueueRegistry).register()` when ready (Nest's `manualRegistration`). Set on any
-   * config, it applies to the whole app.
+   * `inject(QueueRegistry).register()` when ready. Set on any config, it applies to the whole
+   * app.
    */
   manualRegistration?: boolean;
   logger?: QueueLogger;

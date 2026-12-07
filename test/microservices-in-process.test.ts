@@ -158,7 +158,7 @@ describe('request–reply, events, streams', () => {
 });
 
 describe('errors and pipeline', () => {
-  test('RpcException, unknown errors and guards reply Nest’s shapes', async () => {
+  test('RpcException, unknown errors and guards reply the standard error shapes', async () => {
     const { bus, logs } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
     const rpc = (await caught(client.send('rpc-error', 7))) as RpcException;

@@ -1,7 +1,7 @@
 {
   "name": "@bunavel/testing",
   "version": "0.0.1",
-  "description": "Nest-style testing modules (overrides, auto-mocking, scoped resolve) and a fetch-native request helper for bunavel.",
+  "description": "Testing modules (overrides, auto-mocking, scoped resolve) and a fetch-native request helper for bunavel.",
   "license": "MIT",
   "type": "module",
   "exports": {

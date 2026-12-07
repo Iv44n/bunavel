@@ -4,7 +4,7 @@ import { createClientTransport } from '../transports/create-transport';
 import { ClientProxy } from './client-proxy';
 
 /**
- * A ClientProxy outside DI (Nest's `ClientProxyFactory.create()`): close it yourself.
+ * A ClientProxy outside DI: close it yourself.
  *
  *   const client = createClient({ transport: Transport.TCP, options: { port: 3001 } });
  */

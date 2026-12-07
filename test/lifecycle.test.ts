@@ -368,7 +368,7 @@ describe('second review fixes', () => {
     }
   });
 
-  test('shutdown phases follow Nest: destroy → beforeShutdown → shutdown, across all providers', async () => {
+  test('shutdown phases: destroy → beforeShutdown → shutdown, across all providers', async () => {
     const calls: string[] = [];
     class Conn {
       onApplicationShutdown() {

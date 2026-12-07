@@ -26,7 +26,7 @@ import type { RouteRegistry } from './route-registry';
 
 /**
  * Compiles a controller's routes, and a gateway's upgrade route, with their guards,
- * interceptors, filters and middleware (Nest's RouterExplorer).
+ * interceptors, filters and middleware.
  */
 export class RouterExplorer {
   constructor(

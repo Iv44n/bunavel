@@ -17,7 +17,7 @@ import { sleep } from './utils/sleep';
 import { toMs } from './utils/to-ms';
 
 /**
- * Distributed locks (Nest's `Locks`): `inject(Locks)`.
+ * Distributed locks: `inject(Locks)`.
  *
  *   const lock = await locks.acquire('invoices:export', { wait: '5s' });
  *   if (lock) try { await exportInvoices(lock.fencingToken, lock.signal) } finally { await lock.release() }

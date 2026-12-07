@@ -1,5 +1,5 @@
-// Receive-side limits, odd replies and peers, TLS, Nest 12's pattern limits, and what's
-// missing when `bunavel/microservices` was never loaded.
+// Receive-side limits, odd replies and peers, TLS, pattern limits, and what's missing when
+// `bunavel/microservices` was never loaded.
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -152,7 +152,7 @@ describe('replies and peers', () => {
     ]);
   });
 
-  test('a reply with `err: null` is a success, as Nest reads it', async () => {
+  test('a reply with `err: null` is a success', async () => {
     const decoder = new FrameDecoder(16 * 1024 * 1024);
     const server = Bun.listen({
       hostname: '127.0.0.1',
@@ -278,13 +278,13 @@ describe('TLS', () => {
   });
 });
 
-describe("Nest 12's pattern limits", () => {
+describe('pattern limits', () => {
   const keys = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, 1]));
   let deep: Record<string, unknown> = { leaf: 1 };
   for (let i = 0; i < 6; i++) deep = { d: deep };
 
-  test('a part past a limit becomes the marker Nest 12 puts there', () => {
-    // Expected strings are what Nest 12.6's transformPatternToRoute returns.
+  test('a part past a limit becomes a marker', () => {
+    // Expected strings are what @nestjs/microservices 12.6's transformPatternToRoute returns.
     expect(patternToRoute(keys(20))).toStartWith('{"k0":1,"k1":1,"k10":1');
     expect(patternToRoute(keys(21))).toBe('[TOO_MANY_KEYS]');
     expect(patternToRoute({ a: keys(21) })).toBe('{"a":[TOO_MANY_KEYS]}');

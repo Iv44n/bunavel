@@ -43,7 +43,7 @@ const caught = async (p: PromiseLike<unknown>): Promise<unknown> => {
 };
 
 describe('patterns', () => {
-  test('object patterns route by sorted keys, as Nest builds them', () => {
+  test('object patterns route by sorted keys', () => {
     expect(patternToRoute('sum')).toBe('sum');
     expect(patternToRoute(42)).toBe('42');
     expect(patternToRoute({ role: 'math', cmd: 'sum' })).toBe('{"cmd":"sum","role":"math"}');
@@ -309,7 +309,7 @@ describe('errors', () => {
   @Module({ controllers: [Errors] })
   class ErrorsModule {}
 
-  test('RpcExceptions are sent as Nest sends them; other errors as Internal server error, logged', async () => {
+  test('RpcExceptions are sent as error replies; other errors as Internal server error, logged', async () => {
     const { port, logs } = await startTcp(ErrorsModule);
     const client = tcpClient(port);
     const err = async (pattern: string) =>

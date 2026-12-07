@@ -9,10 +9,10 @@ import { RmqSettlements } from './rmq-settlements';
 import { RMQ_DEFAULT_PREFETCH_COUNT, RMQ_DEFAULT_QUEUE } from './rmq.constants';
 
 /**
- * The RabbitMQ transport's server, on amqplib and amqp-connection-manager as Nest's
- * ServerRMQ: asserts the queue (and, with `wildcards` or an `exchange`, the exchange and its
- * bindings), sets `prefetchCount` and consumes, again after every reconnect. Replies go to
- * each request's `replyTo` with its `correlationId`.
+ * The RabbitMQ transport's server, on amqplib and amqp-connection-manager: asserts the queue
+ * (and, with `wildcards` or an `exchange`, the exchange and its bindings), sets
+ * `prefetchCount` and consumes, again after every reconnect. Replies go to each request's
+ * `replyTo` with its `correlationId`.
  *
  * Draining cancels the consumer first, so the broker sends nothing more; a delivery already
  * on its way is requeued (with `noAck: false`) rather than refused. Handlers in flight then
@@ -122,7 +122,7 @@ export class RmqServerTransport implements ServerTransport {
     });
   }
 
-  /** Nest's setupChannel: queue, exchange and bindings, prefetch, consume. Runs on every connect. */
+  /** Sets up queue, exchange and bindings, prefetch and consume. Runs on every connect. */
   private async setup(ch: AmqpChannel, routes: readonly string[]): Promise<void> {
     if (this.stopped) return;
     const o = this.options;

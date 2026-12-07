@@ -17,9 +17,9 @@ const empty = (status: HealthStatus): HealthCheckResult => ({
 });
 
 /**
- * Runs health checks (Terminus's `HealthCheckService`): `check([...])` resolves to
- * `{ status, info, error, details }` and never throws for a failing check. `respond([...])`
- * is the same as a Response, 200 or 503, for a custom endpoint.
+ * Runs health checks: `check([...])` resolves to `{ status, info, error, details }` and never
+ * throws for a failing check. `respond([...])` is the same as a Response, 200 or 503, for a
+ * custom endpoint.
  */
 export class HealthCheckService implements BeforeShutdown {
   private readonly options = inject(HEALTH_OPTIONS);
@@ -122,7 +122,7 @@ export class HealthCheckService implements BeforeShutdown {
 
   /**
    * A provider from HealthModule's view (its imports and global modules), else from any
-   * module of the app (Nest's `strict: false`), so a non-global StorageModule still counts.
+   * module of the app, so a non-global StorageModule still counts.
    */
   private resolve<T>(token: Token<T>): T | undefined {
     const own = this.moduleRef.get(token, { optional: true });
@@ -150,7 +150,7 @@ export class HealthCheckService implements BeforeShutdown {
 }
 
 /**
- * Two entries with one name (from Terminus-style functions, whose keys are only known after
+ * Two entries with one name (from indicator functions, whose keys are only known after
  * they run): the later one is reported down, under a suffixed key, rather than failing the
  * whole response.
  */

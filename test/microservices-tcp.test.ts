@@ -69,7 +69,7 @@ describe('framing', () => {
     return out;
   };
 
-  test('encodes the length in characters, as Nest does', () => {
+  test('encodes the length in characters, not bytes', () => {
     expect(encodeFrame({ a: 'é' })).toBe('9#{"a":"é"}');
     expect(encodeFrame('🚀')).toBe('4#"🚀"');
   });
@@ -99,7 +99,7 @@ describe('framing', () => {
   });
 });
 
-describe('wire format (Nest-compatible packets)', () => {
+describe('wire format (packets)', () => {
   test('a reply is { response, isDisposed: true, id }', async () => {
     const { port } = await startTcp(EchoModule);
     const conn = await rawConnection(port);
@@ -151,7 +151,7 @@ describe('wire format (Nest-compatible packets)', () => {
     class M {}
     const { port } = await startTcp(M);
     const conn = await rawConnection(port);
-    // Nest clients send the route string; keys in another order still route.
+    // Clients send the route string; keys in another order still route.
     conn.write(encodeFrame({ pattern: '{"v":2,"cmd":"sum"}', data: [1, 2], id: 'a' }));
     conn.write(encodeFrame({ pattern: { cmd: 'sum', v: 2 }, data: [3, 4], id: 'b' }));
     await until(() => conn.frames.length === 2);

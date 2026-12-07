@@ -10,7 +10,7 @@ type LoaderHost = Pick<ModuleRef['container'], 'modules' | 'mock' | 'resolve'> &
   track(instance: unknown): void;
 };
 
-/** Boot: resolves every provider, awaiting async factories along the way (Nest's InstanceLoader). */
+/** Boot: resolves every provider, awaiting async factories along the way. */
 export class InstanceLoader {
   constructor(private readonly container: LoaderHost) {}
 

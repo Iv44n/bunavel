@@ -34,11 +34,11 @@ export interface CircuitBreakerStats {
 }
 
 /**
- * Where breaker state lives. The default `MemoryCircuitBreakerStore` keeps it in this process,
- * as Nest does. Every method may return a promise, so a shared store (Redis, with each method
- * one Lua script) can be added later without changing callers: the decorators and policies
- * already await it. A store owns the state machine, so that the decision and the update are
- * atomic wherever the state lives.
+ * Where breaker state lives. The default `MemoryCircuitBreakerStore` keeps it in this process.
+ * Every method may return a promise, so a shared store (Redis, with each method one Lua
+ * script) can be added later without changing callers: the decorators and policies already
+ * await it. A store owns the state machine, so that the decision and the update are atomic
+ * wherever the state lives.
  */
 export interface CircuitBreakerStore {
   acquire(name: string, config: BreakerConfig, now: number): Awaitable<BreakerAdmission>;

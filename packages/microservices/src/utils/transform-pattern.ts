@@ -1,6 +1,7 @@
 import { MAX_JSON_PATTERN_LENGTH } from '../microservices.constants';
 
-// Nest 12's limits on a pattern's route, so a client can't make one cost more than it sends.
+// Limits on a pattern's route, the same as @nestjs/microservices v12 applies, so markers agree
+// across the wire and a client can't make a route cost more than it sends.
 const MAX_DEPTH = 5;
 const MAX_KEYS = 20;
 const MAX_KEY_LENGTH = 256;
@@ -10,7 +11,7 @@ const MAX_TOTAL_KEYS = 100;
 const escape = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 // Any UTF-16 code unit outside ASCII, surrogates included.
 const NON_ASCII = /[\u0080-￿]/;
-// What Nest parses as JSON before routing a string pattern.
+// What is parsed as JSON before routing a string pattern, as @nestjs/microservices does.
 const JSON_TEXT = /^\s*(?:[{["\-\d]|(?:true|false|null)\s*$)/;
 
 type Inspection = { marker: string } | { keys: string[] };
@@ -20,7 +21,8 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
 /**
- * ASCII keys in localeCompare order, then the rest in code unit order, as Nest sorts them
+ * ASCII keys in localeCompare order, then the rest in code unit order, the order
+ * @nestjs/microservices sorts them in, so object patterns build the same route on both sides
  * (localeCompare can be slow on some other keys, and a client chooses the keys).
  */
 function sortKeys(keys: string[]): string[] {
@@ -92,11 +94,12 @@ function build(value: unknown, depth: number, seen: Inspections): string {
 }
 
 /**
- * A pattern as the route string handlers are registered under, the way Nest 12 builds it:
- * strings and numbers as they are, objects with their keys sorted (`{"cmd":"sum","v":1}`),
- * so `{ v: 1, cmd: 'sum' }` and `{ cmd: 'sum', v: 1 }` are one route. Past Nest's limits (5
- * levels, 20 keys an object, 100 in all, 256-character keys, 4096-character values) a part
- * becomes a marker such as `[TOO_MANY_KEYS]`, which no handler is registered under.
+ * A pattern as the route string handlers are registered under, built as @nestjs/microservices
+ * v12 builds it so routes match across the wire: strings and numbers as they are, objects with
+ * their keys sorted (`{"cmd":"sum","v":1}`), so `{ v: 1, cmd: 'sum' }` and
+ * `{ cmd: 'sum', v: 1 }` are one route. Past the limits (5 levels, 20 keys an object, 100 in
+ * all, 256-character keys, 4096-character values) a part becomes a marker such as
+ * `[TOO_MANY_KEYS]`, which no handler is registered under.
  */
 export function patternToRoute(pattern: unknown): string {
   const seen: Inspections = new WeakMap();

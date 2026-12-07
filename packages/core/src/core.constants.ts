@@ -4,7 +4,7 @@ export const MODULE = Symbol.for('bunavel:module');
 export const INJECTABLE = Symbol.for('bunavel:injectable');
 
 /**
- * Provider lifetimes, as in Nest:
+ * Provider lifetimes:
  * - `DEFAULT`: one instance for the whole app (a singleton).
  * - `REQUEST`: one instance per HTTP request (per connection for WebSocket gateways).
  *   Anything that injects it becomes request-scoped too, up to the controller.

@@ -1,6 +1,7 @@
 import type { WritePacket } from '../../interfaces/packet.interface';
 
-// How Nest's NATS (de)serializers read packets, so bunavel and Nest agree on odd messages.
+// How @nestjs/microservices' NATS (de)serializers read packets, so both sides agree on odd
+// messages.
 
 const REPLY_KEYS = new Set(['id', 'err', 'response', 'isDisposed', 'status']);
 
@@ -17,7 +18,7 @@ export function isNestReply(value: unknown): boolean {
 
 /**
  * A received message as a packet routed to the subscription it came on (so a `time.*`
- * handler gets `time.us`). A message that isn't a Nest packet (neither pattern nor data:
+ * handler gets `time.us`). A message that isn't a packet (neither pattern nor data:
  * another system published it) is an event whose data is the whole message.
  */
 export function toRequest(
@@ -32,8 +33,8 @@ export function toRequest(
 }
 
 /**
- * A reply as a packet. One that isn't a Nest packet (a responder of another system) is the
- * whole response, as Nest's client reads it.
+ * A reply as a packet. One that isn't a packet (a responder of another system) is the
+ * whole response.
  */
 export function toReply(value: unknown): WritePacket {
   if (isRecord(value)) {

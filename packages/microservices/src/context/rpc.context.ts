@@ -8,9 +8,9 @@ declare module '@bunavel/http' {
 }
 
 /**
- * What guards, interceptors and filters get on a message handler (Nest's `ExecutionContext`
- * switched to RPC): the payload, the pattern, the transport's context and the handler's
- * metadata. One allocation per message, shared by every stage.
+ * What guards, interceptors and filters get on a message handler: the payload, the pattern,
+ * the transport's context and the handler's metadata. One allocation per message, shared by
+ * every stage.
  *
  *   class ApiKeyGuard implements CanActivate<RpcContext> {
  *     canActivate(ctx: RpcContext) { return (ctx.data as { key?: string }).key === process.env.KEY; }
@@ -58,7 +58,7 @@ export class RpcContext<T = unknown, C = object> {
     return (this._state ??= new Map());
   }
 
-  /** Always `'rpc'`, as Nest's `context.getType()`: tells it apart from an HTTP `Context`. */
+  /** Always `'rpc'`: tells it apart from an HTTP `Context`. */
   getType(): 'rpc' {
     return 'rpc';
   }

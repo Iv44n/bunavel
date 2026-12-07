@@ -37,7 +37,7 @@ const scenarios: Scenario[] = [
     body: JSON.stringify({ name: 'Ada', email: 'ada@example.com', age: 36 }),
     expect: 201,
   },
-  // Feature scenarios: what a real Nest app runs per request.
+  // Feature scenarios: what a real app runs per request.
   { name: 'GET /me (guard+intercept)', method: 'GET', path: '/me', headers: auth, expect: 200 },
   {
     name: 'GET /projects/:id (policy)',

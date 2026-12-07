@@ -1,7 +1,7 @@
 /**
- * Thrown while resolving something request-scoped with no request in progress. During
- * boot the container catches it to mark every provider on the way up as request-scoped
- * (Nest's scope bubbling); anywhere else it explains what went wrong.
+ * Thrown while resolving something request-scoped with no request in progress. During boot the
+ * container catches it to mark every provider on the way up as request-scoped (scope
+ * bubbling); anywhere else it explains what went wrong.
  */
 export class RequestScopeRequiredError extends Error {
   constructor(readonly chain: string[]) {

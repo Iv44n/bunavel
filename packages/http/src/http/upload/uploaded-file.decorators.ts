@@ -8,8 +8,7 @@ import type {
 } from './upload.interface';
 
 /**
- * One file under a multipart field: `ctx.files.avatar` is a Bun `File`
- * (Nest's `FileInterceptor('avatar')` + `@UploadedFile()`).
+ * One file under a multipart field: `ctx.files.avatar` is a Bun `File`.
  *
  *   @Post('/avatar', { files: { avatar: UploadedFile({ maxSize: '2mb', types: ['image/*'] }) } })
  */
@@ -22,7 +21,7 @@ export function UploadedFile<const O extends SingleFileOptions = {}>(
 
 /**
  * Several files under one multipart field: `ctx.files.photos` is a `File[]` (empty when none
- * were sent, unless `minCount` says otherwise). Nest's `FilesInterceptor('photos', maxCount)`.
+ * were sent, unless `minCount` says otherwise).
  */
 export function UploadedFiles(options?: MultipleFilesOptions): FileRule<'many', true> {
   const rule = baseRule(options, 'UploadedFiles');

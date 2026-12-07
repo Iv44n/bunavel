@@ -10,7 +10,7 @@ export interface TcpTransportOptions {
   host?: string;
   /** Default 3000; 0 picks a free port (read it from `server.port`). */
   port?: number;
-  /** Largest frame, in characters of its JSON. Default 16Mi (Nest's default). Bigger closes the connection. */
+  /** Largest frame, in characters of its JSON. Default 16Mi. Bigger closes the connection. */
   maxBufferSize?: number;
   /**
    * TLS for `Bun.listen` / `Bun.connect`. A server needs its `key` and `cert`; a client may
@@ -18,18 +18,18 @@ export interface TcpTransportOptions {
    */
   tls?: TLSOptions | boolean;
   /**
-   * Bytes queued for one peer that isn't reading beyond which its connection is dropped
-   * (Nest's `maxSendBufferSize`). Default 128 MiB; 0: no limit.
+   * Bytes queued for one peer that isn't reading beyond which its connection is dropped.
+   * Default 128 MiB; 0: no limit.
    */
   maxSendBuffer?: number;
   /**
    * Server: ms a peer may stay silent in the middle of a frame before its connection is
-   * dropped (Nest's `incompleteMessageTimeout`). Default 30_000; 0: none.
+   * dropped. Default 30_000; 0: none.
    */
   incompleteMessageTimeout?: number;
   /**
    * Server: ms a frame may take from its first byte to its last, however steadily it
-   * trickles in (Nest's `messageReceiveTimeout`). Default 300_000; 0: none.
+   * trickles in. Default 300_000; 0: none.
    */
   messageReceiveTimeout?: number;
   /**
@@ -47,7 +47,7 @@ export interface TcpTransportOptions {
 export type RedisTransportOptions = BunRedisOptions & {
   /** Default: REDIS_URL / VALKEY_URL, else `redis://localhost:6379`. */
   url?: string;
-  /** Instead of `url`, as Nest takes them. */
+  /** Instead of `url`. */
   host?: string;
   port?: number;
   username?: string;
@@ -69,7 +69,7 @@ export interface MicroserviceCommonOptions {
   drainTimeout?: number;
   /**
    * Hybrid apps only: run the HTTP app's global guards, interceptors and filters on message
-   * handlers too (Nest's `inheritAppConfig`). They then get an `RpcContext`. Default false.
+   * handlers too. They then get an `RpcContext`. Default false.
    */
   inheritAppConfig?: boolean;
 }

@@ -4,11 +4,11 @@ import type { Duration } from '../locks.types';
 import { toMs } from '../utils/to-ms';
 
 /**
- * Keep this singleton provider active on one instance of the app (Nest's
- * `@LeaderElection()`). Election starts at bootstrap: the instance that takes the lease
- * `key` is leader and gets `onLeadershipAcquired(lock)`; the others retry every `ttl / 3`.
- * When the leader closes it gets `onLeadershipLost('shutdown')` and releases the lease; when
- * it dies, the lease expires after `ttl` and another instance takes over.
+ * Keep this singleton provider active on one instance of the app. Election starts at
+ * bootstrap: the instance that takes the lease `key` is leader and gets
+ * `onLeadershipAcquired(lock)`; the others retry every `ttl / 3`. When the leader closes it
+ * gets `onLeadershipLost('shutdown')` and releases the lease; when it dies, the lease expires
+ * after `ttl` and another instance takes over.
  */
 export function LeaderElection(key: string, options: { ttl?: Duration } = {}) {
   if (typeof key !== 'string' || key === '')

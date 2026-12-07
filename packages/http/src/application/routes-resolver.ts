@@ -23,9 +23,9 @@ import { StaticAndMountCompiler } from './static-and-mount-compiler';
 import { StaticHandlers } from './static-handlers';
 
 /**
- * Builds the route table from every module's controllers, gateways and mounts plus the
- * app's static directories and HTML pages (Nest's RoutesResolver). Compiles once; the
- * result is cached until the app is gone.
+ * Builds the route table from every module's controllers, gateways and mounts plus the app's
+ * static directories and HTML pages. Compiles once; the result is cached until the app is
+ * gone.
  */
 export class RoutesResolver {
   readonly registry = new RouteRegistry();

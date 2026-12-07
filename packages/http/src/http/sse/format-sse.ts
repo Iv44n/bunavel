@@ -22,8 +22,8 @@ export function formatSse(message: unknown): string {
 const MESSAGE_KEYS = new Set(['data', 'event', 'type', 'id', 'retry', 'comment']);
 
 /**
- * A message is an object with a `data` key (Nest's rule), or whose keys are all message
- * fields (`{ retry: 1000 }`, `{ comment: 'x' }`, `{ event: 'done' }`). Anything else is data.
+ * A message is an object with a `data` key, or whose keys are all message fields
+ * (`{ retry: 1000 }`, `{ comment: 'x' }`, `{ event: 'done' }`). Anything else is data.
  */
 function isMessage(value: unknown): value is SseMessage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;

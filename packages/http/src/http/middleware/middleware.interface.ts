@@ -6,8 +6,8 @@ import type { HttpMethod } from '../interfaces/http-method.interface';
 export type Next = () => Response | Promise<Response>;
 
 /**
- * Class middleware, resolved through DI in the module that applies it (Nest's NestMiddleware).
- * Return a Response to answer early, or call `next()` and return (or adjust) its response:
+ * Class middleware, resolved through DI in the module that applies it. Return a Response to
+ * answer early, or call `next()` and return (or adjust) its response:
  *
  *   @Injectable()
  *   class RequestId implements Middleware {

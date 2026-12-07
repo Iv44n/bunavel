@@ -1,7 +1,7 @@
 /**
- * A NATS payload with headers (Nest's `NatsRecord`). Send one as the data of `send()` or
- * `emit()`, or return one from a handler: its `data` goes in the packet and its `headers`
- * on the NATS message. Headers are a plain object, or nats.js' `MsgHdrs`.
+ * A NATS payload with headers. Send one as the data of `send()` or `emit()`, or return one
+ * from a handler: its `data` goes in the packet and its `headers` on the NATS message. Headers
+ * are a plain object, or nats.js' `MsgHdrs`.
  */
 export class NatsRecord<TData = unknown, THeaders = Record<string, string>> {
   constructor(
@@ -11,7 +11,7 @@ export class NatsRecord<TData = unknown, THeaders = Record<string, string>> {
 }
 
 /**
- * Builds a NatsRecord (Nest's `NatsRecordBuilder`):
+ * Builds a NatsRecord:
  *
  *   new NatsRecordBuilder(order).setHeaders({ 'x-version': '2' }).build()
  */

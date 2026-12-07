@@ -5,8 +5,8 @@ const claimed = new WeakMap<object, Set<string>>();
 
 /**
  * Fails boot when two `DrizzleModule.forRoot()`/`forRootAsync()` calls in one app use the same
- * name (as Nest does), instead of one silently replacing the other. Importing the same
- * `forRoot()` result twice is one registration, not two.
+ * name, instead of one silently replacing the other. Importing the same `forRoot()` result
+ * twice is one registration, not two.
  */
 export function claimName(ref: ModuleRef | null, name: string): true {
   if (!ref) return true;

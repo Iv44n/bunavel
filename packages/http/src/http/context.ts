@@ -20,9 +20,8 @@ export interface Register {}
 export type User = Register extends { user: infer U } ? U : unknown;
 
 /**
- * One allocation per request, shared by guards, interceptors, filters and the
- * handler (Nest allocates an ExecutionContextHost per stage). Everything beyond
- * the request itself is lazy.
+ * One allocation per request, shared by guards, interceptors, filters and the handler, rather
+ * than one per stage. Everything beyond the request itself is lazy.
  */
 export class Context {
   /** Set by the validator when the route declares a body schema. */

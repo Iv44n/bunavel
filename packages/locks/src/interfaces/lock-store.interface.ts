@@ -4,8 +4,8 @@ import type { Token } from '@bunavel/core';
 export type LockAcquireResult = { acquired: true; fencingToken: number } | { acquired: false };
 
 /**
- * Where leases live, shared by every instance (Nest's `LockStore`). `ttl` is in ms. Each
- * method must be atomic in the store:
+ * Where leases live, shared by every instance. `ttl` is in ms. Each method must be atomic in
+ * the store:
  * - `acquire`: take `key` for `owner` if it is free or its lease has expired, and hand out a
  *   fencing token greater than any token issued for that key before.
  * - `renew`: push the expiry to `ttl` from now, only if `owner` still holds an unexpired lease.

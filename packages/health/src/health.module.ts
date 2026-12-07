@@ -8,8 +8,8 @@ import { validateOptions } from './utils/validate-options';
 
 /**
  * Health endpoints for the whole app: `GET /health/live` (liveness: no dependencies) and
- * `GET /health/ready` (readiness: `checks`), Terminus's response shape, 200 or 503.
- * `inject(HealthCheckService)` runs checks for your own endpoints.
+ * `GET /health/ready` (readiness: `checks`), answering `{ status, info, error, details }`
+ * with a 200 or 503. `inject(HealthCheckService)` runs checks for your own endpoints.
  */
 @Module({})
 export class HealthModule {

@@ -9,7 +9,7 @@ export interface HealthCheckContext {
   readonly timeout: number;
   /**
    * A provider from the app, or undefined. Looked up from HealthModule first (its imports
-   * and global modules), then in any module of the app, like Nest's `strict: false`.
+   * and global modules), then in any module of the app.
    */
   resolve<T>(token: Token<T>): T | undefined;
 }

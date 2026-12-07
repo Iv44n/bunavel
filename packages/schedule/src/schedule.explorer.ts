@@ -7,7 +7,7 @@ export class ScheduleExplorer {
   private readonly moduleRef = inject(ModuleRef);
   private readonly registry = inject(SchedulerRegistry);
 
-  // Like @nestjs/schedule: start after every module has initialized.
+  // Start after every module has initialized.
   onApplicationBootstrap(): void {
     const seen = new Set<object>();
     const started = [];

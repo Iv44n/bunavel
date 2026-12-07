@@ -39,7 +39,7 @@ function withValidation(schema: StandardSchemaV1, next: RpcStep): RpcStep {
   };
 }
 
-/** Guards in order; a false one denies with Nest's RpcException('Forbidden resource'). */
+/** Guards in order; a false one denies with RpcException('Forbidden resource'). */
 function runGuards(guards: RpcGuard[], start: number, ctx: RpcContext, next: RpcStep): unknown {
   for (let i = start; i < guards.length; i++) {
     const result = guards[i]!.canActivate(ctx);

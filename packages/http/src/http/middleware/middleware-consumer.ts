@@ -7,7 +7,7 @@ import type {
 } from './middleware.interface';
 import { isWildcard, METHODS, segments } from './route-matching';
 
-/** Implement on a module to register middleware (Nest's NestModule). */
+/** Implement on a module to register middleware. */
 export interface ConfiguresMiddleware {
   configure(consumer: MiddlewareConsumer): void;
 }

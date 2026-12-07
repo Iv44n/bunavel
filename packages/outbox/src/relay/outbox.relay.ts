@@ -18,10 +18,10 @@ import { RetentionSweeper } from './retention';
 import { Wakeup } from './wakeup';
 
 /**
- * Publishes committed messages (Nest's `OutboxRelay`): `inject(OutboxRelay)`. Started at
- * bootstrap unless `relay.enabled` is false. Each round claims up to `batchSize` due
- * messages, publishes them, and loops at once while batches come back full; otherwise it
- * waits for `pollInterval`, a NOTIFY (Postgres) or `outbox.notify()`.
+ * Publishes committed messages: `inject(OutboxRelay)`. Started at bootstrap unless
+ * `relay.enabled` is false. Each round claims up to `batchSize` due messages, publishes them,
+ * and loops at once while batches come back full; otherwise it waits for `pollInterval`, a
+ * NOTIFY (Postgres) or `outbox.notify()`.
  *
  * On shutdown, SHUTDOWN_SIGNAL stops it claiming at once; beforeApplicationShutdown hands
  * back claimed messages not started yet and waits up to `shutdownTimeout` for publishes in

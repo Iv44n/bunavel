@@ -12,8 +12,8 @@ export interface MemoryCheckOptions extends IndicatorOptions {
 }
 
 /**
- * Heap used and RSS against thresholds (Terminus's `checkHeap` / `checkRSS` in one). On Bun,
- * `heapUsed` is JavaScriptCore's heap. Default name: `memory`.
+ * Heap used and RSS against thresholds, in one check. On Bun, `heapUsed` is JavaScriptCore's
+ * heap. Default name: `memory`.
  */
 export function memoryCheck(options: MemoryCheckOptions): HealthIndicator {
   const heapLimit =

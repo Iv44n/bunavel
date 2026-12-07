@@ -19,7 +19,7 @@ export function createFilterSelector<F extends SelectableFilter>(
     filter: f,
     types: getCatchTypes(f.constructor),
   }));
-  // Filter selection is cached per error constructor (Nest scans with instanceof every time).
+  // Filter selection is cached per error constructor, so instanceof runs once per error type.
   const cache = new Map<Function, Entry | null>();
 
   const select = (error: unknown): Entry | null => {

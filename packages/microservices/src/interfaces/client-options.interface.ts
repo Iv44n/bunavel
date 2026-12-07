@@ -54,7 +54,7 @@ export type ClientOptions =
 
 /** One entry of `ClientsModule.register()`: a client, injected with `injectClient(name)`. */
 export type ClientProviderOptions = ClientOptions & {
-  /** A string (Nest style; inject it with `injectClient(name)`), or an InjectionToken. */
+  /** A string (inject it with `injectClient(name)`), or an InjectionToken. */
   name: string | InjectionToken<ClientProxy>;
 };
 

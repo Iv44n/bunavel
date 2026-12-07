@@ -21,8 +21,8 @@ const managerTokens = tokenCache<DrizzleConnectionManager>('DrizzleConnectionMan
 const optionsTokens = tokenCache<unknown>('DrizzleModuleOptions');
 
 /**
- * The injection token of a database, as in `@nestjs/drizzle`: `inject(getDrizzleToken())`,
- * or `getDrizzleToken('analytics')` for a named one. Type it with your database:
+ * The injection token of a database: `inject(getDrizzleToken())`, or
+ * `getDrizzleToken('analytics')` for a named one. Type it with your database:
  * `getDrizzleToken<Db>()`. The type exists only at compile time.
  */
 export function getDrizzleToken<D = DrizzleDatabase>(name?: string): InjectionToken<D> {

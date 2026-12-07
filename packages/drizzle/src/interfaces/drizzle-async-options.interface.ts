@@ -5,10 +5,10 @@ import type { DrizzleOptionsFactory } from './drizzle-options-factory.interface'
 /** What forRootAsync's factory returns: everything but the name, which is fixed up front. */
 export type DrizzleFactoryOptions = Omit<DrizzleModuleOptions, 'name'>;
 
-/** Nest's name for what forRootAsync's factory returns. */
+/** What forRootAsync's factory returns (another name for DrizzleFactoryOptions). */
 export type DrizzleModuleFactoryOptions = DrizzleFactoryOptions;
 
-/** `DrizzleModule.forRootAsync()`: options from DI, as in Nest. Give one of the `use*` keys. */
+/** `DrizzleModule.forRootAsync()`: options from DI. Give one of the `use*` keys. */
 export interface DrizzleModuleAsyncOptions {
   name?: string;
   /**

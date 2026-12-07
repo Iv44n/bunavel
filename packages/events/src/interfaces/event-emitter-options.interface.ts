@@ -2,8 +2,8 @@ import type { EventsLogger } from './events-logger.interface';
 
 export interface EventEmitterOptions {
   /**
-   * Treat `*` (one segment) and `**` (any number of segments, including none) in
-   * listener names as wildcards. Default `true` (Nest's default is `false`).
+   * Treat `*` (one segment) and `**` (any number of segments, including none) in listener
+   * names as wildcards. Default `true`.
    */
   wildcard?: boolean;
   /** Segment delimiter for wildcards. Default `'.'`. */

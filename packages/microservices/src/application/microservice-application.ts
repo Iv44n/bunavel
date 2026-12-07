@@ -11,9 +11,9 @@ import { Microservice } from './microservice';
 type Enhancer<T> = (new (...args: never[]) => T) | T;
 
 /**
- * A standalone microservice (Nest's `INestMicroservice`): the app without HTTP, serving
- * message handlers over one transport. get(), init(), close() and enableShutdownHooks()
- * work as on the HTTP app; close() drains handlers in flight before closing connections.
+ * A standalone microservice: the app without HTTP, serving message handlers over one
+ * transport. get(), init(), close() and enableShutdownHooks() work as on the HTTP app; close()
+ * drains handlers in flight before closing connections.
  */
 export class MicroserviceApplication extends ApplicationContext {
   private readonly microservice: Microservice;

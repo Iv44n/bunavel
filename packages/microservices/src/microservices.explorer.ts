@@ -41,8 +41,8 @@ const bindFilter = (mod: ModuleRef, item: Enhancer<RpcExceptionFilter>): RpcExce
 
 /**
  * Finds `@MessagePattern` / `@EventPattern` methods on controllers and singleton providers
- * of every module, and compiles each with its guards, interceptors, filters and schema
- * (Nest's ListenersController). Request-scoped controllers get a new instance per message.
+ * of every module, and compiles each with its guards, interceptors, filters and schema.
+ * Request-scoped controllers get a new instance per message.
  */
 export class MicroservicesExplorer {
   constructor(
@@ -153,7 +153,7 @@ export class MicroservicesExplorer {
     }
   }
 
-  /** Calls the method as Nest does, `(data, transportContext)`, plus the RpcContext. */
+  /** Calls the method with `(data, transportContext, rpcContext)`. */
   private handlerStep(
     cls: Function,
     binding: Binding<Record<string | symbol, unknown>>,

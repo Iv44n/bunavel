@@ -242,6 +242,6 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
-      - name: Install Nest into a temp dir
+      - name: Install @nestjs/microservices into a temp dir
         run: npm i --no-audit --no-fund --prefix "$TEST_NEST_DIR" @nestjs/common@12 @nestjs/core@12 @nestjs/microservices@12 reflect-metadata rxjs ioredis @nats-io/transport-node amqplib amqp-connection-manager kafkajs
       - run: bun test test/microservices-interop.test.ts
