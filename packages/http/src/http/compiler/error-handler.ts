@@ -1,5 +1,5 @@
+import { createFilterSelector } from '@bunavel/core/internal';
 import type { Context } from '../context';
-import { getCatchTypes } from '../decorators/catch.decorator';
 import type { ErrorMapper } from '../error-mapping/error-mapper.interface';
 import { HttpException } from '../exceptions/http.exception';
 import type { ExceptionFilter } from '../interfaces/exception-filter.interface';
@@ -12,26 +12,7 @@ export function createErrorHandler(
   onUnhandled: (error: unknown, ctx: Context) => void,
   mappers: readonly ErrorMapper[] = [],
 ): (error: unknown, ctx: Context) => Response | Promise<Response> {
-  type Entry = { filter: ExceptionFilter; types: Function[] };
-  const entries: Entry[] = filters.map((f) => ({
-    filter: f,
-    types: getCatchTypes(f.constructor),
-  }));
-  // Filter selection is cached per error constructor (Nest scans with instanceof every time).
-  const cache = new Map<Function, Entry | null>();
-
-  const select = (error: unknown): Entry | null => {
-    if (entries.length === 0) return null;
-    const ctor = typeof error === 'object' && error !== null ? error.constructor : Object;
-    let hit = cache.get(ctor);
-    if (hit === undefined) {
-      hit =
-        entries.find((e) => e.types.length === 0 || e.types.some((t) => error instanceof t)) ??
-        null;
-      cache.set(ctor, hit);
-    }
-    return hit;
-  };
+  const select = createFilterSelector(filters);
 
   /** The first mapper's HttpException, or undefined. A throwing mapper is itself unhandled. */
   const map = (error: unknown, ctx: Context): HttpException | undefined => {

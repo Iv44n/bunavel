@@ -56,6 +56,7 @@
         "@bunavel/inngest": "workspace:*",
         "@bunavel/locks": "workspace:*",
         "@bunavel/mail": "workspace:*",
+        "@bunavel/microservices": "workspace:*",
         "@bunavel/openapi": "workspace:*",
         "@bunavel/outbox": "workspace:*",
         "@bunavel/queue": "workspace:*",
@@ -125,6 +126,7 @@
         "@bunavel/core": "workspace:*",
         "@bunavel/drizzle": "workspace:*",
         "@bunavel/http": "workspace:*",
+        "@bunavel/microservices": "workspace:*",
         "@bunavel/outbox": "workspace:*",
         "@bunavel/queue": "workspace:*",
         "@bunavel/redis": "workspace:*",
@@ -135,6 +137,7 @@
         "@bunavel/core": "workspace:^",
         "@bunavel/drizzle": "workspace:^",
         "@bunavel/http": "workspace:^",
+        "@bunavel/microservices": "workspace:^",
         "@bunavel/outbox": "workspace:^",
         "@bunavel/queue": "workspace:^",
         "@bunavel/redis": "workspace:^",
@@ -143,6 +146,7 @@
       },
       "optionalPeers": [
         "@bunavel/drizzle",
+        "@bunavel/microservices",
         "@bunavel/outbox",
         "@bunavel/queue",
         "@bunavel/redis",
@@ -215,6 +219,23 @@
         "react-email",
       ],
     },
+    "packages/microservices": {
+      "name": "@bunavel/microservices",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
+        "@bunavel/redis": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
+        "@bunavel/redis": "workspace:^",
+      },
+      "optionalPeers": [
+        "@bunavel/redis",
+      ],
+    },
     "packages/openapi": {
       "name": "@bunavel/openapi",
       "version": "0.0.1",
@@ -236,6 +257,7 @@
         "@bunavel/http": "workspace:*",
         "@bunavel/inngest": "workspace:*",
         "@bunavel/locks": "workspace:*",
+        "@bunavel/microservices": "workspace:*",
         "@bunavel/queue": "workspace:*",
         "@bunavel/sql": "workspace:*",
       },
@@ -245,6 +267,7 @@
         "@bunavel/http": "workspace:^",
         "@bunavel/inngest": "workspace:^",
         "@bunavel/locks": "workspace:^",
+        "@bunavel/microservices": "workspace:^",
         "@bunavel/queue": "workspace:^",
         "@bunavel/sql": "workspace:^",
       },
@@ -252,6 +275,7 @@
         "@bunavel/events",
         "@bunavel/inngest",
         "@bunavel/locks",
+        "@bunavel/microservices",
         "@bunavel/queue",
       ],
     },
@@ -411,6 +435,8 @@
     "@bunavel/locks": ["@bunavel/locks@workspace:packages/locks"],
 
     "@bunavel/mail": ["@bunavel/mail@workspace:packages/mail"],
+
+    "@bunavel/microservices": ["@bunavel/microservices@workspace:packages/microservices"],
 
     "@bunavel/openapi": ["@bunavel/openapi@workspace:packages/openapi"],
 

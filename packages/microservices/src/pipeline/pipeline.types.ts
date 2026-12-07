@@ -1,0 +1,37 @@
+import type { StandardSchemaV1 } from '@bunavel/core';
+import type { CanActivate, ExceptionFilter, Interceptor, RouteInfo } from '@bunavel/http';
+import type { RpcContext } from '../context/rpc.context';
+
+export type RpcStep = (ctx: RpcContext) => unknown;
+export type RpcGuard = CanActivate<RpcContext>;
+export type RpcInterceptor = Interceptor<RpcContext>;
+export type RpcExceptionFilter = ExceptionFilter<never, RpcContext>;
+
+/** What a handler produced: a value to reply with (maybe an async iterable), or an error to send. */
+export type Outcome = { ok: true; value: unknown } | { ok: false; err: unknown };
+
+export type ErrorHandler = (error: unknown, ctx: RpcContext) => Outcome | Promise<Outcome>;
+
+export interface CompileHandlerInput {
+  info: RouteInfo;
+  kind: 'message' | 'event';
+  handler: RpcStep;
+  schema: StandardSchemaV1 | undefined;
+  guards: RpcGuard[];
+  interceptors: RpcInterceptor[];
+  /** Most specific first: method → class → global. */
+  filters: RpcExceptionFilter[];
+  onUnhandled: (error: unknown, ctx: RpcContext) => void;
+  /** Some stage needs request-scoped providers: each message gets a RequestScope. */
+  scoped: boolean;
+}
+
+/** One handler, compiled once at startup. */
+export interface CompiledHandler {
+  readonly info: RouteInfo;
+  readonly kind: 'message' | 'event';
+  readonly scoped: boolean;
+  run(ctx: RpcContext): Outcome | Promise<Outcome>;
+  /** For errors a streamed reply throws midway: filters, then serialization. */
+  handleError: ErrorHandler;
+}

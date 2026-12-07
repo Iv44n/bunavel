@@ -1,5 +1,6 @@
 import type { Context } from '../context';
 
-export interface CanActivate {
-  canActivate(ctx: Context): boolean | Promise<boolean>;
+/** A guard. `C` is the context it is written for: `Context` (HTTP) unless a transport says otherwise. */
+export interface CanActivate<C = Context> {
+  canActivate(ctx: C): boolean | Promise<boolean>;
 }

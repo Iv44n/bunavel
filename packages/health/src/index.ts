@@ -28,6 +28,7 @@ export {
   memoryCheck,
   diskCheck,
   httpCheck,
+  microserviceCheck,
   custom,
 } from './indicators';
 export type {
@@ -40,5 +41,6 @@ export type {
   MemoryCheckOptions,
   DiskCheckOptions,
   HttpCheckOptions,
+  MicroserviceCheckOptions,
   CustomCheckResult,
 } from './indicators';

@@ -1,6 +1,12 @@
 import '@bunavel/core';
 
-export { Bunavel } from './bunavel';
+export { Bunavel, type BunavelFactory } from './bunavel';
+export type {
+  MicroserviceTypes,
+  MicroserviceConnectOptions,
+  ConnectedMicroservice,
+  StandaloneMicroservice,
+} from './application/microservice-host';
 export { Application } from './application';
 export { SHUTDOWN_SIGNAL } from './shutdown/shutdown.constants';
 export type { OnModuleInit, OnApplicationBootstrap } from './interfaces/lifecycle-hooks.interface';
@@ -18,7 +24,7 @@ export type { RouteInfo, Register, User } from './http/context';
 export { Mount, isMount, type Mountable } from './http/decorators/mount.decorator';
 export { Controller, getControllerPrefix } from './http/decorators/controller.decorator';
 export { Sse } from './http/decorators/sse.decorator';
-export { Catch, getCatchTypes } from './http/decorators/catch.decorator';
+export { Catch, getCatchTypes } from '@bunavel/core/internal';
 export {
   getRoutes,
   type RouteDef,
@@ -92,5 +98,12 @@ export type { Ctx, RequestContext } from './http/interfaces/ctx.interface';
 export type { CanActivate } from './http/interfaces/can-activate.interface';
 export type { Interceptor } from './http/interfaces/interceptor.interface';
 export type { ExceptionFilter } from './http/interfaces/exception-filter.interface';
+export type {
+  EnhancerContexts,
+  EnhancerContext,
+  AnyGuard,
+  AnyInterceptor,
+  AnyExceptionFilter,
+} from './http/interfaces/enhancer-contexts.interface';
 export type { RouteSchemas } from './http/interfaces/route-schemas.interface';
 export type { HttpMethod } from './http/interfaces/http-method.interface';

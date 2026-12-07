@@ -1,7 +1,7 @@
 import type { Token } from '@bunavel/core';
 
 /*
- * @bunavel/queue, /inngest, /events and /locks are optional peers: imported only by the
+ * @bunavel/queue, /inngest, /events, /locks and /microservices are optional peers: imported only by the
  * publisher (or the relay's leader election) that needs one, at boot. The shapes below are
  * what this package uses of them, so it typechecks (its sources ship as .ts) without them
  * installed. The specifiers stay literal so `bun build` still bundles a peer the app has
@@ -80,5 +80,22 @@ export async function loadLocks(): Promise<{ Locks: Token<LocksLike> }> {
     return await import('@bunavel/locks');
   } catch (error) {
     throw missing('@bunavel/locks', 'LocksModule', error);
+  }
+}
+
+/** What `microservicePublisher` uses of a `ClientProxy`. */
+export interface MicroserviceClientLike {
+  emit(pattern: unknown, data: unknown): Promise<void>;
+  send(pattern: unknown, data: unknown): PromiseLike<unknown>;
+}
+
+export async function loadMicroservices(): Promise<{
+  ClientsModule: { token(name: string): Token<MicroserviceClientLike> };
+}> {
+  try {
+    // @ts-ignore optional peer, may not be installed
+    return await import('@bunavel/microservices');
+  } catch (error) {
+    throw missing('@bunavel/microservices', 'ClientsModule', error);
   }
 }

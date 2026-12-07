@@ -1,0 +1,332 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { RedisClient } from 'bun';
+import { Bunavel, Controller, Module, type Application } from 'bunavel';
+import {
+  ClientsModule,
+  EventPattern,
+  MessagePattern,
+  RedisContext,
+  RpcConnectionError,
+  RpcException,
+  RpcTimeoutError,
+  Transport,
+  createClient,
+  type ClientProxy,
+  type MicroserviceApplication,
+} from 'bunavel/microservices';
+import { RedisModule } from 'bunavel/redis';
+import { captureLogs, until } from './fixtures/microservices-helpers';
+
+const REDIS_URL = process.env.TEST_REDIS_URL;
+if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
+  throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
+
+// Channels are per test run, so parallel runs against one Redis don't cross.
+const ns = `ms${crypto.randomUUID().slice(0, 8)}`;
+const p = (name: string) => `${ns}.${name}`;
+const events: unknown[] = [];
+
+@Controller()
+class Math {
+  @MessagePattern(p('sum'))
+  sum(data: number[], ctx: RedisContext) {
+    return { sum: data.reduce((a, b) => a + b, 0), channel: ctx.getChannel() };
+  }
+  @MessagePattern({ cmd: p('obj') })
+  obj(data: unknown) {
+    return data;
+  }
+  @MessagePattern(p('slow'))
+  async slow(ms: number) {
+    await Bun.sleep(ms);
+    return ms;
+  }
+  @MessagePattern(p('count'))
+  async *count(n: number) {
+    for (let i = 0; i < n; i++) yield i;
+  }
+  @MessagePattern(p('fail'))
+  fail() {
+    throw new RpcException({ code: 'NOPE' });
+  }
+  @EventPattern(p('event'))
+  event(data: unknown) {
+    events.push(data);
+  }
+}
+@Module({ controllers: [Math] })
+class MathModule {}
+
+const opened: Array<{ close(): Promise<void> }> = [];
+afterEach(async () => {
+  for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
+});
+
+async function startRedis(root = MathModule): Promise<MicroserviceApplication> {
+  const app = await Bunavel.createMicroservice(root, {
+    transport: Transport.REDIS,
+    options: { url: REDIS_URL },
+  });
+  app.logger = captureLogs().logger;
+  opened.push(app);
+  await app.listen();
+  return app;
+}
+
+function redisClient(timeout?: number): ClientProxy {
+  const client = createClient({ transport: Transport.REDIS, options: { url: REDIS_URL }, timeout });
+  opened.push(client);
+  return client;
+}
+
+describe.skipIf(!REDIS_URL)('Redis transport', () => {
+  test('request–response, object patterns, streams, errors and events', async () => {
+    await startRedis();
+    const client = redisClient();
+    expect(await client.send(p('sum'), [1, 2, 3])).toEqual({ sum: 6, channel: p('sum') });
+    expect(await client.send({ cmd: p('obj') }, { é: '🚀' })).toEqual({ é: '🚀' });
+    const seen: number[] = [];
+    for await (const n of client.send<number>(p('count'), 3)) seen.push(n);
+    expect(seen).toEqual([0, 1, 2]);
+    const error = await client
+      .send(p('fail'), null)
+      .toPromise()
+      .catch((e: unknown) => e);
+    expect((error as RpcException).getError()).toEqual({ code: 'NOPE' });
+    events.length = 0;
+    await client.emit(p('event'), { n: 1 });
+    await until(() => events.length === 1);
+    expect(events).toEqual([{ n: 1 }]);
+  });
+
+  test('replies travel on <pattern>.reply as Nest packets', async () => {
+    await startRedis();
+    const sub = new RedisClient(REDIS_URL);
+    const pub = new RedisClient(REDIS_URL);
+    const replies: unknown[] = [];
+    await sub.subscribe(`${p('sum')}.reply`, (message) => replies.push(JSON.parse(message)));
+    await pub.publish(p('sum'), JSON.stringify({ pattern: p('sum'), data: [2, 2], id: 'wire-1' }));
+    await until(() => replies.length === 1);
+    expect(replies[0]).toStrictEqual({
+      response: { sum: 4, channel: p('sum') },
+      isDisposed: true,
+      id: 'wire-1',
+    });
+    sub.close();
+    pub.close();
+  });
+
+  test('200 parallel requests from two clients are matched by id', async () => {
+    await startRedis();
+    const a = redisClient();
+    const b = redisClient();
+    const all = await Promise.all(
+      Array.from({ length: 200 }, (_, i) =>
+        (i % 2 ? a : b).send<{ sum: number }>(p('sum'), [i, 1]).toPromise(),
+      ),
+    );
+    expect(all.map((r) => r.sum)).toEqual(Array.from({ length: 200 }, (_, i) => i + 1));
+  });
+
+  test('no server: send() times out', async () => {
+    const client = redisClient(100);
+    const error = await client
+      .send(p('nobody'), null)
+      .toPromise()
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RpcTimeoutError);
+  });
+
+  test('close() drains a handler in flight, and its reply is still published', async () => {
+    const app = await startRedis();
+    const client = redisClient();
+    const pending = client.send(p('slow'), 100).toPromise();
+    await Bun.sleep(30);
+    await app.close();
+    expect(await pending).toBe(100);
+  });
+
+  test('reuses a RedisModule connection with `connection`', async () => {
+    @Module({
+      imports: [
+        RedisModule.forRoot({ url: REDIS_URL }),
+        MathModule,
+        ClientsModule.register([
+          {
+            name: 'MATH',
+            transport: Transport.REDIS,
+            options: { connection: 'default' },
+          },
+        ]),
+      ],
+    })
+    class AppModule {}
+    const app: Application = await Bunavel.create(AppModule);
+    opened.push(app);
+    const ms = app.connectMicroservice({
+      transport: Transport.REDIS,
+      options: { connection: 'default' },
+    });
+    ms.logger = captureLogs().logger;
+    await app.startAllMicroservices();
+    const client = app.get(ClientsModule.token('MATH'));
+    expect(await client.send(p('sum'), [5])).toEqual({ sum: 5, channel: p('sum') });
+  });
+
+  test('an unreachable Redis fails the request with RpcConnectionError', async () => {
+    const client = createClient({
+      transport: Transport.REDIS,
+      options: { url: 'redis://127.0.0.1:1', autoReconnect: false, connectionTimeout: 200 },
+      timeout: 2000,
+    });
+    opened.push(client);
+    const error = await client
+      .send(p('sum'), [1])
+      .toPromise()
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RpcConnectionError);
+  });
+
+  test('connect() and `connected` reflect the Redis connection', async () => {
+    const dead = createClient({
+      transport: Transport.REDIS,
+      options: { url: 'redis://127.0.0.1:1', autoReconnect: false, connectionTimeout: 200 },
+    });
+    opened.push(dead);
+    expect(await dead.connect().catch((e: unknown) => e)).toBeInstanceOf(RpcConnectionError);
+    expect(dead.connected).toBe(false);
+    const live = redisClient();
+    expect(live.connected).toBe(false);
+    await live.connect();
+    expect(live.connected).toBe(true);
+  });
+
+  test('close() on a borrowed connection unsubscribes its reply channels', async () => {
+    @Module({
+      imports: [
+        RedisModule.forRoot({ url: REDIS_URL }),
+        ClientsModule.register([
+          { name: 'MATH', transport: Transport.REDIS, options: { connection: 'default' } },
+        ]),
+      ],
+    })
+    class AppModule {}
+    await startRedis();
+    const app: Application = await Bunavel.create(AppModule);
+    opened.push(app);
+    await app.init();
+    const client = app.get(ClientsModule.token('MATH'));
+    expect(await client.send(p('sum'), [1, 2])).toEqual({ sum: 3, channel: p('sum') });
+    const probe = new RedisClient(REDIS_URL);
+    const subscribers = async () =>
+      ((await probe.send('PUBSUB', ['NUMSUB', `${p('sum')}.reply`])) as [string, number])[1];
+    try {
+      expect(await subscribers()).toBe(1);
+      await client.close();
+      expect(await subscribers()).toBe(0);
+    } finally {
+      probe.close();
+    }
+  });
+
+  test('requests in flight fail when the client reconnects to Redis', async () => {
+    await startRedis();
+    const client = redisClient(10_000);
+    await client.connect();
+    const pending = client
+      .send(p('slow'), 2000)
+      .toPromise()
+      .catch((e: unknown) => e);
+    await Bun.sleep(100);
+    const admin = new RedisClient(REDIS_URL);
+    try {
+      // Drops every other connection (the server's too); both reconnect.
+      await admin.send('CLIENT', ['KILL', 'TYPE', 'pubsub']);
+      await admin.send('CLIENT', ['KILL', 'TYPE', 'normal', 'SKIPME', 'yes']);
+    } finally {
+      admin.close();
+    }
+    const error = await pending;
+    expect(error).toBeInstanceOf(RpcConnectionError);
+    expect((error as Error).message).toContain('The Redis connection was lost');
+  });
+});
+
+// A Redis of its own, to kill and restart.
+const redisServer = Bun.which('redis-server');
+describe.skipIf(!redisServer)('Redis transport across an outage', () => {
+  test('requests made while Redis is down are answered once it is back, not failed', async () => {
+    const port = 20_000 + globalThis.Math.floor(globalThis.Math.random() * 20_000);
+    const url = `redis://127.0.0.1:${port}`;
+    const start = () =>
+      Bun.spawn([redisServer!, '--port', `${port}`, '--bind', '127.0.0.1', '--save', ''], {
+        stdout: 'ignore',
+        stderr: 'ignore',
+      });
+    const ready = async () => {
+      for (let i = 0; i < 100; i++) {
+        const probe = new RedisClient(url, { autoReconnect: false, connectionTimeout: 200 });
+        const up = await probe.ping().then(
+          () => true,
+          () => false,
+        );
+        probe.close();
+        if (up) return;
+        await Bun.sleep(50);
+      }
+      throw new Error('redis-server did not start');
+    };
+    let redis = start();
+    const seen: string[] = [];
+    @Controller()
+    class Who {
+      @MessagePattern(p('who'))
+      who(tag: string) {
+        seen.push(tag);
+        return tag;
+      }
+    }
+    @Module({ controllers: [Who] })
+    class WhoModule {}
+    try {
+      await ready();
+      const app = await Bunavel.createMicroservice(WhoModule, {
+        transport: Transport.REDIS,
+        options: { url },
+      });
+      app.logger = captureLogs().logger;
+      opened.push(app);
+      await app.listen();
+      const client = createClient({
+        transport: Transport.REDIS,
+        options: { url },
+        timeout: 10_000,
+      });
+      opened.push(client);
+      expect(await client.send(p('who'), 'warm')).toBe('warm');
+
+      redis.kill('SIGKILL');
+      await redis.exited;
+      // Once Bun has seen the drop it queues commands; before that, a write to the dead
+      // socket fails with "Connection closed", and nothing was sent.
+      await until(() => !client.connected);
+      const during = ['a', 'b', 'c', 'd', 'e'].map((tag) =>
+        client
+          .send(p('who'), tag)
+          .toPromise()
+          .then(
+            (value) => `ok:${String(value)}`,
+            (error: Error) => `failed:${error.message}`,
+          ),
+      );
+      await Bun.sleep(300);
+      redis = start();
+      // Each one runs once and is answered: failing them would make a retry run them twice.
+      expect(await Promise.all(during)).toEqual(['ok:a', 'ok:b', 'ok:c', 'ok:d', 'ok:e']);
+      expect(seen.filter((tag) => tag !== 'warm').sort()).toEqual(['a', 'b', 'c', 'd', 'e']);
+    } finally {
+      redis.kill();
+      await redis.exited;
+    }
+  });
+});

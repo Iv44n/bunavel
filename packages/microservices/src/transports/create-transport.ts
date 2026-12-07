@@ -1,0 +1,49 @@
+import type { ClientOptions } from '../interfaces/client-options.interface';
+import type { MicroserviceOptions } from '../interfaces/microservice-options.interface';
+import type { ClientTransport, ServerTransport } from '../interfaces/transport.interface';
+import { Transport } from '../microservices.constants';
+import type { ServerLogger } from '../server/microservice-server';
+import type { Resolve } from './redis/redis-connection';
+import { RedisClientTransport } from './redis/redis-client';
+import { RedisServerTransport } from './redis/redis-server';
+import { TcpClientTransport } from './tcp/tcp-client';
+import { TcpServerTransport } from './tcp/tcp-server';
+
+export function createServerTransport(
+  options: MicroserviceOptions,
+  logger: ServerLogger,
+  resolve: Resolve,
+): ServerTransport {
+  if ('strategy' in options) {
+    const strategy = options.strategy;
+    if (!strategy || typeof strategy.listen !== 'function')
+      throw new Error(
+        'Microservice strategy must implement ServerTransport (listen, stopAccepting, close)',
+      );
+    return strategy;
+  }
+  switch (options.transport) {
+    case Transport.TCP:
+      return new TcpServerTransport(options.options ?? {}, logger);
+    case Transport.REDIS:
+      return new RedisServerTransport(options.options ?? {}, logger, resolve);
+    default:
+      throw new Error(
+        `Unknown microservice transport: ${String((options as { transport?: unknown }).transport)}`,
+      );
+  }
+}
+
+export function createClientTransport(options: ClientOptions, resolve?: Resolve): ClientTransport {
+  if ('customClass' in options) return options.customClass();
+  switch (options.transport) {
+    case Transport.TCP:
+      return new TcpClientTransport(options.options);
+    case Transport.REDIS:
+      return new RedisClientTransport(options.options, resolve);
+    default:
+      throw new Error(
+        `Unknown client transport: ${String((options as { transport?: unknown }).transport)}`,
+      );
+  }
+}

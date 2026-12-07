@@ -1,0 +1,49 @@
+import type { InjectionToken, ModuleImport, Token } from '@bunavel/core';
+import type { ClientProxy } from '../client/client-proxy';
+import type { RedisTransportOptions, TcpTransportOptions } from './microservice-options.interface';
+import type { ClientTransport } from './transport.interface';
+
+/** Options every client takes. */
+export interface ClientCommonOptions {
+  /** ms before a send() rejects with RpcTimeoutError. Default 30_000; 0 or Infinity: none. */
+  timeout?: number;
+}
+
+export interface TcpClientOptions extends ClientCommonOptions {
+  transport: 'TCP';
+  options?: TcpTransportOptions;
+}
+
+export interface RedisClientOptions extends ClientCommonOptions {
+  transport: 'REDIS';
+  options?: RedisTransportOptions;
+}
+
+/** A client transport of your own. */
+export interface CustomClientOptions extends ClientCommonOptions {
+  customClass: () => ClientTransport;
+}
+
+export type ClientOptions = TcpClientOptions | RedisClientOptions | CustomClientOptions;
+
+/** One entry of `ClientsModule.register()`: a client, injected with `injectClient(name)`. */
+export type ClientProviderOptions = ClientOptions & {
+  /** A string (Nest style; inject it with `injectClient(name)`), or an InjectionToken. */
+  name: string | InjectionToken<ClientProxy>;
+};
+
+export interface ClientsModuleAsyncEntry {
+  name: string | InjectionToken<ClientProxy>;
+  /** Modules that provide what `inject` lists. */
+  imports?: ModuleImport[];
+  useFactory: (...deps: never[]) => ClientOptions | Promise<ClientOptions>;
+  inject?: Token[];
+}
+
+/** Options for one `send()`. */
+export interface SendOptions {
+  /** Overrides the client's timeout for this request. */
+  timeout?: number;
+  /** Abandon the request: it rejects with the signal's reason. */
+  signal?: AbortSignal;
+}

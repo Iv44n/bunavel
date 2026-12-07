@@ -1,0 +1,91 @@
+import type { RedisOptions as BunRedisOptions, TLSOptions } from 'bun';
+import type { ServerTransport } from './transport.interface';
+
+export interface TcpTransportOptions {
+  /** Default `'localhost'`. */
+  host?: string;
+  /** Default 3000; 0 picks a free port (read it from `server.port`). */
+  port?: number;
+  /** Largest frame, in characters of its JSON. Default 16Mi (Nest's default). Bigger closes the connection. */
+  maxBufferSize?: number;
+  /**
+   * TLS for `Bun.listen` / `Bun.connect`. A server needs its `key` and `cert`; a client may
+   * pass `true` (the system CAs).
+   */
+  tls?: TLSOptions | boolean;
+  /**
+   * Bytes queued for one peer that isn't reading beyond which its connection is dropped
+   * (Nest's `maxSendBufferSize`). Default 128 MiB; 0: no limit.
+   */
+  maxSendBuffer?: number;
+  /**
+   * Server: ms a peer may stay silent in the middle of a frame before its connection is
+   * dropped (Nest's `incompleteMessageTimeout`). Default 30_000; 0: none.
+   */
+  incompleteMessageTimeout?: number;
+  /**
+   * Server: ms a frame may take from its first byte to its last, however steadily it
+   * trickles in (Nest's `messageReceiveTimeout`). Default 300_000; 0: none.
+   */
+  messageReceiveTimeout?: number;
+  /**
+   * Server: ms a peer may take no bytes at all while more than the high-water mark is queued
+   * for it (its requests and streamed replies paused) before its connection is dropped. A
+   * slow peer that keeps taking some is never dropped. Default 30_000; 0: never.
+   */
+  writeStallTimeout?: number;
+  /** Server: connections accepted at once; more are closed on arrival. Default: no limit. */
+  maxConnections?: number;
+  /** Client: ms to wait for the connection. Default 10_000. */
+  connectTimeout?: number;
+}
+
+export type RedisTransportOptions = BunRedisOptions & {
+  /** Default: REDIS_URL / VALKEY_URL, else `redis://localhost:6379`. */
+  url?: string;
+  /** Instead of `url`, as Nest takes them. */
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  db?: number;
+  /**
+   * Reuse a RedisModule connection (`'default'`, or a `forRoot({ name })` name) instead of
+   * opening one: its client publishes, and its RedisPubSub subscribes.
+   */
+  connection?: string;
+};
+
+/** Options every server takes, whatever its transport. */
+export interface MicroserviceCommonOptions {
+  /**
+   * How long close() waits for handlers in flight (and their replies) before closing
+   * connections, in ms. Default 10_000.
+   */
+  drainTimeout?: number;
+  /**
+   * Hybrid apps only: run the HTTP app's global guards, interceptors and filters on message
+   * handlers too (Nest's `inheritAppConfig`). They then get an `RpcContext`. Default false.
+   */
+  inheritAppConfig?: boolean;
+}
+
+export interface TcpMicroserviceOptions extends MicroserviceCommonOptions {
+  transport: 'TCP';
+  options?: TcpTransportOptions;
+}
+
+export interface RedisMicroserviceOptions extends MicroserviceCommonOptions {
+  transport: 'REDIS';
+  options?: RedisTransportOptions;
+}
+
+/** A transport of your own (Nest's `strategy`). */
+export interface CustomMicroserviceOptions extends MicroserviceCommonOptions {
+  strategy: ServerTransport;
+}
+
+export type MicroserviceOptions =
+  | TcpMicroserviceOptions
+  | RedisMicroserviceOptions
+  | CustomMicroserviceOptions;

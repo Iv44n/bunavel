@@ -1,0 +1,135 @@
+import type { ModuleRef } from '@bunavel/core';
+import type { Container } from '@bunavel/core/internal';
+import type { AnyExceptionFilter, AnyGuard, AnyInterceptor } from '@bunavel/http';
+import type { RpcContext } from '../context/rpc.context';
+import type { MicroserviceOptions } from '../interfaces/microservice-options.interface';
+import type { ServerTransport } from '../interfaces/transport.interface';
+import { DEFAULT_DRAIN_TIMEOUT } from '../microservices.constants';
+import { type GlobalEnhancers, MicroservicesExplorer } from '../microservices.explorer';
+import { MicroserviceServer, type ServerLogger } from '../server/microservice-server';
+import { createServerTransport } from '../transports/create-transport';
+import { TcpServerTransport } from '../transports/tcp/tcp-server';
+
+type Enhancer<T> = (new (...args: never[]) => T) | T;
+
+const consoleLogger: ServerLogger = {
+  error: (message, error) => console.error(`[bunavel:microservices] ${message}`, error ?? ''),
+  warn: (message) => console.warn(`[bunavel:microservices] ${message}`),
+};
+
+/**
+ * One microservice server of an app: its transport, global enhancers and handlers. Returned
+ * by `app.connectMicroservice()`, and started by `app.startAllMicroservices()` (not by
+ * `app.listen()`, as in Nest).
+ */
+export class Microservice {
+  readonly transport: ServerTransport;
+  private readonly globals: { guards: unknown[]; interceptors: unknown[]; filters: unknown[] } = {
+    guards: [],
+    interceptors: [],
+    filters: [],
+  };
+  private server: MicroserviceServer | undefined;
+  private starting: Promise<void> | undefined;
+  logger: ServerLogger = consoleLogger;
+  /** Called with errors handlers throw that become 'Internal server error' (Nest logs them). */
+  onUnhandledError: (error: unknown, ctx: RpcContext) => void = (error, ctx) => {
+    this.logger.error(`Unhandled error in ${ctx.route.method} ${ctx.pattern}:`, error);
+  };
+
+  /** @internal Built by createMicroservice() and connectMicroservice(). */
+  constructor(
+    private readonly container: Container,
+    private readonly root: ModuleRef,
+    private readonly options: MicroserviceOptions,
+    /** The HTTP app's global enhancers, applied first (`inheritAppConfig`). */
+    private readonly inherited?: GlobalEnhancers,
+  ) {
+    const logger: ServerLogger = {
+      error: (m, e) => this.logger.error(m, e),
+      warn: (m) => this.logger.warn(m),
+    };
+    this.transport = createServerTransport(options, logger, (token) =>
+      root.get(token, { optional: true }),
+    );
+  }
+
+  useGlobalGuards(...guards: Enhancer<AnyGuard>[]): this {
+    this.assertNotStarted('useGlobalGuards');
+    this.globals.guards.push(...guards);
+    return this;
+  }
+
+  useGlobalInterceptors(...interceptors: Enhancer<AnyInterceptor>[]): this {
+    this.assertNotStarted('useGlobalInterceptors');
+    this.globals.interceptors.push(...interceptors);
+    return this;
+  }
+
+  useGlobalFilters(...filters: Enhancer<AnyExceptionFilter>[]): this {
+    this.assertNotStarted('useGlobalFilters');
+    this.globals.filters.push(...filters);
+    return this;
+  }
+
+  /** The TCP port bound (with `port: 0`, the one picked); undefined for other transports. */
+  get port(): number | undefined {
+    return this.transport instanceof TcpServerTransport ? this.transport.port : undefined;
+  }
+
+  get listening(): boolean {
+    return this.server?.listening ?? false;
+  }
+
+  /** Handlers (and their replies) still running. */
+  get inFlight(): number {
+    return this.server?.inFlight ?? 0;
+  }
+
+  /**
+   * @internal Compile the handlers and start receiving. The app must be initialized: the
+   * enhancers built here then get onModuleInit/onApplicationBootstrap, as route enhancers do.
+   */
+  start(): Promise<void> {
+    return (this.starting ??= this.run().catch((error: unknown) => {
+      this.starting = undefined;
+      throw error;
+    }));
+  }
+
+  private async run(): Promise<void> {
+    const inherited = this.inherited;
+    const globals: GlobalEnhancers = {
+      guards: [...(inherited?.guards ?? []), ...this.globals.guards],
+      interceptors: [...(inherited?.interceptors ?? []), ...this.globals.interceptors],
+      filters: [...this.globals.filters, ...(inherited?.filters ?? [])],
+    };
+    const explorer = new MicroservicesExplorer(this.root, (e, ctx) =>
+      this.onUnhandledError(e, ctx),
+    );
+    const registry = explorer.explore(this.transport.name, globals);
+    await this.container.runHook('onModuleInit');
+    await this.container.runHook('onApplicationBootstrap');
+    const server = new MicroserviceServer(
+      this.transport,
+      registry,
+      { error: (m, e) => this.logger.error(m, e), warn: (m) => this.logger.warn(m) },
+      this.options.drainTimeout ?? DEFAULT_DRAIN_TIMEOUT,
+    );
+    await server.listen();
+    this.server = server;
+    // Drains in beforeApplicationShutdown and closes in onApplicationShutdown, ahead of the
+    // providers it uses (tracked last, so first in shutdown's reverse order).
+    this.container.track(server);
+  }
+
+  /** Drain in-flight handlers, then close the transport. app.close() does this. */
+  async close(): Promise<void> {
+    await this.starting?.catch(() => {});
+    await this.server?.close();
+  }
+
+  private assertNotStarted(method: string): void {
+    if (this.starting) throw new Error(`${method}() must be called before the microservice starts`);
+  }
+}

@@ -1,0 +1,94 @@
+import type { StandardSchemaV1 } from '@bunavel/core';
+import type { RpcContext } from '../context/rpc.context';
+import { RpcException, RpcValidationException } from '../exceptions/rpc.exception';
+import { FORBIDDEN_MESSAGE } from '../microservices.constants';
+import { isThenable } from '../utils/is-async-iterable';
+import { createErrorHandler } from './error-handler';
+import type {
+  CompiledHandler,
+  CompileHandlerInput,
+  Outcome,
+  RpcGuard,
+  RpcStep,
+} from './pipeline.types';
+
+function unwrap(result: StandardSchemaV1.Result<unknown>): unknown {
+  if (result.issues) {
+    throw new RpcValidationException(
+      result.issues.map((issue) => ({
+        path: (issue.path ?? []).map((p) => String(typeof p === 'object' ? p.key : p)).join('.'),
+        message: issue.message,
+      })),
+    );
+  }
+  return result.value;
+}
+
+/** Validates `ctx.data` (replacing it with the parsed value) before `next`. */
+function withValidation(schema: StandardSchemaV1, next: RpcStep): RpcStep {
+  return (ctx) => {
+    const result = schema['~standard'].validate(ctx.data);
+    if (result instanceof Promise) {
+      return result.then((r) => {
+        ctx.data = unwrap(r);
+        return next(ctx);
+      });
+    }
+    ctx.data = unwrap(result);
+    return next(ctx);
+  };
+}
+
+/** Guards in order; a false one denies with Nest's RpcException('Forbidden resource'). */
+function runGuards(guards: RpcGuard[], start: number, ctx: RpcContext, next: RpcStep): unknown {
+  for (let i = start; i < guards.length; i++) {
+    const result = guards[i]!.canActivate(ctx);
+    if (result instanceof Promise) {
+      return result.then((ok) => {
+        if (!ok) throw new RpcException(FORBIDDEN_MESSAGE);
+        return runGuards(guards, i + 1, ctx, next);
+      });
+    }
+    if (!result) throw new RpcException(FORBIDDEN_MESSAGE);
+  }
+  return next(ctx);
+}
+
+const ok = (value: unknown): Outcome => ({ ok: true, value });
+
+/**
+ * Builds one function per handler at startup, in the order HTTP routes use: guards →
+ * interceptors → payload validation → handler. Stages a handler doesn't use are absent.
+ */
+export function compileHandler(input: CompileHandlerInput): CompiledHandler {
+  const { guards, interceptors } = input;
+  let run: RpcStep = input.handler;
+  if (input.schema) run = withValidation(input.schema, run);
+  for (let i = interceptors.length - 1; i >= 0; i--) {
+    const interceptor = interceptors[i]!;
+    const inner = run;
+    run = (ctx) => interceptor.intercept(ctx, async () => inner(ctx));
+  }
+  if (guards.length > 0) {
+    const inner = run;
+    run = (ctx) => runGuards(guards, 0, ctx, inner);
+  }
+  const handleError = createErrorHandler(input.filters, input.onUnhandled, input.kind);
+  const pipeline = run;
+  return {
+    info: input.info,
+    kind: input.kind,
+    scoped: input.scoped,
+    handleError,
+    run(ctx) {
+      try {
+        const out = pipeline(ctx);
+        if (isThenable(out))
+          return Promise.resolve(out).then(ok, (error: unknown) => handleError(error, ctx));
+        return ok(out);
+      } catch (error) {
+        return handleError(error, ctx);
+      }
+    },
+  };
+}

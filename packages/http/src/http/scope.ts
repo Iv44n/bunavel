@@ -1,4 +1,11 @@
-import { type Binding, REQUEST as CORE_REQUEST, type RequestScope } from '@bunavel/core/internal';
+import {
+  type Binding,
+  bindEnhancer,
+  REQUEST as CORE_REQUEST,
+  isScoped,
+  markScoped,
+  scopeOf,
+} from '@bunavel/core/internal';
 import type { Class, InjectionToken, ModuleRef } from '@bunavel/core';
 import type { Context } from './context';
 import type { CanActivate } from './interfaces/can-activate.interface';
@@ -18,34 +25,17 @@ import type { MiddlewareFunction } from './middleware/middleware.interface';
  */
 export const REQUEST = CORE_REQUEST as InjectionToken<Context>;
 
-// Stand-ins for request-scoped enhancers: routes that contain one get a RequestScope.
-const scopedStandIns = new WeakSet<object>();
-
-export const isScoped = (item: object): boolean => scopedStandIns.has(item);
-
-function scopeOf(ctx: Context): RequestScope {
-  const scope = ctx._scope;
-  if (!scope) throw new Error('No request scope on this context');
-  return scope;
-}
+export { isScoped };
 
 /**
  * The instance to compile into a route, or a stand-in that forwards to the request's
  * instance when the class is request-scoped. `delegate` builds that stand-in.
  */
-function bind<T extends object>(
+const bind = <T extends object>(
   mod: ModuleRef,
   item: Enhancer<T>,
   delegate: (get: (ctx: Context) => T, cls: Class<T>) => T,
-): T {
-  if (typeof item !== 'function') return item;
-  const cls = item as Class<T>;
-  const binding: Binding<T> = mod.binding(cls);
-  if (!binding.scoped) return binding.instance;
-  const standIn = delegate((ctx) => binding.get(scopeOf(ctx)), cls);
-  scopedStandIns.add(standIn);
-  return standIn;
-}
+): T => bindEnhancer(mod, item, delegate);
 
 export const bindGuard = (mod: ModuleRef, item: Enhancer<CanActivate>): CanActivate =>
   bind(mod, item, (get) => ({ canActivate: (ctx) => get(ctx).canActivate(ctx) }));
@@ -72,7 +62,7 @@ export function scopedMiddleware(
     }
     return instance.use(ctx, next);
   };
-  scopedStandIns.add(fn);
+  markScoped(fn);
   return fn;
 }
 

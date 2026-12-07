@@ -6,5 +6,6 @@ export { outboxCheck, type OutboxCheckOptions } from './outbox.indicator';
 export { drizzleCheck, type DrizzleCheckOptions } from './drizzle.indicator';
 export { memoryCheck, type MemoryCheckOptions } from './memory.indicator';
 export { diskCheck, type DiskCheckOptions } from './disk.indicator';
+export { microserviceCheck, type MicroserviceCheckOptions } from './microservice.indicator';
 export { httpCheck, type HttpCheckOptions } from './http.indicator';
 export { custom, type CustomCheckResult } from './custom.indicator';

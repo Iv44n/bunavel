@@ -45,3 +45,17 @@ export { Scope, REQUEST } from './core.constants';
 export type { OnRequestDestroy } from './interfaces/on-request-destroy.interface';
 export { RequestScope } from './di/request-scope';
 export { RequestScopeRequiredError } from './errors/request-scope-required.error';
+// enhancers (guards, interceptors and filters, whatever the transport)
+export { Catch, getCatchTypes } from './enhancers/catch.decorator';
+export {
+  createFilterSelector,
+  type FilterEntry,
+  type SelectableFilter,
+} from './enhancers/filter-selector';
+export {
+  bindEnhancer,
+  isScoped,
+  markScoped,
+  scopeOf,
+  type ScopedContext,
+} from './enhancers/enhancer-binding';

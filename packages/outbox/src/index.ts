@@ -10,6 +10,10 @@ export { outboxSchemaSql } from './dialects/create-dialect';
 export { queuePublisher, type QueuePublisherOptions } from './publishers/queue.publisher';
 export { inngestPublisher, type InngestPublisherOptions } from './publishers/inngest.publisher';
 export { eventsPublisher, type EventsPublisherOptions } from './publishers/events.publisher';
+export {
+  microservicePublisher,
+  type MicroservicePublisherOptions,
+} from './publishers/microservice.publisher';
 export { functionPublisher } from './publishers/function.publisher';
 export {
   OutboxError,

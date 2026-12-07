@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "bun --watch examples/basic/main.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json && tsc -p test/types/enhancers",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "lint": "oxlint --deny-warnings"

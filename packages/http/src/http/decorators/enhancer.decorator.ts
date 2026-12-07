@@ -12,7 +12,10 @@ export type EnhancerDef = {
 
 type ClassOrMethodContext = ClassDecoratorContext | ClassMethodDecoratorContext;
 
-export function enhancer(kind: EnhancerKind, items: unknown[]) {
+/** What @UseGuards(), @UseInterceptors() and @UseFilters() return: for a class or a method. */
+export type EnhancerDecorator = (target: unknown, ctx: ClassOrMethodContext) => void;
+
+export function enhancer(kind: EnhancerKind, items: unknown[]): EnhancerDecorator {
   return (_target: unknown, ctx: ClassOrMethodContext) => {
     ownList<EnhancerDef>(ctx.metadata, ENHANCERS).push({
       key: ctx.kind === 'class' ? undefined : ctx.name,

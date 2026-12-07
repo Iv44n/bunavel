@@ -371,7 +371,10 @@ export class RedisPubSub {
         sub,
         [...this.registered.keys()].filter((c) => !this.handlers.has(c)),
       );
-    }).catch((error: unknown) => this.logger.error('re-subscribing after reconnect failed', error));
+    }).catch((error: unknown) => {
+      // close() during the re-subscribe fails it on purpose.
+      if (!this.closed) this.logger.error('re-subscribing after reconnect failed', error);
+    });
   }
 
   /**

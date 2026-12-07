@@ -1,0 +1,244 @@
+import type { Socket, TCPSocketListener } from 'bun';
+import { TcpContext } from '../../context/tcp.context';
+import type { TcpTransportOptions } from '../../interfaces/microservice-options.interface';
+import type { WritePacket } from '../../interfaces/packet.interface';
+import type { MessageDispatcher, ServerTransport } from '../../interfaces/transport.interface';
+import {
+  CLOSE_FLUSH_TIMEOUT,
+  DEFAULT_INCOMPLETE_MESSAGE_TIMEOUT,
+  DEFAULT_MAX_BUFFER_SIZE,
+  DEFAULT_MESSAGE_RECEIVE_TIMEOUT,
+  DEFAULT_WRITE_STALL_TIMEOUT,
+  TCP_DEFAULT_HOST,
+  TCP_DEFAULT_PORT,
+} from '../../microservices.constants';
+import type { ServerLogger } from '../../server/microservice-server';
+import { ReplyClosedError, serializeReply } from '../../server/reply-errors';
+import { withTimeout } from '../../utils/with-timeout';
+import { FrameDecoder, FrameError } from './frame-decoder';
+import { FrameWatch } from './frame-watch';
+import { SocketWriter } from './socket-writer';
+
+interface Connection {
+  decoder: FrameDecoder;
+  writer: SocketWriter;
+  watch: FrameWatch;
+  context: (pattern: string) => TcpContext;
+  reply: (packet: WritePacket) => void | Promise<void>;
+  /** Reading is paused until the peer reads what's queued for it. */
+  paused: boolean;
+  /** Drops the peer if it takes nothing from a backlogged queue (writeStallTimeout). */
+  stall: ReturnType<typeof setTimeout> | undefined;
+}
+
+/** Stop a connection's writer and timers. */
+function stop(conn: Connection | undefined): void {
+  if (!conn) return;
+  conn.writer.close();
+  conn.watch.stop();
+  clearTimeout(conn.stall);
+  conn.stall = undefined;
+}
+
+/** At most one "too many connections" warning per this many ms. */
+const REFUSE_WARN_INTERVAL = 10_000;
+
+/**
+ * The TCP transport's server, on `Bun.listen`. Speaks Nest's framing (`<length>#<json>`), so
+ * a Nest ClientTCP can call it. A malformed frame closes that connection, nothing else.
+ *
+ * Backpressure, as Nest's `pauseOnBackpressure`: once more than a high-water mark is queued
+ * for a peer, its connection stops being read (and its buffered requests stop being
+ * dispatched) and streamed replies wait, until the peer catches up. Past `maxSendBuffer`, or
+ * taking nothing from a backlogged queue for `writeStallTimeout`, the peer is dropped.
+ */
+export class TcpServerTransport implements ServerTransport {
+  readonly name = 'TCP';
+  private listener: TCPSocketListener<Connection | undefined> | undefined;
+  private readonly sockets = new Set<Socket<Connection | undefined>>();
+  private lastRefuseWarning = -Infinity;
+
+  constructor(
+    private readonly options: TcpTransportOptions,
+    private readonly logger: ServerLogger,
+  ) {
+    if (options.tls === true)
+      throw new Error(
+        'TCP microservice: `tls: true` gives the server no certificate; pass Bun TLS options ({ key, cert })',
+      );
+  }
+
+  /** The bound port (useful with `port: 0`). */
+  get port(): number | undefined {
+    return this.listener?.port;
+  }
+
+  get hostname(): string | undefined {
+    return this.listener?.hostname;
+  }
+
+  /** Open connections. */
+  get connections(): number {
+    return this.sockets.size;
+  }
+
+  async listen(dispatcher: MessageDispatcher): Promise<void> {
+    const options = this.options;
+    const maxLength = options.maxBufferSize ?? DEFAULT_MAX_BUFFER_SIZE;
+    const idle = options.incompleteMessageTimeout ?? DEFAULT_INCOMPLETE_MESSAGE_TIMEOUT;
+    const deadline = options.messageReceiveTimeout ?? DEFAULT_MESSAGE_RECEIVE_TIMEOUT;
+    const stallTimeout = options.writeStallTimeout ?? DEFAULT_WRITE_STALL_TIMEOUT;
+    const sockets = this.sockets;
+    const logger = this.logger;
+    const tls = options.tls;
+
+    const fail = (socket: Socket<Connection | undefined>, message: string) => {
+      logger.warn(`TCP: closing a connection from ${socket.remoteAddress}: ${message}`);
+      stop(socket.data);
+      socket.terminate();
+    };
+    /** The send queue is backlogged: give the peer writeStallTimeout to catch up. */
+    const watchStall = (socket: Socket<Connection | undefined>) => {
+      const conn = socket.data;
+      if (!conn || conn.stall || stallTimeout <= 0) return;
+      const armedAt = Date.now();
+      // Pushed back while the socket keeps taking bytes: only a peer that takes nothing at
+      // all for writeStallTimeout is dropped, however slowly the others drain a big reply.
+      const check = () => {
+        conn.stall = undefined;
+        if (conn.writer.isClosed) return;
+        const quiet = Date.now() - Math.max(armedAt, conn.writer.lastSentAt);
+        if (quiet < stallTimeout) return arm(stallTimeout - quiet);
+        fail(
+          socket,
+          `the peer took none of the ${conn.writer.buffered} bytes queued for it for ${stallTimeout}ms (writeStallTimeout)`,
+        );
+      };
+      const arm = (ms: number) => {
+        conn.stall = setTimeout(check, ms);
+        conn.stall.unref?.();
+      };
+      arm(stallTimeout);
+    };
+    /** Dispatch the frames buffered for a connection, until its writer is backlogged. */
+    const pump = (socket: Socket<Connection | undefined>) => {
+      const conn = socket.data;
+      if (!conn || conn.writer.isClosed) return;
+      let completed = false;
+      try {
+        conn.decoder.read((message) => {
+          completed = true;
+          dispatcher.dispatch(message, conn.context, conn.reply);
+          return !conn.writer.backlogged;
+        });
+      } catch (error) {
+        if (!(error instanceof FrameError)) throw error;
+        return fail(socket, error.message);
+      }
+      if (conn.writer.backlogged && !conn.paused) {
+        conn.paused = true;
+        socket.pause();
+        watchStall(socket);
+      }
+      conn.watch.update(conn.decoder.hasBuffered, conn.paused, completed);
+    };
+
+    this.listener = Bun.listen<Connection | undefined>({
+      // An empty host (an unset env var) means the default, not every interface.
+      hostname: options.host || TCP_DEFAULT_HOST,
+      port: options.port ?? TCP_DEFAULT_PORT,
+      tls: typeof tls === 'object' ? tls : undefined,
+      socket: {
+        binaryType: 'uint8array',
+        open: (socket) => {
+          if (options.maxConnections !== undefined && sockets.size >= options.maxConnections) {
+            const now = Date.now();
+            if (now - this.lastRefuseWarning >= REFUSE_WARN_INTERVAL) {
+              this.lastRefuseWarning = now;
+              logger.warn(
+                `TCP: refusing connections past maxConnections (${options.maxConnections})`,
+              );
+            }
+            socket.data = undefined;
+            socket.terminate();
+            return;
+          }
+          sockets.add(socket);
+          const writer = new SocketWriter(socket, {
+            maxSendBuffer: options.maxSendBuffer,
+            onOverflow: (bytes) =>
+              fail(
+                socket,
+                `${bytes} bytes queued for a peer that isn't reading exceed maxSendBuffer`,
+              ),
+            onWritable: () => {
+              const conn = socket.data;
+              if (!conn) return;
+              clearTimeout(conn.stall);
+              conn.stall = undefined;
+              if (!conn.paused) return;
+              conn.paused = false;
+              socket.resume();
+              pump(socket);
+            },
+          });
+          socket.data = {
+            decoder: new FrameDecoder(maxLength),
+            writer,
+            watch: new FrameWatch(idle, deadline, (what) => fail(socket, what)),
+            context: (pattern) => new TcpContext(socket, pattern),
+            paused: false,
+            stall: undefined,
+            reply: (packet) => {
+              const json = serializeReply(packet);
+              if (!writer.write(`${json.length}#${json}`)) throw new ReplyClosedError();
+              if (!writer.backlogged) return;
+              watchStall(socket);
+              return writer.writable();
+            },
+          };
+        },
+        data: (socket, chunk) => {
+          const conn = socket.data;
+          if (!conn || conn.writer.isClosed) return;
+          conn.decoder.push(chunk as Uint8Array);
+          if (!conn.paused) pump(socket);
+        },
+        drain: (socket) => socket.data?.writer.drain(),
+        close: (socket) => {
+          sockets.delete(socket);
+          stop(socket.data);
+        },
+        error: (socket, error) => {
+          logger.error(`TCP: connection error from ${socket.remoteAddress}`, error);
+        },
+      },
+    });
+  }
+
+  /** Stop accepting connections; open ones stay, so replies still reach their clients. */
+  async stopAccepting(): Promise<void> {
+    this.listener?.stop(false);
+  }
+
+  /** Flush what's queued (a second at most), then close every connection. */
+  async close(): Promise<void> {
+    const sockets = [...this.sockets];
+    // A peer that stopped reading can't hold shutdown.
+    await withTimeout(
+      Promise.all(sockets.map((s) => s.data?.writer.flushed().catch(() => {}))),
+      CLOSE_FLUSH_TIMEOUT,
+      undefined,
+    );
+    for (const socket of sockets) {
+      const writer = socket.data?.writer;
+      const unsent = writer !== undefined && writer.buffered > 0;
+      stop(socket.data);
+      // What's still queued would only hold the FIN behind it.
+      if (unsent) socket.terminate();
+      else socket.end();
+    }
+    this.listener?.stop(true);
+    this.listener = undefined;
+  }
+}

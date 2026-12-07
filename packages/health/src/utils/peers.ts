@@ -2,7 +2,7 @@ import type { Token } from '@bunavel/core';
 import type { RedisClient, SQL } from 'bun';
 
 /*
- * @bunavel/sql, /redis, /storage, /queue, /outbox and /drizzle are optional peers: imported only by the
+ * @bunavel/sql, /redis, /storage, /queue, /outbox, /drizzle and /microservices are optional peers: imported only by the
  * indicator that needs one, the first time it runs. The shapes below are what the
  * indicators use of them, so this package typechecks (its sources ship as .ts) without
  * them installed. The specifiers stay literal so `bun build` still bundles a peer the app
@@ -113,5 +113,23 @@ export async function loadDrizzle(): Promise<{
     return await import('@bunavel/drizzle');
   } catch (error) {
     throw missing('@bunavel/drizzle', 'DrizzleModule', error);
+  }
+}
+
+/** What `microserviceCheck` uses of a `ClientProxy`. */
+export interface MicroserviceClientLike {
+  connect(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export async function loadMicroservices(): Promise<{
+  ClientsModule: { token(name: string): Token<MicroserviceClientLike> };
+  createClient(options: { transport?: string; options?: object }): MicroserviceClientLike;
+}> {
+  try {
+    // @ts-ignore optional peer, may not be installed
+    return await import('@bunavel/microservices');
+  } catch (error) {
+    throw missing('@bunavel/microservices', 'ClientsModule', error);
   }
 }

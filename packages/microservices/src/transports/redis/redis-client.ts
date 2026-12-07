@@ -1,0 +1,192 @@
+import { RpcConnectionError } from '../../exceptions/client.errors';
+import type { RedisTransportOptions } from '../../interfaces/microservice-options.interface';
+import type { WritePacket } from '../../interfaces/packet.interface';
+import type {
+  ClientTransport,
+  OutgoingEvent,
+  OutgoingRequest,
+  ReplyHandler,
+} from '../../interfaces/transport.interface';
+import { openRedis, type RedisConnection, type Resolve } from './redis-connection';
+import { replyChannel } from './redis-server';
+
+type Unsubscribe = () => Promise<void>;
+
+/**
+ * The Redis transport's client: publishes requests on the pattern's channel and listens on
+ * `<pattern>.reply`, as Nest's ClientRedis does. A reply channel is subscribed before the
+ * first request on it is published (so the reply can't be missed) and stays subscribed
+ * until close(). Replies are matched by id (a random UUID, since every client on the
+ * channel sees every reply).
+ *
+ * On a connection of its own, a reconnect fails the requests already published: replies
+ * published while the subscriber was away are lost (pub/sub is at most once), so they would
+ * only time out. Requests made during the outage are queued by Bun, published after the
+ * reconnect and answered as usual (failing them would make a retrying caller run them
+ * twice). On a borrowed RedisModule connection they time out instead.
+ */
+export class RedisClientTransport implements ClientTransport {
+  private conn: RedisConnection | undefined;
+  private connecting: Promise<RedisConnection> | undefined;
+  private readonly channels = new Map<string, Promise<Unsubscribe>>();
+  private readonly routes = new Map<string, ReplyHandler>();
+  /** Ids of requests Redis took (publish() resolved): the ones a reconnect may have cut off. */
+  private readonly published = new Set<string>();
+
+  constructor(
+    private readonly options: RedisTransportOptions = {},
+    private readonly resolve?: Resolve,
+  ) {}
+
+  /** Whether the Redis client is connected now. */
+  get connected(): boolean {
+    return this.conn?.client.connected ?? false;
+  }
+
+  /** Connect, or check the connection is up: rejects with RpcConnectionError if Redis isn't. */
+  async connect(): Promise<void> {
+    const conn = await this.connection();
+    if (conn.client.connected) return;
+    try {
+      await conn.client.connect();
+    } catch (error) {
+      throw new RpcConnectionError(`Could not connect to Redis: ${(error as Error).message}`, {
+        cause: error,
+      });
+    }
+  }
+
+  send(packet: OutgoingRequest, handler: ReplyHandler): void {
+    this.routes.set(packet.id, handler);
+    this.publishRequest(packet).catch((error: unknown) => {
+      if (this.forget(packet.id))
+        handler.fail(
+          error instanceof RpcConnectionError
+            ? error
+            : new RpcConnectionError(`Could not publish: ${(error as Error).message}`, {
+                cause: error,
+              }),
+        );
+    });
+  }
+
+  cancel(id: string): void {
+    this.forget(id);
+  }
+
+  async emit(packet: OutgoingEvent): Promise<void> {
+    const conn = await this.connection();
+    try {
+      await conn.pubsub.publish(packet.pattern, JSON.stringify(packet));
+    } catch (error) {
+      throw new RpcConnectionError(`Could not publish: ${(error as Error).message}`, {
+        cause: error,
+      });
+    }
+  }
+
+  async close(): Promise<void> {
+    const conn = this.conn ?? (await this.connecting?.catch(() => undefined));
+    this.conn = undefined;
+    this.connecting = undefined;
+    const subscriptions = [...this.channels.values()];
+    this.channels.clear();
+    this.failAll(new RpcConnectionError('Client closed'));
+    if (!conn) return;
+    // A borrowed connection stays open: leave its subscriber as it was.
+    if (!conn.owned)
+      await Promise.all(
+        subscriptions.map((s) =>
+          s
+            .then(
+              (off) => off(),
+              () => {},
+            )
+            .catch(() => {}),
+        ),
+      );
+    if (conn.owned) conn.client.onconnect = null;
+    await conn.release();
+  }
+
+  private async publishRequest(packet: OutgoingRequest): Promise<void> {
+    const conn = await this.connection();
+    await this.listenForReplies(conn, packet.pattern);
+    // Timed out or cancelled while subscribing.
+    if (!this.routes.has(packet.id)) return;
+    await conn.pubsub.publish(packet.pattern, JSON.stringify(packet));
+    if (this.routes.has(packet.id)) this.published.add(packet.id);
+  }
+
+  private forget(id: string): boolean {
+    this.published.delete(id);
+    return this.routes.delete(id);
+  }
+
+  private listenForReplies(conn: RedisConnection, pattern: string): Promise<Unsubscribe> {
+    const channel = replyChannel(pattern);
+    let subscribed = this.channels.get(channel);
+    if (!subscribed) {
+      subscribed = conn.pubsub.subscribe(channel, (message) => this.onReply(message));
+      // A failed SUBSCRIBE is retried by the next request.
+      subscribed.catch(() => this.channels.delete(channel));
+      this.channels.set(channel, subscribed);
+    }
+    return subscribed;
+  }
+
+  private onReply(message: string): void {
+    let packet: WritePacket;
+    try {
+      packet = JSON.parse(message) as WritePacket;
+    } catch {
+      return;
+    }
+    if (typeof packet !== 'object' || packet === null || typeof packet.id !== 'string') return;
+    const handler = this.routes.get(packet.id);
+    if (!handler) return;
+    if (packet.isDisposed || packet.err) this.forget(packet.id);
+    handler.packet(packet);
+  }
+
+  private failAll(error: Error): void {
+    const handlers = [...this.routes.values()];
+    this.routes.clear();
+    this.published.clear();
+    for (const handler of handlers) handler.fail(error);
+  }
+
+  /** After a reconnect: fail the requests Redis had taken; queued ones still go out. */
+  private failPublished(error: Error): void {
+    // Deleting the current item while iterating a Set is safe.
+    for (const id of this.published) {
+      const handler = this.routes.get(id);
+      this.forget(id);
+      handler?.fail(error);
+    }
+  }
+
+  private connection(): Promise<RedisConnection> {
+    if (this.conn) return Promise.resolve(this.conn);
+    return (this.connecting ??= openRedis(this.options, this.resolve, 'microservices:client').then(
+      (conn) => {
+        this.conn = conn;
+        // Bun calls onconnect when it reconnects; it has no callback for the drop itself.
+        if (conn.owned)
+          conn.client.onconnect = () =>
+            this.failPublished(
+              new RpcConnectionError(
+                'The Redis connection was lost; the reply may have been missed',
+              ),
+            );
+        return conn;
+      },
+      (error: unknown) => {
+        this.connecting = undefined;
+        throw new RpcConnectionError(`Could not connect to Redis: ${(error as Error).message}`, {
+          cause: error,
+        });
+      },
+    ));
+  }
+}

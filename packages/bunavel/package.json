@@ -31,7 +31,8 @@
     "./locks/testing": "./src/locks-testing.ts",
     "./health": "./src/health.ts",
     "./outbox": "./src/outbox.ts",
-    "./drizzle": "./src/drizzle.ts"
+    "./drizzle": "./src/drizzle.ts",
+    "./microservices": "./src/microservices.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -45,6 +46,7 @@
     "@bunavel/inngest": "workspace:*",
     "@bunavel/locks": "workspace:*",
     "@bunavel/mail": "workspace:*",
+    "@bunavel/microservices": "workspace:*",
     "@bunavel/openapi": "workspace:*",
     "@bunavel/outbox": "workspace:*",
     "@bunavel/queue": "workspace:*",

@@ -3,6 +3,11 @@ import type { Container } from '@bunavel/core/internal';
 import type { BunRequest, HTMLBundle, Server } from 'bun';
 import { ApplicationConfig } from './application/application-config';
 import { ApplicationContext } from './application/application-context';
+import {
+  type ConnectedMicroservice,
+  HybridMicroservices,
+  type MicroserviceConnectOptions,
+} from './application/microservice-host';
 import { RoutesResolver } from './application/routes-resolver';
 import { ServerHost } from './application/server-host';
 import type { Context } from './http/context';
@@ -37,6 +42,7 @@ export class Application extends ApplicationContext {
   private readonly server: ServerHost;
   /** handle()'s router over the compiled table (built on first use). */
   private router: Router | undefined;
+  private readonly hybrid: HybridMicroservices;
   onUnhandledError: (error: unknown, ctx: Context) => void = (error, ctx) => {
     const id = ctx.requestId === undefined ? '' : ` [${ctx.requestId}]`;
     console.error(
@@ -59,6 +65,7 @@ export class Application extends ApplicationContext {
     this.server = new ServerHost(root);
     this.config = new ApplicationConfig((error, ctx) => this.onUnhandledError(error, ctx));
     this.resolver = new RoutesResolver(container, root, this.config);
+    this.hybrid = new HybridMicroservices(container, root, this.config);
   }
 
   useGlobalGuards(...guards: Enhancer<CanActivate>[]): this {
@@ -267,6 +274,22 @@ export class Application extends ApplicationContext {
   routeDefinitions(): readonly RouteDefinition[] {
     this.routes();
     return this.resolver.registry.definitions;
+  }
+
+  /** A hybrid app's microservice (needs `bunavel/microservices`): started by startAllMicroservices(). */
+  connectMicroservice(options: MicroserviceConnectOptions): ConnectedMicroservice {
+    return this.hybrid.connect(options);
+  }
+
+  /** Initialize the app, then start every connected microservice. */
+  async startAllMicroservices(): Promise<this> {
+    await this.init();
+    await this.hybrid.startAll();
+    return this;
+  }
+
+  getMicroservices(): readonly ConnectedMicroservice[] {
+    return this.hybrid.all;
   }
 
   async listen(portOrOptions: number | ListenOptions = {}): Promise<Server<unknown>> {

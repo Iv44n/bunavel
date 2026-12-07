@@ -1,7 +1,7 @@
 {
   "name": "@bunavel/outbox",
   "version": "0.0.1",
-  "description": "Transactional outbox and inbox for bunavel on Bun.sql (Postgres, MySQL, SQLite): Outbox.add(tx), a relay with SKIP LOCKED claims, per-key ordering, retries, dead letters and LISTEN/NOTIFY wakeups, publishing to BullMQ, Inngest, in-process events or a function.",
+  "description": "Transactional outbox and inbox for bunavel on Bun.sql (Postgres, MySQL, SQLite): Outbox.add(tx), a relay with SKIP LOCKED claims, per-key ordering, retries, dead letters and LISTEN/NOTIFY wakeups, publishing to BullMQ, Inngest, in-process events, a microservice or a function.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -13,6 +13,7 @@
     "@bunavel/http": "workspace:*",
     "@bunavel/inngest": "workspace:*",
     "@bunavel/locks": "workspace:*",
+    "@bunavel/microservices": "workspace:*",
     "@bunavel/queue": "workspace:*",
     "@bunavel/sql": "workspace:*"
   },
@@ -22,6 +23,7 @@
     "@bunavel/http": "workspace:^",
     "@bunavel/inngest": "workspace:^",
     "@bunavel/locks": "workspace:^",
+    "@bunavel/microservices": "workspace:^",
     "@bunavel/queue": "workspace:^",
     "@bunavel/sql": "workspace:^"
   },
@@ -33,6 +35,9 @@
       "optional": true
     },
     "@bunavel/locks": {
+      "optional": true
+    },
+    "@bunavel/microservices": {
       "optional": true
     },
     "@bunavel/queue": {
