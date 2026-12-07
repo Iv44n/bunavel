@@ -3,8 +3,9 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Bunavel, Controller, Get, Module, type Ctx } from 'bunavel';
+import { Bunavel, Controller, Get, Module, type Ctx, type ListenOptions } from 'bunavel';
 import { SubscribeMessage, WebSocketGateway, type WsCtx } from 'bunavel/ws';
+import { listenLocal } from './fixtures/listen';
 
 @Controller('/tls')
 class TlsController {
@@ -54,9 +55,9 @@ const haveCerts =
   ) && run('pkey', '-in', 'key.pem', '-aes256', '-passout', 'pass:s3cret', '-out', 'key.enc.pem');
 const pem = (name: string) => readFileSync(join(dir, name), 'utf8');
 
-async function serve(tls: Parameters<Awaited<ReturnType<typeof Bunavel.create>>['listen']>[0]) {
+async function serve(tls: ListenOptions) {
   const app = await Bunavel.create(AppModule);
-  const server = await app.listen(tls);
+  const server = await listenLocal(app, tls);
   return { app, server };
 }
 
@@ -140,7 +141,7 @@ describe.skipIf(!haveCerts)('TLS (openssl available)', () => {
       const warn = console.warn;
       console.warn = () => {};
       try {
-        const own = `https://localhost:${server.port}`;
+        const own = server.url.origin; // https://127.0.0.1:<port>, the Host the client sends
         const ws = await connect(wss(server, '/ws'), own);
         const reply = new Promise((r) => (ws.onmessage = (e) => r(JSON.parse(String(e.data)))));
         ws.send(JSON.stringify({ event: 'ping', data: 1 }));
@@ -166,9 +167,9 @@ describe.skipIf(!haveCerts)('TLS (openssl available)', () => {
         tls: { key: pem('key.pem'), cert: pem('cert.pem') },
       });
       try {
-        (await connect(wss(server, '/ws-same-origin'), `https://localhost:${server.port}`)).close();
+        (await connect(wss(server, '/ws-same-origin'), server.url.origin)).close();
         await expect(
-          connect(wss(server, '/ws-same-origin'), `http://localhost:${server.port}`),
+          connect(wss(server, '/ws-same-origin'), `http://${server.url.host}`),
         ).rejects.toThrow();
       } finally {
         await app.close();
@@ -215,7 +216,7 @@ describe('listen({ tls }) validation', () => {
     for (const tls of [null, false, undefined] as const) {
       const app = await Bunavel.create(AppModule);
       try {
-        const server = await app.listen({ port: 0, tls });
+        const server = await listenLocal(app, { tls });
         expect(server.url.protocol).toBe('http:');
         expect((await fetch(new URL('/tls/hello', server.url))).status).toBe(200);
       } finally {

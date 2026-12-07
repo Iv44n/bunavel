@@ -5,10 +5,10 @@
 // closes (by app.close(), or by SIGTERM with CONNECT_EXIT_SIGTERM=1).
 import { Bunavel, Module } from 'bunavel';
 import { InngestFunction, InngestModule, InngestRegistry, eventType } from 'bunavel/inngest';
+import { serveLocal } from './listen';
 
 const fatal = process.env.CONNECT_EXIT_FATAL === '1';
-const api = Bun.serve({
-  port: 0,
+const api = serveLocal({
   fetch(req) {
     if (new URL(req.url).pathname === '/v0/connect/start')
       return fatal

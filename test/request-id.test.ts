@@ -13,6 +13,7 @@ import {
   type Ctx,
   type RequestIdOptions,
 } from 'bunavel';
+import { listenLocal, serveLocal } from './fixtures/listen';
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -127,7 +128,9 @@ describe('requestId()', () => {
   });
 
   test('copies responses with immutable headers', async () => {
-    const upstream = Bun.serve({ port: 0, fetch: () => new Response('upstream') });
+    const upstream = serveLocal({
+      fetch: () => new Response('upstream'),
+    });
     try {
       @Module({})
       class M {}
@@ -189,7 +192,7 @@ describe('requestId() on static files', () => {
       expect(cached.status).toBe(304);
       expect(cached.headers.get('x-request-id')).toBe('st-1');
       // Ranges are served by Bun itself, so only over a real socket.
-      const server = await a.listen({ port: 0 });
+      const server = await listenLocal(a);
       try {
         const partial = await fetch(new URL('/s/a.txt', server.url), h({ range: 'bytes=0-4' }));
         expect(partial.status).toBe(206);

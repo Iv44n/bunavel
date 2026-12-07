@@ -51,6 +51,7 @@ import {
   type ResponseObject,
 } from 'bunavel/openapi';
 import { WebSocketGateway } from 'bunavel/ws';
+import { listenLocal } from './fixtures/listen';
 
 // ------------------------------------------------------------------ helpers
 
@@ -1015,7 +1016,7 @@ describe('serving', () => {
   test('served by a real Bun server', async () => {
     const app = await Bunavel.create(AppModule);
     OpenApiModule.setup(app);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       const res = await fetch(new URL('/openapi.json', server.url));
       expect(res.status).toBe(200);

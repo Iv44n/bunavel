@@ -37,6 +37,7 @@ import {
   type ResilienceModuleOptions,
 } from 'bunavel/resilience';
 import { SubscribeMessage, WebSocketGateway, type WsCtx } from 'bunavel/ws';
+import { listenLocal } from './fixtures/listen';
 
 const fast = { delay: 1, jitter: 'none' } as const;
 const quiet: ResilienceModuleOptions = { logger: false };
@@ -652,7 +653,7 @@ describe('gateways and queue processors', () => {
     class M {}
     const app = await Bunavel.create(M);
     apps.push(app);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     const url = new URL('/rws', server.url);
     url.protocol = 'ws:';
     const ws = new WebSocket(url);

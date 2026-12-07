@@ -16,6 +16,7 @@ import {
   type Context,
 } from 'bunavel';
 import { SubscribeMessage, WebSocketGateway, type WsCtx } from 'bunavel/ws';
+import { listenLocal } from './fixtures/listen';
 
 const quiet = async <T>(fn: () => Promise<T>): Promise<T> => {
   const original = console.error;
@@ -71,7 +72,7 @@ describe('shutdown', () => {
     @Module({ providers: [Pool, EchoGateway] })
     class M {}
     const app = await Bunavel.create(M);
-    const server = await app.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(app, { reusePort: false });
     const ws = await open(wsUrl(server.url, '/ws'));
     const closed = new Promise<number>((r) => (ws.onclose = (e) => r(e.code)));
     const start = performance.now();
@@ -260,7 +261,7 @@ describe('HTTP', () => {
     class M {}
     const app = await Bunavel.create(M);
     app.useGlobalFilters(Teapot);
-    const server = await app.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(app, { reusePort: false });
     expect((await fetch(new URL('/sync', server.url))).status).toBe(418);
     expect((await fetch(new URL('/async', server.url))).status).toBe(418);
     await app.close();
@@ -278,7 +279,7 @@ describe('gateways', () => {
     class M {}
     const app = await Bunavel.create(M);
     app.useGlobalGuards(DenyAll);
-    const server = await app.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(app, { reusePort: false });
     await expect(open(wsUrl(server.url, '/ws'))).rejects.toThrow();
     await app.close();
   });
@@ -294,7 +295,7 @@ describe('gateways', () => {
     @Module({ providers: [Small, EchoGateway] })
     class M {}
     const app = await Bunavel.create(M);
-    const server = await app.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(app, { reusePort: false });
     const big = 'x'.repeat(500);
 
     // The unrestricted gateway is not limited by the small one's setting.
@@ -315,7 +316,7 @@ describe('gateways', () => {
     @Module({ providers: [EchoGateway] })
     class M {}
     const app = await Bunavel.create(M);
-    const server = await app.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(app, { reusePort: false });
     const ws = await open(wsUrl(server.url, '/ws'));
     const msg = await quiet(async () => {
       const p = nextMessage(ws);
@@ -352,7 +353,7 @@ describe('second review fixes', () => {
       import { Bunavel, Module } from 'bunavel';
       @Module({}) class M {}
       const app = await Bunavel.create(M);
-      await app.listen({ port: 0, reusePort: false });
+      await app.listen({ port: 0, hostname: '127.0.0.1', reusePort: false });
       await app.close();
     `;
     const file = `${import.meta.dir}/.tmp-close-exit.ts`;
@@ -401,7 +402,7 @@ describe('second review fixes', () => {
     @Module({ providers: [Big] })
     class M {}
     const app = await Bunavel.create(M);
-    const server = await app.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(app, { reusePort: false });
     const ws = await open(wsUrl(server.url, '/big'));
     const reply = nextMessage(ws);
     const size = 17 * 1024 * 1024;
@@ -430,7 +431,7 @@ describe('second review fixes', () => {
     class M {}
     const app = await Bunavel.create(M);
     app.useGlobalGuards(Auth);
-    const server = await app.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(app, { reusePort: false });
     const ws = await open(wsUrl(server.url, '/public'));
     ws.close();
     await app.close();
@@ -545,9 +546,13 @@ describe('third review fixes', () => {
   test('an upgrade that completes after shutdown starts gets neither connect nor disconnect hooks', async () => {
     const events: string[] = [];
     let release!: () => void;
+    let entered!: () => void;
+    const guardEntered = new Promise<void>((r) => (entered = r));
     class SlowGuard implements CanActivate {
       async canActivate() {
-        await new Promise<void>((r) => (release = r));
+        const released = new Promise<void>((r) => (release = r));
+        entered();
+        await released;
         return true;
       }
     }
@@ -565,10 +570,10 @@ describe('third review fixes', () => {
     class M {}
     const app = await Bunavel.create(M);
     app.shutdownTimeout = 500;
-    const server = await app.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(app, { reusePort: false });
     const ws = new WebSocket(wsUrl(server.url, '/slow'));
     const closed = new Promise<void>((r) => (ws.onclose = () => r()));
-    await Bun.sleep(20);
+    await guardEntered; // the upgrade is in flight (not a fixed wait for the handshake)
     const closing = app.close();
     await Bun.sleep(5);
     release();

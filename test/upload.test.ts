@@ -23,6 +23,9 @@ import {
   type Next,
 } from 'bunavel';
 import { MemoryDisk, Storage } from 'bunavel/storage';
+import type { Server } from 'bun';
+import { rawRequest } from './fixtures/raw-http';
+import { listenLocal } from './fixtures/listen';
 
 const AvatarFiles = {
   avatar: UploadedFile({ maxSize: 1024, types: ['image/*'], extensions: ['.png', '.jpg'] }),
@@ -164,12 +167,14 @@ function makeForm(entries: Array<[string, string | File]>): FormData {
 
 let app: Application;
 let base = '';
+let liveServer: Server<unknown>;
 
 beforeAll(async () => {
   uploadDir = await mkdtemp(join(tmpdir(), 'bunavel-upload-'));
   app = await Bunavel.create(AppModule);
-  const server = await app.listen({ port: 0 });
-  base = server.url.href.replace(/\/$/, '');
+  // On 127.0.0.1: a raw-socket test below connects there (see fixtures/raw-http.ts).
+  liveServer = await listenLocal(app);
+  base = liveServer.url.href.replace(/\/$/, '');
 });
 afterAll(async () => {
   await app.close();
@@ -517,22 +522,22 @@ describe('upload limits and options', () => {
     const request =
       'POST /up/limited HTTP/1.1\r\nHost: \r\nContent-Type: multipart/form-data; boundary=B\r\n' +
       `Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n${body.length.toString(16)}\r\n${body}\r\n0\r\n\r\n`;
-    const port = new URL(base).port;
-    const raw = await new Promise<string>((resolve, reject) => {
-      let out = '';
-      void Bun.connect({
-        hostname: '127.0.0.1',
-        port: Number(port),
-        socket: {
-          open: (s) => void s.write(request),
-          data: (_s, d) => void (out += d.toString()),
-          close: () => resolve(out),
-          error: (_s, e) => reject(e),
-        },
-      });
-    });
-    expect(raw.split('\r\n')[0]).toBe('HTTP/1.1 200 OK');
-    expect(raw).toContain('{"size":2}');
+    const res = await rawRequest(liveServer, request);
+    expect(res.statusLine).toBe('HTTP/1.1 200 OK');
+    expect(res.body).toContain('{"size":2}');
+  });
+
+  test('a limited route answers two requests on one keep-alive connection', async () => {
+    const body =
+      '--B\r\nContent-Disposition: form-data; name="doc"; filename="a.bin"\r\n\r\nhi\r\n--B--\r\n';
+    const post = (close: boolean) =>
+      'POST /up/limited HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=B\r\n' +
+      `Content-Length: ${body.length}\r\n${close ? 'Connection: close\r\n' : ''}\r\n${body}`;
+    // Both requests on one socket; the second asks the server to close once it has answered.
+    const res = await rawRequest(liveServer, post(false) + post(true), { untilClose: true });
+    expect(res.status).toBe(200);
+    // The second status line follows the first body directly.
+    expect(res.raw.match(/HTTP\/1\.1 200 OK\r\n/g)).toHaveLength(2);
   });
 
   test('the derived limit leaves room for each part’s headers', async () => {
@@ -560,7 +565,7 @@ describe('upload limits and options', () => {
 
   test("the server's maxRequestBodySize is passed to Bun, which answers 413", async () => {
     const small = await Bunavel.create(AppModule);
-    const server = await small.listen({ port: 0, maxRequestBodySize: 500 });
+    const server = await listenLocal(small, { maxRequestBodySize: 500 });
     try {
       const res = await fetch(`${server.url.href}up/gallery`, {
         method: 'POST',

@@ -8,6 +8,7 @@ import {
   Timeout,
   type ScheduleLogger,
 } from 'bunavel/schedule';
+import { listenLocal } from './fixtures/listen';
 
 const sleep = (ms: number) => Bun.sleep(ms);
 
@@ -26,7 +27,7 @@ const apps: Application[] = [];
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
   apps.push(app);
-  await app.listen({ port: 0, reusePort: false });
+  await listenLocal(app, { reusePort: false });
   return app;
 }
 afterEach(async () => {
@@ -151,7 +152,7 @@ describe('decorated jobs', () => {
 
     const app = await Bunavel.create(M);
     apps.push(app);
-    await expect(app.listen({ port: 0, reusePort: false })).rejects.toThrow(
+    await expect(listenLocal(app, { reusePort: false })).rejects.toThrow(
       /Scheduled job "bad-job": Invalid cron expression/,
     );
   });
@@ -170,7 +171,7 @@ describe('decorated jobs', () => {
 
     const app = await Bunavel.create(M);
     apps.push(app);
-    await expect(app.listen({ port: 0, reusePort: false })).rejects.toThrow(
+    await expect(listenLocal(app, { reusePort: false })).rejects.toThrow(
       /named "dup" already exists/,
     );
   });
@@ -281,7 +282,7 @@ describe('shutdown', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
-    await app.listen({ port: 0, reusePort: false });
+    await listenLocal(app, { reusePort: false });
     await sleep(20);
     expect(events).toEqual(['start']);
     await app.close();
@@ -304,7 +305,7 @@ describe('shutdown', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
-    await app.listen({ port: 0, reusePort: false });
+    await listenLocal(app, { reusePort: false });
     await sleep(15);
     const started = performance.now();
     await app.close();

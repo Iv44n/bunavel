@@ -17,6 +17,7 @@ import {
 } from 'bunavel';
 import { WebSocketGateway } from 'bunavel/ws';
 import { z } from 'zod';
+import { listenLocal } from './fixtures/listen';
 
 @Injectable()
 class Users {
@@ -115,7 +116,7 @@ const json = { 'content-type': 'application/json' };
 describe('app.handle()', () => {
   test('matches what Bun.serve answers for the same requests', async () => {
     const served = await Bunavel.create(AppModule);
-    const server = await served.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(served, { reusePort: false });
     const inProcess = await Bunavel.create(AppModule);
     const cases: Array<[string, string, RequestInit?]> = [
       ['GET', '/users/me'],

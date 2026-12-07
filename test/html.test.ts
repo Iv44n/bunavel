@@ -18,6 +18,7 @@ import {
 import { WebSocketGateway } from 'bunavel/ws';
 import dashboard from './fixtures/fullstack/dashboard.html';
 import index from './fixtures/fullstack/index.html';
+import { listenLocal } from './fixtures/listen';
 
 const fixture = join(import.meta.dir, 'fixtures', 'fullstack');
 const tmp = mkdtempSync(join(tmpdir(), 'bunavel-html-'));
@@ -46,7 +47,7 @@ class ApiModule {}
 async function serve(setup: (app: Application) => void, development?: boolean) {
   const app = await Bunavel.create(ApiModule);
   setup(app);
-  const server = await app.listen({ port: 0, development });
+  const server = await listenLocal(app, { development });
   const at = (path: string, init?: RequestInit) => fetch(new URL(path, server.url), init);
   return { app, server, at, [Symbol.asyncDispose]: () => app.close() };
 }
@@ -129,7 +130,7 @@ describe('useHtml: pages', () => {
     class FormModule {}
     const app = await Bunavel.create(FormModule);
     app.useHtml('/', index);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       expect(await (await fetch(server.url)).text()).toContain('fullstack fixture');
       const post = await fetch(server.url, { method: 'POST' });
@@ -278,7 +279,7 @@ describe('useHtml: reserved prefixes and :param routes', () => {
   test("a reserved prefix still reaches the ':param' routes that matched it", async () => {
     const app = await Bunavel.create(ReposModule);
     app.useHtml('/*', index);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       const cases: Array<[string, string, number, unknown]> = [
         ['GET', '/settings', 200, { user: 'settings' }],

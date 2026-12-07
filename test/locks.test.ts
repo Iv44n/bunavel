@@ -23,6 +23,14 @@ import { Cron, Interval, ScheduleModule, SchedulerRegistry } from 'bunavel/sched
 import { EventEmitter, EventsModule, OnEvent } from 'bunavel/events';
 
 const sleep = (ms: number) => Bun.sleep(ms);
+/** Polls until `check` holds; fails after `timeout` ms instead of racing a fixed wait. */
+async function waitFor(check: () => boolean, what: string, timeout = 2000): Promise<void> {
+  const deadline = performance.now() + timeout;
+  while (!check()) {
+    if (performance.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
+    await Bun.sleep(5);
+  }
+}
 
 function captureLogger() {
   const debug: string[] = [];
@@ -533,10 +541,18 @@ describe('@LeaderElection', () => {
     const events: string[] = [];
     const LeaderA = leaderClass(events, 'a');
     const LeaderB = leaderClass(events, 'b');
+    // b's view of the store counts its campaign's attempts.
+    let bAttempts = 0;
+    const bStore: LockStore = {
+      acquire: (...args) => (bAttempts++, store.acquire(...args)),
+      renew: (...args) => store.renew(...args),
+      release: (...args) => store.release(...args),
+    };
     const a = await boot({ store }, [LeaderA]);
-    await sleep(20);
-    const b = await boot({ store }, [LeaderB]);
-    await sleep(80);
+    await waitFor(() => a.get(Locks).isLeader('leader-test'), 'a to lead');
+    const b = await boot({ store: bStore }, [LeaderB]);
+    // b has campaigned (and retried) while a leads, rather than a fixed wait for that.
+    await waitFor(() => bAttempts >= 2, "b's campaign to retry");
     expect(events).toHaveLength(1);
     expect(events[0]).toStartWith('a:acquired:');
     expect(a.get(Locks).isLeader('leader-test')).toBe(true);
@@ -544,7 +560,7 @@ describe('@LeaderElection', () => {
 
     await close(a);
     expect(events[1]).toBe('a:lost:shutdown');
-    await sleep(120); // b retries every ttl / 3
+    await waitFor(() => events.length >= 3, 'b to take over'); // b retries every ttl / 3
     expect(events[2]).toStartWith('b:acquired:');
     expect(Number(events[2]!.split(':')[2])).toBeGreaterThan(Number(events[0]!.split(':')[2]));
     expect(b.get(Locks).isLeader('leader-test')).toBe(true);

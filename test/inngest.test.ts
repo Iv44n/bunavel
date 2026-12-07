@@ -26,6 +26,8 @@ import {
 } from 'bunavel/inngest';
 import { EventEmitter, EventsModule, OnEvent } from 'bunavel/events';
 import { z } from 'zod';
+import { rawRequest, type RawTarget } from './fixtures/raw-http';
+import { listenLocal, serveLocal } from './fixtures/listen';
 
 // ---- events, declared once ----
 
@@ -49,8 +51,7 @@ declare module 'bunavel' {
 
 type Hit = { method: string; path: string; body: unknown };
 const hits: Hit[] = [];
-const api = Bun.serve({
-  port: 0,
+const api = serveLocal({
   async fetch(req) {
     const text = await req.text();
     hits.push({
@@ -154,33 +155,14 @@ async function listenCloud(
   class Prod {}
   const app = await Bunavel.create(Prod);
   apps.push(app);
-  return app.listen({ port: 0, reusePort: false, ...listen });
+  return listenLocal(app, { reusePort: false, ...listen });
 }
 
 /** Write one raw HTTP request, keep the socket open: when does the server close it? */
-async function rawExchange(port: number, request: string, maxMs: number) {
-  const state = { data: '', closedAfter: 0 };
+async function rawExchange(server: RawTarget, request: string, maxMs: number) {
   const start = Date.now();
-  const socket = await Bun.connect({
-    hostname: '127.0.0.1',
-    port,
-    socket: {
-      open(s) {
-        s.write(request);
-      },
-      data(_s, d) {
-        state.data += d.toString();
-      },
-      close() {
-        state.closedAfter = Date.now() - start;
-      },
-      error() {},
-    },
-  });
-  while (state.closedAfter === 0 && Date.now() - start < maxMs) await Bun.sleep(100);
-  const result = { status: state.data.split('\r\n')[0], closedAfter: state.closedAfter || null };
-  socket.end();
-  return result;
+  const res = await rawRequest(server, request, { untilClose: true, timeout: maxMs });
+  return { status: res.statusLine, closedAfter: Date.now() - start };
 }
 
 describe('serving functions', () => {
@@ -246,7 +228,10 @@ describe('serving functions', () => {
     class SlowModule {}
     const app = await Bunavel.create(SlowModule);
     apps.push(app);
-    const server = await app.listen({ port: 0, reusePort: false, idleTimeout: 1 });
+    const server = await listenLocal(app, {
+      reusePort: false,
+      idleTimeout: 1,
+    });
     const res = await fetch(
       new URL('/api/inngest?fnId=slow-app-slow&stepId=step', server.url),
       runRequest('slow-app-slow', { name: 'test/ping', data: { n: 1 } }),
@@ -258,7 +243,7 @@ describe('serving functions', () => {
   test('the mounted route takes large payloads through Bun.serve (no route body limit)', async () => {
     const app = await Bunavel.create(AppModule);
     apps.push(app);
-    const server = await app.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(app, { reusePort: false });
     const big = { name: 'test/ping', data: { n: 1, blob: 'x'.repeat(12 * 1024 * 1024) } };
     const res = await fetch(
       new URL('/api/inngest?fnId=test-app-on-ping&stepId=step', server.url),
@@ -341,12 +326,15 @@ describe('serving functions', () => {
     class Reaped {}
     const app = await Bunavel.create(Reaped);
     apps.push(app);
-    const server = await app.listen({ port: 0, reusePort: false, idleTimeout: 1 });
+    const server = await listenLocal(app, {
+      reusePort: false,
+      idleTimeout: 1,
+    });
     const body = runRequest('test-app-on-ping', { name: 'test/ping', data: { n: 1 } }).body;
     const [get, run] = await Promise.all([
-      rawExchange(server.port!, 'GET /api/inngest HTTP/1.1\r\nHost: x\r\n\r\n', 9000),
+      rawExchange(server, 'GET /api/inngest HTTP/1.1\r\nHost: x\r\n\r\n', 9000),
       rawExchange(
-        server.port!,
+        server,
         'POST /api/inngest?fnId=test-app-on-ping&stepId=step HTTP/1.1\r\nHost: x\r\n' +
           `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
         9000,
@@ -354,8 +342,10 @@ describe('serving functions', () => {
     ]);
     expect(get.status).toBe('HTTP/1.1 200 OK');
     expect(run.status).toStartWith('HTTP/1.1 206');
-    expect(get.closedAfter).not.toBeNull();
-    expect(run.closedAfter).not.toBeNull();
+    // rawExchange fails if a socket stays open past 9s. Bun reaps an idle socket no sooner than
+    // its idleTimeout (1s here), so these closes are the idle reaper, not an early hang-up.
+    expect(get.closedAfter).toBeGreaterThanOrEqual(900);
+    expect(run.closedAfter).toBeGreaterThanOrEqual(900);
   }, 15_000);
 
   test('a body already read by middleware is an error, not a quiet 400', async () => {
@@ -383,7 +373,7 @@ describe('serving functions', () => {
     const server = await listenCloud(undefined, { idleTimeout: 1 });
     const state = { closed: false };
     const socket = await Bun.connect({
-      hostname: '127.0.0.1',
+      hostname: server.hostname!,
       port: server.port!,
       socket: {
         open(s) {

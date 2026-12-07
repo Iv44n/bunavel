@@ -13,6 +13,7 @@ import {
   type WsClient,
   type WsCtx,
 } from 'bunavel/ws';
+import { listenLocal } from './fixtures/listen';
 
 const LIMIT = 64 * 1024;
 const CHUNK = 'x'.repeat(16 * 1024);
@@ -57,7 +58,7 @@ async function start(gateways: Function[]) {
   @Module({ providers: gateways as never })
   class M {}
   const app = await Bunavel.create(M);
-  const server = await app.listen({ port: 0 });
+  const server = await listenLocal(app);
   const open = (path: string) =>
     new Promise<WebSocket>((resolve, reject) => {
       const url = new URL(path, server.url);
@@ -175,7 +176,7 @@ describe('WebSocket backpressure', () => {
     const app = await Bunavel.create(M);
     const ws = app.get(WsServer);
     expect(ws.to('room', 'x')).toBe(0);
-    await app.listen({ port: 0 });
+    await listenLocal(app);
     try {
       expect(ws.to('nobody-here', 'x')).toBe(0);
       expect(ws.subscriberCount('nobody-here')).toBe(0);

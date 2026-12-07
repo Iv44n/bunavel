@@ -10,6 +10,7 @@ import {
   type InngestModuleOptions,
 } from 'bunavel/inngest';
 import { z } from 'zod';
+import { serveLocal } from './fixtures/listen';
 
 // Against a real Inngest dev server, e.g.
 //   docker run --rm -p 18288:8288 -p 18289:8289 inngest/inngest:latest inngest dev --no-discovery
@@ -236,8 +237,7 @@ describe.skipIf(!DEV_URL)('InngestModule mode: connect against an Inngest dev se
     // A: worker-thread mode against an API whose connect reply is held, then unreadable.
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
-    const broken = Bun.serve({
-      port: 0,
+    const broken = serveLocal({
       async fetch(req) {
         if (new URL(req.url).pathname !== '/v0/connect/start') return Response.json({});
         await released;

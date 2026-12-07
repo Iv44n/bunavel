@@ -5,6 +5,7 @@ import { Bunavel, Controller, Head, Module, requestId, type Ctx } from 'bunavel'
 import { DirWatcher } from '../packages/http/src/http/static/dir-watcher';
 import { StaticLookup } from '../packages/http/src/http/static/static-lookup';
 import { Empty, eventually, fixture, jsCalls, live } from './fixtures/static-files';
+import { listenLocal } from './fixtures/listen';
 
 describe('native routes follow the disk', () => {
   test('a changed file gets a new ETag, a new file becomes native, a deleted one a 404', async () => {
@@ -60,7 +61,7 @@ describe('native routes follow the disk', () => {
     for (const native of [true, false]) {
       const app = await Bunavel.create(Empty);
       app.useStaticAssets(join(root, 'current'), { prefix: '/static', native });
-      const server = await app.listen({ port: 0 });
+      const server = await listenLocal(app);
       const text = async (p: string) => (await fetch(new URL(p, server.url))).text();
       try {
         expect(await text('/static/v.txt')).toBe('v1');
@@ -234,7 +235,7 @@ describe('{ middleware: false }', () => {
       const app = await Bunavel.create(Empty);
       app.use(requestId());
       app.useStaticAssets(pub, { prefix, middleware: false });
-      const server = await app.listen({ port: 0 });
+      const server = await listenLocal(app);
       const base = prefix === '/' ? '' : prefix;
       try {
         let res: Response | undefined;

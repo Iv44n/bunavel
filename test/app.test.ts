@@ -12,6 +12,7 @@ import {
   type Ctx,
 } from 'bunavel';
 import { AppModule, CONFIG, UsersService } from '../examples/basic/app';
+import { listenLocal } from './fixtures/listen';
 
 let app: Application;
 let base: string;
@@ -19,7 +20,7 @@ const key = { 'x-api-key': 'secret' };
 
 beforeAll(async () => {
   app = await Bunavel.create(AppModule);
-  const server = await app.listen({ port: 0, reusePort: false });
+  const server = await listenLocal(app, { reusePort: false });
   base = server.url.href.replace(/\/$/, '');
 });
 afterAll(() => app.close());

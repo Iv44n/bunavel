@@ -46,7 +46,9 @@ const SECRET = 'hunter2-secret';
 
 /** A local port with nothing listening on it. */
 function closedPort(): number {
-  const server = Bun.serve({ port: 0, fetch: () => new Response() });
+  // Free on 127.0.0.1 itself, where the URLs below point: a default bind is '*' and could be
+  // given a port another app holds on 127.0.0.1.
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() });
   const port = server.port!;
   server.stop(true);
   return port;

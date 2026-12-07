@@ -5,6 +5,7 @@ import { Bunavel, Controller, Get, Module, type MiddlewareConsumer } from 'bunav
 import { scanNativeFiles, urlSegment } from '../packages/http/src/http/static/native-files';
 import { staticDef } from '../packages/http/src/http/static/static-def';
 import { Empty, fixture, jsCalls, live, raw } from './fixtures/static-files';
+import { listenLocal } from './fixtures/listen';
 
 describe('native static files (the fast path)', () => {
   test('files present at boot are served by Bun, with ETag, Last-Modified, 304s, HEAD and Range', async () => {
@@ -65,7 +66,7 @@ describe('native static files (the fast path)', () => {
       const linked = await at('/static/data.json');
       expect(linked.status).toBe(200);
       expect(linked.headers.get('content-type')).toContain('json');
-      expect((await raw(server.port!, '/static/APP.js')).status).toBe(404);
+      expect((await raw(server, '/static/APP.js')).status).toBe(404);
     } finally {
       await app.close();
     }
@@ -122,7 +123,7 @@ describe('native static files (the fast path)', () => {
     app.useStaticAssets(pub, { prefix: '/static' });
     app.useStaticAssets(pub, { prefix: '/s2' });
     app.useStaticAssets(pub);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       const text = async (p: string) => (await fetch(new URL(p, server.url))).text();
       expect(await text('/static/api')).toBe('controller');
@@ -160,7 +161,7 @@ describe('native static files (the fast path)', () => {
     const pub = fixture();
     const app = await Bunavel.create(Empty);
     app.useStaticAssets(pub);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       let res: Response | undefined;
       const calls = await jsCalls(

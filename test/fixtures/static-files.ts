@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Bunavel, Module } from 'bunavel';
+import { rawGet, rawRequest, type RawTarget } from './raw-http';
+import { listenLocal } from './listen';
 
 /** Shared by the static-file tests: a public directory with traps, and live-server helpers. */
 const base = mkdtempSync(join(tmpdir(), 'bunavel-static-native-'));
@@ -37,30 +39,19 @@ export class Empty {}
 export async function live(pub: string, native?: boolean, root: typeof Empty = Empty) {
   const app = await Bunavel.create(root);
   app.useStaticAssets(pub, { prefix: '/static', native });
-  const server = await app.listen({ port: 0 });
+  // On 127.0.0.1, for raw() (see raw-http.ts).
+  const server = await listenLocal(app);
   const at = (path: string, init?: RequestInit) => fetch(new URL(path, server.url), init);
   return { app, server, at };
 }
 
 /** Raw request line, so '..' and escapes reach the server as written. */
-export function raw(port: number, target: string): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    let buf = '';
-    void Bun.connect({
-      hostname: '127.0.0.1',
-      port,
-      socket: {
-        open: (s) =>
-          void s.write(`GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`),
-        data: (_s, d) => void (buf += d.toString()),
-        close: () => {
-          const [head, ...rest] = buf.split('\r\n\r\n');
-          resolve({ status: Number(head!.split(' ')[1]), body: rest.join('\r\n\r\n') });
-        },
-        error: (_s, e) => reject(e),
-      },
-    });
-  });
+export async function raw(
+  server: RawTarget,
+  target: string,
+): Promise<{ status: number; body: string }> {
+  const { status, body } = await rawRequest(server, rawGet(target));
+  return { status, body };
 }
 
 /** Retries until `check` passes: the JavaScript path learns of disk changes from a watcher. */

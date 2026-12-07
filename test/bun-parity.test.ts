@@ -4,6 +4,7 @@ import { Bunavel, Controller, Get, Module, type Ctx } from 'bunavel';
 import { Redis, RedisConnectionManager, RedisModule } from 'bunavel/redis';
 import { Cron, ScheduleModule } from 'bunavel/schedule';
 import { WebSocketGateway } from 'bunavel/ws';
+import { listenLocal } from './fixtures/listen';
 
 @Controller('/u')
 class U {
@@ -82,7 +83,7 @@ describe('HTTP server', () => {
 
   test('invalid percent-encoding in params decodes like Bun.serve (U+FFFD)', async () => {
     const served = await Bunavel.create(AppModule);
-    const server = await served.listen({ port: 0 });
+    const server = await listenLocal(served);
     const inProcess = await Bunavel.create(AppModule);
     try {
       for (const id of [
@@ -145,7 +146,7 @@ describe('WebSocket Origin policy', () => {
 
   test("'same-origin' uses Bun's normalized request URL on a live server", async () => {
     const app = await Bunavel.create(AppModule);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       const at = (origin: string, host: string) =>
         fetch(new URL('/ws-same', server.url), { headers: { origin, host } }).then((r) => r.status);
@@ -161,7 +162,7 @@ describe('WebSocket Origin policy', () => {
 
   test("the default ('same-host') matches Origin's host to the Host header, any scheme", async () => {
     const app = await Bunavel.create(AppModule);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       const at = (headers: Record<string, string>) =>
         fetch(new URL('/ws-default', server.url), { headers }).then((r) => r.status);

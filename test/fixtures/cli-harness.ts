@@ -122,10 +122,31 @@ export async function launch(
   };
 }
 
-/** Port 0 isn't an option through PORT, so pick a free one. */
+/**
+ * Port 0 isn't an option through PORT, so pick a free one. Probed on 127.0.0.1: a port another
+ * process holds there fails here, though a '*' bind could still share it.
+ */
 export function freePort(): number {
-  const server = Bun.serve({ port: 0, fetch: () => new Response() });
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() });
   const port = server.port!;
   server.stop(true);
   return port;
+}
+
+/**
+ * Launches a server on a free port: `start` gets the port to pass on (`--port` or `PORT`).
+ * A probed port is free only when probed: another process can take it before the child
+ * binds it, so an EADDRINUSE start is retried on a fresh port (up to 3 tries).
+ */
+export async function launchOnFreePort(
+  start: (port: number) => ReturnType<typeof launch>,
+): Promise<Awaited<ReturnType<typeof launch>> & { port: number }> {
+  for (let attempt = 1; ; attempt++) {
+    const port = freePort();
+    try {
+      return { ...(await start(port)), port };
+    } catch (error) {
+      if (attempt >= 3 || !String(error).includes('EADDRINUSE')) throw error;
+    }
+  }
 }

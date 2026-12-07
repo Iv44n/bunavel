@@ -92,7 +92,7 @@ describe('both paths refuse what is outside the directory', () => {
         ]) {
           // Twice: the second answer may come from the JavaScript path's cache.
           for (let i = 0; i < 2; i++) {
-            const res = await raw(server.port!, target);
+            const res = await raw(server, target);
             expect({ target, status: res.status }).toEqual({ target, status: 404 });
             expect(res.body).not.toContain('secret');
             expect(res.body).not.toContain('TOKEN');

@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Bunavel, Controller, Get, Module, Post, type MiddlewareConsumer } from 'bunavel';
 import { parseRange } from '../packages/http/src/http/static';
+import { raw } from './fixtures/static-files';
+import { rawStatus } from './fixtures/raw-http';
+import { listenLocal } from './fixtures/listen';
 
 const base = mkdtempSync(join(tmpdir(), 'bunavel-static-'));
 const pub = join(base, 'public');
@@ -49,31 +52,10 @@ async function create(native?: boolean) {
   return app;
 }
 
-/** Raw request line, so '..' and escapes reach the server as written. */
-function raw(port: number, target: string): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    let buf = '';
-    void Bun.connect({
-      hostname: '127.0.0.1',
-      port,
-      socket: {
-        open: (s) =>
-          void s.write(`GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`),
-        data: (_s, d) => void (buf += d.toString()),
-        close: () => {
-          const [head, ...rest] = buf.split('\r\n\r\n');
-          resolve({ status: Number(head!.split(' ')[1]), body: rest.join('\r\n\r\n') });
-        },
-        error: (_s, e) => reject(e),
-      },
-    });
-  });
-}
-
 describe('useStaticAssets', () => {
   test('serves files with Content-Type, ETag and 304s; routes take precedence (native: false)', async () => {
     const app = await create(false);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       const res = await fetch(new URL('/static/app.js', server.url));
       expect(res.status).toBe(200);
@@ -92,7 +74,7 @@ describe('useStaticAssets', () => {
 
   test('app.handle() serves the same as the live server, path by path', async () => {
     const live = await create();
-    const server = await live.listen({ port: 0 });
+    const server = await listenLocal(live);
     const inProcess = await create();
     try {
       for (const path of [
@@ -106,7 +88,7 @@ describe('useStaticAssets', () => {
         '/static/empty/',
         '/static/api',
       ]) {
-        const real = await raw(server.port!, path);
+        const real = await raw(server, path);
         // app.handle() takes a URL, which resolves '..' itself; send the same raw target.
         const mine = await inProcess.handle(new Request(`http://localhost${path}`));
         const body = await mine.text();
@@ -124,7 +106,7 @@ describe('useStaticAssets', () => {
   test('nothing outside the directory is served on the live server', async () => {
     // (app.handle() takes a URL, which has already resolved them.)
     const app = await create();
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       // Nothing outside the directory, however the path is spelled ('/static/docs/../app.js'
       // is just /static/app.js).
@@ -134,7 +116,7 @@ describe('useStaticAssets', () => {
         '/static/docs/%2e%2e/%2e%2e/secret.txt',
         '/static/docs/..%5c..%5csecret.txt',
       ]) {
-        const res = await raw(server.port!, target);
+        const res = await raw(server, target);
         expect({ target, body: res.body }).not.toEqual({ target, body: 'secret' });
         expect({ target, ok: res.status === 200 }).toEqual({ target, ok: false });
       }
@@ -184,7 +166,7 @@ describe('useStaticAssets', () => {
     expect(
       (await app.handle('/static/app.js', { headers: { 'if-modified-since': modified } })).status,
     ).toBe(304);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       const part = await fetch(new URL('/static/app.js', server.url), {
         headers: { range: 'bytes=0-6' },
@@ -218,22 +200,11 @@ describe('useStaticAssets', () => {
     class Plain {}
     const app = await Bunavel.create(Plain);
     app.useStaticAssets(pub, { prefix: '/static' });
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
-      const status = await new Promise<number>((resolve) => {
-        let buf = '';
-        void Bun.connect({
-          hostname: '127.0.0.1',
-          port: server.port!,
-          socket: {
-            open: (s) => void s.write('GET /static/missing HTTP/1.0\r\n\r\n'),
-            data: (_s, d) => void (buf += d.toString()),
-            close: () => resolve(Number(buf.split(' ')[1])),
-          },
-        });
-      });
+      const status = await rawStatus(server, 'GET /static/missing HTTP/1.0\r\n\r\n');
       expect(status).toBe(404);
-      expect(await raw(server.port!, '/static/app.js').then((r) => r.status)).toBe(200);
+      expect(await raw(server, '/static/app.js').then((r) => r.status)).toBe(200);
     } finally {
       await app.close();
     }
@@ -316,20 +287,8 @@ describe('useStaticAssets', () => {
     }
     const app = await Bunavel.create(Root);
     app.useStaticAssets(pub);
-    const server = await app.listen({ port: 0 });
-    const send = (head: string) =>
-      new Promise<number>((resolve) => {
-        let buf = '';
-        void Bun.connect({
-          hostname: '127.0.0.1',
-          port: server.port!,
-          socket: {
-            open: (s) => void s.write(head),
-            data: (_s, d) => void (buf += d.toString()),
-            close: () => resolve(Number(buf.split(' ')[1])),
-          },
-        });
-      });
+    const server = await listenLocal(app);
+    const send = (head: string) => rawStatus(server, head);
     try {
       expect(await send('GET /private/secret.txt HTTP/1.0\r\n\r\n')).toBe(401);
       for (const target of [
@@ -512,7 +471,7 @@ describe('useStaticAssets', () => {
     }
     const app = await Bunavel.create(Root);
     app.useStaticAssets(pub);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       const at = (p: string, init?: RequestInit) => fetch(new URL(p, server.url), init);
       expect(await (await at('/app.js')).text()).toBe('console.log(1)');

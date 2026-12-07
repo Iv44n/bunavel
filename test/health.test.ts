@@ -13,6 +13,7 @@ import {
   type HealthIndicator,
   type HealthModuleOptions,
 } from 'bunavel/health';
+import { listenLocal, serveLocal } from './fixtures/listen';
 
 const quiet = { warn() {}, log() {} };
 
@@ -130,7 +131,7 @@ describe('HealthModule endpoints', () => {
 
   test('works on a real Bun.serve', async () => {
     const app = await boot({ checks: [up('a')] });
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     const res = await fetch(new URL('/health/ready', server.url));
     expect(res.status).toBe(200);
     expect((await json(res)).details).toEqual({ a: { status: 'up' } });
@@ -389,7 +390,7 @@ describe('shutdown', () => {
       shutdownDelay: 300,
       checks: [custom('db', () => void checks++)],
     });
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     const url = (p: string) => new URL(p, server.url);
     expect((await fetch(url('/health/ready'))).status).toBe(200);
     expect(checks).toBe(1);
@@ -429,8 +430,7 @@ describe('shutdown', () => {
 describe('memoryCheck, diskCheck, httpCheck', () => {
   let server: ReturnType<typeof Bun.serve>;
   beforeAll(() => {
-    server = Bun.serve({
-      port: 0,
+    server = serveLocal({
       routes: {
         '/ok': () => new Response('fine'),
         '/teapot': () => new Response('no', { status: 418 }),
@@ -486,7 +486,8 @@ describe('memoryCheck, diskCheck, httpCheck', () => {
   test('httpCheck: status matching, timeouts through the AbortSignal, refused, URL never shown', async () => {
     const app = await boot();
     const base = server.url;
-    const closed = Bun.serve({ port: 0, fetch: () => new Response() });
+    // Bound on 127.0.0.1, where deadUrl points (a '*' bind could share a port held there).
+    const closed = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() });
     const deadUrl = `http://user:secret@127.0.0.1:${closed.port}/x?token=abc`;
     closed.stop(true);
     const start = performance.now();

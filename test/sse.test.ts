@@ -22,6 +22,7 @@ import {
   type MiddlewareConsumer,
   type Next,
 } from 'bunavel';
+import { listenLocal } from './fixtures/listen';
 
 const log: string[] = [];
 
@@ -204,7 +205,7 @@ let unhandled: unknown[] = [];
 beforeAll(async () => {
   app = await Bunavel.create(AppModule);
   app.onUnhandledError = (error) => unhandled.push(error);
-  const server = await app.listen({ port: 0 });
+  const server = await listenLocal(app);
   base = server.url.href.replace(/\/$/, '');
 });
 afterAll(() => app.close());
@@ -356,7 +357,7 @@ describe('sse()', () => {
     @Module({ controllers: [Slow] })
     class M {}
     const a = await Bunavel.create(M);
-    const server = await a.listen({ port: 0, idleTimeout: 1 });
+    const server = await listenLocal(a, { idleTimeout: 1 });
     try {
       expect(await (await fetch(`${server.url.href}slow`)).text()).toBe(
         ':\n\ndata: still here\n\n',
@@ -470,7 +471,7 @@ describe('SSE memory', () => {
     @Module({ controllers: [Flood] })
     class M {}
     const a = await Bunavel.create(M);
-    const server = await a.listen({ port: 0 });
+    const server = await listenLocal(a);
     try {
       const res = await fetch(`${server.url.href}flood`);
       let bytes = 0;

@@ -12,6 +12,7 @@ import {
   type MiddlewareFunction,
 } from 'bunavel';
 import { eventually, fixture, jsCalls } from './fixtures/static-files';
+import { listenLocal } from './fixtures/listen';
 
 /** Middleware that refuses the request, so a test sees whether it ran. */
 const deny: MiddlewareFunction = () => new Response('denied', { status: 401 });
@@ -41,7 +42,7 @@ async function serve(
   const app = await Bunavel.create(AppModule);
   if (options.global) app.use(requestId());
   app.useStaticAssets(pub, { prefix: options.prefix ?? '/static', middleware: options.middleware });
-  const server = await app.listen({ port: 0 });
+  const server = await listenLocal(app);
   const at = (path: string, init?: RequestInit) => fetch(new URL(path, server.url), init);
   /** Status, and whether JavaScript served it (natively served files never call Bun.file()). */
   const probe = async (path: string, method = 'GET') => {
@@ -211,7 +212,7 @@ describe('root directories are tried in order', () => {
           if (auth) app.use(deny);
           app.useStaticAssets(dirA, { middleware: a, native });
           app.useStaticAssets(dirB, { middleware: b, native });
-          const server = await app.listen({ port: 0 });
+          const server = await listenLocal(app);
           try {
             const label = { native, a, b, auth };
             const want = auth && a ? '401 denied' : '200 A';
@@ -240,7 +241,7 @@ describe('root directories are tried in order', () => {
     const app = await Bunavel.create(AppModule);
     app.useStaticAssets(dirA);
     app.useStaticAssets(dirB);
-    const server = await app.listen({ port: 0 });
+    const server = await listenLocal(app);
     try {
       expect(await (await fetch(new URL('/data.json', server.url))).text()).toBe('{}');
     } finally {

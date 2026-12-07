@@ -30,6 +30,7 @@ import {
   type ThrottlerModuleOptions,
   type ThrottlerRecord,
 } from 'bunavel/throttler';
+import { listenLocal } from './fixtures/listen';
 
 /** A clock the test moves by hand. */
 function clock(start = 1_000_000) {
@@ -468,7 +469,7 @@ describe('ThrottlerGuard (memory store)', () => {
       }
     }
     const app = await makeApp({ throttlers: [{ limit: 5, ttl: 1000 }], storage: new Spy() });
-    const server = await app.listen({ port: 0, hostname: '127.0.0.1' });
+    const server = await listenLocal(app);
     try {
       const res = await fetch(`http://127.0.0.1:${server.port}/a`, {
         headers: { 'x-forwarded-for': '6.6.6.6' }, // ignored: trustProxy is off

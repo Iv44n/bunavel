@@ -45,6 +45,7 @@ import {
 import { Cron, Interval, ScheduleModule } from 'bunavel/schedule';
 import { AuthModule, Policy } from 'bunavel/auth';
 import { ThrottlerGuard, ThrottlerModule } from 'bunavel/throttler';
+import { LOOPBACK, listenLocal } from './fixtures/listen';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let seq = 0;
@@ -795,7 +796,7 @@ describe('request-scoped WebSocket gateways (one scope per connection)', () => {
   let base: URL;
   beforeAll(async () => {
     app = await Bunavel.create(WsModule);
-    base = (await app.listen({ port: 0 })).url;
+    base = (await listenLocal(app)).url;
   });
   afterAll(() => app.close());
 
@@ -1040,7 +1041,7 @@ describe('per-connection gateways: build and lifetime', () => {
   let base: URL;
   beforeAll(async () => {
     app = await Bunavel.create(M);
-    base = (await app.listen({ port: 0 })).url;
+    base = (await listenLocal(app)).url;
   });
   afterAll(() => app.close());
 
@@ -1209,14 +1210,14 @@ describe('scoped @Sse(): the scope ends exactly once, whatever happens to the st
   beforeAll(async () => {
     app = await Bunavel.create(M);
     app.onUnhandledError = () => {};
-    port = (await app.listen({ port: 0 })).port!;
+    port = (await listenLocal(app)).port!;
   });
   afterAll(() => app.close());
 
   /** Send a request on a raw socket and drop the connection after `ms`. */
   const dropAfter = (path: string, ms: number) =>
     new Promise<void>((resolve) => {
-      const socket = tcpConnect(port, '127.0.0.1', () => {
+      const socket = tcpConnect(port, LOOPBACK, () => {
         socket.write(`GET ${path} HTTP/1.1\r\nHost: localhost\r\n\r\n`);
         setTimeout(() => {
           socket.destroy();
@@ -1228,7 +1229,7 @@ describe('scoped @Sse(): the scope ends exactly once, whatever happens to the st
     for (let i = 0; i < ms / 10 && !ended.includes(id); i++) await sleep(10);
     await sleep(30); // a second end() would land here
   };
-  const url = (path: string) => `http://127.0.0.1:${port}${path}`;
+  const url = (path: string) => `http://${LOOPBACK}:${port}${path}`;
 
   test('a stream read to the end', async () => {
     ended.length = 0;

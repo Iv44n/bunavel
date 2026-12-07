@@ -23,6 +23,7 @@ import {
 import { QueueRegistry } from 'bunavel/queue';
 import { Test } from 'bunavel/testing';
 import { MemoryDisk, StorageModule } from 'bunavel/storage';
+import { listenLocal, serveLocal } from './fixtures/listen';
 
 const quiet = { warn() {}, log() {} };
 const apps: Application[] = [];
@@ -71,7 +72,7 @@ async function blackHole(): Promise<{
 describe('single flight', () => {
   test('an S3 endpoint that never answers holds one socket, and other fetches still work', async () => {
     const hole = await blackHole();
-    const ok = Bun.serve({ port: 0, fetch: () => new Response('fine') });
+    const ok = serveLocal({ fetch: () => new Response('fine') });
     try {
       const client = new S3Client({
         accessKeyId: 'a',
@@ -314,7 +315,7 @@ describe('shutdown order', () => {
       @Module({ imports: variant === 'health imported first' ? [Feature] : [Feature, health] })
       class App {}
       const app = await Bunavel.create(App);
-      const server = await app.listen({ port: 0 });
+      const server = await listenLocal(app);
       const closing = app.close('SIGTERM');
       await Bun.sleep(80);
       const res = await fetch(new URL('/health/ready', server.url));
@@ -663,7 +664,9 @@ describe('redaction', () => {
       });
       const start = performance.now();
       const result = await health.check([check]);
-      expect(performance.now() - start).toBeLessThan(20);
+      // Linear-time redaction takes ~1ms; a backtracking regex would take seconds. The bound
+      // leaves room for a loaded machine without hiding that.
+      expect(performance.now() - start).toBeLessThan(250);
       expect((result.error.hostile!.message as string).length).toBeLessThanOrEqual(301);
     }
   });

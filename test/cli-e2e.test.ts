@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import {
   BIN,
   bunInstall,
-  freePort,
+  launchOnFreePort,
   killAll,
   launch,
   linkDependencies,
@@ -43,10 +43,11 @@ describe.skipIf(skip)('standard app', () => {
     async () => {
       expect(await sh([bun, 'check'], app)).toContain('No type errors');
       expect(await sh([bun, 'test'], app)).toContain('2 pass');
-      const port = freePort();
-      const server = await launch([bun, BIN, 'start', '--port', String(port)], app);
+      const server = await launchOnFreePort((port) =>
+        launch([bun, BIN, 'start', '--port', String(port)], app),
+      );
       try {
-        expect(server.url).toBe(`http://localhost:${port}`);
+        expect(server.url).toBe(`http://localhost:${server.port}`);
         const res = await fetch(`${server.url}/`);
         expect(res.status).toBe(200);
         expect(await res.text()).toBe('Hello World!');
@@ -100,8 +101,9 @@ describe.skipIf(skip)('standard app', () => {
     'build: a Bun.build bundle that serves',
     async () => {
       expect(await ok(['build', '--minify', '--sourcemap'], app)).toContain('Built shop (bundle)');
-      const port = freePort();
-      const server = await launch([bun, 'dist/main.js'], app, { PORT: String(port) });
+      const server = await launchOnFreePort((port) =>
+        launch([bun, 'dist/main.js'], app, { PORT: String(port) }),
+      );
       try {
         expect(await (await fetch(`${server.url}/products`)).json()).toEqual([]);
         const bad = await fetch(`${server.url}/products`, {
@@ -133,8 +135,9 @@ describe.skipIf(skip)('standard app', () => {
         ),
       ).toContain('Built shop (executable)');
       expect(await Bun.file(join(app, 'dist', 'public.txt')).text()).toBe('static');
-      const port = freePort();
-      const server = await launch([join(app, 'dist', 'shop')], base, { PORT: String(port) });
+      const server = await launchOnFreePort((port) =>
+        launch([join(app, 'dist', 'shop')], base, { PORT: String(port) }),
+      );
       try {
         expect(await (await fetch(`${server.url}/`)).text()).toBe('Hello World!');
         const created = await fetch(`${server.url}/products`, {
@@ -191,7 +194,7 @@ void inject;
         const cmd = compile
           ? [join(app, 'dist-lazy', 'shop')]
           : [bun, join(app, 'dist-lazy', 'lazy.js')];
-        const server = await launch(cmd, base, { PORT: String(freePort()) });
+        const server = await launchOnFreePort((port) => launch(cmd, base, { PORT: String(port) }));
         try {
           expect(server.output()).toContain('RENDERED true');
           const ready = await fetch(`${server.url}/health/ready`);
@@ -262,9 +265,12 @@ export class InfoController {
   test(
     'start runs each app on its own port, both using @app/shared',
     async () => {
-      const [hubPort, adminPort] = [freePort(), freePort()];
-      const hub = await launch([bun, BIN, 'start', '--port', String(hubPort)], root);
-      const admin = await launch([bun, BIN, 'start', 'admin', '--port', String(adminPort)], root);
+      const hub = await launchOnFreePort((port) =>
+        launch([bun, BIN, 'start', '--port', String(port)], root),
+      );
+      const admin = await launchOnFreePort((port) =>
+        launch([bun, BIN, 'start', 'admin', '--port', String(port)], root),
+      );
       try {
         expect(await (await fetch(`${hub.url}/info`)).json()).toEqual({
           app: 'hub',
@@ -286,9 +292,9 @@ export class InfoController {
     'build admin bundles the library into dist/apps/admin',
     async () => {
       expect(await ok(['build', 'admin'], root)).toContain('dist/apps/admin');
-      const server = await launch([bun, 'dist/apps/admin/main.js'], root, {
-        PORT: String(freePort()),
-      });
+      const server = await launchOnFreePort((port) =>
+        launch([bun, 'dist/apps/admin/main.js'], root, { PORT: String(port) }),
+      );
       try {
         expect(await (await fetch(`${server.url}/info`)).json()).toEqual({
           app: 'admin',

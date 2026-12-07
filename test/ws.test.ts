@@ -22,6 +22,7 @@ import {
   type WsClient,
   type WsCtx,
 } from 'bunavel/ws';
+import { listenLocal } from './fixtures/listen';
 
 const USER = Symbol('user');
 
@@ -122,7 +123,7 @@ const send = (ws: WebSocket, event: string, data?: unknown) =>
 
 beforeAll(async () => {
   app = await Bunavel.create(AppModule);
-  base = (await app.listen({ port: 0, reusePort: false })).url;
+  base = (await listenLocal(app, { reusePort: false })).url;
 });
 afterAll(() => app.close());
 

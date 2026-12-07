@@ -14,13 +14,13 @@ import {
   type MailTransport,
 } from 'bunavel/mail';
 import { Welcome } from './fixtures/mail/welcome';
+import { serveLocal } from './fixtures/listen';
 
 /** A fake provider API: records requests, answers from a script (default: the `ok` reply). */
 function fakeApi(ok: (req: Recorded) => Response) {
   const requests: Recorded[] = [];
   const script: Array<(req: Recorded) => Response | Promise<Response>> = [];
-  const server = Bun.serve({
-    port: 0,
+  const server = serveLocal({
     async fetch(req) {
       const rec: Recorded = {
         method: req.method,

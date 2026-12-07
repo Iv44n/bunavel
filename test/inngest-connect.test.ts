@@ -1,14 +1,14 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { Bunavel, Module, SHUTDOWN_SIGNAL, Test, type Application } from 'bunavel';
 import { InngestFunction, InngestModule, InngestRegistry, eventType } from 'bunavel/inngest';
+import { serveLocal } from './fixtures/listen';
 
 // Connect mode without a gateway: a fake Inngest API whose /v0/connect/start fails, first in a
 // way the SDK retries (503), then in a way it doesn't (a body that isn't protobuf).
 const ping = eventType('connect/ping');
 const starts: number[] = [];
 let fatal = false;
-const api = Bun.serve({
-  port: 0,
+const api = serveLocal({
   fetch(req) {
     if (new URL(req.url).pathname === '/v0/connect/start') {
       starts.push(Date.now());
@@ -229,8 +229,7 @@ describe('a failing connection leaves other threads alone', () => {
     // pending while the other threads start.
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
-    const fatalApi = Bun.serve({
-      port: 0,
+    const fatalApi = serveLocal({
       async fetch(req) {
         if (new URL(req.url).pathname !== '/v0/connect/start') return Response.json({});
         await released;

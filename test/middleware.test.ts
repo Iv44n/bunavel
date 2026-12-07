@@ -23,6 +23,8 @@ import {
   type MiddlewareFunction,
   type Next,
 } from 'bunavel';
+import { rawGet, rawRequest, type RawResponse, type RawTarget } from './fixtures/raw-http';
+import { listenLocal } from './fixtures/listen';
 
 const log: string[] = [];
 
@@ -110,33 +112,11 @@ function app(
 }
 
 /** Send a raw request line (fetch would normalize '..' and encodings away); resolves the status. */
-async function rawStatus(port: number, target: string): Promise<number> {
-  return Number((await rawResponse(port, target)).split(' ')[1]);
+async function rawStatus(server: RawTarget, target: string): Promise<number> {
+  return (await rawRequest(server, rawGet(target))).status;
 }
 
-function rawResponse(port: number, target: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let buf = '';
-    void Bun.connect({
-      hostname: '127.0.0.1',
-      port,
-      socket: {
-        open(socket) {
-          socket.write(`GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`);
-        },
-        data(_socket, chunk) {
-          buf += chunk.toString();
-        },
-        close() {
-          resolve(buf);
-        },
-        error(_socket, error) {
-          reject(error);
-        },
-      },
-    });
-  });
-}
+const rawResponse = (server: RawTarget, target: string) => rawRequest(server, rawGet(target));
 
 const tagged = (res: Response) => {
   res.headers.set('x-global', '1');
@@ -731,7 +711,7 @@ describe('module middleware', () => {
   test('a malformed Host header on an unrouted request is a 404, not a 500', async () => {
     const auth: MiddlewareFunction = () => new Response(null, { status: 401 });
     const a = await app((c) => c.apply(auth).exclude('/public/*').forRoutes('*'));
-    const server = await a.listen({ port: 0 });
+    const server = await listenLocal(a);
     try {
       for (const host of ['a b', '[', '']) {
         const at = (path: string) =>
@@ -750,32 +730,19 @@ describe('module middleware', () => {
     const auth: MiddlewareFunction = () => new Response(null, { status: 401 });
 
     /** Raw HTTP: fetch would normalize '..' and encodings away before sending. */
-    const send = (port: number, head: string) =>
-      new Promise<string>((resolve, reject) => {
-        let buf = '';
-        void Bun.connect({
-          hostname: '127.0.0.1',
-          port,
-          socket: {
-            open: (sock) => void sock.write(head),
-            data: (_s, d) => void (buf += d.toString()),
-            close: () => resolve(buf),
-            error: (_s, e) => reject(e),
-          },
-        });
-      });
-    const statusOf = (raw: string) => Number(raw.split(' ')[1]);
+    const send = (server: RawTarget, head: string) => rawRequest(server, head);
+    const statusOf = (res: RawResponse) => res.status;
 
     async function live(
       root: Class,
-      fn: (port: number) => Promise<void>,
+      fn: (server: RawTarget) => Promise<void>,
       setup?: (a: Application) => void,
     ) {
       const a = await Bunavel.create(root);
       setup?.(a);
-      const server = await a.listen({ port: 0 });
+      const server = await listenLocal(a);
       try {
-        await fn(server.port!);
+        await fn(server);
       } finally {
         await a.close();
       }
@@ -803,9 +770,9 @@ describe('module middleware', () => {
           c.apply(auth).forRoutes('/admin/*');
         }
       }
-      await live(Root, async (port) => {
-        expect(await rawStatus(port, '/admin/x')).toBe(401);
-        expect(await rawStatus(port, '/public/x')).toBe(200);
+      await live(Root, async (server) => {
+        expect(await rawStatus(server, '/admin/x')).toBe(401);
+        expect(await rawStatus(server, '/public/x')).toBe(200);
         // Refused by the '/public' mount, then handled as a 404 for the normalized '/admin/x',
         // where the '/admin/*' middleware applies.
         for (const target of [
@@ -813,7 +780,7 @@ describe('module middleware', () => {
           '/public/%2e%2e/admin/x',
           '/public/..\\admin\\x',
         ]) {
-          expect({ target, status: await rawStatus(port, target) }).toEqual({
+          expect({ target, status: await rawStatus(server, target) }).toEqual({
             target,
             status: 401,
           });
@@ -828,14 +795,17 @@ describe('module middleware', () => {
           c.apply(auth).exclude('/public/*').forRoutes('*');
         }
       }
-      await live(Root, async (port) => {
+      await live(Root, async (server) => {
         const ok = 'GET /public/a HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n';
-        expect(statusOf(await send(port, ok))).toBe(200);
+        expect(statusOf(await send(server, ok))).toBe(200);
         for (const head of [
           'GET /public/../admin HTTP/1.1\r\nHost:\r\nConnection: close\r\n\r\n',
           'GET /public/../admin HTTP/1.0\r\n\r\n',
         ]) {
-          expect({ head, status: statusOf(await send(port, head)) }).toEqual({ head, status: 404 });
+          expect({ head, status: statusOf(await send(server, head)) }).toEqual({
+            head,
+            status: 404,
+          });
         }
       });
     });
@@ -856,9 +826,9 @@ describe('module middleware', () => {
       }
       await live(
         Root,
-        async (port) => {
-          expect(await rawStatus(port, '/files/private/x')).toBe(401);
-          expect(await rawStatus(port, '/files/public/x')).toBe(200);
+        async (server) => {
+          expect(await rawStatus(server, '/files/private/x')).toBe(401);
+          expect(await rawStatus(server, '/files/public/x')).toBe(200);
           // Refused (params don't match the normalized path), then handled as a 404: 401 where
           // the normalized path is still under '/files/private/', a plain 404 otherwise.
           for (const [target, expected] of [
@@ -866,10 +836,10 @@ describe('module middleware', () => {
             ['/files/private/%2e%2e%5cpublic', 401],
             ['/files/private/public#secret', 401],
           ] as const) {
-            const raw = await rawResponse(port, target);
+            const raw = await rawResponse(server, target);
             expect({ target, status: statusOf(raw) }).toEqual({ target, status: expected });
             // Refused requests still go through app.use() middleware (404 handling).
-            expect(raw.toLowerCase()).toContain('x-global: 1');
+            expect(raw.headers['x-global']).toBe('1');
           }
         },
         (a) =>
@@ -904,11 +874,11 @@ describe('module middleware', () => {
       let started!: Application;
       await live(
         Root,
-        async (port) => {
-          expect(await rawStatus(port, '/flights/LAX-SFO')).toBe(200);
+        async (server) => {
+          expect(await rawStatus(server, '/flights/LAX-SFO')).toBe(200);
           expect((await started.handle('/flights/LAX-SFO')).status).toBe(200);
-          expect(await rawStatus(port, '/a^b/1')).toBe(200);
-          expect(await rawStatus(port, '/a^b/special')).toBe(401);
+          expect(await rawStatus(server, '/a^b/1')).toBe(200);
+          expect(await rawStatus(server, '/a^b/special')).toBe(401);
         },
         (x) => (started = x),
       );
@@ -988,7 +958,7 @@ describe('module middleware', () => {
           c.apply(auth).exclude('/public/*').forRoutes('*');
         }
       }
-      await live(Root, async (port) => {
+      await live(Root, async (server) => {
         for (const [host, target] of [
           ['x:99999', '/public/../admin/a'],
           ['256.1.1.1', '/public/../admin/a'],
@@ -996,12 +966,12 @@ describe('module middleware', () => {
           ['x:99999', '/public/..\\admin\\a'],
         ]) {
           const head = `GET ${target} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`;
-          expect({ host, status: statusOf(await send(port, head)) }).not.toEqual({
+          expect({ host, status: statusOf(await send(server, head)) }).not.toEqual({
             host,
             status: 200,
           });
         }
-        expect(statusOf(await send(port, 'GET /public/a HTTP/1.0\r\n\r\n'))).toBe(200);
+        expect(statusOf(await send(server, 'GET /public/a HTTP/1.0\r\n\r\n'))).toBe(200);
       });
     });
 
@@ -1019,9 +989,9 @@ describe('module middleware', () => {
           c.apply(auth).forRoutes('/admin/*');
         }
       }
-      await live(Root, async (port) => {
-        expect(await rawStatus(port, '/x/1')).toBe(200);
-        expect(await rawStatus(port, '/x/..\\admin\\secret')).toBe(401);
+      await live(Root, async (server) => {
+        expect(await rawStatus(server, '/x/1')).toBe(200);
+        expect(await rawStatus(server, '/x/..\\admin\\secret')).toBe(401);
       });
     });
 
@@ -1058,11 +1028,11 @@ describe('module middleware', () => {
           c.apply(auth).forRoutes('/files/private/*');
         }
       }
-      await live(Root, async (port) => {
-        expect(await rawStatus(port, '/files/public')).toBe(200);
-        expect(await rawStatus(port, '/files/private%2Fsecret.txt')).toBe(401);
+      await live(Root, async (server) => {
+        expect(await rawStatus(server, '/files/public')).toBe(200);
+        expect(await rawStatus(server, '/files/private%2Fsecret.txt')).toBe(401);
         // A malformed escape elsewhere must not switch the re-split off.
-        expect(await rawStatus(port, '/files/private%2Fsecret%ff')).toBe(401);
+        expect(await rawStatus(server, '/files/private%2Fsecret%ff')).toBe(401);
       });
     });
 
@@ -1090,9 +1060,9 @@ describe('module middleware', () => {
           c.apply(auth).forRoutes('/admin/*');
         }
       }
-      await live(Root, async (port) => {
-        expect(statusOf(await send(port, 'GET /admin/x HTTP/1.0\r\n\r\n'))).toBe(401);
-        expect(statusOf(await send(port, 'GET //e/admin/x HTTP/1.0\r\n\r\n'))).not.toBe(200);
+      await live(Root, async (server) => {
+        expect(statusOf(await send(server, 'GET /admin/x HTTP/1.0\r\n\r\n'))).toBe(401);
+        expect(statusOf(await send(server, 'GET //e/admin/x HTTP/1.0\r\n\r\n'))).not.toBe(200);
       });
     });
 
@@ -1110,10 +1080,10 @@ describe('module middleware', () => {
           c.apply(auth).exclude('/store/public/:key').forRoutes('*');
         }
       }
-      await live(Root, async (port) => {
-        expect(await rawStatus(port, '/store/public/a')).toBe(200);
-        expect(await rawStatus(port, '/store/public/a%2Fb')).toBe(200);
-        expect(await rawStatus(port, '/store/private/a')).toBe(401);
+      await live(Root, async (server) => {
+        expect(await rawStatus(server, '/store/public/a')).toBe(200);
+        expect(await rawStatus(server, '/store/public/a%2Fb')).toBe(200);
+        expect(await rawStatus(server, '/store/private/a')).toBe(401);
       });
     });
 
@@ -1139,8 +1109,8 @@ describe('module middleware', () => {
           c.apply(auth).forRoutes('/files/café/*');
         }
       }
-      await live(Root, async (port) => {
-        expect(await rawStatus(port, '/files/caf%c3%a9%2F%73%65%63%72%65%74%ff')).toBe(401);
+      await live(Root, async (server) => {
+        expect(await rawStatus(server, '/files/caf%c3%a9%2F%73%65%63%72%65%74%ff')).toBe(401);
       });
     });
 
@@ -1187,7 +1157,7 @@ describe('app.use()', () => {
     expect(viaHandle.status).toBe(404);
     expect(viaHandle.headers.get('set-cookie')).toContain('seen=1');
 
-    const server = await a.listen({ port: 0 });
+    const server = await listenLocal(a);
     try {
       for (const [method, path] of [
         ['GET', '/nope'],

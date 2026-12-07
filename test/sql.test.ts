@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { Bunavel, Controller, Get, Module, Post, inject, type Ctx } from 'bunavel';
 import { z } from 'zod';
 import { Sql, SqlModule } from 'bunavel/sql';
+import { listenLocal } from './fixtures/listen';
 
 const PG_URL = process.env.TEST_PG_URL;
 if (process.env.TEST_REQUIRE_SERVICES && !PG_URL)
@@ -152,7 +153,7 @@ describe.skipIf(!PG_URL)('SqlModule (postgres via TEST_PG_URL)', () => {
     await app.get(
       Sql,
     )`create temp table bunavel_todos (id serial primary key, title text not null)`;
-    const server = await app.listen({ port: 0, reusePort: false });
+    const server = await listenLocal(app, { reusePort: false });
 
     const res = await fetch(new URL('/todos', server.url), {
       method: 'POST',
