@@ -32,19 +32,35 @@ export interface ServerLogger {
   debug?(message: string): void;
 }
 
-const NOT_HANDLED: DispatchResult = { handled: false, internalError: false, rejected: false };
+const NOT_HANDLED: DispatchResult = {
+  handled: false,
+  internalError: false,
+  rejected: false,
+  failed: false,
+};
 
 /** How one handler ended, for settle(). */
 interface Verdict {
   internalError: boolean;
   rejected: boolean;
+  failed: boolean;
+  error?: unknown;
 }
 
 /** Read from the outcome itself, so a reply that fails to write doesn't hide it. */
 const verdictOf = (outcome: Outcome): Verdict => ({
   internalError: !outcome.ok && outcome.internal === true,
   rejected: outcome.rejected === true,
+  failed: !outcome.ok,
+  error: outcome.ok ? undefined : outcome.error,
 });
+
+/** Records a failure that came after the outcome (a stream that threw midway). */
+const failedLater = (verdict: Verdict) => (failure: Outcome) => {
+  if (failure.ok || verdict.failed) return;
+  verdict.failed = true;
+  verdict.error = failure.error;
+};
 
 const validId = (id: unknown): id is string | number =>
   (typeof id === 'number' && Number.isFinite(id)) ||
@@ -91,8 +107,14 @@ export class MicroserviceServer implements MessageDispatcher {
     try {
       await this.transport.listen(this, this.handlers.routes());
     } catch (error) {
-      this.state = 'idle';
+      if (this.closing === undefined) this.state = 'idle';
       throw error;
+    }
+    // close() ran while the transport was starting: whatever it opened since is closed too.
+    if (this.closing !== undefined) {
+      await this.closing;
+      await this.transport.close();
+      throw new Error(`${this.transport.name} microservice closed while it was starting`);
     }
   }
 
@@ -180,10 +202,10 @@ export class MicroserviceServer implements MessageDispatcher {
   ): void {
     const done = this.inflight.start();
     const ctx = this.context(handler, route, data, context, id);
-    let verdict: Verdict = { internalError: false, rejected: false };
+    let verdict: Verdict = { internalError: false, rejected: false, failed: false };
     const send = (outcome: Outcome) => {
       verdict = verdictOf(outcome);
-      return sendReplies(outcome, id, reply, handler.handleError, ctx);
+      return sendReplies(outcome, id, reply, handler.handleError, ctx, failedLater(verdict));
     };
     const out = handler.run(ctx);
     (out instanceof Promise ? out.then(send) : send(out))
@@ -203,15 +225,19 @@ export class MicroserviceServer implements MessageDispatcher {
     const done = this.inflight.start();
     const ctx = this.context(handler, route, data, context, undefined);
     const out = handler.run(ctx);
-    let verdict: Verdict = { internalError: false, rejected: false };
+    let verdict: Verdict = { internalError: false, rejected: false, failed: false };
     const drain = (outcome: Outcome) => {
       verdict = verdictOf(outcome);
-      return drainEvent(outcome, handler.handleError, ctx);
+      return drainEvent(outcome, handler.handleError, ctx, failedLater(verdict));
     };
     (out instanceof Promise ? out.then(drain) : drain(out))
       .then((internal) => void (verdict.internalError ||= internal))
       .catch((error: unknown) => {
         verdict.internalError = true;
+        if (!verdict.failed) {
+          verdict.failed = true;
+          verdict.error = error;
+        }
         this.logger.error(`Event handler for "${route}" failed`, error);
       })
       .finally(() => this.finish(ctx, done, settled && (() => settled(verdict))));
@@ -311,15 +337,29 @@ export class MicroserviceServer implements MessageDispatcher {
 
 /**
  * Calls `settle` once `count` handlers have finished: an internal error if any failed so,
- * rejected if every one refused the message before running.
+ * rejected if every one refused the message before running, failed (with the first error)
+ * if any ended with an error no filter answered.
  */
 function settleAfter(count: number, settle: SettleFn): (verdict: Verdict) => void {
   let left = count;
   let internal = false;
   let rejected = true;
+  let failed = false;
+  let error: unknown;
   return (verdict) => {
     internal ||= verdict.internalError;
     rejected &&= verdict.rejected;
-    if (--left === 0) settle({ handled: true, internalError: internal, rejected });
+    if (verdict.failed && !failed) {
+      failed = true;
+      error = verdict.error;
+    }
+    if (--left === 0)
+      settle({
+        handled: true,
+        internalError: internal,
+        rejected,
+        failed,
+        ...(failed ? { error } : {}),
+      });
   };
 }

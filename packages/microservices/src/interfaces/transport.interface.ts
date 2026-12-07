@@ -17,6 +17,13 @@ export interface DispatchResult {
    * failed validation, or an interceptor threw (even when a filter answered the error).
    */
   rejected: boolean;
+  /**
+   * A handler ended with an error no filter answered: a request replied with an error, or an
+   * event handler (or the stream it returned) that threw. Kafka reads it to redeliver events.
+   */
+  failed: boolean;
+  /** The first such error, as thrown (before it was serialized for the reply). */
+  error?: unknown;
 }
 
 /** Called once per dispatched packet, once its handlers and replies are done. */

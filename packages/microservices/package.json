@@ -1,7 +1,7 @@
 {
   "name": "@bunavel/microservices",
   "version": "0.0.1",
-  "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP, Redis, NATS and RabbitMQ, wire-compatible with Nest, plus an in-process transport.",
+  "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP, Redis, NATS, RabbitMQ and Kafka, plus an in-process transport.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -12,6 +12,7 @@
     "@bunavel/http": "workspace:*",
     "@bunavel/redis": "workspace:*",
     "@nats-io/transport-node": "^3.5.0",
+    "@platformatic/kafka": "^2.20.0",
     "amqp-connection-manager": "^5.0.1",
     "amqplib": "^2.4.3"
   },
@@ -20,6 +21,7 @@
     "@bunavel/http": "workspace:^",
     "@bunavel/redis": "workspace:^",
     "@nats-io/transport-node": ">=3.0.0",
+    "@platformatic/kafka": "^2.20.0",
     "amqp-connection-manager": "^5.0.1",
     "amqplib": "^2.4.3"
   },
@@ -28,6 +30,9 @@
       "optional": true
     },
     "@nats-io/transport-node": {
+      "optional": true
+    },
+    "@platformatic/kafka": {
       "optional": true
     },
     "amqp-connection-manager": {

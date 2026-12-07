@@ -1,7 +1,7 @@
 /**
  * The dispatcher's `settle` contract, independent of any transport: called exactly once per
  * dispatched packet, after its handlers and replies, with what a transport that acknowledges
- * deliveries needs (handled, internalError, rejected).
+ * deliveries needs (handled, internalError, rejected, failed and its error).
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { z } from 'zod';
@@ -113,34 +113,45 @@ async function dispatch(packet: object, reply: (p: WritePacket) => unknown = () 
   return { calls, replies, repliesAtSettle };
 }
 
-const result = (handled: boolean, internalError = false, rejected = false) => ({
+const result = (handled: boolean, internalError = false, rejected = false, failed = false) => ({
   handled,
   internalError,
   rejected,
+  failed,
 });
+/** The result without its `error` (checked on its own). */
+const shape = (r: DispatchResult) => {
+  const rest = { ...r };
+  delete rest.error;
+  return rest;
+};
 
 describe('dispatch(..., settle)', () => {
   test.each([
     ['ok', { pattern: 'ok', id: '1' }, result(true)],
-    ['handler throws', { pattern: 'throw', id: '1' }, result(true, true)],
-    ['RpcException', { pattern: 'rpc', id: '1' }, result(true)],
-    ['stream fails midway', { pattern: 'stream-err', id: '1' }, result(true, true)],
-    ['guard denies', { pattern: 'deny', id: '1' }, result(true, false, true)],
+    ['handler throws', { pattern: 'throw', id: '1' }, result(true, true, false, true)],
+    ['RpcException', { pattern: 'rpc', id: '1' }, result(true, false, false, true)],
+    ['stream fails midway', { pattern: 'stream-err', id: '1' }, result(true, true, false, true)],
+    ['guard denies', { pattern: 'deny', id: '1' }, result(true, false, true, true)],
     [
       'guard denies, a filter answers',
       { pattern: 'deny-filtered', id: '1' },
       result(true, false, true),
     ],
-    ['schema fails', { pattern: 'schema', data: { n: 'x' }, id: '1' }, result(true, false, true)],
+    [
+      'schema fails',
+      { pattern: 'schema', data: { n: 'x' }, id: '1' },
+      result(true, false, true, true),
+    ],
     ['no message handler', { pattern: 'nope', id: '1' }, result(false)],
     ['no pattern', { data: 1 }, result(false)],
     ['invalid id', { pattern: 'ok', id: {} }, result(false)],
-    ['events: one of two fails', { pattern: 'ev' }, result(true, true)],
-    ['event: guard denies', { pattern: 'ev-deny' }, result(true, false, true)],
+    ['events: one of two fails', { pattern: 'ev' }, result(true, true, false, true)],
+    ['event: guard denies', { pattern: 'ev-deny' }, result(true, false, true, true)],
     ['no event handler', { pattern: 'nope' }, result(false)],
   ])('%s', async (_name, packet, expected) => {
     const { calls, replies, repliesAtSettle } = await dispatch(packet);
-    expect(calls).toEqual([expected]);
+    expect(calls.map(shape)).toEqual([expected]);
     // Settled after the last reply was written.
     expect(repliesAtSettle).toBe(replies.length);
   });
@@ -149,7 +160,20 @@ describe('dispatch(..., settle)', () => {
     const { calls } = await dispatch({ pattern: 'throw', id: '1' }, () =>
       Promise.reject(new Error('write failed')),
     );
-    expect(calls).toEqual([result(true, true)]);
+    expect(calls.map(shape)).toEqual([result(true, true, false, true)]);
+  });
+
+  test('a failure carries the error as thrown, before serialization', async () => {
+    const thrown = (await dispatch({ pattern: 'throw', id: '1' })).calls[0]!;
+    expect(thrown.error).toBeInstanceOf(Error);
+    expect((thrown.error as Error).message).toBe('x');
+    const rpc = (await dispatch({ pattern: 'rpc', id: '1' })).calls[0]!;
+    expect(rpc.error).toBeInstanceOf(RpcException);
+    const midway = (await dispatch({ pattern: 'stream-err', id: '1' })).calls[0]!;
+    expect((midway.error as Error).message).toBe('mid');
+    const event = (await dispatch({ pattern: 'ev' })).calls[0]!;
+    expect((event.error as Error).message).toBe('e2');
+    expect('error' in (await dispatch({ pattern: 'ok', id: '1' })).calls[0]!).toBe(false);
   });
 });
 
@@ -240,7 +264,9 @@ describe('settle when error reporting itself throws', () => {
     consoleError.mockRestore();
     expect(logged.length).toBeGreaterThan(0);
     for (const line of logged) expect(line).toContain('error reporter down');
-    expect(calls).toEqual([result(true, true)]);
+    // Failed too, with the error it ended with.
+    expect(calls.map(shape)).toEqual([result(true, true, false, true)]);
+    expect(calls[0]!.error).toBeDefined();
     expect(sent).toEqual(
       replies
         ? [

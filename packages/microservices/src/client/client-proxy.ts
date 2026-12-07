@@ -85,7 +85,7 @@ export class ClientProxy {
       const handler = {
         packet: (packet: WritePacket) => {
           if (settled) return;
-          // Like Nest, a falsy err (null, 0, "") is no error.
+          // A falsy err (null, 0, "") is no error.
           if (packet.err) {
             settle();
             return sink.error(toError(packet.err));

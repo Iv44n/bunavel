@@ -4,6 +4,7 @@ import type { InProcessClientOptions } from './in-process-options.interface';
 import type { RedisTransportOptions, TcpTransportOptions } from './microservice-options.interface';
 import type { NatsTransportOptions } from './nats-options.interface';
 import type { RmqTransportOptions } from './rmq-options.interface';
+import type { KafkaTransportOptions } from './kafka-options.interface';
 import type { ClientTransport } from './transport.interface';
 
 /** Options every client takes. */
@@ -32,6 +33,11 @@ export interface RmqClientOptions extends ClientCommonOptions {
   options?: RmqTransportOptions;
 }
 
+export interface KafkaClientOptions extends ClientCommonOptions {
+  transport: 'KAFKA';
+  options?: KafkaTransportOptions;
+}
+
 /** A client transport of your own. */
 export interface CustomClientOptions extends ClientCommonOptions {
   customClass: () => ClientTransport;
@@ -43,6 +49,7 @@ export type ClientOptions =
   | InProcessClientOptions
   | NatsClientOptions
   | RmqClientOptions
+  | KafkaClientOptions
   | CustomClientOptions;
 
 /** One entry of `ClientsModule.register()`: a client, injected with `injectClient(name)`. */

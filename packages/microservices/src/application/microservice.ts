@@ -139,8 +139,14 @@ export class Microservice {
       // The app's HTTP handlers may call an in-process server: it stays up until HTTP stopped.
       this.hybrid && this.transport instanceof InProcessServerTransport,
     );
-    await server.listen();
+    // Set before listen(): close() during a slow start (a broker not up yet) stops it.
     this.server = server;
+    try {
+      await server.listen();
+    } catch (error) {
+      this.server = undefined;
+      throw error;
+    }
     // Drains in beforeApplicationShutdown and closes in onApplicationShutdown, ahead of the
     // providers it uses (tracked last, so first in shutdown's reverse order).
     this.container.track(server);
@@ -148,8 +154,9 @@ export class Microservice {
 
   /** Drain in-flight handlers, then close the transport. app.close() does this. */
   async close(): Promise<void> {
+    const closing = this.server?.close();
     await this.starting?.catch(() => {});
-    await this.server?.close();
+    await (closing ?? this.server?.close());
   }
 
   private assertNotStarted(method: string): void {

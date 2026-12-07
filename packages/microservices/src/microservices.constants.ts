@@ -9,6 +9,7 @@ export const Transport = {
   IN_PROCESS: 'IN_PROCESS',
   NATS: 'NATS',
   RMQ: 'RMQ',
+  KAFKA: 'KAFKA',
 } as const;
 export type Transport = (typeof Transport)[keyof typeof Transport];
 

@@ -5,10 +5,10 @@ import { UNKNOWN_EXCEPTION_MESSAGE } from '../microservices.constants';
 const unknown = () => ({ status: 'error', message: UNKNOWN_EXCEPTION_MESSAGE });
 
 /**
- * The `err` sent for an error no filter handled, as Nest's BaseRpcExceptionFilter builds it:
+ * The `err` sent for an error no filter handled:
  * an RpcException's error (a string becomes `{ status: 'error', message }`), anything else
  * `{ status: 'error', message: 'Internal server error' }` and reported to `onUnknown`.
- * Unlike Nest, and on purpose, an HttpException (a service shared with HTTP routes throwing
+ * An HttpException (a service shared with HTTP routes throwing
  * NotFoundException) is sent as `{ status: 'error', statusCode, message, ... }`: its body is
  * what the HTTP client would see, so nothing more leaks than over HTTP.
  */

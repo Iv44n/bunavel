@@ -8,7 +8,8 @@ import { isAsyncIterable } from '../utils/is-async-iterable';
  * for a value, `{ err, isDisposed: true, id }` for an error, and for an async iterable one
  * `{ response, id }` per item then `{ isDisposed: true, id }`. An error midway goes through
  * the handler's filters and ends the stream. Resolves once the last packet is written: true
- * if the request ended with an internal error (Outcome's `internal`).
+ * if the request ended with an internal error (Outcome's `internal`). `onFailure` gets the
+ * failed outcome a request ended with, if any.
  */
 export async function sendReplies(
   outcome: Outcome,
@@ -16,8 +17,10 @@ export async function sendReplies(
   reply: ReplyFn,
   handleError: ErrorHandler,
   ctx: RpcContext,
+  onFailure?: (failure: Outcome) => void,
 ): Promise<boolean> {
   if (!outcome.ok) {
+    onFailure?.(outcome);
     await reply({ err: outcome.err, isDisposed: true, id });
     return outcome.internal === true;
   }
@@ -49,6 +52,7 @@ export async function sendReplies(
     await reply({ isDisposed: true, id });
     return false;
   }
+  if (!failure.ok) onFailure?.(failure);
   await reply(
     failure.ok
       ? { response: failure.value, isDisposed: true, id }
@@ -59,19 +63,24 @@ export async function sendReplies(
 
 /**
  * Drains an event handler's async iterable (nobody reads it), reporting a failure. Resolves
- * true if the handler ended with an internal error.
+ * true if the handler ended with an internal error. `onFailure` gets the failed outcome.
  */
 export async function drainEvent(
   outcome: Outcome,
   handleError: ErrorHandler,
   ctx: RpcContext,
+  onFailure?: (failure: Outcome) => void,
 ): Promise<boolean> {
-  if (!outcome.ok) return outcome.internal === true;
+  if (!outcome.ok) {
+    onFailure?.(outcome);
+    return outcome.internal === true;
+  }
   if (!isAsyncIterable(outcome.value)) return false;
   try {
     for await (const _ of outcome.value);
   } catch (error) {
     const failure = await handleError(error, ctx);
+    if (!failure.ok) onFailure?.(failure);
     return !failure.ok && failure.internal === true;
   }
   return false;

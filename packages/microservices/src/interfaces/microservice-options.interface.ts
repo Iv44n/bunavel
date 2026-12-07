@@ -2,6 +2,7 @@ import type { RedisOptions as BunRedisOptions, TLSOptions } from 'bun';
 import type { InProcessMicroserviceOptions } from './in-process-options.interface';
 import type { NatsTransportOptions } from './nats-options.interface';
 import type { RmqTransportOptions } from './rmq-options.interface';
+import type { KafkaTransportOptions } from './kafka-options.interface';
 import type { ServerTransport } from './transport.interface';
 
 export interface TcpTransportOptions {
@@ -93,7 +94,12 @@ export interface RmqMicroserviceOptions extends MicroserviceCommonOptions {
   options?: RmqTransportOptions;
 }
 
-/** A transport of your own (Nest's `strategy`). */
+export interface KafkaMicroserviceOptions extends MicroserviceCommonOptions {
+  transport: 'KAFKA';
+  options?: KafkaTransportOptions;
+}
+
+/** A transport of your own, given as `strategy`. */
 export interface CustomMicroserviceOptions extends MicroserviceCommonOptions {
   strategy: ServerTransport;
 }
@@ -104,4 +110,5 @@ export type MicroserviceOptions =
   | InProcessMicroserviceOptions
   | NatsMicroserviceOptions
   | RmqMicroserviceOptions
+  | KafkaMicroserviceOptions
   | CustomMicroserviceOptions;

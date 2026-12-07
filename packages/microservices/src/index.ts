@@ -76,6 +76,25 @@ export type {
   RmqQueueOptions,
 } from './interfaces/rmq-options.interface';
 export type { AmqpChannel, AmqpMessage } from './transports/rmq/rmq-package';
+export { KafkaContext } from './context/kafka.context';
+export { KafkaRetriableException } from './exceptions/kafka-retriable.exception';
+export { KafkaServerTransport } from './transports/kafka/kafka-server';
+export { KafkaClientTransport } from './transports/kafka/kafka-client';
+export type { KafkaMessage } from './transports/kafka/kafka-parser';
+export type {
+  KafkaTransportOptions,
+  KafkaClientConfig,
+  KafkaConsumerConfig,
+  KafkaProducerConfig,
+  KafkaRunConfig,
+  KafkaSendConfig,
+  KafkaParserConfig,
+  KafkaRetryConfig,
+  KafkaSasl,
+} from './interfaces/kafka-options.interface';
+export type { KafkaMicroserviceOptions } from './interfaces/microservice-options.interface';
+export type { KafkaClientOptions } from './interfaces/client-options.interface';
+export type { PlatformaticConsumer, PlatformaticProducer } from './transports/kafka/kafka-package';
 export type {
   ServerTransport,
   ClientTransport,

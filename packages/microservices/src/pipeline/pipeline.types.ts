@@ -13,10 +13,11 @@ export type RpcExceptionFilter = ExceptionFilter<never, RpcContext>;
  * "internal error": replied as Internal server error, or an event handler that failed so).
  * `rejected` marks an error (handled by a filter or not) raised before the handler method
  * ran: a guard denied the message, its payload failed validation, an interceptor threw.
+ * `error` is the error itself, as thrown, before it was serialized into `err`.
  */
 export type Outcome =
   | { ok: true; value: unknown; rejected?: boolean }
-  | { ok: false; err: unknown; internal?: boolean; rejected?: boolean };
+  | { ok: false; err: unknown; internal?: boolean; rejected?: boolean; error?: unknown };
 
 export type ErrorHandler = (error: unknown, ctx: RpcContext) => Outcome | Promise<Outcome>;
 

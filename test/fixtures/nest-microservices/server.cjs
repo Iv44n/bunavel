@@ -1,4 +1,4 @@
-// A Nest microservice for interop tests: node server.cjs <tcp|redis|nats|rmq> <port|url> [queue]
+// A reference microservice for interop tests: node server.cjs <tcp|redis|nats|rmq|kafka> <port|url|brokers> [queue|namespace]
 require('reflect-metadata');
 const { Controller, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
@@ -13,10 +13,13 @@ const transportOptions = require('./transport.cjs');
 const { from, delay, concatMap, of } = require('rxjs');
 
 const [, , kind, target, queue] = process.argv;
+// Kafka patterns are topics: namespaced per run, and `sum` a plain name (an object isn't a topic name).
+const P = (name) => (kind === 'kafka' ? `${queue}.${name}` : name);
+const SUM = kind === 'kafka' ? P('sum') : { cmd: 'sum' };
 
 class MathController {
   sum(data) {
-    return data.reduce((a, b) => a + b, 0);
+    return data.reduce((a, b) => a + Number(b), 0);
   }
   obj(data) {
     return { echoed: data };
@@ -51,18 +54,18 @@ const d = (dec, key) =>
     key,
     Object.getOwnPropertyDescriptor(MathController.prototype, key),
   );
-d(MessagePattern({ cmd: 'sum' }), 'sum');
-d(MessagePattern('obj'), 'obj');
-d(MessagePattern('stream'), 'stream');
-d(MessagePattern('fail'), 'fail');
-d(MessagePattern('failString'), 'failString');
-d(MessagePattern('crash'), 'crash');
-d(MessagePattern('unicode'), 'unicode');
-d(MessagePattern('headers'), 'headers');
+d(MessagePattern(SUM), 'sum');
+d(MessagePattern(P('obj')), 'obj');
+d(MessagePattern(P('stream')), 'stream');
+d(MessagePattern(P('fail')), 'fail');
+d(MessagePattern(P('failString')), 'failString');
+d(MessagePattern(P('crash')), 'crash');
+d(MessagePattern(P('unicode')), 'unicode');
+d(MessagePattern(P('headers')), 'headers');
 // Without parameter decorators Nest passes the payload only.
 Payload()(MathController.prototype, 'headers', 0);
 Ctx()(MathController.prototype, 'headers', 1);
-d(EventPattern('ev'), 'ev');
+d(EventPattern(P('ev')), 'ev');
 Controller()(MathController);
 
 class AppModule {}

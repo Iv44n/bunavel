@@ -36,14 +36,14 @@ export function createErrorHandler(
   const serialize = (error: unknown, ctx: RpcContext): Outcome => {
     if (kind === 'event') {
       report(error, ctx);
-      return { ok: false, err: undefined, internal: !(error instanceof RpcException) };
+      return { ok: false, err: undefined, internal: !(error instanceof RpcException), error };
     }
     let internal = false;
     const err = serializeError(error, (e) => {
       internal = true;
       report(e, ctx);
     });
-    return { ok: false, err, internal };
+    return { ok: false, err, internal, error };
   };
   // An error that even inspecting throws on (a Proxy whose traps throw) is an internal error:
   // the caller still gets its reply and the handler still leaves the in-flight count.
@@ -56,6 +56,7 @@ export function createErrorHandler(
         ok: false,
         err: kind === 'event' ? undefined : { status: 'error', message: UNKNOWN_EXCEPTION_MESSAGE },
         internal: true,
+        error,
       };
     }
   };
