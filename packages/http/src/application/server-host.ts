@@ -8,6 +8,11 @@ import type { CompiledGateway } from '../ws/gateway/gateway.types';
 import { createWebSocketHandler, type WebSocketRuntime } from '../ws/gateway/websocket-handler';
 import { WsServer } from '../ws/server';
 
+/** How often a stopping server checks whether anything is still in flight. */
+const IDLE_POLL_MS = 10;
+/** Consecutive idle checks (about 50 ms) before leftover connections are closed. */
+const IDLE_POLLS = 5;
+
 /** What listen() hands to Bun.serve, besides the options. */
 export type ServeInput = {
   tls: TLSOptions | TLSOptions[] | undefined;
@@ -63,21 +68,45 @@ export class ServerHost {
     return server ? this.stopServer(server, timeout) : undefined;
   }
 
+  /**
+   * A graceful stop, then a forced one once nothing is in flight. Bun's graceful stop() also
+   * waits on a connection whose response is sent but whose request body was never read to the
+   * end (a 413, a guard's 401, a handler that ignores the body): no request is pending there,
+   * yet stop() would wait until the idle timeout. Bun counts every response still being
+   * written (streams, static files) in `pendingRequests`, and open sockets in
+   * `pendingWebSockets`, so once both stay 0 for ~50 ms the remaining connections have nothing
+   * to finish.
+   */
   private async stopServer(server: Server<unknown>, timeout: number): Promise<void> {
     // Open websockets would keep stop() pending forever.
     this.ws?.closeAll(1001, 'Server shutting down');
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Ends the idle check once the stop has settled either way.
+    const done = new AbortController();
     try {
       // setTimeout clamps delays above 2^31-1 ms (and Infinity) to ~1 ms, so those mean "no timeout".
       const bounded = Number.isFinite(timeout) && timeout <= 2 ** 31 - 1;
-      const timedOut = new Promise<true>((resolve) => {
-        if (bounded) timer = setTimeout(() => resolve(true), timeout);
+      const timedOut = new Promise<'timeout'>((resolve) => {
+        if (bounded) timer = setTimeout(() => resolve('timeout'), timeout);
       });
-      const forced = await Promise.race([server.stop().then(() => false), timedOut]);
-      if (forced) await server.stop(true);
+      const graceful = server.stop().then(() => 'stopped' as const);
+      const idle = (async () => {
+        // Look only after a settle window: a request already on the wire (in the kernel
+        // buffer) is dispatched, and counted, a moment after stop() is called.
+        let quiet = 0;
+        while (!done.signal.aborted && quiet < IDLE_POLLS) {
+          await Bun.sleep(IDLE_POLL_MS);
+          quiet = server.pendingRequests > 0 || server.pendingWebSockets > 0 ? 0 : quiet + 1;
+        }
+        return 'idle' as const;
+      })();
+      const outcome = await Promise.race([graceful, idle, timedOut]);
+      // Only leftover connections remain (or the timeout passed): close them now.
+      if (outcome !== 'stopped') await server.stop(true);
     } catch (error) {
       console.error('[bunavel] Error stopping the server:', error);
     } finally {
+      done.abort();
       // Cleared as soon as the stop settles, so it can't keep the process alive.
       clearTimeout(timer);
       (this.root.get(WsServer) as WsServer).attach(undefined);

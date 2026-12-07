@@ -3,6 +3,12 @@ import type { TLSOptions } from 'bun';
 export interface ListenOptions {
   /** Default: Bun's own default, $BUN_PORT, then $PORT, then $NODE_PORT, otherwise 3000. */
   port?: number;
+  /**
+   * Default: all interfaces (`'*'`, dual-stack). On macOS that bind can share its port with
+   * another process's bind on 127.0.0.1 or [::1], and a client connecting to that loopback
+   * address (or to `localhost`) then reaches the other process. For a local or test server,
+   * pass `hostname: '127.0.0.1'`, which can't share its port that way.
+   */
   hostname?: string;
   /**
    * Default false. Lets several processes share a port (one per core) on Linux. Off by
