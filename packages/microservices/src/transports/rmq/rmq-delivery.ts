@@ -16,7 +16,7 @@ import {
 import type { AmqpChannel, AmqpMessage, PublishOptions } from './rmq-package';
 import { unwrapRecord } from './rmq-record';
 import type { RmqSettlements } from './rmq-settlements';
-import { isWildcardPattern, matchRmqPattern } from './rmq-wildcards';
+import { isWildcardPattern, RmqTopicIndex } from './rmq-wildcards';
 import { RMQ_DEFAULT_NOACK, rmqNoEventHandler, rmqNoMessageHandler } from './rmq.constants';
 
 /** Publishes a reply (on the server's channel wrapper, which waits for the broker's confirm). */
@@ -36,7 +36,9 @@ export type PublishReply = (
 export class RmqDeliveryHandler {
   readonly noAck: boolean;
   private readonly exact: Set<string>;
-  private readonly wildcards: string[];
+  private readonly wildcards: RmqTopicIndex;
+  /** The queue's own binding key, when `routingKey` is set. */
+  private readonly bindingKey: RmqTopicIndex;
 
   constructor(
     private readonly options: RmqTransportOptions,
@@ -54,7 +56,8 @@ export class RmqDeliveryHandler {
   ) {
     this.noAck = options.noAck ?? RMQ_DEFAULT_NOACK;
     this.exact = new Set(routes);
-    this.wildcards = options.wildcards ? routes.filter(isWildcardPattern) : [];
+    this.wildcards = new RmqTopicIndex(options.wildcards ? routes.filter(isWildcardPattern) : []);
+    this.bindingKey = new RmqTopicIndex(options.routingKey ? [options.routingKey] : []);
   }
 
   handle(message: AmqpMessage, channel: AmqpChannel): void {
@@ -71,8 +74,7 @@ export class RmqDeliveryHandler {
     const wirePattern = (raw as { pattern?: unknown } | null)?.pattern;
     const pattern = typeof wirePattern === 'string' ? wirePattern : JSON.stringify(wirePattern);
     let route = routeFromWire(wirePattern);
-    if (!this.exact.has(route))
-      route = this.wildcards.find((w) => matchRmqPattern(w, route)) ?? route;
+    if (!this.exact.has(route)) route = this.wildcards.match(route) ?? route;
     const known = this.exact.has(route);
     if (!this.isPatternOfRoutingKey(known ? route : undefined, fields)) {
       this.logger.warn(
@@ -164,13 +166,13 @@ export class RmqDeliveryHandler {
     if (!o.wildcards || !fields.exchange || typeof fields.routingKey !== 'string') return true;
     const type = o.exchangeType ?? 'topic';
     if (fields.exchange !== exchangeOf(o) || (type !== 'topic' && type !== 'direct')) return true;
-    if (o.routingKey && matchRmqPattern(o.routingKey, fields.routingKey)) return true;
+    if (this.bindingKey.match(fields.routingKey) !== undefined) return true;
     return route === this.routeOfKey(fields.routingKey);
   }
 
   /** The handler route a routing key names, read as the broker routed it (not as JSON). */
   private routeOfKey(routingKey: string): string | undefined {
     if (this.exact.has(routingKey)) return routingKey;
-    return this.wildcards.find((w) => matchRmqPattern(w, routingKey));
+    return this.wildcards.match(routingKey);
   }
 }

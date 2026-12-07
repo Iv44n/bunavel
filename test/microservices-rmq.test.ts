@@ -81,6 +81,14 @@ class Topics {
 @Module({ controllers: [Topics] })
 class TopicsModule {}
 
+@Controller()
+class ManyHashes {
+  @EventPattern('#.a.#.b.#')
+  any() {}
+}
+@Module({ controllers: [ManyHashes] })
+class ManyHashesModule {}
+
 afterEach(closeRmq);
 
 describe.skipIf(!RMQ_URL)('RMQ transport', () => {
@@ -188,6 +196,23 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
     await until(() => wildcardHits.length === 1);
     await Bun.sleep(50);
     expect(wildcardHits).toEqual([['orders.created', { id: 1 }]]);
+    const { channel } = await rawAmqp();
+    await channel.deleteExchange(queue).catch(() => {});
+  });
+
+  test('wildcards: a pattern the broker refuses to bind fails listen() and is named', async () => {
+    const queue = uniqueQueue('hashes');
+    const listening = startRmq(ManyHashesModule, {
+      queue,
+      wildcards: true,
+      queueOptions: { autoDelete: true },
+    });
+    // RabbitMQ 4 refuses three `#` words in a binding; older brokers accept it.
+    const outcome = await listening.then(
+      () => undefined,
+      (err: Error) => err,
+    );
+    if (outcome) expect(outcome.message).toContain("'#.a.#.b.#'");
     const { channel } = await rawAmqp();
     await channel.deleteExchange(queue).catch(() => {});
   });
