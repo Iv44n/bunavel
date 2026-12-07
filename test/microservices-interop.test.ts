@@ -1,12 +1,12 @@
 /**
- * Interop with real `@nestjs/microservices`, both ways, over TCP and Redis. Needs Node and a
+ * Interop with real `@nestjs/microservices`, both ways, over TCP, Redis and NATS. Needs Node and a
  * directory where `@nestjs/common`, `/core`, `/microservices`, `reflect-metadata`, `rxjs` and
- * `ioredis` are installed:
+ * `ioredis` (and `@nats-io/transport-node` for NATS) are installed:
  *
- *   npm i --prefix /tmp/nest @nestjs/common @nestjs/core @nestjs/microservices reflect-metadata rxjs ioredis
+ *   npm i --prefix /tmp/nest @nestjs/common @nestjs/core @nestjs/microservices reflect-metadata rxjs ioredis @nats-io/transport-node
  *   TEST_NEST_DIR=/tmp/nest bun test test/microservices-interop.test.ts
  *
- * The Redis cases also need TEST_REDIS_URL.
+ * The Redis cases also need TEST_REDIS_URL, and the NATS cases TEST_NATS_URL.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
@@ -14,6 +14,8 @@ import { Controller, Module } from 'bunavel';
 import {
   EventPattern,
   MessagePattern,
+  NatsRecord,
+  type NatsContext,
   RpcException,
   Transport,
   createClient,
@@ -24,6 +26,7 @@ import { captureLogs, until } from './fixtures/microservices-helpers';
 
 const NEST_DIR = process.env.TEST_NEST_DIR;
 const REDIS_URL = process.env.TEST_REDIS_URL;
+const NATS_URL = process.env.TEST_NATS_URL;
 const fixtures = join(import.meta.dir, 'fixtures', 'nest-microservices');
 const nodeEnv = { ...process.env, NODE_PATH: NEST_DIR ? join(NEST_DIR, 'node_modules') : '' };
 
@@ -59,6 +62,10 @@ class Mirror {
   unicode(s: string) {
     return `${s} ✓ 日本語 🚀`;
   }
+  @MessagePattern('headers', { transport: Transport.NATS })
+  headers(_: unknown, ctx: NatsContext) {
+    return ctx.getHeaders()?.get('x-version') ?? null;
+  }
   @EventPattern('ev')
   ev(data: unknown) {
     events.push(data);
@@ -85,7 +92,7 @@ afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-async function runNestClient(kind: 'tcp' | 'redis', target: string): Promise<unknown> {
+async function runNestClient(kind: 'tcp' | 'redis' | 'nats', target: string): Promise<unknown> {
   const child = Bun.spawn(['node', join(fixtures, 'client.cjs'), kind, target], {
     env: nodeEnv,
     stdout: 'pipe',
@@ -101,7 +108,7 @@ async function runNestClient(kind: 'tcp' | 'redis', target: string): Promise<unk
   return JSON.parse(line!.slice('RESULT '.length));
 }
 
-async function startNestServer(kind: 'tcp' | 'redis', target: string) {
+async function startNestServer(kind: 'tcp' | 'redis' | 'nats', target: string) {
   const child = Bun.spawn(['node', join(fixtures, 'server.cjs'), kind, target], {
     env: nodeEnv,
     stdout: 'pipe',
@@ -131,7 +138,7 @@ async function startNestServer(kind: 'tcp' | 'redis', target: string) {
 }
 
 /** The bunavel client making the same calls as the Nest client fixture. */
-async function runBunavelClient(client: ClientProxy) {
+async function runBunavelClient(client: ClientProxy, kind?: 'nats') {
   const out: Record<string, unknown> = {};
   const settle = async (name: string, fn: () => Promise<unknown>) => {
     try {
@@ -151,6 +158,10 @@ async function runBunavelClient(client: ClientProxy) {
   await settle('failString', () => client.send('failString', null).toPromise());
   await settle('crash', () => client.send('crash', null).toPromise());
   await settle('unicode', () => client.send('unicode', 'héllo').toPromise());
+  if (kind === 'nats')
+    await settle('headers', () =>
+      client.send('headers', new NatsRecord({}, { 'x-version': '7' })).toPromise(),
+    );
   await settle('missing', () => client.send('missing', null).toPromise());
   const many = await Promise.all(
     Array.from({ length: 200 }, (_, i) => client.send<number>({ cmd: 'sum' }, [i, 1]).toPromise()),
@@ -220,6 +231,42 @@ describe.skipIf(!NEST_DIR || !REDIS_URL)('interop with @nestjs/microservices ove
     const result = await runBunavelClient(client);
     const { missing: _m, ...rest } = expected;
     expect({ ...result, missing: undefined }).toEqual({ ...rest, missing: undefined });
+    await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
+  });
+});
+
+describe.skipIf(!NEST_DIR || !NATS_URL)('interop with @nestjs/microservices over NATS', () => {
+  const noResponders =
+    'Empty response. There are no subscribers listening to that message ("missing")';
+
+  test('a Nest client calls a bunavel server', async () => {
+    const app = await Bunavel.createMicroservice(MirrorModule, {
+      transport: Transport.NATS,
+      options: { servers: NATS_URL },
+    });
+    app.logger = captureLogs().logger;
+    cleanup.push(() => app.close());
+    await app.listen();
+    events.length = 0;
+    // Over NATS a pattern nobody subscribes to gets the server's "no responders" answer.
+    expect(await runNestClient('nats', NATS_URL!)).toEqual({
+      ...expected,
+      headers: { ok: '7' },
+      missing: { err: { message: noResponders, name: 'Error' } },
+    });
+    await until(() => events.length === 1);
+    expect(events).toEqual([{ hello: 'world' }]);
+  });
+
+  test('a bunavel client calls a Nest server', async () => {
+    const lines = await startNestServer('nats', NATS_URL!);
+    const client = createClient({ transport: Transport.NATS, options: { servers: NATS_URL } });
+    cleanup.push(() => client.close());
+    expect(await runBunavelClient(client, 'nats')).toEqual({
+      ...expected,
+      headers: { ok: '7' },
+      missing: { err: `RpcConnectionError: ${noResponders}` },
+    });
     await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
   });
 });

@@ -1,8 +1,15 @@
-// A Nest microservice for interop tests: node server.js <tcp|redis> <port|url>
+// A Nest microservice for interop tests: node server.cjs <tcp|redis|nats> <port|url>
 require('reflect-metadata');
 const { Controller, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
-const { MessagePattern, EventPattern, Transport, RpcException } = require('@nestjs/microservices');
+const {
+  MessagePattern,
+  EventPattern,
+  RpcException,
+  Payload,
+  Ctx,
+} = require('@nestjs/microservices');
+const transportOptions = require('./transport.cjs');
 const { from, delay, concatMap, of } = require('rxjs');
 
 const [, , kind, target] = process.argv;
@@ -31,6 +38,9 @@ class MathController {
   unicode(s) {
     return s + ' ✓ 日本語 🚀';
   }
+  headers(data, ctx) {
+    return ctx.getHeaders()?.get('x-version') ?? null;
+  }
   ev(data) {
     console.log('EVENT ' + JSON.stringify(data));
   }
@@ -48,6 +58,10 @@ d(MessagePattern('fail'), 'fail');
 d(MessagePattern('failString'), 'failString');
 d(MessagePattern('crash'), 'crash');
 d(MessagePattern('unicode'), 'unicode');
+d(MessagePattern('headers'), 'headers');
+// Without parameter decorators Nest passes the payload only.
+Payload()(MathController.prototype, 'headers', 0);
+Ctx()(MathController.prototype, 'headers', 1);
 d(EventPattern('ev'), 'ev');
 Controller()(MathController);
 
@@ -55,13 +69,7 @@ class AppModule {}
 Module({ controllers: [MathController] })(AppModule);
 
 (async () => {
-  const options =
-    kind === 'tcp'
-      ? { transport: Transport.TCP, options: { host: '127.0.0.1', port: Number(target) } }
-      : {
-          transport: Transport.REDIS,
-          options: { host: new URL(target).hostname, port: Number(new URL(target).port) },
-        };
+  const options = transportOptions(kind, target);
   const app = await NestFactory.createMicroservice(AppModule, { ...options, logger: ['error'] });
   await app.listen();
   console.log('READY');

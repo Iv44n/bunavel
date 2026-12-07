@@ -9,6 +9,8 @@ export type ReplyFn = (packet: WritePacket) => void | Promise<unknown>;
  */
 export interface MessageDispatcher {
   dispatch(packet: unknown, context: (pattern: string) => object, reply: ReplyFn): void;
+  /** Whether `route` has a @MessagePattern handler (not only @EventPattern ones). */
+  hasMessageHandler?(route: string): boolean;
 }
 
 /**
@@ -17,10 +19,15 @@ export interface MessageDispatcher {
  * Implement it to add a transport: `{ strategy: myTransport }`.
  */
 export interface ServerTransport {
-  /** For logs and errors: `'TCP'`, `'REDIS'`, `'IN_PROCESS'`. */
+  /** For logs and errors: `'TCP'`, `'REDIS'`, `'IN_PROCESS'`, `'NATS'`. */
   readonly name: string;
   /** Start receiving. `routes` are the patterns handled (Redis subscribes to each). */
   listen(dispatcher: MessageDispatcher, routes: readonly string[]): Promise<void>;
+  /**
+   * Messages already on their way to this server are still delivered until stopAccepting()
+   * resolves (NATS drains its subscriptions): the server handles them instead of refusing.
+   */
+  readonly deliversUntilStopped?: boolean;
   /** Take no new messages. Replies to messages in flight still go out. */
   stopAccepting(): Promise<void>;
   /** Close every connection. */

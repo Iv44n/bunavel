@@ -2,6 +2,8 @@ import type { ClientOptions } from '../interfaces/client-options.interface';
 import type { MicroserviceOptions } from '../interfaces/microservice-options.interface';
 import type { ClientTransport, ServerTransport } from '../interfaces/transport.interface';
 import { Transport } from '../microservices.constants';
+import { NatsClientTransport } from './nats/nats-client';
+import { NatsServerTransport } from './nats/nats-server';
 import type { ServerLogger } from '../server/microservice-server';
 import { InProcessClientTransport } from './in-process/in-process-client';
 import { InProcessServerTransport } from './in-process/in-process-server';
@@ -31,6 +33,8 @@ export function createServerTransport(
       return new RedisServerTransport(options.options ?? {}, logger, resolve);
     case Transport.IN_PROCESS:
       return new InProcessServerTransport(options.options, logger);
+    case Transport.NATS:
+      return new NatsServerTransport(options.options ?? {}, logger);
     default:
       throw new Error(
         `Unknown microservice transport: ${String((options as { transport?: unknown }).transport)}`,
@@ -47,6 +51,8 @@ export function createClientTransport(options: ClientOptions, resolve?: Resolve)
       return new RedisClientTransport(options.options, resolve);
     case Transport.IN_PROCESS:
       return new InProcessClientTransport(options.options);
+    case Transport.NATS:
+      return new NatsClientTransport(options.options);
     default:
       throw new Error(
         `Unknown client transport: ${String((options as { transport?: unknown }).transport)}`,

@@ -78,6 +78,10 @@ export class MicroserviceServer implements MessageDispatcher {
     }
   }
 
+  hasMessageHandler(route: string): boolean {
+    return this.handlers.get(route)?.message !== undefined;
+  }
+
   dispatch(raw: unknown, context: (pattern: string) => object, reply: ReplyFn): void {
     if (typeof raw !== 'object' || raw === null || !('pattern' in raw)) {
       this.logger.warn(`${this.transport.name}: dropped a packet without a pattern`);
@@ -200,8 +204,14 @@ export class MicroserviceServer implements MessageDispatcher {
     if (this.state === 'idle' || this.state === 'closed') return Promise.resolve();
     // Once: beforeApplicationShutdown and close() both drain, and wait for the same drain.
     return (this.draining ??= (async () => {
-      this.state = 'draining';
-      await this.transport.stopAccepting();
+      if (this.transport.deliversUntilStopped) {
+        // Messages routed here before the transport stopped are handled, not refused.
+        await this.transport.stopAccepting();
+        this.state = 'draining';
+      } else {
+        this.state = 'draining';
+        await this.transport.stopAccepting();
+      }
       if (!(await this.inflight.idle(this.drainTimeout)))
         this.logger.warn(
           `${this.transport.name}: ${this.inflight.size} handler(s) still running after ${this.drainTimeout}ms (drainTimeout); closing anyway`,

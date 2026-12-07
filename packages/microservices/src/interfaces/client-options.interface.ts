@@ -2,6 +2,7 @@ import type { InjectionToken, ModuleImport, Token } from '@bunavel/core';
 import type { ClientProxy } from '../client/client-proxy';
 import type { InProcessClientOptions } from './in-process-options.interface';
 import type { RedisTransportOptions, TcpTransportOptions } from './microservice-options.interface';
+import type { NatsTransportOptions } from './nats-options.interface';
 import type { ClientTransport } from './transport.interface';
 
 /** Options every client takes. */
@@ -20,6 +21,11 @@ export interface RedisClientOptions extends ClientCommonOptions {
   options?: RedisTransportOptions;
 }
 
+export interface NatsClientOptions extends ClientCommonOptions {
+  transport: 'NATS';
+  options?: NatsTransportOptions;
+}
+
 /** A client transport of your own. */
 export interface CustomClientOptions extends ClientCommonOptions {
   customClass: () => ClientTransport;
@@ -29,6 +35,7 @@ export type ClientOptions =
   | TcpClientOptions
   | RedisClientOptions
   | InProcessClientOptions
+  | NatsClientOptions
   | CustomClientOptions;
 
 /** One entry of `ClientsModule.register()`: a client, injected with `injectClient(name)`. */

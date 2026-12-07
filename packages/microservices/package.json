@@ -10,15 +10,20 @@
   "devDependencies": {
     "@bunavel/core": "workspace:*",
     "@bunavel/http": "workspace:*",
-    "@bunavel/redis": "workspace:*"
+    "@bunavel/redis": "workspace:*",
+    "@nats-io/transport-node": "^3.5.0"
   },
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
     "@bunavel/http": "workspace:^",
-    "@bunavel/redis": "workspace:^"
+    "@bunavel/redis": "workspace:^",
+    "@nats-io/transport-node": ">=3.0.0"
   },
   "peerDependenciesMeta": {
     "@bunavel/redis": {
+      "optional": true
+    },
+    "@nats-io/transport-node": {
       "optional": true
     }
   }

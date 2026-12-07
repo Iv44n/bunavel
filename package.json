@@ -17,6 +17,7 @@
     "bunavel": "workspace:*"
   },
   "devDependencies": {
+    "@nats-io/transport-node": "^3.5.0",
     "@types/bun": "latest",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

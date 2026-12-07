@@ -7,6 +7,7 @@ export const Transport = {
   REDIS: 'REDIS',
   /** Client and server in one process (bunavel only; Nest has no equivalent). */
   IN_PROCESS: 'IN_PROCESS',
+  NATS: 'NATS',
 } as const;
 export type Transport = (typeof Transport)[keyof typeof Transport];
 
@@ -24,6 +25,7 @@ export const TCP_DEFAULT_PORT = 3000;
 export const REDIS_DEFAULT_URL = 'redis://localhost:6379';
 /** The in-process bus used when `options.name` is left out. */
 export const IN_PROCESS_DEFAULT_NAME = 'default';
+export const NATS_DEFAULT_URL = 'nats://localhost:4222';
 
 /** Largest TCP frame, in characters of its JSON (Nest's default `maxBufferSize`). */
 export const DEFAULT_MAX_BUFFER_SIZE = 16 * 1024 * 1024;

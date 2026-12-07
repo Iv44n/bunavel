@@ -1,19 +1,13 @@
-// A Nest client calling a bunavel server: node client.js <tcp|redis> <port|url>; prints JSON results.
+// A Nest client calling a bunavel server: node client.cjs <tcp|redis|nats> <port|url>; prints JSON results.
 require('reflect-metadata');
-const { ClientProxyFactory, Transport } = require('@nestjs/microservices');
+const { ClientProxyFactory, NatsRecordBuilder } = require('@nestjs/microservices');
+const transportOptions = require('./transport.cjs');
 const { firstValueFrom, lastValueFrom, toArray, timeout } = require('rxjs');
 
 const [, , kind, target] = process.argv;
 
 (async () => {
-  const client = ClientProxyFactory.create(
-    kind === 'tcp'
-      ? { transport: Transport.TCP, options: { host: '127.0.0.1', port: Number(target) } }
-      : {
-          transport: Transport.REDIS,
-          options: { host: new URL(target).hostname, port: Number(new URL(target).port) },
-        },
-  );
+  const client = ClientProxyFactory.create(transportOptions(kind, target));
   await client.connect();
   const out = {};
   const settle = async (name, fn) => {
@@ -30,6 +24,10 @@ const [, , kind, target] = process.argv;
   await settle('failString', () => firstValueFrom(client.send('failString', {})));
   await settle('crash', () => firstValueFrom(client.send('crash', {})));
   await settle('unicode', () => firstValueFrom(client.send('unicode', 'héllo')));
+  if (kind === 'nats') {
+    const record = new NatsRecordBuilder({}).setHeaders({ 'x-version': '7' }).build();
+    await settle('headers', () => firstValueFrom(client.send('headers', record)));
+  }
   // Over Redis nobody answers a pattern no server subscribes to: bound the wait.
   await settle('missing', () => firstValueFrom(client.send('missing', {}).pipe(timeout(1500))));
   const many = await Promise.all(
