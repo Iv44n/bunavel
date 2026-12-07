@@ -14,20 +14,24 @@ type Unsubscribe = () => Promise<void>;
 
 /**
  * The Redis transport's client: publishes requests on the pattern's channel and listens on
- * `<pattern>.reply`, as Nest's ClientRedis does. A reply channel is subscribed before the
+ * `<pattern>.reply`. A reply channel is subscribed before the
  * first request on it is published (so the reply can't be missed) and stays subscribed
  * until close(). Replies are matched by id (a random UUID, since every client on the
  * channel sees every reply).
  *
  * On a connection of its own, a reconnect fails the requests already published: replies
  * published while the subscriber was away are lost (pub/sub is at most once), so they would
- * only time out. Requests made during the outage are queued by Bun, published after the
- * reconnect and answered as usual (failing them would make a retrying caller run them
- * twice). On a borrowed RedisModule connection they time out instead.
+ * only time out. Requests made during the outage are queued by Bun and published after the
+ * reconnect (failing them would make a retrying caller run them twice). They are answered
+ * only if the server has resubscribed by then: published first, they are lost and time out,
+ * as nothing tells the client when the server is back. On a borrowed RedisModule
+ * connection they time out.
  */
 export class RedisClientTransport implements ClientTransport {
   private conn: RedisConnection | undefined;
   private connecting: Promise<RedisConnection> | undefined;
+  /** Gives up the connect in progress: close() doesn't wait out Bun's reconnect attempts. */
+  private abortConnect: AbortController | undefined;
   private readonly channels = new Map<string, Promise<Unsubscribe>>();
   private readonly routes = new Map<string, ReplyHandler>();
   /** Ids of requests Redis took (publish() resolved): the ones a reconnect may have cut off. */
@@ -57,8 +61,11 @@ export class RedisClientTransport implements ClientTransport {
   }
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
+    // Serialized first, as TCP encodes its frame: a BigInt or a cycle throws JSON's TypeError
+    // now, not an RpcConnectionError once connected.
+    const json = JSON.stringify(packet);
     this.routes.set(packet.id, handler);
-    this.publishRequest(packet).catch((error: unknown) => {
+    this.publishRequest(packet, json).catch((error: unknown) => {
       if (this.forget(packet.id))
         handler.fail(
           error instanceof RpcConnectionError
@@ -75,9 +82,10 @@ export class RedisClientTransport implements ClientTransport {
   }
 
   async emit(packet: OutgoingEvent): Promise<void> {
+    const json = JSON.stringify(packet);
     const conn = await this.connection();
     try {
-      await conn.pubsub.publish(packet.pattern, JSON.stringify(packet));
+      await conn.pubsub.publish(packet.pattern, json);
     } catch (error) {
       throw new RpcConnectionError(`Could not publish: ${(error as Error).message}`, {
         cause: error,
@@ -86,9 +94,12 @@ export class RedisClientTransport implements ClientTransport {
   }
 
   async close(): Promise<void> {
-    const conn = this.conn ?? (await this.connecting?.catch(() => undefined));
+    const conn = this.conn;
     this.conn = undefined;
     this.connecting = undefined;
+    // A connect still in progress is given up (and released if it completes regardless).
+    this.abortConnect?.abort();
+    this.abortConnect = undefined;
     const subscriptions = [...this.channels.values()];
     this.channels.clear();
     this.failAll(new RpcConnectionError('Client closed'));
@@ -109,12 +120,12 @@ export class RedisClientTransport implements ClientTransport {
     await conn.release();
   }
 
-  private async publishRequest(packet: OutgoingRequest): Promise<void> {
+  private async publishRequest(packet: OutgoingRequest, json: string): Promise<void> {
     const conn = await this.connection();
     await this.listenForReplies(conn, packet.pattern);
     // Timed out or cancelled while subscribing.
     if (!this.routes.has(packet.id)) return;
-    await conn.pubsub.publish(packet.pattern, JSON.stringify(packet));
+    await conn.pubsub.publish(packet.pattern, json);
     if (this.routes.has(packet.id)) this.published.add(packet.id);
   }
 
@@ -168,8 +179,21 @@ export class RedisClientTransport implements ClientTransport {
 
   private connection(): Promise<RedisConnection> {
     if (this.conn) return Promise.resolve(this.conn);
-    return (this.connecting ??= openRedis(this.options, this.resolve, 'microservices:client').then(
+    if (this.connecting) return this.connecting;
+    const abort = (this.abortConnect = new AbortController());
+    return (this.connecting = openRedis(
+      this.options,
+      this.resolve,
+      'microservices:client',
+      abort.signal,
+    ).then(
       (conn) => {
+        if (abort.signal.aborted) {
+          // close() was called while connecting.
+          conn.release().catch(() => {});
+          throw new RpcConnectionError('Client closed');
+        }
+        if (this.abortConnect === abort) this.abortConnect = undefined;
         this.conn = conn;
         // Bun calls onconnect when it reconnects; it has no callback for the drop itself.
         if (conn.owned)
@@ -182,7 +206,11 @@ export class RedisClientTransport implements ClientTransport {
         return conn;
       },
       (error: unknown) => {
-        this.connecting = undefined;
+        if (this.abortConnect === abort) {
+          this.abortConnect = undefined;
+          this.connecting = undefined;
+        }
+        if (abort.signal.aborted) throw new RpcConnectionError('Client closed');
         throw new RpcConnectionError(`Could not connect to Redis: ${(error as Error).message}`, {
           cause: error,
         });

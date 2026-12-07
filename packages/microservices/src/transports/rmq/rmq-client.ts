@@ -39,15 +39,26 @@ const connectionError = (what: string, error: unknown) =>
         cause: error,
       });
 
+interface Encoded {
+  content: Buffer;
+  options: Record<string, unknown> | undefined;
+}
+
+/** The packet as the message body, an RmqRecord's options apart. */
+function encode(packet: OutgoingRequest | OutgoingEvent): Encoded {
+  const { packet: body, options } = unwrapRecord(packet, 'data');
+  return { content: Buffer.from(JSON.stringify(body)), options };
+}
+
 /**
- * The RabbitMQ transport's client, as Nest's ClientRMQ: publishes requests to the queue (or,
+ * The RabbitMQ transport's client: publishes requests to the queue (or,
  * with `wildcards` or a fanout exchange, to the exchange with the pattern as routing key),
  * with `replyTo` and a `correlationId`, and reads replies from RabbitMQ's direct reply-to
  * queue on the same channel. Replies are matched by correlation id.
  *
  * A direct reply-to reply only reaches the channel that sent the request, so when the
  * connection drops every request in flight fails with RpcConnectionError, and until it is
- * back send() and emit() fail at once (as in Nest); amqp-connection-manager reconnects on its
+ * back send() and emit() fail at once; amqp-connection-manager reconnects on its
  * own.
  */
 export class RmqClientTransport implements ClientTransport {
@@ -80,8 +91,10 @@ export class RmqClientTransport implements ClientTransport {
   }
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
+    // Serialized first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
+    const encoded = encode(packet);
     this.routes.set(packet.id, handler);
-    this.publishRequest(packet).catch((error: unknown) => {
+    this.publishRequest(packet, encoded).catch((error: unknown) => {
       if (this.routes.delete(packet.id)) handler.fail(connectionError('Could not publish', error));
     });
   }
@@ -91,11 +104,11 @@ export class RmqClientTransport implements ClientTransport {
   }
 
   async emit(packet: OutgoingEvent): Promise<void> {
+    const { content, options } = encode(packet);
     await this.connect();
-    const { packet: body, options } = unwrapRecord(packet, 'data');
     try {
       await this.publish(
-        body,
+        content,
         { persistent: this.persistent, ...options, headers: this.headers(options) },
         packet.pattern,
       );
@@ -138,7 +151,7 @@ export class RmqClientTransport implements ClientTransport {
     const failed = new Promise<never>((_, reject) => {
       let failures = 0;
       manager.on('connectFailed', ({ err }) => {
-        // Each URL once, as Nest's client does, before giving up.
+        // Each URL once before giving up.
         if (!this.ready && ++failures >= rmqUrls(this.options).length)
           reject(err ?? new Error('connect failed'));
       });
@@ -168,7 +181,7 @@ export class RmqClientTransport implements ClientTransport {
     }
   }
 
-  /** Nest's ClientRMQ setupChannel: the queue (or exchange), prefetch, the reply consumer. */
+  /** Sets up the channel: the queue (or exchange), prefetch, the reply consumer. */
   private async setup(ch: AmqpChannel): Promise<void> {
     const o = this.options;
     if (!o.wildcards && o.exchangeType !== 'fanout') {
@@ -219,13 +232,15 @@ export class RmqClientTransport implements ClientTransport {
     handler.packet(reply);
   }
 
-  private async publishRequest(request: OutgoingRequest): Promise<void> {
+  private async publishRequest(
+    request: OutgoingRequest,
+    { content, options }: Encoded,
+  ): Promise<void> {
     await this.connect();
     // Timed out or cancelled while connecting.
     if (!this.routes.has(request.id)) return;
-    const { packet, options } = unwrapRecord(request, 'data');
     await this.publish(
-      packet,
+      content,
       {
         replyTo: this.replyQueue,
         persistent: this.persistent,
@@ -238,13 +253,12 @@ export class RmqClientTransport implements ClientTransport {
   }
 
   /** To the queue, or with `wildcards` / fanout to the exchange keyed by the pattern. */
-  private publish(body: object, options: PublishOptions, pattern: string): Promise<unknown> {
+  private publish(content: Buffer, options: PublishOptions, pattern: string): Promise<unknown> {
     const channel = this.channel;
     if (!channel) return Promise.reject(new RpcConnectionError('Client closed'));
     const o = this.options;
     const viaExchange = o.wildcards === true || o.exchangeType === 'fanout';
     assertShortStrings(options, viaExchange ? pattern : undefined);
-    const content = Buffer.from(JSON.stringify(body));
     return viaExchange
       ? channel.publish(exchangeOf(o), pattern, content, options)
       : channel.sendToQueue(queueOf(o), content, options);

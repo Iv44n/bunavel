@@ -21,7 +21,7 @@ const consoleLogger: ServerLogger = {
 /**
  * One microservice server of an app: its transport, global enhancers and handlers. Returned
  * by `app.connectMicroservice()`, and started by `app.startAllMicroservices()` (not by
- * `app.listen()`, as in Nest).
+ * `app.listen()`).
  */
 export class Microservice {
   readonly transport: ServerTransport;
@@ -33,9 +33,26 @@ export class Microservice {
   private server: MicroserviceServer | undefined;
   private starting: Promise<void> | undefined;
   logger: ServerLogger = consoleLogger;
-  /** Called with errors handlers throw that become 'Internal server error' (Nest logs them). */
+  /** Called with errors handlers throw that become 'Internal server error' (logged by default). */
   onUnhandledError: (error: unknown, ctx: RpcContext) => void = (error, ctx) => {
     this.logger.error(`Unhandled error in ${ctx.route.method} ${ctx.pattern}:`, error);
+  };
+
+  /**
+   * What the server and its transport log through: `logger` as it is now, and a logger that
+   * throws can't break a reply or a connection (what it failed to log is lost, nothing else).
+   */
+  private readonly safeLogger: ServerLogger = {
+    error: (message, error) => {
+      try {
+        this.logger.error(message, error);
+      } catch {}
+    },
+    warn: (message) => {
+      try {
+        this.logger.warn(message);
+      } catch {}
+    },
   };
 
   /** @internal Built by createMicroservice() and connectMicroservice(). */
@@ -48,11 +65,7 @@ export class Microservice {
     /** Connected to an HTTP app (`connectMicroservice()`), not standalone. */
     private readonly hybrid = false,
   ) {
-    const logger: ServerLogger = {
-      error: (m, e) => this.logger.error(m, e),
-      warn: (m) => this.logger.warn(m),
-    };
-    this.transport = createServerTransport(options, logger, (token) =>
+    this.transport = createServerTransport(options, this.safeLogger, (token) =>
       root.get(token, { optional: true }),
     );
   }
@@ -116,7 +129,7 @@ export class Microservice {
     const server = new MicroserviceServer(
       this.transport,
       registry,
-      { error: (m, e) => this.logger.error(m, e), warn: (m) => this.logger.warn(m) },
+      this.safeLogger,
       this.options.drainTimeout ?? DEFAULT_DRAIN_TIMEOUT,
       // The app's HTTP handlers may call an in-process server: it stays up until HTTP stopped.
       this.hybrid && this.transport instanceof InProcessServerTransport,

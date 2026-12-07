@@ -17,9 +17,9 @@ import {
 } from '../microservices.constants';
 import type { CompiledHandler, Outcome } from '../pipeline/pipeline.types';
 import { isThenable } from '../utils/is-async-iterable';
-import { routeFromWire } from '../utils/transform-pattern';
 import type { HandlerRegistry } from './handler-registry';
 import { InFlight } from './in-flight';
+import { resolveRoute } from './resolve-route';
 import { ReplyClosedError, ReplySerializationError } from './reply-errors';
 import { drainEvent, sendReplies } from './send-replies';
 
@@ -124,7 +124,7 @@ export class MicroserviceServer implements MessageDispatcher {
       this.logger.warn(`${this.transport.name}: dropped a packet with an invalid id`);
       return false;
     }
-    const route = routeFromWire(packet.pattern);
+    const route = resolveRoute(packet.pattern, (r) => this.handlers.get(r) !== undefined);
     // Draining, events are still handled (counted in flight); requests are turned away.
     const open = this.state === 'listening' || (this.state === 'draining' && id === undefined);
     if (!open) {
@@ -141,7 +141,7 @@ export class MicroserviceServer implements MessageDispatcher {
     }
     const entry = this.handlers.get(route);
     if (id === undefined) {
-      // Like Nest, an event with no event handler runs the message handler (ClientProxy.emit()).
+      // An event with no event handler runs the message handler (ClientProxy.emit()).
       const list = entry?.events.length ? entry.events : entry?.message ? [entry.message] : [];
       if (list.length === 0) {
         this.logger.error(noEventHandler(route));

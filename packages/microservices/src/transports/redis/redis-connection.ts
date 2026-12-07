@@ -41,7 +41,7 @@ async function loadRedis(): Promise<RedisPackage> {
   }
 }
 
-/** `url`, else one built from Nest-style host/port/username/password/db, else Bun's default. */
+/** `url`, else one built from host/port/username/password/db, else Bun's default. */
 export function redisUrl(options: RedisTransportOptions): string {
   if (options.url) return options.url;
   if (!options.host && !options.port)
@@ -62,8 +62,11 @@ export async function openRedis(
   options: RedisTransportOptions,
   resolve: Resolve | undefined,
   label: string,
+  /** Aborting gives up a connect still in progress (Bun retries one for some 30s). */
+  signal?: AbortSignal,
 ): Promise<RedisConnection> {
   const { RedisPubSub, RedisModule } = await loadRedis();
+  signal?.throwIfAborted();
   if (options.connection !== undefined) {
     const name = options.connection === 'default' ? undefined : options.connection;
     const pubsub = resolve?.(RedisModule.pubsub(name));
@@ -85,12 +88,18 @@ export async function openRedis(
     ...clientOptions
   } = options;
   const client = new RedisClient(redisUrl(options), clientOptions);
+  // Closing the client rejects its connect() at once.
+  const abort = () => client.close();
+  signal?.addEventListener('abort', abort, { once: true });
   try {
     // Connected now, so an unreachable Redis fails here rather than on the first publish.
     await client.connect();
+    signal?.throwIfAborted();
   } catch (error) {
     client.close();
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', abort);
   }
   const pubsub = new RedisPubSub(label, client);
   return {

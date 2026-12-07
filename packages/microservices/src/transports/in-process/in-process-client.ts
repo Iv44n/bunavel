@@ -73,8 +73,9 @@ export class InProcessClientTransport implements ClientTransport, InProcessClien
    * `await emit()` therefore lets the event loop turn instead of queueing without bound.
    */
   async emit(packet: OutgoingEvent): Promise<void> {
-    const conn = this.connection();
-    await conn.send(JSON.stringify(packet));
+    // Serialized first: a BigInt or a cycle throws JSON's TypeError, a server there or not.
+    const json = JSON.stringify(packet);
+    await this.connection().send(json);
   }
 
   /** Fail requests in flight and disconnect. What was already sent is still handled. */

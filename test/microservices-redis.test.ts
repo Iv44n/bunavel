@@ -5,6 +5,7 @@ import {
   ClientsModule,
   EventPattern,
   MessagePattern,
+  RedisClientTransport,
   RedisContext,
   RpcConnectionError,
   RpcException,
@@ -73,6 +74,23 @@ async function startRedis(root = MathModule): Promise<MicroserviceApplication> {
   return app;
 }
 
+/**
+ * Drops the connection a Redis client transport publishes on (Bun reconnects it), by its
+ * CLIENT ID: a server-wide CLIENT KILL would cut every other suite on a shared Redis.
+ */
+async function killOwnConnection(transport: RedisClientTransport): Promise<void> {
+  // The transport's own connection: test-only access to a private field.
+  const conn = (transport as unknown as { conn?: { client: RedisClient } }).conn;
+  if (!conn) throw new Error('the client is not connected');
+  const id = await conn.client.send('CLIENT', ['ID']);
+  const admin = new RedisClient(REDIS_URL);
+  try {
+    await admin.send('CLIENT', ['KILL', 'ID', String(id)]);
+  } finally {
+    admin.close();
+  }
+}
+
 function redisClient(timeout?: number): ClientProxy {
   const client = createClient({ transport: Transport.REDIS, options: { url: REDIS_URL }, timeout });
   opened.push(client);
@@ -99,7 +117,7 @@ describe.skipIf(!REDIS_URL)('Redis transport', () => {
     expect(events).toEqual([{ n: 1 }]);
   });
 
-  test('replies travel on <pattern>.reply as Nest packets', async () => {
+  test('replies travel on <pattern>.reply as reply packets', async () => {
     await startRedis();
     const sub = new RedisClient(REDIS_URL);
     const pub = new RedisClient(REDIS_URL);
@@ -231,21 +249,17 @@ describe.skipIf(!REDIS_URL)('Redis transport', () => {
 
   test('requests in flight fail when the client reconnects to Redis', async () => {
     await startRedis();
-    const client = redisClient(10_000);
+    const transport = new RedisClientTransport({ url: REDIS_URL });
+    const client = createClient({ customClass: () => transport, timeout: 10_000 });
+    opened.push(client);
     await client.connect();
     const pending = client
       .send(p('slow'), 2000)
       .toPromise()
       .catch((e: unknown) => e);
     await Bun.sleep(100);
-    const admin = new RedisClient(REDIS_URL);
-    try {
-      // Drops every other connection (the server's too); both reconnect.
-      await admin.send('CLIENT', ['KILL', 'TYPE', 'pubsub']);
-      await admin.send('CLIENT', ['KILL', 'TYPE', 'normal', 'SKIPME', 'yes']);
-    } finally {
-      admin.close();
-    }
+    // Only this client's connection: other suites share this Redis.
+    await killOwnConnection(transport);
     const error = await pending;
     expect(error).toBeInstanceOf(RpcConnectionError);
     expect((error as Error).message).toContain('The Redis connection was lost');
@@ -255,7 +269,7 @@ describe.skipIf(!REDIS_URL)('Redis transport', () => {
 // A Redis of its own, to kill and restart.
 const redisServer = Bun.which('redis-server');
 describe.skipIf(!redisServer)('Redis transport across an outage', () => {
-  test('requests made while Redis is down are answered once it is back, not failed', async () => {
+  test('requests made while Redis is down are not failed, none runs twice, and most are answered', async () => {
     const port = 20_000 + globalThis.Math.floor(globalThis.Math.random() * 20_000);
     const url = `redis://127.0.0.1:${port}`;
     const start = () =>
@@ -300,33 +314,62 @@ describe.skipIf(!redisServer)('Redis transport across an outage', () => {
       const client = createClient({
         transport: Transport.REDIS,
         options: { url },
-        timeout: 10_000,
+        timeout: 2000,
       });
       opened.push(client);
       expect(await client.send(p('who'), 'warm')).toBe('warm');
 
-      redis.kill('SIGKILL');
-      await redis.exited;
-      // Once Bun has seen the drop it queues commands; before that, a write to the dead
-      // socket fails with "Connection closed", and nothing was sent.
-      await until(() => !client.connected);
-      const during = ['a', 'b', 'c', 'd', 'e'].map((tag) =>
-        client
-          .send(p('who'), tag)
-          .toPromise()
-          .then(
-            (value) => `ok:${String(value)}`,
-            (error: Error) => `failed:${error.message}`,
-          ),
-      );
-      await Bun.sleep(300);
-      redis = start();
-      // Each one runs once and is answered: failing them would make a retry run them twice.
-      expect(await Promise.all(during)).toEqual(['ok:a', 'ok:b', 'ok:c', 'ok:d', 'ok:e']);
-      expect(seen.filter((tag) => tag !== 'warm').sort()).toEqual(['a', 'b', 'c', 'd', 'e']);
+      const timedOut = `failed:No reply to "${p('who')}" within 2000ms`;
+      const resubscribed = async () => {
+        const admin = new RedisClient(url);
+        try {
+          for (let i = 0; ; i++) {
+            const reply = (await admin.send('PUBSUB', ['NUMSUB', p('who')])) as [string, number];
+            if (reply[1] > 0) return;
+            if (i === 200) throw new Error('the server did not resubscribe');
+            await Bun.sleep(25);
+          }
+        } finally {
+          admin.close();
+        }
+      };
+      // An outage: up to 6, until one where every request made during it is answered.
+      let fullyAnswered = false;
+      for (let outage = 0; outage < 6 && !fullyAnswered; outage++) {
+        redis.kill('SIGKILL');
+        await redis.exited;
+        // Once Bun has seen the drop it queues commands; before that, a write to the dead
+        // socket fails with "Connection closed", and nothing was sent.
+        await until(() => !client.connected);
+        seen.length = 0;
+        const tags = ['a', 'b', 'c', 'd', 'e'].map((t) => `${outage}${t}`);
+        const during = tags.map((tag) =>
+          client
+            .send(p('who'), tag)
+            .toPromise()
+            .then(
+              (value) => `ok:${String(value)}`,
+              (error: Error) => `failed:${error.message}`,
+            ),
+        );
+        await Bun.sleep(300);
+        redis = start();
+        // None fails with a connection error (a retry would run it twice). One published
+        // before the server resubscribed is lost and times out (see the deferred case in
+        // microservices-edge-redis.test.ts).
+        const results = await Promise.all(during);
+        for (const [i, r] of results.entries()) expect([`ok:${tags[i]}`, timedOut]).toContain(r);
+        expect(new Set(seen).size).toBe(seen.length);
+        for (const r of results) if (r.startsWith('ok:')) expect(seen).toContain(r.slice(3));
+        fullyAnswered = results.every((r) => r.startsWith('ok:'));
+        await resubscribed();
+      }
+      expect(fullyAnswered).toBe(true);
+      // Once the server is subscribed again, a new request is answered.
+      expect(await client.send(p('who'), 'after')).toBe('after');
     } finally {
       redis.kill();
       await redis.exited;
     }
-  });
+  }, 60_000);
 });

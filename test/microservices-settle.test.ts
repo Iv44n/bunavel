@@ -3,7 +3,7 @@
  * dispatched packet, after its handlers and replies, with what a transport that acknowledges
  * deliveries needs (handled, internalError, rejected).
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { z } from 'zod';
 import { Bunavel, Catch, Controller, Module, UseFilters, UseGuards } from 'bunavel';
 import {
@@ -150,5 +150,107 @@ describe('dispatch(..., settle)', () => {
       Promise.reject(new Error('write failed')),
     );
     expect(calls).toEqual([result(true, true)]);
+  });
+});
+
+@Catch()
+class Rethrow {
+  catch(error: unknown): never {
+    throw error;
+  }
+}
+@Controller()
+class Fragile {
+  @MessagePattern('throw')
+  thr() {
+    throw new Error('x');
+  }
+  @EventPattern('ev-throw')
+  evThrow() {
+    throw new Error('e');
+  }
+  @UseFilters(Rethrow)
+  @MessagePattern('sneaky')
+  sneaky() {
+    // Choosing a filter reads `constructor`, which throws.
+    throw {
+      get constructor(): never {
+        throw new Error('constructor getter');
+      },
+    };
+  }
+}
+const inspectThrows = () =>
+  new Proxy(
+    {},
+    {
+      getPrototypeOf() {
+        throw new Error('getPrototypeOf trap');
+      },
+    },
+  );
+@Controller()
+class Uninspectable {
+  @MessagePattern('proxy')
+  proxy() {
+    throw inspectThrows();
+  }
+  @EventPattern('ev-proxy')
+  evProxy() {
+    throw inspectThrows();
+  }
+}
+@Module({ controllers: [Fragile, Uninspectable] })
+class FragileModule {}
+
+describe('settle when error reporting itself throws', () => {
+  let fragile: MicroserviceApplication;
+  let probe: MessageDispatcher;
+  beforeAll(async () => {
+    fragile = await Bunavel.createMicroservice(FragileModule, {
+      strategy: { ...strategy, listen: async (d) => void (probe = d) },
+    });
+    fragile.logger = captureLogs().logger;
+    fragile.onUnhandledError = () => {
+      throw new Error('error reporter down');
+    };
+    await fragile.listen();
+  });
+  afterAll(() => fragile.close());
+
+  test.each([
+    ['handler throws', { pattern: 'throw', id: '1' }, true],
+    ['event handler throws', { pattern: 'ev-throw' }, false],
+    ['filter selection throws', { pattern: 'sneaky', id: '1' }, true],
+    ['inspecting the error throws', { pattern: 'proxy', id: '1' }, true],
+    ['inspecting an event’s error throws', { pattern: 'ev-proxy' }, false],
+  ])('%s: settled once, as an internal error', async (_name, packet, replies) => {
+    const consoleError = spyOn(console, 'error').mockImplementation(() => {});
+    const calls: DispatchResult[] = [];
+    const sent: WritePacket[] = [];
+    probe.dispatch(
+      packet,
+      () => ({}),
+      (p) => void sent.push(p),
+      (r) => void calls.push(r),
+    );
+    await Bun.sleep(30);
+    // What the throwing onUnhandledError couldn't report goes to the console, with its own error.
+    const logged = consoleError.mock.calls.map((args) => args.map(String).join(' '));
+    consoleError.mockRestore();
+    expect(logged.length).toBeGreaterThan(0);
+    for (const line of logged) expect(line).toContain('error reporter down');
+    expect(calls).toEqual([result(true, true)]);
+    expect(sent).toEqual(
+      replies
+        ? [
+            {
+              err: { status: 'error', message: 'Internal server error' },
+              isDisposed: true,
+              id: '1',
+            },
+          ]
+        : [],
+    );
   });
 });

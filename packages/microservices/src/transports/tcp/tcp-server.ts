@@ -129,7 +129,12 @@ export class TcpServerTransport implements ServerTransport {
       try {
         conn.decoder.read((message) => {
           completed = true;
-          dispatcher.dispatch(message, conn.context, conn.reply);
+          try {
+            dispatcher.dispatch(message, conn.context, conn.reply);
+          } catch (error) {
+            // Contained to that packet, as in-process: the frames after it are still served.
+            logger.error(`TCP: dispatching a message from ${socket.remoteAddress} failed`, error);
+          }
           return !conn.writer.backlogged;
         });
       } catch (error) {

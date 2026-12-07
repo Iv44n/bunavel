@@ -17,7 +17,7 @@ import {
   type NatsMsg,
   type NatsPackage,
 } from './nats-connection';
-import { HeldQueue, type Pending } from './nats-held';
+import { type Encoded, HeldQueue, type Pending } from './nats-held';
 import { toReply } from './nats-packets';
 import { NatsRecord } from './nats-record';
 
@@ -28,8 +28,15 @@ const publishError = (error: unknown): RpcConnectionError =>
     ? error
     : new RpcConnectionError(`Could not publish: ${asError(error).message}`, { cause: error });
 
+/** The packet as JSON, a NatsRecord's headers apart (they travel as NATS headers). */
+function encode(packet: OutgoingRequest | OutgoingEvent): Encoded {
+  const record = packet.data instanceof NatsRecord ? packet.data : undefined;
+  const body = JSON.stringify(record ? { ...packet, data: record.data } : packet);
+  return { pattern: packet.pattern, body, headers: record?.headers };
+}
+
 /**
- * The NATS transport's client, as Nest's ClientNats on the wire: a request is published on
+ * The NATS transport's client: a request is published on
  * the pattern's subject with a reply subject of its own, and every reply packet (several
  * for a stream) comes back there; an event is a plain publish. Reply subjects are
  * `<inboxPrefix>.<random>.<request id>` under one wildcard subscription, rather than a
@@ -83,7 +90,8 @@ export class NatsClientTransport implements ClientTransport {
   }
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
-    const entry: Pending = { handler, packet, sent: false };
+    // Serialized first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
+    const entry: Pending = { handler, id: packet.id, message: encode(packet), sent: false };
     this.pending.set(packet.id, entry);
     this.connection().then(
       (nc) => {
@@ -116,14 +124,14 @@ export class NatsClientTransport implements ClientTransport {
    * together (a burst, or concurrent callers) share one flush.
    */
   async emit(packet: OutgoingEvent): Promise<void> {
+    const message = encode(packet);
     const nc = await this.connection();
     if (!this.up) {
       // Published by reconnected(), in order with held requests.
-      return this.held.event(packet);
+      return this.held.event(message);
     }
     try {
-      const { body, headers } = this.encode(packet);
-      nc.publish(packet.pattern, body, { headers });
+      nc.publish(message.pattern, message.body, { headers: this.headersOf(message) });
     } catch (error) {
       throw publishError(error);
     }
@@ -163,25 +171,22 @@ export class NatsClientTransport implements ClientTransport {
   }
 
   private publish(nc: NatsConnection, entry: Pending): void {
-    const { packet } = entry;
+    const { id, message } = entry;
     try {
-      const { body, headers } = this.encode(packet);
-      nc.publish(packet.pattern, body, { reply: `${this.inbox}.${packet.id}`, headers });
+      nc.publish(message.pattern, message.body, {
+        reply: `${this.inbox}.${id}`,
+        headers: this.headersOf(message),
+      });
       entry.sent = true;
     } catch (error) {
-      this.pending.delete(packet.id);
+      this.pending.delete(id);
       entry.handler.fail(publishError(error));
     }
   }
 
-  /** The packet as Nest's NatsRecordSerializer writes it: JSON, a NatsRecord's headers apart. */
-  private encode(packet: OutgoingRequest | OutgoingEvent): {
-    body: string;
-    headers: NatsHeaders | undefined;
-  } {
-    const record = packet.data instanceof NatsRecord ? packet.data : undefined;
-    const body = JSON.stringify(record ? { ...packet, data: record.data } : packet);
-    return { body, headers: toNatsHeaders(this.nats!, record?.headers, this.options.headers) };
+  /** The client's headers, then a NatsRecord's on top. */
+  private headersOf(message: Encoded): NatsHeaders | undefined {
+    return toNatsHeaders(this.nats!, message.headers, this.options.headers);
   }
 
   private onReply(nc: NatsConnection, error: Error | null, msg: NatsMsg): void {
@@ -194,7 +199,7 @@ export class NatsClientTransport implements ClientTransport {
       this.pending.delete(id);
       return entry.handler.fail(
         new RpcConnectionError(
-          `Empty response. There are no subscribers listening to that message ("${entry.packet.pattern}")`,
+          `Empty response. There are no subscribers listening to that message ("${entry.message.pattern}")`,
         ),
       );
     }
@@ -206,7 +211,7 @@ export class NatsClientTransport implements ClientTransport {
       return entry.handler.fail(new Error('NATS: received a reply that is not JSON', { cause }));
     }
     const packet = toReply(value);
-    // A Nest server sends the request's id back; a reply carrying another one isn't ours.
+    // A server sends the request's id back; a reply carrying another one isn't ours.
     if (packet.id !== undefined && packet.id !== id) return;
     if (packet.isDisposed || packet.err) this.pending.delete(id);
     entry.handler.packet(packet);
@@ -297,12 +302,13 @@ export class NatsClientTransport implements ClientTransport {
     const events: Array<{ resolve(): void; reject(error: Error): void }> = [];
     for (const item of this.held.take()) {
       if (item.kind === 'request') {
-        if (this.pending.get(item.entry.packet.id) === item.entry) this.publish(nc, item.entry);
+        if (this.pending.get(item.entry.id) === item.entry) this.publish(nc, item.entry);
         continue;
       }
       try {
-        const { body, headers } = this.encode(item.packet);
-        nc.publish(item.packet.pattern, body, { headers });
+        nc.publish(item.message.pattern, item.message.body, {
+          headers: this.headersOf(item.message),
+        });
         events.push(item);
       } catch (error) {
         item.reject(publishError(error));

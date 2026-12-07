@@ -357,7 +357,10 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
     const ch = unique();
     const got: string[] = [];
     await pubsub.subscribe(ch, (m) => void got.push(m));
-    await adm.send('CLIENT', ['KILL', 'TYPE', 'pubsub']);
+    // Only this pubsub's subscriber: other suites share this Redis. Test-only access to it.
+    const subscriber = (pubsub as unknown as { current: RedisClient }).current;
+    const id = await subscriber.send('CLIENT', ['ID']);
+    await adm.send('CLIENT', ['KILL', 'ID', String(id)]);
     await until(async () => (await numsub(adm, ch)) === 1);
     await pubsub.publish(ch, 'after');
     await until(() => got.length === 1);

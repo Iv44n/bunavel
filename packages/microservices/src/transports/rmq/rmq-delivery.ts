@@ -4,7 +4,7 @@ import type { RmqTransportOptions } from '../../interfaces/rmq-options.interface
 import type { MessageDispatcher, SettleFn } from '../../interfaces/transport.interface';
 import type { ServerLogger } from '../../server/microservice-server';
 import { ReplyClosedError, serializeReply } from '../../server/reply-errors';
-import { routeFromWire } from '../../utils/transform-pattern';
+import { resolveRoute } from '../../server/resolve-route';
 import {
   exchangeOf,
   isTooLong,
@@ -27,7 +27,7 @@ export type PublishReply = (
 ) => Promise<unknown>;
 
 /**
- * Turns one delivery into a dispatch, as Nest's ServerRMQ handles a message: skips an
+ * Turns one delivery into a dispatch: skips an
  * oversized body, resolves `wildcards` patterns, nacks (without requeue) what no handler
  * takes when `noAck` is false, publishes replies to the request's `replyTo` with its
  * `correlationId`, and with `nackOnInternalError` nacks the message of a handler that fails
@@ -73,7 +73,9 @@ export class RmqDeliveryHandler {
     const raw = parseContent(content);
     const wirePattern = (raw as { pattern?: unknown } | null)?.pattern;
     const pattern = typeof wirePattern === 'string' ? wirePattern : JSON.stringify(wirePattern);
-    let route = routeFromWire(wirePattern);
+    // As the server routes it (a string with a handler of its own, '1e3', is that route).
+    const direct = resolveRoute(wirePattern, (r) => this.exact.has(r));
+    let route = direct;
     if (!this.exact.has(route)) route = this.wildcards.match(route) ?? route;
     const known = this.exact.has(route);
     if (!this.isPatternOfRoutingKey(known ? route : undefined, fields)) {
@@ -91,8 +93,7 @@ export class RmqDeliveryHandler {
       // A request is still answered (NO_MESSAGE_HANDLER), by the dispatcher.
       if (isEvent) return;
     }
-    const packet =
-      known && route !== routeFromWire(wirePattern) ? { ...(raw as object), pattern: route } : raw;
+    const packet = known && route !== direct ? { ...(raw as object), pattern: route } : raw;
     const { replyTo, correlationId } = properties;
     const reply = (out: WritePacket) => this.reply(out, replyTo, correlationId);
     const context = () => new RmqContext([message, channel, pattern], this.settlements, this.noAck);
@@ -137,7 +138,7 @@ export class RmqDeliveryHandler {
     });
   }
 
-  /** Nest's skipOversizedMessage: never parsed (JSON.parse of a huge body can exhaust the heap). */
+  /** An oversized message is never parsed (JSON.parse of a huge body can exhaust the heap). */
   private skipOversized(message: AmqpMessage, channel: AmqpChannel): void {
     const error = packetTooLong(message.content.length);
     this.logger.error(`RMQ: message skipped (queue "${queueOf(this.options)}"): ${error}`);
@@ -159,7 +160,7 @@ export class RmqDeliveryHandler {
   /**
    * With `wildcards`, the queue is bound once per handler pattern, so the broker routed the
    * message by its routing key (what topic permissions check), while the handler is picked
-   * by the pattern in the body: check they name the same handler, as Nest does.
+   * by the pattern in the body: check they name the same handler.
    */
   private isPatternOfRoutingKey(route: string | undefined, fields: AmqpMessage['fields']): boolean {
     const o = this.options;

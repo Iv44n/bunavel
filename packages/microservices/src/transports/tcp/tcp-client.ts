@@ -25,7 +25,7 @@ interface Connection {
 }
 
 /**
- * The TCP transport's client, on `Bun.connect`, speaking Nest's framing. Connects on first
+ * The TCP transport's client, on `Bun.connect`, with `<length>#<json>` frames. Connects on first
  * use (or connect()), and again on the next request after the connection drops: requests in
  * flight when it drops fail with RpcConnectionError, since their replies can't arrive.
  */
@@ -55,8 +55,9 @@ export class TcpClientTransport implements ClientTransport {
   }
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
-    this.routes.set(packet.id, handler);
+    // Encoded first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
     const frame = encodeFrame(packet);
+    this.routes.set(packet.id, handler);
     if (this.conn) {
       this.conn.writer.write(frame);
       return;
@@ -78,8 +79,9 @@ export class TcpClientTransport implements ClientTransport {
 
   /** Resolves once the event is handed to the socket; rejects if the connection drops first. */
   async emit(packet: OutgoingEvent): Promise<void> {
+    const frame = encodeFrame(packet);
     const conn = await this.connection();
-    if (!conn.writer.write(encodeFrame(packet)))
+    if (!conn.writer.write(frame))
       throw new RpcConnectionError('Connection closed before the event was sent');
     try {
       await conn.writer.flushed();

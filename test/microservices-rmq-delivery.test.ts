@@ -130,7 +130,7 @@ describe.skipIf(!RMQ_URL)('RMQ delivery with noAck: false', () => {
     ]);
   });
 
-  test('a handler that throws leaves the message unacked (as Nest): redelivered on restart', async () => {
+  test('a handler that throws leaves the message unacked: redelivered on restart', async () => {
     const queue = durableQueue('throw');
     reset('throw');
     const { app } = await startRmq(JobsModule, { queue, noAck: false, queueOptions: durable });

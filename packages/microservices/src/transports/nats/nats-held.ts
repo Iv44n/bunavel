@@ -1,21 +1,26 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
-import type {
-  OutgoingEvent,
-  OutgoingRequest,
-  ReplyHandler,
-} from '../../interfaces/transport.interface';
+import type { ReplyHandler } from '../../interfaces/transport.interface';
+
+/** A packet as it is published: its subject, its JSON, and a NatsRecord's headers. */
+export interface Encoded {
+  pattern: string;
+  body: string;
+  /** The NatsRecord's headers, made NATS headers when published. */
+  headers: unknown;
+}
 
 /** A request of the NATS client, from send() until its last reply. */
 export interface Pending {
   handler: ReplyHandler;
-  packet: OutgoingRequest;
+  id: string;
+  message: Encoded;
   /** Handed to nats.js while connected: a reconnect may have lost its reply. */
   sent: boolean;
 }
 
 export interface HeldEvent {
   kind: 'event';
-  packet: OutgoingEvent;
+  message: Encoded;
   resolve(): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -42,9 +47,9 @@ export class HeldQueue {
   }
 
   /** Hold an event: resolves once it is published after the reconnect. */
-  event(packet: OutgoingEvent): Promise<void> {
+  event(message: Encoded): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const item: HeldEvent = { kind: 'event', packet, resolve, reject, timer: undefined };
+      const item: HeldEvent = { kind: 'event', message, resolve, reject, timer: undefined };
       this.push(item);
       const ms = this.timeout;
       if (Number.isFinite(ms) && ms > 0)
