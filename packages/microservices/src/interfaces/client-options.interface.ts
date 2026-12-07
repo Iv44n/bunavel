@@ -1,5 +1,6 @@
 import type { InjectionToken, ModuleImport, Token } from '@bunavel/core';
 import type { ClientProxy } from '../client/client-proxy';
+import type { InProcessClientOptions } from './in-process-options.interface';
 import type { RedisTransportOptions, TcpTransportOptions } from './microservice-options.interface';
 import type { ClientTransport } from './transport.interface';
 
@@ -24,7 +25,11 @@ export interface CustomClientOptions extends ClientCommonOptions {
   customClass: () => ClientTransport;
 }
 
-export type ClientOptions = TcpClientOptions | RedisClientOptions | CustomClientOptions;
+export type ClientOptions =
+  | TcpClientOptions
+  | RedisClientOptions
+  | InProcessClientOptions
+  | CustomClientOptions;
 
 /** One entry of `ClientsModule.register()`: a client, injected with `injectClient(name)`. */
 export type ClientProviderOptions = ClientOptions & {

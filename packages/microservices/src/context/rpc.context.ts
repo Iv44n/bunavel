@@ -31,7 +31,7 @@ export class RpcContext<T = unknown, C = object> {
     readonly pattern: string,
     /** The payload. Replaced by the parsed value when the handler declares a schema. */
     public data: T,
-    /** The transport's context: `TcpContext`, `RedisContext`. */
+    /** The transport's context: `TcpContext`, `RedisContext`, `InProcessContext`. */
     readonly transport: C,
     /**
      * The handler, as guards read it on HTTP routes: `ctx.route.metadata.get(key)` works on

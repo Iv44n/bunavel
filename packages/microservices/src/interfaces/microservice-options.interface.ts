@@ -1,4 +1,5 @@
 import type { RedisOptions as BunRedisOptions, TLSOptions } from 'bun';
+import type { InProcessMicroserviceOptions } from './in-process-options.interface';
 import type { ServerTransport } from './transport.interface';
 
 export interface TcpTransportOptions {
@@ -88,4 +89,5 @@ export interface CustomMicroserviceOptions extends MicroserviceCommonOptions {
 export type MicroserviceOptions =
   | TcpMicroserviceOptions
   | RedisMicroserviceOptions
+  | InProcessMicroserviceOptions
   | CustomMicroserviceOptions;

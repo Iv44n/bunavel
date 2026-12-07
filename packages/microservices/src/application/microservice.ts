@@ -8,6 +8,7 @@ import { DEFAULT_DRAIN_TIMEOUT } from '../microservices.constants';
 import { type GlobalEnhancers, MicroservicesExplorer } from '../microservices.explorer';
 import { MicroserviceServer, type ServerLogger } from '../server/microservice-server';
 import { createServerTransport } from '../transports/create-transport';
+import { InProcessServerTransport } from '../transports/in-process/in-process-server';
 import { TcpServerTransport } from '../transports/tcp/tcp-server';
 
 type Enhancer<T> = (new (...args: never[]) => T) | T;
@@ -44,6 +45,8 @@ export class Microservice {
     private readonly options: MicroserviceOptions,
     /** The HTTP app's global enhancers, applied first (`inheritAppConfig`). */
     private readonly inherited?: GlobalEnhancers,
+    /** Connected to an HTTP app (`connectMicroservice()`), not standalone. */
+    private readonly hybrid = false,
   ) {
     const logger: ServerLogger = {
       error: (m, e) => this.logger.error(m, e),
@@ -115,6 +118,8 @@ export class Microservice {
       registry,
       { error: (m, e) => this.logger.error(m, e), warn: (m) => this.logger.warn(m) },
       this.options.drainTimeout ?? DEFAULT_DRAIN_TIMEOUT,
+      // The app's HTTP handlers may call an in-process server: it stays up until HTTP stopped.
+      this.hybrid && this.transport instanceof InProcessServerTransport,
     );
     await server.listen();
     this.server = server;

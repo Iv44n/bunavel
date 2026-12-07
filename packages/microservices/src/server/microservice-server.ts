@@ -49,6 +49,12 @@ export class MicroserviceServer implements MessageDispatcher {
     private readonly handlers: HandlerRegistry,
     private readonly logger: ServerLogger,
     private readonly drainTimeout: number,
+    /**
+     * Drain in onApplicationShutdown, after the HTTP server stopped, instead of in
+     * beforeApplicationShutdown: for an in-process server in a hybrid app, whose own HTTP
+     * requests still in flight may call it.
+     */
+    private readonly drainAfterHttp = false,
   ) {}
 
   /** Handlers (and their replies) still running. */
@@ -213,7 +219,7 @@ export class MicroserviceServer implements MessageDispatcher {
   }
 
   beforeApplicationShutdown(): Promise<void> {
-    return this.drain();
+    return this.drainAfterHttp ? Promise.resolve() : this.drain();
   }
 
   onApplicationShutdown(): Promise<void> {

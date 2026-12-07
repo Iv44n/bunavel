@@ -5,7 +5,7 @@ export type ReplyFn = (packet: WritePacket) => void | Promise<unknown>;
 
 /**
  * What a server transport hands each decoded packet to. `context` builds the transport's
- * context (`TcpContext`, `RedisContext`) for the pattern the packet resolved to.
+ * context (`TcpContext`, `RedisContext`, `InProcessContext`) for the pattern the packet resolved to.
  */
 export interface MessageDispatcher {
   dispatch(packet: unknown, context: (pattern: string) => object, reply: ReplyFn): void;
@@ -17,7 +17,7 @@ export interface MessageDispatcher {
  * Implement it to add a transport: `{ strategy: myTransport }`.
  */
 export interface ServerTransport {
-  /** For logs and errors: `'TCP'`, `'REDIS'`. */
+  /** For logs and errors: `'TCP'`, `'REDIS'`, `'IN_PROCESS'`. */
   readonly name: string;
   /** Start receiving. `routes` are the patterns handled (Redis subscribes to each). */
   listen(dispatcher: MessageDispatcher, routes: readonly string[]): Promise<void>;

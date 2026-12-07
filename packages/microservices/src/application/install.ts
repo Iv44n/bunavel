@@ -26,6 +26,7 @@ registerMicroserviceHost({
       app.root,
       options as MicroserviceOptions,
       (options as MicroserviceOptions).inheritAppConfig ? app.globals : undefined,
+      true,
     ),
   // Bootstrapped with the http copy this package imports, whichever copy's Bunavel called it.
   createStandalone: async (root, options) => {

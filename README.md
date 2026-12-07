@@ -1041,6 +1041,72 @@ class Gateway {
 - **Health and outbox.** `microserviceCheck({ client: 'MATH' })` (or `{ transport, options }`) in `bunavel/health` checks a service accepts a connection. `microservicePublisher({ client, mode?: 'emit' | 'send', pattern?, data? })` in `bunavel/outbox` publishes outbox messages through a client.
 - **Custom transports.** `{ strategy }` takes a `ServerTransport` (`listen(dispatcher, routes)`, `stopAccepting()`, `close()`), and a client's `customClass` returns a `ClientTransport`; the dispatcher, pipeline and drain are shared.
 
+### In-process transport
+
+`Transport.IN_PROCESS` puts the client and the server in the same process, with no sockets. A server listens on a named bus (`options: { name }`, default `'default'`) instead of a port, and clients with the same name connect to it. Nest has nothing like it. Use it to test message handlers without a network, or to build a modular monolith whose modules talk through message patterns, so that splitting one out into its own service later changes only the transport.
+
+```ts
+// One app: the orders module serves message handlers, the checkout module calls them.
+@Module({
+  imports: [
+    OrdersModule, // @MessagePattern / @EventPattern handlers
+    ClientsModule.register([
+      { name: 'ORDERS', transport: Transport.IN_PROCESS, options: { name: 'orders' } },
+    ]),
+  ],
+  controllers: [Checkout], // injectClient('ORDERS').send({ cmd: 'order.total' }, items)
+})
+class AppModule {}
+
+const app = await Bunavel.create(AppModule);
+app.connectMicroservice({ transport: Transport.IN_PROCESS, options: { name: 'orders' } });
+await app.startAllMicroservices();
+await app.listen({ port: 3000 });
+```
+
+To split the orders module out into its own service, move it into its own app and change the transport on both sides. The handlers, the `Checkout` code and the replies and errors it sees stay the same:
+
+```ts
+// orders service
+const orders = await Bunavel.createMicroservice(OrdersModule, {
+  transport: Transport.TCP,
+  options: { host: '0.0.0.0', port: 3001 },
+});
+await orders.listen();
+
+// the app, minus OrdersModule and connectMicroservice()
+ClientsModule.register([
+  { name: 'ORDERS', transport: Transport.TCP, options: { host: 'orders', port: 3001 } },
+]);
+```
+
+Testing message handlers works the same way. Overrides work as usual (`overrideGuard()`, `overrideInterceptor()` and `overrideFilter()` take enhancers written for `RpcContext` too), and `close()` stops the server and frees the bus:
+
+```ts
+const app = await Test.createTestingModule({
+  imports: [
+    OrdersModule,
+    ClientsModule.register([{ name: 'ORDERS', transport: Transport.IN_PROCESS }]),
+  ],
+})
+  .overrideGuard(InternalOnly)
+  .useValue({ canActivate: () => true })
+  .compile();
+app.connectMicroservice({ transport: Transport.IN_PROCESS });
+await app.startAllMicroservices();
+const orders = app.get(ClientsModule.token('ORDERS'));
+expect(await orders.send({ cmd: 'order.total' }, [1, 2])).toBe(3);
+await app.close();
+```
+
+- **It behaves like TCP.** `test/microservices-in-process-parity.test.ts` runs the same handlers and calls over both transports and expects identical results: replies, streams, every error shape, guards, schema validation, filters, interceptors, timeouts, aborts, missing handlers, drain and close.
+- **Payloads are JSON.** Requests and replies are serialized to JSON and parsed on the other side, just as on the wire. `structuredClone` would be the cheaper-looking choice, but it keeps `Date`s, `Map`s, `undefined` and `BigInt`s that TCP turns into strings, drops or refuses. A handler that worked in-process could then break after the swap. With JSON, a handler gets its own copy of the caller's data (and the caller its own copy of the reply), a `Date` arrives as its ISO string, and what JSON can't hold fails exactly as over TCP. Sending a `BigInt` or a cycle rejects with JSON's `TypeError`, and a reply JSON can't encode is logged and answered with Internal server error. `maxBufferSize` (16 MiB of JSON, as for TCP) applies too. A bigger request closes the connection on the server, and a bigger reply closes it on the client (`Bad reply: Frame of … characters exceeds …`), with the same `RpcConnectionError`s TCP gives.
+- **Handlers don't run in the caller's stack.** A request reaches the server on a microtask. As over TCP, the handler runs in the `AsyncLocalStorage` context `listen()` was called in, never the caller's, so it doesn't see the caller's Drizzle transaction or request store. One difference: `await client.emit()` resolves after the handler's synchronous part has already run, which TCP doesn't promise. Don't rely on that. The handler gets an `InProcessContext` (`getBus()`, `getPattern()`) as its transport context, and `@MessagePattern(p, { transport: Transport.IN_PROCESS })` limits a handler to this transport.
+- **Before the server listens.** As with TCP, a client fails instead of queueing. `send()`, `emit()` and `connect()` reject with `RpcConnectionError` ("No in-process microservice is listening on bus …"), just as a refused connection does, and the next call tries again. Start the server (`startAllMicroservices()` or `listen()`) before the first call. Clients connect lazily, so a client injected at boot is fine.
+- **Lifecycle.** One server per bus: a second one on the same name fails at `listen()`, like a port in use. Apps on different buses never see each other's messages, so give each app its own name when tests run concurrently. Draining turns new clients away and answers "The remote service is shutting down" on connected ones, while replies in flight still arrive. Closing the server fails requests still in flight with `RpcConnectionError: Connection closed`, and closing the client fails its requests with `Client closed` and stops any reply it was streaming. A client reconnects on its next call, as over TCP. In a hybrid app, an in-process microservice drains and closes in `onApplicationShutdown`, after the HTTP server has stopped. HTTP requests still in flight during `app.close()` can then still call it. TCP and Redis microservices drain earlier, in `beforeApplicationShutdown`. Close clients you create yourself with `createClient()` (`ClientsModule` closes its own): an open client stays on its server's connection list, as an open TCP socket would.
+- **Nothing keeps the process alive.** There are no sockets or timers, so a process with a server and clients left open still exits on its own. The event loop keeps turning even though nothing waits on I/O: after 1024 packets delivered on microtasks (counted across the whole process), the next ones wait for one `setImmediate`, in order. A streamed reply also yields every 256 KiB. So a caller that polls with back-to-back requests, or a stream from a source that never waits, still lets timers (a timeout, an abort), other requests and HTTP accepts run.
+- **Health and outbox.** `microserviceCheck({ client })` (or `{ transport: Transport.IN_PROCESS, options: { name } }`) is up while a server listens on the bus. `microservicePublisher({ client })` publishes outbox messages through an in-process client like any other.
+
 ## Distributed locks
 
 `bunavel/locks` follows `@nestjs/locks`: `@OnOneInstance`, `@WithoutOverlapping`, `@LeaderElection`, `Locks.acquire()` / `withLock()`, fencing tokens, and the same three errors. Nest makes you write the store; here Postgres (on `Bun.sql`), Redis (on `Bun.redis`) and in-memory stores are built in.

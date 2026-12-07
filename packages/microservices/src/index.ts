@@ -11,6 +11,7 @@ export { EventPattern } from './decorators/event-pattern.decorator';
 export { RpcContext } from './context/rpc.context';
 export { TcpContext } from './context/tcp.context';
 export { RedisContext } from './context/redis.context';
+export { InProcessContext } from './context/in-process.context';
 export { RpcException, RpcValidationException } from './exceptions/rpc.exception';
 export { RpcTimeoutError, RpcConnectionError } from './exceptions/client.errors';
 export { ClientProxy } from './client/client-proxy';
@@ -24,6 +25,8 @@ export { TcpServerTransport } from './transports/tcp/tcp-server';
 export { TcpClientTransport } from './transports/tcp/tcp-client';
 export { RedisServerTransport } from './transports/redis/redis-server';
 export { RedisClientTransport } from './transports/redis/redis-client';
+export { InProcessServerTransport } from './transports/in-process/in-process-server';
+export { InProcessClientTransport } from './transports/in-process/in-process-client';
 export type { ServerLogger } from './server/microservice-server';
 export type { RpcGuard, RpcInterceptor, RpcExceptionFilter } from './pipeline/pipeline.types';
 export type { Pattern, ReadPacket, WritePacket } from './interfaces/packet.interface';
@@ -47,6 +50,11 @@ export type {
   ClientsModuleAsyncEntry,
   SendOptions,
 } from './interfaces/client-options.interface';
+export type {
+  InProcessTransportOptions,
+  InProcessMicroserviceOptions,
+  InProcessClientOptions,
+} from './interfaces/in-process-options.interface';
 export type {
   ServerTransport,
   ClientTransport,

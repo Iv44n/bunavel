@@ -80,31 +80,34 @@ export class ClientProxy {
       }
       signal?.addEventListener('abort', onAbort, { once: true });
       arm();
-      this.transport.send(
-        { pattern: route, data, id },
-        {
-          packet: (packet: WritePacket) => {
-            if (settled) return;
-            // Like Nest, a falsy err (null, 0, "") is no error.
-            if (packet.err) {
-              settle();
-              return sink.error(toError(packet.err));
-            }
-            if (packet.isDisposed) {
-              settle();
-              if (packet.response !== undefined) sink.next(packet.response as R);
-              return sink.complete();
-            }
-            arm();
-            sink.next(packet.response as R);
-          },
-          fail: (error) => {
-            if (settled) return;
+      const handler = {
+        packet: (packet: WritePacket) => {
+          if (settled) return;
+          // Like Nest, a falsy err (null, 0, "") is no error.
+          if (packet.err) {
             settle();
-            sink.error(error);
-          },
+            return sink.error(toError(packet.err));
+          }
+          if (packet.isDisposed) {
+            settle();
+            if (packet.response !== undefined) sink.next(packet.response as R);
+            return sink.complete();
+          }
+          arm();
+          sink.next(packet.response as R);
         },
-      );
+        fail: (error: Error) => {
+          if (settled) return;
+          settle();
+          sink.error(error);
+        },
+      };
+      try {
+        this.transport.send({ pattern: route, data, id }, handler);
+      } catch (error) {
+        // Data JSON can't hold (a BigInt, a cycle): reject now, and clear the timer.
+        abandon(error);
+      }
       return () => abandon(new Error('Request abandoned'));
     });
   }

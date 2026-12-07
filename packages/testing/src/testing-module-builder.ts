@@ -1,5 +1,11 @@
 import type { Class, ModuleImport, Provider, Token } from '@bunavel/core';
-import type { CanActivate, ExceptionFilter, Interceptor } from '@bunavel/http';
+import type {
+  CanActivate,
+  Context,
+  EnhancerContext,
+  ExceptionFilter,
+  Interceptor,
+} from '@bunavel/http';
 import { Container } from '@bunavel/core/internal';
 import { bootstrap } from '@bunavel/http/internal';
 import { checkScanned } from './check-scanned';
@@ -61,13 +67,20 @@ export class TestingModuleBuilder {
     };
   }
 
-  /** Replace a guard class everywhere it is used: `@UseGuards()`, `useGlobalGuards()`, providers. */
-  overrideGuard(guard: Class<CanActivate>): OverrideEnhancerBy<CanActivate> {
+  /**
+   * Replace a guard class everywhere it is used: `@UseGuards()`, `useGlobalGuards()`, providers.
+   * Guards of any context (`CanActivate<RpcContext>` on message handlers too).
+   */
+  overrideGuard<C extends EnhancerContext = Context>(
+    guard: Class<CanActivate<C>>,
+  ): OverrideEnhancerBy<CanActivate<C>> {
     return this.enhancer(guard);
   }
 
   /** Replace an interceptor class everywhere it is used. */
-  overrideInterceptor(interceptor: Class<Interceptor>): OverrideEnhancerBy<Interceptor> {
+  overrideInterceptor<C extends EnhancerContext = Context>(
+    interceptor: Class<Interceptor<C>>,
+  ): OverrideEnhancerBy<Interceptor<C>> {
     return this.enhancer(interceptor);
   }
 
@@ -75,7 +88,9 @@ export class TestingModuleBuilder {
    * Replace an exception filter class everywhere it is used. The replacement's own
    * `@Catch()` decides what it catches (none: everything).
    */
-  overrideFilter(filter: Class<ExceptionFilter>): OverrideEnhancerBy<ExceptionFilter> {
+  overrideFilter<C extends EnhancerContext = Context>(
+    filter: Class<ExceptionFilter<unknown, C>>,
+  ): OverrideEnhancerBy<ExceptionFilter<unknown, C>> {
     return this.enhancer(filter);
   }
 

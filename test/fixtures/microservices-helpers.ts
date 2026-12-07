@@ -25,10 +25,12 @@ export async function startTcp(
   root: ModuleImport,
   setup?: (app: MicroserviceApplication) => void,
   port = 0,
+  drainTimeout?: number,
 ): Promise<{ app: MicroserviceApplication; port: number; logs: ReturnType<typeof captureLogs> }> {
   const app = await Bunavel.createMicroservice(root, {
     transport: Transport.TCP,
     options: { host: '127.0.0.1', port },
+    drainTimeout,
   });
   const logs = captureLogs();
   app.logger = logs.logger;
@@ -36,6 +38,32 @@ export async function startTcp(
   opened.push(app);
   await app.listen();
   return { app, port: app.port!, logs };
+}
+
+/** A started in-process microservice on `bus` (unique per call by default), closed by closeAll(). */
+export async function startInProcess(
+  root: ModuleImport,
+  setup?: (app: MicroserviceApplication) => void,
+  bus: string = `bus-${crypto.randomUUID()}`,
+  drainTimeout?: number,
+): Promise<{ app: MicroserviceApplication; bus: string; logs: ReturnType<typeof captureLogs> }> {
+  const app = await Bunavel.createMicroservice(root, {
+    transport: Transport.IN_PROCESS,
+    options: { name: bus },
+    drainTimeout,
+  });
+  const logs = captureLogs();
+  app.logger = logs.logger;
+  setup?.(app);
+  opened.push(app);
+  await app.listen();
+  return { app, bus, logs };
+}
+
+export function inProcessClient(bus: string, timeout?: number): ClientProxy {
+  const client = createClient({ transport: Transport.IN_PROCESS, options: { name: bus }, timeout });
+  opened.push(client);
+  return client;
 }
 
 export function tcpClient(port: number, timeout?: number): ClientProxy {
