@@ -10,7 +10,6 @@ import type {
 import { DEFAULT_CONNECT_TIMEOUT } from '../../microservices.constants';
 import { withTimeout } from '../../utils/with-timeout';
 import {
-  assertShortStrings,
   exchangeOf,
   maxMessageSizeOf,
   noAssertOf,
@@ -28,12 +27,20 @@ import type {
   ConnectionManager,
   PublishOptions,
 } from './rmq-package';
+import {
+  assertPublishOptions,
+  guardPublishes,
+  publishFailure,
+  RmqOptionTypeError,
+} from './rmq-publish-options';
 import { unwrapRecord } from './rmq-record';
 import { RMQ_DEFAULT_NOACK, RMQ_DEFAULT_PERSISTENT, RMQ_REPLY_QUEUE } from './rmq.constants';
 
-// A RangeError (a too-long short string) is the caller's mistake, not the connection's.
+// A RangeError or RmqOptionTypeError (an option amqplib can't encode) is the caller's mistake.
 const connectionError = (what: string, error: unknown) =>
-  error instanceof RpcConnectionError || error instanceof RangeError
+  error instanceof RpcConnectionError ||
+  error instanceof RangeError ||
+  error instanceof RmqOptionTypeError
     ? error
     : new RpcConnectionError(`${what}: ${(error as Error)?.message ?? String(error)}`, {
         cause: error,
@@ -57,9 +64,10 @@ function encode(packet: OutgoingRequest | OutgoingEvent): Encoded {
  * queue on the same channel. Replies are matched by correlation id.
  *
  * A direct reply-to reply only reaches the channel that sent the request, so when the
- * connection drops every request in flight fails with RpcConnectionError, and until it is
- * back send() and emit() fail at once; amqp-connection-manager reconnects on its
- * own.
+ * connection drops every request already published fails with RpcConnectionError (with
+ * `confirm: false` too, whatever the reply queue: it may never have arrived). Requests still
+ * queued in amqp-connection-manager go out after the reconnect and are answered then. Until
+ * it is back send() and emit() fail at once; amqp-connection-manager reconnects on its own.
  */
 export class RmqClientTransport implements ClientTransport {
   private manager: ConnectionManager | undefined;
@@ -68,7 +76,8 @@ export class RmqClientTransport implements ClientTransport {
   private ready = false;
   /** Bumped by close(), so an open() it overlapped gives up. */
   private generation = 0;
-  private readonly routes = new Map<string, ReplyHandler>();
+  /** Requests waiting for replies; `sent` once their publish resolved (the broker has them). */
+  private readonly routes = new Map<string, { handler: ReplyHandler; sent: boolean }>();
   private readonly replyQueue: string;
 
   constructor(private readonly options: RmqTransportOptions = {}) {
@@ -93,10 +102,14 @@ export class RmqClientTransport implements ClientTransport {
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
     // Serialized first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
     const encoded = encode(packet);
-    this.routes.set(packet.id, handler);
-    this.publishRequest(packet, encoded).catch((error: unknown) => {
-      if (this.routes.delete(packet.id)) handler.fail(connectionError('Could not publish', error));
-    });
+    const route = { handler, sent: false };
+    this.routes.set(packet.id, route);
+    this.publishRequest(packet, encoded)
+      .then(() => (route.sent = true))
+      .catch((error: unknown) => {
+        if (this.routes.delete(packet.id))
+          handler.fail(connectionError('Could not publish', error));
+      });
   }
 
   cancel(id: string): void {
@@ -141,11 +154,15 @@ export class RmqClientTransport implements ClientTransport {
     manager.on('error', () => {});
     manager.on('disconnect', () => {
       // A direct reply-to reply goes only to the channel that sent the request, which is gone.
-      if (this.manager === manager && this.replyQueue === RMQ_REPLY_QUEUE)
-        this.failAll(new RpcConnectionError('The RabbitMQ connection was lost'));
+      // Unconfirmed, a request may never have reached the broker, whatever the reply queue.
+      // One still queued in the wrapper goes out after the reconnect: it isn't failed.
+      if (this.manager !== manager) return;
+      if (this.replyQueue === RMQ_REPLY_QUEUE || this.options.confirm === false)
+        this.failAll(new RpcConnectionError('The RabbitMQ connection was lost'), true);
     });
     const channel = (this.channel = manager.createChannel({
       json: false,
+      confirm: this.options.confirm !== false,
       setup: (ch) => this.setup(ch),
     }));
     const failed = new Promise<never>((_, reject) => {
@@ -183,6 +200,7 @@ export class RmqClientTransport implements ClientTransport {
 
   /** Sets up the channel: the queue (or exchange), prefetch, the reply consumer. */
   private async setup(ch: AmqpChannel): Promise<void> {
+    guardPublishes(ch);
     const o = this.options;
     if (!o.wildcards && o.exchangeType !== 'fanout') {
       if (!noAssertOf(o)) await ch.assertQueue(queueOf(o), o.queueOptions ?? {});
@@ -219,7 +237,7 @@ export class RmqClientTransport implements ClientTransport {
 
   private onReply(message: AmqpMessage): void {
     const id = message.properties.correlationId;
-    const handler = typeof id === 'string' ? this.routes.get(id) : undefined;
+    const handler = typeof id === 'string' ? this.routes.get(id)?.handler : undefined;
     if (!handler) return;
     if (message.content.length > maxMessageSizeOf(this.options)) {
       this.routes.delete(id!);
@@ -258,10 +276,11 @@ export class RmqClientTransport implements ClientTransport {
     if (!channel) return Promise.reject(new RpcConnectionError('Client closed'));
     const o = this.options;
     const viaExchange = o.wildcards === true || o.exchangeType === 'fanout';
-    assertShortStrings(options, viaExchange ? pattern : undefined);
-    return viaExchange
+    assertPublishOptions(options, viaExchange ? pattern : undefined);
+    const published = viaExchange
       ? channel.publish(exchangeOf(o), pattern, content, options)
       : channel.sendToQueue(queueOf(o), content, options);
+    return publishFailure(published, content);
   }
 
   private get persistent(): boolean {
@@ -277,9 +296,14 @@ export class RmqClientTransport implements ClientTransport {
     return { ...this.options.headers, ...own };
   }
 
-  private failAll(error: Error): void {
-    const handlers = [...this.routes.values()];
-    this.routes.clear();
-    for (const handler of handlers) handler.fail(error);
+  /** Fails every request waiting for a reply, or with `sentOnly` those already published. */
+  private failAll(error: Error, sentOnly = false): void {
+    const failed: ReplyHandler[] = [];
+    for (const [id, route] of this.routes) {
+      if (sentOnly && !route.sent) continue;
+      this.routes.delete(id);
+      failed.push(route.handler);
+    }
+    for (const handler of failed) handler.fail(error);
   }
 }

@@ -1,5 +1,5 @@
 import type { RmqTransportOptions } from '../../interfaces/rmq-options.interface';
-import { type ConnectionManager, loadRmq, type PublishOptions } from './rmq-package';
+import { type ConnectionManager, loadRmq } from './rmq-package';
 import { batchManagerWrites } from './rmq-socket-batching';
 import {
   RMQ_DEFAULT_MAX_MESSAGE_SIZE,
@@ -82,28 +82,3 @@ export const packetTooLong = (length: number): string =>
 /** The text @nestjs/microservices sends for an AMQP short string that is too long. */
 export const shortStringTooLong = (field: string, length: number): string =>
   `The RMQ ${field} length (${length} bytes) exceeds the maximum allowed ${RMQ_MAX_SHORT_STRING_LENGTH} bytes`;
-
-// Message properties AMQP encodes as short strings.
-const SHORT_STRINGS = [
-  'contentType',
-  'contentEncoding',
-  'correlationId',
-  'replyTo',
-  'expiration',
-  'messageId',
-  'type',
-  'userId',
-  'appId',
-];
-
-/** amqplib only throws on a longer short string deep inside the publish, so check first. */
-export function assertShortStrings(options: PublishOptions, routingKey: string | undefined): void {
-  const check = (field: string, value: unknown) => {
-    if (isTooLong(value))
-      throw new RangeError(shortStringTooLong(field, Buffer.byteLength(value as string)));
-  };
-  check('routing key', routingKey);
-  for (const property of SHORT_STRINGS) check(`"${property}"`, options[property]);
-  for (const [name, value] of Object.entries(options.headers ?? {}))
-    if (value !== undefined) check('header name', name);
-}

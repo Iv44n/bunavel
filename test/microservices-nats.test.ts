@@ -272,10 +272,10 @@ describe.skipIf(!NATS_URL)('NATS transport', () => {
     expect(events).toEqual(['both', 'both']);
   });
 
-  test('concurrent emits share one flush, and each resolves once the server has its event', async () => {
+  test('with confirm: true, concurrent emits share one flush, and each resolves once the server has its event', async () => {
     events.length = 0;
     await startNats();
-    const transport = new NatsClientTransport({ servers: NATS_URL });
+    const transport = new NatsClientTransport({ servers: NATS_URL, confirm: true });
     const client = createClient({ customClass: () => transport });
     opened.push(client);
     await client.connect();
@@ -295,9 +295,9 @@ describe.skipIf(!NATS_URL)('NATS transport', () => {
     expect(events).toEqual(Array.from({ length: 51 }, (_, i) => i));
   });
 
-  test('a failed shared flush rejects every emit that shares it', async () => {
+  test('with confirm: true, a failed shared flush rejects every emit that shares it', async () => {
     await startNats();
-    const transport = new NatsClientTransport({ servers: NATS_URL });
+    const transport = new NatsClientTransport({ servers: NATS_URL, confirm: true });
     const client = createClient({ customClass: () => transport });
     opened.push(client);
     await client.connect();

@@ -3,7 +3,11 @@ import type { WritePacket } from '../../interfaces/packet.interface';
 import type { RmqTransportOptions } from '../../interfaces/rmq-options.interface';
 import type { MessageDispatcher, SettleFn } from '../../interfaces/transport.interface';
 import type { ServerLogger } from '../../server/microservice-server';
-import { ReplyClosedError, serializeReply } from '../../server/reply-errors';
+import {
+  ReplyClosedError,
+  ReplySerializationError,
+  serializeReply,
+} from '../../server/reply-errors';
 import { resolveRoute } from '../../server/resolve-route';
 import {
   exchangeOf,
@@ -14,12 +18,16 @@ import {
   queueOf,
 } from './rmq-connection';
 import type { AmqpChannel, AmqpMessage, PublishOptions } from './rmq-package';
+import { assertPublishOptions, RmqOptionTypeError } from './rmq-publish-options';
 import { unwrapRecord } from './rmq-record';
 import type { RmqSettlements } from './rmq-settlements';
 import { isWildcardPattern, RmqTopicIndex } from './rmq-wildcards';
 import { RMQ_DEFAULT_NOACK, rmqNoEventHandler, rmqNoMessageHandler } from './rmq.constants';
 
-/** Publishes a reply (on the server's channel wrapper, which waits for the broker's confirm). */
+/**
+ * Publishes a reply on the server's channel wrapper: resolves on the broker's confirm, or
+ * with `confirm: false` once amqplib takes it (waiting while the channel's buffer is full).
+ */
 export type PublishReply = (
   queue: string,
   content: Buffer,
@@ -130,10 +138,15 @@ export class RmqDeliveryHandler {
     const { packet, options } = unwrapRecord(out, 'response');
     // Serialized synchronously: a reply JSON can't hold throws before anything is sent.
     const content = Buffer.from(serializeReply(packet));
-    return this.publish(replyTo, content, {
-      ...options,
-      correlationId: correlationId as string | undefined,
-    }).catch((error: unknown) => {
+    const publishOptions = { ...options, correlationId: correlationId as string | undefined };
+    try {
+      assertPublishOptions(publishOptions, undefined);
+    } catch (error) {
+      // An RmqRecord option amqplib can't encode: answered with an internal error instead.
+      throw new ReplySerializationError(error);
+    }
+    return this.publish(replyTo, content, publishOptions).catch((error: unknown) => {
+      if (error instanceof RmqOptionTypeError) throw new ReplySerializationError(error);
       throw this.draining() ? new ReplyClosedError() : error;
     });
   }

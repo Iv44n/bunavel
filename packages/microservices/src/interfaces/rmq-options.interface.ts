@@ -103,4 +103,16 @@ export interface RmqTransportOptions {
    * it is. Default true; false leaves every connection as amqplib writes it.
    */
   batchWrites?: boolean;
+  /**
+   * Wait for the broker to confirm each message it takes. Default true: a publish resolves
+   * once the broker has the message, and one it refuses or loses fails it.
+   *
+   * With false, the channel doesn't use publisher confirms: a server's replies and a client's
+   * events and requests resolve once amqplib takes them for the socket, so a message can be
+   * lost, unnoticed, when the connection or the broker fails before it arrives. A request
+   * still learns of it: when the connection drops the client fails the requests it already
+   * published (whatever `replyQueue`), and one the broker drops times out. Publishing still waits while
+   * amqplib's buffer for the channel is full, so a flood can't outgrow memory.
+   */
+  confirm?: boolean;
 }

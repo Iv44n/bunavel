@@ -5,6 +5,7 @@ import { ReplyClosedError } from '../../server/reply-errors';
 import { exchangeOf, noAssertOf, openManager, queueOf, setupError } from './rmq-connection';
 import { RmqDeliveryHandler } from './rmq-delivery';
 import type { AmqpChannel, ChannelWrapper, ConnectionManager } from './rmq-package';
+import { guardPublishes, publishFailure } from './rmq-publish-options';
 import { RmqSettlements } from './rmq-settlements';
 import { RMQ_DEFAULT_PREFETCH_COUNT, RMQ_DEFAULT_QUEUE } from './rmq.constants';
 
@@ -54,7 +55,7 @@ export class RmqServerTransport implements ServerTransport {
       this.logger,
       (queue, content, options) =>
         this.channel
-          ? this.channel.sendToQueue(queue, content, options)
+          ? publishFailure(this.channel.sendToQueue(queue, content, options), content)
           : Promise.reject(new ReplyClosedError()),
       () => this.stopped,
     );
@@ -105,6 +106,7 @@ export class RmqServerTransport implements ServerTransport {
       });
       const channel = (this.channel = manager.createChannel({
         json: false,
+        confirm: this.options.confirm !== false,
         setup: async (ch) => {
           await this.setup(ch, routes);
           if (!settled) {
@@ -125,6 +127,7 @@ export class RmqServerTransport implements ServerTransport {
   /** Sets up queue, exchange and bindings, prefetch and consume. Runs on every connect. */
   private async setup(ch: AmqpChannel, routes: readonly string[]): Promise<void> {
     if (this.stopped) return;
+    guardPublishes(ch);
     const o = this.options;
     let queue = queueOf(o);
     if (queue === RMQ_DEFAULT_QUEUE || !noAssertOf(o))

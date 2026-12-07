@@ -25,6 +25,18 @@ export interface NatsTransportOptions {
    * RpcConnectionError (a request waits for its own timeout). Default 30_000.
    */
   holdTimeout?: number;
+  /**
+   * Client: whether `emit()` waits for the NATS server. Default false: it resolves once the
+   * event is handed to the connection, so an event can be lost, unnoticed, when the connection
+   * or the server fails before it arrives. Once about 1 MiB went out since the last flush, the
+   * next event waits for one, so a flood can't outgrow memory.
+   *
+   * With true, `emit()` resolves once the server acknowledged a flush sent after the event
+   * (shared by the events published together): the server has it. Core NATS keeps no copy,
+   * so even then a subscriber isn't guaranteed to receive it. Requests are unaffected: they
+   * have replies.
+   */
+  confirm?: boolean;
   /** Connection name, shown by the server's monitoring. */
   name?: string;
   user?: string;

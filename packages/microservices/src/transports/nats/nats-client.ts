@@ -17,6 +17,7 @@ import {
   type NatsMsg,
   type NatsPackage,
 } from './nats-connection';
+import { EventFlushes } from './nats-flush';
 import { type Encoded, HeldQueue, type Pending } from './nats-held';
 import { toReply } from './nats-packets';
 import { NatsRecord } from './nats-record';
@@ -59,10 +60,11 @@ export class NatsClientTransport implements ClientTransport {
   private epoch = 0;
   private readonly pending = new Map<string, Pending>();
   private readonly held: HeldQueue;
-  /** The flush the events published since it was queued share (see flushed()). */
-  private batch: { nc: NatsConnection; flushed: Promise<void> } | undefined;
+  /** What an event waits for once published: the pacer, or with `confirm: true` a flush. */
+  private readonly flushes: EventFlushes;
 
   constructor(private readonly options: NatsTransportOptions = {}) {
+    this.flushes = new EventFlushes(options.confirm === true);
     this.held = new HeldQueue(
       options.maxHeld ?? DEFAULT_MAX_HELD,
       options.holdTimeout ?? DEFAULT_REQUEST_TIMEOUT,
@@ -120,12 +122,17 @@ export class NatsClientTransport implements ClientTransport {
   }
 
   /**
-   * Publishes the event, then flushes: resolves once the NATS server has it. Events published
-   * together (a burst, or concurrent callers) share one flush.
+   * Publishes the event: resolves once it is handed to the connection, waiting for a flush
+   * only once about 1 MiB went out since the last. With `confirm: true` it then flushes, and
+   * resolves once the NATS server has it; events published together (a burst, or concurrent
+   * callers) share one flush.
    */
   async emit(packet: OutgoingEvent): Promise<void> {
     const message = encode(packet);
+    const epoch = this.epoch;
     const nc = await this.connection();
+    // close() ran while connecting: don't hold it for a reconnect that won't come.
+    if (epoch !== this.epoch) throw new RpcConnectionError('Client closed');
     if (!this.up) {
       // Published by reconnected(), in order with held requests.
       return this.held.event(message);
@@ -135,29 +142,9 @@ export class NatsClientTransport implements ClientTransport {
     } catch (error) {
       throw publishError(error);
     }
-    await this.flushed(nc).catch((error: unknown) => {
+    return this.flushes.after(nc, message.body.length)?.catch((error: unknown) => {
       throw publishError(error);
     });
-  }
-
-  /**
-   * Resolves once the NATS server answered a PING sent after every event published so far:
-   * it has them all. The PING goes out on a microtask, so events published before then (in
-   * the same burst, or by callers resumed together) share it and one round trip. A failed
-   * flush rejects every event sharing it.
-   */
-  private flushed(nc: NatsConnection): Promise<void> {
-    if (this.batch?.nc === nc) return this.batch.flushed;
-    const batch = {
-      nc,
-      flushed: Promise.resolve().then(() => {
-        // Events published from here on need a PING of their own.
-        if (this.batch === batch) this.batch = undefined;
-        return nc.flush();
-      }),
-    };
-    this.batch = batch;
-    return batch.flushed;
   }
 
   async close(): Promise<void> {
@@ -234,6 +221,7 @@ export class NatsClientTransport implements ClientTransport {
   }
 
   private failAll(error: Error): void {
+    this.flushes.abort(error);
     const entries = [...this.pending.values()];
     this.pending.clear();
     this.held.rejectAll(error);
@@ -309,7 +297,8 @@ export class NatsClientTransport implements ClientTransport {
         nc.publish(item.message.pattern, item.message.body, {
           headers: this.headersOf(item.message),
         });
-        events.push(item);
+        if (this.flushes.confirm) events.push(item);
+        else item.resolve();
       } catch (error) {
         item.reject(publishError(error));
       }

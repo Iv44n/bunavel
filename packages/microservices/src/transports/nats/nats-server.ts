@@ -23,11 +23,10 @@ import {
   type NatsPackage,
   type NatsSubscription,
 } from './nats-connection';
+import { FlushPacer } from './nats-flush';
 import { NatsRecord } from './nats-record';
 
 const noReply: ReplyFn = () => {};
-/** Characters of replies written between two flushes, beyond which replies wait for one. */
-const FLUSH_EVERY = 1024 * 1024;
 
 /**
  * The NATS transport's server: subscribes to each pattern as a subject (in the `queue` group,
@@ -49,8 +48,7 @@ export class NatsServerTransport implements ServerTransport {
   private subscriptions: NatsSubscription[] = [];
   private routes = new Set<string>();
   private closing = false;
-  private unflushed = 0;
-  private flushing: Promise<void> | undefined;
+  private readonly pacer = new FlushPacer();
 
   constructor(
     private readonly options: NatsTransportOptions,
@@ -159,19 +157,10 @@ export class NatsServerTransport implements ServerTransport {
       // Over the server's max_payload, most likely: answer with an error instead.
       throw new ReplySerializationError(asError(error));
     }
-    this.unflushed += body.length;
-    if (this.flushing) return this.flushing;
-    if (this.unflushed < FLUSH_EVERY) return undefined;
-    this.unflushed = 0;
-    return (this.flushing = nc
-      .flush()
-      .catch(() => {
-        // Disconnected or closed: what was buffered is lost.
-        throw new ReplyClosedError();
-      })
-      .finally(() => {
-        this.flushing = undefined;
-      }));
+    return this.pacer.sent(nc, body.length)?.catch(() => {
+      // Disconnected or closed: what was buffered is lost.
+      throw new ReplyClosedError();
+    });
   }
 
   private async watch(nc: NatsConnection): Promise<void> {

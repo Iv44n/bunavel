@@ -84,6 +84,7 @@ export async function openNats(options: NatsTransportOptions): Promise<NatsConne
     headers: _headers,
     maxHeld: _maxHeld,
     holdTimeout: _holdTimeout,
+    confirm: _confirm,
     ...connectOptions
   } = options;
   return nats.connect({

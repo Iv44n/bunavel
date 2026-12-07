@@ -64,6 +64,8 @@ export interface ChannelWrapper {
 export interface ConnectionManager {
   createChannel(options: {
     json?: boolean;
+    /** Default true: a ConfirmChannel, whose publishes resolve on the broker's confirm. */
+    confirm?: boolean;
     setup: (channel: AmqpChannel) => Promise<void>;
   }): ChannelWrapper;
   isConnected(): boolean;

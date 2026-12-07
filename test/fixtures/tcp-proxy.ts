@@ -1,7 +1,8 @@
 /**
  * A TCP proxy on 127.0.0.1 for outage tests: `drop()` cuts every connection through it,
  * `stop()` also stops listening (a server that is down), and `start()` listens again on
- * the same port.
+ * the same port. `hold()` keeps what the upstream sends from its clients until `release()`
+ * (a server whose answers are late).
  */
 import type { Socket, TCPSocketListener } from 'bun';
 
@@ -32,6 +33,7 @@ export async function tcpProxy(upstreamHost: string, upstreamPort: number) {
   const sockets = new Set<Socket<Pipe>>();
   let listener: TCPSocketListener<Pipe> | undefined;
   let port = 0;
+  let holding: Array<[Socket<Pipe>, Uint8Array]> | undefined;
 
   const start = () => {
     listener = Bun.listen<Pipe>({
@@ -54,7 +56,9 @@ export async function tcpProxy(upstreamHost: string, upstreamPort: number) {
                 for (const chunk of client.data.early ?? []) write(upstream, upstream.data, chunk);
               },
               data(upstream, chunk) {
-                write(client, client.data, new Uint8Array(chunk));
+                const bytes = new Uint8Array(chunk);
+                if (holding) return void holding.push([client, bytes]);
+                write(client, client.data, bytes);
               },
               drain(upstream) {
                 flush(upstream, upstream.data);
@@ -99,8 +103,19 @@ export async function tcpProxy(upstreamHost: string, upstreamPort: number) {
     url(scheme: string) {
       return `${scheme}://127.0.0.1:${port}`;
     },
+    /** Hold what the upstream sends, from now until release(). */
+    hold() {
+      holding ??= [];
+    },
+    /** Send what was held, in order, and stop holding. */
+    release() {
+      const held = holding ?? [];
+      holding = undefined;
+      for (const [client, bytes] of held) write(client, client.data, bytes);
+    },
     /** Cut every connection through the proxy; it keeps listening. */
     drop() {
+      holding = undefined;
       for (const socket of sockets) socket.terminate();
       sockets.clear();
     },
