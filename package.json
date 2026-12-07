@@ -6,6 +6,7 @@
   ],
   "type": "module",
   "scripts": {
+    "prisma:generate": "prisma generate --schema test/fixtures/prisma/schema.prisma",
     "dev": "bun --watch examples/basic/main.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json && tsc -p test/types/enhancers",
@@ -19,7 +20,11 @@
   "devDependencies": {
     "@nats-io/transport-node": "^3.5.0",
     "@platformatic/kafka": "^2.20.0",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "@prisma/driver-adapter-utils": "7.10.1",
     "@types/bun": "latest",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "amqp-connection-manager": "^5.0.1",
@@ -28,6 +33,8 @@
     "drizzle-orm": "^0.45.4",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
+    "pg": "^8.23.1",
+    "prisma": "7.10.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-email": "^6.11.19",

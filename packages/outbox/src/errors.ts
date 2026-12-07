@@ -8,7 +8,7 @@ const GOT = {
   database:
     "got a Drizzle database, or a transaction whose Bun.sql handle isn't a sql.begin() one (pass the transaction, not the database; Drizzle's v1 MySQL driver runs transactions on a reserved connection, which can't carry outbox writes)",
   unknown:
-    'got something with no Bun.sql handle (a Drizzle transaction has one only on its bun-sql drivers, as session.client)',
+    'got something with no Bun.sql handle (a Drizzle transaction has one only on its bun-sql drivers, as session.client; a Prisma transaction only when PrismaTransactionHost opened it on PrismaBunSql)',
 } as const;
 
 /**

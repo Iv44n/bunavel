@@ -32,7 +32,8 @@
     "./health": "./src/health.ts",
     "./outbox": "./src/outbox.ts",
     "./drizzle": "./src/drizzle.ts",
-    "./microservices": "./src/microservices.ts"
+    "./microservices": "./src/microservices.ts",
+    "./prisma": "./src/prisma.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -49,6 +50,7 @@
     "@bunavel/microservices": "workspace:*",
     "@bunavel/openapi": "workspace:*",
     "@bunavel/outbox": "workspace:*",
+    "@bunavel/prisma": "workspace:*",
     "@bunavel/queue": "workspace:*",
     "@bunavel/redis": "workspace:*",
     "@bunavel/resilience": "workspace:*",

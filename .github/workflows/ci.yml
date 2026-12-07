@@ -26,6 +26,8 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
+      # The Prisma suites' client (test/fixtures/prisma/generated, gitignored).
+      - run: bun run prisma:generate
       - run: bun run typecheck
       # Run every check even if an earlier one fails, so one push shows all problems.
       - run: bun run lint
@@ -161,6 +163,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
+      - run: bun run prisma:generate
       - name: Create the S3 test bucket
         run: aws --endpoint-url "$TEST_S3_ENDPOINT" s3api create-bucket --bucket "$TEST_S3_BUCKET"
         env:

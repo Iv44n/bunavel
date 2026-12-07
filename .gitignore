@@ -8,3 +8,4 @@ bench/results.json
 .DS_Store
 .claude/worktrees/
 bench/public/
+test/fixtures/prisma/generated/
