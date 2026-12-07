@@ -42,7 +42,9 @@ export class RmqServerTransport implements ServerTransport {
 
   async listen(dispatcher: MessageDispatcher, routes: readonly string[]): Promise<void> {
     this.stopped = false;
-    const { manager, lastDrop } = await openManager(this.options);
+    const { manager, lastDrop } = await openManager(this.options, (message) =>
+      this.logger.debug?.(message),
+    );
     this.manager = manager;
     this.deliveries = new RmqDeliveryHandler(
       this.options,

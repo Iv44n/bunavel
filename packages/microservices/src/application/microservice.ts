@@ -53,6 +53,11 @@ export class Microservice {
         this.logger.warn(message);
       } catch {}
     },
+    debug: (message) => {
+      try {
+        this.logger.debug?.(message);
+      } catch {}
+    },
   };
 
   /** @internal Built by createMicroservice() and connectMicroservice(). */

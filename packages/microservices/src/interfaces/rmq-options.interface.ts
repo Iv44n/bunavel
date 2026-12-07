@@ -97,4 +97,10 @@ export interface RmqTransportOptions {
   socketOptions?: RmqSocketOptions;
   /** Client: ms connect() waits for the broker. Default 10_000. */
   connectTimeout?: number;
+  /**
+   * Join the frames amqplib writes in one pass into one socket write (fewer syscalls, less CPU
+   * per message). A connection whose amqplib internals differ from those expected is left as
+   * it is. Default true; false leaves every connection as amqplib writes it.
+   */
+  batchWrites?: boolean;
 }

@@ -1,5 +1,6 @@
 import type { RmqTransportOptions } from '../../interfaces/rmq-options.interface';
 import { type ConnectionManager, loadRmq, type PublishOptions } from './rmq-package';
+import { batchManagerWrites } from './rmq-socket-batching';
 import {
   RMQ_DEFAULT_MAX_MESSAGE_SIZE,
   RMQ_DEFAULT_QUEUE,
@@ -19,9 +20,17 @@ export interface OpenedManager {
   lastDrop(): Error | undefined;
 }
 
-export async function openManager(options: RmqTransportOptions): Promise<OpenedManager> {
+/** `debug` gets a note when a connection can't be batched (once per manager). */
+export async function openManager(
+  options: RmqTransportOptions,
+  debug?: (message: string) => void,
+): Promise<OpenedManager> {
   const rmq = await loadRmq();
   const manager = rmq.connect(rmqUrls(options), options.socketOptions);
+  if (options.batchWrites !== false)
+    batchManagerWrites(manager, () =>
+      debug?.('RMQ: amqplib internals differ from those expected; socket writes are not batched'),
+    );
   let drop: Error | undefined;
   manager.on('disconnect', ({ err }) => (drop = err));
   manager.on('connect', () => (drop = undefined));

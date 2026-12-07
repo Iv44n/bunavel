@@ -67,8 +67,10 @@ export interface ConnectionManager {
     setup: (channel: AmqpChannel) => Promise<void>;
   }): ChannelWrapper;
   isConnected(): boolean;
+  /** The amqplib connection (a ChannelModel) while connected. */
+  readonly connection: unknown;
   close(): Promise<void>;
-  on(event: 'connect', listener: () => void): unknown;
+  on(event: 'connect', listener: (arg: { connection: unknown; url: unknown }) => void): unknown;
   on(event: 'disconnect', listener: (arg: { err?: Error }) => void): unknown;
   on(event: 'connectFailed', listener: (arg: { err?: Error; url?: unknown }) => void): unknown;
   on(event: 'blocked', listener: (arg: { reason: string }) => void): unknown;
