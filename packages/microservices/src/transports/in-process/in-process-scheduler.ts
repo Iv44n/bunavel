@@ -15,12 +15,26 @@ let sinceTurn = 0;
 let bytesSinceTurn = 0;
 /** Deliveries waiting for the event loop, in order. */
 const deferred: Array<() => void> = [];
+/** Resolves once the deliveries waiting now were made. */
+let delivered: PromiseWithResolvers<void> | undefined;
 
 function flush(): void {
   sinceTurn = 0;
   bytesSinceTurn = 0;
+  const batch = delivered;
+  delivered = undefined;
   // Sends made while flushing go on microtasks, which run after this loop: order holds.
-  for (const deliver of deferred.splice(0)) deliver();
+  for (const deliver of deferred.splice(0)) {
+    try {
+      deliver();
+    } catch (error) {
+      // Still uncaught, but the rest are delivered and their senders released.
+      queueMicrotask(() => {
+        throw error;
+      });
+    }
+  }
+  batch?.resolve();
 }
 
 /**
@@ -33,15 +47,19 @@ export function charge(size: number): void {
 
 /**
  * Run `deliver` on a microtask, or after the event loop turns once the budget (packets or
- * payload size) is spent.
+ * payload size) is spent. Returns a promise when the delivery waits for the event loop: it
+ * resolves once that delivery was made. A sender that waits on it (emit()) is held back
+ * while deliveries pile up, as a TCP sender waits for its socket, instead of queueing
+ * without bound while the event loop never gets to turn.
  */
-export function schedule(deliver: () => void, size = 0): void {
+export function schedule(deliver: () => void, size = 0): Promise<void> | undefined {
   bytesSinceTurn += size;
   // Behind anything already deferred, so packets keep their order.
   if (deferred.length > 0 || ++sinceTurn > TURN_BUDGET || bytesSinceTurn > TURN_BYTES) {
     deferred.push(deliver);
     if (deferred.length === 1) setImmediate(flush);
-    return;
+    return (delivered ??= Promise.withResolvers<void>()).promise;
   }
   queueMicrotask(deliver);
+  return undefined;
 }

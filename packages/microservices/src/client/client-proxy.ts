@@ -16,9 +16,11 @@ function toError(err: unknown): RpcException {
 }
 
 /**
- * A client of a microservice (Nest's `ClientProxy`). `send()` is request–response and
+ * A client of a microservice. `send()` is request–response and
  * returns a ReplyStream (await it, or iterate a streamed reply) instead of an Observable;
- * `emit()` sends an event and resolves once it is handed to the connection.
+ * `emit()` sends an event and resolves once the transport has it on its way: written to the
+ * socket (TCP), acknowledged by the broker (NATS), or, in-process, at once or after its
+ * delivery when the event loop's turn has spent its budget.
  *
  * Connects on first use, or call connect() to fail fast at startup. Closed on app shutdown.
  */

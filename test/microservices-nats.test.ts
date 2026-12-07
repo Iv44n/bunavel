@@ -7,6 +7,7 @@ import {
   ClientsModule,
   EventPattern,
   MessagePattern,
+  NatsClientTransport,
   NatsContext,
   NatsRecord,
   NatsRecordBuilder,
@@ -269,6 +270,49 @@ describe.skipIf(!NATS_URL)('NATS transport', () => {
     await client.emit(p('event'), 'both');
     await until(() => events.length === 2);
     expect(events).toEqual(['both', 'both']);
+  });
+
+  test('concurrent emits share one flush, and each resolves once the server has its event', async () => {
+    events.length = 0;
+    await startNats();
+    const transport = new NatsClientTransport({ servers: NATS_URL });
+    const client = createClient({ customClass: () => transport });
+    opened.push(client);
+    await client.connect();
+    const nc = transport.unwrap();
+    const flush = nc.flush.bind(nc);
+    let flushes = 0;
+    nc.flush = () => {
+      flushes++;
+      return flush();
+    };
+    await Promise.all(Array.from({ length: 50 }, (_, i) => client.emit(p('event'), i)));
+    expect(flushes).toBe(1);
+    // Published after that flush's PING went out: a flush of its own.
+    await client.emit(p('event'), 50);
+    expect(flushes).toBe(2);
+    await until(() => events.length === 51);
+    expect(events).toEqual(Array.from({ length: 51 }, (_, i) => i));
+  });
+
+  test('a failed shared flush rejects every emit that shares it', async () => {
+    await startNats();
+    const transport = new NatsClientTransport({ servers: NATS_URL });
+    const client = createClient({ customClass: () => transport });
+    opened.push(client);
+    await client.connect();
+    transport.unwrap().flush = () => Promise.reject(new Error('connection dropped'));
+    const outcomes = await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        client.emit(p('event'), i).then(
+          () => 'resolved',
+          (error: Error) => `${error.name}: ${error.message}`,
+        ),
+      ),
+    );
+    expect(outcomes).toEqual(
+      Array.from({ length: 5 }, () => 'RpcConnectionError: Could not publish: connection dropped'),
+    );
   });
 
   test('200 parallel requests from two clients are matched', async () => {

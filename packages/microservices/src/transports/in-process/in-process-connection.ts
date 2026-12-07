@@ -73,10 +73,11 @@ export class InProcessConnection {
 
   /**
    * Client to server. What was sent before the client closed still arrives (as a TCP close
-   * flushes first); after the server closed it is dropped.
+   * flushes first); after the server closed it is dropped. Returns a promise when the packet
+   * waits for the event loop to turn (see schedule()): it resolves once it was delivered.
    */
-  send(json: string): void {
-    schedule(() => {
+  send(json: string): Promise<void> | undefined {
+    return schedule(() => {
       if (this.closedBy !== 'server') this.server.receive(this, json);
     }, json.length);
   }

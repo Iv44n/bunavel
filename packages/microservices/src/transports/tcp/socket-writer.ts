@@ -2,6 +2,12 @@ import type { Socket } from 'bun';
 import { DEFAULT_HIGH_WATER_MARK, DEFAULT_MAX_SEND_BUFFER } from '../../microservices.constants';
 
 const encoder = new TextEncoder();
+/**
+ * Longest a frame written with `more` is held for the end of the turn, in ms. Also how
+ * recent the previous one must be for a frame to be held at all: the first item of a
+ * stream, or one from a producer slower than this, goes out on the microtask.
+ */
+const MAX_HOLD_MS = 1;
 /** Compact the chunk queue once this many chunks were sent from its front. */
 const COMPACT_AFTER = 1024;
 
@@ -30,21 +36,62 @@ interface Waiter {
 }
 
 /**
+ * The UTF-8 bytes of `text` after its first `sent` bytes, encoding only that remainder. A
+ * code point that `sent` cuts in two contributes its last bytes.
+ */
+export function utf8Remainder(text: string, sent: number): Uint8Array[] {
+  // Usually every unit before the cut is one byte (JSON is mostly ASCII): a native check.
+  if (sent <= text.length && Buffer.byteLength(text.slice(0, sent), 'utf8') === sent)
+    return [encoder.encode(text.slice(sent))];
+  let bytes = 0;
+  let i = 0;
+  while (i < text.length) {
+    const code = text.codePointAt(i)!;
+    // A lone surrogate is encoded as U+FFFD: three bytes, as its code point counts here.
+    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    const units = code < 0x10000 ? 1 : 2;
+    if (bytes + size > sent) {
+      if (bytes === sent) break;
+      const split = encoder.encode(text.slice(i, i + units)).subarray(sent - bytes);
+      return [split, encoder.encode(text.slice(i + units))];
+    }
+    bytes += size;
+    i += units;
+  }
+  return [encoder.encode(text.slice(i))];
+}
+
+/**
  * Buffered writes to a Bun socket. `Bun.Socket.write()` doesn't buffer: it returns how many
  * bytes the socket took, and the rest is ours to send on `drain`. Frames written in one tick
- * are joined and written at once (Bun's docs advise against many small writes). What the
- * socket doesn't take waits in a queue of chunks, sent from an offset on drain and never
- * joined again, so a slow reader costs memory in proportion to what's queued, not more.
+ * are joined and written at once (Bun's docs advise against many small writes), as a string:
+ * the socket encodes it as UTF-8 itself, so a frame costs no copy of ours unless the socket
+ * takes only part of it. What the socket doesn't take waits in a queue of byte chunks, sent
+ * from an offset on drain and never joined again, so a slow reader costs memory in
+ * proportion to what's queued, not more.
+ *
+ * Frames written with `more` (a streamed reply's items) that follow one another closely
+ * wait for the end of the event loop's turn instead of the current microtask, so a stream
+ * goes out in a few large writes rather than one per item. They wait 1 ms at most, so a
+ * producer that keeps the event loop busy (CPU work per item) still sends as it goes, and
+ * past `highWaterMark` they are flushed at once.
  *
  * Past `highWaterMark` the writer is `backlogged`: callers wait on `writable()` (streamed
  * replies pause) and the server stops reading the connection. Past `maxSendBuffer` the
- * connection is dropped, as Nest's `maxSendBufferSize` does.
+ * connection is dropped.
  */
 export class SocketWriter {
   private pending: string[] = [];
   /** Characters in `pending`: at least as many bytes. */
   private pendingChars = 0;
+  /** A flush is queued on a microtask. */
   private scheduled = false;
+  /** A flush is queued for the end of the event loop's turn (frames written with `more`). */
+  private turn: ReturnType<typeof setImmediate> | undefined;
+  /** When the end-of-turn flush was queued (performance.now()). */
+  private heldSince = 0;
+  /** When a frame was last written with `more` (performance.now()). */
+  private lastMore = -Infinity;
   private queue: Uint8Array[] = [];
   private head = 0;
   private offset = 0;
@@ -85,8 +132,13 @@ export class SocketWriter {
     return !this.closed && this.buffered > this.highWaterMark;
   }
 
-  /** Queue a frame. Returns false when the writer is closed (or just closed on overflow). */
-  write(frame: string): boolean {
+  /**
+   * Queue a frame. With `more` (more frames follow soon, as a stream's items do) it may wait
+   * for the end of the event loop's turn to be joined with them; without, it goes out on a
+   * microtask, with whatever waits. Returns false when the writer is closed (or just closed
+   * on overflow).
+   */
+  write(frame: string, more = false): boolean {
     if (this.closed) return false;
     this.pending.push(frame);
     this.pendingChars += frame.length;
@@ -96,11 +148,25 @@ export class SocketWriter {
       this.options.onOverflow?.(bytes);
       return false;
     }
-    if (this.buffered > this.highWaterMark) this.wasBacklogged = true;
-    if (!this.scheduled) {
-      this.scheduled = true;
-      queueMicrotask(() => this.flush());
+    const backlogged = this.buffered > this.highWaterMark;
+    if (backlogged) this.wasBacklogged = true;
+    let hold = false;
+    if (more) {
+      const now = performance.now();
+      if (this.turn !== undefined) hold = now - this.heldSince < MAX_HOLD_MS;
+      else if (now - this.lastMore < MAX_HOLD_MS) {
+        hold = true;
+        this.heldSince = now;
+      }
+      this.lastMore = now;
     }
+    if (this.scheduled) return true;
+    if (hold && !backlogged) {
+      this.turn ??= setImmediate(this.flushTurn);
+      return true;
+    }
+    this.scheduled = true;
+    queueMicrotask(() => this.flush());
     return true;
   }
 
@@ -118,7 +184,7 @@ export class SocketWriter {
   flushed(): Promise<void> {
     if (this.closed)
       return this.lostUnsent ? Promise.reject(new WriterClosedError()) : Promise.resolve();
-    if (!this.scheduled && this.queuedBytes === 0) return Promise.resolve();
+    if (this.idle) return Promise.resolve();
     return new Promise((resolve, reject) => this.flushWaiters.push({ resolve, reject }));
   }
 
@@ -136,6 +202,8 @@ export class SocketWriter {
     const unsent = this.queuedBytes > 0 || this.pending.length > 0;
     this.lostUnsent = unsent;
     this.closed = true;
+    if (this.turn !== undefined) clearImmediate(this.turn);
+    this.turn = undefined;
     this.pending = [];
     this.pendingChars = 0;
     this.queue = [];
@@ -147,25 +215,40 @@ export class SocketWriter {
     for (const wake of this.writableWaiters.splice(0)) wake();
   }
 
+  /** Nothing waits to be flushed or sent. */
+  private get idle(): boolean {
+    return !this.scheduled && this.turn === undefined && this.queuedBytes === 0;
+  }
+
+  private readonly flushTurn = (): void => {
+    this.turn = undefined;
+    if (!this.scheduled) this.flush();
+  };
+
   private flush(): void {
     this.scheduled = false;
+    if (this.turn !== undefined) clearImmediate(this.turn);
+    this.turn = undefined;
     if (this.closed) return;
     if (this.pending.length > 0) {
       const text = this.pending.length === 1 ? this.pending[0]! : this.pending.join('');
       this.pending = [];
       this.pendingChars = 0;
-      const bytes = encoder.encode(text);
-      if (this.queuedBytes > 0) this.enqueue(bytes);
-      else this.send(bytes);
+      if (this.queuedBytes > 0) this.enqueue(encoder.encode(text));
+      else this.send(text);
     }
     this.settle();
   }
 
-  private send(bytes: Uint8Array): void {
-    const wrote = this.socket.write(bytes);
+  /** Hand `text` to the socket, which encodes it as UTF-8; queue the bytes it didn't take. */
+  private send(text: string): void {
+    const wrote = this.socket.write(text);
     if (wrote < 0) return this.close();
     if (wrote > 0) this.lastSent = Date.now();
-    if (wrote < bytes.length) this.enqueue(wrote === 0 ? bytes : bytes.subarray(wrote));
+    // write() counts bytes and text.length UTF-16 units, each at least one byte: fewer bytes
+    // than units is a partial write, at least as many needs the byte length to tell.
+    if (wrote >= text.length && wrote === Buffer.byteLength(text, 'utf8')) return;
+    for (const chunk of utf8Remainder(text, wrote)) if (chunk.length > 0) this.enqueue(chunk);
   }
 
   private enqueue(bytes: Uint8Array): void {
@@ -209,7 +292,6 @@ export class SocketWriter {
         this.options.onWritable?.();
       }
     }
-    if (!this.scheduled && this.queuedBytes === 0)
-      for (const w of this.flushWaiters.splice(0)) w.resolve();
+    if (this.idle) for (const w of this.flushWaiters.splice(0)) w.resolve();
   }
 }

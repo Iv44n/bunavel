@@ -59,16 +59,22 @@ export class InProcessClientTransport implements ClientTransport, InProcessClien
       return;
     }
     this.routes.set(packet.id, handler);
-    conn.send(json);
+    // Its reply comes after the delivery, so a caller awaiting it already waits for the turn.
+    void conn.send(json);
   }
 
   cancel(id: string): void {
     this.routes.delete(id);
   }
 
+  /**
+   * Resolves once the event is on its way, as TCP's emit waits for its socket: at once
+   * while the event loop's turn has budget left, else when the event is delivered. A loop of
+   * `await emit()` therefore lets the event loop turn instead of queueing without bound.
+   */
   async emit(packet: OutgoingEvent): Promise<void> {
     const conn = this.connection();
-    conn.send(JSON.stringify(packet));
+    await conn.send(JSON.stringify(packet));
   }
 
   /** Fail requests in flight and disconnect. What was already sent is still handled. */

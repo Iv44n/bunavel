@@ -30,7 +30,9 @@ function fakeSocket(capacity: number) {
   const fake = {
     capacity,
     taken,
-    write(bytes: Uint8Array) {
+    write(data: string | Uint8Array) {
+      // As Bun's socket does, a string is written as its UTF-8 bytes.
+      const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
       const n = Math.min(bytes.length, fake.capacity);
       fake.capacity -= n;
       for (let i = 0; i < n; i++) taken.push(bytes[i]!);

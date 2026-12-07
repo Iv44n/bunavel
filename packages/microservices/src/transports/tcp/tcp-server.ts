@@ -44,12 +44,13 @@ function stop(conn: Connection | undefined): void {
 const REFUSE_WARN_INTERVAL = 10_000;
 
 /**
- * The TCP transport's server, on `Bun.listen`. Speaks Nest's framing (`<length>#<json>`), so
- * a Nest ClientTCP can call it. A malformed frame closes that connection, nothing else.
+ * The TCP transport's server, on `Bun.listen`. Frames are `<length>#<json>`, the length
+ * counting the JSON's UTF-16 code units. A malformed frame closes that connection, nothing
+ * else.
  *
- * Backpressure, as Nest's `pauseOnBackpressure`: once more than a high-water mark is queued
- * for a peer, its connection stops being read (and its buffered requests stop being
- * dispatched) and streamed replies wait, until the peer catches up. Past `maxSendBuffer`, or
+ * Backpressure: once more than a high-water mark is queued for a peer, its connection stops
+ * being read (and its buffered requests stop being dispatched) and streamed replies wait,
+ * until the peer catches up. Past `maxSendBuffer`, or
  * taking nothing from a backlogged queue for `writeStallTimeout`, the peer is dropped.
  */
 export class TcpServerTransport implements ServerTransport {
@@ -191,7 +192,9 @@ export class TcpServerTransport implements ServerTransport {
             stall: undefined,
             reply: (packet) => {
               const json = serializeReply(packet);
-              if (!writer.write(`${json.length}#${json}`)) throw new ReplyClosedError();
+              // A stream's items (all but its last packet) are joined into fewer writes.
+              const more = packet.isDisposed !== true;
+              if (!writer.write(`${json.length}#${json}`, more)) throw new ReplyClosedError();
               if (!writer.backlogged) return;
               watchStall(socket);
               return writer.writable();

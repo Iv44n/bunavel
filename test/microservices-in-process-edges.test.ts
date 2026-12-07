@@ -7,6 +7,7 @@ import {
   ClientsModule,
   createClient,
   injectClient,
+  EventPattern,
   MessagePattern,
   Transport,
   type ClientProxy,
@@ -20,6 +21,7 @@ import {
   startInProcess,
   startTcp,
   tcpClient,
+  until,
 } from './fixtures/microservices-helpers';
 
 const apps: Array<{ close(): Promise<void> }> = [];
@@ -52,6 +54,19 @@ class Edge {
 }
 @Module({ controllers: [Edge] })
 class EdgeModule {}
+
+const seen = { count: 0, last: -1, outOfOrder: 0 };
+@Controller()
+class Sink {
+  @EventPattern('tick')
+  tick(n: number) {
+    if (n !== seen.last + 1) seen.outOfOrder++;
+    seen.last = n;
+    seen.count++;
+  }
+}
+@Module({ controllers: [Sink] })
+class SinkModule {}
 
 const outcome = async (fn: () => PromiseLike<unknown>) => {
   try {
@@ -89,6 +104,29 @@ describe('the event loop keeps turning', () => {
     expect(timer.firedAt).toBeGreaterThanOrEqual(19);
     expect(timer.firedAt).toBeLessThan(80);
   });
+});
+
+describe('emit() backpressure', () => {
+  test('a tight loop of await emit() stays bounded in memory, delivering every event in order', async () => {
+    Object.assign(seen, { count: 0, last: -1, outOfOrder: 0 });
+    const { bus } = await startInProcess(SinkModule);
+    const client = inProcessClient(bus);
+    const total = 2_000_000;
+    Bun.gc(true);
+    const before = process.memoryUsage.rss();
+    let peak = before;
+    for (let i = 0; i < total; i++) {
+      await client.emit('tick', i);
+      if ((i & 0xffff) === 0) peak = Math.max(peak, process.memoryUsage.rss());
+    }
+    await until(() => seen.count === total, 10_000);
+    peak = Math.max(peak, process.memoryUsage.rss());
+    expect(seen.count).toBe(total);
+    expect(seen.outOfOrder).toBe(0);
+    expect(seen.last).toBe(total - 1);
+    // Unbounded, the deliveries queue up: about 2.4 GB here. Bounded, a few MB.
+    expect((peak - before) / 1e6).toBeLessThan(256);
+  }, 60_000);
 });
 
 describe('hybrid shutdown', () => {

@@ -52,6 +52,8 @@ export class NatsClientTransport implements ClientTransport {
   private epoch = 0;
   private readonly pending = new Map<string, Pending>();
   private readonly held: HeldQueue;
+  /** The flush the events published since it was queued share (see flushed()). */
+  private batch: { nc: NatsConnection; flushed: Promise<void> } | undefined;
 
   constructor(private readonly options: NatsTransportOptions = {}) {
     this.held = new HeldQueue(
@@ -109,7 +111,10 @@ export class NatsClientTransport implements ClientTransport {
     if (entry && !entry.sent) this.held.forget(entry);
   }
 
-  /** Publishes the event, then flushes: resolves once the NATS server has it. */
+  /**
+   * Publishes the event, then flushes: resolves once the NATS server has it. Events published
+   * together (a burst, or concurrent callers) share one flush.
+   */
   async emit(packet: OutgoingEvent): Promise<void> {
     const nc = await this.connection();
     if (!this.up) {
@@ -119,10 +124,32 @@ export class NatsClientTransport implements ClientTransport {
     try {
       const { body, headers } = this.encode(packet);
       nc.publish(packet.pattern, body, { headers });
-      await nc.flush();
     } catch (error) {
       throw publishError(error);
     }
+    await this.flushed(nc).catch((error: unknown) => {
+      throw publishError(error);
+    });
+  }
+
+  /**
+   * Resolves once the NATS server answered a PING sent after every event published so far:
+   * it has them all. The PING goes out on a microtask, so events published before then (in
+   * the same burst, or by callers resumed together) share it and one round trip. A failed
+   * flush rejects every event sharing it.
+   */
+  private flushed(nc: NatsConnection): Promise<void> {
+    if (this.batch?.nc === nc) return this.batch.flushed;
+    const batch = {
+      nc,
+      flushed: Promise.resolve().then(() => {
+        // Events published from here on need a PING of their own.
+        if (this.batch === batch) this.batch = undefined;
+        return nc.flush();
+      }),
+    };
+    this.batch = batch;
+    return batch.flushed;
   }
 
   async close(): Promise<void> {
