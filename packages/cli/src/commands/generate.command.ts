@@ -2,7 +2,11 @@ import { join, relative } from 'node:path';
 import { DEFAULT_LIBRARY_SCOPE } from '../cli.constants';
 import { loadConfig } from '../config/load-config';
 import { resolveProject } from '../config/resolve-project';
+import { usageHint, UsageError } from '../help/errors';
+import { formatCommandHelp } from '../help/help.formatter';
+import { didYouMean } from '../help/suggest';
 import type { Command } from '../interfaces/command.interface';
+import { COMMAND_HEADERS } from './command.registry';
 import type { LoadedConfig } from '../interfaces/config.interface';
 import type { SchematicContext } from '../interfaces/schematic.interface';
 import { findSchematic, SCHEMATICS } from '../schematics';
@@ -13,50 +17,116 @@ import { recoverInterrupted } from '../utils/commit';
 import { stateFile, withLock } from '../utils/lock';
 import { Tree } from '../utils/tree';
 
-const schematicTable = () =>
-  SCHEMATICS.map(
-    (s) => `  ${s.name.padEnd(12)}${s.aliases.join(', ').padEnd(24)}${s.description}`,
-  ).join('\n');
+/** The schematics table of `generate --help`: `service (s, provider)`. */
+const schematicRows = (): [string, string][] =>
+  SCHEMATICS.map((s) => [
+    s.aliases.length ? `${s.name} (${s.aliases.join(', ')})` : s.name,
+    s.description,
+  ]);
+
+const schematicWords = () => SCHEMATICS.flatMap((s) => [s.name, ...s.aliases]);
 
 export const generateCommand: Command = {
-  name: 'generate',
-  aliases: ['g'],
-  summary: 'Generate files from a schematic and register them in the nearest module',
-  usage: `bunavel generate <schematic> <name> [options]
-
-      --path <dir>     Folder under the project's source root
-      --flat           No folder of its own (--no-flat to force one)
-      --no-spec        Skip the .spec.ts file (--spec to force one)
-  -d, --dry-run        Print the files and diffs; write nothing
-  -p, --project <p>    Target project (monorepo)
-      --skip-import    Don't register it in a module
-      --scope <@s>     Package scope of a library (default @app; also --prefix)
-  -c, --config <f>     Config file
-
-Schematics (name, aliases):
-${schematicTable()}`,
+  ...COMMAND_HEADERS.generate,
+  description:
+    'Write the files of a schematic and add the class to the closest module, walking up from ' +
+    'the new file. ' +
+    'The name may include folders (admin/audit-log).',
+  arguments: [
+    {
+      name: 'schematic',
+      required: true,
+      description: 'What to generate: a schematic name or alias (listed below)',
+      complete: 'schematic',
+    },
+    {
+      name: 'name',
+      required: true,
+      description: 'Name of the class, file and folder, in any casing',
+      complete: 'none',
+    },
+  ],
   options: {
-    path: { type: 'string' },
-    flat: { type: 'boolean' },
-    spec: { type: 'boolean' },
-    'dry-run': { type: 'boolean', short: 'd' },
-    project: { type: 'string', short: 'p' },
-    'skip-import': { type: 'boolean' },
-    scope: { type: 'string' },
-    prefix: { type: 'string' },
-    config: { type: 'string', short: 'c' },
+    path: {
+      type: 'string',
+      valueName: 'dir',
+      description: "Folder under the project's source root",
+      complete: 'none',
+    },
+    flat: {
+      type: 'boolean',
+      negatable: true,
+      description: 'No folder of its own (default from generateOptions.flat, else false)',
+    },
+    spec: {
+      type: 'boolean',
+      negatable: true,
+      description: 'Write a .spec.ts file (default from generateOptions.spec, else true)',
+    },
+    'dry-run': {
+      type: 'boolean',
+      short: 'd',
+      description: 'Print the files and a diff of every edited file; write nothing',
+    },
+    project: {
+      type: 'string',
+      short: 'p',
+      valueName: 'project',
+      description: 'Target project, in a monorepo (default: defaultProject)',
+      complete: 'project',
+    },
+    'skip-import': { type: 'boolean', description: "Don't register it in a module" },
+    scope: {
+      type: 'string',
+      valueName: '@scope',
+      description: 'Package scope of a library (default: libraryScope, else @app)',
+      complete: 'none',
+    },
+    prefix: { type: 'string', hidden: true, description: 'Alias of --scope' },
+    config: {
+      type: 'string',
+      short: 'c',
+      valueName: 'file',
+      description: 'Config file (default: bunavel.config.ts or bunavel.json, searched upward)',
+      complete: 'file',
+    },
   },
+  sections: () => [{ title: 'Schematics', rows: schematicRows() }],
+  examples: [
+    {
+      command: 'bunavel g resource products',
+      description: 'A CRUD module, controller, service and zod DTOs, registered in AppModule',
+    },
+    {
+      command: 'bunavel g s admin/audit-log --dry-run',
+      description: 'Preview a service in src/admin/audit-log/',
+    },
+    {
+      command: 'bunavel g app admin',
+      description: 'Add an app (converts the project to a monorepo the first time)',
+    },
+  ],
   async run({ positionals, values, cwd }) {
     const [schematicName, rawName] = positionals;
     if (!schematicName) {
-      log.info(`Usage: bunavel generate <schematic> <name>\n\n${schematicTable()}`);
+      log.info(formatCommandHelp(generateCommand));
       return 1;
     }
     const schematic = findSchematic(schematicName);
-    if (!schematic)
-      throw new CliError(`Unknown schematic "${schematicName}". Available:\n${schematicTable()}`);
-    if (!rawName) throw new CliError(`Missing name: bunavel generate ${schematic.name} <name>`);
-    if (positionals.length > 2) throw new CliError(`Unexpected argument "${positionals[2]}".`);
+    if (!schematic) {
+      throw new UsageError(
+        `Unknown schematic "${schematicName}".${didYouMean(schematicName, schematicWords())}`,
+        'Run "bunavel generate --help" for the list of schematics.',
+      );
+    }
+    if (!rawName) {
+      throw new UsageError(
+        `Missing name: bunavel generate ${schematic.name} <name>`,
+        usageHint(generateCommand),
+      );
+    }
+    if (positionals.length > 2)
+      throw new UsageError(`Unexpected argument "${positionals[2]}".`, usageHint(generateCommand));
 
     const name = rawName;
     const configFile = values.config as string | undefined;

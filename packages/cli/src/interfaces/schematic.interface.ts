@@ -5,7 +5,7 @@ import type { LoadedConfig } from './config.interface';
 /** The `@Module({...})` arrays a generated class can be registered in. */
 export type ModuleArray = 'imports' | 'controllers' | 'providers' | 'exports';
 
-/** Ask `generate` to add a class to the nearest module, Nest-style. */
+/** Ask `generate` to add a class to the nearest module. */
 export interface Registration {
   className: string;
   /** Absolute path of the file that exports the class. */

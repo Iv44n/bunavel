@@ -3,6 +3,7 @@ import { relative, resolve } from 'node:path';
 import { loadConfig } from '../config/load-config';
 import { requireEntry, resolveProject } from '../config/resolve-project';
 import type { Command } from '../interfaces/command.interface';
+import { COMMAND_HEADERS } from './command.registry';
 import type { LoadedConfig } from '../interfaces/config.interface';
 import { childEnv } from '../utils/env';
 import { c, CliError, log } from '../utils/logger';
@@ -27,29 +28,65 @@ export function startArgs(
 }
 
 export const startCommand: Command = {
-  name: 'start',
-  aliases: [],
-  summary: 'Run an app with Bun directly (no compile step)',
-  usage: `bunavel start [project] [options] [-- app args]
-
-  -w, --watch          Restart on file changes (bun --watch)
-      --hot            Reload modules in place, keeping the server and globalThis (bun --hot)
-  -d, --debug[=host:port]
-                       Start the inspector (bun --inspect); open the printed debug.bun.sh URL
-      --env-file <f>   Load an env file instead of .env (repeatable)
-      --port <n>       Set PORT for the app
-      --no-clear-screen
-                       Keep the terminal when --watch/--hot restarts
-  -c, --config <f>     Config file (default: bunavel.config.ts or bunavel.json, searched upward)`,
+  ...COMMAND_HEADERS.start,
+  description:
+    'Run an app with bun directly, no build step. The app loads its own env files; arguments ' +
+    'after -- go to the app.',
+  arguments: [
+    {
+      name: 'project',
+      description: 'App to run, in a monorepo (default: defaultProject, or the only app)',
+      complete: 'app',
+    },
+  ],
+  usageSuffix: '[-- app args]',
   options: {
-    watch: { type: 'boolean', short: 'w' },
-    hot: { type: 'boolean' },
-    debug: { type: 'string', short: 'd' },
-    'env-file': { type: 'string', multiple: true },
-    port: { type: 'string' },
-    'clear-screen': { type: 'boolean' },
-    config: { type: 'string', short: 'c' },
+    watch: {
+      type: 'boolean',
+      short: 'w',
+      description: 'Restart the process on file changes (bun --watch)',
+    },
+    hot: {
+      type: 'boolean',
+      description: 'Reload modules in place, keeping the server and globalThis (bun --hot)',
+    },
+    debug: {
+      type: 'string',
+      short: 'd',
+      valueName: 'host:port',
+      description: 'Start the inspector (bun --inspect); it prints a debug.bun.sh URL to open',
+      complete: 'none',
+    },
+    'env-file': {
+      type: 'string',
+      multiple: true,
+      valueName: 'file',
+      description: 'Load this env file instead of .env, relative to the current folder',
+      complete: 'file',
+    },
+    port: { type: 'string', valueName: 'n', description: 'Set PORT for the app', complete: 'none' },
+    'clear-screen': {
+      type: 'boolean',
+      negatable: true,
+      default: true,
+      description: 'Clear the terminal when --watch or --hot restarts',
+    },
+    config: {
+      type: 'string',
+      short: 'c',
+      valueName: 'file',
+      description: 'Config file (default: bunavel.config.ts or bunavel.json, searched upward)',
+      complete: 'file',
+    },
   },
+  examples: [
+    { command: 'bunavel start -w', description: 'Restart on changes' },
+    {
+      command: 'bunavel start admin --port 3001 -d 9229',
+      description: 'A monorepo app on port 3001, with the inspector on 9229',
+    },
+    { command: 'bunavel start -- --seed', description: 'Pass --seed to the app' },
+  ],
   // `--debug 9229` and `--debug 127.0.0.1:9229` take the next argument; `--debug api` doesn't.
   bareValues: { debug: { value: '', next: /^(\d+|[\w.-]+:\d+|\[[\da-f:]+\]:\d+)$/i } },
   async run({ positionals, values, passthrough, cwd }) {

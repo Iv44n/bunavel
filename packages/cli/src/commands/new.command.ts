@@ -9,11 +9,13 @@ import {
 import { newConfigFile } from '../config/write-config';
 import type { Command } from '../interfaces/command.interface';
 import * as files from '../schematics/files/application.files';
+import { usageHint, UsageError } from '../help/errors';
 import { c, CliError, log } from '../utils/logger';
 import { parseName } from '../utils/names';
 import { runAttached } from '../utils/process';
 import { Tree } from '../utils/tree';
-import { frameworkVersion } from './info.command';
+import { frameworkVersion } from '../utils/version';
+import { COMMAND_HEADERS } from './command.registry';
 
 /** Writes a standard-mode project into `dir` (pending in `tree`). */
 export function scaffoldProject(
@@ -48,38 +50,54 @@ export function scaffoldProject(
 }
 
 export const newCommand: Command = {
-  name: 'new',
-  aliases: ['n'],
-  summary: 'Create a new standard-mode app',
-  usage: `bunavel new <name> [options]
-
-      --directory <dir>       Where to create it (default: ./<name>)
-  -s, --skip-install          Don't install dependencies
-  -g, --skip-git              Don't run git init
-  -p, --package-manager <pm>  bun (default), npm, pnpm or yarn
-  -t, --skip-tests            No spec files
-  -d, --dry-run               Print the files; write nothing`,
+  ...COMMAND_HEADERS.new,
+  description:
+    'Create a standard-mode app: package.json, tsconfig.json, bunavel.config.ts, src/main.ts, an ' +
+    'app module, controller and service, with a spec and an e2e spec. Then git init and install.',
+  arguments: [
+    {
+      name: 'name',
+      required: true,
+      description: 'Package name; @scope/name creates ./name with that package name',
+      complete: 'none',
+    },
+  ],
   options: {
-    directory: { type: 'string' },
-    'skip-install': { type: 'boolean', short: 's' },
-    'skip-git': { type: 'boolean', short: 'g' },
-    'package-manager': { type: 'string', short: 'p' },
-    'skip-tests': { type: 'boolean', short: 't' },
-    'dry-run': { type: 'boolean', short: 'd' },
+    directory: {
+      type: 'string',
+      valueName: 'dir',
+      description: 'Where to create it (default: ./<name>)',
+      complete: 'dir',
+    },
+    'skip-install': { type: 'boolean', short: 's', description: "Don't install dependencies" },
+    'skip-git': { type: 'boolean', short: 'g', description: "Don't run git init" },
+    'package-manager': {
+      type: 'string',
+      short: 'p',
+      valueName: 'pm',
+      description: 'Package manager to install with',
+      choices: PACKAGE_MANAGERS,
+      default: 'bun',
+    },
+    'skip-tests': { type: 'boolean', short: 't', description: 'No spec files' },
+    'dry-run': { type: 'boolean', short: 'd', description: 'Print the files; write nothing' },
   },
+  examples: [
+    { command: 'bunavel new shop', description: 'Scaffold, git init and bun install' },
+    {
+      command: 'bunavel new @acme/shop -p pnpm --skip-git',
+      description: 'A scoped package in ./shop, installed with pnpm, no git',
+    },
+  ],
   async run({ positionals, values, cwd }) {
     const raw = positionals[0];
-    if (!raw) throw new CliError('Missing name: bunavel new <name>');
+    if (!raw) throw new UsageError('Missing name: bunavel new <name>', usageHint(newCommand));
     // `new @acme/shop`: the package is @acme/shop, the folder ./shop.
     const scoped = /^(@[a-z0-9][a-z0-9._-]*)\/([^/]+)$/.exec(raw);
     const names = parseName(basename(scoped ? scoped[2]! : raw), { allowReserved: true });
     const packageName = scoped ? `${scoped[1]}/${names.kebab}` : names.kebab;
+    // parseArgs checked it against `choices`.
     const pm = ((values['package-manager'] as string | undefined) ?? 'bun') as PackageManager;
-    if (!PACKAGE_MANAGERS.includes(pm)) {
-      throw new CliError(
-        `--package-manager must be one of ${PACKAGE_MANAGERS.join(', ')} (got "${pm}").`,
-      );
-    }
     const dir = resolve(
       cwd,
       (values.directory as string | undefined) ?? (scoped ? scoped[2]! : raw),

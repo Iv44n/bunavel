@@ -48,7 +48,7 @@ export interface StartConfig {
   envFile?: string[];
 }
 
-/** Defaults for `bunavel generate`. Flags win, as in Nest. */
+/** Defaults for `bunavel generate`. Flags win. */
 export interface GenerateOptions {
   /** Write a `.spec.ts` next to each generated class. Default true. */
   spec?: boolean;

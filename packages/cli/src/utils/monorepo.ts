@@ -17,7 +17,7 @@ export async function defaultAppName(tree: Tree, root: string): Promise<string> 
 }
 
 /**
- * Converts a standard project to monorepo mode the way Nest does: the app moves to
+ * Converts a standard project to monorepo mode: the app moves to
  * `apps/<package name>` (src and test together, so relative imports keep working), gets its own
  * tsconfig.app.json, and becomes the default project. Returns the new config (not yet written).
  * A config already in monorepo mode is returned as is.

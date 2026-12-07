@@ -273,6 +273,6 @@ describe('generate', () => {
     expect((await g('service', 'x', '--path', '../../outside')).err).toContain(
       '--path must stay inside the workspace',
     );
-    expect((await g('service', 'x', '--bogus')).err).toContain("Unknown option '--bogus'");
+    expect((await g('service', 'x', '--bogus')).err).toContain('Unknown option --bogus.');
   });
 });

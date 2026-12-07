@@ -20,7 +20,7 @@ function modulesIn(tree: Tree, dir: string): string[] {
 }
 
 /**
- * The module a new class belongs to, Nest's way: the closest `*.module.ts` walking up from the
+ * The module a new class belongs to: the closest `*.module.ts` walking up from the
  * class's folder to the source root. When a folder has several, the one named after the folder
  * wins, then `app.module.ts`; otherwise it's ambiguous and nothing is edited.
  */

@@ -1,6 +1,7 @@
 import { BUILD_TARGET, BUILD_TARGET_EXAMPLES } from '../cli.constants';
 import type { BunavelConfig } from '../interfaces/config.interface';
 import { CliError } from '../utils/logger';
+import { suggestSimilar } from '../help/suggest';
 
 type Check = (value: unknown) => string | undefined;
 
@@ -65,27 +66,10 @@ const TOP: Record<string, Check> = {
   libraryScope: scope,
 };
 
-/** Closest key by edit distance, for "did you mean" hints. */
+/** A "did you mean" hint for an unknown key, or ''. */
 function suggest(key: string, keys: string[]): string {
-  const dist = (a: string, b: string) => {
-    const d = Array.from({ length: a.length + 1 }, (_, i) => [
-      i,
-      ...Array<number>(b.length).fill(0),
-    ]);
-    for (let j = 1; j <= b.length; j++) d[0]![j] = j;
-    for (let i = 1; i <= a.length; i++)
-      for (let j = 1; j <= b.length; j++)
-        d[i]![j] = Math.min(
-          d[i - 1]![j]! + 1,
-          d[i]![j - 1]! + 1,
-          d[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
-        );
-    return d[a.length]![b.length]!;
-  };
-  const best = keys
-    .map((k) => [k, dist(key.toLowerCase(), k.toLowerCase())] as const)
-    .sort((a, b) => a[1] - b[1])[0];
-  return best && best[1] <= 3 ? ` (did you mean "${best[0]}"?)` : '';
+  const [best] = suggestSimilar(key, keys);
+  return best ? ` (did you mean "${best}"?)` : '';
 }
 
 function checkShape(
@@ -117,7 +101,7 @@ function checkShape(
 /**
  * Checks a loaded config and throws one error listing every problem, each with its path:
  * `bunavel.config.ts: projects.api.type must be one of 'app', 'library' (got "service")`.
- * Normalizes Nest's `type: 'application'` to `'app'`.
+ * Normalizes `type: 'application'` to `'app'`.
  */
 export function validateConfig(raw: unknown, file: string): BunavelConfig {
   const issues: string[] = [];

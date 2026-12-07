@@ -28,7 +28,7 @@ export const register = (className: string, file: string, array: ModuleArray): R
   array,
 });
 
-/** A spec that only checks the class can be built, like Nest's generated `toBeDefined()` specs. */
+/** A spec that only checks the class can be built, with a `toBeDefined()` check. */
 export const definedSpec = (
   className: string,
   fileBase: string,

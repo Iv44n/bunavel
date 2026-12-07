@@ -1,35 +1,19 @@
 import { arch, platform, release } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { findConfigFile } from '../config/load-config';
 import type { Command } from '../interfaces/command.interface';
 import { c, log } from '../utils/logger';
-import { bunavelPackages, findPackage, readPackageJson } from '../utils/packages';
+import { bunavelPackages } from '../utils/packages';
+import { cliVersion } from '../utils/version';
+import { COMMAND_HEADERS } from './command.registry';
 
-/** The CLI's own package.json version. */
-export function cliVersion(): string {
-  return readPackageJson(join(import.meta.dir, '..', '..'))?.version ?? '0.0.0';
-}
-
-let frameworkOverride: string | undefined;
-
-/** Set by the `bunavel` package's bin, which knows its own version. */
-export function setFrameworkVersion(version: string | undefined): void {
-  frameworkOverride = version;
-}
-
-/**
- * The version of the `bunavel` package, which `new` writes into package.json: the one whose bin
- * is running, else the one this CLI resolves, else (the CLI on its own) the CLI's version.
- */
-export function frameworkVersion(): string {
-  return frameworkOverride ?? findPackage('bunavel', import.meta.dir)?.version ?? cliVersion();
-}
+export { cliVersion, frameworkVersion, setFrameworkVersion } from '../utils/version';
 
 export const infoCommand: Command = {
-  name: 'info',
-  aliases: ['i'],
-  summary: 'Show Bun, OS and bunavel package versions',
-  usage: 'bunavel info',
+  ...COMMAND_HEADERS.info,
+  description:
+    'Show the OS, the Bun version, the config file in use and the version of every bunavel ' +
+    'package the project resolves. Paste it into bug reports.',
   options: {},
   async run({ cwd }) {
     let config: string | undefined;

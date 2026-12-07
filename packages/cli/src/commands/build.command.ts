@@ -3,12 +3,22 @@ import { relative, resolve } from 'node:path';
 import { loadConfig } from '../config/load-config';
 import { requireEntry, resolveProject } from '../config/resolve-project';
 import type { Command } from '../interfaces/command.interface';
+import { COMMAND_HEADERS } from './command.registry';
 import type { BuildConfig, LoadedConfig } from '../interfaces/config.interface';
 import { copyAssets } from '../utils/assets';
 import { buildPlan } from '../utils/build-plan';
 import { c, CliError, log } from '../utils/logger';
 
 const SOURCEMAPS = ['none', 'linked', 'external', 'inline'] as const;
+
+/** `--target` values offered by completion (any target Bun accepts works). */
+const COMPLETION_TARGETS = [
+  'bun',
+  ...['linux-x64', 'linux-arm64', 'linux-x64-musl', 'linux-arm64-musl', 'darwin-x64'].map(
+    (t) => `bun-${t}`,
+  ),
+  ...['darwin-arm64', 'windows-x64', 'windows-arm64'].map((t) => `bun-${t}`),
+];
 
 const kb = (bytes: number) =>
   bytes >= 1024 * 1024
@@ -63,38 +73,77 @@ async function buildOne(
 }
 
 export const buildCommand: Command = {
-  name: 'build',
-  aliases: [],
-  summary: 'Bundle an app for production with Bun.build (or compile a single executable)',
-  usage: `bunavel build [project] [options]
-
-      --compile        Produce a single executable (Bun runtime included)
-      --minify         Minify (names are kept, for DI errors and decorator keys)
-      --sourcemap[=t]  none | linked (bare flag) | external | inline
-      --target <t>     bun (default), or with --compile a cross target: bun-linux-x64, bun-darwin-arm64...
-      --outdir <dir>   Output folder (default dist, or dist/apps/<project> in a monorepo)
-      --bytecode       Precompile to bytecode for faster startup (needs --compile)
-      --all            Build every app of a monorepo
-  -c, --config <f>     Config file`,
+  ...COMMAND_HEADERS.build,
+  description:
+    'Bundle an app with Bun.build (target bun, ESM) into dist/, or dist/apps/<project> in a ' +
+    'monorepo. --compile makes a single executable with the Bun runtime inside.',
+  arguments: [
+    {
+      name: 'project',
+      description: 'App to build, in a monorepo (default: defaultProject, or the only app)',
+      complete: 'app',
+    },
+  ],
   options: {
-    compile: { type: 'boolean' },
-    minify: { type: 'boolean' },
-    sourcemap: { type: 'string' },
-    target: { type: 'string' },
-    outdir: { type: 'string' },
-    bytecode: { type: 'boolean' },
-    all: { type: 'boolean' },
-    config: { type: 'string', short: 'c' },
+    compile: { type: 'boolean', description: 'Produce a single executable (Bun runtime included)' },
+    minify: {
+      type: 'boolean',
+      description: 'Minify (class names are kept, for DI errors and decorator keys)',
+    },
+    sourcemap: {
+      type: 'string',
+      valueName: 'type',
+      description:
+        'Source maps; a bare --sourcemap means linked. build.sourcemap in the config sets the default',
+      choices: SOURCEMAPS,
+      default: 'none',
+    },
+    target: {
+      type: 'string',
+      valueName: 'target',
+      description:
+        'bun, or with --compile a cross target: bun-<os>-<arch>[-baseline|-modern][-glibc|-musl]. ' +
+        'build.target in the config sets the default',
+      default: 'bun',
+      complete: COMPLETION_TARGETS,
+    },
+    outdir: {
+      type: 'string',
+      valueName: 'dir',
+      description:
+        'Output folder, relative to the current folder (default: dist, or dist/apps/<project> in a monorepo)',
+      complete: 'dir',
+    },
+    bytecode: {
+      type: 'boolean',
+      description: 'Precompile to bytecode for faster startup (needs --compile)',
+    },
+    all: { type: 'boolean', description: 'Build every app of a monorepo' },
+    config: {
+      type: 'string',
+      short: 'c',
+      valueName: 'file',
+      description: 'Config file (default: bunavel.config.ts or bunavel.json, searched upward)',
+      complete: 'file',
+    },
   },
+  examples: [
+    { command: 'bunavel build --minify', description: 'A minified bundle in dist/' },
+    {
+      command: 'bunavel build --compile --minify --bytecode',
+      description: 'The fastest-starting single executable',
+    },
+    {
+      command: 'bunavel build --compile --target bun-linux-x64-musl',
+      description: 'Cross-compile for Alpine Linux',
+    },
+    { command: 'bunavel build --all', description: 'Every app of a monorepo' },
+  ],
   bareValues: { sourcemap: { value: 'linked', next: /^(none|linked|external|inline)$/ } },
   async run({ positionals, values, cwd }) {
     const loaded = await loadConfig(cwd, values.config as string | undefined);
+    // parseArgs checked it against `choices`.
     const sourcemap = values.sourcemap as BuildConfig['sourcemap'] | undefined;
-    if (sourcemap !== undefined && !SOURCEMAPS.includes(sourcemap)) {
-      throw new CliError(
-        `--sourcemap must be one of ${SOURCEMAPS.join(', ')} (got "${sourcemap}").`,
-      );
-    }
     const flags: BuildConfig = {
       compile: values.compile as boolean | undefined,
       minify: values.minify as boolean | undefined,

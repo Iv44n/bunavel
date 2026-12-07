@@ -91,7 +91,7 @@ export const tsconfigJson = (include: string[], paths?: Record<string, string[]>
     include,
   });
 
-/** A project's own tsconfig for `tsc -p` (Nest's tsconfig.app.json / tsconfig.lib.json). */
+/** A project's own tsconfig for `tsc -p` (tsconfig.app.json / tsconfig.lib.json). */
 export const projectTsconfigJson = () =>
   json({ extends: '../../tsconfig.json', include: ['src', 'test'] });
 

@@ -9,10 +9,15 @@ import { setSink } from '../../packages/cli/src/utils/logger';
 export const REPO = join(import.meta.dir, '..', '..');
 export const BIN = join(REPO, 'packages', 'cli', 'src', 'bin.ts');
 
-export async function runCli(argv: string[], cwd: string) {
+/** Runs the CLI in-process. `columns` and `color` set the terminal the help is written for. */
+export async function runCli(
+  argv: string[],
+  cwd: string,
+  { columns, color = false }: { columns?: number; color?: boolean } = {},
+) {
   const out: string[] = [];
   const err: string[] = [];
-  const restore = setSink({ out: (t) => out.push(t), err: (t) => err.push(t), color: false });
+  const restore = setSink({ out: (t) => out.push(t), err: (t) => err.push(t), color, columns });
   try {
     const code = await main(argv, cwd);
     return { code, out: out.join('\n'), err: err.join('\n') };

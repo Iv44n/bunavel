@@ -1,4 +1,5 @@
-export { main, COMMANDS, type MainOptions } from './cli';
+export { main, type MainOptions } from './cli';
+export { COMMANDS } from './commands';
 export { defineConfig } from './config/define-config';
 export { loadConfig } from './config/load-config';
 export { resolveProject } from './config/resolve-project';
