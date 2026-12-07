@@ -1,25 +1,25 @@
-import { lstatSync, realpathSync } from 'node:fs';
-import type { BunHandler } from '../http/compiler/compiler.types';
-import type { HttpMethod } from '../http/interfaces/http-method.interface';
-import { Router, type Routes } from '../http/router/router';
+import { realpathSync } from 'node:fs';
+import type { Routes } from '../http/router/router';
 import type { DirWatcher } from '../http/static/dir-watcher';
 import {
+  dirDrifted,
   hasDrifted,
   MAX_NATIVE_FILES,
   MAX_SCANNED_DIRS,
   type NativeFile,
+  type ScannedDir,
   scanNativeFiles,
 } from '../http/static/native-files';
+import { dirSafe, fileState, runSliced } from '../http/static/native-guard';
 import type { StaticDef } from '../http/static/static.interface';
 import type { ApplicationConfig } from './application-config';
 import type { MiddlewareResolver } from './middleware-resolver';
+import { NativeRouteTable, type RouteTable } from './native-route-table';
 import { RebuildScheduler } from './rebuild-scheduler';
-
-type RouteTable<T> = Record<string, Partial<Record<HttpMethod, BunHandler | T>>>;
 
 /** Native routes across every directory, so many directories can't stall boot either. */
 export const MAX_NATIVE_TOTAL = 2048;
-/** Files the resync checks per event-loop turn, so it never blocks requests for long. */
+/** Checks the resync and the guard make per event-loop turn, so neither blocks requests for long. */
 const RESYNC_SLICE = 256;
 
 /**
@@ -30,12 +30,17 @@ const RESYNC_SLICE = 256;
  * and any request a native route doesn't match exactly, reaches the directory's JavaScript
  * handler. A directory is served natively only while its watcher works: changes rescan it
  * and hand Bun the new routes (`server.reload()`, see RebuildScheduler), and a directory
- * whose watcher can't start or breaks falls back to JavaScript, with a warning.
+ * whose watcher can't start or breaks falls back to JavaScript, with a warning. A frequent
+ * lstat check (`guard()`) drops a file's native route at once when it is no longer a regular
+ * file (e.g. swapped for a symlink) or its directory is no longer a real one, whether or not
+ * the watcher reported it; a size or mtime change only schedules a rebuild.
  */
 export class NativeStaticRoutes {
   private eligible: StaticDef[] = [];
   /** The directories served natively now (their watcher works), with their files. */
   private readonly files = new Map<StaticDef, NativeFile[]>();
+  /** The directories each scan read, so the resync sees files added without an event. */
+  private readonly dirs = new Map<StaticDef, ScannedDir[]>();
   /** Whether each directory's watcher worked at its last refresh. */
   private readonly watched = new Map<StaticDef, boolean>();
   private readonly dirty = new Set<StaticDef>();
@@ -45,17 +50,21 @@ export class NativeStaticRoutes {
   private readonly scheduler = new RebuildScheduler(
     () => this.rebuild(),
     () => this.resync(),
+    () => this.guard(),
   );
   private base: RouteTable<unknown> | undefined;
   private reload: ((routes: Routes) => void) | undefined;
-  private checking: ReturnType<typeof setImmediate> | undefined;
-  /** matchesPath() per file URL and method, for this compile's middleware. */
-  private readonly decisions = new Map<string, boolean>();
+  /** Cancels the resync's and the guard's passes in progress. */
+  private checking: (() => void) | undefined;
+  private guarding: (() => void) | undefined;
+  private readonly table: NativeRouteTable;
 
   constructor(
     private readonly config: ApplicationConfig,
     private readonly middleware: MiddlewareResolver,
-  ) {}
+  ) {
+    this.table = new NativeRouteTable(config, middleware, 4 * MAX_NATIVE_TOTAL);
+  }
 
   /**
    * Picks the directories that may have native files (after the middleware is collected);
@@ -63,7 +72,7 @@ export class NativeStaticRoutes {
    * opt out of it qualify then.
    */
   compile(): void {
-    this.decisions.clear();
+    this.table.reset();
     this.eligible = this.config.statics.filter(
       (def) => def.native && !(def.middleware && this.middleware.hasGlobal),
     );
@@ -111,8 +120,9 @@ export class NativeStaticRoutes {
 
   close(): void {
     this.scheduler.close();
-    clearImmediate(this.checking);
-    this.checking = undefined;
+    this.checking?.();
+    this.guarding?.();
+    this.checking = this.guarding = undefined;
     for (const off of this.unsubscribe.splice(0)) off();
     this.watchers.clear();
     this.reload = undefined;
@@ -134,6 +144,7 @@ export class NativeStaticRoutes {
     this.watched.set(def, watcher.active);
     if (!watcher.active && watcher.failure !== undefined) {
       this.files.delete(def);
+      this.dirs.delete(def);
       if (!this.warned.has(def)) {
         this.warned.add(def);
         console.warn(
@@ -159,29 +170,76 @@ export class NativeStaticRoutes {
 
   /**
    * The backstop for lost events: a watcher that started or stopped since the last refresh,
-   * or a registered file that drifted, schedules a rebuild. Files are checked a slice per
-   * event-loop turn.
+   * a registered file that drifted, or a scanned directory whose entries changed (a file
+   * added while events were lost, e.g. just after the watch started) schedules a rebuild.
+   * These are checked a slice per event-loop turn.
    */
   private resync(): void {
     if (this.checking !== undefined) return;
-    const queue: Array<[StaticDef, NativeFile]> = [];
+    const tasks: Array<() => void> = [];
+    const check = (def: StaticDef, drifted: () => boolean) => () => {
+      if (this.dirty.has(def) || !drifted()) return;
+      this.dirty.add(def);
+      this.scheduler.schedule();
+    };
     for (const def of this.eligible) {
       if (this.ensure(def).active !== this.watched.get(def)) this.dirty.add(def);
-      else for (const f of this.files.get(def) ?? []) queue.push([def, f]);
+      else {
+        for (const f of this.files.get(def) ?? []) tasks.push(check(def, () => hasDrifted(f)));
+        for (const d of this.dirs.get(def) ?? []) tasks.push(check(def, () => dirDrifted(d)));
+      }
     }
     if (this.dirty.size > 0) this.scheduler.schedule();
-    let i = 0;
-    const step = () => {
-      this.checking = undefined;
-      for (const end = Math.min(i + RESYNC_SLICE, queue.length); i < end; i++) {
-        const [def, f] = queue[i]!;
-        if (this.dirty.has(def) || !hasDrifted(f)) continue;
-        this.dirty.add(def);
-        this.scheduler.schedule();
-      }
-      if (i < queue.length) this.checking = setImmediate(step);
+    this.checking = runSliced(tasks, RESYNC_SLICE, () => (this.checking = undefined));
+  }
+
+  /**
+   * Every guardMs, by lstat, a slice per event-loop turn: a native file that is no longer a
+   * regular file, or lies under a directory that is gone or became a symlink, loses its route
+   * at once (the JavaScript path, which checks every request, serves it). A file whose size or
+   * mtime moved is still safe to serve: it only marks the directory for the scheduled rebuild.
+   */
+  private guard(): void {
+    if (this.guarding !== undefined) return;
+    // By path, not object: a rebuild during the pass replaces the NativeFile objects.
+    const unsafe = new Map<StaticDef, { files: Set<string>; dirs: string[] }>();
+    const mark = (def: StaticDef) => {
+      let hit = unsafe.get(def);
+      if (!hit) unsafe.set(def, (hit = { files: new Set(), dirs: [] }));
+      return hit;
     };
-    step();
+    const tasks: Array<() => void> = [];
+    for (const def of this.eligible) {
+      for (const [i, d] of (this.dirs.get(def) ?? []).entries())
+        tasks.push(() => void (dirSafe(d, i === 0) || mark(def).dirs.push(`${d.path}/`)));
+      for (const f of this.files.get(def) ?? []) {
+        tasks.push(() => {
+          const state = fileState(f);
+          if (state === 'unsafe') mark(def).files.add(f.file);
+          else if (state === 'changed' && !this.dirty.has(def)) {
+            this.dirty.add(def);
+            this.scheduler.schedule();
+          }
+        });
+      }
+    }
+    this.guarding = runSliced(tasks, RESYNC_SLICE, () => {
+      this.guarding = undefined;
+      let dropped = false;
+      for (const [def, hit] of unsafe) {
+        const files = this.files.get(def) ?? [];
+        const kept = files.filter(
+          (f) => !hit.files.has(f.file) && !hit.dirs.some((dir) => `${f.file}/`.startsWith(dir)),
+        );
+        if (kept.length === files.length) continue;
+        this.files.set(def, kept);
+        this.dirty.add(def);
+        dropped = true;
+      }
+      if (!dropped) return;
+      this.reload?.(this.build() as Routes);
+      this.scheduler.schedule();
+    });
   }
 
   /** Rescans one directory within its share of the limits; true when a limit cut it short. */
@@ -189,95 +247,16 @@ export class NativeStaticRoutes {
     let others = 0;
     for (const [d, list] of this.files) if (d !== def) others += list.length;
     const maxFiles = Math.min(MAX_NATIVE_FILES, Math.max(0, MAX_NATIVE_TOTAL - others));
-    const { files, truncated } = scanNativeFiles(def, { maxFiles, maxDirs: MAX_SCANNED_DIRS });
+    const { files, dirs, truncated } = scanNativeFiles(def, {
+      maxFiles,
+      maxDirs: MAX_SCANNED_DIRS,
+    });
     this.files.set(def, files);
+    this.dirs.set(def, dirs);
     return truncated;
   }
 
-  /**
-   * The base table with a Response per native file and method, skipping a method where
-   * middleware would run on the file's URL, or another route would answer it first: an
-   * exact or ':param' route, a longer wildcard, another directory's prefix, a HEAD-only
-   * route. (Root files only ever answer what no route matches.)
-   */
   private build(): RouteTable<unknown> {
-    const routes = this.base ?? {};
-    const out: RouteTable<unknown> = { ...routes };
-    const router = new Router(routes as Routes);
-    const claimed = new Set<string>();
-    const shadows = this.rootShadows();
-    for (const def of this.eligible) {
-      const own = def.key === undefined ? undefined : routes[def.key];
-      const earlier = shadows.get(def);
-      if (earlier === null) continue;
-      for (const { url, file, headers } of this.files.get(def) ?? []) {
-        if (claimed.has(url)) continue;
-        if (earlier !== undefined && earlier.some((d) => existsIn(d, file.slice(def.dir.length))))
-          continue;
-        // Requests reach this directory: no other route answers them first.
-        const routed = (method: 'GET' | 'HEAD') => {
-          const match = router.match(method, url);
-          return !match || (own !== undefined && match.handler === own[method]);
-        };
-        const reachGet = routed('GET');
-        const reachHead = routed('HEAD');
-        if (!reachGet && !reachHead) continue;
-        // The first directory a URL reaches answers it, natively or (under middleware) not.
-        claimed.add(url);
-        const get = reachGet && !this.covered('GET', url, def.middleware);
-        const head = reachHead && !this.covered('HEAD', url, def.middleware);
-        if (!get && !head) continue;
-        // Bun answers HEAD with the GET route when there's no HEAD one: keep HEAD in JavaScript.
-        const headInJs = get && !head ? (routes[url]?.HEAD ?? own?.HEAD) : undefined;
-        if (get && !head && headInJs === undefined) continue;
-        const res = new Response(Bun.file(file), { headers });
-        out[url] = {
-          ...routes[url],
-          ...(get && { GET: res }),
-          ...(head ? { HEAD: res } : headInJs !== undefined ? { HEAD: headInJs } : {}),
-        };
-      }
-    }
-    return out;
-  }
-
-  /**
-   * Root directories are tried in order, so a root directory's file may only go native
-   * where no earlier root directory could answer: for each root directory, the earlier
-   * ones (whose entries must be checked per file), or null when an earlier one isn't
-   * served natively (not eligible, or its watcher failed), so its contents aren't followed.
-   */
-  private rootShadows(): Map<StaticDef, StaticDef[] | null> {
-    const out = new Map<StaticDef, StaticDef[] | null>();
-    const before: StaticDef[] = [];
-    let blocked = false;
-    for (const def of this.config.statics) {
-      if (def.key !== undefined) continue;
-      if (blocked) out.set(def, null);
-      else if (before.length > 0) out.set(def, [...before]);
-      if (!this.files.has(def)) blocked = true;
-      before.push(def);
-    }
-    return out;
-  }
-
-  /** Whether middleware would run on this file (memoized: the plan is fixed after compile()). */
-  private covered(method: 'GET' | 'HEAD', url: string, all: boolean): boolean {
-    const key = `${all ? 'a' : 'p'}${method[0]}${url}`;
-    let hit = this.decisions.get(key);
-    if (hit === undefined) {
-      if (this.decisions.size >= 4 * MAX_NATIVE_TOTAL) this.decisions.clear();
-      this.decisions.set(key, (hit = this.middleware.matchesPath(method, url, all)));
-    }
-    return hit;
-  }
-}
-
-/** Whether `dir` holds an entry (of any kind) at `rel`. */
-function existsIn(def: StaticDef, rel: string): boolean {
-  try {
-    return lstatSync(def.dir + rel, { throwIfNoEntry: false }) !== undefined;
-  } catch {
-    return false; // ENOTDIR: a file where a folder would be
+    return this.table.build(this.base ?? {}, this.eligible, this.files);
   }
 }

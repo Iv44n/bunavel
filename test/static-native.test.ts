@@ -2,7 +2,11 @@ import { describe, expect, test } from 'bun:test';
 import { unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Bunavel, Controller, Get, Module, type MiddlewareConsumer } from 'bunavel';
-import { scanNativeFiles, urlSegment } from '../packages/http/src/http/static/native-files';
+import {
+  dirDrifted,
+  scanNativeFiles,
+  urlSegment,
+} from '../packages/http/src/http/static/native-files';
 import { staticDef } from '../packages/http/src/http/static/static-def';
 import { Empty, fixture, jsCalls, live, raw } from './fixtures/static-files';
 import { listenLocal } from './fixtures/listen';
@@ -172,6 +176,27 @@ describe('native static files (the fast path)', () => {
     } finally {
       await app.close();
     }
+  });
+
+  test('dirDrifted: an added entry drifts; a recent mtime counts once; a future one never', () => {
+    const pub = fixture();
+    const def = staticDef(pub);
+    const age = (s: number) => {
+      for (const d of scanNativeFiles(def).dirs) utimesSync(d.path, s, s);
+    };
+    const now = Date.now() / 1000;
+    // Just made: the mtime is too recent to trust on a coarse clock.
+    expect(scanNativeFiles(def).dirs.every((d) => dirDrifted(d))).toBe(true);
+
+    age(now - 60);
+    const aged = scanNativeFiles(def).dirs;
+    expect(aged.some((d) => dirDrifted(d))).toBe(false);
+    writeFileSync(join(pub, 'docs', 'new.txt'), 'new');
+    expect(aged.filter((d) => dirDrifted(d)).map((d) => d.path)).toEqual([join(pub, 'docs')]);
+
+    // Clock skew: an mtime ahead of the scan isn't "recent", so it doesn't drift forever.
+    age(now + 3600);
+    expect(scanNativeFiles(def).dirs.some((d) => dirDrifted(d))).toBe(false);
   });
 
   test('scanNativeFiles: breadth first, bounded, no dotfiles, symlinks, wildcards or backslashes', () => {

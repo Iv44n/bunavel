@@ -7,13 +7,15 @@ import {
   REBUILD_TIMING,
   RebuildScheduler,
 } from '../packages/http/src/application/rebuild-scheduler';
-import { DirWatcher } from '../packages/http/src/http/static/dir-watcher';
+import { DirWatcher, WATCH_TIMING } from '../packages/http/src/http/static/dir-watcher';
 import { eventually, fixture, jsCalls, live } from './fixtures/static-files';
 
 const timing = { ...REBUILD_TIMING };
+const watchTiming = { ...WATCH_TIMING };
 const restore: Array<() => void> = [];
 afterEach(() => {
   Object.assign(REBUILD_TIMING, timing);
+  Object.assign(WATCH_TIMING, watchTiming);
   for (const fn of restore.splice(0)) fn();
 });
 
@@ -183,6 +185,93 @@ describe('the resync backstop', () => {
           200,
         );
         expect((await at('/static/logo@2x.png')).status).toBe(404);
+      }, 1500);
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('a watch that just started rescans once, for changes made before it reports events', async () => {
+    stubWatch(deaf); // every event lost; the periodic resync stays at its default 30 s
+    const pub = fixture();
+    const { app, at } = await live(pub);
+    try {
+      writeFileSync(join(pub, 'early.txt'), 'early');
+      await eventually(async () =>
+        expect(await jsCalls(async () => void (await at('/static/early.txt')).text())).toBe(0),
+      );
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('a file swapped for a symlink loses its native route within the guard interval', async () => {
+    stubWatch(deaf); // no event, no settle rescan, no resync: only the guard can see it
+    WATCH_TIMING.settleMs = 60_000;
+    const pub = fixture();
+    const { app, at } = await live(pub);
+    try {
+      expect(await (await at('/static/logo@2x.png')).text()).toBe('png');
+      swapForSecret(pub, 'logo@2x.png');
+      // Within eventually()'s 3 s: the guard runs every second; nothing else would for 30 s.
+      await eventually(async () => {
+        const res = await at('/static/logo@2x.png');
+        expect(res.status).toBe(404);
+        expect(await res.text()).not.toContain('secret');
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('the guard keeps running: a swap after its first ticks is caught too', async () => {
+    stubWatch(deaf);
+    WATCH_TIMING.settleMs = 60_000;
+    const pub = fixture(); // a small table: each pass fits in one slice
+    const { app, at } = await live(pub);
+    try {
+      await Bun.sleep(REBUILD_TIMING.guardMs * 1.5);
+      swapForSecret(pub, 'logo@2x.png');
+      await eventually(async () => {
+        const res = await at('/static/logo@2x.png');
+        expect(res.status).toBe(404);
+        expect(await res.text()).not.toContain('secret');
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('the resync keeps running: a change after its first ticks is caught too', async () => {
+    REBUILD_TIMING.resyncMs = 100;
+    REBUILD_TIMING.guardMs = 60_000;
+    stubWatch(deaf);
+    WATCH_TIMING.settleMs = 60_000;
+    const pub = fixture();
+    const { app, at } = await live(pub);
+    try {
+      await Bun.sleep(350); // a few resyncs have run
+      writeFileSync(join(pub, 'added.txt'), 'added');
+      await eventually(async () => {
+        expect(await jsCalls(async () => void (await at('/static/added.txt')).text())).toBe(0);
+      }, 1500);
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('catches files added whose events were lost', async () => {
+    // As when a file lands just after the watch starts, before the OS reports events.
+    REBUILD_TIMING.resyncMs = 100;
+    stubWatch(deaf);
+    const pub = fixture();
+    const { app, at } = await live(pub);
+    try {
+      writeFileSync(join(pub, 'added.txt'), 'added');
+      writeFileSync(join(pub, 'docs', 'added.txt'), 'nested');
+      await eventually(async () => {
+        expect(await jsCalls(async () => void (await at('/static/added.txt')).text())).toBe(0);
+        expect(await jsCalls(async () => void (await at('/static/docs/added.txt')).text())).toBe(0);
       }, 1500);
     } finally {
       await app.close();

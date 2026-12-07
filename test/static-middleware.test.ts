@@ -11,7 +11,7 @@ import {
   type MiddlewareConsumer,
   type MiddlewareFunction,
 } from 'bunavel';
-import { eventually, fixture, jsCalls } from './fixtures/static-files';
+import { eventually, fixture, jsCalls, watching } from './fixtures/static-files';
 import { listenLocal } from './fixtures/listen';
 
 /** Middleware that refuses the request, so a test sees whether it ran. */
@@ -179,6 +179,7 @@ describe('middleware is decided per file', () => {
       },
     );
     try {
+      await watching(pub, at);
       writeFileSync(join(pub, 'private', 'later.txt'), 'later');
       writeFileSync(join(pub, 'later.txt'), 'later');
       await eventually(async () =>

@@ -11,6 +11,13 @@ export const REBUILD_TIMING = {
   maxSpacingMs: 2000,
   /** The backstop for lost events: how often the registered files are checked against the disk. */
   resyncMs: 30_000,
+  /**
+   * How often the registered files and directories are lstat'ed: a file swapped for a symlink
+   * (no longer a regular file), or under a directory that is gone or became a symlink, loses
+   * its native route at once, without waiting for the watcher. A size or mtime change only
+   * schedules a rebuild.
+   */
+  guardMs: 1000,
 };
 
 /**
@@ -19,19 +26,22 @@ export const REBUILD_TIMING = {
  * millisecond can't starve it). Rebuilds start no sooner than `rateFactor` times the last
  * one's duration apart (capped at `maxSpacingMs`), so a large directory under churn doesn't
  * spend all its time rescanning; a change during a rebuild schedules one more after it.
- * Every `resyncMs`, `resync` checks the disk for drift a lost event hid (and calls schedule()
- * if it finds any). Timers are unref'd.
+ * Every `guardMs`, `guard` runs a quick check of the native files; every `resyncMs`, `resync`
+ * checks the disk for drift a lost event hid (and calls schedule() if it finds any). Timers
+ * are unref'd.
  * @internal
  */
 export class RebuildScheduler {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private interval: ReturnType<typeof setInterval> | undefined;
+  private guardInterval: ReturnType<typeof setInterval> | undefined;
   private lastStart = Number.NEGATIVE_INFINITY;
   private lastDuration = 0;
 
   constructor(
     private readonly rebuild: () => void,
     private readonly resync: () => void,
+    private readonly guard: () => void = () => {},
   ) {}
 
   /** A change happened: rebuild soon, unless a rebuild is already pending. */
@@ -44,18 +54,22 @@ export class RebuildScheduler {
     this.timer.unref();
   }
 
-  /** Starts the periodic check against the disk (once). */
+  /** Starts the checks against the disk (once): the guard every `guardMs`, the resync every `resyncMs`. */
   startResync(): void {
     if (this.interval !== undefined) return;
     this.interval = setInterval(() => this.resync(), REBUILD_TIMING.resyncMs);
     this.interval.unref();
+    this.guardInterval = setInterval(() => this.guard(), REBUILD_TIMING.guardMs);
+    this.guardInterval.unref();
   }
 
   close(): void {
     clearTimeout(this.timer);
     clearInterval(this.interval);
+    clearInterval(this.guardInterval);
     this.timer = undefined;
     this.interval = undefined;
+    this.guardInterval = undefined;
   }
 
   private run(): void {

@@ -5,13 +5,22 @@ import { basename, dirname } from 'node:path';
 export const WATCH_RETRY_MS = 5000;
 
 /**
+ * Mutable only so tests can shorten it. fs.watch() reports nothing until the OS event stream
+ * is up (on macOS, FSEvents starts asynchronously), so a change made just after a tree watch
+ * starts can be lost: `settleMs` after each start, listeners are told of a change anyway.
+ * @internal
+ */
+export const WATCH_TIMING = { settleMs: 1000 };
+
+/**
  * Change notifications for one useStaticAssets() directory: a recursive fs.watch() on its
  * resolved root, plus a watch on the configured path's parent, which sees the path itself
  * being replaced (an atomic symlink deploy: `ln -sfn release-2 public`). Listeners are told
  * of every change, of the root moving, and of the watcher failing (after which `active` is
  * false, `failure` says why, and callers must not trust what they cached). A watch that
- * can't start (out of inotify watches) is retried at most every WATCH_RETRY_MS. Watchers
- * are unref'd.
+ * can't start (out of inotify watches) is retried at most every WATCH_RETRY_MS. Each start
+ * is followed by one change notice after WATCH_TIMING.settleMs, for what happened before the
+ * watch was reporting. Watchers and timers are unref'd.
  * @internal
  */
 export class DirWatcher {
@@ -21,6 +30,7 @@ export class DirWatcher {
   private failedAt = Number.NEGATIVE_INFINITY;
   private reason: string | undefined;
   private readonly listeners = new Set<() => void>();
+  private settle: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
 
   constructor(private readonly dir: string) {}
@@ -66,6 +76,12 @@ export class DirWatcher {
       tree.unref();
       this.tree = tree;
       this.reason = undefined;
+      clearTimeout(this.settle);
+      this.settle = setTimeout(() => {
+        this.settle = undefined;
+        if (this.tree === tree) this.emit();
+      }, WATCH_TIMING.settleMs);
+      this.settle.unref();
     } catch (error) {
       // Gone (the parent watch reports its return) or no watcher (out of inotify watches).
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.failed(error);
@@ -109,6 +125,8 @@ export class DirWatcher {
   }
 
   private stop(): void {
+    clearTimeout(this.settle);
+    this.settle = undefined;
     const tree = this.tree;
     this.tree = undefined;
     tree?.close();

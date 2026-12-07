@@ -1,4 +1,4 @@
-import { spyOn } from 'bun:test';
+import { expect, spyOn } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,6 +64,27 @@ export async function eventually(check: () => Promise<void>, timeout = 3000): Pr
       if (Date.now() > until) throw error;
       await Bun.sleep(25);
     }
+  }
+}
+
+/**
+ * Resolves once the watcher on `pub` (served under `prefix`) reports changes. fs.watch() can
+ * miss changes made just after it starts (macOS reports nothing until its event stream is up),
+ * so a test that needs a change to be seen waits for this first. A probe file served natively
+ * takes a change and the rebuild after it; the first round may be the one rescan made after a
+ * watch starts, so a second probe, written only after that, must come through an event.
+ */
+export async function watching(
+  pub: string,
+  at: (path: string) => Promise<Response>,
+  prefix = '/static',
+): Promise<void> {
+  for (const name of ['watch-probe-1.txt', 'watch-probe-2.txt']) {
+    let n = 0;
+    await eventually(async () => {
+      writeFileSync(join(pub, name), String(++n));
+      expect(await jsCalls(async () => void (await at(`${prefix}/${name}`)).text())).toBe(0);
+    });
   }
 }
 

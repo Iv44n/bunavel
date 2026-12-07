@@ -12,8 +12,11 @@ export interface StaticAssetsOptions {
    * would run on the file's URL (see `middleware`), and never shadows a route. Symlinks and
    * files past the limits are served from JavaScript.
    *
-   * Use `false` for a directory that untrusted parties can write to: between a change and
-   * the rebuild, Bun follows the old route's path, which a swapped-in symlink could redirect.
+   * Use `false` for a directory that untrusted parties can write to. Native serving checks
+   * the disk in the background, not per request: between a change and the rebuild (about
+   * 50 ms with a working watcher; up to a second, from a check every second, when its event
+   * is lost), Bun follows the old route's path, which a swapped-in symlink could redirect.
+   * The JavaScript path checks every request.
    */
   native?: boolean;
   /**

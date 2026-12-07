@@ -26,6 +26,39 @@ export function hasDrifted(f: NativeFile): boolean {
   }
 }
 
+/**
+ * A directory a scan read, with its mtime then. Adding, removing or renaming an entry changes
+ * a directory's mtime, so a later mtime means the scan's listing may be out of date.
+ */
+export interface ScannedDir {
+  /** Under the configured directory, not resolved (the first one is the directory itself). */
+  path: string;
+  /** Where `path` resolved at the scan. */
+  real: string;
+  mtimeMs: number | undefined;
+  /** When it was read (Date.now()), to compare with `mtimeMs`. */
+  scannedAt: number;
+}
+
+/**
+ * An mtime this close to the scan may hide a change made in the same tick of a coarse clock
+ * (some filesystems keep 1 s or 2 s mtimes), so such a directory counts as changed once.
+ */
+const COARSE_MTIME_MS = 2000;
+
+/** Whether a scanned directory's entries may have changed since (its mtime moved, or it's gone). */
+export function dirDrifted(d: ScannedDir): boolean {
+  // A slightly negative age is the same instant (Date.now() drops the fraction mtimeMs keeps);
+  // an mtime further ahead (clock skew) isn't "recent": it would count as changed every time.
+  const age = d.mtimeMs === undefined ? -Infinity : d.scannedAt - d.mtimeMs;
+  if (age > -1000 && age < COARSE_MTIME_MS) return true;
+  try {
+    return statSync(d.path, { throwIfNoEntry: false })?.mtimeMs !== d.mtimeMs;
+  } catch {
+    return true;
+  }
+}
+
 /** Limits on one scan: files registered, and directories read to find them. */
 export interface ScanLimits {
   maxFiles: number;
@@ -76,19 +109,21 @@ function nativeHeaders(name: string, size: number, mtimeMs: number, type: string
  * name order, each with its URL and headers: dotfiles and dot-directories are skipped, as
  * are symlinks (served from JavaScript, which checks them per lookup) and names with '*'
  * (a Bun wildcard) or '\\'. A directory holding index.html also answers at `dir/`.
- * `truncated` says a limit cut the scan short.
+ * `dirs` are the directories read, for spotting entries added later; `truncated` says a
+ * limit cut the scan short.
  * @internal
  */
 export function scanNativeFiles(
   def: StaticDef,
   limits: ScanLimits = { maxFiles: MAX_NATIVE_FILES, maxDirs: MAX_SCANNED_DIRS },
-): { files: NativeFile[]; truncated: boolean } {
+): { files: NativeFile[]; dirs: ScannedDir[]; truncated: boolean } {
   const files: NativeFile[] = [];
+  const dirs: ScannedDir[] = [];
   let root: string;
   try {
     root = realpathSync(def.dir);
   } catch {
-    return { files, truncated: false };
+    return { files, dirs, truncated: false };
   }
   const queue: Array<{ dir: string; real: string; url: string }> = [
     { dir: def.dir, real: root, url: def.prefix },
@@ -106,6 +141,9 @@ export function scanNativeFiles(
     const { dir, real, url } = queue[i]!;
     let entries: Dirent[];
     try {
+      // Before reading: an entry added in between moves the mtime past this one.
+      const mtimeMs = statSync(dir, { throwIfNoEntry: false })?.mtimeMs;
+      dirs.push({ path: dir, real, mtimeMs, scannedAt: Date.now() });
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
       continue;
@@ -136,5 +174,5 @@ export function scanNativeFiles(
       if (name === 'index.html') add({ url: `${url}/`, ...file });
     }
   }
-  return { files, truncated };
+  return { files, dirs, truncated };
 }
