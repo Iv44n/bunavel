@@ -16,7 +16,7 @@ import {
   TCP_DEFAULT_PORT,
 } from '../../microservices.constants';
 import { withTimeout } from '../../utils/with-timeout';
-import { encodeFrame, FrameDecoder, FrameError } from './frame-decoder';
+import { FrameDecoder, FrameError } from './frame-decoder';
 import { SocketWriter } from './socket-writer';
 
 interface Connection {
@@ -56,16 +56,16 @@ export class TcpClientTransport implements ClientTransport {
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
     // Encoded first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
-    const frame = encodeFrame(packet);
+    const json = JSON.stringify(packet);
     this.routes.set(packet.id, handler);
     if (this.conn) {
-      this.conn.writer.write(frame);
+      this.conn.writer.writeFrame(json);
       return;
     }
     this.connection().then(
       (conn) => {
         // Not timed out or cancelled while connecting.
-        if (this.routes.has(packet.id)) conn.writer.write(frame);
+        if (this.routes.has(packet.id)) conn.writer.writeFrame(json);
       },
       (error: unknown) => {
         if (this.routes.delete(packet.id)) handler.fail(error as Error);
@@ -79,9 +79,9 @@ export class TcpClientTransport implements ClientTransport {
 
   /** Resolves once the event is handed to the socket; rejects if the connection drops first. */
   async emit(packet: OutgoingEvent): Promise<void> {
-    const frame = encodeFrame(packet);
+    const json = JSON.stringify(packet);
     const conn = await this.connection();
-    if (!conn.writer.write(frame))
+    if (!conn.writer.writeFrame(json))
       throw new RpcConnectionError('Connection closed before the event was sent');
     try {
       await conn.writer.flushed();

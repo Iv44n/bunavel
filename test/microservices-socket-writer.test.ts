@@ -4,10 +4,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import type { Socket } from 'bun';
 import { Controller, Module } from 'bunavel';
 import { encodeFrame, MessagePattern } from 'bunavel/microservices';
-import {
-  SocketWriter,
-  utf8Remainder,
-} from '../packages/microservices/src/transports/tcp/socket-writer';
+import { SocketWriter } from '../packages/microservices/src/transports/tcp/socket-writer';
+import { utf8Remainder } from '../packages/microservices/src/transports/tcp/utf8-remainder';
 import { closeAll, startTcp, tcpClient, until } from './fixtures/microservices-helpers';
 
 afterEach(closeAll);

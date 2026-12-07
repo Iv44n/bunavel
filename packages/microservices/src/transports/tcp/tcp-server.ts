@@ -199,7 +199,7 @@ export class TcpServerTransport implements ServerTransport {
               const json = serializeReply(packet);
               // A stream's items (all but its last packet) are joined into fewer writes.
               const more = packet.isDisposed !== true;
-              if (!writer.write(`${json.length}#${json}`, more)) throw new ReplyClosedError();
+              if (!writer.writeFrame(json, more)) throw new ReplyClosedError();
               if (!writer.backlogged) return;
               watchStall(socket);
               return writer.writable();

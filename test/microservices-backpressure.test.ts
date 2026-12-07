@@ -10,10 +10,8 @@ import {
   RpcConnectionError,
   Transport,
 } from 'bunavel/microservices';
-import {
-  SocketWriter,
-  WriterClosedError,
-} from '../packages/microservices/src/transports/tcp/socket-writer';
+import { SocketWriter } from '../packages/microservices/src/transports/tcp/socket-writer';
+import { WriterClosedError } from '../packages/microservices/src/transports/tcp/writer-closed.error';
 import {
   captureLogs,
   closeAll,
