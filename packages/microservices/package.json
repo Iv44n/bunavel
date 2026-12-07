@@ -1,7 +1,7 @@
 {
   "name": "@bunavel/microservices",
   "version": "0.0.1",
-  "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP (Bun.listen/Bun.connect) and Redis pub/sub (Bun's Redis client), wire-compatible with Nest.",
+  "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP, Redis, NATS and RabbitMQ, wire-compatible with Nest, plus an in-process transport.",
   "license": "MIT",
   "type": "module",
   "exports": {
