@@ -32,6 +32,7 @@ import {
   type TypedQueue,
 } from 'bunavel/queue';
 import { z } from 'zod';
+import { redisProxy } from './fixtures/redis-proxy';
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
 if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
@@ -1045,19 +1046,24 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     await until(() =>
       warnings.some((w) => w.includes('No handler for job "b"') && w.includes('putting it back')),
     );
-    expect(await queue.getJobState(job.id!)).toBe('delayed');
-    await boot(New);
-    await until(async () => (await queue.getJobState(job.id!)) === 'completed', 15_000);
+    // The warning comes just before the move, and the old worker takes the job again when it is due.
+    await until(async () => (await queue.getJobState(job.id!)) === 'delayed');
+    const fresh = await boot(New);
+    // Both versions are up, as in a deploy; then the old one stops, so the hand-over does not
+    // depend on which worker wins the put-back job (each loss doubles the next delay).
+    await old.close();
+    const queue2 = fresh.get(queueToken('shared'));
+    await until(async () => (await queue2.getJobState(job.id!)) === 'completed', 15_000);
     expect(runs).toContain('new:b:1');
-    const done = (await queue.getJob(job.id!))!;
+    const done = (await queue2.getJob(job.id!))!;
     // Put-backs restart the job without counting attempts: only the run that completed counts.
     expect(done.attemptsMade).toBe(1);
     expect(done.attemptsStarted).toBeGreaterThanOrEqual(2);
 
     // Invalid data for a known name still fails at once (on the new worker).
-    const bad = await queue.add('b', { n: 'x' }, { attempts: 3 });
-    await until(async () => (await queue.getJobState(bad.id!)) === 'failed');
-    expect((await queue.getJob(bad.id!))!.attemptsMade).toBe(1);
+    const bad = await queue2.add('b', { n: 'x' } as never, { attempts: 3 });
+    await until(async () => (await queue2.getJobState(bad.id!)) === 'failed');
+    expect((await queue2.getJob(bad.id!))!.attemptsMade).toBe(1);
 
     // No worker knows "lonely": failed after `retries` put-backs.
     @Processor('orphans')
@@ -1546,6 +1552,9 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
   }, 15_000);
 
   test('connections: a full app opens 8 and closes them all', async () => {
+    // Counted through a proxy: the Redis is shared, so a server-wide CLIENT LIST also counts
+    // other tests' connections (still closing, or from another file running alongside).
+    const px = redisProxy(REDIS_URL!);
     @Processor('conn')
     class Consumer {
       process() {}
@@ -1561,29 +1570,26 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     }
     @Module({
       imports: [
-        QueueModule.forRoot({ connection: REDIS_URL, prefix: prefix() }),
+        QueueModule.forRoot({ connection: px.url, prefix: prefix() }),
         QueueModule.registerQueue({ name: 'conn' }),
         QueueModule.registerFlowProducer({ name: 'flows' }),
       ],
       providers: [Consumer, Listener, Jobs],
     })
     class M {}
-    const admin = new RedisClient(REDIS_URL!);
-    const count = async () =>
-      ((await admin.send('CLIENT', ['LIST', 'TYPE', 'normal'])) as string).trim().split('\n')
-        .length - 1; // minus the admin connection
-    await Bun.sleep(300);
-    const before = await count();
-    const app = await boot(M);
-    await app.get(flowProducerToken('flows')).add({ name: 'x', queueName: 'conn' });
-    await Bun.sleep(500);
-    // Queue 1, flow producer 1, worker 2 (BullMQ adds a blocking one), QueueEvents 1,
-    // @Scheduled queue 1 and its worker 2.
-    expect((await count()) - before).toBe(8);
-    await app.close();
-    await Bun.sleep(300);
-    expect(await count()).toBe(before);
-    admin.close();
+    try {
+      const app = await boot(M);
+      await app.get(flowProducerToken('flows')).add({ name: 'x', queueName: 'conn' });
+      // Queue 1, flow producer 1, worker 2 (BullMQ adds a blocking one), QueueEvents 1,
+      // @Scheduled queue 1 and its worker 2.
+      await until(() => px.connections >= 8);
+      await Bun.sleep(300); // and no more open later
+      expect(px.connections).toBe(8);
+      await app.close();
+      await until(() => px.connections === 0);
+    } finally {
+      px.stop();
+    }
   });
 
   test('workers resume after their connections are killed; jobs in flight are retried (at-least-once)', async () => {
@@ -1599,24 +1605,43 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     }
 
     const { logger } = captureLogger(); // the dropped connections log errors
+    // Through a proxy, so only this app's connections are killed: the Redis is shared, and a
+    // server-wide CLIENT KILL would also cut other tests' connections.
+    const px = redisProxy(REDIS_URL!);
     @Module({
       imports: [
-        QueueModule.forRoot({ connection: REDIS_URL, prefix: prefix(), logger }),
+        QueueModule.forRoot({ connection: px.url, prefix: prefix(), logger }),
         QueueModule.registerQueue({ name: 'resilient' }),
       ],
       providers: [Consumer],
     })
     class M {}
-    const app = await boot(M);
-    const queue = app.get(queueToken('resilient'));
-    await queue.addBulk(Array.from({ length: 100 }, (_, i) => ({ name: 'j', data: { i } })));
     const admin = new RedisClient(REDIS_URL!);
-    await admin.send('CLIENT', ['KILL', 'TYPE', 'normal', 'SKIPME', 'yes']);
-    admin.close();
-    await queue.addBulk(Array.from({ length: 100 }, (_, i) => ({ name: 'j', data: { i } })));
-    await until(async () => (await queue.getJobCounts('completed')).completed === 200, 15000);
-    expect(counts.size).toBe(200);
-    // Only jobs that were running when the connection dropped can run twice.
-    expect([...counts.values()].filter((n) => n > 1).length).toBeLessThanOrEqual(4);
+    try {
+      const app = await boot(M);
+      const queue = app.get(queueToken('resilient'));
+      await queue.addBulk(Array.from({ length: 100 }, (_, i) => ({ name: 'j', data: { i } })));
+      await px.kill(admin);
+      // The producer's connection was cut too, and a command sent before the client notices
+      // is rejected: retry, with job ids so a batch that did land isn't added twice.
+      const second = Array.from({ length: 100 }, (_, i) => ({
+        name: 'j',
+        data: { i },
+        opts: { jobId: `after-${i}` },
+      }));
+      await until(() =>
+        queue.addBulk(second).then(
+          () => true,
+          () => false,
+        ),
+      );
+      await until(async () => (await queue.getJobCounts('completed')).completed === 200, 15000);
+      expect(counts.size).toBe(200);
+      // Only jobs that were running when the connection dropped can run twice.
+      expect([...counts.values()].filter((n) => n > 1).length).toBeLessThanOrEqual(4);
+    } finally {
+      admin.close();
+      px.stop();
+    }
   }, 20000);
 });

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { RedisClient } from 'bun';
-import { connect, createServer, type Socket } from 'node:net';
 import {
   Bunavel,
   Injectable,
@@ -11,6 +10,7 @@ import {
   type Application,
 } from 'bunavel';
 import { OnRedisMessage, Redis, RedisModule, RedisPubSub, type PubSubLogger } from 'bunavel/redis';
+import { redisProxy } from './fixtures/redis-proxy';
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
 if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
@@ -34,61 +34,6 @@ async function until(fn: () => boolean | Promise<boolean>, ms = 3000): Promise<v
     if (Date.now() > end) throw new Error('timed out waiting for condition');
     await Bun.sleep(10);
   }
-}
-
-/**
- * TCP proxy in front of Redis. `refuse` drops new connections; `hole` accepts and forwards nothing;
- * `stall` makes new connections pass only their first `stallAfter` replies (default 1: the
- * handshake), then go quiet.
- */
-function proxy(target: string) {
-  const { hostname, port } = new URL(target);
-  const sockets = new Set<Socket>();
-  type Mode = 'pass' | 'refuse' | 'hole' | 'stall';
-  const state = { mode: 'pass' as Mode, stallAfter: 1 };
-  const server = createServer((client) => {
-    if (state.mode === 'refuse') return void client.destroy();
-    const upstream = connect(Number(port) || 6379, hostname);
-    sockets.add(client).add(upstream);
-    const stall = state.mode === 'stall';
-    const allowed = state.stallAfter;
-    let replies = 0;
-    client.on('data', (d) => void (state.mode !== 'hole' && upstream.write(d)));
-    upstream.on('data', (d) => {
-      if (state.mode === 'hole' || (stall && replies++ >= allowed)) return;
-      client.write(d);
-    });
-    const end = () => {
-      client.destroy();
-      upstream.destroy();
-      sockets.delete(client);
-      sockets.delete(upstream);
-    };
-    for (const s of [client, upstream]) s.on('close', end).on('error', end);
-  });
-  server.listen(0, '127.0.0.1');
-  const address = server.address();
-  const listening = typeof address === 'object' && address ? address.port : 0;
-  const killAll = () => {
-    for (const s of sockets) s.destroy();
-  };
-  return {
-    url: `redis://127.0.0.1:${listening}`,
-    get mode() {
-      return state.mode;
-    },
-    set mode(m: Mode) {
-      state.mode = m;
-    },
-    set stallAfter(n: number) {
-      state.stallAfter = n;
-    },
-    killAll,
-    stop: () => {
-      killAll();
-      server.close();
-    },
-  };
 }
 
 class MissingListener {
@@ -352,21 +297,24 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
   });
 
   test('re-subscribes after the connection drops (Bun does not)', async () => {
-    const { pubsub } = await setup();
-    const adm = await admin();
-    const ch = unique();
-    const got: string[] = [];
-    await pubsub.subscribe(ch, (m) => void got.push(m));
-    // Only this pubsub's subscriber: other suites share this Redis. Test-only access to it.
-    const subscriber = (pubsub as unknown as { current: RedisClient }).current;
-    const id = await subscriber.send('CLIENT', ['ID']);
-    await adm.send('CLIENT', ['KILL', 'ID', String(id)]);
-    await until(async () => (await numsub(adm, ch)) === 1);
-    await pubsub.publish(ch, 'after');
-    await until(() => got.length === 1);
-    await Bun.sleep(30);
-    // Exactly once: the re-subscribe must not leave a duplicate listener behind.
-    expect(got).toEqual(['after']);
+    const px = redisProxy(REDIS_URL!);
+    try {
+      const { pubsub } = await setup({ url: px.url });
+      const adm = await admin();
+      const ch = unique();
+      const got: string[] = [];
+      await pubsub.subscribe(ch, (m) => void got.push(m));
+      await px.kill(adm);
+      expect(await numsub(adm, ch)).toBe(0);
+      await until(async () => (await numsub(adm, ch)) === 1);
+      await pubsub.publish(ch, 'after');
+      await until(() => got.length === 1);
+      await Bun.sleep(30);
+      // Exactly once: the re-subscribe must not leave a duplicate listener behind.
+      expect(got).toEqual(['after']);
+    } finally {
+      px.stop();
+    }
   });
 
   test('idleTimeout on the base connection does not drop a quiet subscriber', async () => {
@@ -413,7 +361,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
   });
 
   test('unsubscribing during an outage, then subscribing again, delivers once', async () => {
-    const px = proxy(REDIS_URL!);
+    const px = redisProxy(REDIS_URL!);
     try {
       const { pubsub } = await setup({ url: px.url });
       const adm = await admin();
@@ -439,7 +387,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
   });
 
   test('a re-subscribe cut off by another drop is retried on the next reconnect', async () => {
-    const px = proxy(REDIS_URL!);
+    const px = redisProxy(REDIS_URL!);
     try {
       const { pubsub } = await setup({ url: px.url });
       const adm = await admin();
@@ -447,11 +395,14 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
       const got: string[] = [];
       await pubsub.subscribe(ch, (m) => void got.push(m));
       px.mode = 'stall'; // the reconnect completes its handshake, then the re-subscribe gets no reply
-      px.killAll();
-      await until(() => pubsub.connected, 5000);
-      await Bun.sleep(100);
+      await px.kill(adm);
+      expect(await numsub(adm, ch)).toBe(0);
+      // The re-subscribe reached Redis; its reply is held back, so it hangs.
+      await until(async () => (await numsub(adm, ch)) === 1, 5000);
       px.mode = 'pass';
-      px.killAll(); // fails the hanging re-subscribe
+      await px.kill(adm); // fails the hanging re-subscribe
+      expect(await numsub(adm, ch)).toBe(0);
+      // Only a new connection can subscribe now: the killed one is gone from the server.
       await until(async () => pubsub.connected && (await numsub(adm, ch)) === 1, 8000);
       await adm.publish(ch, '1');
       await until(() => got.length >= 1);
@@ -463,7 +414,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
   });
 
   test('a re-subscribe cut off between UNSUBSCRIBE and SUBSCRIBE recovers, without duplicates', async () => {
-    const px = proxy(REDIS_URL!);
+    const px = redisProxy(REDIS_URL!);
     try {
       const { pubsub } = await setup({ url: px.url });
       const adm = await admin();
@@ -473,11 +424,12 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
       // Handshake and the re-subscribe's UNSUBSCRIBE get replies; its SUBSCRIBE hangs.
       px.stallAfter = 2;
       px.mode = 'stall';
-      px.killAll();
-      await until(() => pubsub.connected, 5000);
-      await Bun.sleep(150);
+      await px.kill(adm);
+      expect(await numsub(adm, ch)).toBe(0);
+      await until(async () => (await numsub(adm, ch)) === 1, 5000);
       px.mode = 'pass';
-      px.killAll();
+      await px.kill(adm);
+      expect(await numsub(adm, ch)).toBe(0);
       await until(async () => pubsub.connected && (await numsub(adm, ch)) === 1, 8000);
       await adm.publish(ch, '1');
       await until(() => got.length >= 1);
@@ -489,7 +441,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
   });
 
   test('a reconnect after unsubscribing everything logs nothing', async () => {
-    const px = proxy(REDIS_URL!);
+    const px = redisProxy(REDIS_URL!);
     try {
       const { pubsub, logs } = await setup({ url: px.url });
       const off = await pubsub.subscribe(unique(), () => {});
@@ -504,7 +456,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
   });
 
   test('an unsubscribe while disconnected is not restored on reconnect', async () => {
-    const px = proxy(REDIS_URL!);
+    const px = redisProxy(REDIS_URL!);
     try {
       const { pubsub } = await setup({ url: px.url });
       const adm = await admin();
@@ -528,7 +480,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
   });
 
   test('close() does not wait for a first subscribe stuck connecting', async () => {
-    const px = proxy(REDIS_URL!);
+    const px = redisProxy(REDIS_URL!);
     try {
       const { pubsub } = await setup({ url: px.url, connectionTimeout: 1500 });
       px.mode = 'hole';
@@ -681,7 +633,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
   });
 
   test('@OnRedisMessage: a failed bootstrap subscribes nothing, and a retried init() works', async () => {
-    const px = proxy(REDIS_URL!);
+    const px = redisProxy(REDIS_URL!);
     try {
       const ok = unique();
       const flaky = unique();
