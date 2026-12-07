@@ -1,6 +1,7 @@
 import type { RedisOptions as BunRedisOptions, TLSOptions } from 'bun';
 import type { InProcessMicroserviceOptions } from './in-process-options.interface';
 import type { NatsTransportOptions } from './nats-options.interface';
+import type { RmqTransportOptions } from './rmq-options.interface';
 import type { ServerTransport } from './transport.interface';
 
 export interface TcpTransportOptions {
@@ -87,6 +88,11 @@ export interface NatsMicroserviceOptions extends MicroserviceCommonOptions {
   options?: NatsTransportOptions;
 }
 
+export interface RmqMicroserviceOptions extends MicroserviceCommonOptions {
+  transport: 'RMQ';
+  options?: RmqTransportOptions;
+}
+
 /** A transport of your own (Nest's `strategy`). */
 export interface CustomMicroserviceOptions extends MicroserviceCommonOptions {
   strategy: ServerTransport;
@@ -97,4 +103,5 @@ export type MicroserviceOptions =
   | RedisMicroserviceOptions
   | InProcessMicroserviceOptions
   | NatsMicroserviceOptions
+  | RmqMicroserviceOptions
   | CustomMicroserviceOptions;

@@ -1,0 +1,176 @@
+import { RmqContext } from '../../context/rmq.context';
+import type { WritePacket } from '../../interfaces/packet.interface';
+import type { RmqTransportOptions } from '../../interfaces/rmq-options.interface';
+import type { MessageDispatcher, SettleFn } from '../../interfaces/transport.interface';
+import type { ServerLogger } from '../../server/microservice-server';
+import { ReplyClosedError, serializeReply } from '../../server/reply-errors';
+import { routeFromWire } from '../../utils/transform-pattern';
+import {
+  exchangeOf,
+  isTooLong,
+  maxMessageSizeOf,
+  packetTooLong,
+  parseContent,
+  queueOf,
+} from './rmq-connection';
+import type { AmqpChannel, AmqpMessage, PublishOptions } from './rmq-package';
+import { unwrapRecord } from './rmq-record';
+import type { RmqSettlements } from './rmq-settlements';
+import { isWildcardPattern, matchRmqPattern } from './rmq-wildcards';
+import { RMQ_DEFAULT_NOACK, rmqNoEventHandler, rmqNoMessageHandler } from './rmq.constants';
+
+/** Publishes a reply (on the server's channel wrapper, which waits for the broker's confirm). */
+export type PublishReply = (
+  queue: string,
+  content: Buffer,
+  options: PublishOptions,
+) => Promise<unknown>;
+
+/**
+ * Turns one delivery into a dispatch, as Nest's ServerRMQ handles a message: skips an
+ * oversized body, resolves `wildcards` patterns, nacks (without requeue) what no handler
+ * takes when `noAck` is false, publishes replies to the request's `replyTo` with its
+ * `correlationId`, and with `nackOnInternalError` nacks the message of a handler that fails
+ * internally. Everything else (routing, the pipeline, streaming, draining) is the server's.
+ */
+export class RmqDeliveryHandler {
+  readonly noAck: boolean;
+  private readonly exact: Set<string>;
+  private readonly wildcards: string[];
+
+  constructor(
+    private readonly options: RmqTransportOptions,
+    private readonly dispatcher: MessageDispatcher,
+    routes: readonly string[],
+    private readonly settlements: RmqSettlements,
+    private readonly logger: ServerLogger,
+    private readonly publish: PublishReply,
+    /**
+     * Whether the server is draining (its consumer cancelled). Deliveries the broker sent
+     * before the consumer was registered (a backlog, at startup or after a reconnect) arrive
+     * before consume() resolves, so this is the only state that turns them away.
+     */
+    private readonly draining: () => boolean,
+  ) {
+    this.noAck = options.noAck ?? RMQ_DEFAULT_NOACK;
+    this.exact = new Set(routes);
+    this.wildcards = options.wildcards ? routes.filter(isWildcardPattern) : [];
+  }
+
+  handle(message: AmqpMessage, channel: AmqpChannel): void {
+    // Draining: leave it to another consumer (or this one, after a restart) rather than
+    // answer "shutting down"; with noAck the broker has dropped it already, so dispatch.
+    if (!this.noAck && this.draining()) {
+      this.settlements.settle(channel, message, { requeue: true });
+      return;
+    }
+    const { content, properties, fields } = message;
+    if (content.length > maxMessageSizeOf(this.options))
+      return this.skipOversized(message, channel);
+    const raw = parseContent(content);
+    const wirePattern = (raw as { pattern?: unknown } | null)?.pattern;
+    const pattern = typeof wirePattern === 'string' ? wirePattern : JSON.stringify(wirePattern);
+    let route = routeFromWire(wirePattern);
+    if (!this.exact.has(route))
+      route = this.wildcards.find((w) => matchRmqPattern(w, route)) ?? route;
+    const known = this.exact.has(route);
+    if (!this.isPatternOfRoutingKey(known ? route : undefined, fields)) {
+      this.logger.warn(
+        `RMQ: message dropped: its pattern does not name the handler of its routing key "${fields.routingKey}"`,
+      );
+      if (!this.noAck) this.nack(message, channel);
+      return;
+    }
+    const isEvent =
+      typeof raw !== 'object' || raw === null || (raw as { id?: unknown }).id === undefined;
+    if (!known && !this.noAck && typeof raw === 'object' && raw !== null && 'pattern' in raw) {
+      this.logger.warn(isEvent ? rmqNoEventHandler(pattern) : rmqNoMessageHandler(pattern));
+      this.nack(message, channel);
+      // A request is still answered (NO_MESSAGE_HANDLER), by the dispatcher.
+      if (isEvent) return;
+    }
+    const packet =
+      known && route !== routeFromWire(wirePattern) ? { ...(raw as object), pattern: route } : raw;
+    const { replyTo, correlationId } = properties;
+    const reply = (out: WritePacket) => this.reply(out, replyTo, correlationId);
+    const context = () => new RmqContext([message, channel, pattern], this.settlements, this.noAck);
+    this.dispatcher.dispatch(packet, context, reply, this.settler(message, channel));
+  }
+
+  private settler(message: AmqpMessage, channel: AmqpChannel): SettleFn | undefined {
+    if (this.noAck) return undefined;
+    const nackInternal = this.options.nackOnInternalError === true;
+    return ({ handled, internalError, rejected }) => {
+      // Dropped or refused by the dispatcher: requeued if the server is draining (another
+      // consumer takes it), else dead-lettered, so it doesn't hold a prefetch slot forever.
+      if (!handled) this.settlements.settle(channel, message, { requeue: this.draining() });
+      // Refused before the handler ran (guard, validation): no handler will ack it, and
+      // left unacked, N such messages would stall a consumer with prefetchCount N.
+      else if (rejected) this.nack(message, channel);
+      else if (internalError && nackInternal) this.nack(message, channel);
+    };
+  }
+
+  private reply(
+    out: WritePacket,
+    replyTo: unknown,
+    correlationId: unknown,
+  ): Promise<unknown> | void {
+    if (typeof replyTo !== 'string' || replyTo === '') return;
+    // Both come from the request: amqplib can't encode a longer one.
+    if (isTooLong(replyTo) || isTooLong(correlationId)) {
+      this.logger.error(
+        'RMQ: dropped a reply whose "replyTo" or "correlationId" is longer than 255 bytes',
+      );
+      return;
+    }
+    const { packet, options } = unwrapRecord(out, 'response');
+    // Serialized synchronously: a reply JSON can't hold throws before anything is sent.
+    const content = Buffer.from(serializeReply(packet));
+    return this.publish(replyTo, content, {
+      ...options,
+      correlationId: correlationId as string | undefined,
+    }).catch((error: unknown) => {
+      throw this.draining() ? new ReplyClosedError() : error;
+    });
+  }
+
+  /** Nest's skipOversizedMessage: never parsed (JSON.parse of a huge body can exhaust the heap). */
+  private skipOversized(message: AmqpMessage, channel: AmqpChannel): void {
+    const error = packetTooLong(message.content.length);
+    this.logger.error(`RMQ: message skipped (queue "${queueOf(this.options)}"): ${error}`);
+    if (!this.noAck) this.nack(message, channel);
+    const { replyTo, correlationId } = message.properties;
+    const sent = this.reply(
+      { id: correlationId, err: error, status: 'error' } as WritePacket,
+      replyTo,
+      correlationId,
+    );
+    sent?.catch((e: unknown) => this.logger.error('RMQ: could not reply', e));
+  }
+
+  /** Nacks without requeue (dead-lettered, or dropped), unless the handler settled it. */
+  private nack(message: AmqpMessage, channel: AmqpChannel): void {
+    this.settlements.settle(channel, message, { requeue: false });
+  }
+
+  /**
+   * With `wildcards`, the queue is bound once per handler pattern, so the broker routed the
+   * message by its routing key (what topic permissions check), while the handler is picked
+   * by the pattern in the body: check they name the same handler, as Nest does.
+   */
+  private isPatternOfRoutingKey(route: string | undefined, fields: AmqpMessage['fields']): boolean {
+    const o = this.options;
+    if (!o.wildcards || !fields.exchange || typeof fields.routingKey !== 'string') return true;
+    const type = o.exchangeType ?? 'topic';
+    if (fields.exchange !== exchangeOf(o) || (type !== 'topic' && type !== 'direct')) return true;
+    if (o.routingKey && matchRmqPattern(o.routingKey, fields.routingKey)) return true;
+    return route === this.routeOfKey(fields.routingKey);
+  }
+
+  /** The handler route a routing key names, read as the broker routed it (not as JSON). */
+  private routeOfKey(routingKey: string): string | undefined {
+    if (this.exact.has(routingKey)) return routingKey;
+    return this.wildcards.find((w) => matchRmqPattern(w, routingKey));
+  }
+}

@@ -25,13 +25,19 @@ export class RpcContext<T = unknown, C = object> {
    * @internal
    */
   declare _scope: RequestScope | undefined;
+  /**
+   * Set once the handler method itself is called (guards, validation and interceptors let
+   * the message through), so a transport can tell a message refused before it.
+   * @internal
+   */
+  declare _invoked: boolean | undefined;
 
   constructor(
     /** The pattern, as a route string (`'sum'`, `'{"cmd":"sum"}'`). */
     readonly pattern: string,
     /** The payload. Replaced by the parsed value when the handler declares a schema. */
     public data: T,
-    /** The transport's context: `TcpContext`, `RedisContext`, `InProcessContext`. */
+    /** The transport's context: `TcpContext`, `RedisContext`, `InProcessContext`, `NatsContext`, `RmqContext`. */
     readonly transport: C,
     /**
      * The handler, as guards read it on HTTP routes: `ctx.route.metadata.get(key)` works on

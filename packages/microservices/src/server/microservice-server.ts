@@ -2,9 +2,11 @@ import { RequestScope } from '@bunavel/core';
 import { RpcContext } from '../context/rpc.context';
 import type { WritePacket } from '../interfaces/packet.interface';
 import type {
+  DispatchResult,
   MessageDispatcher,
   ReplyFn,
   ServerTransport,
+  SettleFn,
 } from '../interfaces/transport.interface';
 import {
   MAX_PACKET_ID_LENGTH,
@@ -27,6 +29,20 @@ export interface ServerLogger {
   error(message: string, error?: unknown): void;
   warn(message: string): void;
 }
+
+const NOT_HANDLED: DispatchResult = { handled: false, internalError: false, rejected: false };
+
+/** How one handler ended, for settle(). */
+interface Verdict {
+  internalError: boolean;
+  rejected: boolean;
+}
+
+/** Read from the outcome itself, so a reply that fails to write doesn't hide it. */
+const verdictOf = (outcome: Outcome): Verdict => ({
+  internalError: !outcome.ok && outcome.internal === true,
+  rejected: outcome.rejected === true,
+});
 
 const validId = (id: unknown): id is string | number =>
   (typeof id === 'number' && Number.isFinite(id)) ||
@@ -82,16 +98,31 @@ export class MicroserviceServer implements MessageDispatcher {
     return this.handlers.get(route)?.message !== undefined;
   }
 
-  dispatch(raw: unknown, context: (pattern: string) => object, reply: ReplyFn): void {
+  dispatch(
+    raw: unknown,
+    context: (pattern: string) => object,
+    reply: ReplyFn,
+    settle?: SettleFn,
+  ): void {
+    if (!this.route(raw, context, reply, settle)) settle?.(NOT_HANDLED);
+  }
+
+  /** Runs the packet's handlers; false if none runs (settle is then the caller's). */
+  private route(
+    raw: unknown,
+    context: (pattern: string) => object,
+    reply: ReplyFn,
+    settle: SettleFn | undefined,
+  ): boolean {
     if (typeof raw !== 'object' || raw === null || !('pattern' in raw)) {
       this.logger.warn(`${this.transport.name}: dropped a packet without a pattern`);
-      return;
+      return false;
     }
     const packet = raw as { pattern: unknown; data?: unknown; id?: unknown };
     const id = packet.id;
     if (id !== undefined && !validId(id)) {
       this.logger.warn(`${this.transport.name}: dropped a packet with an invalid id`);
-      return;
+      return false;
     }
     const route = routeFromWire(packet.pattern);
     // Draining, events are still handled (counted in flight); requests are turned away.
@@ -106,21 +137,34 @@ export class MicroserviceServer implements MessageDispatcher {
         });
       else
         this.logger.warn(`${this.transport.name}: dropped event "${route}": the server is closed`);
-      return;
+      return false;
     }
     const entry = this.handlers.get(route);
     if (id === undefined) {
       // Like Nest, an event with no event handler runs the message handler (ClientProxy.emit()).
       const list = entry?.events.length ? entry.events : entry?.message ? [entry.message] : [];
-      if (list.length === 0) return this.logger.error(noEventHandler(route));
-      for (const handler of list) this.runEvent(handler, route, packet.data, context);
-      return;
+      if (list.length === 0) {
+        this.logger.error(noEventHandler(route));
+        return false;
+      }
+      const done = settle && settleAfter(list.length, settle);
+      for (const handler of list) this.runEvent(handler, route, packet.data, context, done);
+      return true;
     }
     if (!entry?.message) {
       this.safeReply(reply, { id, status: 'error', err: NO_MESSAGE_HANDLER });
-      return;
+      return false;
     }
-    this.runMessage(entry.message, route, packet.data, id, context, reply);
+    this.runMessage(
+      entry.message,
+      route,
+      packet.data,
+      id,
+      context,
+      reply,
+      settle && settleAfter(1, settle),
+    );
+    return true;
   }
 
   private runMessage(
@@ -130,14 +174,21 @@ export class MicroserviceServer implements MessageDispatcher {
     id: string | number,
     context: (pattern: string) => object,
     reply: ReplyFn,
+    settled?: (verdict: Verdict) => void,
   ): void {
     const done = this.inflight.start();
     const ctx = this.context(handler, route, data, context, id);
-    const send = (outcome: Outcome) => sendReplies(outcome, id, reply, handler.handleError, ctx);
+    let verdict: Verdict = { internalError: false, rejected: false };
+    const send = (outcome: Outcome) => {
+      verdict = verdictOf(outcome);
+      return sendReplies(outcome, id, reply, handler.handleError, ctx);
+    };
     const out = handler.run(ctx);
     (out instanceof Promise ? out.then(send) : send(out))
+      // A streamed reply that failed midway with an internal error.
+      .then((internal) => void (verdict.internalError ||= internal))
       .catch((error: unknown) => this.replyFailed(route, error, reply, id))
-      .finally(() => this.finish(ctx, done));
+      .finally(() => this.finish(ctx, done, settled && (() => settled(verdict))));
   }
 
   private runEvent(
@@ -145,14 +196,23 @@ export class MicroserviceServer implements MessageDispatcher {
     route: string,
     data: unknown,
     context: (pattern: string) => object,
+    settled?: (verdict: Verdict) => void,
   ): void {
     const done = this.inflight.start();
     const ctx = this.context(handler, route, data, context, undefined);
     const out = handler.run(ctx);
-    const drain = (outcome: Outcome) => drainEvent(outcome, handler.handleError, ctx);
+    let verdict: Verdict = { internalError: false, rejected: false };
+    const drain = (outcome: Outcome) => {
+      verdict = verdictOf(outcome);
+      return drainEvent(outcome, handler.handleError, ctx);
+    };
     (out instanceof Promise ? out.then(drain) : drain(out))
-      .catch((error: unknown) => this.logger.error(`Event handler for "${route}" failed`, error))
-      .finally(() => this.finish(ctx, done));
+      .then((internal) => void (verdict.internalError ||= internal))
+      .catch((error: unknown) => {
+        verdict.internalError = true;
+        this.logger.error(`Event handler for "${route}" failed`, error);
+      })
+      .finally(() => this.finish(ctx, done, settled && (() => settled(verdict))));
   }
 
   private context(
@@ -167,11 +227,21 @@ export class MicroserviceServer implements MessageDispatcher {
     return ctx;
   }
 
-  private finish(ctx: RpcContext, done: () => void): void {
+  private finish(ctx: RpcContext, done: () => void, settled?: () => void): void {
     const scope = ctx._scope;
     const ended = scope?.end();
-    if (ended) void ended.then(done);
-    else done();
+    // Settled before the in-flight count drops, so a drain waits for it (an ack, a nack).
+    const finished = settled
+      ? () => {
+          try {
+            settled();
+          } finally {
+            done();
+          }
+        }
+      : done;
+    if (ended) void ended.then(finished);
+    else finished();
   }
 
   private safeReply(reply: ReplyFn, packet: WritePacket): void {
@@ -235,4 +305,19 @@ export class MicroserviceServer implements MessageDispatcher {
   onApplicationShutdown(): Promise<void> {
     return this.close();
   }
+}
+
+/**
+ * Calls `settle` once `count` handlers have finished: an internal error if any failed so,
+ * rejected if every one refused the message before running.
+ */
+function settleAfter(count: number, settle: SettleFn): (verdict: Verdict) => void {
+  let left = count;
+  let internal = false;
+  let rejected = true;
+  return (verdict) => {
+    internal ||= verdict.internalError;
+    rejected &&= verdict.rejected;
+    if (--left === 0) settle({ handled: true, internalError: internal, rejected });
+  };
 }

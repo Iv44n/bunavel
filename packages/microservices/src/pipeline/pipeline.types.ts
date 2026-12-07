@@ -7,8 +7,16 @@ export type RpcGuard = CanActivate<RpcContext>;
 export type RpcInterceptor = Interceptor<RpcContext>;
 export type RpcExceptionFilter = ExceptionFilter<never, RpcContext>;
 
-/** What a handler produced: a value to reply with (maybe an async iterable), or an error to send. */
-export type Outcome = { ok: true; value: unknown } | { ok: false; err: unknown };
+/**
+ * What a handler produced: a value to reply with (maybe an async iterable), or an error to
+ * send. `internal` marks an error no filter handled that isn't an RpcException (Nest's
+ * "internal error": replied as Internal server error, or an event handler that failed so).
+ * `rejected` marks an error (handled by a filter or not) raised before the handler method
+ * ran: a guard denied the message, its payload failed validation, an interceptor threw.
+ */
+export type Outcome =
+  | { ok: true; value: unknown; rejected?: boolean }
+  | { ok: false; err: unknown; internal?: boolean; rejected?: boolean };
 
 export type ErrorHandler = (error: unknown, ctx: RpcContext) => Outcome | Promise<Outcome>;
 

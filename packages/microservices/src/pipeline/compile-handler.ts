@@ -55,6 +55,7 @@ function runGuards(guards: RpcGuard[], start: number, ctx: RpcContext, next: Rpc
 }
 
 const ok = (value: unknown): Outcome => ({ ok: true, value });
+const markRejected = (outcome: Outcome): Outcome => ({ ...outcome, rejected: true });
 
 /**
  * Builds one function per handler at startup, in the order HTTP routes use: guards →
@@ -62,7 +63,11 @@ const ok = (value: unknown): Outcome => ({ ok: true, value });
  */
 export function compileHandler(input: CompileHandlerInput): CompiledHandler {
   const { guards, interceptors } = input;
-  let run: RpcStep = input.handler;
+  const method = input.handler;
+  let run: RpcStep = (ctx) => {
+    ctx._invoked = true;
+    return method(ctx);
+  };
   if (input.schema) run = withValidation(input.schema, run);
   for (let i = interceptors.length - 1; i >= 0; i--) {
     const interceptor = interceptors[i]!;
@@ -74,6 +79,12 @@ export function compileHandler(input: CompileHandlerInput): CompiledHandler {
     run = (ctx) => runGuards(guards, 0, ctx, inner);
   }
   const handleError = createErrorHandler(input.filters, input.onUnhandled, input.kind);
+  // An error before the handler method ran is a rejection (see Outcome's `rejected`).
+  const fail = (error: unknown, ctx: RpcContext): Outcome | Promise<Outcome> => {
+    const out = handleError(error, ctx);
+    if (ctx._invoked) return out;
+    return out instanceof Promise ? out.then(markRejected) : markRejected(out);
+  };
   const pipeline = run;
   return {
     info: input.info,
@@ -84,10 +95,10 @@ export function compileHandler(input: CompileHandlerInput): CompiledHandler {
       try {
         const out = pipeline(ctx);
         if (isThenable(out))
-          return Promise.resolve(out).then(ok, (error: unknown) => handleError(error, ctx));
+          return Promise.resolve(out).then(ok, (error: unknown) => fail(error, ctx));
         return ok(out);
       } catch (error) {
-        return handleError(error, ctx);
+        return fail(error, ctx);
       }
     },
   };

@@ -94,13 +94,27 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      rabbitmq:
+        # test/microservices-rmq*.test.ts (the management API force-closes connections)
+        image: rabbitmq:4-management
+        env:
+          RABBITMQ_DEFAULT_USER: bunavel
+          RABBITMQ_DEFAULT_PASS: bunavel
+        ports:
+          - 5672:5672
+          - 15672:15672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
       s3:
         # S3-compatible emulator for test/storage.test.ts (the image ships its own health check).
         image: ministackorg/ministack:1.5.9
         ports:
           - 4566:4566
     env:
-      # test/sql.test.ts, test/redis.test.ts, test/storage.test.ts and the outbox tests skip their real-server suites unless these are set;
+      # test/sql.test.ts, test/redis.test.ts, test/storage.test.ts, the RMQ and the outbox tests skip their real-server suites unless these are set;
       # TEST_REQUIRE_SERVICES turns a missing URL into a failure so CI can't go green on skips.
       TEST_REQUIRE_SERVICES: '1'
       TEST_PG_URL: postgres://bunavel:bunavel@localhost:5432/bunavel
@@ -112,6 +126,10 @@ jobs:
       TEST_S3_ACCESS_KEY_ID: test
       TEST_S3_SECRET_ACCESS_KEY: test
       TEST_NATS_URL: nats://localhost:4222
+      TEST_RMQ_URL: amqp://bunavel:bunavel@localhost:5672
+      TEST_RMQ_MANAGEMENT_URL: http://bunavel:bunavel@localhost:15672
+      # Restarts the broker for the RMQ durability case (the container keeps its data).
+      TEST_RMQ_RESTART: docker restart $(docker ps -q --filter ancestor=rabbitmq:4-management)
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -128,7 +146,7 @@ jobs:
       - run: bun test --retry=2
 
   interop:
-    # test/microservices-interop.test.ts against real @nestjs/microservices, both ways, over TCP, Redis and NATS.
+    # test/microservices-interop.test.ts against real @nestjs/microservices, both ways, over TCP, Redis, NATS and RabbitMQ.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -150,10 +168,23 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      rabbitmq:
+        image: rabbitmq:4
+        env:
+          RABBITMQ_DEFAULT_USER: bunavel
+          RABBITMQ_DEFAULT_PASS: bunavel
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       TEST_NEST_DIR: /tmp/nest
       TEST_REDIS_URL: redis://localhost:6379
       TEST_NATS_URL: nats://localhost:4222
+      TEST_RMQ_URL: amqp://bunavel:bunavel@localhost:5672
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -164,5 +195,5 @@ jobs:
           node-version: 24
       - run: bun install --frozen-lockfile
       - name: Install Nest into a temp dir
-        run: npm i --no-audit --no-fund --prefix "$TEST_NEST_DIR" @nestjs/common@12 @nestjs/core@12 @nestjs/microservices@12 reflect-metadata rxjs ioredis @nats-io/transport-node
+        run: npm i --no-audit --no-fund --prefix "$TEST_NEST_DIR" @nestjs/common@12 @nestjs/core@12 @nestjs/microservices@12 reflect-metadata rxjs ioredis @nats-io/transport-node amqplib amqp-connection-manager
       - run: bun test test/microservices-interop.test.ts

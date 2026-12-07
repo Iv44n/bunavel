@@ -7,7 +7,8 @@ import { isAsyncIterable } from '../utils/is-async-iterable';
  * Writes a request's replies in Nest's packet shapes: one `{ response, isDisposed: true, id }`
  * for a value, `{ err, isDisposed: true, id }` for an error, and for an async iterable one
  * `{ response, id }` per item then `{ isDisposed: true, id }`. An error midway goes through
- * the handler's filters and ends the stream. Resolves once the last packet is written.
+ * the handler's filters and ends the stream. Resolves once the last packet is written: true
+ * if the request ended with an internal error (Outcome's `internal`).
  */
 export async function sendReplies(
   outcome: Outcome,
@@ -15,11 +16,15 @@ export async function sendReplies(
   reply: ReplyFn,
   handleError: ErrorHandler,
   ctx: RpcContext,
-): Promise<void> {
-  if (!outcome.ok) return void (await reply({ err: outcome.err, isDisposed: true, id }));
+): Promise<boolean> {
+  if (!outcome.ok) {
+    await reply({ err: outcome.err, isDisposed: true, id });
+    return outcome.internal === true;
+  }
   const value = outcome.value;
   if (!isAsyncIterable(value)) {
-    return void (await reply({ response: value, isDisposed: true, id }));
+    await reply({ response: value, isDisposed: true, id });
+    return false;
   }
   let failure: Outcome | undefined;
   const it = value[Symbol.asyncIterator]();
@@ -40,24 +45,34 @@ export async function sendReplies(
       throw error;
     }
   }
-  if (failure === undefined) return void (await reply({ isDisposed: true, id }));
+  if (failure === undefined) {
+    await reply({ isDisposed: true, id });
+    return false;
+  }
   await reply(
     failure.ok
       ? { response: failure.value, isDisposed: true, id }
       : { err: failure.err, isDisposed: true, id },
   );
+  return !failure.ok && failure.internal === true;
 }
 
-/** Drains an event handler's async iterable (nobody reads it), reporting a failure. */
+/**
+ * Drains an event handler's async iterable (nobody reads it), reporting a failure. Resolves
+ * true if the handler ended with an internal error.
+ */
 export async function drainEvent(
   outcome: Outcome,
   handleError: ErrorHandler,
   ctx: RpcContext,
-): Promise<void> {
-  if (!outcome.ok || !isAsyncIterable(outcome.value)) return;
+): Promise<boolean> {
+  if (!outcome.ok) return outcome.internal === true;
+  if (!isAsyncIterable(outcome.value)) return false;
   try {
     for await (const _ of outcome.value);
   } catch (error) {
-    await handleError(error, ctx);
+    const failure = await handleError(error, ctx);
+    return !failure.ok && failure.internal === true;
   }
+  return false;
 }

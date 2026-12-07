@@ -1,13 +1,13 @@
-// A Nest client calling a bunavel server: node client.cjs <tcp|redis|nats> <port|url>; prints JSON results.
+// A Nest client calling a bunavel server: node client.cjs <tcp|redis|nats|rmq> <port|url> [queue]; prints JSON results.
 require('reflect-metadata');
 const { ClientProxyFactory, NatsRecordBuilder } = require('@nestjs/microservices');
 const transportOptions = require('./transport.cjs');
 const { firstValueFrom, lastValueFrom, toArray, timeout } = require('rxjs');
 
-const [, , kind, target] = process.argv;
+const [, , kind, target, queue] = process.argv;
 
 (async () => {
-  const client = ClientProxyFactory.create(transportOptions(kind, target));
+  const client = ClientProxyFactory.create(transportOptions(kind, target, queue));
   await client.connect();
   const out = {};
   const settle = async (name, fn) => {

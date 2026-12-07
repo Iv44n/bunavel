@@ -10,6 +10,8 @@ import { InProcessServerTransport } from './in-process/in-process-server';
 import type { Resolve } from './redis/redis-connection';
 import { RedisClientTransport } from './redis/redis-client';
 import { RedisServerTransport } from './redis/redis-server';
+import { RmqClientTransport } from './rmq/rmq-client';
+import { RmqServerTransport } from './rmq/rmq-server';
 import { TcpClientTransport } from './tcp/tcp-client';
 import { TcpServerTransport } from './tcp/tcp-server';
 
@@ -35,6 +37,8 @@ export function createServerTransport(
       return new InProcessServerTransport(options.options, logger);
     case Transport.NATS:
       return new NatsServerTransport(options.options ?? {}, logger);
+    case Transport.RMQ:
+      return new RmqServerTransport(options.options ?? {}, logger);
     default:
       throw new Error(
         `Unknown microservice transport: ${String((options as { transport?: unknown }).transport)}`,
@@ -53,6 +57,8 @@ export function createClientTransport(options: ClientOptions, resolve?: Resolve)
       return new InProcessClientTransport(options.options);
     case Transport.NATS:
       return new NatsClientTransport(options.options);
+    case Transport.RMQ:
+      return new RmqClientTransport(options.options);
     default:
       throw new Error(
         `Unknown client transport: ${String((options as { transport?: unknown }).transport)}`,

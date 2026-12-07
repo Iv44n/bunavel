@@ -8,6 +8,7 @@ export const Transport = {
   /** Client and server in one process (bunavel only; Nest has no equivalent). */
   IN_PROCESS: 'IN_PROCESS',
   NATS: 'NATS',
+  RMQ: 'RMQ',
 } as const;
 export type Transport = (typeof Transport)[keyof typeof Transport];
 

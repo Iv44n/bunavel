@@ -11,19 +11,29 @@
     "@bunavel/core": "workspace:*",
     "@bunavel/http": "workspace:*",
     "@bunavel/redis": "workspace:*",
-    "@nats-io/transport-node": "^3.5.0"
+    "@nats-io/transport-node": "^3.5.0",
+    "amqp-connection-manager": "^5.0.1",
+    "amqplib": "^2.4.3"
   },
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
     "@bunavel/http": "workspace:^",
     "@bunavel/redis": "workspace:^",
-    "@nats-io/transport-node": ">=3.0.0"
+    "@nats-io/transport-node": ">=3.0.0",
+    "amqp-connection-manager": "^5.0.1",
+    "amqplib": "^2.4.3"
   },
   "peerDependenciesMeta": {
     "@bunavel/redis": {
       "optional": true
     },
     "@nats-io/transport-node": {
+      "optional": true
+    },
+    "amqp-connection-manager": {
+      "optional": true
+    },
+    "amqplib": {
       "optional": true
     }
   }

@@ -12,6 +12,8 @@ export { RpcContext } from './context/rpc.context';
 export { TcpContext } from './context/tcp.context';
 export { RedisContext } from './context/redis.context';
 export { InProcessContext } from './context/in-process.context';
+export { RmqContext } from './context/rmq.context';
+export { RmqRecord, RmqRecordBuilder } from './transports/rmq/rmq-record';
 export { RpcException, RpcValidationException } from './exceptions/rpc.exception';
 export { RpcTimeoutError, RpcConnectionError } from './exceptions/client.errors';
 export { ClientProxy } from './client/client-proxy';
@@ -35,6 +37,8 @@ export type { NatsConnection, NatsHeaders, NatsMsg } from './transports/nats/nat
 export type { NatsTransportOptions } from './interfaces/nats-options.interface';
 export type { NatsMicroserviceOptions } from './interfaces/microservice-options.interface';
 export type { NatsClientOptions } from './interfaces/client-options.interface';
+export { RmqServerTransport } from './transports/rmq/rmq-server';
+export { RmqClientTransport } from './transports/rmq/rmq-client';
 export type { ServerLogger } from './server/microservice-server';
 export type { RpcGuard, RpcInterceptor, RpcExceptionFilter } from './pipeline/pipeline.types';
 export type { Pattern, ReadPacket, WritePacket } from './interfaces/packet.interface';
@@ -44,6 +48,7 @@ export type {
   MicroserviceCommonOptions,
   TcpMicroserviceOptions,
   RedisMicroserviceOptions,
+  RmqMicroserviceOptions,
   CustomMicroserviceOptions,
   TcpTransportOptions,
   RedisTransportOptions,
@@ -53,6 +58,7 @@ export type {
   ClientCommonOptions,
   TcpClientOptions,
   RedisClientOptions,
+  RmqClientOptions,
   CustomClientOptions,
   ClientProviderOptions,
   ClientsModuleAsyncEntry,
@@ -64,11 +70,20 @@ export type {
   InProcessClientOptions,
 } from './interfaces/in-process-options.interface';
 export type {
+  RmqTransportOptions,
+  RmqUrl,
+  RmqSocketOptions,
+  RmqQueueOptions,
+} from './interfaces/rmq-options.interface';
+export type { AmqpChannel, AmqpMessage } from './transports/rmq/rmq-package';
+export type {
   ServerTransport,
   ClientTransport,
   MessageDispatcher,
   ReplyFn,
   ReplyHandler,
+  DispatchResult,
+  SettleFn,
   OutgoingRequest,
   OutgoingEvent,
 } from './interfaces/transport.interface';

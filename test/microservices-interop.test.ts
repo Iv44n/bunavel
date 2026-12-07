@@ -1,12 +1,14 @@
 /**
- * Interop with real `@nestjs/microservices`, both ways, over TCP, Redis and NATS. Needs Node and a
- * directory where `@nestjs/common`, `/core`, `/microservices`, `reflect-metadata`, `rxjs` and
- * `ioredis` (and `@nats-io/transport-node` for NATS) are installed:
+ * Interop with real `@nestjs/microservices`, both ways, over TCP, Redis, NATS and RabbitMQ. Needs
+ * Node and a directory where `@nestjs/common`, `/core`, `/microservices`, `reflect-metadata`,
+ * `rxjs` and `ioredis` (plus `@nats-io/transport-node` for NATS, `amqplib` and
+ * `amqp-connection-manager` for RabbitMQ) are installed:
  *
- *   npm i --prefix /tmp/nest @nestjs/common @nestjs/core @nestjs/microservices reflect-metadata rxjs ioredis @nats-io/transport-node
+ *   npm i --prefix /tmp/nest @nestjs/common @nestjs/core @nestjs/microservices reflect-metadata rxjs ioredis @nats-io/transport-node amqplib amqp-connection-manager
  *   TEST_NEST_DIR=/tmp/nest bun test test/microservices-interop.test.ts
  *
- * The Redis cases also need TEST_REDIS_URL, and the NATS cases TEST_NATS_URL.
+ * The Redis cases also need TEST_REDIS_URL, the NATS cases TEST_NATS_URL, and the RabbitMQ
+ * cases TEST_RMQ_URL.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
@@ -27,6 +29,7 @@ import { captureLogs, until } from './fixtures/microservices-helpers';
 const NEST_DIR = process.env.TEST_NEST_DIR;
 const REDIS_URL = process.env.TEST_REDIS_URL;
 const NATS_URL = process.env.TEST_NATS_URL;
+const RMQ_URL = process.env.TEST_RMQ_URL;
 const fixtures = join(import.meta.dir, 'fixtures', 'nest-microservices');
 const nodeEnv = { ...process.env, NODE_PATH: NEST_DIR ? join(NEST_DIR, 'node_modules') : '' };
 
@@ -92,8 +95,10 @@ afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-async function runNestClient(kind: 'tcp' | 'redis' | 'nats', target: string): Promise<unknown> {
-  const child = Bun.spawn(['node', join(fixtures, 'client.cjs'), kind, target], {
+type Kind = 'tcp' | 'redis' | 'nats' | 'rmq';
+
+async function runNestClient(kind: Kind, target: string, queue = ''): Promise<unknown> {
+  const child = Bun.spawn(['node', join(fixtures, 'client.cjs'), kind, target, queue], {
     env: nodeEnv,
     stdout: 'pipe',
     stderr: 'pipe',
@@ -108,8 +113,8 @@ async function runNestClient(kind: 'tcp' | 'redis' | 'nats', target: string): Pr
   return JSON.parse(line!.slice('RESULT '.length));
 }
 
-async function startNestServer(kind: 'tcp' | 'redis' | 'nats', target: string) {
-  const child = Bun.spawn(['node', join(fixtures, 'server.cjs'), kind, target], {
+async function startNestServer(kind: Kind, target: string, queue = '') {
+  const child = Bun.spawn(['node', join(fixtures, 'server.cjs'), kind, target, queue], {
     env: nodeEnv,
     stdout: 'pipe',
     stderr: 'pipe',
@@ -267,6 +272,39 @@ describe.skipIf(!NEST_DIR || !NATS_URL)('interop with @nestjs/microservices over
       headers: { ok: '7' },
       missing: { err: `RpcConnectionError: ${noResponders}` },
     });
+    await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
+  });
+});
+
+describe.skipIf(!NEST_DIR || !RMQ_URL)('interop with @nestjs/microservices over RabbitMQ', () => {
+  const rmqOptions = (queue: string) => ({
+    urls: [RMQ_URL!],
+    queue,
+    queueOptions: { durable: true, autoDelete: true },
+  });
+  const queue = () => `bunavel-interop-${crypto.randomUUID().slice(0, 8)}`;
+
+  test('a Nest client calls a bunavel server', async () => {
+    const q = queue();
+    const app = await Bunavel.createMicroservice(MirrorModule, {
+      transport: Transport.RMQ,
+      options: rmqOptions(q),
+    });
+    app.logger = captureLogs().logger;
+    cleanup.push(() => app.close());
+    await app.listen();
+    events.length = 0;
+    expect(await runNestClient('rmq', RMQ_URL!, q)).toEqual(expected);
+    await until(() => events.length === 1);
+    expect(events).toEqual([{ hello: 'world' }]);
+  });
+
+  test('a bunavel client calls a Nest server', async () => {
+    const q = queue();
+    const lines = await startNestServer('rmq', RMQ_URL!, q);
+    const client = createClient({ transport: Transport.RMQ, options: rmqOptions(q) });
+    cleanup.push(() => client.close());
+    expect(await runBunavelClient(client)).toEqual(expected);
     await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
   });
 });

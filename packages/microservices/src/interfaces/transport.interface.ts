@@ -3,12 +3,38 @@ import type { WritePacket } from './packet.interface';
 /** Writes one reply packet back to whoever sent the message. */
 export type ReplyFn = (packet: WritePacket) => void | Promise<unknown>;
 
+/** How the dispatch of one packet ended, for transports that settle deliveries (RMQ). */
+export interface DispatchResult {
+  /** A handler ran (false: the packet was dropped or refused, or no handler matched). */
+  handled: boolean;
+  /**
+   * A handler failed with an error no filter handled that isn't an RpcException (replied as
+   * Internal server error), as Nest's `nackOnInternalError` reads it.
+   */
+  internalError: boolean;
+  /**
+   * Every handler refused the message before its method ran: a guard denied it, its payload
+   * failed validation, or an interceptor threw (even when a filter answered the error).
+   */
+  rejected: boolean;
+}
+
+/** Called once per dispatched packet, once its handlers and replies are done. */
+export type SettleFn = (result: DispatchResult) => void;
+
 /**
  * What a server transport hands each decoded packet to. `context` builds the transport's
- * context (`TcpContext`, `RedisContext`, `InProcessContext`) for the pattern the packet resolved to.
+ * context (`TcpContext`, `RedisContext`, `InProcessContext`, `NatsContext`, `RmqContext`) for the pattern the
+ * packet resolved to. `settle`, when given, is called once, after the handlers and their
+ * replies are done (or at once for a packet no handler runs for).
  */
 export interface MessageDispatcher {
-  dispatch(packet: unknown, context: (pattern: string) => object, reply: ReplyFn): void;
+  dispatch(
+    packet: unknown,
+    context: (pattern: string) => object,
+    reply: ReplyFn,
+    settle?: SettleFn,
+  ): void;
   /** Whether `route` has a @MessagePattern handler (not only @EventPattern ones). */
   hasMessageHandler?(route: string): boolean;
 }
@@ -19,7 +45,7 @@ export interface MessageDispatcher {
  * Implement it to add a transport: `{ strategy: myTransport }`.
  */
 export interface ServerTransport {
-  /** For logs and errors: `'TCP'`, `'REDIS'`, `'IN_PROCESS'`, `'NATS'`. */
+  /** For logs and errors: `'TCP'`, `'REDIS'`, `'IN_PROCESS'`, `'NATS'`, `'RMQ'`. */
   readonly name: string;
   /** Start receiving. `routes` are the patterns handled (Redis subscribes to each). */
   listen(dispatcher: MessageDispatcher, routes: readonly string[]): Promise<void>;

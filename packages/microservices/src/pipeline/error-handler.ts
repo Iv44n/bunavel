@@ -1,5 +1,6 @@
 import { createFilterSelector } from '@bunavel/core/internal';
 import type { RpcContext } from '../context/rpc.context';
+import { RpcException } from '../exceptions/rpc.exception';
 import { isThenable } from '../utils/is-async-iterable';
 import type { ErrorHandler, Outcome, RpcExceptionFilter } from './pipeline.types';
 import { serializeError } from './serialize-error';
@@ -19,9 +20,14 @@ export function createErrorHandler(
   const fail = (error: unknown, ctx: RpcContext): Outcome => {
     if (kind === 'event') {
       onUnhandled(error, ctx);
-      return { ok: false, err: undefined };
+      return { ok: false, err: undefined, internal: !(error instanceof RpcException) };
     }
-    return { ok: false, err: serializeError(error, (e) => onUnhandled(e, ctx)) };
+    let internal = false;
+    const err = serializeError(error, (e) => {
+      internal = true;
+      onUnhandled(e, ctx);
+    });
+    return { ok: false, err, internal };
   };
   return (error, ctx) => {
     const entry = select(error);

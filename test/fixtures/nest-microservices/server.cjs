@@ -1,4 +1,4 @@
-// A Nest microservice for interop tests: node server.cjs <tcp|redis|nats> <port|url>
+// A Nest microservice for interop tests: node server.cjs <tcp|redis|nats|rmq> <port|url> [queue]
 require('reflect-metadata');
 const { Controller, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
@@ -12,7 +12,7 @@ const {
 const transportOptions = require('./transport.cjs');
 const { from, delay, concatMap, of } = require('rxjs');
 
-const [, , kind, target] = process.argv;
+const [, , kind, target, queue] = process.argv;
 
 class MathController {
   sum(data) {
@@ -69,7 +69,7 @@ class AppModule {}
 Module({ controllers: [MathController] })(AppModule);
 
 (async () => {
-  const options = transportOptions(kind, target);
+  const options = transportOptions(kind, target, queue);
   const app = await NestFactory.createMicroservice(AppModule, { ...options, logger: ['error'] });
   await app.listen();
   console.log('READY');

@@ -3,6 +3,7 @@ import type { ClientProxy } from '../client/client-proxy';
 import type { InProcessClientOptions } from './in-process-options.interface';
 import type { RedisTransportOptions, TcpTransportOptions } from './microservice-options.interface';
 import type { NatsTransportOptions } from './nats-options.interface';
+import type { RmqTransportOptions } from './rmq-options.interface';
 import type { ClientTransport } from './transport.interface';
 
 /** Options every client takes. */
@@ -26,6 +27,11 @@ export interface NatsClientOptions extends ClientCommonOptions {
   options?: NatsTransportOptions;
 }
 
+export interface RmqClientOptions extends ClientCommonOptions {
+  transport: 'RMQ';
+  options?: RmqTransportOptions;
+}
+
 /** A client transport of your own. */
 export interface CustomClientOptions extends ClientCommonOptions {
   customClass: () => ClientTransport;
@@ -36,6 +42,7 @@ export type ClientOptions =
   | RedisClientOptions
   | InProcessClientOptions
   | NatsClientOptions
+  | RmqClientOptions
   | CustomClientOptions;
 
 /** One entry of `ClientsModule.register()`: a client, injected with `injectClient(name)`. */
