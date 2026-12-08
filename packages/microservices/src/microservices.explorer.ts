@@ -149,6 +149,7 @@ export class MicroservicesExplorer {
             interceptors.some(isScoped) ||
             filters.some(isScoped),
         }),
+        def.extras,
       );
     }
   }

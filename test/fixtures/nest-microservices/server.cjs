@@ -1,4 +1,4 @@
-// A reference microservice for interop tests: node server.cjs <tcp|redis|nats|rmq|kafka> <port|url|brokers> [queue|namespace]
+// A reference microservice for interop tests: node server.cjs <tcp|redis|nats|rmq|kafka|mqtt> <port|url|brokers> [queue|namespace]
 require('reflect-metadata');
 const { Controller, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
@@ -14,8 +14,10 @@ const { from, delay, concatMap, of } = require('rxjs');
 
 const [, , kind, target, queue] = process.argv;
 // Kafka patterns are topics: namespaced per run, and `sum` a plain name (an object isn't a topic name).
-const P = (name) => (kind === 'kafka' ? `${queue}.${name}` : name);
-const SUM = kind === 'kafka' ? P('sum') : { cmd: 'sum' };
+// MQTT topics are namespaced per run too (one broker serves parallel runs).
+const P = (name) =>
+  kind === 'kafka' ? `${queue}.${name}` : kind === 'mqtt' ? `${queue}/${name}` : name;
+const SUM = kind === 'kafka' ? P('sum') : { cmd: P('sum') };
 
 class MathController {
   sum(data) {
@@ -44,6 +46,10 @@ class MathController {
   headers(data, ctx) {
     return ctx.getHeaders()?.get('x-version') ?? null;
   }
+  props(data, ctx) {
+    const packet = ctx.getPacket();
+    return { version: packet.properties?.userProperties?.['x-version'] ?? null, qos: packet.qos };
+  }
   ev(data) {
     console.log('EVENT ' + JSON.stringify(data));
   }
@@ -65,6 +71,9 @@ d(MessagePattern(P('headers')), 'headers');
 // Without parameter decorators Nest passes the payload only.
 Payload()(MathController.prototype, 'headers', 0);
 Ctx()(MathController.prototype, 'headers', 1);
+d(MessagePattern(P('props')), 'props');
+Payload()(MathController.prototype, 'props', 0);
+Ctx()(MathController.prototype, 'props', 1);
 d(EventPattern(P('ev')), 'ev');
 Controller()(MathController);
 

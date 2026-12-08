@@ -5,6 +5,7 @@ import type { RedisTransportOptions, TcpTransportOptions } from './microservice-
 import type { NatsTransportOptions } from './nats-options.interface';
 import type { RmqTransportOptions } from './rmq-options.interface';
 import type { KafkaTransportOptions } from './kafka-options.interface';
+import type { MqttTransportOptions } from './mqtt-options.interface';
 import type { ClientTransport } from './transport.interface';
 
 /** Options every client takes. */
@@ -38,6 +39,11 @@ export interface KafkaClientOptions extends ClientCommonOptions {
   options?: KafkaTransportOptions;
 }
 
+export interface MqttClientOptions extends ClientCommonOptions {
+  transport: 'MQTT';
+  options?: MqttTransportOptions;
+}
+
 /** A client transport of your own. */
 export interface CustomClientOptions extends ClientCommonOptions {
   customClass: () => ClientTransport;
@@ -50,6 +56,7 @@ export type ClientOptions =
   | NatsClientOptions
   | RmqClientOptions
   | KafkaClientOptions
+  | MqttClientOptions
   | CustomClientOptions;
 
 /** One entry of `ClientsModule.register()`: a client, injected with `injectClient(name)`. */

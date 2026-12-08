@@ -157,6 +157,7 @@ jobs:
       TEST_KAFKA_BROKERS: localhost:9092
       # Restarts the broker for the Kafka reconnect case.
       TEST_KAFKA_RESTART: docker restart $(docker ps -q --filter ancestor=apache/kafka:4.3.1)
+      TEST_MQTT_URL: mqtt://localhost:1883
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -164,6 +165,13 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
       - run: bun run prisma:generate
+      # test/microservices-mqtt*.test.ts. Not a service: the broker needs its no-auth config
+      # (its default listens on loopback only), and services can't override the command.
+      - name: Start the MQTT broker
+        run: |
+          docker run -d --name mosquitto -p 1883:1883 eclipse-mosquitto:2 mosquitto -c /mosquitto-no-auth.conf
+          for i in $(seq 1 30); do nc -z localhost 1883 && exit 0; sleep 1; done
+          docker logs mosquitto; exit 1
       - name: Create the S3 test bucket
         run: aws --endpoint-url "$TEST_S3_ENDPOINT" s3api create-bucket --bucket "$TEST_S3_BUCKET"
         env:
@@ -174,7 +182,7 @@ jobs:
       - run: bun test --retry=2
 
   interop:
-    # test/microservices-interop.test.ts: wire compatibility with the reference implementation (installed below), both ways, over TCP, Redis, NATS, RabbitMQ and Kafka.
+    # test/microservices-interop.test.ts: wire compatibility with the reference implementation (installed below), both ways, over TCP, Redis, NATS, RabbitMQ, Kafka and MQTT.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -236,6 +244,7 @@ jobs:
       TEST_NATS_URL: nats://localhost:4222
       TEST_RMQ_URL: amqp://bunavel:bunavel@localhost:5672
       TEST_KAFKA_BROKERS: localhost:9092
+      TEST_MQTT_URL: mqtt://localhost:1883
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -245,6 +254,13 @@ jobs:
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
+      # Not a service: the broker needs its no-auth config (its default listens on loopback
+      # only), and services can't override the command.
+      - name: Start the MQTT broker
+        run: |
+          docker run -d --name mosquitto -p 1883:1883 eclipse-mosquitto:2 mosquitto -c /mosquitto-no-auth.conf
+          for i in $(seq 1 30); do nc -z localhost 1883 && exit 0; sleep 1; done
+          docker logs mosquitto; exit 1
       - name: Install @nestjs/microservices into a temp dir
-        run: npm i --no-audit --no-fund --prefix "$TEST_NEST_DIR" @nestjs/common@12 @nestjs/core@12 @nestjs/microservices@12 reflect-metadata rxjs ioredis @nats-io/transport-node amqplib amqp-connection-manager kafkajs
+        run: npm i --no-audit --no-fund --prefix "$TEST_NEST_DIR" @nestjs/common@12 @nestjs/core@12 @nestjs/microservices@12 reflect-metadata rxjs ioredis @nats-io/transport-node amqplib amqp-connection-manager kafkajs mqtt
       - run: bun test test/microservices-interop.test.ts

@@ -14,6 +14,8 @@ import { RmqClientTransport } from './rmq/rmq-client';
 import { RmqServerTransport } from './rmq/rmq-server';
 import { KafkaClientTransport } from './kafka/kafka-client';
 import { KafkaServerTransport } from './kafka/kafka-server';
+import { MqttClientTransport } from './mqtt/mqtt-client';
+import { MqttServerTransport } from './mqtt/mqtt-server';
 import { TcpClientTransport } from './tcp/tcp-client';
 import { TcpServerTransport } from './tcp/tcp-server';
 
@@ -43,6 +45,8 @@ export function createServerTransport(
       return new RmqServerTransport(options.options ?? {}, logger);
     case Transport.KAFKA:
       return new KafkaServerTransport(options.options ?? {}, logger);
+    case Transport.MQTT:
+      return new MqttServerTransport(options.options ?? {}, logger);
     default:
       throw new Error(
         `Unknown microservice transport: ${String((options as { transport?: unknown }).transport)}`,
@@ -65,6 +69,8 @@ export function createClientTransport(options: ClientOptions, resolve?: Resolve)
       return new RmqClientTransport(options.options);
     case Transport.KAFKA:
       return new KafkaClientTransport(options.options);
+    case Transport.MQTT:
+      return new MqttClientTransport(options.options);
     default:
       throw new Error(
         `Unknown client transport: ${String((options as { transport?: unknown }).transport)}`,

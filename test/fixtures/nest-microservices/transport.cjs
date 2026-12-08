@@ -1,4 +1,4 @@
-// Reference transport options for the interop fixtures: <tcp|redis|nats|rmq|kafka> <port|url|brokers> [queue|namespace].
+// Reference transport options for the interop fixtures: <tcp|redis|nats|rmq|kafka|mqtt> <port|url|brokers> [queue|namespace].
 const { Transport } = require('@nestjs/microservices');
 
 module.exports = function transportOptions(kind, target, queue) {
@@ -14,6 +14,9 @@ module.exports = function transportOptions(kind, target, queue) {
         subscribe: { fromBeginning: true },
       },
     };
+  // MQTT 5, for user properties.
+  if (kind === 'mqtt')
+    return { transport: Transport.MQTT, options: { url: target, protocolVersion: 5 } };
   if (kind === 'nats') return { transport: Transport.NATS, options: { servers: target } };
   // RabbitMQ 4 refuses transient non-exclusive queues: durable, removed once unused.
   if (kind === 'rmq')

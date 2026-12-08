@@ -7,6 +7,11 @@ export interface PatternOptions {
   schema?: StandardSchemaV1;
   /** Only on servers of this transport. Default: every server. */
   transport?: Transport;
+  /**
+   * Options of the handler for its transport: the MQTT transport subscribes to the pattern
+   * with `{ qos }` (over the server's `subscribeOptions`).
+   */
+  extras?: Record<string, unknown>;
 }
 
 /** One decorated handler method. */
@@ -19,4 +24,5 @@ export interface PatternHandlerDef {
   transport: Transport | undefined;
   /** The class whose decorator declared it (an override decorated again replaces it). */
   owner: object;
+  extras?: Record<string, unknown>;
 }

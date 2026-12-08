@@ -44,6 +44,8 @@ export interface MessageDispatcher {
   ): void;
   /** Whether `route` has a @MessagePattern handler (not only @EventPattern ones). */
   hasMessageHandler?(route: string): boolean;
+  /** The `extras` its handlers declared (`@MessagePattern(p, { extras: { qos: 1 } })`). */
+  extrasOf?(route: string): Record<string, unknown> | undefined;
 }
 
 /**

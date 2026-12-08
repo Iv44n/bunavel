@@ -1,13 +1,19 @@
-// A reference client calling a bunavel server: node client.cjs <tcp|redis|nats|rmq|kafka> <port|url|brokers> [queue|namespace]; prints JSON results.
+// A reference client calling a bunavel server: node client.cjs <tcp|redis|nats|rmq|kafka|mqtt> <port|url|brokers> [queue|namespace]; prints JSON results.
 require('reflect-metadata');
-const { ClientProxyFactory, NatsRecordBuilder } = require('@nestjs/microservices');
+const {
+  ClientProxyFactory,
+  MqttRecordBuilder,
+  NatsRecordBuilder,
+} = require('@nestjs/microservices');
 const transportOptions = require('./transport.cjs');
 const { firstValueFrom, lastValueFrom, toArray, timeout } = require('rxjs');
 
 const [, , kind, target, queue] = process.argv;
 // Kafka patterns are topics: namespaced per run, and `sum` a plain name (an object isn't a topic name).
-const P = (name) => (kind === 'kafka' ? `${queue}.${name}` : name);
-const SUM = kind === 'kafka' ? P('sum') : { cmd: 'sum' };
+// MQTT topics are namespaced per run too (one broker serves parallel runs).
+const P = (name) =>
+  kind === 'kafka' ? `${queue}.${name}` : kind === 'mqtt' ? `${queue}/${name}` : name;
+const SUM = kind === 'kafka' ? P('sum') : { cmd: P('sum') };
 
 (async () => {
   const client = ClientProxyFactory.create(transportOptions(kind, target, queue));
@@ -43,7 +49,14 @@ const SUM = kind === 'kafka' ? P('sum') : { cmd: 'sum' };
     const record = new NatsRecordBuilder({}).setHeaders({ 'x-version': '7' }).build();
     await settle('headers', () => firstValueFrom(client.send('headers', record)));
   }
-  // Over Redis nobody answers a pattern no server subscribes to: bound the wait.
+  if (kind === 'mqtt') {
+    const record = new MqttRecordBuilder({})
+      .setQoS(1)
+      .setProperties({ userProperties: { 'x-version': '7' } })
+      .build();
+    await settle('props', () => firstValueFrom(client.send(P('props'), record)));
+  }
+  // Over Redis and MQTT nobody answers a pattern no server subscribes to: bound the wait.
   await settle('missing', () => firstValueFrom(client.send(P('missing'), {}).pipe(timeout(1500))));
   const many = await Promise.all(
     Array.from({ length: 200 }, (_, i) => firstValueFrom(client.send(SUM, [i, 1]))),

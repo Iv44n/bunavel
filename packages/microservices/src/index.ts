@@ -106,3 +106,17 @@ export type {
   OutgoingRequest,
   OutgoingEvent,
 } from './interfaces/transport.interface';
+export { MqttContext } from './context/mqtt.context';
+export { MqttRecord, MqttRecordBuilder } from './transports/mqtt/mqtt-record';
+export { MqttServerTransport } from './transports/mqtt/mqtt-server';
+export { MqttClientTransport } from './transports/mqtt/mqtt-client';
+export type { MqttClient, MqttPacket } from './transports/mqtt/mqtt-package';
+export type {
+  MqttTransportOptions,
+  MqttSubscribeOptions,
+  MqttPublishOptions,
+  MqttPublishProperties,
+  MqttQoS,
+} from './interfaces/mqtt-options.interface';
+export type { MqttMicroserviceOptions } from './interfaces/microservice-options.interface';
+export type { MqttClientOptions } from './interfaces/client-options.interface';

@@ -1,14 +1,14 @@
 /**
- * Wire compatibility with the reference implementation, both ways, over TCP, Redis, NATS, RabbitMQ and Kafka. Needs
+ * Wire compatibility with the reference implementation, both ways, over TCP, Redis, NATS, RabbitMQ, Kafka and MQTT. Needs
  * Node and a directory where `@nestjs/common`, `/core`, `/microservices`, `reflect-metadata`,
  * `rxjs` and `ioredis` (plus `@nats-io/transport-node` for NATS, `amqplib` and
- * `amqp-connection-manager` for RabbitMQ, `kafkajs` for Kafka) are installed:
+ * `amqp-connection-manager` for RabbitMQ, `kafkajs` for Kafka, `mqtt` for MQTT) are installed:
  *
- *   npm i --prefix /tmp/nest @nestjs/common @nestjs/core @nestjs/microservices reflect-metadata rxjs ioredis @nats-io/transport-node amqplib amqp-connection-manager kafkajs
+ *   npm i --prefix /tmp/nest @nestjs/common @nestjs/core @nestjs/microservices reflect-metadata rxjs ioredis @nats-io/transport-node amqplib amqp-connection-manager kafkajs mqtt
  *   TEST_NEST_DIR=/tmp/nest bun test test/microservices-interop.test.ts
  *
  * The Redis cases also need TEST_REDIS_URL, the NATS cases TEST_NATS_URL, the RabbitMQ
- * cases TEST_RMQ_URL, and the Kafka cases TEST_KAFKA_BROKERS.
+ * cases TEST_RMQ_URL, the Kafka cases TEST_KAFKA_BROKERS, and the MQTT cases TEST_MQTT_URL.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
@@ -16,6 +16,8 @@ import { Controller, Module } from 'bunavel';
 import {
   EventPattern,
   MessagePattern,
+  type MqttContext,
+  MqttRecordBuilder,
   NatsRecord,
   type NatsContext,
   RpcException,
@@ -32,6 +34,7 @@ const REDIS_URL = process.env.TEST_REDIS_URL;
 const NATS_URL = process.env.TEST_NATS_URL;
 const RMQ_URL = process.env.TEST_RMQ_URL;
 const KAFKA_BROKERS = process.env.TEST_KAFKA_BROKERS;
+const MQTT_URL = process.env.TEST_MQTT_URL;
 const fixtures = join(import.meta.dir, 'fixtures', 'nest-microservices');
 const nodeEnv = { ...process.env, NODE_PATH: NEST_DIR ? join(NEST_DIR, 'node_modules') : '' };
 
@@ -97,7 +100,7 @@ afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-type Kind = 'tcp' | 'redis' | 'nats' | 'rmq' | 'kafka';
+type Kind = 'tcp' | 'redis' | 'nats' | 'rmq' | 'kafka' | 'mqtt';
 
 async function runNestClient(kind: Kind, target: string, queue = ''): Promise<unknown> {
   const child = Bun.spawn(['node', join(fixtures, 'client.cjs'), kind, target, queue], {
@@ -149,8 +152,12 @@ async function startNestServer(kind: Kind, target: string, queue = '') {
 }
 
 /** The bunavel client making the same calls as the reference client fixture. */
-async function runBunavelClient(client: ClientProxy, kind?: 'nats', P = (name: string) => name) {
-  const SUM = P('sum') === 'sum' ? { cmd: 'sum' } : P('sum');
+async function runBunavelClient(
+  client: ClientProxy,
+  kind?: 'nats' | 'mqtt',
+  P = (name: string) => name,
+) {
+  const SUM = kind === 'mqtt' || P('sum') === 'sum' ? { cmd: P('sum') } : P('sum');
   const out: Record<string, unknown> = {};
   const settle = async (name: string, fn: () => Promise<unknown>) => {
     try {
@@ -174,6 +181,13 @@ async function runBunavelClient(client: ClientProxy, kind?: 'nats', P = (name: s
     await settle('headers', () =>
       client.send('headers', new NatsRecord({}, { 'x-version': '7' })).toPromise(),
     );
+  if (kind === 'mqtt') {
+    const record = new MqttRecordBuilder({})
+      .setQoS(1)
+      .setProperties({ userProperties: { 'x-version': '7' } })
+      .build();
+    await settle('props', () => client.send(P('props'), record).toPromise());
+  }
   await settle('missing', () => client.send(P('missing'), null).toPromise());
   const many = await Promise.all(
     Array.from({ length: 200 }, (_, i) => client.send<number>(SUM, [i, 1]).toPromise()),
@@ -334,8 +348,8 @@ describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(
     ];
     const namespace = async () => {
       const ns = `interop${crypto.randomUUID().slice(0, 8)}`;
-      // The reference server fixture also reads `headers` (a NATS-only case).
-      await createTopics([...names, 'headers'].map((n) => `${ns}.${n}`));
+      // The reference server fixture also reads `headers` and `props` (NATS and MQTT cases).
+      await createTopics([...names, 'headers', 'props'].map((n) => `${ns}.${n}`));
       return { ns, P: (name: string) => `${ns}.${name}` };
     };
     afterAll(dropTopics);
@@ -422,5 +436,105 @@ describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(
       );
       await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'), 10000);
     }, 90000);
+  },
+);
+
+describe.skipIf(!NEST_DIR || !MQTT_URL)(
+  'interop with the reference implementation over MQTT',
+  () => {
+    // User properties travel over MQTT 5; the server subscribes with QoS 0, so that's what arrives.
+    const props = { ok: { version: '7', qos: 0 } };
+    // Topics are namespaced per test: one broker serves parallel runs.
+    const namespace = () => {
+      const ns = `interop${crypto.randomUUID().slice(0, 8)}`;
+      return { ns, P: (name: string) => `${ns}/${name}` };
+    };
+
+    /** The mirror module with namespaced MQTT patterns. */
+    function mqttMirror(P: (name: string) => string) {
+      @Controller()
+      class MqttMirror {
+        @MessagePattern({ cmd: P('sum') })
+        sum(data: number[]) {
+          return data.reduce((a, b) => a + b, 0);
+        }
+        @MessagePattern(P('obj'))
+        obj(data: unknown) {
+          return { echoed: data };
+        }
+        @MessagePattern(P('stream'))
+        async *stream(n: number) {
+          for (let i = 0; i < n; i++) yield i;
+        }
+        @MessagePattern(P('fail'))
+        fail() {
+          throw new RpcException({ code: 42, message: 'nope' });
+        }
+        @MessagePattern(P('failString'))
+        failString() {
+          throw new RpcException('plain');
+        }
+        @MessagePattern(P('crash'))
+        crash() {
+          throw new Error('secret');
+        }
+        @MessagePattern(P('unicode'))
+        unicode(s: string) {
+          return `${s} ✓ 日本語 🚀`;
+        }
+        @MessagePattern(P('props'))
+        props(_: unknown, ctx: MqttContext) {
+          const packet = ctx.getPacket();
+          return {
+            version: packet.properties?.userProperties?.['x-version'] ?? null,
+            qos: packet.qos,
+          };
+        }
+        @EventPattern(P('ev'))
+        ev(data: unknown) {
+          events.push(data);
+        }
+      }
+      @Module({ controllers: [MqttMirror] })
+      class MqttMirrorModule {}
+      return MqttMirrorModule;
+    }
+
+    test('a reference client calls a bunavel server', async () => {
+      const { ns, P } = namespace();
+      const app = await Bunavel.createMicroservice(mqttMirror(P), {
+        transport: Transport.MQTT,
+        options: { url: MQTT_URL, protocolVersion: 5 },
+      });
+      app.logger = captureLogs().logger;
+      cleanup.push(() => app.close());
+      await app.listen();
+      events.length = 0;
+      // Over MQTT nobody answers a topic no server subscribes to: the client times out.
+      expect(await runNestClient('mqtt', MQTT_URL!, ns)).toEqual({
+        ...expected,
+        props,
+        missing: { err: { message: 'Timeout has occurred', name: 'TimeoutError' } },
+      });
+      await until(() => events.length === 1);
+      expect(events).toEqual([{ hello: 'world' }]);
+    });
+
+    test('a bunavel client calls a reference server', async () => {
+      const { ns, P } = namespace();
+      const lines = await startNestServer('mqtt', MQTT_URL!, ns);
+      const client = createClient({
+        transport: Transport.MQTT,
+        options: { url: MQTT_URL, protocolVersion: 5 },
+        timeout: 1500,
+      });
+      cleanup.push(() => client.close());
+      expect(await runBunavelClient(client, 'mqtt', P)).toEqual({
+        ...expected,
+        props,
+        missing: { err: `RpcTimeoutError: No reply to "${P('missing')}" within 1500ms` },
+      });
+      await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
+    });
   },
 );

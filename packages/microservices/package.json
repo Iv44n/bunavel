@@ -1,7 +1,7 @@
 {
   "name": "@bunavel/microservices",
   "version": "0.0.1",
-  "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP, Redis, NATS, RabbitMQ and Kafka, plus an in-process transport.",
+  "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP, Redis, NATS, RabbitMQ, Kafka and MQTT, plus an in-process transport.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -14,7 +14,8 @@
     "@nats-io/transport-node": "^3.5.0",
     "@platformatic/kafka": "^2.20.0",
     "amqp-connection-manager": "^5.0.1",
-    "amqplib": "^2.4.3"
+    "amqplib": "^2.4.3",
+    "mqtt": "^5.17.0"
   },
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
@@ -23,7 +24,8 @@
     "@nats-io/transport-node": ">=3.0.0",
     "@platformatic/kafka": "^2.20.0",
     "amqp-connection-manager": "^5.0.1",
-    "amqplib": "^2.4.3"
+    "amqplib": "^2.4.3",
+    "mqtt": "^5.17.0"
   },
   "peerDependenciesMeta": {
     "@bunavel/redis": {
@@ -39,6 +41,9 @@
       "optional": true
     },
     "amqplib": {
+      "optional": true
+    },
+    "mqtt": {
       "optional": true
     }
   }

@@ -118,6 +118,10 @@ export class MicroserviceServer implements MessageDispatcher {
     }
   }
 
+  extrasOf(route: string): Record<string, unknown> | undefined {
+    return this.handlers.extras(route);
+  }
+
   hasMessageHandler(route: string): boolean {
     return this.handlers.get(route)?.message !== undefined;
   }

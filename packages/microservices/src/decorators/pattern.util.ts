@@ -42,6 +42,7 @@ export function patternDecorator(
         route,
         kind,
         schema: options.schema,
+        ...(options.extras ? { extras: { ...options.extras } } : {}),
         transport: options.transport,
         owner: ctx.metadata,
       });

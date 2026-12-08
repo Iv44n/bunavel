@@ -3,6 +3,7 @@ import type { InProcessMicroserviceOptions } from './in-process-options.interfac
 import type { NatsTransportOptions } from './nats-options.interface';
 import type { RmqTransportOptions } from './rmq-options.interface';
 import type { KafkaTransportOptions } from './kafka-options.interface';
+import type { MqttTransportOptions } from './mqtt-options.interface';
 import type { ServerTransport } from './transport.interface';
 
 export interface TcpTransportOptions {
@@ -99,6 +100,11 @@ export interface KafkaMicroserviceOptions extends MicroserviceCommonOptions {
   options?: KafkaTransportOptions;
 }
 
+export interface MqttMicroserviceOptions extends MicroserviceCommonOptions {
+  transport: 'MQTT';
+  options?: MqttTransportOptions;
+}
+
 /** A transport of your own, given as `strategy`. */
 export interface CustomMicroserviceOptions extends MicroserviceCommonOptions {
   strategy: ServerTransport;
@@ -111,4 +117,5 @@ export type MicroserviceOptions =
   | NatsMicroserviceOptions
   | RmqMicroserviceOptions
   | KafkaMicroserviceOptions
+  | MqttMicroserviceOptions
   | CustomMicroserviceOptions;

@@ -1,0 +1,97 @@
+/** A QoS level of MQTT: at most once (0), at least once (1), exactly once (2). */
+export type MqttQoS = 0 | 1 | 2;
+
+/** Options of one subscription (MQTT 5 adds `nl`, `rap` and `rh`). */
+export interface MqttSubscribeOptions {
+  /** Default 0. */
+  qos: MqttQoS;
+  /** No local: don't receive what this connection publishes itself. */
+  nl?: boolean;
+  /** Retain as published. */
+  rap?: boolean;
+  /** Retain handling: 0 send retained messages on subscribe, 1 only on a new subscription, 2 never. */
+  rh?: number;
+  properties?: Record<string, unknown>;
+}
+
+/**
+ * Options of one published message: the QoS, the retain flag, and the MQTT 5 properties
+ * (`userProperties`, `contentType`, `messageExpiryInterval`...).
+ */
+export interface MqttPublishOptions {
+  qos?: MqttQoS;
+  retain?: boolean;
+  dup?: boolean;
+  properties?: MqttPublishProperties;
+}
+
+export interface MqttPublishProperties {
+  /** MQTT 5 user properties: a name and one value, or several values, each. */
+  userProperties?: Record<string, string | string[]>;
+  contentType?: string;
+  messageExpiryInterval?: number;
+  payloadFormatIndicator?: boolean;
+  responseTopic?: string;
+  correlationData?: Buffer;
+  [property: string]: unknown;
+}
+
+/**
+ * The MQTT transport's options: the connection options of the `mqtt` package's `connect()`,
+ * passed through as they are, plus the transport's own (`url`, `subscribeOptions`,
+ * `userProperties`, `maxConnectionAttempts`). The common ones are typed here; any other
+ * option of `mqtt` is passed on too.
+ */
+export interface MqttTransportOptions {
+  /** Broker URL (`mqtt://`, `mqtts://`, `ws://`, `wss://`). Default: MQTT_URL, else `mqtt://localhost:1883`. */
+  url?: string;
+  /** Server: options of every subscription it makes. Default `{ qos: 0 }`. */
+  subscribeOptions?: MqttSubscribeOptions;
+  /**
+   * Client: MQTT 5 user properties set on every message it sends (an MqttRecord's own win,
+   * key by key). Needs `protocolVersion: 5`.
+   */
+  userProperties?: Record<string, string | string[]>;
+  /**
+   * Client: ms a reply topic stays subscribed once no request waits on it, so back-to-back
+   * requests to one pattern don't subscribe and unsubscribe each time. Default 30_000.
+   */
+  replyTopicIdleTimeout?: number;
+  /**
+   * Server: connection attempts `listen()` makes before it rejects. Default: no limit (it
+   * keeps trying; `close()` stops it), or 1 with `reconnectPeriod: 0`. Once connected it
+   * reconnects as `reconnectPeriod` says, regardless.
+   */
+  maxConnectionAttempts?: number;
+  /** 4 (MQTT 3.1.1, the default), 3 (3.1), or 5 (MQTT 5: user properties and the other properties). */
+  protocolVersion?: 3 | 4 | 5;
+  /** Default: a random `mqttjs_` id. */
+  clientId?: string;
+  username?: string;
+  password?: string | Buffer;
+  /** Start a clean session (default true): the broker keeps no subscriptions or messages across connections. */
+  clean?: boolean;
+  /** Seconds between pings. Default 60. */
+  keepalive?: number;
+  /** ms between reconnect attempts; 0 turns reconnecting off. Default 1000. */
+  reconnectPeriod?: number;
+  /** ms to wait for the broker's CONNACK. Default 30_000. */
+  connectTimeout?: number;
+  /** The last will, published by the broker when this connection is lost. */
+  will?: {
+    topic: string;
+    payload: string | Buffer;
+    qos?: MqttQoS;
+    retain?: boolean;
+    properties?: Record<string, unknown>;
+  };
+  /** MQTT 5 CONNECT properties (`sessionExpiryInterval`, `receiveMaximum`...). */
+  properties?: Record<string, unknown>;
+  /** TLS, for `mqtts://`. */
+  ca?: string | Buffer | Array<string | Buffer>;
+  cert?: string | Buffer | Array<string | Buffer>;
+  key?: string | Buffer | Array<string | Buffer>;
+  rejectUnauthorized?: boolean;
+  /** Any other `connect()` option of `mqtt`. */
+  [option: string]: unknown;
+}

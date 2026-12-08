@@ -10,6 +10,7 @@ export const Transport = {
   NATS: 'NATS',
   RMQ: 'RMQ',
   KAFKA: 'KAFKA',
+  MQTT: 'MQTT',
 } as const;
 export type Transport = (typeof Transport)[keyof typeof Transport];
 
@@ -29,6 +30,7 @@ export const REDIS_DEFAULT_URL = 'redis://localhost:6379';
 /** The in-process bus used when `options.name` is left out. */
 export const IN_PROCESS_DEFAULT_NAME = 'default';
 export const NATS_DEFAULT_URL = 'nats://localhost:4222';
+export const MQTT_DEFAULT_URL = 'mqtt://localhost:1883';
 
 /** Largest TCP frame, in characters of its JSON (default `maxBufferSize`). */
 export const DEFAULT_MAX_BUFFER_SIZE = 16 * 1024 * 1024;
