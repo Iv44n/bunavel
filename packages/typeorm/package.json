@@ -1,0 +1,23 @@
+{
+  "name": "@bunavel/typeorm",
+  "version": "0.0.1",
+  "description": "TypeOrmModule for bunavel: forRoot/forRootAsync/forFeature, several data sources, autoLoadEntities, @InjectRepository/@InjectDataSource/@InjectEntityManager, @Transactional() with AsyncLocalStorage that injected repositories follow, TypeORM's entity decorators adapted to standard decorators, and a bun:sqlite driver.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*",
+    "typeorm": "^1.1.4"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^",
+    "typeorm": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typeorm": {
+      "optional": true
+    }
+  }
+}

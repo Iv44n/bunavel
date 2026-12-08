@@ -34,7 +34,8 @@
     "./drizzle": "./src/drizzle.ts",
     "./microservices": "./src/microservices.ts",
     "./prisma": "./src/prisma.ts",
-    "./graphql": "./src/graphql.ts"
+    "./graphql": "./src/graphql.ts",
+    "./typeorm": "./src/typeorm.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -60,6 +61,7 @@
     "@bunavel/sql": "workspace:*",
     "@bunavel/storage": "workspace:*",
     "@bunavel/testing": "workspace:*",
-    "@bunavel/throttler": "workspace:*"
+    "@bunavel/throttler": "workspace:*",
+    "@bunavel/typeorm": "workspace:*"
   }
 }
