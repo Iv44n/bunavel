@@ -48,7 +48,8 @@ export class SqliteTransactions {
     const previous = this.tail;
     const next = waitTurn(previous, turn).then(run);
     // The next turn waits for this one, and for the previous one even if this one gave up.
-    this.tail = Promise.allSettled([previous, next]);
+    // Mapped to undefined so each turn doesn't keep the results (and the chain) alive.
+    this.tail = Promise.allSettled([previous, next]).then(() => undefined);
     return next;
   }
 
