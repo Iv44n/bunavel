@@ -1,0 +1,23 @@
+{
+  "name": "@bunavel/mongoose",
+  "version": "0.0.1",
+  "description": "MongooseModule for bunavel: forRoot/forRootAsync/forFeature, named connections, @InjectModel/@InjectConnection, @Schema/@Prop/SchemaFactory on standard decorators, and @Transactional() over sessions with AsyncLocalStorage.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*",
+    "mongoose": "^9.13.2"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^",
+    "mongoose": ">=9.0.0"
+  },
+  "peerDependenciesMeta": {
+    "mongoose": {
+      "optional": true
+    }
+  }
+}

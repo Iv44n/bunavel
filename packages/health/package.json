@@ -1,7 +1,7 @@
 {
   "name": "@bunavel/health",
   "version": "0.0.1",
-  "description": "Health checks for bunavel: liveness and readiness endpoints, a HealthCheckService, and SQL, Redis, S3, queue, outbox, Drizzle, Prisma, TypeORM, microservice, memory, disk and HTTP indicators.",
+  "description": "Health checks for bunavel: liveness and readiness endpoints, a HealthCheckService, and SQL, Redis, S3, queue, outbox, Drizzle, Prisma, Mongoose, TypeORM, microservice, memory, disk and HTTP indicators.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -12,6 +12,7 @@
     "@bunavel/drizzle": "workspace:*",
     "@bunavel/http": "workspace:*",
     "@bunavel/microservices": "workspace:*",
+    "@bunavel/mongoose": "workspace:*",
     "@bunavel/outbox": "workspace:*",
     "@bunavel/prisma": "workspace:*",
     "@bunavel/queue": "workspace:*",
@@ -25,6 +26,7 @@
     "@bunavel/drizzle": "workspace:^",
     "@bunavel/http": "workspace:^",
     "@bunavel/microservices": "workspace:^",
+    "@bunavel/mongoose": "workspace:^",
     "@bunavel/outbox": "workspace:^",
     "@bunavel/prisma": "workspace:^",
     "@bunavel/queue": "workspace:^",
@@ -59,6 +61,9 @@
       "optional": true
     },
     "@bunavel/typeorm": {
+      "optional": true
+    },
+    "@bunavel/mongoose": {
       "optional": true
     }
   }

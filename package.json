@@ -36,6 +36,7 @@
     "drizzle-orm": "^0.45.4",
     "graphql": "^17.1.0",
     "graphql-ws": "^6.5.0",
+    "mongoose": "^9.13.2",
     "mqtt": "^5.17.0",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",

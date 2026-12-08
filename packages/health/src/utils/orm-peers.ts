@@ -1,8 +1,8 @@
 import type { Token } from '@bunavel/core';
 
 /*
- * @bunavel/prisma and /typeorm are optional peers, loaded like the ones in peers.ts: only
- * by the indicator that needs one, the first time it runs.
+ * @bunavel/prisma, /typeorm and /mongoose are optional peers, loaded like the ones in
+ * peers.ts: only by the indicator that needs one, the first time it runs.
  */
 
 /** What the ORM indicators use of a connection manager: its `ping()`. */
@@ -35,5 +35,16 @@ export async function loadTypeOrm(): Promise<{
     return await import('@bunavel/typeorm');
   } catch (error) {
     throw missing('@bunavel/typeorm', 'TypeOrmModule', error);
+  }
+}
+
+export async function loadMongoose(): Promise<{
+  getConnectionManagerToken(name?: string): Token<PingableManager>;
+}> {
+  try {
+    // @ts-ignore optional peer, may not be installed
+    return await import('@bunavel/mongoose');
+  } catch (error) {
+    throw missing('@bunavel/mongoose', 'MongooseModule', error);
   }
 }
