@@ -35,7 +35,7 @@ async function startRedis(port: number) {
   throw new Error('redis-server did not start');
 }
 
-const life = { finished: 0 };
+const life = { finished: 0, echoes: new Map<unknown, number>() };
 
 @Controller()
 class Ticker {
@@ -52,6 +52,7 @@ class Ticker {
   }
   @MessagePattern(p('echo'))
   echo(data: unknown) {
+    life.echoes.set(data, (life.echoes.get(data) ?? 0) + 1);
     return data;
   }
 }
@@ -95,28 +96,17 @@ describe.skipIf(!redisServer)('Redis restarted under a stream', () => {
     expect((error as Error).message).toBe(
       'The Redis connection was lost; the reply may have been missed',
     );
-    // Once the server has resubscribed, a new request is answered. Until then one is lost
-    // (pub/sub is at most once) and times out: nothing tells a caller the server is back.
-    const admin = new RedisClient(url);
-    await waitFor(async () => {
-      const [, subscribers] = (await admin.send('PUBSUB', ['NUMSUB', p('echo')])) as [
-        string,
-        number,
-      ];
-      return subscribers > 0;
-    });
-    admin.close();
+    // Answered whether or not the server has resubscribed yet: a request nobody received is
+    // published again.
     expect(await client.send(p('echo'), 'after restart')).toBe('after restart');
     await app.close();
     await waitFor(() => life.finished === 1, 3000, 'the generator to stop after close()');
   }, 20_000);
 
-  // DEFERRED (design): a request made while Redis is down is queued by Bun and published as
-  // soon as the client reconnects. If the client reconnects before the server has
-  // resubscribed (the two reconnect independently), it is published to nobody and times
-  // out; over 12 restarts some do. Nothing tells a client the server listens again: a fix
-  // needs the client to hold requests until the channel has a subscriber, or to resend.
-  test.todo('a request made during an outage is answered after the restart, every time', async () => {
+  // The client and the server reconnect independently: a request queued during the outage
+  // can be published before the server has resubscribed, to nobody. PUBLISH counts the
+  // receivers, so the client publishes it again until a server has it.
+  test('a request made during an outage is answered after the restart, every time', async () => {
     const port = freePort();
     const url = `redis://127.0.0.1:${port}`;
     let redis = await startRedis(port);
@@ -130,6 +120,7 @@ describe.skipIf(!redisServer)('Redis restarted under a stream', () => {
     const client = track(
       createClient({ transport: Transport.REDIS, options: { url }, timeout: 4000 }),
     );
+    life.echoes.clear();
     expect(await client.send(p('echo'), 'warm')).toBe('warm');
     for (let round = 0; round < 12; round++) {
       redis.kill('SIGKILL');
@@ -139,5 +130,9 @@ describe.skipIf(!redisServer)('Redis restarted under a stream', () => {
       redis = await startRedis(port);
       expect(await during).toBe(round);
     }
-  });
+    // Each request ran once, however many times it was published.
+    await Bun.sleep(100);
+    expect([...life.echoes.values()].every((n) => n === 1)).toBe(true);
+    expect(life.echoes.size).toBe(13);
+  }, 60_000);
 });

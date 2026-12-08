@@ -8,6 +8,7 @@ import type {
   ReplyHandler,
 } from '../../interfaces/transport.interface';
 import { openRedis, type RedisConnection, type Resolve } from './redis-connection';
+import { REPUBLISH_WINDOW, RedisRepublisher } from './redis-republish';
 import { replyChannel } from './redis-server';
 
 type Unsubscribe = () => Promise<void>;
@@ -22,10 +23,18 @@ type Unsubscribe = () => Promise<void>;
  * On a connection of its own, a reconnect fails the requests already published: replies
  * published while the subscriber was away are lost (pub/sub is at most once), so they would
  * only time out. Requests made during the outage are queued by Bun and published after the
- * reconnect (failing them would make a retrying caller run them twice). They are answered
- * only if the server has resubscribed by then: published first, they are lost and time out,
- * as nothing tells the client when the server is back. On a borrowed RedisModule
- * connection they time out.
+ * reconnect (failing them would make a retrying caller run them twice).
+ *
+ * The client and the servers reconnect independently, so a request published right after
+ * a (re)connect may find no server subscribed yet. For a while after this client connects
+ * (RedisRepublisher), a request PUBLISH counted no receiver for waits until a server may
+ * listen, then is published again. On a single Redis the count is exact, so a server never
+ * gets it twice; on a Redis Cluster (INFO) the count covers one node only, and nothing is
+ * published again. A subscriber of the request channel that is not a server counts as a
+ * receiver: the request is then not published again. Servers also drop a request id they
+ * have seen on that channel lately. On a borrowed RedisModule connection this client
+ * doesn't see reconnects, so it publishes again only after its first connect; requests
+ * already published when that connection drops time out.
  */
 export class RedisClientTransport implements ClientTransport {
   private conn: RedisConnection | undefined;
@@ -37,10 +46,19 @@ export class RedisClientTransport implements ClientTransport {
   /** Ids of requests Redis took (publish() resolved): the ones a reconnect may have cut off. */
   private readonly published = new Set<string>();
 
+  private readonly republisher: RedisRepublisher;
+
   constructor(
     private readonly options: RedisTransportOptions = {},
     private readonly resolve?: Resolve,
-  ) {}
+    /** @internal ms after a (re)connect within which requests are published again. */
+    republishWindow = REPUBLISH_WINDOW,
+  ) {
+    this.republisher = new RedisRepublisher(
+      (pattern) => this.serverMayListen(pattern),
+      republishWindow,
+    );
+  }
 
   /** Whether the Redis client is connected now. */
   get connected(): boolean {
@@ -102,6 +120,7 @@ export class RedisClientTransport implements ClientTransport {
     this.abortConnect = undefined;
     const subscriptions = [...this.channels.values()];
     this.channels.clear();
+    this.republisher.close();
     this.failAll(new RpcConnectionError('Client closed'));
     if (!conn) return;
     // A borrowed connection stays open: leave its subscriber as it was.
@@ -120,13 +139,47 @@ export class RedisClientTransport implements ClientTransport {
     await conn.release();
   }
 
+  /**
+   * Publishes the request after this client's own subscriber is up (after a reconnect, its
+   * reply channel is subscribed again before a server can answer). Received by no server
+   * while RedisRepublisher is active, it waits for one and is published again.
+   */
   private async publishRequest(packet: OutgoingRequest, json: string): Promise<void> {
     const conn = await this.connection();
     await this.listenForReplies(conn, packet.pattern);
-    // Timed out or cancelled while subscribing.
-    if (!this.routes.has(packet.id)) return;
-    await conn.pubsub.publish(packet.pattern, json);
-    if (this.routes.has(packet.id)) this.published.add(packet.id);
+    const alive = () => this.routes.has(packet.id);
+    for (let again = false; ; again = true) {
+      await conn.pubsub.ready?.();
+      // Timed out, cancelled or closed meanwhile.
+      if (!alive()) return;
+      const receivers = await conn.pubsub.publish(packet.pattern, json);
+      if (!alive()) return;
+      if (receivers > 0 || !this.republisher.active) {
+        if (again && receivers > 0) this.republisher.delivered(packet.pattern);
+        this.published.add(packet.id);
+        return;
+      }
+      if (!(await this.republisher.wait(packet.pattern, alive))) return;
+    }
+  }
+
+  /** PUBSUB: a subscriber of `pattern` by name, or pattern subscriptions that may match it. */
+  private async serverMayListen(pattern: string): Promise<'yes' | 'maybe' | 'no'> {
+    const client = this.conn?.client;
+    if (!client) return 'no';
+    const [, subscribers] = (await client.send('PUBSUB', ['NUMSUB', pattern])) as [string, number];
+    if (Number(subscribers) > 0) return 'yes';
+    return Number(await client.send('PUBSUB', ['NUMPAT'])) > 0 ? 'maybe' : 'no';
+  }
+
+  /** On a Redis Cluster PUBLISH counts one node's receivers: nothing is published again. */
+  private async detectCluster(conn: RedisConnection): Promise<void> {
+    try {
+      const info = String(await conn.client.send('INFO', ['cluster']));
+      this.republisher.clustered = /cluster_enabled:1/.test(info);
+    } catch {
+      this.republisher.clustered = true;
+    }
   }
 
   private forget(id: string): boolean {
@@ -187,7 +240,8 @@ export class RedisClientTransport implements ClientTransport {
       'microservices:client',
       abort.signal,
     ).then(
-      (conn) => {
+      async (conn) => {
+        await this.detectCluster(conn);
         if (abort.signal.aborted) {
           // close() was called while connecting.
           conn.release().catch(() => {});
@@ -195,14 +249,17 @@ export class RedisClientTransport implements ClientTransport {
         }
         if (this.abortConnect === abort) this.abortConnect = undefined;
         this.conn = conn;
+        this.republisher.connected();
         // Bun calls onconnect when it reconnects; it has no callback for the drop itself.
         if (conn.owned)
-          conn.client.onconnect = () =>
+          conn.client.onconnect = () => {
+            this.republisher.connected();
             this.failPublished(
               new RpcConnectionError(
                 'The Redis connection was lost; the reply may have been missed',
               ),
             );
+          };
         return conn;
       },
       (error: unknown) => {

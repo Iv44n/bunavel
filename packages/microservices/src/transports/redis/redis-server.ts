@@ -4,6 +4,7 @@ import type { WritePacket } from '../../interfaces/packet.interface';
 import type { MessageDispatcher, ServerTransport } from '../../interfaces/transport.interface';
 import type { ServerLogger } from '../../server/microservice-server';
 import { serializeReply } from '../../server/reply-errors';
+import { RecentRequests } from './recent-requests';
 import { openRedis, type RedisConnection, type Resolve } from './redis-connection';
 
 /** The channel the Redis transport replies on. */
@@ -12,12 +13,15 @@ export const replyChannel = (channel: string): string => `${channel}.reply`;
 /**
  * The Redis transport's server, on Bun's Redis client through RedisPubSub: subscribes to each
  * pattern's channel and publishes replies on `<channel>.reply` (one JSON packet per message).
- * Delivery is Redis pub/sub's: at most once, to every server subscribed.
+ * Delivery is Redis pub/sub's: at most once, to every server subscribed. A request id seen
+ * again on the same channel within about 10 to 30 s (a client publishing it again: see
+ * RedisClientTransport and RecentRequests) is dropped, with a warning.
  */
 export class RedisServerTransport implements ServerTransport {
   readonly name = 'REDIS';
   private connection: RedisConnection | undefined;
   private unsubscribes: Array<() => Promise<void>> = [];
+  private readonly recent = new RecentRequests();
 
   constructor(
     private readonly options: RedisTransportOptions,
@@ -39,6 +43,11 @@ export class RedisServerTransport implements ServerTransport {
       } catch {
         return this.logger.warn(`REDIS: dropped a message that is not JSON on "${channel}"`);
       }
+      const id = (packet as { id?: unknown } | null)?.id;
+      if (this.recent.repeated(channel, id))
+        return this.logger.warn(
+          `REDIS: dropped a request on "${channel}" whose id (${String(id)}) came moments ago: a duplicate`,
+        );
       // Serialized here, synchronously: a reply JSON can't hold throws before anything is sent.
       const reply = (out: WritePacket) =>
         pubsub.publish(replyChannel(channel), serializeReply(out));

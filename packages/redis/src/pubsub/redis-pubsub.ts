@@ -1,19 +1,14 @@
 import type { RedisClient } from 'bun';
 import type { PubSubLogger } from '../interfaces/pubsub-logger.interface';
 import type { Redis } from '../redis.constants';
-import type {
-  Listener,
-  RedisJsonHandler,
-  RedisMessageHandler,
-  RedisUnsubscribe,
-} from '../redis.types';
-import { isThenable } from '../utils/is-thenable';
+import type { RedisJsonHandler, RedisMessageHandler, RedisUnsubscribe } from '../redis.types';
 import { normalize } from '../utils/normalize';
+import { ChannelHandlers, type HandlerEntry } from './channel-handlers';
+import { ChannelListeners } from './channel-listeners';
 import { consoleLogger } from './console-logger';
-
-interface Entry {
-  readonly handler: RedisMessageHandler;
-}
+import { InflightCommands } from './inflight-commands';
+import { SubscriberReadiness } from './subscriber-readiness';
+import { SubscriberReconnect } from './subscriber-reconnect';
 
 /**
  * Pub/sub for one Redis connection. `publish()` goes through the shared client;
@@ -31,28 +26,20 @@ export class RedisPubSub {
   /** After Bun gives up on the subscriber: first retry is immediate, then this many ms, doubling to 30s. */
   reconnectDelay = 1000;
 
-  private readonly handlers = new Map<string, Set<Entry>>();
+  private readonly handlers = new ChannelHandlers(() => this.logger);
   /** Channels SUBSCRIBEd on the subscriber connection. */
   private readonly subscribed = new Set<string>();
   private subscriber: Promise<RedisClient> | undefined;
   private current: RedisClient | undefined;
   private ops: Promise<unknown> = Promise.resolve();
-  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-  private reconnecting = false;
-  /** Failed reconnects since the last successful one. */
-  private attempts = 0;
-  private lastWarning = -Infinity;
   private closed = false;
-  /**
-   * The current Bun listener per channel: the only one that delivers. Bun keeps listeners
-   * across reconnects and can keep one from a subscribe() that failed; those are not current,
-   * so they ignore messages and nothing is delivered twice.
-   */
-  private readonly listeners = new Map<string, Listener>();
-  /** Every listener Bun may hold per channel (current or stale), so stale ones can be pruned. */
-  private readonly registered = new Map<string, Set<Listener>>();
-  /** Rejecters for subscription commands in flight; called when the connection closes. */
-  private readonly inflight = new Set<(error: Error) => void>();
+  private readonly inflight = new InflightCommands();
+  private readonly listeners = new ChannelListeners(
+    (message, channel) => this.handlers.dispatch(message, channel),
+    this.inflight,
+  );
+  private readonly reconnect: SubscriberReconnect;
+  private readonly readiness = new SubscriberReadiness();
 
   /**
    * @param createSubscriber Returns a new, unconnected client for subscriptions. Default:
@@ -63,7 +50,14 @@ export class RedisPubSub {
     readonly name: string,
     private readonly client: Redis,
     private readonly createSubscriber?: () => RedisClient,
-  ) {}
+  ) {
+    this.reconnect = new SubscriberReconnect(
+      name,
+      () => this.logger,
+      () => this.reconnectDelay,
+      () => this.closed,
+    );
+  }
 
   /** Whether the subscriber connection exists and is connected. */
   get connected(): boolean {
@@ -72,7 +66,26 @@ export class RedisPubSub {
 
   /** Channels with at least one handler. */
   get channels(): string[] {
-    return [...this.handlers.keys()];
+    return this.handlers.channels();
+  }
+
+  /**
+   * Resolves once the subscriber connection is up and its subscriptions are in place: at
+   * once while connected, else once its first connect ends or, after a reconnect, once the
+   * re-subscribe ends. Use it before publishing something whose answer arrives on a
+   * subscribed channel, so the answer can't come while the subscriber is still away. A
+   * re-subscribe that failed (logged) also ends the wait: channels it missed are subscribed
+   * on the next reconnect. Resolves at once without a subscriber (none was opened, or
+   * opening it failed); rejects once closed.
+   */
+  async ready(): Promise<void> {
+    for (;;) {
+      if (this.closed) throw new Error('RedisPubSub: closed');
+      const sub = this.current;
+      if (!sub) return;
+      if (sub.connected && this.readiness.settled) return;
+      await this.readiness.changed();
+    }
   }
 
   /** Publish on the shared client. Resolves to the number of subscribers that received it. */
@@ -103,18 +116,14 @@ export class RedisPubSub {
       throw new TypeError('RedisPubSub.subscribe: handler must be a function');
     if (this.closed) throw new Error('RedisPubSub: closed');
     // A fresh entry per call: the same function subscribed twice runs twice and unsubscribes separately.
-    const entry: Entry = { handler };
-    for (const c of channels) {
-      let set = this.handlers.get(c);
-      if (!set) this.handlers.set(c, (set = new Set()));
-      set.add(entry);
-    }
+    const entry: HandlerEntry = { handler };
+    this.handlers.add(channels, entry);
     try {
       await this.serial(() => this.sync(channels));
       // close() landed while this was queued.
       if (this.closed) throw new Error('RedisPubSub: closed');
     } catch (error) {
-      this.remove(channels, entry);
+      this.handlers.remove(channels, entry);
       // A multi-channel subscribe can fail part-way (e.g. NOPERM on one channel): undo the
       // channels that did subscribe and now have no handlers.
       this.resync(channels);
@@ -124,7 +133,7 @@ export class RedisPubSub {
     return async () => {
       if (done || this.closed) return;
       done = true;
-      this.remove(channels, entry);
+      this.handlers.remove(channels, entry);
       try {
         await this.serial(() => this.sync(channels));
       } catch (error) {
@@ -156,9 +165,9 @@ export class RedisPubSub {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    clearTimeout(this.reconnectTimer);
-    this.failInflight(new Error('RedisPubSub: closed'));
-    this.reconnectTimer = undefined;
+    this.reconnect.stop();
+    this.inflight.failAll(new Error('RedisPubSub: closed'));
+    this.readiness.wake();
     this.handlers.clear();
     this.subscribed.clear();
     const pending = this.subscriber;
@@ -178,96 +187,6 @@ export class RedisPubSub {
 
   onApplicationShutdown(): Promise<void> {
     return this.close();
-  }
-
-  /**
-   * Subscribe on Bun with a fresh listener that becomes the current one for `channels`.
-   * One channel per command: in Bun 1.4.5 a multi-channel UNSUBSCRIBE resolves on its first
-   * reply and the rest resolve later commands, and a multi-channel SUBSCRIBE after leaving
-   * subscriber mode can register nothing. Single-channel commands behave.
-   */
-  private async listen(sub: RedisClient, channels: string[]): Promise<void> {
-    const listener: Listener = (message, channel) => {
-      if (this.listeners.get(channel) === listener) this.dispatch(message, channel);
-    };
-    for (const c of channels) {
-      let set = this.registered.get(c);
-      if (!set) this.registered.set(c, (set = new Set()));
-      set.add(listener);
-      await this.untilClosed(sub.subscribe(c, listener));
-      // Switch only once it is registered: until then the previous listener keeps delivering.
-      this.listeners.set(c, listener);
-      this.subscribed.add(c);
-    }
-    await this.prune(sub, channels);
-  }
-
-  /**
-   * Best effort: remove listeners Bun holds for `channels` that are no longer current.
-   * Removing one that isn't the channel's last is local; removing the last also unsubscribes
-   * the channel, which only happens for channels without handlers. Stops at the first error
-   * (e.g. ERR_REDIS_INVALID_STATE once the client has left subscriber mode).
-   */
-  private async prune(sub: RedisClient, channels: Iterable<string>): Promise<void> {
-    for (const c of channels) {
-      const set = this.registered.get(c);
-      if (!set) continue;
-      const current = this.listeners.get(c);
-      for (const l of set) {
-        if (l === current) continue;
-        try {
-          await this.untilClosed(sub.unsubscribe(c, l));
-        } catch {
-          return;
-        }
-        set.delete(l);
-      }
-      if (set.size === 0) this.registered.delete(c);
-    }
-  }
-
-  /** Fans a message out to the channel's handlers. */
-  private dispatch(message: string, channel: string): void {
-    const set = this.handlers.get(channel);
-    if (!set) return;
-    // Snapshot: a handler subscribed while this message is dispatched starts with the next one.
-    for (const { handler } of Array.from(set)) {
-      try {
-        const result = handler(message, channel);
-        if (isThenable(result))
-          Promise.resolve(result).catch((error: unknown) => this.handlerFailed(channel, error));
-      } catch (error) {
-        this.handlerFailed(channel, error);
-      }
-    }
-  }
-
-  private handlerFailed(channel: string, error: unknown): void {
-    this.logger.error(`handler for "${channel}" failed`, error);
-  }
-
-  private remove(channels: string[], entry: Entry): void {
-    for (const c of channels) {
-      const set = this.handlers.get(c);
-      if (set?.delete(entry) && set.size === 0) this.handlers.delete(c);
-    }
-  }
-
-  /**
-   * Settle a subscription command when the connection closes. A server error in subscriber
-   * mode (e.g. NOPERM for a channel) makes Bun close the connection without ever settling
-   * that command's promise, which would stall every later change.
-   */
-  private untilClosed<T>(command: Promise<T>): Promise<T> {
-    let fail!: (error: Error) => void;
-    const closed = new Promise<never>((_, reject) => (fail = reject));
-    this.inflight.add(fail);
-    return Promise.race([command, closed]).finally(() => this.inflight.delete(fail));
-  }
-
-  private failInflight(error: Error): void {
-    for (const fail of this.inflight) fail(error);
-    this.inflight.clear();
   }
 
   /** Best-effort, queued sync after a failure; errors are dropped. */
@@ -290,14 +209,14 @@ export class RedisPubSub {
     const drop = channels.filter((c) => !this.handlers.has(c) && this.subscribed.has(c));
     if (add.length > 0) {
       const sub = await this.connection();
-      await this.listen(sub, add);
+      await this.listeners.listen(sub, add, (c) => this.subscribed.add(c));
     }
     for (const c of drop) {
       const sub = this.current;
       try {
         if (sub?.connected) {
-          await this.untilClosed(sub.unsubscribe(c));
-          this.registered.delete(c);
+          await this.inflight.untilClosed(sub.unsubscribe(c));
+          this.listeners.unsubscribed(c);
         }
       } catch (error) {
         if (sub?.connected) throw error;
@@ -306,7 +225,7 @@ export class RedisPubSub {
       // resubscribe() only restores channels that still have handlers, and it prunes the
       // listener Bun still holds.
       this.subscribed.delete(c);
-      this.listeners.delete(c);
+      this.listeners.forget(c);
     }
   }
 
@@ -314,6 +233,7 @@ export class RedisPubSub {
     if (!this.subscriber) {
       const opening = this.open();
       this.subscriber = opening;
+      this.readiness.opened(opening);
       // A failed open is not cached, so the next subscribe() tries again.
       opening.catch(() => {
         if (this.subscriber === opening) this.subscriber = undefined;
@@ -347,8 +267,8 @@ export class RedisPubSub {
     }
     sub.onconnect = () => this.resubscribe(sub);
     sub.onclose = (error) => {
-      this.failInflight(error ?? new Error('Connection closed'));
-      this.lost(sub, error);
+      this.inflight.failAll(error ?? new Error('Connection closed'));
+      this.reconnect.lost(sub, error);
     };
     return sub;
   }
@@ -359,59 +279,24 @@ export class RedisPubSub {
    * listener that replaces the old one once registered (see `listeners`), then prune.
    */
   private resubscribe(sub: RedisClient): void {
-    this.attempts = 0;
+    this.reconnect.reset();
     if (this.closed) return;
+    const resubscribed = this.readiness.resubscribe();
     this.serial(async () => {
       if (this.closed) return;
       this.subscribed.clear();
       // From handlers, not `subscribed`: if this fails, the next onconnect still knows the set.
-      const live = [...this.handlers.keys()];
-      if (live.length > 0) await this.listen(sub, live);
-      await this.prune(
+      const live = this.handlers.channels();
+      if (live.length > 0) await this.listeners.listen(sub, live, (c) => this.subscribed.add(c));
+      await this.listeners.prune(
         sub,
-        [...this.registered.keys()].filter((c) => !this.handlers.has(c)),
+        this.listeners.held((c) => this.handlers.has(c)),
       );
-    }).catch((error: unknown) => {
-      // close() during the re-subscribe fails it on purpose.
-      if (!this.closed) this.logger.error('re-subscribing after reconnect failed', error);
-    });
-  }
-
-  /**
-   * onclose: Bun stopped reconnecting. Retry at once, then back off
-   * (`reconnectDelay`, doubling, capped at 30s). Warns at most every 30s.
-   */
-  private lost(sub: RedisClient, error: Error | undefined): void {
-    if (this.closed || this.reconnectTimer || this.reconnecting) return;
-    const delay =
-      this.attempts === 0
-        ? 0
-        : Math.min(this.reconnectDelay * 2 ** (this.attempts - 1), MAX_RECONNECT_DELAY);
-    this.attempts++;
-    const now = Date.now();
-    if (now - this.lastWarning >= WARN_INTERVAL) {
-      this.lastWarning = now;
-      this.logger.warn(
-        `subscriber connection (${this.name}) closed: ${error?.message ?? 'unknown error'}; reconnecting`,
-      );
-    }
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = undefined;
-      if (this.closed) return;
-      this.reconnecting = true;
-      // onconnect re-subscribes; a failure schedules the next, later try.
-      sub.connect().then(
-        () => {
-          this.reconnecting = false;
-        },
-        (e: unknown) => {
-          this.reconnecting = false;
-          this.lost(sub, e instanceof Error ? e : new Error(String(e)));
-        },
-      );
-    }, delay);
+    })
+      .catch((error: unknown) => {
+        // close() during the re-subscribe fails it on purpose.
+        if (!this.closed) this.logger.error('re-subscribing after reconnect failed', error);
+      })
+      .finally(resubscribed);
   }
 }
-
-const MAX_RECONNECT_DELAY = 30_000;
-const WARN_INTERVAL = 30_000;

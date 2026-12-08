@@ -11,6 +11,8 @@ export interface PubSub {
     handler: (message: string, channel: string) => void,
   ): Promise<() => Promise<void>>;
   close(): Promise<void>;
+  /** Resolves once the subscriber is connected and subscribed again after a reconnect. */
+  ready?(): Promise<void>;
 }
 
 /** A publisher and a subscriber for one transport. `release()` closes what the transport opened. */

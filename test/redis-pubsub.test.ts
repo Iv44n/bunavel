@@ -317,6 +317,100 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
     }
   });
 
+  test('ready() waits for the re-subscribe after a drop, then a publish is received', async () => {
+    const px = redisProxy(REDIS_URL!);
+    try {
+      const { pubsub } = await setup({ url: px.url });
+      const adm = await admin();
+      const ch = unique();
+      const got: string[] = [];
+      await pubsub.subscribe(ch, (m) => void got.push(m));
+      await pubsub.ready();
+      await px.kill(adm);
+      await until(() => !pubsub.connected);
+      // Without waiting for anything else: ready() alone covers the reconnect.
+      await pubsub.ready();
+      expect(await numsub(adm, ch)).toBe(1);
+      expect(await pubsub.publish(ch, 'after')).toBe(1);
+      await until(() => got.length === 1);
+      await pubsub.close();
+      expect(await pubsub.ready().catch((e: Error) => e.message)).toBe('RedisPubSub: closed');
+    } finally {
+      px.stop();
+    }
+  });
+
+  test('ready() called during the first connect resolves once it is connected', async () => {
+    const client = new RedisClient(REDIS_URL!);
+    raw.push(client);
+    await client.connect();
+    const pubsub = new RedisPubSub('t', client as Redis, () => new RedisClient(REDIS_URL!));
+    try {
+      const subscribed = pubsub.subscribe(unique(), () => {});
+      // Once the subscriber exists, while it is still connecting.
+      const opened = () => (pubsub as unknown as { current?: unknown }).current !== undefined;
+      for (let i = 0; i < 1000 && !opened(); i++) await Promise.resolve();
+      expect(opened()).toBe(true);
+      expect(pubsub.connected).toBe(false);
+      const ready = pubsub.ready();
+      const outcome = await Promise.race([
+        ready.then(() => 'resolved'),
+        Bun.sleep(2000).then(() => 'hung'),
+      ]);
+      expect(outcome).toBe('resolved');
+      expect(pubsub.connected).toBe(true);
+      await subscribed;
+    } finally {
+      await pubsub.close();
+    }
+  });
+
+  test('ready() waits while a re-subscribe is still in flight', async () => {
+    const px = redisProxy(REDIS_URL!);
+    try {
+      const { pubsub } = await setup({ url: px.url });
+      const adm = await admin();
+      const ch = unique();
+      await pubsub.subscribe(ch, () => {});
+      // The reconnect passes its handshake, then the SUBSCRIBE goes unanswered.
+      px.mode = 'stall';
+      await px.kill(adm);
+      // The re-subscribe reached Redis; its reply is held back.
+      await until(async () => pubsub.connected && (await numsub(adm, ch)) === 1, 5000);
+      let settled = false;
+      void pubsub.ready().then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      await Bun.sleep(200);
+      expect(settled).toBe(false);
+      // A healthy reconnect ends the wait.
+      px.mode = 'pass';
+      px.killAll();
+      await until(() => settled, 5000);
+    } finally {
+      px.stop();
+    }
+  });
+
+  test('close() ends a ready() waiting for a reconnect', async () => {
+    const px = redisProxy(REDIS_URL!);
+    try {
+      const { pubsub } = await setup({ url: px.url });
+      const adm = await admin();
+      await pubsub.subscribe(unique(), () => {});
+      px.mode = 'refuse';
+      await px.kill(adm);
+      await until(() => !pubsub.connected);
+      const ready = pubsub.ready().catch((e: Error) => e.message);
+      await Bun.sleep(50);
+      await pubsub.close();
+      expect(await ready).toBe('RedisPubSub: closed');
+    } finally {
+      px.stop();
+    }
+  });
+
   test('idleTimeout on the base connection does not drop a quiet subscriber', async () => {
     const { pubsub, logs } = await setup({ idleTimeout: 100 });
     const adm = await admin();
