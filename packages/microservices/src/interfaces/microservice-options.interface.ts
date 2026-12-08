@@ -60,6 +60,25 @@ export type RedisTransportOptions = BunRedisOptions & {
    * opening one: its client publishes, and its RedisPubSub subscribes.
    */
   connection?: string;
+  /**
+   * Server: subscribe to each pattern as a Redis glob (PSUBSCRIBE), so `@MessagePattern('users.*')`
+   * answers requests sent to `users.created`; replies go to `<channel>.reply`. Needs `url`
+   * (or host/port), not `connection`. Default false.
+   */
+  wildcards?: boolean;
+  /**
+   * Server, with `wildcards`: longest channel a request may come on through a pattern (the
+   * sender picks it, and every reply goes to a copy of it). Longer ones are dropped. Default
+   * 1024; 0: no limit (any client can then make the server publish on channels as long as
+   * it likes).
+   */
+  maxWildcardChannelLength?: number;
+  /**
+   * Server, with `wildcards`: largest message kept from the pattern subscription, in bytes,
+   * counted as Redis frames it (its pattern and channel too); a bigger one is skipped (with a
+   * warning) and the connection kept. Default 16 MiB.
+   */
+  maxBufferSize?: number;
 };
 
 /** Options every server takes, whatever its transport. */
