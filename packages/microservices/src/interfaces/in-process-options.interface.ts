@@ -1,5 +1,6 @@
 import type { ClientCommonOptions } from './client-options.interface';
 import type { MicroserviceCommonOptions } from './microservice-options.interface';
+import type { NoWireOptions } from './wire-options.interface';
 
 /** Options of the in-process transport, on the server and the client alike. */
 export interface InProcessTransportOptions {
@@ -16,12 +17,12 @@ export interface InProcessTransportOptions {
   maxBufferSize?: number;
 }
 
-export interface InProcessMicroserviceOptions extends MicroserviceCommonOptions {
+export interface InProcessMicroserviceOptions extends MicroserviceCommonOptions, NoWireOptions {
   transport: 'IN_PROCESS';
   options?: InProcessTransportOptions;
 }
 
-export interface InProcessClientOptions extends ClientCommonOptions {
+export interface InProcessClientOptions extends ClientCommonOptions, NoWireOptions {
   transport: 'IN_PROCESS';
   options?: InProcessTransportOptions;
 }

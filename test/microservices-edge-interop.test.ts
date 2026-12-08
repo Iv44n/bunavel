@@ -174,6 +174,7 @@ describe.skipIf(!NEST_DIR)(
       await startNest(nestPort);
       const app = await Bunavel.createMicroservice(EdgeModule, {
         transport: Transport.TCP,
+        wire: 'nest',
         options: { host: '127.0.0.1', port: 0 },
       });
       app.logger = captureLogs().logger;

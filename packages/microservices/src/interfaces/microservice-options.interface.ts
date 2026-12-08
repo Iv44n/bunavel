@@ -6,6 +6,7 @@ import type { KafkaTransportOptions } from './kafka-options.interface';
 import type { MqttTransportOptions } from './mqtt-options.interface';
 import type { GrpcTransportOptions } from './grpc-options.interface';
 import type { ServerTransport } from './transport.interface';
+import type { NoWireOptions, WireOptions } from './wire-options.interface';
 
 export interface TcpTransportOptions {
   /** Default `'localhost'`. */
@@ -100,43 +101,43 @@ export interface MicroserviceCommonOptions {
   inheritAppConfig?: boolean;
 }
 
-export interface TcpMicroserviceOptions extends MicroserviceCommonOptions {
+export interface TcpMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {
   transport: 'TCP';
   options?: TcpTransportOptions;
 }
 
-export interface RedisMicroserviceOptions extends MicroserviceCommonOptions {
+export interface RedisMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {
   transport: 'REDIS';
   options?: RedisTransportOptions;
 }
 
-export interface NatsMicroserviceOptions extends MicroserviceCommonOptions {
+export interface NatsMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {
   transport: 'NATS';
   options?: NatsTransportOptions;
 }
 
-export interface RmqMicroserviceOptions extends MicroserviceCommonOptions {
+export interface RmqMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {
   transport: 'RMQ';
   options?: RmqTransportOptions;
 }
 
-export interface KafkaMicroserviceOptions extends MicroserviceCommonOptions {
+export interface KafkaMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {
   transport: 'KAFKA';
   options?: KafkaTransportOptions;
 }
 
-export interface MqttMicroserviceOptions extends MicroserviceCommonOptions {
+export interface MqttMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {
   transport: 'MQTT';
   options?: MqttTransportOptions;
 }
 
-export interface GrpcMicroserviceOptions extends MicroserviceCommonOptions {
+export interface GrpcMicroserviceOptions extends MicroserviceCommonOptions, NoWireOptions {
   transport: 'GRPC';
   options: GrpcTransportOptions;
 }
 
 /** A transport of your own, given as `strategy`. */
-export interface CustomMicroserviceOptions extends MicroserviceCommonOptions {
+export interface CustomMicroserviceOptions extends MicroserviceCommonOptions, NoWireOptions {
   strategy: ServerTransport;
 }
 

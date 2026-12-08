@@ -14,6 +14,7 @@ import {
   MessagePattern,
   RedisContext,
   Transport,
+  type Wire,
 } from 'bunavel/microservices';
 import { closeEdge, gate, track, waitFor } from './fixtures/microservices-edge';
 import { captureLogs } from './fixtures/microservices-helpers';
@@ -65,9 +66,10 @@ const answers = {
   count: { ok: [0, 1, 2] },
 };
 
-async function startWild(url = REDIS_URL!, extra: object = {}) {
+async function startWild(url = REDIS_URL!, extra: object = {}, wire?: Wire) {
   const app = await Bunavel.createMicroservice(WildModule, {
     transport: Transport.REDIS,
+    wire,
     options: { url, wildcards: true, ...extra },
   });
   const logs = captureLogs();
@@ -77,9 +79,9 @@ async function startWild(url = REDIS_URL!, extra: object = {}) {
   return { app, logs };
 }
 
-async function askWild(url = REDIS_URL!) {
+async function askWild(url = REDIS_URL!, wire?: Wire) {
   const client = track(
-    createClient({ transport: Transport.REDIS, options: { url }, timeout: 3000 }),
+    createClient({ transport: Transport.REDIS, wire, options: { url }, timeout: 3000 }),
   );
   const out: Record<string, unknown> = {};
   const settle = async (name: string, fn: () => Promise<unknown>) => {
@@ -213,7 +215,7 @@ describe.skipIf(!REDIS_URL || !NEST_DIR)(
   'Redis wildcards with the reference implementation',
   () => {
     test('a reference client calls a bunavel wildcard server', async () => {
-      await startWild();
+      await startWild(REDIS_URL, {}, 'nest');
       audits.length = 0;
       const child = Bun.spawn(['node', fixture, 'client', REDIS_URL!, ns], {
         env: nodeEnv,
@@ -252,7 +254,7 @@ describe.skipIf(!REDIS_URL || !NEST_DIR)(
           throw new Error(`Reference server exited: ${await new Response(child.stderr).text()}`);
         printed += new TextDecoder().decode(value);
       }
-      const { out } = await askWild();
+      const { out } = await askWild(REDIS_URL, 'nest');
       expect(out).toEqual(answers);
       await waitFor(async () => {
         const { value } = await reader.read();

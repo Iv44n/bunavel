@@ -48,6 +48,8 @@ export type {
   WritePacket,
 } from './interfaces/packet.interface';
 export type { PatternOptions } from './interfaces/pattern-handler.interface';
+export type { NoWireOptions, Wire, WireOptions } from './interfaces/wire-options.interface';
+export type { BinaryCodec, Codec, TextCodec } from './interfaces/codec.interface';
 export type {
   MicroserviceOptions,
   MicroserviceCommonOptions,

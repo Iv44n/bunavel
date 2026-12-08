@@ -20,12 +20,15 @@ import { GrpcClientTransport } from './grpc/grpc-client';
 import { GrpcServerTransport } from './grpc/grpc-server';
 import { TcpClientTransport } from './tcp/tcp-client';
 import { TcpServerTransport } from './tcp/tcp-server';
+import { wireOf } from '../wire/resolve-wire';
 
 export function createServerTransport(
   options: MicroserviceOptions,
   logger: ServerLogger,
   resolve: Resolve,
 ): ServerTransport {
+  // Refuses a wire or codec this transport can't use, before it is built.
+  wireOf(options, 'server');
   if ('strategy' in options) {
     const strategy = options.strategy;
     if (!strategy || typeof strategy.listen !== 'function')
@@ -59,6 +62,7 @@ export function createServerTransport(
 }
 
 export function createClientTransport(options: ClientOptions, resolve?: Resolve): ClientTransport {
+  wireOf(options, 'client');
   if ('customClass' in options) return options.customClass();
   switch (options.transport) {
     case Transport.TCP:

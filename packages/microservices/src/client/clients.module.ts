@@ -103,8 +103,17 @@ export class ClientsModule {
       providers.push({
         provide: token,
         inject: [ClientsResolver, ...(entry.inject ?? [])],
-        useFactory: async (resolver: ClientsResolver, ...deps: unknown[]) =>
-          createClient(await factory(...deps), resolver.resolve),
+        useFactory: async (resolver: ClientsResolver, ...deps: unknown[]) => {
+          const clientOptions = await factory(...deps);
+          try {
+            return createClient(clientOptions, resolver.resolve);
+          } catch (error) {
+            throw new Error(
+              `ClientsModule: client "${String(entry.name)}": ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+          }
+        },
       } as Provider);
     }
     return {

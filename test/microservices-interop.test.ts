@@ -210,6 +210,7 @@ describe.skipIf(!NEST_DIR)('interop with @nestjs/microservices over TCP', () => 
   test('a reference client calls a bunavel server', async () => {
     const app = await Bunavel.createMicroservice(MirrorModule, {
       transport: Transport.TCP,
+      wire: 'nest',
       options: { host: '127.0.0.1', port: 0 },
     });
     app.logger = captureLogs().logger;
@@ -224,7 +225,11 @@ describe.skipIf(!NEST_DIR)('interop with @nestjs/microservices over TCP', () => 
   test('a bunavel client calls a reference server', async () => {
     const port = freePort();
     const lines = await startNestServer('tcp', String(port));
-    const client = createClient({ transport: Transport.TCP, options: { host: '127.0.0.1', port } });
+    const client = createClient({
+      transport: Transport.TCP,
+      wire: 'nest',
+      options: { host: '127.0.0.1', port },
+    });
     cleanup.push(() => client.close());
     expect(await runBunavelClient(client)).toEqual(expected);
     await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
@@ -235,6 +240,7 @@ describe.skipIf(!NEST_DIR || !REDIS_URL)('interop with @nestjs/microservices ove
   test('a reference client calls a bunavel server', async () => {
     const app = await Bunavel.createMicroservice(MirrorModule, {
       transport: Transport.REDIS,
+      wire: 'nest',
       options: { url: REDIS_URL },
     });
     app.logger = captureLogs().logger;
@@ -252,6 +258,7 @@ describe.skipIf(!NEST_DIR || !REDIS_URL)('interop with @nestjs/microservices ove
     const lines = await startNestServer('redis', REDIS_URL!);
     const client = createClient({
       transport: Transport.REDIS,
+      wire: 'nest',
       options: { url: REDIS_URL },
       timeout: 2000,
     });
@@ -270,6 +277,7 @@ describe.skipIf(!NEST_DIR || !NATS_URL)('interop with @nestjs/microservices over
   test('a reference client calls a bunavel server', async () => {
     const app = await Bunavel.createMicroservice(MirrorModule, {
       transport: Transport.NATS,
+      wire: 'nest',
       options: { servers: NATS_URL },
     });
     app.logger = captureLogs().logger;
@@ -288,7 +296,11 @@ describe.skipIf(!NEST_DIR || !NATS_URL)('interop with @nestjs/microservices over
 
   test('a bunavel client calls a reference server', async () => {
     const lines = await startNestServer('nats', NATS_URL!);
-    const client = createClient({ transport: Transport.NATS, options: { servers: NATS_URL } });
+    const client = createClient({
+      transport: Transport.NATS,
+      wire: 'nest',
+      options: { servers: NATS_URL },
+    });
     cleanup.push(() => client.close());
     expect(await runBunavelClient(client, 'nats')).toEqual({
       ...expected,
@@ -311,6 +323,7 @@ describe.skipIf(!NEST_DIR || !RMQ_URL)('interop with @nestjs/microservices over 
     const q = queue();
     const app = await Bunavel.createMicroservice(MirrorModule, {
       transport: Transport.RMQ,
+      wire: 'nest',
       options: rmqOptions(q),
     });
     app.logger = captureLogs().logger;
@@ -325,7 +338,7 @@ describe.skipIf(!NEST_DIR || !RMQ_URL)('interop with @nestjs/microservices over 
   test('a bunavel client calls a reference server', async () => {
     const q = queue();
     const lines = await startNestServer('rmq', RMQ_URL!, q);
-    const client = createClient({ transport: Transport.RMQ, options: rmqOptions(q) });
+    const client = createClient({ transport: Transport.RMQ, wire: 'nest', options: rmqOptions(q) });
     cleanup.push(() => client.close());
     expect(await runBunavelClient(client)).toEqual(expected);
     await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
@@ -409,6 +422,7 @@ describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(
       const { ns, P } = await namespace();
       const app = await Bunavel.createMicroservice(kafkaMirror(P), {
         transport: Transport.KAFKA,
+        wire: 'nest',
         options: kafkaOptions(),
       });
       app.logger = captureLogs().logger;
@@ -427,6 +441,7 @@ describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(
       const lines = await startNestServer('kafka', KAFKA_BROKERS!, ns);
       const client = createClient({
         transport: Transport.KAFKA,
+        wire: 'nest',
         options: kafkaOptions({ subscribeToResponseOf: names.slice(0, -1).map(P) }),
         timeout: 3000,
       });
@@ -505,6 +520,7 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
       const { ns, P } = namespace();
       const app = await Bunavel.createMicroservice(mqttMirror(P), {
         transport: Transport.MQTT,
+        wire: 'nest',
         options: { url: MQTT_URL, protocolVersion: 5 },
       });
       app.logger = captureLogs().logger;
@@ -526,6 +542,7 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
       const lines = await startNestServer('mqtt', MQTT_URL!, ns);
       const client = createClient({
         transport: Transport.MQTT,
+        wire: 'nest',
         options: { url: MQTT_URL, protocolVersion: 5 },
         timeout: 1500,
       });

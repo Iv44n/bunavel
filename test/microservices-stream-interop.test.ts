@@ -66,20 +66,28 @@ async function start(kind: Kind): Promise<{ client: ClientProxy; output: string[
   if (kind === 'tcp') {
     const port = freePort();
     const output = await referenceServer('tcp', String(port));
-    const client = createClient({ transport: Transport.TCP, options: { host: '127.0.0.1', port } });
+    const client = createClient({
+      transport: Transport.TCP,
+      wire: 'nest',
+      options: { host: '127.0.0.1', port },
+    });
     return { client: track(client), output };
   }
   if (kind === 'redis') {
     const output = await referenceServer('redis', REDIS_URL!);
     return {
-      client: track(createClient({ transport: Transport.REDIS, options: { url: REDIS_URL } })),
+      client: track(
+        createClient({ transport: Transport.REDIS, wire: 'nest', options: { url: REDIS_URL } }),
+      ),
       output,
     };
   }
   if (kind === 'nats') {
     const output = await referenceServer('nats', NATS_URL!);
     return {
-      client: track(createClient({ transport: Transport.NATS, options: { servers: NATS_URL } })),
+      client: track(
+        createClient({ transport: Transport.NATS, wire: 'nest', options: { servers: NATS_URL } }),
+      ),
       output,
     };
   }
@@ -88,6 +96,7 @@ async function start(kind: Kind): Promise<{ client: ClientProxy; output: string[
     client: track(
       createClient({
         transport: Transport.RMQ,
+        wire: 'nest',
         options: { urls: [RMQ_URL!], queue, queueOptions: { durable: true, autoDelete: true } },
       }),
     ),

@@ -3,6 +3,7 @@ import { Container } from '@bunavel/core/internal';
 import { Bunavel } from '@bunavel/http';
 import { bootstrap, registerMicroserviceHost } from '@bunavel/http/internal';
 import type { MicroserviceOptions } from '../interfaces/microservice-options.interface';
+import { wireOf } from '../wire/resolve-wire';
 import { Microservice } from './microservice';
 import { MicroserviceApplication } from './microservice-application';
 
@@ -30,9 +31,17 @@ registerMicroserviceHost({
     ),
   // Bootstrapped with the http copy this package imports, whichever copy's Bunavel called it.
   createStandalone: async (root, options) => {
+    // A wire or codec that can't work fails before the app is built.
+    wireOf(options as MicroserviceOptions, 'server');
     const container = new Container();
     const ref = await bootstrap(root, container);
-    return new MicroserviceApplication(container, ref, options as MicroserviceOptions);
+    try {
+      return new MicroserviceApplication(container, ref, options as MicroserviceOptions);
+    } catch (error) {
+      // Options the transport refused (an unknown one): tear the built app down again.
+      await tearDown(container);
+      throw error;
+    }
   },
 });
 
@@ -42,4 +51,10 @@ export function createMicroservice(
   options: MicroserviceOptions,
 ): Promise<MicroserviceApplication> {
   return Bunavel.createMicroservice(root, options);
+}
+
+/** The shutdown hooks of an app that was bootstrapped but never handed out. */
+async function tearDown(container: Container): Promise<void> {
+  for (const hook of ['onModuleDestroy', 'beforeApplicationShutdown', 'onApplicationShutdown'])
+    await container.runHook(hook, undefined, { reverse: true, isolate: true }).catch(() => {});
 }

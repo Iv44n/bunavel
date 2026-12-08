@@ -8,6 +8,7 @@ import type { KafkaTransportOptions } from './kafka-options.interface';
 import type { MqttTransportOptions } from './mqtt-options.interface';
 import type { GrpcTransportOptions } from './grpc-options.interface';
 import type { ClientTransport } from './transport.interface';
+import type { NoWireOptions, WireOptions } from './wire-options.interface';
 
 /** Options every client takes. */
 export interface ClientCommonOptions {
@@ -15,44 +16,44 @@ export interface ClientCommonOptions {
   timeout?: number;
 }
 
-export interface TcpClientOptions extends ClientCommonOptions {
+export interface TcpClientOptions extends ClientCommonOptions, WireOptions {
   transport: 'TCP';
   options?: TcpTransportOptions;
 }
 
-export interface RedisClientOptions extends ClientCommonOptions {
+export interface RedisClientOptions extends ClientCommonOptions, WireOptions {
   transport: 'REDIS';
   options?: RedisTransportOptions;
 }
 
-export interface NatsClientOptions extends ClientCommonOptions {
+export interface NatsClientOptions extends ClientCommonOptions, WireOptions {
   transport: 'NATS';
   options?: NatsTransportOptions;
 }
 
-export interface RmqClientOptions extends ClientCommonOptions {
+export interface RmqClientOptions extends ClientCommonOptions, WireOptions {
   transport: 'RMQ';
   options?: RmqTransportOptions;
 }
 
-export interface KafkaClientOptions extends ClientCommonOptions {
+export interface KafkaClientOptions extends ClientCommonOptions, WireOptions {
   transport: 'KAFKA';
   options?: KafkaTransportOptions;
 }
 
-export interface MqttClientOptions extends ClientCommonOptions {
+export interface MqttClientOptions extends ClientCommonOptions, WireOptions {
   transport: 'MQTT';
   options?: MqttTransportOptions;
 }
 
 /** A gRPC client: its `timeout`, when set, is each call's deadline unless the call passes one. */
-export interface GrpcClientOptions extends ClientCommonOptions {
+export interface GrpcClientOptions extends ClientCommonOptions, NoWireOptions {
   transport: 'GRPC';
   options: GrpcTransportOptions;
 }
 
 /** A client transport of your own. */
-export interface CustomClientOptions extends ClientCommonOptions {
+export interface CustomClientOptions extends ClientCommonOptions, NoWireOptions {
   customClass: () => ClientTransport;
 }
 
