@@ -67,6 +67,7 @@
         "@bunavel/cli": "workspace:*",
         "@bunavel/config": "workspace:*",
         "@bunavel/core": "workspace:*",
+        "@bunavel/cqrs": "workspace:*",
         "@bunavel/drizzle": "workspace:*",
         "@bunavel/events": "workspace:*",
         "@bunavel/graphql": "workspace:*",
@@ -111,6 +112,16 @@
     "packages/core": {
       "name": "@bunavel/core",
       "version": "0.0.1",
+    },
+    "packages/cqrs": {
+      "name": "@bunavel/cqrs",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+      },
     },
     "packages/drizzle": {
       "name": "@bunavel/drizzle",
@@ -538,6 +549,8 @@
     "@bunavel/config": ["@bunavel/config@workspace:packages/config"],
 
     "@bunavel/core": ["@bunavel/core@workspace:packages/core"],
+
+    "@bunavel/cqrs": ["@bunavel/cqrs@workspace:packages/cqrs"],
 
     "@bunavel/drizzle": ["@bunavel/drizzle@workspace:packages/drizzle"],
 
