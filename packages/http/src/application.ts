@@ -3,6 +3,7 @@ import type { Container } from '@bunavel/core/internal';
 import type { BunRequest, HTMLBundle, Server } from 'bun';
 import { ApplicationConfig } from './application/application-config';
 import { ApplicationContext } from './application/application-context';
+import { GlobalEnhancers } from './application/global-enhancers';
 import {
   type ConnectedMicroservice,
   HybridMicroservices,
@@ -66,6 +67,9 @@ export class Application extends ApplicationContext {
     this.config = new ApplicationConfig((error, ctx) => this.onUnhandledError(error, ctx));
     this.resolver = new RoutesResolver(container, root, this.config);
     this.hybrid = new HybridMicroservices(container, root, this.config);
+    (root.get(GlobalEnhancers) as GlobalEnhancers).attach(this.config, () =>
+      this.resolver.mappers(),
+    );
   }
 
   useGlobalGuards(...guards: Enhancer<CanActivate>[]): this {

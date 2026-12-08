@@ -89,7 +89,7 @@ export class RoutesResolver {
   }
 
   /** Custom mappers first, then modules' (ErrorMappers), then the defaults the app hasn't replaced. */
-  private resolvedMappers(): ErrorMapper[] {
+  mappers(): ErrorMapper[] {
     const mappers = [
       ...this.config.errorMappers,
       ...(this.root.get(ErrorMappers) as ErrorMappers).all(),
@@ -113,7 +113,7 @@ export class RoutesResolver {
     this.registry.clear();
     const routes: Routes = {};
     this.fallback.reset();
-    const mappers = this.resolvedMappers();
+    const mappers = this.mappers();
     this.middleware.collect();
     // Which directories Bun may serve natively (the files are scanned at listen()).
     this.native.compile();
@@ -135,7 +135,10 @@ export class RoutesResolver {
           else
             mounts.push({
               path: instance.path,
-              fetch: (req, server) => instance.fetch(req, server),
+              fetch: (req, server, ctx) => instance.fetch(req, server, ctx),
+              upgrade: instance.upgrade
+                ? (req, server) => instance.upgrade!(req, server)
+                : undefined,
               owner: record.token.name,
               controller: record.token,
               exact: instance.exact === true,

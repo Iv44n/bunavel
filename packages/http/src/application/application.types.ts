@@ -11,6 +11,7 @@ export type HtmlRoute = { bundle: HTMLBundle; inProcess: BunHandler };
 export type MountDef = {
   path: string;
   fetch: Mountable['fetch'];
+  upgrade?: Mountable['upgrade'];
   owner: string;
   controller?: Function;
   /** Only the path itself (and path/), not what's under it. */

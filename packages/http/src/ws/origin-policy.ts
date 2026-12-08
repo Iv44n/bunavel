@@ -11,6 +11,8 @@ import type { GatewayOptions } from './interfaces/gateway-options.interface';
 export function originPolicy(
   policy: GatewayOptions['origin'],
   path: string,
+  /** Names the policy's owner in the refusal warning. */
+  owner = `@WebSocketGateway('${path}')`,
 ): ((req: Request) => boolean) | undefined {
   if (policy === '*') return undefined;
   if (policy === undefined || policy === 'same-host') {
@@ -21,7 +23,7 @@ export function originPolicy(
       if (!warned) {
         warned = true;
         console.warn(
-          `[bunavel] @WebSocketGateway('${path}'): refused Origin ${origin} for Host ${host ?? '(none)'}. ` +
+          `[bunavel] ${owner}: refused Origin ${origin} for Host ${host ?? '(none)'}. ` +
             'The default only allows pages on the same host; set { origin: [...] } to allow others',
         );
       }

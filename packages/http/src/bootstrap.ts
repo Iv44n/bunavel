@@ -1,6 +1,7 @@
 import type { ModuleImport, ModuleRef } from '@bunavel/core';
 import type { Container } from '@bunavel/core/internal';
 import { BunavelCoreModule } from './bunavel-core.module';
+import { GlobalEnhancers } from './application/global-enhancers';
 import { ErrorMappers } from './http/error-mapping/error-mappers';
 import { SHUTDOWN_CONTROLLER, SHUTDOWN_SIGNAL } from './shutdown/shutdown.constants';
 import { singleton } from './utils/singleton';
@@ -24,10 +25,11 @@ export async function bootstrap(
     providers: [
       WsServer,
       ErrorMappers,
+      GlobalEnhancers,
       { provide: SHUTDOWN_SIGNAL, useValue: shutdown.signal },
       { provide: SHUTDOWN_CONTROLLER, useValue: shutdown },
     ],
-    exports: [WsServer, ErrorMappers, SHUTDOWN_SIGNAL, SHUTDOWN_CONTROLLER],
+    exports: [WsServer, ErrorMappers, GlobalEnhancers, SHUTDOWN_SIGNAL, SHUTDOWN_CONTROLLER],
   });
   const rootRef = await container.scan(root);
   // Before anything is built (the testing module checks its overrides here).

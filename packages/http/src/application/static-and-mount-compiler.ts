@@ -135,14 +135,16 @@ export class StaticAndMountCompiler {
       );
     }
     const base = m.path === '/' ? '' : m.path.replace(/\/$/, '');
-    const plain: BunHandler = (req, server) => {
+    const run = (req: Request, server: Parameters<BunHandler>[1], ctx?: Context) => {
       try {
-        const out = m.fetch(req, server);
+        const out = m.fetch(req, server, ctx);
         return out instanceof Promise ? out.catch(uncaught) : out;
       } catch (error) {
         return uncaught(error);
       }
     };
+    const plain: BunHandler = (req, server) => run(req, server);
+    const upgrade = m.upgrade;
     const controller = m.controller ?? m.fetch;
     // The mounted handler owns its own errors; middleware errors go through global filters.
     const methods: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
@@ -161,18 +163,40 @@ export class StaticAndMountCompiler {
             `Duplicate route ${method} ${path} (mount by ${m.owner} conflicts with an existing route)`,
           );
         const info: RouteInfo = { controller, handler: 'fetch', method, path, metadata: new Map() };
-        slot[method] =
+        const handler =
           this.fallback.withMiddleware(
             { methods: [method], template: path, controller },
             info,
-            (ctx) => plain(ctx.req, ctx.server) as Response | Promise<Response>,
+            (ctx) => run(ctx.req, ctx.server, ctx) as Response | Promise<Response>,
             true,
           ) ?? plain;
+        // Upgrades skip middleware, as on gateways: there is no response for it to see.
+        slot[method] =
+          upgrade && method === 'GET'
+            ? (req, server) =>
+                req.headers.get('upgrade')?.toLowerCase() === 'websocket'
+                  ? upgradeOrFail(upgrade, req, server)
+                  : handler(req, server)
+            : handler;
       }
       this.registry.record(
         { method: '*', path, controller: m.owner, handler: 'fetch' },
         { kind: 'mount', controller: m.controller },
       );
     }
+  }
+}
+
+/** Runs a mount's upgrade(); a throw is answered like a mount's own error. */
+function upgradeOrFail(
+  upgrade: NonNullable<MountDef['upgrade']>,
+  req: Request,
+  server: Parameters<BunHandler>[1],
+): ReturnType<BunHandler> {
+  try {
+    const out = upgrade(req, server);
+    return out instanceof Promise ? out.catch(uncaught) : out;
+  } catch (error) {
+    return uncaught(error);
   }
 }

@@ -1,6 +1,7 @@
 import type { Server } from 'bun';
 import type { Class } from '@bunavel/core';
 import { readMeta } from '@bunavel/core/internal';
+import type { Context } from '../context';
 import { MOUNT } from '../http.constants';
 
 /** A provider that serves a whole path prefix with a fetch-style handler. See @Mount(). */
@@ -9,8 +10,21 @@ export interface Mountable {
   readonly path: string | null;
   /** Serve only `path` and `path/`, not what's under it (like `app.mount(path, fetch, { exact: true })`). */
   readonly exact?: boolean;
-  /** `server` is Bun's (a stand-in under `app.handle()`), e.g. for `server.timeout(req, 0)`. */
-  fetch(req: Request, server: Server<unknown>): Response | Promise<Response>;
+  /**
+   * `server` is Bun's (a stand-in under `app.handle()`), e.g. for `server.timeout(req, 0)`.
+   * When middleware ran on the request, `ctx` is the Context it saw (`ctx.user`, `ctx.state`,
+   * `ctx.requestId`); otherwise undefined.
+   */
+  fetch(req: Request, server: Server<unknown>, ctx?: Context): Response | Promise<Response>;
+  /**
+   * Takes over WebSocket upgrade requests (a GET with `Upgrade: websocket`) under `path`,
+   * before middleware, as on gateways. Return undefined once `server.upgrade()` succeeded,
+   * or a Response to refuse. Without it, upgrades reach `fetch` like any request.
+   */
+  upgrade?(
+    req: Request,
+    server: Server<unknown>,
+  ): Response | undefined | Promise<Response | undefined>;
 }
 
 /**

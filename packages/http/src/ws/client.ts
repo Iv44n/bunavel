@@ -12,7 +12,17 @@ export type SocketData = {
   scope: RequestScope | undefined;
   /** That gateway's instance for this connection. */
   instance?: object;
+  /** Set for a socket upgraded with upgradeRaw(): it handles its own frames (no gateway). */
+  raw?: RawSocketHandler;
 };
+
+/** A connection that speaks its own protocol over the socket (see upgradeRaw()). */
+export interface RawSocketHandler {
+  open(ws: ServerWebSocket<SocketData>): void;
+  message(ws: ServerWebSocket<SocketData>, data: string | Buffer): void;
+  close(ws: ServerWebSocket<SocketData>, code: number, reason: string): void;
+  drain?(ws: ServerWebSocket<SocketData>): void;
+}
 
 let nextId = 0;
 

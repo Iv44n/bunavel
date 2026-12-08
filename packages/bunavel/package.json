@@ -33,7 +33,8 @@
     "./outbox": "./src/outbox.ts",
     "./drizzle": "./src/drizzle.ts",
     "./microservices": "./src/microservices.ts",
-    "./prisma": "./src/prisma.ts"
+    "./prisma": "./src/prisma.ts",
+    "./graphql": "./src/graphql.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -42,6 +43,7 @@
     "@bunavel/core": "workspace:*",
     "@bunavel/drizzle": "workspace:*",
     "@bunavel/events": "workspace:*",
+    "@bunavel/graphql": "workspace:*",
     "@bunavel/health": "workspace:*",
     "@bunavel/http": "workspace:*",
     "@bunavel/inngest": "workspace:*",

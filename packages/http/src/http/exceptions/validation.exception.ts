@@ -1,7 +1,8 @@
 import { BadRequestException } from './http-exceptions';
 
 export type ValidationIssue = {
-  in: 'body' | 'query' | 'params' | 'headers' | 'files';
+  /** `args`: a GraphQL field's arguments. */
+  in: 'body' | 'query' | 'params' | 'headers' | 'files' | 'args';
   path: string;
   message: string;
 };

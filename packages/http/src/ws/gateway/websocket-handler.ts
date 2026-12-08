@@ -58,7 +58,16 @@ export function createWebSocketHandler(
   onUnhandled: (error: unknown, where: string) => void,
 ): WebSocketRuntime {
   const open = new Set<WsClient>();
+  /** Sockets upgraded with upgradeRaw(), which handle their own frames. */
+  const rawOpen = new Set<ServerWebSocket<SocketData>>();
   let closing = false;
+  const rawCall = (where: string, fn: () => void) => {
+    try {
+      fn();
+    } catch (e) {
+      onUnhandled(e, `a WebSocket ${where} handler`);
+    }
+  };
   const bunLimit = gateways.length
     ? Math.max(...gateways.map((g) => g.maxPayloadLength))
     : undefined;
@@ -99,6 +108,19 @@ export function createWebSocketHandler(
     ...serverWideOptions(gateways),
     maxPayloadLength: bunLimit,
     open(ws: ServerWebSocket<SocketData>) {
+      const raw = ws.data.raw;
+      if (raw) {
+        if (closing) {
+          // Never opened for its handler, but it may hold resources (a request scope): its
+          // close runs now, since Bun's close event won't reach it (it isn't in rawOpen).
+          ws.close(1001, 'Server shutting down');
+          rawCall('close', () => raw.close(ws, 1001, 'Server shutting down'));
+          return;
+        }
+        rawOpen.add(ws);
+        rawCall('open', () => raw.open(ws));
+        return;
+      }
       // An upgrade that finished after shutdown began (e.g. behind a slow async guard):
       // close without ever "connecting", so no handleConnection/handleDisconnect pair fires.
       if (closing) {
@@ -129,6 +151,11 @@ export function createWebSocketHandler(
       }
     },
     message(ws: ServerWebSocket<SocketData>, raw: string | Buffer) {
+      const own = ws.data.raw;
+      if (own) {
+        rawCall('message', () => own.message(ws, raw));
+        return;
+      }
       const client = ws.data.client;
       if (!client) return;
       const gw = gateways[ws.data.gateway]!;
@@ -155,6 +182,11 @@ export function createWebSocketHandler(
       run(client, gw, msg.event, msg.data);
     },
     close(ws: ServerWebSocket<SocketData>, code: number, reason: string) {
+      const raw = ws.data.raw;
+      if (raw) {
+        if (rawOpen.delete(ws)) rawCall('close', () => raw.close(ws, code, reason));
+        return;
+      }
       const client = ws.data.client;
       // A request-scoped gateway's instances live until here (after handleDisconnect).
       const scope = ws.data.scope;
@@ -175,27 +207,30 @@ export function createWebSocketHandler(
     },
   };
 
-  // Only registered when some gateway implements handleDrain.
-  if (gateways.some((g) => g.onDrain)) {
-    handler.drain = (ws: ServerWebSocket<SocketData>) => {
-      const client = ws.data.client;
-      if (!client) return;
-      const gw = gateways[ws.data.gateway]!;
-      if (!gw.onDrain) return;
-      try {
-        const r = gw.onDrain(client);
-        if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleDrain`));
-      } catch (e) {
-        onUnhandled(e, `${gw.name}.handleDrain`);
-      }
-    };
-  }
+  handler.drain = (ws: ServerWebSocket<SocketData>) => {
+    const raw = ws.data.raw;
+    if (raw) {
+      if (raw.drain) rawCall('drain', () => raw.drain!(ws));
+      return;
+    }
+    const client = ws.data.client;
+    if (!client) return;
+    const gw = gateways[ws.data.gateway]!;
+    if (!gw.onDrain) return;
+    try {
+      const r = gw.onDrain(client);
+      if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleDrain`));
+    } catch (e) {
+      onUnhandled(e, `${gw.name}.handleDrain`);
+    }
+  };
 
   return {
     handler,
     closeAll(code, reason) {
       closing = true;
       for (const client of open) client.close(code, reason);
+      for (const ws of rawOpen) ws.close(code, reason);
     },
   };
 }
