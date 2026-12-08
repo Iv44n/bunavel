@@ -33,7 +33,10 @@ export type SettleFn = (result: DispatchResult) => void;
  * What a server transport hands each decoded packet to. `context` builds the transport's
  * context (`TcpContext`, `RedisContext`, `InProcessContext`, `NatsContext`, `RmqContext`) for the pattern the
  * packet resolved to. `settle`, when given, is called once, after the handlers and their
- * replies are done (or at once for a packet no handler runs for).
+ * replies are done (or at once for a packet no handler runs for). `signal`, when given, says
+ * the requester went away (a cancelled gRPC call): the request stops counting as in flight
+ * (a drain doesn't wait for it), though its handler runs on. A transport that passes both
+ * `settle` and `signal` would let a drain finish before that request's settle runs.
  */
 export interface MessageDispatcher {
   dispatch(
@@ -41,6 +44,7 @@ export interface MessageDispatcher {
     context: (pattern: string) => object,
     reply: ReplyFn,
     settle?: SettleFn,
+    signal?: AbortSignal,
   ): void;
   /** Whether `route` has a @MessagePattern handler (not only @EventPattern ones). */
   hasMessageHandler?(route: string): boolean;

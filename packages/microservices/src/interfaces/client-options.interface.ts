@@ -6,6 +6,7 @@ import type { NatsTransportOptions } from './nats-options.interface';
 import type { RmqTransportOptions } from './rmq-options.interface';
 import type { KafkaTransportOptions } from './kafka-options.interface';
 import type { MqttTransportOptions } from './mqtt-options.interface';
+import type { GrpcTransportOptions } from './grpc-options.interface';
 import type { ClientTransport } from './transport.interface';
 
 /** Options every client takes. */
@@ -44,6 +45,12 @@ export interface MqttClientOptions extends ClientCommonOptions {
   options?: MqttTransportOptions;
 }
 
+/** A gRPC client: its `timeout`, when set, is each call's deadline unless the call passes one. */
+export interface GrpcClientOptions extends ClientCommonOptions {
+  transport: 'GRPC';
+  options: GrpcTransportOptions;
+}
+
 /** A client transport of your own. */
 export interface CustomClientOptions extends ClientCommonOptions {
   customClass: () => ClientTransport;
@@ -57,6 +64,7 @@ export type ClientOptions =
   | RmqClientOptions
   | KafkaClientOptions
   | MqttClientOptions
+  | GrpcClientOptions
   | CustomClientOptions;
 
 /** One entry of `ClientsModule.register()`: a client, injected with `injectClient(name)`. */

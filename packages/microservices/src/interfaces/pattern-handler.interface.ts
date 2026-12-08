@@ -24,5 +24,7 @@ export interface PatternHandlerDef {
   transport: Transport | undefined;
   /** The class whose decorator declared it (an override decorated again replaces it). */
   owner: object;
+  /** The route, when it depends on the class it is declared on (`@GrpcMethod()` names its service after it). */
+  routeFor?: (cls: Function) => string;
   extras?: Record<string, unknown>;
 }

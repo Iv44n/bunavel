@@ -131,8 +131,9 @@ export class MicroserviceServer implements MessageDispatcher {
     context: (pattern: string) => object,
     reply: ReplyFn,
     settle?: SettleFn,
+    signal?: AbortSignal,
   ): void {
-    if (!this.route(raw, context, reply, settle)) settle?.(NOT_HANDLED);
+    if (!this.route(raw, context, reply, settle, signal)) settle?.(NOT_HANDLED);
   }
 
   /** Runs the packet's handlers; false if none runs (settle is then the caller's). */
@@ -141,6 +142,7 @@ export class MicroserviceServer implements MessageDispatcher {
     context: (pattern: string) => object,
     reply: ReplyFn,
     settle: SettleFn | undefined,
+    signal?: AbortSignal,
   ): boolean {
     if (typeof raw !== 'object' || raw === null || !('pattern' in raw)) {
       this.logger.warn(`${this.transport.name}: dropped a packet without a pattern`);
@@ -191,6 +193,7 @@ export class MicroserviceServer implements MessageDispatcher {
       context,
       reply,
       settle && settleAfter(1, settle),
+      signal,
     );
     return true;
   }
@@ -203,8 +206,11 @@ export class MicroserviceServer implements MessageDispatcher {
     context: (pattern: string) => object,
     reply: ReplyFn,
     settled?: (verdict: Verdict) => void,
+    signal?: AbortSignal,
   ): void {
     const done = this.inflight.start();
+    // The requester went away: a drain doesn't wait for this handler any more (done() runs once).
+    signal?.addEventListener('abort', done, { once: true });
     const ctx = this.context(handler, route, data, context, id);
     let verdict: Verdict = { internalError: false, rejected: false, failed: false };
     const send = (outcome: Outcome) => {

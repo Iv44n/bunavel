@@ -3,6 +3,10 @@ export interface ReplySink<T> {
   next(value: T): void;
   error(error: unknown): void;
   complete(): void;
+  /** Values received and not read yet (an iterated reply; 0 when awaited). */
+  buffered?(): number;
+  /** Calls `fn` each time the reader takes a value, to resume a paused source. */
+  onRead?(fn: () => void): void;
 }
 
 /** Starts the request; returns what abandons it. */
@@ -76,6 +80,7 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
     // Every pending next() waits here: they may be called without awaiting the previous one.
     let wakers: Array<() => void> = [];
     let cancel: (() => void) | undefined;
+    let onRead: (() => void) | undefined;
     const notify = () => {
       const ws = wakers;
       wakers = [];
@@ -95,12 +100,20 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
         done = true;
         notify();
       },
+      buffered: () => queue.length,
+      onRead: (fn) => {
+        onRead = fn;
+      },
     };
     return {
       next: async (): Promise<IteratorResult<T>> => {
         cancel ??= this.start(sink);
         for (;;) {
-          if (queue.length > 0) return { done: false, value: queue.shift()! };
+          if (queue.length > 0) {
+            const value = queue.shift()!;
+            onRead?.();
+            return { done: false, value };
+          }
           if (failure) {
             const { error } = failure;
             failure = undefined;

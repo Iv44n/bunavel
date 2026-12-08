@@ -4,6 +4,7 @@ import type { NatsTransportOptions } from './nats-options.interface';
 import type { RmqTransportOptions } from './rmq-options.interface';
 import type { KafkaTransportOptions } from './kafka-options.interface';
 import type { MqttTransportOptions } from './mqtt-options.interface';
+import type { GrpcTransportOptions } from './grpc-options.interface';
 import type { ServerTransport } from './transport.interface';
 
 export interface TcpTransportOptions {
@@ -105,6 +106,11 @@ export interface MqttMicroserviceOptions extends MicroserviceCommonOptions {
   options?: MqttTransportOptions;
 }
 
+export interface GrpcMicroserviceOptions extends MicroserviceCommonOptions {
+  transport: 'GRPC';
+  options: GrpcTransportOptions;
+}
+
 /** A transport of your own, given as `strategy`. */
 export interface CustomMicroserviceOptions extends MicroserviceCommonOptions {
   strategy: ServerTransport;
@@ -118,4 +124,5 @@ export type MicroserviceOptions =
   | RmqMicroserviceOptions
   | KafkaMicroserviceOptions
   | MqttMicroserviceOptions
+  | GrpcMicroserviceOptions
   | CustomMicroserviceOptions;

@@ -16,6 +16,8 @@ import { KafkaClientTransport } from './kafka/kafka-client';
 import { KafkaServerTransport } from './kafka/kafka-server';
 import { MqttClientTransport } from './mqtt/mqtt-client';
 import { MqttServerTransport } from './mqtt/mqtt-server';
+import { GrpcClientTransport } from './grpc/grpc-client';
+import { GrpcServerTransport } from './grpc/grpc-server';
 import { TcpClientTransport } from './tcp/tcp-client';
 import { TcpServerTransport } from './tcp/tcp-server';
 
@@ -47,6 +49,8 @@ export function createServerTransport(
       return new KafkaServerTransport(options.options ?? {}, logger);
     case Transport.MQTT:
       return new MqttServerTransport(options.options ?? {}, logger);
+    case Transport.GRPC:
+      return new GrpcServerTransport(options.options, logger);
     default:
       throw new Error(
         `Unknown microservice transport: ${String((options as { transport?: unknown }).transport)}`,
@@ -71,6 +75,8 @@ export function createClientTransport(options: ClientOptions, resolve?: Resolve)
       return new KafkaClientTransport(options.options);
     case Transport.MQTT:
       return new MqttClientTransport(options.options);
+    case Transport.GRPC:
+      return new GrpcClientTransport(options.options, options.timeout);
     default:
       throw new Error(
         `Unknown client transport: ${String((options as { transport?: unknown }).transport)}`,

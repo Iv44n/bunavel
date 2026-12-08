@@ -1,7 +1,7 @@
 {
   "name": "@bunavel/microservices",
   "version": "0.0.1",
-  "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP, Redis, NATS, RabbitMQ, Kafka and MQTT, plus an in-process transport.",
+  "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP, Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC, plus an in-process transport.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -11,6 +11,8 @@
     "@bunavel/core": "workspace:*",
     "@bunavel/http": "workspace:*",
     "@bunavel/redis": "workspace:*",
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1",
     "@nats-io/transport-node": "^3.5.0",
     "@platformatic/kafka": "^2.20.0",
     "amqp-connection-manager": "^5.0.1",
@@ -21,6 +23,8 @@
     "@bunavel/core": "workspace:^",
     "@bunavel/http": "workspace:^",
     "@bunavel/redis": "workspace:^",
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1",
     "@nats-io/transport-node": ">=3.0.0",
     "@platformatic/kafka": "^2.20.0",
     "amqp-connection-manager": "^5.0.1",
@@ -29,6 +33,12 @@
   },
   "peerDependenciesMeta": {
     "@bunavel/redis": {
+      "optional": true
+    },
+    "@grpc/grpc-js": {
+      "optional": true
+    },
+    "@grpc/proto-loader": {
       "optional": true
     },
     "@nats-io/transport-node": {

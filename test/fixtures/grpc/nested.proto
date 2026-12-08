@@ -1,0 +1,13 @@
+// A service in a nested package, for package lookup and full service names.
+syntax = "proto3";
+
+package acme.inventory.v1;
+
+service Stock {
+  rpc Count (Item) returns (Item);
+}
+
+message Item {
+  string sku = 1;
+  int32 count = 2;
+}

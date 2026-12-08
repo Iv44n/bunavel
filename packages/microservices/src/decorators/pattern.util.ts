@@ -10,6 +10,7 @@ export function patternDecorator(
   kind: PatternHandlerDef['kind'],
   pattern: Pattern | readonly Pattern[],
   options: PatternOptions = {},
+  routeFor?: (cls: Function) => string,
 ) {
   const list = Array.isArray(pattern) ? [...(pattern as Pattern[])] : [pattern as Pattern];
   if (list.length === 0) throw new TypeError(`@${name}: at least one pattern is required`);
@@ -45,6 +46,7 @@ export function patternDecorator(
         ...(options.extras ? { extras: { ...options.extras } } : {}),
         transport: options.transport,
         owner: ctx.metadata,
+        ...(routeFor ? { routeFor } : {}),
       });
     }
   };

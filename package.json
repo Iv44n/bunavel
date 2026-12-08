@@ -19,6 +19,8 @@
   },
   "devDependencies": {
     "@bunavel/http": "workspace:*",
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1",
     "@nats-io/transport-node": "^3.5.0",
     "@platformatic/kafka": "^2.20.0",
     "@prisma/adapter-pg": "7.10.1",

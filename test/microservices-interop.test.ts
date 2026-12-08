@@ -2,10 +2,11 @@
  * Wire compatibility with the reference implementation, both ways, over TCP, Redis, NATS, RabbitMQ, Kafka and MQTT. Needs
  * Node and a directory where `@nestjs/common`, `/core`, `/microservices`, `reflect-metadata`,
  * `rxjs` and `ioredis` (plus `@nats-io/transport-node` for NATS, `amqplib` and
- * `amqp-connection-manager` for RabbitMQ, `kafkajs` for Kafka, `mqtt` for MQTT) are installed:
+ * `amqp-connection-manager` for RabbitMQ, `kafkajs` for Kafka, `mqtt` for MQTT, `@grpc/grpc-js` and
+ * `@grpc/proto-loader` for gRPC in test/microservices-interop-grpc.test.ts) are installed:
  *
- *   npm i --prefix /tmp/nest @nestjs/common @nestjs/core @nestjs/microservices reflect-metadata rxjs ioredis @nats-io/transport-node amqplib amqp-connection-manager kafkajs mqtt
- *   TEST_NEST_DIR=/tmp/nest bun test test/microservices-interop.test.ts
+ *   npm i --prefix /tmp/nest @nestjs/common @nestjs/core @nestjs/microservices reflect-metadata rxjs ioredis @nats-io/transport-node amqplib amqp-connection-manager kafkajs mqtt @grpc/grpc-js @grpc/proto-loader
+ *   TEST_NEST_DIR=/tmp/nest bun test test/microservices-interop
  *
  * The Redis cases also need TEST_REDIS_URL, the NATS cases TEST_NATS_URL, the RabbitMQ
  * cases TEST_RMQ_URL, the Kafka cases TEST_KAFKA_BROKERS, and the MQTT cases TEST_MQTT_URL.

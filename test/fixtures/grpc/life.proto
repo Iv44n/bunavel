@@ -1,0 +1,23 @@
+// Services for the gRPC lifecycle tests: shutdown, cancels, backpressure and stream errors.
+syntax = "proto3";
+
+package life;
+
+service Life {
+  rpc Slow (Msg) returns (Msg);
+  rpc Echo (Msg) returns (Msg);
+  rpc Wait (Msg) returns (stream Msg);
+  rpc Hold (Msg) returns (stream Msg);
+  rpc Flood (Msg) returns (stream Msg);
+  rpc MidErr (Msg) returns (stream Msg);
+  rpc NullItem (Msg) returns (stream Msg);
+  rpc Up (stream Msg) returns (Msg);
+  rpc Lag (stream Msg) returns (Msg);
+  rpc RawUp (stream Msg) returns (Msg);
+}
+
+message Msg {
+  int32 id = 1;
+  string name = 2;
+  bytes data = 3;
+}

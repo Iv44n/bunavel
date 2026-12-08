@@ -30,9 +30,12 @@ export function clientToken(name: string | InjectionToken<ClientProxy>): Token<C
  * like `inject()`.
  *
  *   private readonly math = injectClient('MATH_SERVICE');
+ *   private readonly heroes = injectClient<ClientGrpc>('HERO_PACKAGE').getService<Heroes>('HeroService');
  */
-export function injectClient(name: string | InjectionToken<ClientProxy>): ClientProxy {
-  return inject(clientToken(name));
+export function injectClient<T extends ClientProxy = ClientProxy>(
+  name: string | InjectionToken<ClientProxy>,
+): T {
+  return inject(clientToken(name)) as T;
 }
 
 /** Gives client factories the app's providers (a RedisModule connection to reuse). */

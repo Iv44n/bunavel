@@ -8,6 +8,7 @@ import { DEFAULT_DRAIN_TIMEOUT } from '../microservices.constants';
 import { type GlobalEnhancers, MicroservicesExplorer } from '../microservices.explorer';
 import { MicroserviceServer, type ServerLogger } from '../server/microservice-server';
 import { createServerTransport } from '../transports/create-transport';
+import { GrpcServerTransport } from '../transports/grpc/grpc-server';
 import { InProcessServerTransport } from '../transports/in-process/in-process-server';
 import { TcpServerTransport } from '../transports/tcp/tcp-server';
 
@@ -95,7 +96,12 @@ export class Microservice {
 
   /** The TCP port bound (with `port: 0`, the one picked); undefined for other transports. */
   get port(): number | undefined {
-    return this.transport instanceof TcpServerTransport ? this.transport.port : undefined;
+    if (
+      this.transport instanceof TcpServerTransport ||
+      this.transport instanceof GrpcServerTransport
+    )
+      return this.transport.port;
+    return undefined;
   }
 
   get listening(): boolean {

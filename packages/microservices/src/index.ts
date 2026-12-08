@@ -120,3 +120,23 @@ export type {
 } from './interfaces/mqtt-options.interface';
 export type { MqttMicroserviceOptions } from './interfaces/microservice-options.interface';
 export type { MqttClientOptions } from './interfaces/client-options.interface';
+export { GrpcContext } from './context/grpc.context';
+export type { GrpcServerCall, GrpcCallback } from './context/grpc.context';
+export {
+  GrpcMethod,
+  GrpcStreamMethod,
+  GrpcStreamCall,
+  GrpcMethodStreamingType,
+} from './decorators/grpc.decorators';
+export type { GrpcPattern } from './decorators/grpc.decorators';
+export { GrpcServerTransport } from './transports/grpc/grpc-server';
+export { ClientGrpc, GrpcClientTransport } from './transports/grpc/grpc-client';
+export type { GrpcServiceMethods } from './transports/grpc/grpc-client';
+export type { GrpcCallOptions } from './transports/grpc/grpc-client-methods';
+export type { GrpcMetadata } from './transports/grpc/grpc-package';
+export type {
+  GrpcTransportOptions,
+  GrpcKeepaliveOptions,
+} from './interfaces/grpc-options.interface';
+export type { GrpcMicroserviceOptions } from './interfaces/microservice-options.interface';
+export type { GrpcClientOptions } from './interfaces/client-options.interface';

@@ -1,0 +1,32 @@
+// Services for the gRPC transport tests and the interop fixtures.
+syntax = "proto3";
+
+package hero;
+
+service HeroService {
+  rpc FindOne (HeroById) returns (Hero);
+  rpc List (HeroById) returns (stream Hero);
+  rpc Sum (stream HeroById) returns (Hero);
+  rpc Chat (stream HeroById) returns (stream Hero);
+  rpc Fail (HeroById) returns (Hero);
+  rpc Crash (HeroById) returns (Hero);
+  rpc FailString (HeroById) returns (Hero);
+  rpc Unicode (Hero) returns (Hero);
+  rpc Meta (HeroById) returns (Hero);
+  rpc Missing (HeroById) returns (Hero);
+}
+
+// Handled with GrpcStreamCall (the call itself).
+service RawService {
+  rpc Sum (stream HeroById) returns (Hero);
+  rpc Chat (stream HeroById) returns (stream Hero);
+}
+
+message HeroById {
+  int32 id = 1;
+}
+
+message Hero {
+  int32 id = 1;
+  string name = 2;
+}

@@ -993,7 +993,7 @@ BullMQ can run on Bun's native `RedisClient` (through `createBunRedisClient`) or
 
 ## Microservices
 
-`bunavel/microservices` has seven transports: TCP on `Bun.listen` / `Bun.connect`, Redis on Bun's `RedisClient`, NATS on `@nats-io/transport-node`, RabbitMQ on amqplib and amqp-connection-manager, Kafka on `@platformatic/kafka`, MQTT on `mqtt`, and an in-process transport (bunavel's own) for tests and modular monoliths. Import it once for its side effects: `Bunavel.createMicroservice()` and `app.connectMicroservice()` live on the HTTP app and throw an error naming that import until it's loaded. The packets, the TCP framing (`<length>#<json>`), the pattern strings, the Kafka headers and the error replies follow a common Node.js microservices wire format, so existing services and clients that speak it and bunavel ones call each other over TCP, Redis, NATS, RabbitMQ, Kafka and MQTT (`test/microservices-interop.test.ts` checks both directions against a reference implementation).
+`bunavel/microservices` has eight transports: TCP on `Bun.listen` / `Bun.connect`, Redis on Bun's `RedisClient`, NATS on `@nats-io/transport-node`, RabbitMQ on amqplib and amqp-connection-manager, Kafka on `@platformatic/kafka`, MQTT on `mqtt`, gRPC on `@grpc/grpc-js`, and an in-process transport (bunavel's own) for tests and modular monoliths. Import it once for its side effects: `Bunavel.createMicroservice()` and `app.connectMicroservice()` live on the HTTP app and throw an error naming that import until it's loaded. The packets, the TCP framing (`<length>#<json>`), the pattern strings, the Kafka headers and the error replies follow a common Node.js microservices wire format, so existing services and clients that speak it and bunavel ones call each other over TCP, Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC (`test/microservices-interop.test.ts` and `test/microservices-interop-grpc.test.ts` check both directions against a reference implementation).
 
 ```ts
 @Controller()
@@ -1138,6 +1138,51 @@ class Gateway {
   - **Clients.** A client subscribes to a reply topic before it publishes the first request on it and counts the requests waiting there. Once none is left, the topic stays subscribed for `replyTopicIdleTimeout` ms (30 s by default), so back-to-back requests to one pattern cost one round trip each. After that it is unsubscribed, so patterns built from data (one per device) don't pile up subscriptions. A topic holding `+`, `#` or U+0000, or longer than 65 535 bytes, is refused before anything is published, because the broker would close the shared connection over it. Nobody answers a topic that no server subscribes to, so such a request fails at its `timeout`. `emit()` resolves once the event is written (QoS 0) or acknowledged (QoS 1 and 2).
   - **Reconnects.** `mqtt` reconnects by itself every `reconnectPeriod` ms (default 1000) and subscribes again afterwards. Both sides connect with `reconnectOnConnackError: true`, so a broker that refuses a reconnect is retried like one that's down. A server's `listen()` waits for the broker at startup, with a warning per failed attempt, unless `maxConnectionAttempts` limits the attempts, and `close()` stops it. With `reconnectPeriod: 0` nothing reconnects: `listen()` rejects on the first failed attempt, and a server that loses its connection logs an error and receives nothing more. A client's requests and events made while it is disconnected are queued and go out once it is back. Requests stay in order among themselves, and so do events, but not across the two. `close()` rejects whatever is still queued with `RpcConnectionError`. A request already published when the connection dropped fails with `RpcConnectionError`, because its reply may have been lost. A client whose first connection fails rejects with `RpcConnectionError` and tries again on its next use, as does one with `reconnectPeriod: 0` after it loses the connection. Messages published while a server is away are lost unless its session persists (`clean: false`, a fixed `clientId`, and QoS 1 or 2).
   - **Options.** `url` defaults to `MQTT_URL`, else `mqtt://localhost:1883`. Every other key is an `mqtt` `connect()` option, passed through (`protocolVersion`, `clientId`, `username` / `password`, `clean`, `keepalive`, `reconnectPeriod`, `connectTimeout`, `will`, TLS keys...). On draining, a server unsubscribes first and then lets handlers in flight reply. `close()` waits up to a second for the broker to acknowledge QoS 1 and 2 messages still in flight, then closes the connection anyway. `(app.transport as MqttServerTransport).unwrap()` and the client transport's `unwrap()` return the `mqtt` client.
+
+- **gRPC.** `Transport.GRPC` runs on `@grpc/grpc-js` and `@grpc/proto-loader`, which work on Bun through its `node:http2` (Bun.serve's own HTTP/2 can't send the response trailers gRPC needs). They're optional peers, loaded the first time a server listens or a client is used: `bun add @grpc/grpc-js @grpc/proto-loader` (a clear error says so if one is missing). It interoperates with `@nestjs/microservices`' gRPC transport in both directions, since both sides are grpc-js.
+
+  ```ts
+  const app = await Bunavel.createMicroservice(AppModule, {
+    transport: Transport.GRPC,
+    options: {
+      url: '0.0.0.0:5000',
+      package: 'hero',
+      protoPath: join(import.meta.dir, 'hero.proto'),
+    },
+  });
+
+  @Controller()
+  class Heroes {
+    @GrpcMethod('HeroService', 'FindOne') // unary
+    findOne(req: HeroById, ctx: GrpcContext) {
+      const tenant = ctx.getMetadata().get('x-tenant')[0];
+      return this.heroes.get(req.id);
+    }
+
+    @GrpcMethod('HeroService') // server streaming: rpc List
+    async *list(req: Filter) {
+      yield* this.heroes.find(req);
+    }
+
+    @GrpcStreamMethod('HeroService') // client streaming or bidi: rpc Chat
+    async *chat(requests: AsyncIterable<Msg>) {
+      for await (const m of requests) yield answer(m);
+    }
+  }
+
+  ClientsModule.register([
+    { name: 'HERO', transport: Transport.GRPC, options: { url, package: 'hero', protoPath } },
+  ]);
+  const heroes = injectClient<ClientGrpc>('HERO').getService<HeroService>('HeroService');
+  const hero = await heroes.findOne({ id: 1 }, metadata); // unary and client streaming: await
+  for await (const h of heroes.list({})) render(h); // server streaming and bidi: iterate
+  const total = await heroes.sum(numbers()); // request streams: any (async) iterable
+  ```
+
+  - **Handlers.** A handler is called with `(request, ctx: GrpcContext)`, not grpc-js' `(data, metadata, call)`: the metadata is `ctx.getMetadata()` and the call is `ctx.getCall()`. `@GrpcMethod(service?, method?)` serves a unary or server-streaming method. The service defaults to the class's name and the method to the method's name, capitalized. `@GrpcStreamMethod` serves a client-streaming or bidirectional method, and its handler gets the requests as an async iterable. `@GrpcStreamCall` hands over grpc-js' call itself, to read and write as a Node stream. For a client-streaming method it answers with what it returns, or through `ctx.getCallback()`. A `(call, callback)` handler ported from elsewhere takes `(call, ctx)` here and calls `ctx.getCallback()`. A handler returns the response, or an async iterable for a streamed one, which is written as the client reads it (backpressure). Observables aren't supported: return an async iterable (or a Promise) instead. Handlers run through the same guards, interceptors, filters and schemas as other transports. Services are matched by their name below the package (`HeroService`) or their full name (`hero.HeroService`). A method of the proto with no handler answers UNIMPLEMENTED. `GrpcContext` has `getMetadata()` (grpc-js' `Metadata`), `getMetadataMap()`, `sendMetadata()`, `getCall()`, `getPath()`, `cancelled`, and `signal`: an AbortSignal aborted when the client cancels or its deadline passes. The requests of a stream ending is no proof that the client half-closed: a cancel ends them too, and grpc-js says it was a cancel only a moment later, so `ctx.cancelled` (and `ctx.signal`) can still say nothing when the iteration ends. Under load that's the rule rather than the exception. Pass it to what the handler awaits. On a cancel the server stops reading the handler's stream and no longer waits for it when it drains, but code still running in the handler runs to its end unless it watches `signal`. A handler whose proto method doesn't exist gets a warning at startup.
+  - **Status codes.** `throw new RpcException({ code: status.NOT_FOUND, message: 'no hero' })` answers with that status code and message. Pass `details` to set the status message instead, and `metadata` (a `Metadata`) to send trailers. `new RpcException('nope')` answers UNKNOWN with `nope`, and any other error answers UNKNOWN with `Internal server error`, as on other transports. A response of `undefined` or `null`, or a unary handler whose stream ends empty, answers INTERNAL. A client's calls reject with an `RpcException` whose `getError()` is `{ code, message }`, with the trailers as its non-enumerable `metadata`.
+  - **Clients.** `createClient()` and `ClientsModule` return a `ClientGrpc` for `Transport.GRPC`. `getService(name)` returns each proto method under its own name and its camelCase name, taking `(request or requests, metadata?, callOptions?)` and returning a `ReplyStream`. Breaking out of an iteration cancels the call. A streamed reply holds at most 64 responses the reader hasn't taken, then pauses the call until it catches up. A request left out (`method(undefined, metadata)`) is the empty message. The client's `timeout`, when set, is each call's deadline unless the call passes its own `deadline`. Without one, or with 0, there is no deadline. `getClientByServiceName(name)` returns grpc-js' own client of the service, for what the wrapper doesn't cover (response metadata, `call.getPeer()`). `connect()` waits for a channel to be ready, up to the client's `timeout` (10 s without one). `connected` says whether one is ready now. After `close()`, calls reject with `RpcConnectionError` until `connect()` opens the client again. `send()` and `emit()` aren't supported and reject with an error saying so.
+  - **Options.** `url` (default `localhost:5000`; a server's port 0 picks a free one, read from `app.port`), `package` (one or several), and `protoPath` with `loader` (`@grpc/proto-loader` options), or a `packageDefinition` loaded already. Also `credentials` (grpc-js `ServerCredentials` / `ChannelCredentials`, default insecure), `channelOptions`, `maxSendMessageLength`, `maxReceiveMessageLength`, `maxMetadataSize`, `keepalive` (mapped onto the `grpc.keepalive_*` channel options) and `onLoadPackageDefinition(definition, server)` (to add reflection or health services). On draining, the server refuses new calls with UNAVAILABLE and lets calls in flight finish. Once `drainTimeout` passes, `close()` waits up to a second for what was already answered to go out, then cancels what's left.
 
 - **Shutdown.** `app.close()` (and SIGTERM with `enableShutdownHooks()`) stops accepting connections, replies "The remote service is shutting down" to new requests on open ones, and waits up to `drainTimeout` (10s) for handlers in flight to reply before closing connections. Events that arrive while it drains are still handled. It drains in `beforeApplicationShutdown`, before providers' `onApplicationShutdown`, so handlers can still use them.
 - **Health and outbox.** `microserviceCheck({ client: 'MATH' })` (or `{ transport, options }`) in `bunavel/health` checks a service accepts a connection. `microservicePublisher({ client, mode?: 'emit' | 'send', pattern?, data? })` in `bunavel/outbox` publishes outbox messages through a client.

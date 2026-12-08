@@ -106,6 +106,7 @@ export class MicroservicesExplorer {
 
     for (const def of getPatternHandlers(cls)) {
       if (def.transport !== undefined && def.transport !== transport) continue;
+      const route = def.routeFor ? def.routeFor(cls) : def.route;
       const methodDefs = enhancers.filter((e) => e.key === def.key);
       const guards = [
         ...guardsOf(globals.guards),
@@ -126,14 +127,14 @@ export class MicroservicesExplorer {
         controller: cls,
         handler: String(def.key),
         method: def.kind === 'event' ? 'EVENT' : 'MESSAGE',
-        path: def.route,
+        path: route,
         metadata: new Map([
           ...pick(classDefs, 'metadata'),
           ...pick(methodDefs, 'metadata'),
         ] as Array<[unknown, unknown]>),
       };
       registry.add(
-        def.route,
+        route,
         compileHandler({
           info,
           kind: def.kind,
