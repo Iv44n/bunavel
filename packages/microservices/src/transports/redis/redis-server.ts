@@ -22,6 +22,12 @@ export class RedisServerTransport implements ServerTransport {
   private connection: RedisConnection | undefined;
   private unsubscribes: Array<() => Promise<void>> = [];
   private readonly recent = new RecentRequests();
+  /**
+   * Where clients pacing a streamed reply send their ControlPackets: a channel of this
+   * server's own, told to them in `flow` (request channels are shared by every server).
+   */
+  private peer = { controlAddress: '' };
+  private controlOff: (() => Promise<void>) | undefined;
 
   constructor(
     private readonly options: RedisTransportOptions,
@@ -51,9 +57,45 @@ export class RedisServerTransport implements ServerTransport {
       // Serialized here, synchronously: a reply JSON can't hold throws before anything is sent.
       const reply = (out: WritePacket) =>
         pubsub.publish(replyChannel(channel), serializeReply(out));
-      dispatcher.dispatch(packet, () => new RedisContext(channel), reply);
+      dispatcher.dispatch(
+        packet,
+        () => new RedisContext(channel),
+        reply,
+        undefined,
+        undefined,
+        this.peer,
+      );
     };
+    const control = `bunavel.control.${crypto.randomUUID()}`;
     try {
+      // Kept through stopAccepting(): streams in flight while draining still get credit.
+      // Refused (an ACL), streams go unpaced: never a reason not to listen.
+      this.controlOff = await pubsub
+        .subscribe(control, (message) => {
+          try {
+            const packet: unknown = JSON.parse(message);
+            dispatcher.dispatch(
+              packet,
+              () => ({}),
+              () => {},
+              undefined,
+              undefined,
+              this.peer,
+            );
+          } catch {}
+        })
+        .then(
+          (off) => {
+            this.peer.controlAddress = control;
+            return off;
+          },
+          (error: unknown) => {
+            this.logger.debug?.(
+              `REDIS: no control channel, streamed replies are not paced: ${(error as Error).message}`,
+            );
+            return undefined;
+          },
+        );
       for (const route of routes) this.unsubscribes.push(await pubsub.subscribe(route, onMessage));
     } catch (error) {
       await this.close();
@@ -69,6 +111,8 @@ export class RedisServerTransport implements ServerTransport {
 
   async close(): Promise<void> {
     await this.stopAccepting();
+    await this.controlOff?.().catch(() => {});
+    this.controlOff = undefined;
     const conn = this.connection;
     this.connection = undefined;
     await conn?.release();

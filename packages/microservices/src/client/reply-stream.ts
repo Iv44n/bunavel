@@ -9,8 +9,27 @@ export interface ReplySink<T> {
   onRead?(fn: () => void): void;
 }
 
-/** Starts the request; returns what abandons it. */
-export type StartRequest<T> = (sink: ReplySink<T>) => () => void;
+/** A started request, as the stream drives it. */
+export interface RequestHandle {
+  /** Give the request up (the consumer stopped early). */
+  abandon(): void;
+  /** The consumer took a value of a streamed reply (it may now take more). */
+  pulled?(): void;
+  /** The consumer waits for the next value: none is queued. */
+  waiting?(): void;
+}
+
+/**
+ * Starts the request (`iterating`: its values are read one by one, at the consumer's pace);
+ * returns what abandons it, or a RequestHandle.
+ */
+export type StartRequest<T> = (
+  sink: ReplySink<T>,
+  iterating: boolean,
+) => (() => void) | RequestHandle;
+
+const handleOf = (started: (() => void) | RequestHandle): RequestHandle =>
+  typeof started === 'function' ? { abandon: started } : started;
 
 /**
  * What `ClientProxy.send()` returns, in place of an Observable: await it for the reply
@@ -26,7 +45,18 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
   private mode: 'none' | 'promise' | 'iterator' = 'none';
   private result: Promise<T> | undefined;
 
-  constructor(private readonly start: StartRequest<T>) {}
+  private start: StartRequest<T> | undefined;
+
+  constructor(start: StartRequest<T>) {
+    this.start = start;
+  }
+
+  /** Starts the request, once: the start function (and the data it holds) is let go. */
+  private begin(sink: ReplySink<T>, iterating: boolean): (() => void) | RequestHandle {
+    const start = this.start!;
+    this.start = undefined;
+    return start(sink, iterating);
+  }
 
   // oxlint-disable-next-line unicorn/no-thenable -- awaiting a reply is the point
   then<A = T, B = never>(
@@ -56,13 +86,16 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
     this.mode = 'promise';
     return (this.result = new Promise<T>((resolve, reject) => {
       let last: T | undefined;
-      this.start({
-        next: (value) => {
-          last = value;
+      this.begin(
+        {
+          next: (value) => {
+            last = value;
+          },
+          error: reject,
+          complete: () => resolve(last as T),
         },
-        error: reject,
-        complete: () => resolve(last as T),
-      });
+        false,
+      );
     }));
   }
 
@@ -79,7 +112,7 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
     let failure: { error: unknown } | undefined;
     // Every pending next() waits here: they may be called without awaiting the previous one.
     let wakers: Array<() => void> = [];
-    let cancel: (() => void) | undefined;
+    let handle: RequestHandle | undefined;
     let onRead: (() => void) | undefined;
     const notify = () => {
       const ws = wakers;
@@ -107,11 +140,12 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
     };
     return {
       next: async (): Promise<IteratorResult<T>> => {
-        cancel ??= this.start(sink);
+        handle ??= handleOf(this.begin(sink, true));
         for (;;) {
           if (queue.length > 0) {
             const value = queue.shift()!;
             onRead?.();
+            handle.pulled?.();
             return { done: false, value };
           }
           if (failure) {
@@ -120,12 +154,13 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
             throw error;
           }
           if (done) return { done: true, value: undefined };
+          handle.waiting?.();
           await new Promise<void>((resolve) => wakers.push(resolve));
         }
       },
       return: async (): Promise<IteratorResult<T>> => {
         // Breaking out of `for await` abandons the request.
-        if (!done) cancel?.();
+        if (!done) handle?.abandon();
         done = true;
         queue.length = 0;
         notify();

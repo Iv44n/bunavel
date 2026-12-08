@@ -3,7 +3,8 @@ import type { WritePacket } from '../../interfaces/packet.interface';
 // How @nestjs/microservices' NATS (de)serializers read packets, so both sides agree on odd
 // messages.
 
-const REPLY_KEYS = new Set(['id', 'err', 'response', 'isDisposed', 'status']);
+// `flow` marks the first item of a stream paced by its client (only one that asked has it).
+const REPLY_KEYS = new Set(['id', 'err', 'response', 'isDisposed', 'status', 'flow']);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -24,11 +25,13 @@ export function isNestReply(value: unknown): boolean {
 export function toRequest(
   value: unknown,
   route: string,
-): { pattern: string; data: unknown; id?: unknown } {
-  if (isRecord(value) && (value.pattern !== undefined || value.data !== undefined))
-    return value.id === undefined
-      ? { pattern: route, data: value.data }
-      : { pattern: route, data: value.data, id: value.id };
+): { pattern: string; data: unknown; id?: unknown; credit?: unknown } {
+  if (isRecord(value) && (value.pattern !== undefined || value.data !== undefined)) {
+    if (value.id === undefined) return { pattern: route, data: value.data };
+    const request = { pattern: route, data: value.data, id: value.id };
+    // A client pacing a streamed reply (see ReadPacket.credit).
+    return value.credit === undefined ? request : { ...request, credit: value.credit };
+  }
   return { pattern: route, data: value };
 }
 

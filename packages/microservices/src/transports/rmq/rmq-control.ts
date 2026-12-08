@@ -1,0 +1,89 @@
+import type { ControlPacket } from '../../interfaces/packet.interface';
+import type { MessageDispatcher, ReplyFn } from '../../interfaces/transport.interface';
+import type { ServerLogger } from '../../server/microservice-server';
+import type { ChannelWrapper, ConnectionManager } from './rmq-package';
+
+const noReply: ReplyFn = () => {};
+
+/**
+ * A server's own queue for the ControlPackets of the streamed replies its clients pace: the
+ * request queue is shared by every server, so a cancel sent there could reach another one.
+ * Server-named, exclusive and removed with the connection, on a channel of its own (a
+ * broker refusing it closes that channel, not the one consuming requests). Its name is
+ * the `controlAddress` told to clients; until it exists (or if the broker refuses it),
+ * streams are not paced.
+ */
+export class RmqControlQueue {
+  /** The peer flows are keyed by; its address follows the queue across reconnects. */
+  readonly peer = { controlAddress: '' };
+  private channel: ChannelWrapper | undefined;
+
+  constructor(
+    private readonly dispatcher: MessageDispatcher,
+    private readonly logger: ServerLogger,
+  ) {}
+
+  /** The peer to dispatch requests with, once the queue exists. */
+  get current(): { controlAddress: string } | undefined {
+    return this.peer.controlAddress ? this.peer : undefined;
+  }
+
+  open(manager: ConnectionManager): void {
+    const channel = (this.channel = manager.createChannel({
+      json: false,
+      setup: async (ch) => {
+        this.peer.controlAddress = '';
+        const { queue } = await ch.assertQueue('', {
+          exclusive: true,
+          autoDelete: true,
+          durable: false,
+        });
+        await ch.consume(
+          queue,
+          (message) => {
+            if (!message) return;
+            try {
+              const control: unknown = JSON.parse(message.content.toString());
+              this.dispatcher.dispatch(
+                control,
+                () => ({}),
+                noReply,
+                undefined,
+                undefined,
+                this.peer,
+              );
+            } catch {}
+          },
+          { noAck: true },
+        );
+        this.peer.controlAddress = queue;
+      },
+    }));
+    channel.on('error', (error) =>
+      this.logger.debug?.(
+        `RMQ: no control queue, streamed replies are not paced: ${(error as Error).message}`,
+      ),
+    );
+  }
+
+  async close(): Promise<void> {
+    this.peer.controlAddress = '';
+    const channel = this.channel;
+    this.channel = undefined;
+    await channel?.close().catch(() => {});
+  }
+}
+
+/** Client: a ControlPacket to the queue the server named (best effort). */
+export function sendControl(
+  channel: ChannelWrapper | undefined,
+  packet: ControlPacket,
+  address: string | undefined,
+): void {
+  if (!channel || !address) return;
+  try {
+    Promise.resolve(channel.sendToQueue(address, Buffer.from(JSON.stringify(packet)), {})).catch(
+      () => {},
+    );
+  } catch {}
+}

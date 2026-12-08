@@ -1,7 +1,7 @@
 import { RmqContext } from '../../context/rmq.context';
 import type { WritePacket } from '../../interfaces/packet.interface';
 import type { RmqTransportOptions } from '../../interfaces/rmq-options.interface';
-import type { MessageDispatcher, SettleFn } from '../../interfaces/transport.interface';
+import type { MessageDispatcher, SettleFn, StreamPeer } from '../../interfaces/transport.interface';
 import type { ServerLogger } from '../../server/microservice-server';
 import {
   ReplyClosedError,
@@ -61,6 +61,8 @@ export class RmqDeliveryHandler {
      * before consume() resolves, so this is the only state that turns them away.
      */
     private readonly draining: () => boolean,
+    /** Who requests come from, for streams their clients pace (see RmqControlQueue). */
+    private readonly peer: () => StreamPeer | undefined = () => undefined,
   ) {
     this.noAck = options.noAck ?? RMQ_DEFAULT_NOACK;
     this.exact = new Set(routes);
@@ -105,7 +107,14 @@ export class RmqDeliveryHandler {
     const { replyTo, correlationId } = properties;
     const reply = (out: WritePacket) => this.reply(out, replyTo, correlationId);
     const context = () => new RmqContext([message, channel, pattern], this.settlements, this.noAck);
-    this.dispatcher.dispatch(packet, context, reply, this.settler(message, channel));
+    this.dispatcher.dispatch(
+      packet,
+      context,
+      reply,
+      this.settler(message, channel),
+      undefined,
+      this.peer(),
+    );
   }
 
   private settler(message: AmqpMessage, channel: AmqpChannel): SettleFn | undefined {

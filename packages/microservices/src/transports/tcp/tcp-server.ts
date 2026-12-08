@@ -130,7 +130,7 @@ export class TcpServerTransport implements ServerTransport {
         conn.decoder.read((message) => {
           completed = true;
           try {
-            dispatcher.dispatch(message, conn.context, conn.reply);
+            dispatcher.dispatch(message, conn.context, conn.reply, undefined, undefined, conn);
           } catch (error) {
             // Contained to that packet, as in-process: the frames after it are still served.
             logger.error(`TCP: dispatching a message from ${socket.remoteAddress} failed`, error);
@@ -216,6 +216,8 @@ export class TcpServerTransport implements ServerTransport {
         close: (socket) => {
           sockets.delete(socket);
           stop(socket.data);
+          // Its streamed replies stop, even one held waiting for the peer's credit.
+          if (socket.data) dispatcher.release?.(socket.data);
         },
         error: (socket, error) => {
           logger.error(`TCP: connection error from ${socket.remoteAddress}`, error);

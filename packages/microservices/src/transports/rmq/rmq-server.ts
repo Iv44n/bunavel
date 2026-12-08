@@ -3,6 +3,7 @@ import type { MessageDispatcher, ServerTransport } from '../../interfaces/transp
 import type { ServerLogger } from '../../server/microservice-server';
 import { ReplyClosedError } from '../../server/reply-errors';
 import { exchangeOf, noAssertOf, openManager, queueOf, setupError } from './rmq-connection';
+import { RmqControlQueue } from './rmq-control';
 import { RmqDeliveryHandler } from './rmq-delivery';
 import type { AmqpChannel, ChannelWrapper, ConnectionManager } from './rmq-package';
 import { guardPublishes, publishFailure } from './rmq-publish-options';
@@ -26,6 +27,7 @@ export class RmqServerTransport implements ServerTransport {
   private channel: ChannelWrapper | undefined;
   private consumer: { channel: AmqpChannel; tag: string } | undefined;
   private deliveries: RmqDeliveryHandler | undefined;
+  private control: RmqControlQueue | undefined;
   private readonly settlements = new RmqSettlements();
   private stopped = false;
   /** Fails a listen() still waiting for the broker (close() was called). */
@@ -47,6 +49,7 @@ export class RmqServerTransport implements ServerTransport {
       this.logger.debug?.(message),
     );
     this.manager = manager;
+    const control = (this.control = new RmqControlQueue(dispatcher, this.logger));
     this.deliveries = new RmqDeliveryHandler(
       this.options,
       dispatcher,
@@ -58,6 +61,7 @@ export class RmqServerTransport implements ServerTransport {
           ? publishFailure(this.channel.sendToQueue(queue, content, options), content)
           : Promise.reject(new ReplyClosedError()),
       () => this.stopped,
+      () => control.current,
     );
     manager.on('disconnect', ({ err }) => {
       this.consumer = undefined;
@@ -71,6 +75,7 @@ export class RmqServerTransport implements ServerTransport {
     );
     manager.on('error', (error) => this.logger.error('RMQ: connection error', error));
     try {
+      control.open(manager);
       await this.connect(manager, routes, lastDrop);
     } catch (error) {
       await this.close();
@@ -192,6 +197,8 @@ export class RmqServerTransport implements ServerTransport {
     this.abortListen?.(new Error('RMQ: the server was closed before it connected'));
     const channel = this.channel;
     const manager = this.manager;
+    await this.control?.close();
+    this.control = undefined;
     this.channel = undefined;
     this.manager = undefined;
     await channel

@@ -41,7 +41,12 @@ export { RmqServerTransport } from './transports/rmq/rmq-server';
 export { RmqClientTransport } from './transports/rmq/rmq-client';
 export type { ServerLogger } from './server/microservice-server';
 export type { RpcGuard, RpcInterceptor, RpcExceptionFilter } from './pipeline/pipeline.types';
-export type { Pattern, ReadPacket, WritePacket } from './interfaces/packet.interface';
+export type {
+  ControlPacket,
+  Pattern,
+  ReadPacket,
+  WritePacket,
+} from './interfaces/packet.interface';
 export type { PatternOptions } from './interfaces/pattern-handler.interface';
 export type {
   MicroserviceOptions,

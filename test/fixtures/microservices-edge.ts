@@ -92,11 +92,17 @@ export function newTarget(): Target {
 export async function startOver(
   name: TransportName,
   root: ModuleImport,
-  opts: { drainTimeout?: number; setup?: (app: MicroserviceApplication) => void } = {},
+  opts: {
+    drainTimeout?: number;
+    /** Other server options (`streamCreditTimeout`...). */
+    server?: Record<string, unknown>;
+    setup?: (app: MicroserviceApplication) => void;
+  } = {},
 ): Promise<Started> {
   const target = newTarget();
   const app = await Bunavel.createMicroservice(root, {
     ...clientOptions(name, target),
+    ...opts.server,
     drainTimeout: opts.drainTimeout,
   } as Parameters<typeof Bunavel.createMicroservice>[1]);
   const logs = captureLogs();

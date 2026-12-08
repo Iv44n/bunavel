@@ -70,6 +70,11 @@ export interface MicroserviceCommonOptions {
    */
   drainTimeout?: number;
   /**
+   * How long a streamed reply its client paces waits for the client to read on (to grant
+   * credit) before it is stopped and answered with an error, in ms. Default 300_000.
+   */
+  streamCreditTimeout?: number;
+  /**
    * Hybrid apps only: run the HTTP app's global guards, interceptors and filters on message
    * handlers too. They then get an `RpcContext`. Default false.
    */

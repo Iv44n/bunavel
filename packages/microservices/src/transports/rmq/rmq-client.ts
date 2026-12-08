@@ -1,6 +1,8 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { WritePacket } from '../../interfaces/packet.interface';
+import type { ControlPacket } from '../../interfaces/packet.interface';
 import type { RmqTransportOptions } from '../../interfaces/rmq-options.interface';
+import { sendControl } from './rmq-control';
 import type {
   ClientTransport,
   OutgoingEvent,
@@ -114,6 +116,11 @@ export class RmqClientTransport implements ClientTransport {
 
   cancel(id: string): void {
     this.routes.delete(id);
+  }
+
+  /** A ControlPacket to the server's own queue, the address it named. */
+  control(packet: ControlPacket, to: { address?: string }): void {
+    sendControl(this.channel, packet, to.address);
   }
 
   async emit(packet: OutgoingEvent): Promise<void> {

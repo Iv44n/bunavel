@@ -1,6 +1,6 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { RedisTransportOptions } from '../../interfaces/microservice-options.interface';
-import type { WritePacket } from '../../interfaces/packet.interface';
+import type { ControlPacket, WritePacket } from '../../interfaces/packet.interface';
 import type {
   ClientTransport,
   OutgoingEvent,
@@ -97,6 +97,13 @@ export class RedisClientTransport implements ClientTransport {
 
   cancel(id: string): void {
     this.forget(id);
+  }
+
+  /** A ControlPacket to the server's own channel, the address it named (best effort). */
+  control(packet: ControlPacket, to: { address?: string }): void {
+    const conn = this.conn;
+    if (!conn || !to.address) return;
+    conn.pubsub.publish(to.address, JSON.stringify(packet)).catch(() => {});
   }
 
   async emit(packet: OutgoingEvent): Promise<void> {

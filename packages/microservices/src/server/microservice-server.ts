@@ -1,27 +1,30 @@
-import { RequestScope } from '@bunavel/core';
-import { RpcContext } from '../context/rpc.context';
-import type { WritePacket } from '../interfaces/packet.interface';
 import type {
-  DispatchResult,
   MessageDispatcher,
   ReplyFn,
   ServerTransport,
   SettleFn,
+  StreamPeer,
 } from '../interfaces/transport.interface';
 import {
+  CLOSE_STREAMS_TIMEOUT,
   MAX_PACKET_ID_LENGTH,
+  STREAM_CREDIT_TIMEOUT,
+  STREAM_HANDSHAKE_TIMEOUT,
   NO_MESSAGE_HANDLER,
   noEventHandler,
   SHUTTING_DOWN_MESSAGE,
-  UNKNOWN_EXCEPTION_MESSAGE,
 } from '../microservices.constants';
 import type { CompiledHandler, Outcome } from '../pipeline/pipeline.types';
-import { isThenable } from '../utils/is-async-iterable';
+import { failedLater, NOT_HANDLED, settleAfter, verdictOf, type Verdict } from './dispatch-verdict';
 import type { HandlerRegistry } from './handler-registry';
+import { finishRun, handlerContext } from './handler-run';
 import { InFlight } from './in-flight';
 import { resolveRoute } from './resolve-route';
-import { ReplyClosedError, ReplySerializationError } from './reply-errors';
-import { drainEvent, sendReplies } from './send-replies';
+import { replyFailed, safeReply } from './reply-safely';
+import { runEvent } from './run-event';
+import { sendReplies } from './send-replies';
+import { creditOf, isControlPacket, StreamFlows, type StreamFlow } from './stream-flows';
+import { withTimeout } from '../utils/with-timeout';
 
 export { ReplyClosedError, ReplySerializationError } from './reply-errors';
 
@@ -31,36 +34,6 @@ export interface ServerLogger {
   /** Optional: detail a transport notes once, such as an optimization it couldn't apply. */
   debug?(message: string): void;
 }
-
-const NOT_HANDLED: DispatchResult = {
-  handled: false,
-  internalError: false,
-  rejected: false,
-  failed: false,
-};
-
-/** How one handler ended, for settle(). */
-interface Verdict {
-  internalError: boolean;
-  rejected: boolean;
-  failed: boolean;
-  error?: unknown;
-}
-
-/** Read from the outcome itself, so a reply that fails to write doesn't hide it. */
-const verdictOf = (outcome: Outcome): Verdict => ({
-  internalError: !outcome.ok && outcome.internal === true,
-  rejected: outcome.rejected === true,
-  failed: !outcome.ok,
-  error: outcome.ok ? undefined : outcome.error,
-});
-
-/** Records a failure that came after the outcome (a stream that threw midway). */
-const failedLater = (verdict: Verdict) => (failure: Outcome) => {
-  if (failure.ok || verdict.failed) return;
-  verdict.failed = true;
-  verdict.error = failure.error;
-};
 
 const validId = (id: unknown): id is string | number =>
   (typeof id === 'number' && Number.isFinite(id)) ||
@@ -74,6 +47,8 @@ const validId = (id: unknown): id is string | number =>
  */
 export class MicroserviceServer implements MessageDispatcher {
   private readonly inflight = new InFlight();
+  /** Streamed replies their clients may stop (cancel, a closed connection) or pace (credit). */
+  private readonly flows: StreamFlows;
   private state: 'idle' | 'listening' | 'draining' | 'closed' = 'idle';
   private closing: Promise<void> | undefined;
   private draining: Promise<void> | undefined;
@@ -89,7 +64,19 @@ export class MicroserviceServer implements MessageDispatcher {
      * requests still in flight may call it.
      */
     private readonly drainAfterHttp = false,
-  ) {}
+    /** ms a paced stream waits for credit before it is stopped (default 5 minutes). */
+    streamCreditTimeout = STREAM_CREDIT_TIMEOUT,
+  ) {
+    this.flows = new StreamFlows({
+      credit: streamCreditTimeout,
+      handshake: STREAM_HANDSHAKE_TIMEOUT,
+    });
+  }
+
+  /** Streamed replies in flight that can be stopped. */
+  get streams(): number {
+    return this.flows.size;
+  }
 
   /** Handlers (and their replies) still running. */
   get inFlight(): number {
@@ -132,8 +119,18 @@ export class MicroserviceServer implements MessageDispatcher {
     reply: ReplyFn,
     settle?: SettleFn,
     signal?: AbortSignal,
+    peer?: StreamPeer,
   ): void {
-    if (!this.route(raw, context, reply, settle, signal)) settle?.(NOT_HANDLED);
+    if (isControlPacket(raw)) {
+      if (peer) this.flows.control(peer, raw);
+      settle?.(NOT_HANDLED);
+      return;
+    }
+    if (!this.route(raw, context, reply, settle, signal, peer)) settle?.(NOT_HANDLED);
+  }
+
+  release(peer: StreamPeer): void {
+    this.flows.release(peer);
   }
 
   /** Runs the packet's handlers; false if none runs (settle is then the caller's). */
@@ -142,7 +139,8 @@ export class MicroserviceServer implements MessageDispatcher {
     context: (pattern: string) => object,
     reply: ReplyFn,
     settle: SettleFn | undefined,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    peer: StreamPeer | undefined,
   ): boolean {
     if (typeof raw !== 'object' || raw === null || !('pattern' in raw)) {
       this.logger.warn(`${this.transport.name}: dropped a packet without a pattern`);
@@ -160,7 +158,7 @@ export class MicroserviceServer implements MessageDispatcher {
     if (!open) {
       // Shutting down: tell a waiting client now rather than let it time out.
       if (id !== undefined)
-        this.safeReply(reply, {
+        safeReply(this.logger, reply, {
           err: { status: 'error', message: SHUTTING_DOWN_MESSAGE },
           isDisposed: true,
           id,
@@ -178,23 +176,22 @@ export class MicroserviceServer implements MessageDispatcher {
         return false;
       }
       const done = settle && settleAfter(list.length, settle);
-      for (const handler of list) this.runEvent(handler, route, packet.data, context, done);
+      const env = { inflight: this.inflight, logger: this.logger, warn: this.warn };
+      for (const handler of list) runEvent(env, handler, route, packet.data, context, done);
       return true;
     }
     if (!entry?.message) {
-      this.safeReply(reply, { id, status: 'error', err: NO_MESSAGE_HANDLER });
+      safeReply(this.logger, reply, { id, status: 'error', err: NO_MESSAGE_HANDLER });
       return false;
     }
-    this.runMessage(
-      entry.message,
-      route,
-      packet.data,
-      id,
-      context,
-      reply,
-      settle && settleAfter(1, settle),
+    // A call its transport can abort (gRPC) can be stopped too: a peer of its own.
+    const stopper = peer ?? (signal && {});
+    const stoppable = stopper && { peer: stopper, credit: peer && creditOf(packet) };
+    this.runMessage(entry.message, route, packet.data, id, context, reply, {
+      settled: settle && settleAfter(1, settle),
       signal,
-    );
+      flow: stoppable || undefined,
+    });
     return true;
   }
 
@@ -205,104 +202,56 @@ export class MicroserviceServer implements MessageDispatcher {
     id: string | number,
     context: (pattern: string) => object,
     reply: ReplyFn,
-    settled?: (verdict: Verdict) => void,
-    signal?: AbortSignal,
+    opts: {
+      settled?: (verdict: Verdict) => void;
+      /** The requester went away (a cancelled call): stop counting the handler in flight. */
+      signal?: AbortSignal;
+      flow?: { peer: StreamPeer; credit: number | undefined };
+    },
   ): void {
+    const { settled, signal } = opts;
+    let flow: StreamFlow | undefined;
     const done = this.inflight.start();
-    // The requester went away: a drain doesn't wait for this handler any more (done() runs once).
-    signal?.addEventListener('abort', done, { once: true });
-    const ctx = this.context(handler, route, data, context, id);
+    // The requester went away: a drain doesn't wait for this handler any more (done() runs
+    // once), and its stream stops.
+    signal?.addEventListener(
+      'abort',
+      () => {
+        done();
+        flow?.stop('gone');
+      },
+      { once: true },
+    );
+    const ctx = handlerContext(handler, route, data, context, id);
     let verdict: Verdict = { internalError: false, rejected: false, failed: false };
+    const paced = opts.flow;
+    const openFlow = paced && (() => (flow = this.flows.open(paced.peer, id, paced.credit)));
     const send = (outcome: Outcome) => {
       verdict = verdictOf(outcome);
-      return sendReplies(outcome, id, reply, handler.handleError, ctx, failedLater(verdict));
+      return sendReplies(
+        outcome,
+        id,
+        reply,
+        handler.handleError,
+        ctx,
+        failedLater(verdict),
+        openFlow || undefined,
+        this.warn,
+      );
     };
     const out = handler.run(ctx);
     (out instanceof Promise ? out.then(send) : send(out))
       // A streamed reply that failed midway with an internal error.
       .then((internal) => void (verdict.internalError ||= internal))
-      .catch((error: unknown) => this.replyFailed(route, error, reply, id))
-      .finally(() => this.finish(ctx, done, settled && (() => settled(verdict))));
-  }
-
-  private runEvent(
-    handler: CompiledHandler,
-    route: string,
-    data: unknown,
-    context: (pattern: string) => object,
-    settled?: (verdict: Verdict) => void,
-  ): void {
-    const done = this.inflight.start();
-    const ctx = this.context(handler, route, data, context, undefined);
-    const out = handler.run(ctx);
-    let verdict: Verdict = { internalError: false, rejected: false, failed: false };
-    const drain = (outcome: Outcome) => {
-      verdict = verdictOf(outcome);
-      return drainEvent(outcome, handler.handleError, ctx, failedLater(verdict));
-    };
-    (out instanceof Promise ? out.then(drain) : drain(out))
-      .then((internal) => void (verdict.internalError ||= internal))
-      .catch((error: unknown) => {
-        verdict.internalError = true;
-        if (!verdict.failed) {
-          verdict.failed = true;
-          verdict.error = error;
-        }
-        this.logger.error(`Event handler for "${route}" failed`, error);
-      })
-      .finally(() => this.finish(ctx, done, settled && (() => settled(verdict))));
-  }
-
-  private context(
-    handler: CompiledHandler,
-    route: string,
-    data: unknown,
-    context: (pattern: string) => object,
-    id: string | number | undefined,
-  ): RpcContext {
-    const ctx = new RpcContext(route, data, context(route), handler.info, id);
-    if (handler.scoped) ctx._scope = new RequestScope(ctx);
-    return ctx;
-  }
-
-  private finish(ctx: RpcContext, done: () => void, settled?: () => void): void {
-    const scope = ctx._scope;
-    const ended = scope?.end();
-    // Settled before the in-flight count drops, so a drain waits for it (an ack, a nack).
-    const finished = settled
-      ? () => {
-          try {
-            settled();
-          } finally {
-            done();
-          }
-        }
-      : done;
-    if (ended) void ended.then(finished);
-    else finished();
-  }
-
-  private safeReply(reply: ReplyFn, packet: WritePacket): void {
-    try {
-      const out = reply(packet);
-      if (isThenable(out)) Promise.resolve(out).catch((e: unknown) => this.replyFailed('', e));
-    } catch (error) {
-      this.replyFailed('', error);
-    }
-  }
-
-  private replyFailed(route: string, error: unknown, reply?: ReplyFn, id?: string | number): void {
-    // The peer went away mid-reply: nothing to answer, and nothing the app did wrong.
-    if (error instanceof ReplyClosedError) return;
-    this.logger.error(`Could not reply${route ? ` to "${route}"` : ''}`, error);
-    // A value JSON can't hold (a BigInt, a cycle): answer, so the client doesn't time out.
-    if (error instanceof ReplySerializationError && reply && id !== undefined)
-      this.safeReply(reply, {
-        err: { status: 'error', message: UNKNOWN_EXCEPTION_MESSAGE },
-        isDisposed: true,
-        id,
+      .catch((error: unknown) => replyFailed(this.logger, route, error, reply, id))
+      .finally(() => {
+        if (flow && paced) this.flows.close(paced.peer, id, flow);
+        finishRun(ctx, done, settled && (() => settled(verdict)));
       });
   }
+
+  private readonly warn = (message: string): void =>
+    this.logger.warn(`${this.transport.name}: ${message}`);
 
   /**
    * Take no new messages, then wait up to drainTimeout for handlers in flight and their
@@ -332,6 +281,8 @@ export class MicroserviceServer implements MessageDispatcher {
     return (this.closing ??= (async () => {
       await this.drain();
       this.state = 'closed';
+      // Streams still running stop: their clients are told, their sources' finally blocks run.
+      await withTimeout(this.flows.closeAll(), CLOSE_STREAMS_TIMEOUT, undefined);
       await this.transport.close();
     })());
   }
@@ -343,33 +294,4 @@ export class MicroserviceServer implements MessageDispatcher {
   onApplicationShutdown(): Promise<void> {
     return this.close();
   }
-}
-
-/**
- * Calls `settle` once `count` handlers have finished: an internal error if any failed so,
- * rejected if every one refused the message before running, failed (with the first error)
- * if any ended with an error no filter answered.
- */
-function settleAfter(count: number, settle: SettleFn): (verdict: Verdict) => void {
-  let left = count;
-  let internal = false;
-  let rejected = true;
-  let failed = false;
-  let error: unknown;
-  return (verdict) => {
-    internal ||= verdict.internalError;
-    rejected &&= verdict.rejected;
-    if (verdict.failed && !failed) {
-      failed = true;
-      error = verdict.error;
-    }
-    if (--left === 0)
-      settle({
-        handled: true,
-        internalError: internal,
-        rejected,
-        failed,
-        ...(failed ? { error } : {}),
-      });
-  };
 }

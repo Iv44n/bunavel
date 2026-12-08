@@ -6,6 +6,22 @@ export interface ReadPacket<T = unknown> {
   pattern: unknown;
   data: T;
   id?: string | number;
+  /**
+   * A client that reads a streamed reply at its own pace: the server sends this many items,
+   * then waits for more credit (ControlPacket). A server that doesn't know it ignores it.
+   */
+  credit?: number;
+}
+
+/**
+ * Client to server, about a streamed reply in progress (no pattern: a server that doesn't
+ * know these never gets one, see `flow`): `credit` allows that many more items,
+ * `isDisposed: true` cancels the request (the server stops its source).
+ */
+export interface ControlPacket {
+  id: string | number;
+  credit?: number;
+  isDisposed?: true;
 }
 
 /**
@@ -18,4 +34,10 @@ export interface WritePacket<T = unknown> {
   err?: unknown;
   isDisposed?: boolean;
   status?: string;
+  /**
+   * On the first item of a streamed reply to a request with `credit`: this server honours
+   * credit and cancels, so the client may send ControlPackets for it, to the address given
+   * (a subject, a queue, a channel) where the transport needs one.
+   */
+  flow?: true | string;
 }

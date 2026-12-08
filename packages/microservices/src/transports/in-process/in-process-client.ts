@@ -1,6 +1,6 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { InProcessTransportOptions } from '../../interfaces/in-process-options.interface';
-import type { WritePacket } from '../../interfaces/packet.interface';
+import type { ControlPacket, WritePacket } from '../../interfaces/packet.interface';
 import type {
   ClientTransport,
   OutgoingEvent,
@@ -65,6 +65,11 @@ export class InProcessClientTransport implements ClientTransport, InProcessClien
 
   cancel(id: string): void {
     this.routes.delete(id);
+  }
+
+  /** A ControlPacket on the request's connection (dropped if it is gone: so is the stream). */
+  control(packet: ControlPacket): void {
+    void this.conn?.send(JSON.stringify(packet));
   }
 
   /**

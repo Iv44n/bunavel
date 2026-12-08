@@ -1,7 +1,7 @@
 import type { Socket } from 'bun';
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { TcpTransportOptions } from '../../interfaces/microservice-options.interface';
-import type { WritePacket } from '../../interfaces/packet.interface';
+import type { ControlPacket, WritePacket } from '../../interfaces/packet.interface';
 import type {
   ClientTransport,
   OutgoingEvent,
@@ -75,6 +75,11 @@ export class TcpClientTransport implements ClientTransport {
 
   cancel(id: string): void {
     this.routes.delete(id);
+  }
+
+  /** A ControlPacket on the request's connection (dropped if it is gone: so is the stream). */
+  control(packet: ControlPacket): void {
+    this.conn?.writer.writeFrame(JSON.stringify(packet));
   }
 
   /** Resolves once the event is handed to the socket; rejects if the connection drops first. */

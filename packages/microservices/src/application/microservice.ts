@@ -144,6 +144,7 @@ export class Microservice {
       this.options.drainTimeout ?? DEFAULT_DRAIN_TIMEOUT,
       // The app's HTTP handlers may call an in-process server: it stays up until HTTP stopped.
       this.hybrid && this.transport instanceof InProcessServerTransport,
+      this.options.streamCreditTimeout,
     );
     // Set before listen(): close() during a slow start (a broker not up yet) stops it.
     this.server = server;

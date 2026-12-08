@@ -1,5 +1,6 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { NatsTransportOptions } from '../../interfaces/nats-options.interface';
+import type { ControlPacket } from '../../interfaces/packet.interface';
 import type {
   ClientTransport,
   OutgoingEvent,
@@ -119,6 +120,15 @@ export class NatsClientTransport implements ClientTransport {
     const entry = this.pending.get(id);
     this.pending.delete(id);
     if (entry && !entry.sent) this.held.forget(entry);
+  }
+
+  /** A ControlPacket to the subject the server named (dropped while disconnected). */
+  control(packet: ControlPacket, to: { address?: string }): void {
+    const nc = this.nc;
+    if (!to.address || !nc || !this.up) return;
+    try {
+      nc.publish(to.address, JSON.stringify(packet));
+    } catch {}
   }
 
   /**

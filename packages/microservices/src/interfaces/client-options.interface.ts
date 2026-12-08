@@ -87,4 +87,9 @@ export interface SendOptions {
   timeout?: number;
   /** Abandon the request: it rejects with the signal's reason. */
   signal?: AbortSignal;
+  /**
+   * Iterated streamed replies: how many items may wait unread before the server holds its
+   * source back (default 1024). `0` doesn't pace the stream.
+   */
+  credit?: number;
 }

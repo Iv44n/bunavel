@@ -58,3 +58,18 @@ export const DEFAULT_MESSAGE_RECEIVE_TIMEOUT = 300_000;
 export const CLOSE_FLUSH_TIMEOUT = 1000;
 /** Default ms a client waits for a TCP connection or for Redis to connect. */
 export const DEFAULT_CONNECT_TIMEOUT = 10_000;
+/** Items of a streamed reply a client buffers before the server waits for it to read on. */
+export const DEFAULT_STREAM_CREDIT = 1024;
+/** ms a server holds a stream paused for credit before giving the client up. */
+export const STREAM_CREDIT_TIMEOUT = 300_000;
+/**
+ * ms a paced stream, its first credit spent, waits for the client's first ControlPacket
+ * before it goes on unpaced (the way back doesn't work: a broker's permissions).
+ */
+export const STREAM_HANDSHAKE_TIMEOUT = 1000;
+/** ms a client waiting on a paced stream lets pass before it sends its credit again. */
+export const STREAM_CREDIT_RESEND = 1000;
+/** ms close() waits for stopped streams to send their last packet and finish. */
+export const CLOSE_STREAMS_TIMEOUT = 1000;
+/** Emissions an Observable may run ahead of its reader before the server warns (once). */
+export const OBSERVABLE_HIGH_WATER = 10_000;

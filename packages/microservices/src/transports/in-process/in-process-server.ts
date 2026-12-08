@@ -75,11 +75,14 @@ export class InProcessServerTransport
       );
       this.open.delete(conn);
       conn.closeFromServer('Connection closed');
+      dispatcher.release?.(conn);
       return;
     }
     try {
       const packet: unknown = JSON.parse(json);
-      this.run(() => dispatcher.dispatch(packet, conn.context, conn.reply));
+      this.run(() =>
+        dispatcher.dispatch(packet, conn.context, conn.reply, undefined, undefined, conn),
+      );
     } catch (error) {
       // As TCP reports a throw from its socket callbacks, instead of an uncaught exception.
       try {
@@ -91,6 +94,8 @@ export class InProcessServerTransport
   /** @internal */
   detach(conn: InProcessConnection): void {
     this.open.delete(conn);
+    // Its streamed replies stop, even one held waiting for the client's credit.
+    this.dispatcher?.release?.(conn);
   }
 
   /** Leave the bus: new clients can't connect. Connected ones still get replies. */
@@ -103,6 +108,9 @@ export class InProcessServerTransport
     unregisterListener(this.bus, this);
     const conns = [...this.open];
     this.open.clear();
-    for (const conn of conns) conn.closeFromServer('Connection closed');
+    for (const conn of conns) {
+      conn.closeFromServer('Connection closed');
+      this.dispatcher?.release?.(conn);
+    }
   }
 }

@@ -1,4 +1,4 @@
-import type { WritePacket } from './packet.interface';
+import type { ControlPacket, WritePacket } from './packet.interface';
 
 /** Writes one reply packet back to whoever sent the message. */
 export type ReplyFn = (packet: WritePacket) => void | Promise<unknown>;
@@ -26,6 +26,13 @@ export interface DispatchResult {
   error?: unknown;
 }
 
+/**
+ * Where ControlPackets come from: a connection (any object), or, where clients don't send
+ * them on the request's own connection, an object with a `controlAddress: string` (the
+ * subject, queue or channel the server reads them on, told to clients in `flow`).
+ */
+export type StreamPeer = object;
+
 /** Called once per dispatched packet, once its handlers and replies are done. */
 export type SettleFn = (result: DispatchResult) => void;
 
@@ -45,7 +52,14 @@ export interface MessageDispatcher {
     reply: ReplyFn,
     settle?: SettleFn,
     signal?: AbortSignal,
+    /**
+     * Who sent it (a connection), for transports that carry ControlPackets back: request ids
+     * are unique per peer. Without it, credit and cancels are not honoured.
+     */
+    peer?: StreamPeer,
   ): void;
+  /** The peer's connection closed: its streamed replies stop. */
+  release?(peer: StreamPeer): void;
   /** Whether `route` has a @MessagePattern handler (not only @EventPattern ones). */
   hasMessageHandler?(route: string): boolean;
   /** The `extras` its handlers declared (`@MessagePattern(p, { extras: { qos: 1 } })`). */
@@ -86,6 +100,8 @@ export interface OutgoingRequest {
   pattern: string;
   data: unknown;
   id: string;
+  /** Items of a streamed reply the server may send before more credit (iterated replies). */
+  credit?: number;
 }
 
 export interface OutgoingEvent {
@@ -106,4 +122,10 @@ export interface ClientTransport {
   cancel(id: string): void;
   /** Send an event. Resolves once it is handed to the connection. */
   emit(packet: OutgoingEvent): Promise<void>;
+  /**
+   * Send a ControlPacket about a request sent to `to.pattern`, to the address its server
+   * gave (`to.address`, from the reply's `flow`) if any. Best effort: dropped if not
+   * connected. Transports without it send no `credit`, so their streams are unpaced.
+   */
+  control?(packet: ControlPacket, to: { pattern: string; address?: string }): void;
 }

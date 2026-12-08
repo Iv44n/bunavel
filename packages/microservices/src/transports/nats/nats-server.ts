@@ -49,6 +49,11 @@ export class NatsServerTransport implements ServerTransport {
   private routes = new Set<string>();
   private closing = false;
   private readonly pacer = new FlushPacer();
+  /**
+   * Where clients pacing a streamed reply send their ControlPackets: a subject of this
+   * server's own (every member of a queue group has one), told to them in `flow`.
+   */
+  private peer = { controlAddress: '' };
 
   constructor(
     private readonly options: NatsTransportOptions,
@@ -69,6 +74,9 @@ export class NatsServerTransport implements ServerTransport {
     }));
     void this.watch(nc);
     this.routes = new Set(routes);
+    this.peer = {
+      controlAddress: `${this.options.inboxPrefix ?? '_INBOX'}.${crypto.randomUUID()}.control`,
+    };
     try {
       for (const route of routes)
         this.subscriptions.push(
@@ -77,6 +85,23 @@ export class NatsServerTransport implements ServerTransport {
             callback: (error, msg) => this.onMessage(dispatcher, route, error, msg),
           }),
         );
+      // Kept through stopAccepting(): streams in flight while draining still get credit.
+      // close() drains the connection, this subscription with it.
+      nc.subscribe(this.peer.controlAddress, {
+        callback: (error, msg) => {
+          if (error) {
+            // Refused (the server may not subscribe there): its streams go unpaced.
+            this.peer.controlAddress = '';
+            return this.logger.debug?.(
+              `NATS: no control subject, streamed replies are not paced: ${error.message}`,
+            );
+          }
+          try {
+            const control: unknown = JSON.parse(msg.string());
+            dispatcher.dispatch(control, () => ({}), noReply, undefined, undefined, this.peer);
+          } catch {}
+        },
+      });
       // Subscribed on the server before listen() resolves, so no message sent after is missed.
       await nc.flush();
     } catch (error) {
@@ -139,6 +164,9 @@ export class NatsServerTransport implements ServerTransport {
       packet,
       (pattern) => new NatsContext(msg.subject, msg.headers, pattern),
       reply,
+      undefined,
+      undefined,
+      this.peer,
     );
   }
 
