@@ -138,7 +138,8 @@ describe.skipIf(!NATS_URL)('NATS events, unconfirmed by default', () => {
     const growth = await rssGrowth(async () => {
       for (let i = 0; i < FLOOD; i++) await client.emit(`${ns}.nobody`, KIB);
     });
-    // Without the pacing flushes, nats.js buffers it all: over 600 MiB.
-    expect(growth).toBeLessThan(128);
+    // Without the pacing flushes, nats.js buffers it all: over 600 MiB. The bound leaves room for
+    // what the rest of a full run allocates in this process meanwhile.
+    expect(growth).toBeLessThan(256);
   }, 120_000);
 });

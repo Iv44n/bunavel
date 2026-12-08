@@ -170,8 +170,9 @@ describe.skipIf(!RMQ_URL)('RMQ with confirm: false', () => {
     const growth = await rssGrowth(async () => {
       for (let i = 0; i < FLOOD; i++) await client.emit('event', KIB);
     });
-    // Publishing past a full channel buffer, it grows by over 500 MiB.
-    expect(growth).toBeLessThan(128);
+    // Publishing past a full channel buffer, it grows by over 500 MiB. The bound leaves room for
+    // what the rest of a full run allocates in this process meanwhile (136 MiB was seen there).
+    expect(growth).toBeLessThan(256);
     const { channel } = await rawAmqp();
     let ready = 0;
     for (let i = 0; i < 200 && ready !== 1000; i++, await Bun.sleep(25))
