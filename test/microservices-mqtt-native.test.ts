@@ -25,6 +25,7 @@ import {
   tilde,
 } from './fixtures/codec-fixtures';
 import { captureLogs, until } from './fixtures/microservices-helpers';
+import { BunavelMqttClient } from '../packages/microservices/src/transports/mqtt/client/bunavel-mqtt-client';
 
 afterEach(closeOpened);
 
@@ -57,7 +58,7 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
     test(`replies reach their own client only (MQTT ${protocolVersion === 5 ? '5' : '3.1.1'})`, async () => {
       await server({ wire: 'native', codec: tagged }, { protocolVersion });
       const shared = await spy(`${P('echo')}/reply`);
-      const own = await spy('bv/r/#');
+      const own = await spy('b/r/#');
       const a = client({ wire: 'native', codec: tagged }, { protocolVersion });
       const b = client({ wire: 'native', codec: tagged }, { protocolVersion });
       expect(await a.send(P('echo'), 'a')).toEqual({ echoed: 'a' });
@@ -71,21 +72,29 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
       expect(shared.seen).toEqual([]);
     });
 
-  test('a native client asks for MQTT 3.1.1 with JSON, MQTT 5 with another codec', async () => {
-    const json = new MqttClientTransport({ url: MQTT_URL }, { wire: 'native' });
-    opened.push(json);
-    await json.connect();
-    expect(json.unwrap().options.protocolVersion).toBe(4);
-    const other = new MqttClientTransport({ url: MQTT_URL }, { wire: 'native', codec: tagged });
-    opened.push(other);
-    await other.connect();
-    expect(other.unwrap().options.protocolVersion).toBe(5);
-    // An explicit version wins.
-    const five = new MqttClientTransport({ url: MQTT_URL, protocolVersion: 5 }, { wire: 'native' });
-    opened.push(five);
-    await five.connect();
-    expect(five.unwrap().options.protocolVersion).toBe(5);
-  });
+  // The protocol-version preload (test/fixtures/mqtt-protocol-version.ts) changes the defaults.
+  test.skipIf(Boolean(process.env.MQTT_PROTOCOL_VERSION))(
+    "by default MQTT 3.1.1 with JSON and on the 'nest' wire, MQTT 5 with another codec",
+    async () => {
+      const versionOf = async (options: object, wire: object) => {
+        const c = new MqttClientTransport({ url: MQTT_URL, ...options }, wire);
+        opened.push(c);
+        await c.connect();
+        return { version: c.unwrap().options.protocolVersion, raw: c.unwrap() };
+      };
+      const json = await versionOf({}, { wire: 'native' });
+      expect(json.version).toBe(4);
+      expect((await versionOf({}, { wire: 'native', codec: tagged })).version).toBe(5);
+      expect((await versionOf({}, { wire: 'nest' })).version).toBe(4);
+      // An explicit version wins.
+      expect((await versionOf({ protocolVersion: 5 }, { wire: 'native' })).version).toBe(5);
+      // On mqtt.js unless told (MQTT_CLIENT or client).
+      if (!process.env.MQTT_CLIENT) expect(json.raw).not.toBeInstanceOf(BunavelMqttClient);
+      const own = await versionOf({ client: 'bunavel' }, { wire: 'native' });
+      expect(own.raw).toBeInstanceOf(BunavelMqttClient);
+      expect(own.version).toBe(4);
+    },
+  );
 
   test("a server of the 'nest' wire answers elsewhere: the timeout says so", async () => {
     await server({ wire: 'nest' });
@@ -107,7 +116,7 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
     await Bun.sleep(100);
     const topics = (transport as unknown as { conn: { replies: { topics: Map<string, unknown> } } })
       .conn.replies.topics;
-    expect([...topics.keys()]).toEqual([expect.stringMatching(/^bv\/r\//)]);
+    expect([...topics.keys()]).toEqual([expect.stringMatching(/^b\/r\/[A-Za-z0-9_-]{8}$/)]);
   });
 
   test("a client of the 'nest' wire is answered on <topic>/reply, in JSON", async () => {
@@ -121,8 +130,8 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
   });
 
   test('over MQTT 5 another codec is an error at once', async () => {
-    await server({ wire: 'native', codec: tagged });
-    const other = client({ wire: 'native', codec: tilde });
+    await server({ wire: 'native', codec: tagged }, { protocolVersion: 5 });
+    const other = client({ wire: 'native', codec: tilde }, { protocolVersion: 5 });
     const began = Date.now();
     await expect(Promise.resolve(other.send(P('echo'), 1))).rejects.toThrow(
       'MQTT: a message encoded as "application/x-tilde"; this side\'s codec "tagged" reads "application/x-tagged"',
@@ -142,9 +151,9 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
   });
 
   test("another codec's bytes, unreadable to a JSON server on MQTT 3.1.1, are dropped with a warning", async () => {
-    // MQTT 3.1.1 carries no properties: the content type of the MQTT 5 client doesn't arrive.
-    const app = await server({ wire: 'native' });
-    const other = client({ wire: 'native', codec: tagged });
+    // MQTT 3.1.1 carries no properties: the content type of the other codec doesn't arrive.
+    const app = await server({ wire: 'native' }, { protocolVersion: 4 });
+    const other = client({ wire: 'native', codec: tagged }, { protocolVersion: 4 });
     events.length = 0;
     await other.emit(P('seen'), 'garbled');
     await until(() => app.logs.warnings.some((w) => w.includes('dropped a message')), 3000);
@@ -157,7 +166,7 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
 
   test('an unreadable request over MQTT 5 is answered with the reason on its Response Topic', async () => {
     await server({ wire: 'native' }, { protocolVersion: 5 });
-    const replyTo = `bv/r/${crypto.randomUUID().slice(0, 12)}`;
+    const replyTo = `b/r/${crypto.randomUUID().slice(0, 8)}`;
     const replies = await spy(replyTo);
     const raw = await mqtt.connectAsync(MQTT_URL!, { protocolVersion: 5 });
     opened.push({ close: () => raw.endAsync() });
@@ -192,8 +201,8 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
     await app.listen();
     const raw = await mqtt.connectAsync(MQTT_URL!);
     opened.push({ close: () => raw.endAsync() });
-    // A native peer's reply there (with the native mark) is still skipped...
-    const reply = { id: '1', response: 2, isDisposed: true, bv: 1 };
+    // A native peer's reply there (unmarked, reply-shaped) is still skipped...
+    const reply = { id: '1', response: 2, isDisposed: true };
     await raw.publishAsync(`${prefix}/r/abc`, JSON.stringify(reply));
     // ...and so is a native server's refusal, sent unmarked in the 'nest' format.
     const refusal = { id: '2', err: 'MQTT: refused', status: 'error', isDisposed: true };
@@ -210,9 +219,16 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
     const evil = await spy('evil/#');
     const raw = await mqtt.connectAsync(MQTT_URL!);
     opened.push({ close: () => raw.endAsync() });
-    const envelope = { pattern: P('echo'), data: 1, id: '1', bv: 1, replyTo: 'evil/topic' };
-    await raw.publishAsync(P('echo'), JSON.stringify(envelope));
-    await until(() => app.logs.warnings.some((w) => w.includes('reply topic')), 3000);
+    const request = { pattern: P('echo'), data: 1, id: '1' };
+    // In the envelope's marker, and as a `replyTo` key, which names no reply topic.
+    await raw.publishAsync(P('echo'), JSON.stringify({ ...request, bv: 'evil/topic' }));
+    await raw.publishAsync(P('echo'), JSON.stringify({ ...request, bv: 1, replyTo: 'evil/x' }));
+    // Not under the prefix, though it starts with it.
+    await raw.publishAsync(P('echo'), JSON.stringify({ ...request, bv: 'b/rx/evil' }));
+    await until(
+      () => app.logs.warnings.filter((w) => w.includes('reply topic')).length === 3,
+      3000,
+    );
     await Bun.sleep(100);
     expect(evil.seen).toEqual([]);
   });

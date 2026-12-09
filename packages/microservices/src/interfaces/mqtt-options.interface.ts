@@ -36,14 +36,28 @@ export interface MqttPublishProperties {
   [property: string]: unknown;
 }
 
+/** The MQTT client a transport connects with. */
+export type MqttClientKind = 'bunavel' | 'mqtt.js';
+
 /**
- * The MQTT transport's options: the connection options of the `mqtt` package's `connect()`,
- * passed through as they are, plus the transport's own (`url`, `subscribeOptions`,
- * `userProperties`, `maxConnectionAttempts`). The common ones are typed here; any other
- * option of `mqtt` is passed on too.
+ * The MQTT transport's options: the connection options of the `mqtt` package's `connect()`
+ * (bunavel's client takes the same), passed through as they are, plus the transport's own
+ * (`client`, `url`, `subscribeOptions`, `userProperties`, `maxConnectionAttempts`...). The
+ * common ones are typed here; any other option is passed on too.
  */
+
 export interface MqttTransportOptions {
-  /** Broker URL (`mqtt://`, `mqtts://`, `ws://`, `wss://`). Default: MQTT_URL, else `mqtt://localhost:1883`. */
+  /**
+   * The MQTT client: `'mqtt.js'` (the `mqtt` package: `bun add mqtt`; it also speaks `ws://`
+   * and `wss://` and MQTT 5 AUTH) or `'bunavel'` (bunavel's own, on Bun.connect: MQTT 3.1.1
+   * and 5 over TCP and TLS, no package needed; it refuses WebSockets and MQTT 5 enhanced
+   * authentication). Default: MQTT_CLIENT, else `'mqtt.js'`.
+   */
+  client?: MqttClientKind;
+  /**
+   * Broker URL (`mqtt://`, `mqtts://`; `ws://`, `wss://` with `client: 'mqtt.js'`). Default:
+   * MQTT_URL, else `mqtt://localhost:1883`.
+   */
   url?: string;
   /** Server: options of every subscription it makes. Default `{ qos: 0 }`. */
   subscribeOptions?: MqttSubscribeOptions;
@@ -60,7 +74,8 @@ export interface MqttTransportOptions {
   /**
    * Native wire: each client's replies come on a topic of its own, `<replyPrefix>/r/<id>`, and
    * a server publishes replies only under `<replyPrefix>/r/`, so clients and servers must
-   * agree on it (and an ACL can keep each client to its own). Default `'bv'`.
+   * agree on it (and an ACL can keep each client to its own). Default `'b'`; `<id>` is 8 random
+   * characters.
    */
   replyPrefix?: string;
   /**
@@ -75,7 +90,7 @@ export interface MqttTransportOptions {
    * codec mismatch apart at once.
    */
   protocolVersion?: 3 | 4 | 5;
-  /** Default: a random `mqttjs_` id. */
+  /** Default: a random id (`bunavel_...` on bunavel's client, `mqttjs_...` on mqtt.js). */
   clientId?: string;
   username?: string;
   password?: string | Buffer;

@@ -126,6 +126,7 @@ export { MqttClientTransport } from './transports/mqtt/mqtt-client';
 export type { MqttClient, MqttPacket } from './transports/mqtt/mqtt-package';
 export type {
   MqttTransportOptions,
+  MqttClientKind,
   MqttSubscribeOptions,
   MqttPublishOptions,
   MqttPublishProperties,

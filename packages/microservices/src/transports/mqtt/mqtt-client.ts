@@ -20,13 +20,9 @@ import {
 import type { WireOptions } from '../../interfaces/wire-options.interface';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { clientReplyTopic, MQTT_DEFAULT_REPLY_PREFIX, readMqtt, replyId } from './mqtt-native';
+import { protocolVersionOf } from './mqtt-protocol';
 import { ReplyTopics } from './mqtt-reply-topics';
-import {
-  clientProtocolVersion,
-  encodeOutgoing,
-  type Connection,
-  type Pending,
-} from './mqtt-client-packets';
+import { encodeOutgoing, type Connection, type Pending } from './mqtt-client-packets';
 import { assertPublishTopic, replyTopic, toReply } from './mqtt-wire';
 
 /**
@@ -35,8 +31,8 @@ import { assertPublishTopic, replyTopic, toReply } from './mqtt-wire';
  * own topic, `<replyPrefix>/r/<id>` (native wire), matched by id; an event is a plain publish.
  * The reply topic is subscribed before the request is published.
  *
- * `mqtt` reconnects by itself and queues what is published meanwhile, publishing it after
- * the reconnect. A request already published when the connection dropped fails with
+ * The MQTT client (bunavel's or `mqtt`) reconnects by itself and queues what is published
+ * meanwhile, publishing it after the reconnect. A request already published when the connection dropped fails with
  * RpcConnectionError, since its reply may have been missed. A client whose first connection
  * fails rejects, and the next use tries again.
  */
@@ -73,7 +69,7 @@ export class MqttClientTransport implements ClientTransport {
     return this.conn?.client.connected ?? false;
   }
 
-  /** The `mqtt` client, once connected. */
+  /** The MQTT client (bunavel's, or `mqtt`'s with client: 'mqtt.js'), once connected. */
   unwrap(): MqttClient {
     if (!this.conn) throw new Error('MQTT: not connected yet (call connect() first)');
     return this.conn.client;
@@ -140,7 +136,7 @@ export class MqttClientTransport implements ClientTransport {
     const { body, options } = this.encode(packet);
     const { client } = await this.connection();
     await new Promise<void>((resolve, reject) => {
-      // `mqtt` never calls back for what it queued once the client is ended.
+      // The MQTT client never calls back for what it queued once it is ended.
       const pending = { reject: (error: Error) => reject(error) };
       this.emits.add(pending);
       client.publish(packet.pattern, body, options, (error) => {
@@ -172,7 +168,7 @@ export class MqttClientTransport implements ClientTransport {
   }
 
   private get protocolVersion(): 3 | 4 | 5 {
-    return clientProtocolVersion(this.options, this.wire);
+    return protocolVersionOf(this.options, this.wire);
   }
 
   private finish(id: string, entry: Pending): void {
@@ -268,7 +264,7 @@ export class MqttClientTransport implements ClientTransport {
     client.on('close', () => {
       if (this.conn !== conn) return;
       this.lost();
-      // `mqtt` doesn't reconnect (reconnectPeriod 0): start over on the next use.
+      // The MQTT client doesn't reconnect (reconnectPeriod 0): start over on the next use.
       if (this.options.reconnectPeriod === 0 || !client.reconnecting) {
         this.conn = undefined;
         conn.replies.takeAll();

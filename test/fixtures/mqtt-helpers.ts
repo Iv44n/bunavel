@@ -86,6 +86,17 @@ export async function brokerProxy() {
   return p;
 }
 
+/**
+ * A CONNACK answering `connect` (its first chunk) in its protocol version: over MQTT 5 with
+ * an empty property list, and a 3.1.1 return code as the MQTT 5 reason code it stands for.
+ */
+function connack(connect: Uint8Array, code: number): Uint8Array {
+  // Fixed header (2 bytes: these CONNECTs are short), protocol name (6), then the level.
+  if (connect[8] !== 5) return new Uint8Array([0x20, 2, 0, code]);
+  const v5: Record<number, number> = { 1: 0x84, 2: 0x85, 3: 0x88, 4: 0x86, 5: 0x87 };
+  return new Uint8Array([0x20, 3, 0, v5[code] ?? code, 0]);
+}
+
 /** A broker of its own on 127.0.0.1: `onConnect(n)` gives the CONNACK return code of the n-th CONNECT. */
 export function fakeBroker(onConnect: (n: number) => number, answerPings = true) {
   let connects = 0;
@@ -98,7 +109,7 @@ export function fakeBroker(onConnect: (n: number) => number, answerPings = true)
       close: (s) => void sockets.delete(s),
       data(s, data) {
         const type = data[0]! >> 4;
-        if (type === 1) s.write(new Uint8Array([0x20, 2, 0, onConnect(++connects)]));
+        if (type === 1) s.write(connack(data, onConnect(++connects)));
         else if (type === 12 && answerPings) s.write(new Uint8Array([0xd0, 0]));
       },
     },
@@ -122,7 +133,7 @@ export function silentBroker() {
     allowHalfOpen: true,
     socket: {
       data(s: { write(b: Uint8Array): number }, data: Uint8Array) {
-        if (data[0]! >> 4 === 1) s.write(new Uint8Array([0x20, 2, 0, 0]));
+        if (data[0]! >> 4 === 1) s.write(connack(data, 0));
       },
       end() {},
     },

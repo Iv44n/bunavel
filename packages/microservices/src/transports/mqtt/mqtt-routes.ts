@@ -67,8 +67,15 @@ export class MqttRoutes {
   isChosenCopy(packet: MqttPacket, route: string, id: unknown): boolean {
     const raw = packet.properties?.subscriptionIdentifier;
     const want = this.ids.get(route);
-    if (raw !== undefined && want !== undefined)
-      return (Array.isArray(raw) ? raw : [raw]).includes(want);
+    if (raw !== undefined && want !== undefined) {
+      const ids = Array.isArray(raw) ? raw : [raw];
+      if (matchTopic(stripShared(route), packet.topic)) return ids.includes(want);
+      // The route's own filter doesn't match the topic as written (an object pattern's JSON
+      // written another way): no copy carries its identifier, so the copy of the first route
+      // whose filter matches is handled instead.
+      const first = this.routes.find((r) => matchTopic(stripShared(r), packet.topic));
+      return first !== undefined && ids.includes(this.ids.get(first)!);
+    }
     if (id === undefined || !this.overlap) return true;
     // Copies only come for a topic more than one of the subscriptions matches.
     let matching = 0;

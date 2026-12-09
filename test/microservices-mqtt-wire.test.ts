@@ -55,23 +55,17 @@ describe('MQTT wire helpers', () => {
 
   test("replies and refusals on a native client's reply topic are own replies too", () => {
     const refusal = { id: '1', err: 'refused', status: 'error', isDisposed: true };
-    expect(isOwnReply('bv/r/abc', refusal, ['#'], 'bv')).toBe(true);
-    expect(isOwnReply('bv/r/abc', { err: 'refused', isDisposed: true }, ['#'], 'bv')).toBe(true);
+    expect(isOwnReply('b/r/abc', refusal, ['#'], 'b')).toBe(true);
+    expect(isOwnReply('b/r/abc', { err: 'refused', isDisposed: true }, ['#'], 'b')).toBe(true);
     // Unless a handler asks for them by name; and a packet with a pattern is a request.
-    expect(isOwnReply('bv/r/abc', refusal, ['#', 'bv/r/+'], 'bv')).toBe(false);
-    expect(isOwnReply('bv/r/abc', { pattern: 'p', data: 1 }, ['#'], 'bv')).toBe(false);
+    expect(isOwnReply('b/r/abc', refusal, ['#', 'b/r/+'], 'b')).toBe(false);
+    expect(isOwnReply('b/r/abc', { pattern: 'p', data: 1 }, ['#'], 'b')).toBe(false);
   });
 
   test('a reply topic a server would publish on is a topic name', () => {
-    expect(isReplyTopic('bv', 'bv/r/abc')).toBe(true);
-    for (const topic of [
-      'bv/r/#',
-      'bv/r/+',
-      'bv/r/a/#',
-      'bv/r/a\u0000b',
-      `bv/r/${'x'.repeat(70_000)}`,
-    ])
-      expect(isReplyTopic('bv', topic)).toBe(false);
+    expect(isReplyTopic('b', 'b/r/abc')).toBe(true);
+    for (const topic of ['b/r/#', 'b/r/+', 'b/r/a/#', 'b/r/a\u0000b', `b/r/${'x'.repeat(70_000)}`])
+      expect(isReplyTopic('b', topic)).toBe(false);
   });
 
   test('a binary payload a JSON server drops says how to read it', () => {

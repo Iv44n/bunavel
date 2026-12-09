@@ -19,32 +19,29 @@ import type { MqttPacket } from './mqtt-package';
 
 /**
  * The MQTT native wire. A client has one reply topic of its own, `<replyPrefix>/r/<id>`, so
- * replies reach the requester only. Every native message's envelope carries the marker `bv: 1`
- * (and a request its `replyTo`), whatever the protocol version. With a codec other than JSON,
- * over MQTT 5 it also carries the request/response properties (Response Topic, Correlation
- * Data), the codec's Content Type and the `bv-wire` user property, so a codec mismatch is told
- * apart from a bad message. JSON goes without them (MQTT 5 properties cost as much as a third
- * of a broker round trip in mqtt.js): a JSON message is read by every native side, and one with
- * the marker that a side with another codec can't read is refused by its envelope.
+ * replies reach the requester only. A native request or event carries the marker `bv` in its
+ * envelope, whatever the protocol version: a request's reply topic (`bv: 'b/r/<id>'`), else
+ * `1`. With a codec other than JSON, over MQTT 5 a request's reply topic is its Response
+ * Topic as well (a broker drops that for a 3.1.1 subscriber, the marker stays), and every
+ * message carries Correlation Data, the
+ * codec's Content Type and the `bv-wire` user property, so a codec mismatch is told apart from
+ * a bad message. JSON goes without MQTT 5 properties (see replyInProperty): a JSON message is
+ * read by every native side, and one with the marker that a side with another codec can't
+ * read is refused by its envelope. Replies carry no marker in their envelope: they come on a
+ * client's own topic, and a client of either wire reads them.
  */
-export const MQTT_DEFAULT_REPLY_PREFIX = 'bv';
-/**
- * The protocol version a native side connects with unless told: MQTT 3.1.1 with JSON (its
- * messages carry no MQTT 5 property, and mqtt.js handles 3.1.1 packets faster), MQTT 5 with
- * another codec (its content type tells a mismatch apart at once).
- */
-export const nativeProtocolVersion = (codec: Codec): 4 | 5 => (codec === jsonCodec ? 4 : 5);
-
-/** The envelope keys of the native wire. */
+export const MQTT_DEFAULT_REPLY_PREFIX = 'b';
+/** The envelope key of the native marker, whose value is a request's reply topic, or 1. */
 const MARK = 'bv';
-const REPLY_TO = 'replyTo';
 
 /**
- * A client's reply id: 72 random bits, 12 characters (a UUID's 36 would go in every request
- * and reply for nothing).
+ * A client's reply id: 48 random bits, 8 characters. Ids only need to differ between the
+ * clients connected at once, and two that don't still get their own replies right (replies
+ * are matched by request id; each just sees the other's too): with 10 000 clients connected
+ * at once, the chance that any two share an id is 2 in 10^7.
  */
 export const replyId = (): string =>
-  Buffer.from(crypto.getRandomValues(new Uint8Array(9))).toString('base64url');
+  Buffer.from(crypto.getRandomValues(new Uint8Array(6))).toString('base64url');
 
 /** A client's own reply topic. */
 export const clientReplyTopic = (prefix: string, id: string): string => `${prefix}/r/${id}`;
@@ -59,9 +56,26 @@ export const isReplyTopic = (prefix: string, topic: unknown): topic is string =>
   topic.length > prefix.length + 3 &&
   isPublishTopic(topic);
 
-/** The envelope of a native request or event (`replyTo`: a request's reply topic). */
-export const nativeEnvelope = (packet: object, replyTo?: string): Record<string, unknown> =>
-  replyTo === undefined ? { ...packet, [MARK]: 1 } : { ...packet, [MARK]: 1, [REPLY_TO]: replyTo };
+/**
+ * The envelope of a native request or event: the marker holds a request's reply topic
+ * (`replyTo`, when it goes in the body), else 1.
+ */
+export const nativeEnvelope = (packet: object, replyTo?: string): Record<string, unknown> => ({
+  ...packet,
+  [MARK]: replyTo ?? 1,
+});
+
+/**
+ * Whether a native request also carries its reply topic as its MQTT 5 Response Topic (and the
+ * native properties): over MQTT 5 with a codec other than JSON, whose messages carry MQTT 5
+ * properties anyway. The marker holds it too: a broker drops the Response Topic for a server
+ * subscribed over 3.1.1. A JSON message carries none, on either client: the Response Topic is
+ * 2 bytes bigger than the marker holding the topic, and measured slower on every broker and
+ * client tried (EMQX: 4 to 27% fewer requests a second; Mosquitto: even on bunavel's client,
+ * 5% fewer on mqtt.js at 64 in flight). Encoding and decoding it costs bunavel's client about
+ * 0.1 µs a message, mqtt.js about 0.4 µs.
+ */
+export const replyInProperty = (v5: boolean, codec: Codec): boolean => v5 && codec !== jsonCodec;
 
 /** Publish options with the native wire's MQTT 5 properties: its marker, codec and `extra`. */
 export function nativeProperties(
@@ -81,9 +95,16 @@ export function nativeProperties(
   };
 }
 
-/** Whether a decoded message carries the native marker in its envelope. */
-export const isMarked = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && (value as Record<string, unknown>)[MARK] === 1;
+/** The native marker of a decoded message's envelope (`bv`: a reply topic, or 1), if any. */
+function markOf(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const mark = (value as Record<string, unknown>)[MARK];
+  return mark === 1 || typeof mark === 'string' ? mark : undefined;
+}
+
+/** A marked envelope's reply topic: the marker's own value (a request's, in the body). */
+const replyOf = (mark: unknown): string | undefined =>
+  typeof mark === 'string' ? mark : undefined;
 
 const fatalUtf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -114,7 +135,7 @@ export interface ReadMessage {
  * its MQTT 5 marker names another codec or version; else decoded with the codec (falling
  * back to JSON for a peer on the 'nest' wire, and, with the JSON codec, to plain text; refused
  * when it is none of them), and native when its envelope carries the marker, which is then
- * taken off with `replyTo`.
+ * taken off. A request's reply topic is its Response Topic, else the one its envelope names.
  */
 export function readMqtt(wire: ResolvedWire, payload: Buffer, packet?: MqttPacket): ReadMessage {
   const props = packet?.properties;
@@ -156,22 +177,25 @@ export function readMqtt(wire: ResolvedWire, payload: Buffer, packet?: MqttPacke
         correlationData,
       };
     }
-    if (!isMarked(value)) return { value, reading: { kind: 'nest', codec: jsonCodec } };
+    const mark = markOf(value);
+    if (mark === undefined) return { value, reading: { kind: 'nest', codec: jsonCodec } };
     // A native JSON message (unmarked by properties) to a side with another codec.
-    const { id, [REPLY_TO]: replyTo } = value;
+    const envelope = value as Record<string, unknown>;
+    const id = envelope.id;
     const reason = `MQTT: a message encoded as "${jsonCodec.contentType}"; this side's codec "${wire.codec.name}" reads "${wire.codec.contentType}"`;
     return {
       value: undefined,
       reading: { kind: 'refused', reason },
-      replyTo: props?.responseTopic ?? replyTo,
+      replyTo: props?.responseTopic ?? replyOf(mark),
       correlationData: correlationData ?? (typeof id === 'string' ? Buffer.from(id) : undefined),
     };
   }
-  if (!isMarked(value)) return { value, reading: { kind: 'nest', codec: jsonCodec } };
+  const mark = markOf(value);
+  if (mark === undefined) return { value, reading: { kind: 'nest', codec: jsonCodec } };
   // Taken off in place: the value was just decoded, nothing else holds it.
-  const replyTo = value[REPLY_TO];
-  delete value[MARK];
-  delete value[REPLY_TO];
+  const envelope = value as Record<string, unknown>;
+  const replyTo = replyOf(mark);
+  delete envelope[MARK];
   return {
     value,
     reading: { kind: 'native', codec: wire.codec },
@@ -181,9 +205,9 @@ export function readMqtt(wire: ResolvedWire, payload: Buffer, packet?: MqttPacke
 }
 
 /**
- * A request or event as a native client publishes it: in the native envelope (a request with
- * its `replyTo`), and over MQTT 5 with the native properties (a request's Response Topic and
- * Correlation Data, its id).
+ * A request or event as a native client publishes it, in the native envelope. A request's
+ * reply topic goes in the envelope's marker, and also (see replyInProperty) as its MQTT 5
+ * Response Topic, with the native properties (a request's Correlation Data: its id).
  */
 export function encodeNative(
   packet: OutgoingRequest | OutgoingEvent,
@@ -192,8 +216,10 @@ export function encodeNative(
   userProperties: Record<string, string | string[]> | undefined,
   v5: boolean,
 ): { body: string | Buffer; options: MqttPublishOptions } {
-  const encoded = encodeRecord(nativeEnvelope(packet, replyTo), 'data', userProperties, codec);
-  if (!v5 || codec === jsonCodec) return encoded;
+  const property = replyInProperty(v5, codec);
+  const envelope = nativeEnvelope(packet, replyTo);
+  const encoded = encodeRecord(envelope, 'data', userProperties, codec);
+  if (!property) return encoded;
   const extra = replyTo
     ? { responseTopic: replyTo, correlationData: Buffer.from('id' in packet ? packet.id : '') }
     : {};
@@ -201,9 +227,10 @@ export function encodeNative(
 }
 
 /**
- * A reply as published to a request read so: a native one in the native envelope (with the
- * MQTT 5 properties over MQTT 5, unless JSON), one of the 'nest' wire in its format. Throws
- * ReplySerializationError.
+ * A reply as published to a request read so: a native one with its codec (and the MQTT 5
+ * properties over MQTT 5, unless JSON), one of the 'nest' wire in its format. Neither is marked
+ * in its envelope: it comes on the requester's own topic, and a client of either wire reads it.
+ * Throws ReplySerializationError.
  */
 export function encodeReply(
   out: WritePacket,
@@ -214,8 +241,7 @@ export function encodeReply(
   const native = reading.kind === 'native';
   let encoded: ReturnType<typeof encodeRecord>;
   try {
-    const packet = native ? nativeEnvelope(out) : (out as Record<string, unknown>);
-    encoded = encodeRecord(packet, 'response', undefined, reading.codec);
+    encoded = encodeRecord(out as Record<string, unknown>, 'response', undefined, reading.codec);
   } catch (error) {
     throw new ReplySerializationError(error);
   }

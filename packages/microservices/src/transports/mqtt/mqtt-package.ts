@@ -1,15 +1,19 @@
 /*
- * `mqtt` is an optional peer, loaded with import() the first time an MQTT server or client
- * connects. The shapes below are what the transport uses of it, so this package typechecks
- * without it installed.
+ * A transport connects on `mqtt` (client: 'mqtt.js', the default), an optional peer loaded
+ * with import() the first time a server or client connects on it, or on bunavel's own MQTT
+ * client (client: 'bunavel'), which needs no package. The shapes below are what the transport
+ * uses of an MQTT client: both clients have them. This package typechecks without `mqtt`
+ * installed.
  */
 import type {
+  MqttClientKind,
   MqttPublishOptions,
   MqttSubscribeOptions,
   MqttTransportOptions,
 } from '../../interfaces/mqtt-options.interface';
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import { CLOSE_FLUSH_TIMEOUT, MQTT_DEFAULT_URL } from '../../microservices.constants';
+import { BunavelMqttClient } from './client/bunavel-mqtt-client';
 
 /** A PUBLISH packet as `mqtt` hands it to a `message` listener. */
 export interface MqttPacket {
@@ -37,7 +41,14 @@ export interface MqttClient {
   readonly connected: boolean;
   readonly reconnecting: boolean;
   readonly disconnecting: boolean;
-  options: { resubscribe?: boolean; reconnectPeriod?: number; [key: string]: unknown };
+  options: {
+    resubscribe?: boolean;
+    reconnectPeriod?: number;
+    manualConnect?: boolean;
+    [key: string]: unknown;
+  };
+  /** Starts the first connection of a client made with manualConnect. */
+  connect?(): unknown;
   on(event: 'connect' | 'reconnect' | 'offline' | 'close' | 'end', listener: () => void): this;
   on(event: 'error', listener: (error: Error & { code?: string | number }) => void): this;
   on(
@@ -61,7 +72,10 @@ export interface MqttClient {
   unsubscribe(topic: string | string[], callback?: Callback): this;
   endAsync(force?: boolean): Promise<void>;
   /** The CONNACK of the current connection (MQTT 5: its properties). */
-  readonly connackPacket?: { properties?: { subscriptionIdentifiersAvailable?: boolean | number } };
+  readonly connackPacket?: {
+    sessionPresent?: boolean;
+    properties?: { subscriptionIdentifiersAvailable?: boolean | number };
+  };
   /** The socket. */
   readonly stream?: { destroy(): void };
   emit(event: 'outgoingEmpty'): boolean;
@@ -89,14 +103,27 @@ export function loadMqtt(): Promise<MqttPackage> {
   }));
 }
 
-/** Starts connecting, with the options as `mqtt` takes them, minus the transport's own. */
+/** The MQTT client a transport uses: `options.client`, else MQTT_CLIENT, else `'mqtt.js'`. */
+export function clientKind(options: MqttTransportOptions): MqttClientKind {
+  const kind = options.client ?? process.env.MQTT_CLIENT ?? 'mqtt.js';
+  if (kind !== 'bunavel' && kind !== 'mqtt.js')
+    throw new Error(`MQTT: client "${kind}" (expected 'bunavel' or 'mqtt.js')`);
+  return kind;
+}
+
+/**
+ * Starts connecting, with the options as `mqtt` takes them, minus the transport's own: on
+ * `mqtt` (`client: 'mqtt.js'`, the default), or on bunavel's own client (`client: 'bunavel'`),
+ * which takes the same options.
+ */
 export async function openMqtt(
   options: MqttTransportOptions,
   defaults: Record<string, unknown> = {},
 ): Promise<MqttClient> {
-  const mqtt = await loadMqtt();
+  const kind = clientKind(options);
   const {
     url,
+    client: _client,
     subscribeOptions: _subscribe,
     userProperties: _userProperties,
     maxConnectionAttempts: _attempts,
@@ -104,14 +131,19 @@ export async function openMqtt(
     replyPrefix: _replyPrefix,
     ...connectOptions
   } = options;
-  return mqtt.connect(url ?? process.env.MQTT_URL ?? MQTT_DEFAULT_URL, {
-    ...defaults,
-    ...connectOptions,
-  });
+  const given = url ?? process.env.MQTT_URL;
+  const merged = { ...defaults, ...connectOptions };
+  // No URL: bunavel's client reads `protocol`, `host` and `port`, else mqtt://localhost:1883.
+  // It connects once firstConnect() has its listeners on (manualConnect), so a connect that
+  // fails at once (bad TLS material) is seen.
+  if (kind === 'bunavel')
+    return new BunavelMqttClient(given ?? '', { ...merged, manualConnect: true });
+  const mqtt = await loadMqtt();
+  return mqtt.connect(given ?? MQTT_DEFAULT_URL, merged);
 }
 
 /**
- * Resolves on the client's first CONNACK. Rejects once `attempts` connection attempts have
+ * Resolves on the client's first CONNACK (starting a client made with manualConnect). Rejects once `attempts` connection attempts have
  * failed (each ends in a `close`; -1: never), or when the client is ended meanwhile.
  */
 export function firstConnect(
@@ -142,6 +174,8 @@ export function firstConnect(
     client.on('connect', onConnect);
     client.on('close', onClose);
     client.on('end', onEnd);
+    // A client made with manualConnect starts now, its listeners on.
+    if (client.options.manualConnect === true) client.connect?.();
   });
 }
 

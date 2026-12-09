@@ -22,14 +22,8 @@ import type { WireOptions } from '../../interfaces/wire-options.interface';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { jsonCodec } from '../../wire/json-codec';
 import type { Readable } from '../../wire/wire-marker';
-import {
-  encodeReply,
-  isMarked,
-  isReplyTopic,
-  MQTT_DEFAULT_REPLY_PREFIX,
-  nativeProtocolVersion,
-  readMqtt,
-} from './mqtt-native';
+import { encodeReply, isReplyTopic, MQTT_DEFAULT_REPLY_PREFIX, readMqtt } from './mqtt-native';
+import { protocolVersionOf } from './mqtt-protocol';
 import { MqttRoutes } from './mqtt-routes';
 import { assertTopicLength, isOwnReply, isReplyShaped, replyTopic, toRequest } from './mqtt-wire';
 
@@ -43,10 +37,10 @@ const NEST: Readable = { kind: 'nest', codec: jsonCodec };
  * native wire a request names its client's own reply topic (see mqtt-native.ts), and is
  * answered there; one of the 'nest' wire is answered as above.
  *
- * `mqtt` reconnects by itself (every `reconnectPeriod` ms) and subscribes again after a
- * reconnect; messages published while the server was away are lost unless the session
- * persists (`clean: false` and QoS 1 or 2). Replies made while it is away are queued by
- * `mqtt` and published once it is back.
+ * The MQTT client reconnects by itself (every `reconnectPeriod` ms) and subscribes again
+ * after a reconnect; messages published while the server was away are lost unless the
+ * session persists (`clean: false` and QoS 1 or 2). Replies made while it is away are queued
+ * and published once it is back.
  */
 export class MqttServerTransport implements ServerTransport {
   readonly name = 'MQTT';
@@ -68,10 +62,9 @@ export class MqttServerTransport implements ServerTransport {
     this.wire = resolveWire(wire, 'MQTT');
   }
 
-  /** The protocol version it connects with (see nativeProtocolVersion). */
+  /** The protocol version it connects with (see protocolVersionOf). */
   private get protocolVersion(): 3 | 4 | 5 {
-    if (this.options.protocolVersion !== undefined) return this.options.protocolVersion;
-    return this.wire.wire === 'native' ? nativeProtocolVersion(this.wire.codec) : 4;
+    return protocolVersionOf(this.options, this.wire);
   }
 
   /** Its connection speaks MQTT 5. */
@@ -83,7 +76,7 @@ export class MqttServerTransport implements ServerTransport {
     return this.options.replyPrefix ?? MQTT_DEFAULT_REPLY_PREFIX;
   }
 
-  /** The `mqtt` client, once listening: `(app.transport as MqttServerTransport).unwrap()`. */
+  /** The MQTT client, once listening: `(app.transport as MqttServerTransport).unwrap()`. */
   unwrap(): MqttClient {
     if (!this.client) throw new Error('MQTT: not listening yet (call listen() first)');
     return this.client;
@@ -199,14 +192,11 @@ export class MqttServerTransport implements ServerTransport {
     const { reading, replyTo, correlationData } = read;
     if (reading.kind === 'refused') return this.refuse(topic, reading.reason, read);
     const value = read.value;
-    // Under a native client's reply topic: on the 'nest' wire only a native peer's reply (with
-    // the native mark) or refusal (reply-shaped, unmarked), so a `#` filter still gets other
-    // systems' messages there.
-    const replyLike = this.wire.wire === 'native' || isMarked(value) || isReplyShaped(value);
-    const own = replyLike ? this.replyPrefix : undefined;
-    if (isOwnReply(topic, value, table.routes, own)) return;
-    // A native reply (no pattern) on a topic a `#` filter of this server matches.
-    if (reading.kind === 'native' && (value as { pattern?: unknown }).pattern === undefined) return;
+    // Under a native client's reply topic: on the 'nest' wire only a native peer's reply or
+    // refusal (both unmarked and reply-shaped), so a `#` filter still gets other systems'
+    // messages there.
+    const replyLike = this.wire.wire === 'native' || isReplyShaped(value);
+    if (isOwnReply(topic, value, table.routes, replyLike ? this.replyPrefix : undefined)) return;
     const parsed = toRequest(value, topic);
     const request = { ...parsed, pattern: table.routeOf(topic, parsed.id !== undefined) };
     if (!table.isChosenCopy(packet, request.pattern, request.id)) return;
@@ -242,8 +232,9 @@ export class MqttServerTransport implements ServerTransport {
   }
 
   /**
-   * Publishes a reply as its request was read: a native one in the native envelope (with the
-   * MQTT 5 properties over MQTT 5), one of the 'nest' wire in its format.
+   * Publishes a reply as its request was read: a native one with the codec (and, with a codec
+   * other than JSON, the MQTT 5 properties over MQTT 5), one of the 'nest' wire in its format.
+   * Neither is marked in its envelope: a client of either wire reads it.
    */
   private publish(
     topic: string,
@@ -279,7 +270,7 @@ export class MqttServerTransport implements ServerTransport {
     client.on('close', () => {
       if (this.client !== client || this.closing) return;
       onLost();
-      // `mqtt` won't reconnect (reconnectPeriod 0): nothing will arrive any more.
+      // The MQTT client won't reconnect (reconnectPeriod 0): nothing will arrive any more.
       if (this.options.reconnectPeriod === 0)
         this.logger.error(
           'MQTT: the connection closed for good (reconnectPeriod is 0); no more messages will arrive',
