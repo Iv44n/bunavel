@@ -8,6 +8,7 @@ import { RedisClient } from 'bun';
 import { Bunavel, Controller, Module } from 'bunavel';
 import {
   createClient,
+  EventPattern,
   MessagePattern,
   Transport,
   type ClientOptions,
@@ -81,6 +82,48 @@ for (const [label, url] of [
 describe.skipIf(!REDIS8_URL)('Redis 8', () => {
   test('has XACKDEL', async () => {
     expect(await hasAckDel(redis(REDIS8_URL!))).toBe(true);
+  });
+
+  test("an event handled by this service stays for another service's group that hasn't read it", async () => {
+    const n = unique();
+    const pattern = `${n}.happened`;
+    const seen: unknown[] = [];
+    @Controller()
+    class Listener {
+      @EventPattern(pattern)
+      on(data: unknown) {
+        seen.push(data);
+      }
+    }
+    @Module({ controllers: [Listener] })
+    class ListenerModule {}
+    const streams = { prefix: `bvtest:${n}`, block: 100 };
+    const app = await Bunavel.createMicroservice(ListenerModule, {
+      transport: Transport.REDIS,
+      wire: 'native',
+      options: { url: REDIS8_URL, streams },
+    } as MicroserviceOptions);
+    app.logger = captureLogs().logger;
+    opened.push(app);
+    await app.listen();
+    const raw = redis(REDIS8_URL!);
+    const key = `bvtest:${n}:{${pattern}}:in`;
+    // Another service's group on the same stream, not reading yet.
+    await raw.send('XGROUP', ['CREATE', key, 'audit', '0', 'MKSTREAM']);
+    const client = createClient({
+      transport: Transport.REDIS,
+      wire: 'native',
+      options: { url: REDIS8_URL, streams },
+    } as ClientOptions);
+    opened.push(client);
+    await client.emit(pattern, 1);
+    for (let i = 0; i < 50 && seen.length === 0; i++) await Bun.sleep(20);
+    expect(seen).toEqual([1]);
+    await Bun.sleep(100);
+    expect(((await raw.send('XPENDING', [key, 'bunavel'])) as [number])[0]).toBe(0);
+    expect(Number(await raw.send('XLEN', [key]))).toBe(1);
+    const read = await raw.send('XREADGROUP', ['GROUP', 'audit', 'a1', 'STREAMS', key, '>']);
+    expect(JSON.stringify(read)).toContain('"evt"');
   });
 });
 

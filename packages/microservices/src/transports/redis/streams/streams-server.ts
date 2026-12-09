@@ -12,8 +12,9 @@ import type { WireOptions } from '../../../interfaces/wire-options.interface';
 import { WireOptionsError } from '../../../wire/wire-options.error';
 import { openRedis, type RedisConnection, type Resolve } from '../redis-connection';
 import { nativePeer } from '../../../server/stream-flows';
-import { StreamsReclaimer } from './streams-reclaim';
+import { assertClaimTimings, RunningEntries, StreamsReclaimer } from './streams-reclaim';
 import { StreamAcks } from './streams-acks';
+import { ExpiredWarnings, isExpired, RedisClock } from './streams-clock';
 import {
   controlChannelOf,
   fieldsOf,
@@ -31,11 +32,12 @@ import {
  * The Redis transport's server with `streams`: each pattern is a stream, read through
  * consumer group `group` (default `'bunavel'`) on a connection of its own, so each request
  * goes to one server of the group, and every group gets every event. An entry is acked once
- * its handlers and replies are done; a request past its deadline is acked without running (its
- * client stopped waiting); an event whose handler failed is left pending, to be run again by
- * the StreamsReclaimer (as is what a server that died left), up to `maxDeliveries`. Replies are
- * published on the request's reply channel. Reads ask for at most `count` entries, fewer
- * while handlers are in flight, so a busy server reads less.
+ * its handlers and replies are done; a request older than its timeout (by its entry id, on
+ * Redis's clock) is acked without running (its client stopped waiting); an event whose handler
+ * failed is left pending, to be run again by the StreamsReclaimer (as is what a server that
+ * died left), up to `maxDeliveries`. Replies are published on the request's reply channel.
+ * Reads ask for at most `count` entries, fewer while handlers are in flight, so a busy server
+ * reads less.
  */
 export class RedisStreamsServerTransport implements ServerTransport {
   readonly name = 'REDIS';
@@ -60,6 +62,11 @@ export class RedisStreamsServerTransport implements ServerTransport {
   private unsubscribes: Array<() => Promise<void>> = [];
   /** Routes a request came over pub/sub on (logged once each). */
   private readonly pubsubWarned = new Set<string>();
+  /** Entries its handlers are running: the reclaimer keeps them from being claimed. */
+  private readonly running = new RunningEntries();
+  /** Redis's clock, which requests' ages are measured on. */
+  private readonly clock = new RedisClock(() => this.connection?.client);
+  private readonly expired: ExpiredWarnings;
   /** Its periodic pass over pending entries: reclaim, dead-letter, idle consumers, lag. */
   reclaimer: StreamsReclaimer | undefined;
 
@@ -74,7 +81,8 @@ export class RedisStreamsServerTransport implements ServerTransport {
       throw new WireOptionsError(
         "REDIS: `streams` and `wildcards` don't go together: wildcards are pub/sub globs",
       );
-    this.config = streamsConfig(options.streams);
+    this.config = assertClaimTimings(streamsConfig(options.streams));
+    this.expired = new ExpiredWarnings(logger);
     this.acks = new StreamAcks(
       () => this.connection?.client,
       this.config.group,
@@ -91,6 +99,8 @@ export class RedisStreamsServerTransport implements ServerTransport {
     ));
     await refuseCluster(conn.client);
     this.ackDel = await hasAckDel(conn.client);
+    // TIME refused (an ACL): ages are measured on this process's clock instead.
+    await this.clock.sync().catch(() => {});
     const keys = routes.map((route) => streamKey(this.config.prefix, route));
     // At the stream's end: a new group doesn't run what came before it.
     for (const key of keys)
@@ -113,6 +123,8 @@ export class RedisStreamsServerTransport implements ServerTransport {
       this.logger,
       (route, key, id, fields) => this.handle(dispatcher, route, key, id, fields),
       this.ackDel,
+      undefined,
+      this.running,
     );
     this.reclaimer.start();
   }
@@ -187,8 +199,9 @@ export class RedisStreamsServerTransport implements ServerTransport {
   ): Promise<void> {
     const { group, block, count } = this.config;
     while (!this.stopped) {
-      // Room for more handlers, or wait for some to finish.
-      if (this.inFlight >= count) await new Promise<void>((r) => (this.wakeReader = r));
+      // Room for more handlers, or wait for some to finish (claimed entries count too).
+      while (!this.stopped && this.inFlight >= count)
+        await new Promise<void>((r) => (this.wakeReader = r));
       const reader = this.reader;
       if (this.stopped || !reader) return;
       let result: unknown;
@@ -198,7 +211,8 @@ export class RedisStreamsServerTransport implements ServerTransport {
           group,
           this.consumer,
           'COUNT',
-          String(count - this.inFlight),
+          // At least 1: Redis reads a COUNT of 0 or less as no limit.
+          String(Math.max(1, count - this.inFlight)),
           'BLOCK',
           String(block),
           'STREAMS',
@@ -236,9 +250,9 @@ export class RedisStreamsServerTransport implements ServerTransport {
     if (fields.v !== STREAMS_VERSION)
       return drop(`native wire version ${fields.v}; this side speaks version ${STREAMS_VERSION}`);
     const request = fields.k === 'req';
-    if (request && fields.x !== undefined && Number(fields.x) < Date.now()) {
+    if (request && isExpired(fields, entryId, this.clock)) {
       // Its client stopped waiting: not run.
-      this.logger.debug?.(`REDIS: request ${fields.id} on "${route}" expired before it ran`);
+      this.expired.skip(route, fields.id);
       void ack()?.catch(() => {});
       return;
     }
@@ -263,12 +277,14 @@ export class RedisStreamsServerTransport implements ServerTransport {
           this.connection!.pubsub.publish(replyTo, serializeReply(out, this.wire.codec) as string)
       : () => {};
     this.inFlight++;
+    this.running.add(key, entryId);
     dispatcher.dispatch(
       packet,
       () => new RedisContext(route),
       reply,
       ({ failed }) => {
         this.inFlight--;
+        this.running.delete(key, entryId);
         this.wakeReader?.();
         this.wakeReader = undefined;
         // A failed event stays pending (for reclaiming); everything else is done.

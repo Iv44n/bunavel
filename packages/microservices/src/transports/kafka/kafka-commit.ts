@@ -57,6 +57,17 @@ export function commitRecord(
   });
 }
 
+/**
+ * Whether `delivery` should be committed rather than `next`: owned beats lost (a record of an
+ * ownership since lost isn't committed, and would hold back one read again since), then the
+ * higher offset.
+ */
+const supersedes = (delivery: Delivery, next: Delivery): boolean => {
+  const owned = delivery.owned();
+  if (owned !== next.owned()) return owned;
+  return next.message.offset < delivery.message.offset;
+};
+
 /** A partition's commits: one in flight, and the latest record waiting behind it. */
 interface PartitionCommits {
   running: boolean;
@@ -83,8 +94,7 @@ export class CommitQueue {
       this.partitions.set(key, state);
     }
     const queued = state;
-    if (!queued.next || queued.next.message.offset < delivery.message.offset)
-      queued.next = delivery;
+    if (!queued.next || supersedes(delivery, queued.next)) queued.next = delivery;
     const settled = new Promise<void>((resolve) => queued.waiting.push(resolve));
     if (!queued.running) this.drain(key, queued);
     return settled;

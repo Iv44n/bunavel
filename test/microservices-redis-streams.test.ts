@@ -156,6 +156,149 @@ describe.skipIf(!REDIS_URL)('Redis streams', () => {
     expect(await redis.send('XPENDING', [key, 'bunavel'])).toEqual([0, null, null, null]);
   });
 
+  test('a request from a client whose clock is an hour behind still runs', async () => {
+    const n = names();
+    const { ran } = await server(n, 'a');
+    const transport = new RedisStreamsClientTransport(
+      { url: REDIS_URL, streams: { prefix: n.prefix } },
+      undefined,
+      { wire: 'native' },
+    );
+    opened.push(transport);
+    await transport.connect();
+    const replies: unknown[] = [];
+    const failures: Error[] = [];
+    const realNow = Date.now;
+    Date.now = () => realNow() - 3_600_000;
+    try {
+      // The entry's fields are made at once, on the client's (skewed) clock.
+      transport.send(
+        { pattern: n.echo, data: 'skewed', id: crypto.randomUUID() },
+        { packet: (p) => replies.push(p.response), fail: (e) => failures.push(e) },
+        { timeout: 3000 },
+      );
+    } finally {
+      Date.now = realNow;
+    }
+    await until(() => replies.length > 0 || failures.length > 0, 3000);
+    expect(failures).toEqual([]);
+    expect(ran).toEqual([{ server: 'a', data: 'skewed' }]);
+  });
+
+  test("a request older than its timeout, by its entry's time, is acked unrun, with a warning", async () => {
+    const n = names();
+    const first = await server(n, 'a');
+    await first.app.close();
+    const redis = new RedisClient(REDIS_URL);
+    opened.push({ close: async () => redis.close() });
+    const key = `${n.prefix}:{${n.echo}}:in`;
+    const d = JSON.stringify({ pattern: n.echo, data: 'old' });
+    const r = `${n.prefix}:r:${crypto.randomUUID()}`;
+    const [seconds] = (await redis.send('TIME', [])) as [string];
+    const tenSecondsAgo = Number(seconds) * 1000 - 10_000;
+    // Added 10 s ago (by Redis's clock) with a 1 s timeout; and one of an earlier client,
+    // with an absolute deadline already past.
+    await redis.send('XADD', [
+      key,
+      `${tenSecondsAgo}-0`,
+      'v',
+      '1',
+      'k',
+      'req',
+      'id',
+      '1',
+      'd',
+      d,
+      'r',
+      r,
+      't',
+      '1000',
+    ]);
+    await redis.send('XADD', [
+      key,
+      '*',
+      'v',
+      '1',
+      'k',
+      'req',
+      'id',
+      '2',
+      'd',
+      d,
+      'r',
+      r,
+      'x',
+      String(Date.now() - 1000),
+    ]);
+    const { ran, logs } = await server(n, 'b');
+    await until(() => logs.warnings.some((w) => w.includes('expired before they ran')), 3000);
+    await Bun.sleep(200);
+    expect(ran).toEqual([]);
+    expect(await redis.send('XPENDING', [key, 'bunavel'])).toEqual([0, null, null, null]);
+  });
+
+  test('a request waits for the reply subscriber to be back before it is added', async () => {
+    const n = names();
+    await server(n, 'a');
+    const transport = new RedisStreamsClientTransport(
+      { url: REDIS_URL, streams: { prefix: n.prefix } },
+      undefined,
+      { wire: 'native' },
+    );
+    opened.push(transport);
+    await transport.connect();
+    // As after a reconnect: the subscriber isn't subscribed again yet.
+    const back = Promise.withResolvers<void>();
+    const { pubsub } = (transport as unknown as { conn: { pubsub: { ready?(): Promise<void> } } })
+      .conn;
+    pubsub.ready = () => back.promise;
+    const replies: unknown[] = [];
+    transport.send(
+      { pattern: n.echo, data: 'later', id: crypto.randomUUID() },
+      { packet: (p) => replies.push(p.response), fail: () => {} },
+      { timeout: 3000 },
+    );
+    const redis = new RedisClient(REDIS_URL);
+    opened.push({ close: async () => redis.close() });
+    const key = `${n.prefix}:{${n.echo}}:in`;
+    await Bun.sleep(150);
+    expect(Number(await redis.send('XLEN', [key]))).toBe(0);
+    back.resolve();
+    await until(() => replies.length > 0, 3000);
+    expect(replies).toEqual([{ echoed: 'later', by: 'a' }]);
+  });
+
+  test('a request given up while the subscriber was away is not added when it is back', async () => {
+    const n = names();
+    const { ran } = await server(n, 'a');
+    const transport = new RedisStreamsClientTransport(
+      { url: REDIS_URL, streams: { prefix: n.prefix } },
+      undefined,
+      { wire: 'native' },
+    );
+    opened.push(transport);
+    await transport.connect();
+    const back = Promise.withResolvers<void>();
+    const { pubsub } = (transport as unknown as { conn: { pubsub: { ready?(): Promise<void> } } })
+      .conn;
+    pubsub.ready = () => back.promise;
+    const id = crypto.randomUUID();
+    transport.send(
+      { pattern: n.echo, data: 'gone', id },
+      { packet: () => {}, fail: () => {} },
+      { timeout: 3000 },
+    );
+    await Bun.sleep(50);
+    // Its timeout ran out meanwhile.
+    transport.cancel(id);
+    back.resolve();
+    await Bun.sleep(300);
+    const redis = new RedisClient(REDIS_URL);
+    opened.push({ close: async () => redis.close() });
+    expect(Number(await redis.send('XLEN', [`${n.prefix}:{${n.echo}}:in`]))).toBe(0);
+    expect(ran).toEqual([]);
+  });
+
   test("a request whose reply channel isn't a client's is dropped", async () => {
     const n = names();
     const { logs, ran } = await server(n, 'a');

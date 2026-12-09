@@ -202,8 +202,11 @@ export class TcpServerTransport implements ServerTransport {
           socket.data = {
             decoder: new ServerFraming(this.wire, maxLength, writer, (reason) => {
               logger.warn(`TCP: refused a connection from ${socket.remoteAddress}: ${reason}`);
-              // The refusal goes out first.
-              void writer.flushed().finally(() => socket.end());
+              // The refusal goes out first; a peer that left before it was sent is gone already.
+              writer.flushed().then(
+                () => socket.end(),
+                () => socket.terminate(),
+              );
             }),
             writer,
             watch: new FrameWatch(idle, deadline, (what) => fail(socket, what)),

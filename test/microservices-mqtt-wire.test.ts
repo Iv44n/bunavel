@@ -18,6 +18,8 @@ import {
   toReply,
   toRequest,
 } from '../packages/microservices/src/transports/mqtt/mqtt-wire';
+import { isReplyTopic, readMqtt } from '../packages/microservices/src/transports/mqtt/mqtt-native';
+import { jsonCodec } from '../packages/microservices/src/wire/json-codec';
 
 describe('MQTT wire helpers', () => {
   test('topic filters: + is one level, a final # the rest and its parent', () => {
@@ -49,6 +51,35 @@ describe('MQTT wire helpers', () => {
     expect(isOwnReply('t/x/reply', reply, ['t/#', 't/+/reply'])).toBe(false);
     expect(isOwnReply('t/x/reply', { pattern: 'p', data: 1, id: '1' }, ['t/#'])).toBe(false);
     expect(isOwnReply('t/x', reply, ['t/#'])).toBe(false);
+  });
+
+  test("replies and refusals on a native client's reply topic are own replies too", () => {
+    const refusal = { id: '1', err: 'refused', status: 'error', isDisposed: true };
+    expect(isOwnReply('bv/r/abc', refusal, ['#'], 'bv')).toBe(true);
+    expect(isOwnReply('bv/r/abc', { err: 'refused', isDisposed: true }, ['#'], 'bv')).toBe(true);
+    // Unless a handler asks for them by name; and a packet with a pattern is a request.
+    expect(isOwnReply('bv/r/abc', refusal, ['#', 'bv/r/+'], 'bv')).toBe(false);
+    expect(isOwnReply('bv/r/abc', { pattern: 'p', data: 1 }, ['#'], 'bv')).toBe(false);
+  });
+
+  test('a reply topic a server would publish on is a topic name', () => {
+    expect(isReplyTopic('bv', 'bv/r/abc')).toBe(true);
+    for (const topic of [
+      'bv/r/#',
+      'bv/r/+',
+      'bv/r/a/#',
+      'bv/r/a\u0000b',
+      `bv/r/${'x'.repeat(70_000)}`,
+    ])
+      expect(isReplyTopic('bv', topic)).toBe(false);
+  });
+
+  test('a binary payload a JSON server drops says how to read it', () => {
+    const read = readMqtt({ wire: 'native', codec: jsonCodec }, Buffer.from([0xb1, 0xff, 0x00]));
+    expect(read.reading.kind).toBe('refused');
+    expect(read.reading.kind === 'refused' && read.reading.reason).toContain(
+      "binary payloads of other publishers need a codec that decodes them, or wire: 'nest'",
+    );
   });
 
   test('foreign messages and replies', () => {

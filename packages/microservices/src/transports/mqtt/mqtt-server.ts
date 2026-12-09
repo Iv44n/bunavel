@@ -200,7 +200,7 @@ export class MqttServerTransport implements ServerTransport {
     const { reading, replyTo, correlationData } = read;
     if (reading.kind === 'refused') return this.refuse(topic, reading.reason, read);
     const value = read.value;
-    if (isOwnReply(topic, value, table.routes)) return;
+    if (isOwnReply(topic, value, table.routes, this.replyPrefix)) return;
     // A native reply (no pattern) on a topic a `#` filter of this server matches.
     if (reading.kind === 'native' && (value as { pattern?: unknown }).pattern === undefined) return;
     const parsed = toRequest(value, topic);

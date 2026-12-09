@@ -1,8 +1,5 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
-import type {
-  MqttPublishOptions,
-  MqttTransportOptions,
-} from '../../interfaces/mqtt-options.interface';
+import type { MqttTransportOptions } from '../../interfaces/mqtt-options.interface';
 import type {
   ClientTransport,
   OutgoingEvent,
@@ -22,36 +19,15 @@ import {
 } from './mqtt-package';
 import type { WireOptions } from '../../interfaces/wire-options.interface';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
-import {
-  clientReplyTopic,
-  encodeNative,
-  MQTT_DEFAULT_REPLY_PREFIX,
-  nativeProtocolVersion,
-  readMqtt,
-  replyId,
-} from './mqtt-native';
-import { encodeRecord } from './mqtt-record';
+import { clientReplyTopic, MQTT_DEFAULT_REPLY_PREFIX, readMqtt, replyId } from './mqtt-native';
 import { ReplyTopics } from './mqtt-reply-topics';
+import {
+  clientProtocolVersion,
+  encodeOutgoing,
+  type Connection,
+  type Pending,
+} from './mqtt-client-packets';
 import { assertPublishTopic, replyTopic, toReply } from './mqtt-wire';
-
-/** A request, from send() until its last reply. */
-interface Pending {
-  handler: ReplyHandler;
-  pattern: string;
-  /** A reply packet arrived. */
-  replied: boolean;
-  /** Where its replies come. */
-  replyTo: string;
-  /** Written to the connection: a lost connection may have lost its reply. */
-  sent: boolean;
-  /** The reply topics it counts on, once it retained its own. */
-  replies?: ReplyTopics;
-}
-
-interface Connection {
-  client: MqttClient;
-  replies: ReplyTopics;
-}
 
 /**
  * The MQTT transport's client: a request is published on its pattern's topic and its
@@ -191,25 +167,12 @@ export class MqttClientTransport implements ClientTransport {
     await endClient(client, !client.connected);
   }
 
-  /**
-   * The packet as published: as it is on the 'nest' wire; on the native one in its envelope,
-   * with the MQTT 5 properties over MQTT 5 (a request's `replyTo` as its Response Topic).
-   */
-  private encode(
-    packet: OutgoingRequest | OutgoingEvent,
-    replyTo?: string,
-  ): { body: string | Buffer; options: MqttPublishOptions } {
-    const { codec } = this.wire;
-    if (!this.native)
-      return encodeRecord({ ...packet }, 'data', this.options.userProperties, codec);
-    const v5 = this.protocolVersion === 5;
-    return encodeNative(packet, replyTo, codec, this.options.userProperties, v5);
+  private encode(packet: OutgoingRequest | OutgoingEvent, replyTo?: string) {
+    return encodeOutgoing(this.options, this.wire, packet, replyTo);
   }
 
-  /** The protocol version it connects with (see nativeProtocolVersion). */
   private get protocolVersion(): 3 | 4 | 5 {
-    if (this.options.protocolVersion !== undefined) return this.options.protocolVersion;
-    return this.native ? nativeProtocolVersion(this.wire.codec) : 4;
+    return clientProtocolVersion(this.options, this.wire);
   }
 
   private finish(id: string, entry: Pending): void {

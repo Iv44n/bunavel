@@ -57,3 +57,16 @@ export function trackStarts(stream: MessagesStream): Map<string, bigint> {
   });
   return starts;
 }
+
+/** Per partition, the earlier of the positions in `a` and `b`. */
+export function earliest(
+  a: ReadonlyMap<string, bigint>,
+  b: ReadonlyMap<string, bigint>,
+): Map<string, bigint> {
+  const out = new Map(a);
+  for (const [key, position] of b) {
+    const other = out.get(key);
+    if (other === undefined || position < other) out.set(key, position);
+  }
+  return out;
+}

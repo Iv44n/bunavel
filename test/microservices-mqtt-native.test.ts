@@ -139,6 +139,35 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
     expect(Date.now() - began).toBeLessThan(1500);
   });
 
+  test("another codec's bytes, unreadable to a JSON server on MQTT 3.1.1, are dropped with a warning", async () => {
+    // MQTT 3.1.1 carries no properties: the content type of the MQTT 5 client doesn't arrive.
+    const app = await server({ wire: 'native' });
+    const other = client({ wire: 'native', codec: tagged });
+    events.length = 0;
+    await other.emit(P('seen'), 'garbled');
+    await until(() => app.logs.warnings.some((w) => w.includes('dropped a message')), 3000);
+    await Bun.sleep(100);
+    expect(events).toEqual([]);
+    expect(app.logs.warnings.find((w) => w.includes('dropped a message'))).toContain(
+      'not application/json',
+    );
+  });
+
+  test('an unreadable request over MQTT 5 is answered with the reason on its Response Topic', async () => {
+    await server({ wire: 'native' }, { protocolVersion: 5 });
+    const replyTo = `bv/r/${crypto.randomUUID().slice(0, 12)}`;
+    const replies = await spy(replyTo);
+    const raw = await mqtt.connectAsync(MQTT_URL!, { protocolVersion: 5 });
+    opened.push({ close: () => raw.endAsync() });
+    await raw.publishAsync(P('echo'), Buffer.from([0xb1, 0x00, 0xff]), {
+      properties: { responseTopic: replyTo, correlationData: Buffer.from('r1') },
+    });
+    await until(() => replies.seen.length === 1, 3000);
+    const reply = JSON.parse(replies.seen[0]!.text);
+    expect(reply.id).toBe('r1');
+    expect(reply.err).toContain('MQTT: a message that is not application/json');
+  });
+
   test("a request whose reply topic isn't a client's is dropped", async () => {
     const app = await server({ wire: 'native' });
     const evil = await spy('evil/#');

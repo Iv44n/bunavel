@@ -1,21 +1,39 @@
 import { describeError } from './kafka-dead-letter';
 import { retryDelay, type Delivery } from './kafka-partitions';
 
-/** A partition's records whose replies or commits are on their way. */
+/** A record taken, in offset order: committed once it and every record before it are done. */
+interface Pending {
+  readonly offset: bigint;
+  readonly commit: (() => Promise<void>) | undefined;
+  /** Its reply landed, was given up on (`ok` false), or it had none. */
+  done: boolean;
+  ok: boolean;
+}
+
+/** A partition's records, of one ownership of it, whose replies or commits are on their way. */
 interface PartitionWindow {
-  /** Settles once every record taken so far is committed (or left uncommitted). */
-  tail: Promise<void>;
+  /** A record of this ownership: once it isn't owned, a record that is starts a new window. */
+  readonly owner: Delivery;
+  /** Taken and not yet released for commit, oldest first. */
+  readonly pending: Pending[];
   /** Replies still on their way to the broker. */
   inFlight: number;
-  /** Records waiting for a reply to land before they return. */
-  waiting: Array<() => void>;
+  /** The record waiting for room (records of a partition are taken one at a time). */
+  waiting: (() => void) | undefined;
   /** A reply was given up on: nothing after it is committed, so it is delivered again. */
   broken: boolean;
+  /** Resolves once nothing is pending. */
+  idle: PromiseWithResolvers<void> | undefined;
 }
 
 export interface ReplyWindowOptions {
   /** Replies of one partition on their way at once; the next record waits past that. */
   size: number;
+  /**
+   * Records of one partition taken and not yet released for commit (held behind a reply on
+   * its way) beyond which the next record waits. Default: 1024.
+   */
+  maxPending?: number;
   retryInitial: number;
   retryMax: number;
   /** Retries of a reply before it is given up on; undefined: no limit. */
@@ -26,6 +44,8 @@ export interface ReplyWindowOptions {
   live(): boolean;
 }
 
+const DEFAULT_MAX_PENDING = 1024;
+
 const keyOf = ({ message }: Delivery) => `${message.topic}\u0000${message.partition}`;
 const where = ({ message }: Delivery) =>
   `topic "${message.topic}", partition ${message.partition}, offset ${message.offset}`;
@@ -33,20 +53,28 @@ const where = ({ message }: Delivery) =>
 /**
  * Replies of a partition's requests published without the next record waiting for the broker,
  * up to `size` at once. Commits keep to offset order: a record is committed once its reply
- * and every record before it are. A reply that fails is published again after a backoff (the
+ * and every record before it are. They aren't waited for one by one: each record's commit is
+ * handed on as soon as it may go, and the commit queue folds the ones that arrive while a
+ * commit is in flight into the next. A reply that fails is published again after a backoff (the
  * handler doesn't run again); while it does, nothing after it is committed. Given up on (the
  * partition was lost, or the server is closing), it and the records after it stay
- * uncommitted, so they are delivered again. Past `maxRetries` its failure is logged and it is
- * committed: the reply is lost.
+ * uncommitted, so they are delivered again; a record of a later ownership of the partition
+ * starts afresh. Past `maxRetries` its failure is logged and it is committed: the reply is lost.
  */
 export class ReplyWindow {
   private readonly partitions = new Map<string, PartitionWindow>();
+  /** Every window with records pending, of current and earlier ownerships. */
+  private readonly open = new Set<PartitionWindow>();
+  private readonly commits = new Set<Promise<void>>();
+  private readonly maxPending: number;
 
-  constructor(private readonly options: ReplyWindowOptions) {}
+  constructor(private readonly options: ReplyWindowOptions) {
+    this.maxPending = Math.max(1, options.maxPending ?? DEFAULT_MAX_PENDING);
+  }
 
   /**
    * Takes a done record: `reply` publishes its reply (undefined: it has none to wait for),
-   * `commit` commits it. Resolves once the record can return (a slot is free).
+   * `commit` commits it. Resolves once the record can return (there is room).
    */
   take(
     delivery: Delivery,
@@ -54,39 +82,87 @@ export class ReplyWindow {
     commit: (() => Promise<void>) | undefined,
   ): Promise<void> {
     const key = keyOf(delivery);
-    let state = this.partitions.get(key);
-    if (!state) {
-      state = { tail: Promise.resolve(), inFlight: 0, waiting: [], broken: false };
-      this.partitions.set(key, state);
+    let window = this.partitions.get(key);
+    // Lost and regained since: what became of the old ownership's replies is no concern here.
+    if (!window || (!window.owner.owned() && delivery.owned())) {
+      window = {
+        owner: delivery,
+        pending: [],
+        inFlight: 0,
+        waiting: undefined,
+        broken: false,
+        idle: undefined,
+      };
+      this.partitions.set(key, window);
     }
-    const window = state;
-    let landed: Promise<boolean> = Promise.resolve(true);
+    const entry: Pending = { offset: delivery.message.offset, commit, done: !reply, ok: true };
+    window.pending.push(entry);
+    if (!window.idle) {
+      window.idle = Promise.withResolvers<void>();
+      this.open.add(window);
+    }
+    const w = window;
     if (reply) {
-      window.inFlight++;
-      landed = this.publish(delivery, reply).finally(() => {
-        window.inFlight--;
-        window.waiting.shift()?.();
-      });
+      w.inFlight++;
+      void this.publish(delivery, reply)
+        .catch(() => false)
+        .then((ok) => {
+          w.inFlight--;
+          entry.done = true;
+          entry.ok = ok;
+          this.release(key, w);
+        });
+    } else this.release(key, w);
+    if (!this.full(w)) return Promise.resolve();
+    return new Promise<void>((resolve) => (w.waiting = resolve));
+  }
+
+  /**
+   * Per partition (PartitionQueues keys), the oldest record of its current ownership not yet
+   * committed: its reply, or one before it, is still on its way. Reading must start there again.
+   */
+  held(): Map<string, bigint> {
+    const out = new Map<string, bigint>();
+    for (const [key, w] of this.partitions) {
+      const oldest = w.pending[0];
+      if (oldest && w.owner.owned()) out.set(key, oldest.offset);
     }
-    const tail = window.tail
-      .then(() => landed)
-      .then(async (ok) => {
-        if (!ok) window.broken = true;
-        if (window.broken || !commit) return;
-        await commit();
-      });
-    window.tail = tail;
-    void tail.then(() => {
-      // Nothing left on its way: a later record starts afresh.
-      if (window.tail === tail && window.inFlight === 0) this.partitions.delete(key);
-    });
-    if (window.inFlight < this.options.size) return Promise.resolve();
-    return new Promise<void>((resolve) => window.waiting.push(resolve));
+    return out;
   }
 
   /** Settles once every record taken is committed or left (close() waits for it). */
   async settled(): Promise<void> {
-    await Promise.allSettled([...this.partitions.values()].map((w) => w.tail));
+    await Promise.allSettled([...this.open].map((w) => w.idle!.promise));
+    await Promise.allSettled(this.commits);
+  }
+
+  private full(w: PartitionWindow): boolean {
+    return w.inFlight >= this.options.size || w.pending.length > this.maxPending;
+  }
+
+  /** Hands on the commits of the done records at the head, in order; wakes a record waiting. */
+  private release(key: string, w: PartitionWindow): void {
+    while (w.pending.length > 0 && w.pending[0]!.done) {
+      const { ok, commit } = w.pending.shift()!;
+      if (!ok) w.broken = true;
+      if (w.broken || !commit) continue;
+      const committing = commit()
+        .catch(() => {})
+        .finally(() => this.commits.delete(committing));
+      this.commits.add(committing);
+    }
+    if (w.waiting && !this.full(w)) {
+      const resolve = w.waiting;
+      w.waiting = undefined;
+      resolve();
+    }
+    if (w.pending.length > 0) return;
+    // Nothing left on its way: a later record starts afresh.
+    if (this.partitions.get(key) === w) this.partitions.delete(key);
+    this.open.delete(w);
+    const idle = w.idle;
+    w.idle = undefined;
+    idle?.resolve();
   }
 
   /** Publishes until it lands: true; false when given up on (the record is left uncommitted). */

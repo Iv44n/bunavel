@@ -82,6 +82,11 @@ export class KafkaClientTransport implements ClientTransport {
 
   /** The wire it speaks. */
   readonly wire: ResolvedWire;
+  /**
+   * Native wire with its control topic: ControlPackets (stream pacing and cancel) go there.
+   * Left out otherwise, so a request given up doesn't wait for a server that can't be told.
+   */
+  readonly control?: (packet: ControlPacket, to: { address?: string }) => void;
 
   constructor(
     private readonly options: KafkaTransportOptions = {},
@@ -89,6 +94,8 @@ export class KafkaClientTransport implements ClientTransport {
   ) {
     this.wire = resolveWire(wire, 'KAFKA');
     this.parser = new KafkaParser(options.parser, this.wire);
+    const controlTopic = controlTopicOf(options, this.wire);
+    if (controlTopic) this.control = (packet, to) => this.sendControl(controlTopic, packet, to);
     warnUnsupported(options, warn);
     for (const pattern of options.subscribeToResponseOf ?? []) this.subscribeToResponseOf(pattern);
   }
@@ -127,7 +134,7 @@ export class KafkaClientTransport implements ClientTransport {
     const replyTopic = packet.pattern + KAFKA_REPLY_SUFFIX;
     // Serialized first: data JSON can't hold fails the send() at once.
     const record = serializeRecord(packet.data, markOf(this.wire));
-    if (packet.credit && this.controlTopic) record.headers[CREDIT_HEADER] = String(packet.credit);
+    if (packet.credit && this.control) record.headers[CREDIT_HEADER] = String(packet.credit);
     this.routes.set(packet.id, { handler, replyTopic, replyPartition: -1 });
     this.publishRequest(packet, record, replyTopic).catch((error: unknown) => {
       if (!this.routes.delete(packet.id)) return;
@@ -143,19 +150,13 @@ export class KafkaClientTransport implements ClientTransport {
     this.routes.delete(id);
   }
 
-  /** Native wire: a ControlPacket to the control topic, keyed by its server (best effort). */
-  control(packet: ControlPacket, to: { address?: string }): void {
-    const topic = this.controlTopic;
-    if (!topic || !to.address || !this.producer) return;
+  /** A ControlPacket to the control topic, keyed by its server (best effort). */
+  private sendControl(topic: string, packet: ControlPacket, to: { address?: string }): void {
+    if (!to.address || !this.producer) return;
     try {
       const message = controlRecord(topic, to.address, packet, this.wire.codec);
       this.producer.send({ messages: [message] }).catch(() => {});
     } catch {}
-  }
-
-  /** Where ControlPackets go (native wire, unless `controlTopic: false`). */
-  private get controlTopic(): string | undefined {
-    return controlTopicOf(this.options, this.wire);
   }
 
   async emit(packet: OutgoingEvent): Promise<void> {

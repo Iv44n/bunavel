@@ -25,8 +25,10 @@ import { DEFAULT_MAX_HELD, type Encoded, HeldQueue, type Pending } from './nats-
 import { ownBytes } from '../../wire/codec-io';
 import { markEnvelope, marksEnvelope } from '../../wire/wire-marker';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
-import { markNats, markOf, readReply } from './nats-marker';
-import { encodeOutgoing, toReply } from './nats-packets';
+import { readInbox } from './nats-inbox';
+import { failSent, publishHeld } from './nats-reconnect';
+import { markNats, markOf } from './nats-marker';
+import { encodeOutgoing } from './nats-packets';
 
 /**
  * The NATS transport's client: a request is published on
@@ -192,25 +194,13 @@ export class NatsClientTransport implements ClientTransport {
     const id = msg.subject.slice(this.inbox.length + 1);
     const entry = this.pending.get(id);
     if (!entry) return;
-    // The NATS server's "no responders" status (503) has no body: only an empty message can
-    // be one (so other replies' headers aren't parsed for it).
-    if (msg.data.length === 0) {
-      this.pending.delete(id);
-      return entry.handler.fail(
-        new RpcConnectionError(
-          `Empty response. There are no subscribers listening to that message ("${entry.message.pattern}")`,
-        ),
-      );
-    }
-    const read = readReply(this.wire, msg);
+    const read = readInbox(this.wire, msg, id, entry.message.pattern);
+    if (!read) return;
     if ('error' in read) {
       this.pending.delete(id);
       return entry.handler.fail(read.error);
     }
-    const value = read.value;
-    const packet = toReply(value);
-    // A server sends the request's id back; a reply carrying another one isn't ours.
-    if (packet.id !== undefined && packet.id !== id) return;
+    const { packet } = read;
     if (packet.isDisposed || packet.err) this.pending.delete(id);
     entry.handler.packet(packet);
   }
@@ -290,34 +280,15 @@ export class NatsClientTransport implements ClientTransport {
   /** Fail what went out before the drop, then publish what was held, in order. */
   private reconnected(nc: NatsConnection): void {
     this.up = true;
-    const lost = new RpcConnectionError(
-      'The NATS connection was lost; the reply may have been missed',
+    failSent(this.pending);
+    publishHeld(
+      nc,
+      this.held.take(),
+      (entry) => {
+        if (this.pending.get(entry.id) === entry) this.publish(nc, entry);
+      },
+      (message) => this.headersOf(message),
+      this.flushes.confirm,
     );
-    for (const [id, entry] of this.pending) {
-      if (!entry.sent) continue;
-      this.pending.delete(id);
-      entry.handler.fail(lost);
-    }
-    const events: Array<{ resolve(): void; reject(error: Error): void }> = [];
-    for (const item of this.held.take()) {
-      if (item.kind === 'request') {
-        if (this.pending.get(item.entry.id) === item.entry) this.publish(nc, item.entry);
-        continue;
-      }
-      try {
-        nc.publish(item.message.pattern, item.message.body, {
-          headers: this.headersOf(item.message),
-        });
-        if (this.flushes.confirm) events.push(item);
-        else item.resolve();
-      } catch (error) {
-        item.reject(publishError(error));
-      }
-    }
-    if (events.length)
-      nc.flush().then(
-        () => events.forEach((e) => e.resolve()),
-        (error: unknown) => events.forEach((e) => e.reject(publishError(error))),
-      );
   }
 }

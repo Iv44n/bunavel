@@ -14,12 +14,9 @@ import type {
 import { DEFAULT_CONNECT_TIMEOUT } from '../../microservices.constants';
 import { withTimeout } from '../../utils/with-timeout';
 import {
-  exchangeOf,
   maxMessageSizeOf,
-  noAssertOf,
   openManager,
   packetTooLong,
-  queueOf,
   rmqUrls,
   setupError,
 } from './rmq-connection';
@@ -30,13 +27,9 @@ import type {
   ConnectionManager,
   PublishOptions,
 } from './rmq-package';
-import {
-  assertPublishOptions,
-  connectionError,
-  guardPublishes,
-  publishFailure,
-} from './rmq-publish-options';
+import { connectionError, guardPublishes } from './rmq-publish-options';
 import { encodeOutgoing as encode, type Encoded } from './rmq-record';
+import { clientHeaders, declareClientChannel, publishTo } from './rmq-client-channel';
 import { marksEnvelope } from '../../wire/wire-marker';
 import { RMQ_DEFAULT_NOACK, RMQ_DEFAULT_PERSISTENT, RMQ_REPLY_QUEUE } from './rmq.constants';
 
@@ -195,17 +188,7 @@ export class RmqClientTransport implements ClientTransport {
   /** Sets up the channel: the queue (or exchange), prefetch, the reply consumer. */
   private async setup(ch: AmqpChannel): Promise<void> {
     guardPublishes(ch);
-    const o = this.options;
-    if (!o.wildcards && o.exchangeType !== 'fanout') {
-      if (!noAssertOf(o)) await ch.assertQueue(queueOf(o), o.queueOptions ?? {});
-      if (o.exchange && o.routingKey) await ch.bindQueue(queueOf(o), o.exchange, o.routingKey);
-    } else {
-      await ch.assertExchange(exchangeOf(o), o.exchangeType ?? 'topic', {
-        durable: true,
-        arguments: o.exchangeArguments ?? {},
-      });
-    }
-    await ch.prefetch(o.prefetchCount || 0, o.isGlobalPrefetchCount || false);
+    await declareClientChannel(ch, this.options);
     await this.consumeReplies(ch);
   }
 
@@ -273,13 +256,7 @@ export class RmqClientTransport implements ClientTransport {
   private publish(content: Buffer, options: PublishOptions, pattern: string): Promise<unknown> {
     const channel = this.channel;
     if (!channel) return Promise.reject(new RpcConnectionError('Client closed'));
-    const o = this.options;
-    const viaExchange = o.wildcards === true || o.exchangeType === 'fanout';
-    assertPublishOptions(options, viaExchange ? pattern : undefined);
-    const published = viaExchange
-      ? channel.publish(exchangeOf(o), pattern, content, options)
-      : channel.sendToQueue(queueOf(o), content, options);
-    return publishFailure(published, content);
+    return publishTo(channel, this.options, content, options, pattern);
   }
 
   /** Publish options with the native wire's marker (as they are on the 'nest' wire). */
@@ -291,13 +268,8 @@ export class RmqClientTransport implements ClientTransport {
     return this.options.persistent ?? RMQ_DEFAULT_PERSISTENT;
   }
 
-  /** The client's `headers`, then the record's on top; undefined when neither sets any. */
-  private headers(
-    options: Record<string, unknown> | undefined,
-  ): Record<string, unknown> | undefined {
-    const own = options?.headers as Record<string, unknown> | undefined;
-    if (!own && !this.options.headers) return undefined;
-    return { ...this.options.headers, ...own };
+  private headers(options: Record<string, unknown> | undefined) {
+    return clientHeaders(this.options, options);
   }
 
   /** Fails every request waiting for a reply, or with `sentOnly` those already published. */

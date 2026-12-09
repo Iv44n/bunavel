@@ -120,7 +120,10 @@ export interface RedisStreamsOptions {
    * runs it again. Longer than the longest handler. Default 60_000.
    */
   claimIdle?: number;
-  /** Server: ms between its passes over pending entries (jittered). Default 30_000. */
+  /**
+   * Server: ms between its passes over pending entries (jittered by up to 20 %). Stretched by
+   * that 20 %, it must stay below `claimIdle`, or the server refuses to start. Default 30_000.
+   */
   claimInterval?: number;
 }
 

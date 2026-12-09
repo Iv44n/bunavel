@@ -8,6 +8,7 @@ import { Bunavel, Controller, Module } from 'bunavel';
 import {
   createClient,
   EventPattern,
+  KafkaClientTransport,
   MessagePattern,
   Transport,
   type BinaryCodec,
@@ -15,6 +16,8 @@ import {
   type MicroserviceOptions,
 } from 'bunavel/microservices';
 import { captureLogs, until } from './fixtures/microservices-helpers';
+import { KafkaControlReader } from '../packages/microservices/src/transports/kafka/kafka-control';
+import { jsonCodec } from '../packages/microservices/src/wire/json-codec';
 import {
   closeKafka,
   createTopics,
@@ -94,6 +97,67 @@ const client = (wire: Partial<ClientOptions>, timeout = 10_000) =>
   );
 
 const values = [42, true, '[1]', '42', 'text', null, { a: [1, 'b'] }, [1, 2], 0, false];
+
+describe('Kafka stream control', () => {
+  test('a client can tell servers to pace or stop only with the control topic', () => {
+    expect(new KafkaClientTransport({}, { wire: 'native' }).control).toBeFunction();
+    // Without one, a request given up has nothing to wait for: no control at all.
+    expect(new KafkaClientTransport({}, { wire: 'nest' }).control).toBeUndefined();
+    expect(
+      new KafkaClientTransport({ controlTopic: false }, { wire: 'native' }).control,
+    ).toBeUndefined();
+  });
+});
+
+describe('Kafka control topic reader', () => {
+  test('a control stream that fails is opened again', async () => {
+    const { EventEmitter } = await import('node:events');
+    const streams: Array<InstanceType<typeof EventEmitter>> = [];
+    class FakeConsumer {
+      async metadata() {}
+      async consume() {
+        const stream = Object.assign(new EventEmitter(), { close: async () => {} });
+        streams.push(stream);
+        return stream;
+      }
+      async close() {}
+    }
+    class FakeAdmin {
+      async deleteGroups() {}
+      async close() {}
+    }
+    const reader = KafkaControlReader.of({}, { wire: 'native', codec: jsonCodec }, {
+      log: () => {},
+      error: () => {},
+      warn: () => {},
+      debug: () => {},
+    } as never)!;
+    const received: unknown[] = [];
+    const dispatcher = { dispatch: (packet: unknown) => void received.push(packet) } as never;
+    const kafka = { Consumer: FakeConsumer, Admin: FakeAdmin } as never;
+    const opening = reader.open(kafka, {}, 'c', 'g', dispatcher);
+    await until(() => streams.length === 1, 1000);
+    streams[0]!.emit('offsets');
+    await opening;
+    const record = (credit: number) => ({
+      key: Buffer.from(reader.serverId),
+      value: Buffer.from(JSON.stringify({ id: 'r1', credit })),
+      headerEntries: [
+        [Buffer.from('bv-wire'), Buffer.from('1')],
+        [Buffer.from('content-type'), Buffer.from('application/json')],
+      ],
+    });
+    streams[0]!.emit('data', record(4));
+    streams[0]!.emit('error', new Error('broker gone'));
+    await until(() => streams.length === 2, 3000);
+    streams[1]!.emit('data', record(8));
+    expect(received).toEqual([
+      { id: 'r1', credit: 4 },
+      { id: 'r1', credit: 8 },
+    ]);
+    await reader.close();
+  });
+});
 
 describe.skipIf(!KAFKA_BROKERS)('Kafka on the native wire', () => {
   test('values come back exactly as they were sent', async () => {

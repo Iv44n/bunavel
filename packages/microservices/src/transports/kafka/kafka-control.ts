@@ -53,6 +53,8 @@ export function controlRecord(
 
 /** ms listen() waits for the control reader to know where it reads from. */
 export const CONTROL_READY_TIMEOUT = 5000;
+/** ms before a control stream that failed is opened again. */
+export const CONTROL_REOPEN_DELAY = 1000;
 
 /**
  * A native server's reader of the control topic. It reads every partition from the end in a
@@ -72,6 +74,7 @@ export class KafkaControlReader {
   private consumer: PlatformaticConsumer | undefined;
   private stream: MessagesStream | undefined;
   private cleanup: (() => Promise<void>) | undefined;
+  private reopenTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly topic: string,
@@ -108,19 +111,7 @@ export class KafkaControlReader {
         consumerOptions(options, id, group, false),
       ));
       await consumer.metadata({ topics: [this.topic], autocreateTopics: true });
-      const stream = (this.stream = await consumer.consume({
-        topics: [this.topic],
-        autocommit: false,
-        mode: 'latest',
-      }));
-      const ready = new Promise<boolean>((resolve) => {
-        stream.on('offsets', () => resolve(true));
-        setTimeout(() => resolve(false), CONTROL_READY_TIMEOUT).unref?.();
-      });
-      stream.on('error', (error) =>
-        this.logger.debug?.(`KAFKA: the control topic's stream failed: ${error.message}`),
-      );
-      stream.on('data', (message) => this.receive(message, dispatcher));
+      const { ready } = await this.consume(consumer, dispatcher);
       this.address.controlAddress = this.serverId;
       if (!(await ready))
         this.logger.debug?.(
@@ -132,6 +123,56 @@ export class KafkaControlReader {
       );
       await this.close();
     }
+  }
+
+  /**
+   * Opens the stream (from the end: control traffic is for streams going on now). `ready`:
+   * whether it was placed within CONTROL_READY_TIMEOUT. A stream that fails is
+   * opened again (what was sent meanwhile is lost; clients send their credit again).
+   */
+  private async consume(
+    consumer: PlatformaticConsumer,
+    dispatcher: MessageDispatcher,
+  ): Promise<{ ready: Promise<boolean> }> {
+    const stream = await consumer.consume({
+      topics: [this.topic],
+      autocommit: false,
+      mode: 'latest',
+    });
+    // Closed meanwhile (a reopen racing close()).
+    if (this.consumer !== consumer) {
+      await stream.close().catch(() => {});
+      return { ready: Promise.resolve(false) };
+    }
+    this.stream = stream;
+    const ready = new Promise<boolean>((resolve) => {
+      stream.on('offsets', () => resolve(true));
+      setTimeout(() => resolve(false), CONTROL_READY_TIMEOUT).unref?.();
+    });
+    stream.on('error', (error) => {
+      this.logger.debug?.(`KAFKA: the control topic's stream failed: ${error.message}`);
+      if (this.stream === stream) this.reopen(consumer, dispatcher);
+    });
+    stream.on('data', (message) => this.receive(message, dispatcher));
+    return { ready };
+  }
+
+  private reopen(consumer: PlatformaticConsumer, dispatcher: MessageDispatcher): void {
+    const old = this.stream;
+    this.stream = undefined;
+    void old?.close().catch(() => {});
+    clearTimeout(this.reopenTimer);
+    this.reopenTimer = setTimeout(() => {
+      this.reopenTimer = undefined;
+      if (this.consumer !== consumer) return;
+      this.consume(consumer, dispatcher).catch((error: unknown) => {
+        this.logger.debug?.(
+          `KAFKA: could not read the control topic again; retrying: ${(error as Error)?.message}`,
+        );
+        if (this.consumer === consumer) this.reopen(consumer, dispatcher);
+      });
+    }, CONTROL_REOPEN_DELAY);
+    this.reopenTimer.unref?.();
   }
 
   private receive(message: PlatformaticMessage, dispatcher: MessageDispatcher): void {
@@ -154,6 +195,8 @@ export class KafkaControlReader {
   /** Stops reading, leaves the group and deletes it. */
   async close(): Promise<void> {
     this.address.controlAddress = '';
+    clearTimeout(this.reopenTimer);
+    this.reopenTimer = undefined;
     const { stream, consumer, cleanup } = this;
     this.stream = undefined;
     this.consumer = undefined;

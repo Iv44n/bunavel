@@ -19,7 +19,8 @@ import { WireOptionsError } from '../../../wire/wire-options.error';
  *
  * An entry's fields: `v` (the wire version), `k` (`req` or `evt`), `id`, `d` (the codec's
  * encoding of `{ pattern, data, credit? }`), and for a request `r` (its reply channel) and
- * `x` (its deadline, ms since the epoch, when its client has a timeout).
+ * `t` (its client's timeout in ms, when it has one; its age comes from the entry id). Servers
+ * still read `x`, an absolute deadline in ms since the epoch, from older clients.
  */
 export const STREAMS_VERSION = '1';
 export const DEFAULT_STREAMS_PREFIX = 'bv';
@@ -114,7 +115,11 @@ export async function hasAckDel(client: RedisClient): Promise<boolean> {
   return major > 8 || (major === 8 && minor >= 2);
 }
 
-/** Acks entries `ids` of `key` for `group`, deleting them with XACKDEL where Redis has it. */
+/**
+ * Acks entries `ids` of `key` for `group`, deleting them with XACKDEL where Redis has it.
+ * ACKED: an entry is deleted only once every group on the stream has read and acked it (the
+ * default, KEEPREF, would delete it from under another service's group still to read it).
+ */
 export const ackEntry = (
   client: RedisClient,
   ackDel: boolean,
@@ -123,5 +128,5 @@ export const ackEntry = (
   ...ids: string[]
 ): Promise<unknown> =>
   ackDel
-    ? client.send('XACKDEL', [key, group, 'IDS', String(ids.length), ...ids])
+    ? client.send('XACKDEL', [key, group, 'ACKED', 'IDS', String(ids.length), ...ids])
     : client.send('XACK', [key, group, ...ids]);

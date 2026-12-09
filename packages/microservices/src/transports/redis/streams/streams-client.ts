@@ -27,8 +27,8 @@ import {
 /**
  * The Redis transport's client with `streams`: a request or event is added to its pattern's
  * stream (capped near `maxLength` entries), and replies come on a pub/sub channel of this
- * client's own, subscribed once when it connects. A request carries its deadline (its
- * timeout), past which a server acks it without running it.
+ * client's own, subscribed once when it connects. A request carries its timeout, past which
+ * (counted from when Redis added it) a server acks it without running it.
  */
 export class RedisStreamsClientTransport implements ClientTransport {
   private readonly config: StreamsConfig;
@@ -68,10 +68,11 @@ export class RedisStreamsClientTransport implements ClientTransport {
     // Encoded first: what the codec can't hold throws now, connected or not.
     const fields = this.fields('req', packet, {
       r: this.replyChannel,
-      ...(info.timeout ? { x: String(Date.now() + info.timeout) } : {}),
+      // A duration: the server measures it from the entry's id, on Redis's clock.
+      ...(info.timeout ? { t: String(info.timeout) } : {}),
     });
     this.routes.set(packet.id, handler);
-    this.add(packet.pattern, fields, true).catch((error: unknown) => {
+    this.add(packet.pattern, fields, () => this.routes.has(packet.id)).catch((error: unknown) => {
       if (this.routes.delete(packet.id)) handler.fail(asConnectionError(error));
     });
   }
@@ -127,10 +128,17 @@ export class RedisStreamsClientTransport implements ClientTransport {
     return out;
   }
 
-  private async add(pattern: string, fields: string[], request = false): Promise<void> {
+  /** Adds an entry; a request's (`alive`: still waited for) after its checks, if still live. */
+  private async add(pattern: string, fields: string[], alive?: () => boolean): Promise<void> {
     const conn = await this.connection();
     const key = streamKey(this.config.prefix, pattern);
-    if (request) await this.checked(conn, pattern, key);
+    if (alive) {
+      await this.checked(conn, pattern, key);
+      // After a reconnect, the reply channel is subscribed again before a server can answer.
+      await conn.pubsub.ready?.();
+      // Timed out or cancelled meanwhile: added now, it would still run.
+      if (!alive()) return;
+    }
     await conn.client.send('XADD', [
       key,
       'MAXLEN',
@@ -144,14 +152,19 @@ export class RedisStreamsClientTransport implements ClientTransport {
   /**
    * Before the first request on a pattern: one group reads its stream. With none, nothing
    * would answer (named: a pub/sub server listening on the pattern); with several, the
-   * request would run in each. Only a pattern that passed is remembered.
+   * request would run in each. Only a pattern that passed while a group read it is remembered.
    */
   private checked(conn: RedisConnection, pattern: string, key: string): Promise<void> {
     let check = this.checks.get(pattern);
     if (!check) {
-      check = checkRoute(conn.client, pattern, key);
+      const checking = checkRoute(conn.client, pattern, key);
+      check = checking.then(() => {});
       this.checks.set(pattern, check);
-      check.catch(() => this.checks.delete(pattern));
+      // A pass made while no group reads isn't remembered: they may start reading.
+      checking.then(
+        (lasting) => lasting || this.checks.delete(pattern),
+        () => this.checks.delete(pattern),
+      );
     }
     return check;
   }

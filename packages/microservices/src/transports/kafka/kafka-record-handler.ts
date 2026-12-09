@@ -9,7 +9,7 @@ import { deadLetterRecord, describeError } from './kafka-dead-letter';
 import type { Codec } from '../../interfaces/codec.interface';
 import type { StreamPeer } from '../../interfaces/transport.interface';
 import { CREDIT_HEADER } from './kafka-marker';
-import type { KafkaParser } from './kafka-parser';
+import { KafkaMessageTooLargeError, rawHeaders, type KafkaParser } from './kafka-parser';
 import type { PlatformaticConsumer, PlatformaticProducer } from './kafka-package';
 import { retryDelay, type Delivery, type RecordOutcome } from './kafka-partitions';
 import type { ReplyWindow } from './kafka-reply-window';
@@ -59,7 +59,8 @@ const heartbeat = async () => {};
  * - after `run.maxRetries` retries an event goes to `run.deadLetterTopic` (or is logged and
  *   skipped) and a held-back request gets its error as the reply, and both are committed;
  * - a record too large to parse, or a request that can't be answered (an invalid
- *   correlation id or reply topic), is logged and committed.
+ *   correlation id or reply topic), is logged and committed; so is one of another codec or
+ *   wire version, a request among them first answered with the reason.
  */
 export class KafkaRecordHandler {
   constructor(private readonly deps: RecordHandlerDeps) {}
@@ -72,7 +73,8 @@ export class KafkaRecordHandler {
       parsed = parser.parse(message);
     } catch (error) {
       logger.error(`KAFKA: record skipped (${where(delivery)}): ${(error as Error).message}`);
-      return this.done(delivery, true);
+      if (error instanceof KafkaMessageTooLargeError) return this.done(delivery, true);
+      return this.refuse(delivery, (error as Error).message).then(() => this.done(delivery, true));
     }
     const { message: record, raw, reading } = parsed;
     const topic = message.topic;
@@ -160,6 +162,32 @@ export class KafkaRecordHandler {
         native ? this.deps.controlPeer?.() : undefined,
       );
     });
+  }
+
+  /**
+   * A request this side can't read (another codec or wire version): its requester, named by
+   * the raw headers, is told why in the 'nest' format (JSON), which every client reads.
+   */
+  private async refuse(delivery: Delivery, reason: string): Promise<void> {
+    const { message } = delivery;
+    const raw = rawHeaders(message);
+    const text = (name: string) => {
+      const value = raw[name];
+      const first = Array.isArray(value) ? value[0] : value;
+      return first ? first.toString() : undefined;
+    };
+    const correlationId = text(KafkaHeaders.CORRELATION_ID);
+    const replyTopic = text(KafkaHeaders.REPLY_TOPIC);
+    if (!correlationId || !replyTopic) return;
+    if (!(this.deps.dispatcher.hasMessageHandler?.(message.topic) ?? true)) return;
+    if (!this.canReply(message.topic, correlationId, replyTopic)) return;
+    const out = { err: reason, status: 'error', isDisposed: true } as WritePacket;
+    const partition = text(KafkaHeaders.REPLY_PARTITION) ?? null;
+    await this.publish(out, replyTopic, correlationId, partition, undefined).catch((e: unknown) =>
+      this.deps.logger.warn(
+        `KAFKA: could not tell a refused request's client why (${where(delivery)}): ${describeError(e)}`,
+      ),
+    );
   }
 
   private exhausted(delivery: Delivery): boolean {

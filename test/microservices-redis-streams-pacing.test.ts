@@ -3,7 +3,8 @@
  * control channel, the check a client makes before a pattern's first request, and a pub/sub
  * request a streams server notices.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { RedisClient } from 'bun';
 import { Bunavel, Controller, Module } from 'bunavel';
 import {
   createClient,
@@ -14,6 +15,7 @@ import {
   type RedisStreamsOptions,
 } from 'bunavel/microservices';
 import { captureLogs, until } from './fixtures/microservices-helpers';
+import { checkRoute } from '../packages/microservices/src/transports/redis/streams/streams-check';
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
 
@@ -121,6 +123,67 @@ describe.skipIf(!REDIS_URL)('Redis streams: pacing and the first request', () =>
     await expect(Promise.resolve(client(n).send(n.count, 1))).rejects.toThrow(
       `REDIS: 2 consumer groups read "${n.count}", so a request would run in each`,
     );
+  });
+
+  test('a group nothing reads any more, beside the one that does, is warned about', async () => {
+    const n = names();
+    await server(n);
+    // Left behind by a renamed group: no consumer reads through it.
+    const raw = new RedisClient(REDIS_URL);
+    try {
+      await raw.send('XGROUP', ['CREATE', `${n.prefix}:{${n.count}}:in`, 'old-name', '$']);
+    } finally {
+      raw.close();
+    }
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const items: number[] = [];
+      for await (const i of client(n).send<number>(n.count, 2)) items.push(i);
+      expect(items).toEqual([0, 1]);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('"old-name" that read nothing');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('a pass made while no group read is checked again once their servers are back', async () => {
+    const n = names();
+    const key = `${n.prefix}:{${n.count}}:in`;
+    const raw = new RedisClient(REDIS_URL);
+    try {
+      for (const group of ['one', 'two'])
+        await raw.send('XGROUP', ['CREATE', key, group, '$', 'MKSTREAM']);
+    } finally {
+      raw.close();
+    }
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const c = client(n, true, 300);
+      // Nothing reads: the request waits (and times out), with a warning.
+      await expect(Promise.resolve(c.send(n.count, 1))).rejects.toThrow('within 300ms');
+      expect(String(warn.mock.calls[0]?.[0])).toContain('none of the 2 consumer groups');
+      await server(n, { group: 'one' });
+      await server(n, { group: 'two' });
+      await expect(Promise.resolve(c.send(n.count, 1))).rejects.toThrow(
+        `REDIS: 2 consumer groups read "${n.count}"`,
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('a group destroyed while the groups are looked at is looked at again', async () => {
+    let listed = 0;
+    const fake = {
+      send: async (command: string, args: string[]) => {
+        if (args[0] === 'GROUPS')
+          return ++listed === 1 ? [{ name: 'a' }, { name: 'b' }] : [{ name: 'a' }];
+        if (args[0] === 'CONSUMERS') throw new Error('NOGROUP No such consumer group');
+        throw new Error(`unexpected ${command}`);
+      },
+    } as never;
+    expect(await checkRoute(fake, 'p', 'k')).toBe(true);
+    expect(listed).toBe(2);
   });
 
   test('a pub/sub request to a streams server is logged, once', async () => {

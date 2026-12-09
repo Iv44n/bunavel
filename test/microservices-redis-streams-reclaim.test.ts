@@ -14,7 +14,10 @@ import {
   type MicroserviceOptions,
   type RedisStreamsOptions,
 } from 'bunavel/microservices';
-import { StreamsReclaimer } from '../packages/microservices/src/transports/redis/streams/streams-reclaim';
+import {
+  RunningEntries,
+  StreamsReclaimer,
+} from '../packages/microservices/src/transports/redis/streams/streams-reclaim';
 import { streamsConfig } from '../packages/microservices/src/transports/redis/streams/streams-keys';
 import { captureLogs } from './fixtures/microservices-helpers';
 
@@ -86,6 +89,73 @@ const client = (n: ReturnType<typeof names>, timeout = 5000) => {
 };
 
 describe.skipIf(!REDIS_URL)('Redis streams: pending entries', () => {
+  /** A server whose handlers take `ms`: `track` counts runs and the most at once. */
+  async function slowServer(
+    n: ReturnType<typeof names>,
+    streams: RedisStreamsOptions,
+    ms: number,
+    track: { runs: number; now: number; most: number },
+  ) {
+    const slow = async () => {
+      track.runs++;
+      track.most = Math.max(track.most, ++track.now);
+      await Bun.sleep(ms);
+      track.now--;
+    };
+    @Controller()
+    class Slow {
+      @MessagePattern(n.echo)
+      async echo(data: unknown) {
+        await slow();
+        return { echoed: data };
+      }
+      @EventPattern(n.fail)
+      async event() {
+        await slow();
+      }
+    }
+    @Module({ controllers: [Slow] })
+    class SlowModule {}
+    const app = await Bunavel.createMicroservice(SlowModule, {
+      transport: Transport.REDIS,
+      wire: 'native',
+      options: { url: REDIS_URL, streams: { prefix: n.prefix, block: 100, ...streams } },
+    } as MicroserviceOptions);
+    const logs = captureLogs();
+    app.logger = logs.logger;
+    opened.push(app);
+    await app.listen();
+    return { app, logs };
+  }
+
+  test('a request still running past claimIdle is not claimed and run again', async () => {
+    const n = names();
+    const track = { runs: 0, now: 0, most: 0 };
+    const { logs } = await slowServer(n, { claimIdle: 150, claimInterval: 100 }, 700, track);
+    expect(await client(n).send(n.echo, 'long')).toEqual({ echoed: 'long' });
+    expect(track.runs).toBe(1);
+    expect(logs.warnings.some((w) => w.includes('pending too long'))).toBe(false);
+  });
+
+  test('entries claimed past `count` hold the reader back: it never reads without a limit', async () => {
+    const n = names();
+    const key = `${n.prefix}:{${n.fail}}:in`;
+    const raw = redis();
+    await raw.send('XGROUP', ['CREATE', key, 'bunavel', '$', 'MKSTREAM']);
+    const c = client(n);
+    for (let i = 0; i < 5; i++) await c.emit(n.fail, i);
+    // A server that read them and died.
+    await raw.send('XREADGROUP', ['GROUP', 'bunavel', 'dead', 'COUNT', '5', 'STREAMS', key, '>']);
+    const track = { runs: 0, now: 0, most: 0 };
+    await slowServer(n, { count: 2, claimIdle: 100, claimInterval: 60 }, 400, track);
+    // The five claimed run at once, past count; meanwhile ten more arrive.
+    await until(async () => track.now === 5, 3000);
+    for (let i = 0; i < 10; i++) await c.emit(n.fail, 10 + i);
+    await until(async () => track.runs === 15, 5000);
+    // The five, and at most `count` from a read already waiting when they were claimed.
+    expect(track.most).toBeLessThanOrEqual(7);
+  });
+
   test('a request a dead server left pending is run by another', async () => {
     const n = names();
     const key = `${n.prefix}:{${n.echo}}:in`;
@@ -108,7 +178,7 @@ describe.skipIf(!REDIS_URL)('Redis streams: pending entries', () => {
     const runs: unknown[] = [];
     const { logs } = await server(
       n,
-      { claimIdle: 100, claimInterval: 150, maxDeliveries: 2 },
+      { claimIdle: 200, claimInterval: 100, maxDeliveries: 2 },
       runs,
     );
     await client(n).emit(n.fail, 'doomed');
@@ -147,5 +217,57 @@ describe.skipIf(!REDIS_URL)('Redis streams: pending entries', () => {
     expect(logs.warnings).toEqual([
       `REDIS: group "bunavel" of "${key}" is 9 entries behind, near the stream's maxLength (10): trimming will lose entries nobody read`,
     ]);
+  });
+});
+
+describe('Redis streams reclaimer', () => {
+  const config = (o: RedisStreamsOptions = {}) => streamsConfig({ prefix: 'bv', ...o });
+
+  test('a refused XCLAIM of running entries leaves claiming and dead-lettering going, warned once', async () => {
+    const commands: string[] = [];
+    const fake = {
+      send: async (command: string) => {
+        commands.push(command);
+        if (command === 'XCLAIM') throw new Error('NOPERM this user has no permissions');
+        if (command === 'XAUTOCLAIM') return ['0-0', [['1-0', ['v', '1']]], []];
+        return [];
+      },
+    } as never;
+    const running = new RunningEntries();
+    running.add('k', '9-0');
+    const ran: string[] = [];
+    const logs = captureLogs();
+    const reclaimer = new StreamsReclaimer(
+      () => fake,
+      config(),
+      'me',
+      [{ key: 'k', route: 'r' }],
+      logs.logger,
+      (_route, _key, id) => ran.push(id),
+      false,
+      undefined,
+      running,
+    );
+    await reclaimer.pass();
+    await reclaimer.pass();
+    expect(ran).toEqual(['1-0', '1-0']);
+    expect(commands).toContain('XPENDING');
+    expect(logs.warnings.filter((w) => w.includes('XCLAIM'))).toHaveLength(1);
+  });
+
+  test('claimInterval, stretched by its jitter, must be below claimIdle', () => {
+    const build = (claimInterval: number) =>
+      new StreamsReclaimer(
+        () => undefined,
+        config({ claimIdle: 100, claimInterval }),
+        'me',
+        [],
+        captureLogs().logger,
+        () => {},
+      );
+    expect(() => build(100)).toThrow('streams.claimInterval (100 ms) times 1.2');
+    // 90 ms can stretch to 108 ms, past an idle time of 100 ms.
+    expect(() => build(90)).toThrow('must be below streams.claimIdle (100 ms)');
+    expect(() => build(80)).not.toThrow();
   });
 });

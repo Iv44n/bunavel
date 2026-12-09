@@ -33,16 +33,10 @@ import { pinPositions, trackStarts } from './kafka-positions';
 import { KafkaRecordHandler } from './kafka-record-handler';
 import { ReplyWindow } from './kafka-reply-window';
 import { abortable, explainGroupError, waitForBroker } from './kafka-startup';
+import { assignedKeys, GROUP_DEFAULTS, restartAt, serverStreamOptions } from './kafka-server-group';
 
 /** ms before a consumer stream that failed is opened again. */
 const RESTREAM_DELAY = 1000;
-
-/** Group timings (shorter than platformatic's defaults, so a dead member is noticed sooner). */
-const GROUP_DEFAULTS = {
-  sessionTimeout: 30_000,
-  rebalanceTimeout: 60_000,
-  heartbeatInterval: 3000,
-};
 
 /**
  * The Kafka transport's server, on @platformatic/kafka: one consumer in the group
@@ -85,9 +79,9 @@ export class KafkaServerTransport implements ServerTransport {
     ),
   );
 
-  /** The wire it speaks. */
   /** Native wire: its reader of the control topic. */
   private control: KafkaControlReader | undefined;
+  /** The wire it speaks. */
   readonly wire: ResolvedWire;
 
   constructor(
@@ -148,6 +142,7 @@ export class KafkaServerTransport implements ServerTransport {
       commit: (delivery) => this.commit(delivery),
       window: (this.window = new ReplyWindow({
         size: repliesInFlight,
+        maxPending: Math.max(1, o.maxBufferedMessages ?? KAFKA_DEFAULT_MAX_BUFFERED),
         retryInitial,
         retryMax,
         maxRetries: o.run?.maxRetries,
@@ -197,17 +192,7 @@ export class KafkaServerTransport implements ServerTransport {
   }
 
   private async consume(): Promise<void> {
-    const o = this.options;
-    const stream = await this.consumer!.consume({
-      topics: [...this.routes],
-      autocommit: false,
-      mode: 'committed',
-      fallbackMode: o.subscribe?.fromBeginning ? 'earliest' : 'latest',
-      highWaterMark: Math.max(
-        1,
-        Math.min(o.maxBufferedMessages ?? KAFKA_DEFAULT_MAX_BUFFERED, 1024),
-      ),
-    });
+    const stream = await this.consumer!.consume(serverStreamOptions(this.options, this.routes));
     // Listened to at once: a stream that fails while closing must not throw uncaught.
     stream.on('error', (error) => {
       if (this.stopped || this.stream !== stream) return;
@@ -240,10 +225,8 @@ export class KafkaServerTransport implements ServerTransport {
       try {
         if (old) await abortable(old.close(), abort.signal).catch(() => {});
         if (this.stopped || !this.consumer) return;
-        await abortable(
-          pinPositions(this.consumer, this.queues!.positions(), old ? started : undefined),
-          abort.signal,
-        );
+        const at = restartAt(this.queues!, this.window);
+        await abortable(pinPositions(this.consumer, at, old ? started : undefined), abort.signal);
       } catch (error) {
         if (!this.stopped)
           this.logger.warn(
@@ -309,11 +292,4 @@ export class KafkaServerTransport implements ServerTransport {
       ?.close(true)
       .catch((e: unknown) => this.logger.error('KAFKA: producer close failed', e));
   }
-}
-
-function assignedKeys(assignments: GroupAssignment[]): Set<string> {
-  const keys = new Set<string>();
-  for (const { topic, partitions } of assignments)
-    for (const partition of partitions) keys.add(PartitionQueues.key(topic, partition));
-  return keys;
 }

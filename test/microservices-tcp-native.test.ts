@@ -172,6 +172,35 @@ describe('the native wire over TCP', () => {
     expect(app.logs.warnings.some((w) => w.includes('refused a connection'))).toBe(true);
   });
 
+  test('a peer that leaves before the refusal is sent leaves the server running', async () => {
+    const app = await start('TCP', { wire: 'native' });
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on('unhandledRejection', onRejection);
+    try {
+      const hello = Buffer.concat([
+        PREAMBLE,
+        frameBytes(encodeNativeFrame(FrameKind.HELLO, '{"codec":"application/x-other"}')),
+      ]);
+      for (let i = 0; i < 20; i++) {
+        const socket = await Bun.connect({
+          hostname: '127.0.0.1',
+          port: app.port!,
+          socket: { data() {} },
+        });
+        socket.write(hello);
+        socket.terminate();
+      }
+      await Bun.sleep(100);
+      expect(rejections).toEqual([]);
+      // The server still answers.
+      const client = tcpClient(app.port!, { wire: 'native' });
+      expect(await client.send(P('echo'), 'still')).toEqual({ echoed: 'still' });
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+  });
+
   test("a server on the 'nest' wire doesn't answer the hello", async () => {
     const app = await start('TCP', { wire: 'nest' });
     const client = tcpClient(app.port!, { wire: 'native' });

@@ -34,18 +34,27 @@ export function matchTopic(filter: string, topic: string): boolean {
 }
 
 /**
- * A reply a server published on a topic one of its own `#` filters matches: it carries an
- * id and no pattern, on a `/reply` topic no handler asks for by name.
+ * A reply a server published on a topic one of its own `#` filters matches: no pattern, on a
+ * `/reply` topic (with an id) or, native, a client's `<replyPrefix>/r/` topic, that no handler
+ * asks for by name.
  */
-export function isOwnReply(topic: string, value: unknown, routes: readonly string[]): boolean {
+export function isOwnReply(
+  topic: string,
+  value: unknown,
+  routes: readonly string[],
+  replyPrefix?: string,
+): boolean {
+  const clientTopic = replyPrefix !== undefined ? `${replyPrefix}/r/` : undefined;
+  const onClientTopic = clientTopic !== undefined && topic.startsWith(clientTopic);
+  if (!onClientTopic && !topic.endsWith(REPLY_SUFFIX)) return false;
   return (
-    topic.endsWith(REPLY_SUFFIX) &&
     isRecord(value) &&
-    value.id !== undefined &&
+    (value.id !== undefined || onClientTopic) &&
     value.pattern === undefined &&
     !routes.some((route) => {
       const filter = stripShared(route);
-      return filter.endsWith(REPLY_SUFFIX) && matchTopic(filter, topic);
+      const named = onClientTopic ? filter.startsWith(clientTopic) : filter.endsWith(REPLY_SUFFIX);
+      return named && matchTopic(filter, topic);
     })
   );
 }
@@ -87,6 +96,16 @@ export function assertPublishTopic(topic: string): void {
   if (topic.includes('+') || topic.includes('#') || topic.includes('\u0000'))
     throw new Error(`MQTT: "${topic}" is not a topic name: it holds a wildcard (+ or #) or U+0000`);
   assertTopicLength(topic);
+}
+
+/** Whether a topic can be published to (see assertPublishTopic). */
+export function isPublishTopic(topic: string): boolean {
+  try {
+    assertPublishTopic(topic);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function assertTopicLength(topic: string): void {
