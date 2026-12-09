@@ -6,6 +6,7 @@ import { ApplicationContext } from './application/application-context';
 import {
   dispatchInProcess,
   htmlDefsOf,
+  newStaticDef,
   stopThenIdle,
   toRequest,
 } from './application/application-helpers';
@@ -28,10 +29,11 @@ import type { Interceptor } from './http/interfaces/interceptor.interface';
 import { checkItem } from './http/middleware/middleware-consumer';
 import type { MiddlewareItem } from './http/middleware/middleware.interface';
 import { Router, type Routes } from './http/router/router';
-import { staticDef } from './http/static/static-def';
 import type { StaticAssetsOptions } from './http/static/static.interface';
 import type { RouteDefinition, RouteEntry } from './interfaces/route-definition.interface';
 import { checkTls, type ListenOptions } from './listen';
+import type { WsAdapter } from './ws/interfaces/ws-adapter.interface';
+import { WsServer } from './ws/server';
 
 /**
  * The HTTP application. Provider lookup, init() and close() come from ApplicationContext;
@@ -73,6 +75,16 @@ export class Application extends ApplicationContext {
     (root.get(GlobalEnhancers) as GlobalEnhancers).attach(this.config, () =>
       this.resolver.mappers(),
     );
+  }
+
+  /**
+   * Carries WebSocket broadcasts (`WsServer.to(room).emit()`, `client.broadcast()`, namespace
+   * emits) to the other instances of the app, e.g. `new RedisWsAdapter(redis)` from
+   * `bunavel/redis`. listen() starts it, close() stops it. Call before listen().
+   */
+  useWebSocketAdapter(adapter: WsAdapter): this {
+    (this.root.get(WsServer) as WsServer).useAdapter(adapter);
+    return this;
   }
 
   useGlobalGuards(...guards: Enhancer<CanActivate>[]): this {
@@ -169,19 +181,9 @@ export class Application extends ApplicationContext {
    *   app.useStaticAssets('./public', { prefix: '/static' });
    */
   useStaticAssets(dir: string, options?: StaticAssetsOptions): this {
-    if (this.resolver.compiled)
-      throw new Error(
-        `useStaticAssets('${dir}') must be called before listen(), init() or handle()`,
-      );
-    const def = staticDef(dir, options);
-    if (
-      this.config.statics.some(
-        (d) => d.key === def.key && (def.key !== undefined || d.dir === def.dir),
-      )
-    ) {
-      throw new Error(`useStaticAssets('${dir}'): '${def.prefix || '/'}' is already served`);
-    }
-    this.config.statics.push(def);
+    this.config.statics.push(
+      newStaticDef(this.resolver.compiled, this.config.statics, dir, options),
+    );
     return this;
   }
 
@@ -278,18 +280,11 @@ export class Application extends ApplicationContext {
     // Fully initialize (routes and gateways compiled, onModuleInit and
     // onApplicationBootstrap done) before accepting a single request.
     await this.init();
-    const server = this.server.start(opts, {
+    const server = await this.server.listen(opts, {
       tls,
       gateways: this.resolver.registry.gateways,
-      // HTML pages go in as { GET: bundle, HEAD: bundle } next to the path's other methods.
-      // Bun accepts a bundle per method (probed against Bun.serve in development, runtime
-      // bundling and `bun build` output), though its types only list a bundle as a whole
-      // route value, which would also answer POST, PUT and DELETE with the page.
-      // Static files Bun serves itself go in as { GET: Response, HEAD: Response } (see
-      // StaticAssetsOptions.native); app.handle() serves them from JavaScript instead.
-      routes: this.resolver.withNativeStatic(
-        this.resolver.withHtml(this.routes(), (p) => p.bundle),
-      ) as unknown as Routes,
+      held: this.config.held,
+      routes: this.resolver.serveRoutes(),
       fetch: this.resolver.fallback.notFoundFetch(),
     });
     // Changes on disk rebuild the native static routes (a no-op without any).

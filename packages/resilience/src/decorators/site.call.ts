@@ -8,6 +8,7 @@ import {
   type AbortableCall,
 } from '@bunavel/core/internal';
 import { Context } from '@bunavel/http';
+import { WsContext } from '@bunavel/http/ws';
 import { invoke } from '../attempt-context';
 import { TimeoutError, toHttpException } from '../errors';
 import type { AttemptContext } from '../interfaces/attempt-context.interface';
@@ -77,6 +78,8 @@ export function call(site: Site, self: object, args: unknown[]): unknown {
     retry = r.idempotent || SAFE_METHODS.has(first.req.method);
   } else if (r.kind === 'ws') {
     retry = r.retryFromDecorator;
+    // The connection closing stops retries and waits, as a client leaving does on HTTP.
+    if (first instanceof WsContext) parent = first.signal;
   } else if (r.kind === 'queue') {
     retry = r.retryFromDecorator;
     if (args[2] instanceof AbortSignal) signalAt = 2;

@@ -1,9 +1,15 @@
-import { heldWorkCap, waitHeld } from '@bunavel/core/internal';
-import type { Context } from '../context';
+import { type CallAbort, heldWorkCap, waitHeld } from '@bunavel/core/internal';
+import type { Context, RouteInfo } from '../context';
+
+/** A call whose held work a scope waits for: a request, a gateway message. */
+export interface HeldCall {
+  readonly _call: CallAbort | undefined;
+  readonly route: RouteInfo;
+}
 
 /** One request scope waiting for held work: `end` ends it (once). */
 interface Held {
-  readonly ctx: Context;
+  readonly ctx: HeldCall;
   readonly end: () => void;
   readonly done: Promise<void>;
   /** What the warning says happens next. */
@@ -32,7 +38,7 @@ export class HeldScopes {
   }
 
   /** Runs `end` once the work held on `ctx`'s request settled (capped); at once without any. */
-  endWhenSettled(ctx: Context, end: () => void, after = 'ending its request scope anyway'): void {
+  endWhenSettled(ctx: HeldCall, end: () => void, after = 'ending its request scope anyway'): void {
     const ms = ctx._call ? this.timeout() : 0;
     const waiting = waitHeld(ctx._call, ms);
     if (!waiting) return end();
@@ -80,7 +86,7 @@ export class HeldScopes {
   }
 }
 
-function warn(ctx: Context, what: string, after: string): void {
+function warn(ctx: HeldCall, what: string, after: string): void {
   console.warn(
     `[bunavel] ${ctx.route.method} ${ctx.route.path}: work an abort left running ${what}; ${after}`,
   );

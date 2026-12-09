@@ -1,5 +1,6 @@
 import type { ModuleRef } from '@bunavel/core';
 import type { Server, TLSOptions } from 'bun';
+import type { HeldScopes } from '../http/compiler/held-scopes';
 import type { Routes } from '../http/router/router';
 import type { ListenOptions } from '../listen';
 import { SHUTDOWN_CONTROLLER } from '../shutdown/shutdown.constants';
@@ -17,6 +18,8 @@ const IDLE_POLLS = 5;
 export type ServeInput = {
   tls: TLSOptions | TLSOptions[] | undefined;
   gateways: CompiledGateway[];
+  /** Where closed connections' scopes wait for the work their messages hold. */
+  held: HeldScopes;
   routes: Routes;
   fetch: (req: Request, server: Server<unknown>) => Response | Promise<Response>;
 };
@@ -35,8 +38,11 @@ export class ServerHost {
     if ((this.root.get(SHUTDOWN_CONTROLLER) as AbortController).signal.aborted)
       throw new Error('Application was closed before it started listening');
     const wsServer = this.root.get(WsServer) as WsServer;
-    const ws = (this.ws = createWebSocketHandler(input.gateways, wsServer, (e, where) =>
-      console.error(`[bunavel] Unhandled error in ${where}:`, e),
+    const ws = (this.ws = createWebSocketHandler(
+      input.gateways,
+      wsServer,
+      (e, where) => console.error(`[bunavel] Unhandled error in ${where}:`, e),
+      input.held,
     ));
     // Always configured: an idle websocket handler costs nothing until a gateway upgrades.
     this.server = Bun.serve({
@@ -53,8 +59,28 @@ export class ServerHost {
       error: uncaught,
       websocket: ws.handler,
     }) as Server<unknown>;
-    wsServer.attach(this.server);
+    ws.start();
+    wsServer.attach(
+      this.server,
+      input.gateways.map((g) => g.path),
+    );
     return this.server;
+  }
+
+  /**
+   * Starts the server. Broadcasts reach other instances from the first connection on: the
+   * WebSocket adapter (see app.useWebSocketAdapter()) is subscribed before Bun.serve accepts,
+   * and closed again if the server can't start.
+   */
+  async listen(opts: ListenOptions, input: ServeInput): Promise<Server<unknown>> {
+    const wsServer = this.root.get(WsServer) as WsServer;
+    await wsServer.openAdapter();
+    try {
+      return this.start(opts, input);
+    } catch (error) {
+      await wsServer.closeAdapter();
+      throw error;
+    }
   }
 
   /** Hands the running server a new route table (fetch, error and websocket stay). */
@@ -109,7 +135,13 @@ export class ServerHost {
       done.abort();
       // Cleared as soon as the stop settles, so it can't keep the process alive.
       clearTimeout(timer);
-      (this.root.get(WsServer) as WsServer).attach(undefined);
+      const wsServer = this.root.get(WsServer) as WsServer;
+      wsServer.attach(undefined);
+      try {
+        await wsServer.closeAdapter();
+      } catch (error) {
+        console.error('[bunavel] Error closing the WebSocket adapter:', error);
+      }
     }
   }
 }

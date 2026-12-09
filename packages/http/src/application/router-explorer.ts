@@ -2,7 +2,6 @@ import { cancelsOnDisconnect } from '../http/decorators/cancel-on-disconnect.dec
 import type { Class, ModuleRef } from '@bunavel/core';
 import { handlerMarksWanted, markHandler } from '@bunavel/core/internal';
 import { compileRoute } from '../http/compiler/compile-route';
-import { NO_RESPONSE } from '../http/compiler/response';
 import type { Context } from '../http/context';
 import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
 import { getControllerPrefix } from '../http/decorators/controller.decorator';
@@ -16,20 +15,12 @@ import type { Routes } from '../http/router/router';
 import { bindFilter, bindGuard, bindInterceptor, isScoped, scopeGetter } from '../http/scope';
 import { routeBodyLimit } from '../http/upload/body-limit';
 import { joinPath } from '../utils/join-path';
-import type { SocketData, WsClient } from '../ws/client';
-import { getMessages } from '../ws/decorators/subscribe-message.decorator';
-import { getGateway } from '../ws/decorators/web-socket-gateway.decorator';
-import { compileGateway } from '../ws/gateway/compile-gateway';
-import { originPolicy } from '../ws/origin-policy';
 import type { ApplicationConfig } from './application-config';
 import type { FallbackCompiler } from './fallback-compiler';
 import type { MiddlewareResolver } from './middleware-resolver';
 import type { RouteRegistry } from './route-registry';
 
-/**
- * Compiles a controller's routes, and a gateway's upgrade route, with their guards,
- * interceptors, filters and middleware.
- */
+/** Compiles a controller's routes with their guards, interceptors, filters and middleware. */
 export class RouterExplorer {
   constructor(
     private readonly config: ApplicationConfig,
@@ -37,98 +28,6 @@ export class RouterExplorer {
     private readonly middleware: MiddlewareResolver,
     private readonly fallback: FallbackCompiler,
   ) {}
-
-  compileGateway(
-    mod: ModuleRef,
-    gatewayClass: Class,
-    routes: Routes,
-    mappers: ErrorMapper[],
-  ): void {
-    const def = getGateway(gatewayClass)!;
-    // A request-scoped gateway gets one instance per connection, built in the upgrade
-    // request's scope (the same instances its guards saw), which lives until the socket closes.
-    const binding = mod.binding(gatewayClass as Class<object>);
-    const perConnection = binding.scoped;
-    const index =
-      this.registry.gateways.push(
-        compileGateway(
-          gatewayClass,
-          binding.scoped
-            ? (client: WsClient) => binding.get(client.socket.data.scope!)
-            : binding.instance,
-          getMessages(gatewayClass),
-          def.options,
-        ),
-      ) - 1;
-
-    const path = joinPath(def.path);
-    const allowOrigin = originPolicy(def.options.origin, def.path);
-    const enhancers = getEnhancers(gatewayClass);
-    const methodLevel = enhancers.find((e) => e.key !== undefined && e.kind !== 'metadata');
-    if (methodLevel) {
-      throw new Error(
-        `${gatewayClass.name}.${String(methodLevel.key)}: method-level @Use${methodLevel.kind === 'guard' ? 'Guards' : methodLevel.kind === 'filter' ? 'Filters' : 'Interceptors'}() ` +
-          'is not supported on gateway messages yet. Put it on the gateway class (it runs on the upgrade request).',
-      );
-    }
-    const classItems = (kind: EnhancerDef['kind']) =>
-      enhancers.filter((e) => e.key === undefined && e.kind === kind).flatMap((e) => e.items);
-    // Global guards protect gateways too, so a global auth guard can't be bypassed by connecting over WebSocket.
-    const guards = [...this.config.globalGuards, ...classItems('guard')].map((e) =>
-      bindGuard(mod, e as Enhancer<CanActivate>),
-    );
-    const filters = [...classItems('filter'), ...this.config.globalFilters].map((e) =>
-      bindFilter(mod, e as Enhancer<ExceptionFilter>),
-    );
-    const metadata = new Map(classItems('metadata') as Array<[unknown, unknown]>);
-
-    // The upgrade is an ordinary GET route, so guards (auth, rate limits) run on
-    // the upgrade request and can reject with a normal HTTP error response.
-    const handler = compileRoute({
-      info: {
-        controller: gatewayClass,
-        handler: 'upgrade',
-        method: 'GET',
-        path,
-        metadata,
-      },
-      handler: (ctx) => {
-        // Browsers don't apply the same-origin policy to WebSocket handshakes: check Origin
-        // before upgrading so another site can't ride the user's cookies (CSWSH).
-        if (allowOrigin && !allowOrigin(ctx.req))
-          return new Response('Origin not allowed', { status: 403 });
-        const scope = perConnection ? ctx._scope : undefined;
-        const data: SocketData = {
-          gateway: index,
-          client: undefined,
-          state: ctx.state,
-          url: ctx.req.url,
-          scope,
-        };
-        if (!ctx.server.upgrade(ctx.req, { data }))
-          return new Response('Expected a WebSocket upgrade', { status: 426 });
-        // The connection owns the scope now; it ends when the socket closes.
-        if (scope) scope.detached = true;
-        return NO_RESPONSE;
-      },
-      schemas: undefined,
-      guards,
-      interceptors: [],
-      filters,
-      onUnhandled: this.config.onUnhandled,
-      held: this.config.held,
-      mappers,
-      scoped: binding.scoped || guards.some(isScoped) || filters.some(isScoped),
-    });
-    const slot = (routes[path] ??= {});
-    if (slot.GET)
-      throw new Error(`Gateway ${gatewayClass.name} conflicts with an existing GET ${path} route`);
-    slot.GET = handler;
-    this.registry.record(
-      { method: 'GET', path, controller: gatewayClass.name, handler: 'websocket' },
-      { kind: 'gateway', controller: gatewayClass, guards, metadata },
-    );
-  }
 
   compileController(
     mod: ModuleRef,

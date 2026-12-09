@@ -10,3 +10,5 @@ export { TestRequest } from './request/test-request';
 export type { RequestAgent } from './request/request';
 export type { RequestHandler } from './interfaces/request-handler.interface';
 export type { TestResponse } from './interfaces/test-response.interface';
+export { connectWs, WsTestClient, WsTestError } from './ws/ws-test-client';
+export type { WsTestClientOptions, WsTestMessage } from './ws/ws-test-client';

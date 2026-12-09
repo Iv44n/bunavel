@@ -1,7 +1,45 @@
 import type { WebSocketHandler } from 'bun';
 import type { StandardSchemaV1 } from '@bunavel/core';
 
+/** Server-side pings: see `GatewayOptions.heartbeat`. */
+export interface HeartbeatOptions {
+  /** How often each connection is pinged, in ms. */
+  interval: number;
+  /** How long a pong (or any message) may take after a ping before the connection is dropped, in ms. */
+  timeout: number;
+}
+
 export interface GatewayOptions {
+  /**
+   * Ping every connection each `interval` ms (Bun's `ws.ping()`), and terminate one that
+   * sends neither a pong nor a message within `timeout` ms: a dead peer (a phone that lost
+   * its network) is noticed, and `handleDisconnect` runs (code 1006). Browsers and Bun's
+   * WebSocket answer pings by themselves. Paused clients are skipped. Off by default (Bun
+   * still pings shortly before its own 120 s idle timeout).
+   */
+  heartbeat?: HeartbeatOptions | false;
+  /**
+   * Close a connection that sent no message for this long, in ms (pongs don't count), with
+   * code 4408 and reason 'Idle timeout'. Checked a few times per period, so it closes within
+   * 1.25 × idleTimeout. Off by default.
+   */
+  idleTimeout?: number;
+  /**
+   * Run the app's global interceptors and filters on every message too, and its global guards
+   * as `classGuards` says (they always run on the upgrade). They then get a `WsContext`.
+   * Default false.
+   */
+  inheritAppConfig?: boolean;
+  /**
+   * Where the gateway's class-level guards run (and, with `inheritAppConfig`, the app's
+   * global guards besides the upgrade, where those always run):
+   * - `'upgrade'` (default): on the upgrade request only, with an HTTP `Context`, where a
+   *   refusal is an HTTP error. Guards written for routes (rate limits, auth) work unchanged.
+   * - `'messages'`: on every message only, with a `WsContext`.
+   * - `'both'`: on the upgrade and on every message.
+   * Method-level guards always run on their handler's messages.
+   */
+  classGuards?: 'upgrade' | 'messages' | 'both';
   /** Max message size in bytes (Bun default 16 MB). */
   maxPayloadLength?: number;
   /**

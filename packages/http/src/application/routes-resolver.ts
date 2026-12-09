@@ -18,6 +18,7 @@ import { HtmlRoutesCompiler } from './html-routes-compiler';
 import { MiddlewareResolver } from './middleware-resolver';
 import { NativeStaticRoutes } from './native-static-routes';
 import { RouteRegistry } from './route-registry';
+import { GatewayExplorer } from './gateway-explorer';
 import { RouterExplorer } from './router-explorer';
 import { StaticAndMountCompiler } from './static-and-mount-compiler';
 import { StaticHandlers } from './static-handlers';
@@ -34,6 +35,7 @@ export class RoutesResolver {
   private readonly html: HtmlRoutesCompiler;
   private readonly assets: StaticAndMountCompiler;
   private readonly explorer: RouterExplorer;
+  private readonly gatewayExplorer: GatewayExplorer;
   private readonly statics: StaticHandlers;
   private readonly native: NativeStaticRoutes;
   private table: Routes | undefined;
@@ -50,6 +52,21 @@ export class RoutesResolver {
     this.html = new HtmlRoutesCompiler(container, config, this.registry, this.fallback);
     this.assets = new StaticAndMountCompiler(config, this.registry, this.fallback, this.statics);
     this.explorer = new RouterExplorer(config, this.registry, this.middleware, this.fallback);
+    this.gatewayExplorer = new GatewayExplorer(config, this.registry);
+  }
+
+  /**
+   * The table listen() hands to Bun.serve. HTML pages go in as { GET: bundle, HEAD: bundle }
+   * next to the path's other methods. Bun accepts a bundle per method (probed against
+   * Bun.serve in development, runtime bundling and `bun build` output), though its types only
+   * list a bundle as a whole route value, which would also answer POST, PUT and DELETE with
+   * the page. Static files Bun serves itself go in as { GET: Response, HEAD: Response } (see
+   * StaticAssetsOptions.native); app.handle() serves them from JavaScript instead.
+   */
+  serveRoutes(): Routes {
+    return this.withNativeStatic(
+      this.withHtml(this.routes(), (p) => p.bundle),
+    ) as unknown as Routes;
   }
 
   /** Routes have compiled: the configuration can't change anymore. */
@@ -127,7 +144,7 @@ export class RoutesResolver {
       for (const record of mod.records.values()) {
         if (typeof record.token !== 'function') continue;
         if (getGateway(record.token))
-          this.explorer.compileGateway(mod, record.token as Class, routes, mappers);
+          this.gatewayExplorer.compile(mod, record.token as Class, routes, mappers);
         else if (isMount(record.token)) {
           const instance = singleton(mod, record.token as Class<Mountable>, 'Mount');
           if (!instance) throw new Error(`Mount ${record.token.name} could not be resolved`);

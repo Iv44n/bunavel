@@ -13,3 +13,4 @@ export { RedisPubSubExplorer } from './pubsub/redis-pubsub.explorer';
 export { OnRedisMessage } from './decorators';
 export type { RedisMessageHandler, RedisJsonHandler, RedisUnsubscribe } from './redis.types';
 export type { PubSubLogger, OnRedisMessageOptions } from './interfaces';
+export { RedisWsAdapter, type RedisWsAdapterOptions } from './ws/redis-ws-adapter';

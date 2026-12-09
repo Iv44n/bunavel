@@ -25,8 +25,17 @@ export function clientIp(ctx: RequestContext, options: ClientIpOptions = {}): st
       if (parts.length >= hops) ip = forwardedIp(parts[parts.length - hops]!);
     }
   }
-  ip ??= ctx.server.requestIP(ctx.req)?.address;
+  ip ??= socketIp(ctx);
   return ip === undefined ? undefined : normalizedOnce(ip, ipv6Subnet);
+}
+
+/**
+ * The socket's address: Bun's `requestIP()` on an HTTP request; on a gateway message (a
+ * WsContext, whose `server` is the WsServer) the connection's, through `ctx.ip()`.
+ */
+function socketIp(ctx: RequestContext): string | undefined {
+  const server = ctx.server as Partial<RequestContext['server']>;
+  return typeof server.requestIP === 'function' ? server.requestIP(ctx.req)?.address : ctx.ip();
 }
 
 /** normalizeIp() results per subnet setting: clients repeat, and parsing IPv6 isn't free. */

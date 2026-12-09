@@ -328,22 +328,33 @@ describe('gateways', () => {
     await app.close();
   });
 
-  test('method-level guards on gateway messages fail at boot instead of being ignored', async () => {
-    class G implements CanActivate {
+  test('method-level guards on gateway messages run on each message', async () => {
+    class Deny implements CanActivate {
       canActivate() {
-        return true;
+        return false;
       }
     }
     @WebSocketGateway('/g')
     class Guarded {
       @SubscribeMessage('x')
-      @UseGuards(G)
-      x() {}
+      @UseGuards(Deny)
+      x() {
+        return 'never';
+      }
     }
     @Module({ providers: [Guarded] })
     class M {}
     const app = await Bunavel.create(M);
-    expect(() => app.routes()).toThrow(/method-level @UseGuards\(\) is not supported/);
+    const server = await listenLocal(app, { reusePort: false });
+    const ws = await open(wsUrl(server.url, '/g'));
+    const reply = nextMessage(ws);
+    ws.send(JSON.stringify({ event: 'x' }));
+    expect(await reply).toEqual({
+      event: 'exception',
+      data: { status: 'error', message: 'Forbidden resource' },
+    });
+    ws.close();
+    await app.close();
   });
 });
 

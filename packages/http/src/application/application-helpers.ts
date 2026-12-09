@@ -3,6 +3,8 @@ import { htmlDef } from '../http/html/html';
 import type { HtmlDef, HtmlOptions } from '../http/html/html.interface';
 import type { HeldScopes } from '../http/compiler/held-scopes';
 import type { Match } from '../http/router/router';
+import { staticDef } from '../http/static/static-def';
+import type { StaticAssetsOptions } from '../http/static/static.interface';
 import { inProcessServer } from '../utils/in-process-server';
 import { uncaught } from '../utils/uncaught';
 import { withCookies } from '../utils/with-cookies';
@@ -85,4 +87,20 @@ export function stopThenIdle(
     // Not left waiting past close(): their onRequestDestroy hooks run before the shutdown hooks.
     held.endAll();
   })();
+}
+
+/** useStaticAssets()'s definition, refused after compiling or for a prefix already served. */
+export function newStaticDef(
+  compiled: boolean,
+  statics: ReadonlyArray<ReturnType<typeof staticDef>>,
+  dir: string,
+  options: StaticAssetsOptions | undefined,
+): ReturnType<typeof staticDef> {
+  if (compiled)
+    throw new Error(`useStaticAssets('${dir}') must be called before listen(), init() or handle()`);
+  const def = staticDef(dir, options);
+  if (statics.some((d) => d.key === def.key && (def.key !== undefined || d.dir === def.dir))) {
+    throw new Error(`useStaticAssets('${dir}'): '${def.prefix || '/'}' is already served`);
+  }
+  return def;
 }

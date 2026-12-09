@@ -47,7 +47,9 @@ function computedLimit(plan: Plan, ctx: Context): number {
 /**
  * Enforces the configured limits. Apply app-wide with
  * `app.useGlobalGuards(ThrottlerGuard)` or per controller with `@UseGuards(ThrottlerGuard)`.
- * Stays synchronous with the memory store and a synchronous tracker.
+ * Stays synchronous with the memory store and a synchronous tracker. On a gateway message
+ * (a WsContext) it counts per event, against the connection's IP (or the upgrade request's
+ * forwarded header with `trustProxy`), and sets no headers.
  *
  * Extend it to change who requests count against:
  *
@@ -84,7 +86,10 @@ export class ThrottlerGuard implements CanActivate {
 
   /** The storage key for one throttler, route and tracker. */
   protected generateKey(ctx: Context, tracker: string, throttlerName: string): string {
-    return `${throttlerName}:${ctx.route.method}:${ctx.route.path}:${tracker}`;
+    // A gateway message's path is its event: the gateway's path keeps two gateways apart.
+    const gateway = (ctx as { namespace?: { path?: string } }).namespace?.path;
+    const path = gateway === undefined ? ctx.route.path : `${gateway}#${ctx.route.path}`;
+    return `${throttlerName}:${ctx.route.method}:${path}:${tracker}`;
   }
 
   private ipTracker(ctx: Context): string {
@@ -113,7 +118,9 @@ export class ThrottlerGuard implements CanActivate {
       }
       this.count(ctx, { limit, ttl: plan.ttl, record }, outcomes);
     }
-    if (this.options.headers !== false && outcomes.length > 0) this.setHeaders(ctx, outcomes);
+    // A gateway message (a WsContext) has no response to carry headers.
+    if (this.options.headers !== false && outcomes.length > 0 && typeof ctx.header === 'function')
+      this.setHeaders(ctx, outcomes);
     return true;
   }
 

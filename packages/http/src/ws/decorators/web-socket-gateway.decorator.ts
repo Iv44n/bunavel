@@ -63,6 +63,36 @@ function checkDeflate(value: unknown, path: string): void {
   }
 }
 
+const positiveMs = (v: unknown): boolean =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 2 ** 31 - 1;
+
+/** heartbeat: `{ interval, timeout }` in ms (or false); idleTimeout: ms. */
+function checkTimers(options: GatewayOptions, path: string): void {
+  const hb: unknown = options.heartbeat;
+  if (hb !== undefined && hb !== false) {
+    const { interval, timeout } = (hb ?? {}) as { interval?: unknown; timeout?: unknown };
+    if (typeof hb !== 'object' || !positiveMs(interval) || !positiveMs(timeout)) {
+      throw new Error(
+        `@WebSocketGateway('${path}'): heartbeat must be false or { interval, timeout } in positive ms, got ${JSON.stringify(hb)}`,
+      );
+    }
+  }
+  const idle: unknown = options.idleTimeout;
+  if (idle !== undefined && !positiveMs(idle)) {
+    throw new Error(
+      `@WebSocketGateway('${path}'): idleTimeout must be a positive number of ms, got ${JSON.stringify(idle)}`,
+    );
+  }
+  const inherit: unknown = options.inheritAppConfig;
+  if (inherit !== undefined && typeof inherit !== 'boolean')
+    throw new Error(`@WebSocketGateway('${path}'): inheritAppConfig must be a boolean`);
+  const classGuards: unknown = options.classGuards;
+  if (classGuards !== undefined && !['upgrade', 'messages', 'both'].includes(classGuards as string))
+    throw new Error(
+      `@WebSocketGateway('${path}'): classGuards must be 'upgrade', 'messages' or 'both', got ${JSON.stringify(classGuards)}`,
+    );
+}
+
 /** Marks a provider as a WebSocket gateway served at `path` (upgrade on GET). */
 export function WebSocketGateway(path: string, options: GatewayOptions = {}) {
   const max = options.maxPayloadLength;
@@ -84,6 +114,7 @@ export function WebSocketGateway(path: string, options: GatewayOptions = {}) {
     );
   }
   checkDeflate(options.perMessageDeflate, path);
+  checkTimers(options, path);
   const origin: unknown = options.origin;
   if (Array.isArray(origin)) {
     for (const entry of origin) normalizeAllowedOrigin(entry, path);

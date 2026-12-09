@@ -409,10 +409,15 @@
       "version": "0.0.1",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
       },
+      "optionalPeers": [
+        "@bunavel/http",
+      ],
     },
     "packages/resilience": {
       "name": "@bunavel/resilience",

@@ -8,9 +8,16 @@
     ".": "./src/index.ts"
   },
   "devDependencies": {
-    "@bunavel/core": "workspace:*"
+    "@bunavel/core": "workspace:*",
+    "@bunavel/http": "workspace:*"
   },
   "peerDependencies": {
-    "@bunavel/core": "workspace:^"
+    "@bunavel/core": "workspace:^",
+    "@bunavel/http": "workspace:^"
+  },
+  "peerDependenciesMeta": {
+    "@bunavel/http": {
+      "optional": true
+    }
   }
 }
