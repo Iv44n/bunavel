@@ -3,8 +3,10 @@ export class RpcTimeoutError extends Error {
   constructor(
     readonly pattern: string,
     readonly timeout: number,
+    /** What the transport makes of the silence, if anything (a server on another wire). */
+    hint?: string,
   ) {
-    super(`No reply to "${pattern}" within ${timeout}ms`);
+    super(`No reply to "${pattern}" within ${timeout}ms${hint ? `; ${hint}` : ''}`);
     this.name = 'RpcTimeoutError';
   }
 }

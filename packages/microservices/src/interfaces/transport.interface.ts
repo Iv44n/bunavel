@@ -128,4 +128,9 @@ export interface ClientTransport {
    * connected. Transports without it send no `credit`, so their streams are unpaced.
    */
   control?(packet: ControlPacket, to: { pattern: string; address?: string }): void;
+  /**
+   * Called when request `id` times out, before it is cancelled: what the transport makes of
+   * the silence (a server on another wire), added to the RpcTimeoutError's message.
+   */
+  timeoutHint?(id: string): string | undefined;
 }

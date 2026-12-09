@@ -15,12 +15,14 @@ import {
   firstConnect,
   isUnreachable,
   openMqtt,
+  publishError,
   unsubscribeBounded,
   type MqttClient,
+  type MqttPacket,
 } from './mqtt-package';
 import type { WireOptions } from '../../interfaces/wire-options.interface';
-import { decodeOrText } from '../../wire/codec-io';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
+import { clientReplyTopic, encodeNative, MQTT_DEFAULT_REPLY_PREFIX, readMqtt } from './mqtt-native';
 import { encodeRecord } from './mqtt-record';
 import { ReplyTopics } from './mqtt-reply-topics';
 import { assertPublishTopic, replyTopic, toReply } from './mqtt-wire';
@@ -28,6 +30,9 @@ import { assertPublishTopic, replyTopic, toReply } from './mqtt-wire';
 /** A request, from send() until its last reply. */
 interface Pending {
   handler: ReplyHandler;
+  pattern: string;
+  /** A reply packet arrived. */
+  replied: boolean;
   /** Where its replies come. */
   replyTo: string;
   /** Written to the connection: a lost connection may have lost its reply. */
@@ -41,15 +46,11 @@ interface Connection {
   replies: ReplyTopics;
 }
 
-const publishError = (error: unknown): RpcConnectionError =>
-  error instanceof RpcConnectionError
-    ? error
-    : new RpcConnectionError(`Could not publish: ${asError(error).message}`, { cause: error });
-
 /**
  * The MQTT transport's client: a request is published on its pattern's topic and its
- * replies (several for a stream) come on `<pattern>/reply`, matched by id; an event is a
- * plain publish. The reply topic is subscribed before the request is published.
+ * replies (several for a stream) come on `<pattern>/reply` ('nest' wire) or on the client's
+ * own topic, `<replyPrefix>/r/<id>` (native wire), matched by id; an event is a plain publish.
+ * The reply topic is subscribed before the request is published.
  *
  * `mqtt` reconnects by itself and queues what is published meanwhile, publishing it after
  * the reconnect. A request already published when the connection dropped fails with
@@ -69,12 +70,20 @@ export class MqttClientTransport implements ClientTransport {
 
   /** The wire it speaks, and the codec of its messages. */
   readonly wire: ResolvedWire;
+  /** Native wire: the topic every reply to this client comes on. */
+  private readonly ownReplies: string;
 
   constructor(
     private readonly options: MqttTransportOptions = {},
     wire: WireOptions = {},
   ) {
     this.wire = resolveWire(wire, 'MQTT');
+    const prefix = options.replyPrefix ?? MQTT_DEFAULT_REPLY_PREFIX;
+    this.ownReplies = clientReplyTopic(prefix, crypto.randomUUID());
+  }
+
+  private get native(): boolean {
+    return this.wire.wire === 'native';
   }
 
   get connected(): boolean {
@@ -95,12 +104,18 @@ export class MqttClientTransport implements ClientTransport {
   }
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
-    const replyTo = replyTopic(packet.pattern);
+    const replyTo = this.native ? this.ownReplies : replyTopic(packet.pattern);
     // Checked (and serialized) first: a bad topic or a BigInt throws now, connected or not.
     assertPublishTopic(packet.pattern);
     assertPublishTopic(replyTo);
-    const { body, options } = this.encode(packet);
-    const entry: Pending = { handler, replyTo, sent: false };
+    const { body, options } = this.encode(packet, replyTo);
+    const entry: Pending = {
+      handler,
+      pattern: packet.pattern,
+      replied: false,
+      replyTo,
+      sent: false,
+    };
     this.pending.set(packet.id, entry);
     const fail = (error: unknown) => {
       if (this.pending.get(packet.id) !== entry) return;
@@ -124,6 +139,13 @@ export class MqttClientTransport implements ClientTransport {
   cancel(id: string): void {
     const entry = this.pending.get(id);
     if (entry) this.finish(id, entry);
+  }
+
+  /** A native request nothing answered: a server of the 'nest' wire answers elsewhere. */
+  timeoutHint(id: string): string | undefined {
+    const entry = this.pending.get(id);
+    if (!this.native || !entry || entry.replied) return undefined;
+    return `"${entry.pattern}" answered nothing on the native wire; a @nestjs/microservices server needs wire: 'nest'`;
   }
 
   /**
@@ -162,11 +184,19 @@ export class MqttClientTransport implements ClientTransport {
     await endClient(client, !client.connected);
   }
 
-  private encode(packet: OutgoingRequest | OutgoingEvent): {
-    body: string | Buffer;
-    options: MqttPublishOptions;
-  } {
-    return encodeRecord({ ...packet }, 'data', this.options.userProperties, this.wire.codec);
+  /**
+   * The packet as published: as it is on the 'nest' wire; on the native one in its envelope,
+   * with the MQTT 5 properties over MQTT 5 (a request's `replyTo` as its Response Topic).
+   */
+  private encode(
+    packet: OutgoingRequest | OutgoingEvent,
+    replyTo?: string,
+  ): { body: string | Buffer; options: MqttPublishOptions } {
+    const { codec } = this.wire;
+    if (!this.native)
+      return encodeRecord({ ...packet }, 'data', this.options.userProperties, codec);
+    const v5 = (this.options.protocolVersion ?? 5) === 5;
+    return encodeNative(packet, replyTo, codec, this.options.userProperties, v5);
   }
 
   private finish(id: string, entry: Pending): void {
@@ -176,18 +206,17 @@ export class MqttClientTransport implements ClientTransport {
     entry.replies = undefined;
   }
 
-  private onReply(payload: Buffer): void {
-    let value: unknown;
-    try {
-      value = decodeOrText(this.wire.codec, payload);
-    } catch {
-      // Not ours to read: its request, if it is one, times out.
-      return;
-    }
-    const packet = toReply(value);
-    const id = packet.id === undefined ? undefined : String(packet.id);
+  private onReply(payload: Buffer, message: MqttPacket): void {
+    const read = readMqtt(this.wire, payload, message);
+    // Not ours to read: its request, if it is one, times out.
+    if (read.reading.kind === 'refused') return;
+    const packet = toReply(read.value);
+    // A refusal's error, read as JSON, names its request by Correlation Data.
+    const raw = packet.id ?? read.correlationData?.toString();
+    const id = raw === undefined ? undefined : String(raw);
     const entry = id === undefined ? undefined : this.pending.get(id);
     if (!entry) return;
+    entry.replied = true;
     if (packet.isDisposed || packet.err) this.finish(id!, entry);
     entry.handler.packet(packet);
   }
@@ -224,7 +253,10 @@ export class MqttClientTransport implements ClientTransport {
     const epoch = this.epoch;
     let lastError: Error | undefined;
     // A broker that refuses a reconnect (CONNACK error) is retried, rather than given up on.
-    const client = await openMqtt(this.options, { reconnectOnConnackError: true });
+    const client = await openMqtt(this.options, {
+      reconnectOnConnackError: true,
+      ...(this.native ? { protocolVersion: 5 } : {}),
+    });
     if (epoch !== this.epoch) {
       await endClient(client, true);
       throw new RpcConnectionError('Client closed');
@@ -256,7 +288,7 @@ export class MqttClientTransport implements ClientTransport {
       client,
       replies: new ReplyTopics(client, this.options.replyTopicIdleTimeout),
     };
-    client.on('message', (_topic, payload) => this.onReply(payload));
+    client.on('message', (_topic, payload, message) => this.onReply(payload, message));
     client.on('close', () => {
       if (this.conn !== conn) return;
       this.lost();
@@ -268,6 +300,9 @@ export class MqttClientTransport implements ClientTransport {
         void endClient(client, true);
       }
     });
+    // Native: the client's own reply topic stays subscribed for as long as it is open (the
+    // requests' retain() and release() never bring it to zero); close() unsubscribes it.
+    if (this.native) conn.replies.retain(this.ownReplies).catch(() => {});
     this.conn = conn;
     return conn;
   }

@@ -202,7 +202,7 @@ async function runBunavelClient(
 
 /**
  * The wires a bunavel server answers a reference client on, where it can tell the formats
- * apart (TCP, NATS, RabbitMQ, Kafka): 'nest', and the native wire with JSON or a codec of its own (the
+ * apart (TCP, NATS, RabbitMQ, Kafka, MQTT): 'nest', and the native wire with JSON or a codec of its own (the
  * reference client's unmarked requests are read, and answered, as JSON).
  */
 const serverWires: Array<{ wire: 'nest' | 'native'; codec?: TextCodec }> = [
@@ -562,26 +562,28 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
       return MqttMirrorModule;
     }
 
-    test('a reference client calls a bunavel server', async () => {
-      const { ns, P } = namespace();
-      const app = await Bunavel.createMicroservice(mqttMirror(P), {
-        transport: Transport.MQTT,
-        wire: 'nest',
-        options: { url: MQTT_URL, protocolVersion: 5 },
+    // Its requests, unmarked, are answered on <topic>/reply by a native server too.
+    for (const wire of serverWires)
+      test(`a reference client calls a bunavel server (${describeWire(wire)})`, async () => {
+        const { ns, P } = namespace();
+        const app = await Bunavel.createMicroservice(mqttMirror(P), {
+          transport: Transport.MQTT,
+          ...wire,
+          options: { url: MQTT_URL, protocolVersion: 5 },
+        });
+        app.logger = captureLogs().logger;
+        cleanup.push(() => app.close());
+        await app.listen();
+        events.length = 0;
+        // Over MQTT nobody answers a topic no server subscribes to: the client times out.
+        expect(await runNestClient('mqtt', MQTT_URL!, ns)).toEqual({
+          ...expected,
+          props,
+          missing: { err: { message: 'Timeout has occurred', name: 'TimeoutError' } },
+        });
+        await until(() => events.length === 1);
+        expect(events).toEqual([{ hello: 'world' }]);
       });
-      app.logger = captureLogs().logger;
-      cleanup.push(() => app.close());
-      await app.listen();
-      events.length = 0;
-      // Over MQTT nobody answers a topic no server subscribes to: the client times out.
-      expect(await runNestClient('mqtt', MQTT_URL!, ns)).toEqual({
-        ...expected,
-        props,
-        missing: { err: { message: 'Timeout has occurred', name: 'TimeoutError' } },
-      });
-      await until(() => events.length === 1);
-      expect(events).toEqual([{ hello: 'world' }]);
-    });
 
     test('a bunavel client calls a reference server', async () => {
       const { ns, P } = namespace();
@@ -599,6 +601,22 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
         missing: { err: `RpcTimeoutError: No reply to "${P('missing')}" within 1500ms` },
       });
       await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
+    });
+
+    test('a native bunavel client is told the reference server needs the nest wire', async () => {
+      const { ns, P } = namespace();
+      await startNestServer('mqtt', MQTT_URL!, ns);
+      const client = createClient({
+        transport: Transport.MQTT,
+        wire: 'native',
+        options: { url: MQTT_URL },
+        timeout: 1500,
+      });
+      cleanup.push(() => client.close());
+      // The reference server answers on <topic>/reply, which a native client doesn't read.
+      await expect(Promise.resolve(client.send({ cmd: P('sum') }, [1]))).rejects.toThrow(
+        "answered nothing on the native wire; a @nestjs/microservices server needs wire: 'nest'",
+      );
     });
   },
 );

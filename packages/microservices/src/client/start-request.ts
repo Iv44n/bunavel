@@ -108,7 +108,10 @@ export function startRequest<R>(
   const arm = () => {
     if (!hasTimer(timeout)) return;
     clearTimeout(timer);
-    timer = setTimeout(() => abandon(new RpcTimeoutError(route, timeout)), timeout);
+    timer = setTimeout(
+      () => abandon(new RpcTimeoutError(route, timeout, transport.timeoutHint?.(id))),
+      timeout,
+    );
   };
   const disarm = () => {
     clearTimeout(timer);

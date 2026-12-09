@@ -19,18 +19,29 @@ import {
   type MqttPacket,
 } from './mqtt-package';
 import type { WireOptions } from '../../interfaces/wire-options.interface';
-import { codecLabel, decodeOrText } from '../../wire/codec-io';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
+import { jsonCodec } from '../../wire/json-codec';
+import type { Readable } from '../../wire/wire-marker';
+import {
+  isReplyTopic,
+  MQTT_DEFAULT_REPLY_PREFIX,
+  nativeEnvelope,
+  nativeProperties,
+  readMqtt,
+} from './mqtt-native';
 import { encodeRecord } from './mqtt-record';
 import { MqttRoutes } from './mqtt-routes';
 import { assertTopicLength, isOwnReply, replyTopic, toRequest } from './mqtt-wire';
 
 const noReply: ReplyFn = () => {};
+const NEST: Readable = { kind: 'nest', codec: jsonCodec };
 
 /**
  * The MQTT transport's server: subscribes to each pattern as a topic filter (`+` and `#`
  * work, and `$share/<group>/...` shares one between servers) and answers a request on
- * `<topic>/reply`, one JSON packet per message. A message without an id is an event.
+ * `<topic>/reply`, one JSON packet per message. A message without an id is an event. On the
+ * native wire a request names its client's own reply topic (see mqtt-native.ts), and is
+ * answered there; one of the 'nest' wire is answered as above.
  *
  * `mqtt` reconnects by itself (every `reconnectPeriod` ms) and subscribes again after a
  * reconnect; messages published while the server was away are lost unless the session
@@ -57,6 +68,15 @@ export class MqttServerTransport implements ServerTransport {
     this.wire = resolveWire(wire, 'MQTT');
   }
 
+  /** Its connection speaks MQTT 5 (the native wire's default). */
+  private get v5(): boolean {
+    return (this.options.protocolVersion ?? (this.wire.wire === 'native' ? 5 : 4)) === 5;
+  }
+
+  private get replyPrefix(): string {
+    return this.options.replyPrefix ?? MQTT_DEFAULT_REPLY_PREFIX;
+  }
+
   /** The `mqtt` client, once listening: `(app.transport as MqttServerTransport).unwrap()`. */
   unwrap(): MqttClient {
     if (!this.client) throw new Error('MQTT: not listening yet (call listen() first)');
@@ -68,7 +88,10 @@ export class MqttServerTransport implements ServerTransport {
     this.closing = false;
     const table = (this.routes = new MqttRoutes(routes, dispatcher));
     // A broker that refuses a connection (CONNACK error) is retried like any other failure.
-    const client = await openMqtt(this.options, { reconnectOnConnackError: true });
+    const client = await openMqtt(this.options, {
+      reconnectOnConnackError: true,
+      ...(this.wire.wire === 'native' ? { protocolVersion: 5 } : {}),
+    });
     if (epoch !== this.epoch) {
       await endClient(client, true);
       throw new Error('MQTT: could not listen: closed while starting');
@@ -166,44 +189,67 @@ export class MqttServerTransport implements ServerTransport {
     packet: MqttPacket,
   ): void {
     if (this.closing) return;
-    let value: unknown;
-    try {
-      value = decodeOrText(this.wire.codec, payload);
-    } catch {
-      return this.logger.warn(
-        `MQTT: dropped a message that is not ${codecLabel(this.wire.codec)} on "${topic}"`,
-      );
-    }
+    const read = readMqtt(this.wire, payload, packet);
+    const { reading, replyTo, correlationData } = read;
+    if (reading.kind === 'refused') return this.refuse(topic, reading.reason, read);
+    const value = read.value;
     if (isOwnReply(topic, value, table.routes)) return;
+    // A native reply (no pattern) on a topic a `#` filter of this server matches.
+    if (reading.kind === 'native' && (value as { pattern?: unknown }).pattern === undefined) return;
     const parsed = toRequest(value, topic);
     const request = { ...parsed, pattern: table.routeOf(topic, parsed.id !== undefined) };
     if (!table.isChosenCopy(packet, request.pattern, request.id)) return;
     let reply = noReply;
     if (request.id !== undefined) {
-      const to = replyTopic(topic);
+      const native = reading.kind === 'native';
+      if (native && !isReplyTopic(this.replyPrefix, replyTo))
+        return this.logger.warn(
+          `MQTT: dropped a request on "${topic}": its reply topic isn't under "${this.replyPrefix}/r/"`,
+        );
+      const to = native ? (replyTo as string) : replyTopic(topic);
       try {
         // Checked before the handler runs: none of its replies could be published.
         assertTopicLength(to);
       } catch (error) {
         return this.logger.warn(`${asError(error).message}: dropped a request on "${topic}"`);
       }
-      reply = (out) => this.publish(to, out);
+      reply = (out) => this.publish(to, out, reading, correlationData);
     }
     dispatcher.dispatch(request, () => new MqttContext([topic, packet]), reply);
   }
 
-  private publish(topic: string, out: WritePacket): Promise<void> {
+  /**
+   * A message this side can't read (another codec or version, by its MQTT 5 marker): logged,
+   * and a request answered in the 'nest' format (JSON), which every client reads.
+   */
+  private refuse(topic: string, reason: string, read: ReturnType<typeof readMqtt>): void {
+    this.logger.warn(`${reason}: dropped a message on "${topic}"`);
+    if (!isReplyTopic(this.replyPrefix, read.replyTo)) return;
+    const id = read.correlationData?.toString();
+    const out = { id, err: reason, status: 'error', isDisposed: true } as WritePacket;
+    this.publish(read.replyTo, out).catch(() => {});
+  }
+
+  /**
+   * Publishes a reply as its request was read: a native one in the native envelope (with the
+   * MQTT 5 properties over MQTT 5), one of the 'nest' wire in its format.
+   */
+  private publish(
+    topic: string,
+    out: WritePacket,
+    reading: Readable = NEST,
+    correlationData?: Buffer,
+  ): Promise<void> {
+    const native = reading.kind === 'native';
     let encoded: ReturnType<typeof encodeRecord>;
     try {
-      encoded = encodeRecord(
-        out as Record<string, unknown>,
-        'response',
-        undefined,
-        this.wire.codec,
-      );
+      const packet = native ? nativeEnvelope({ ...out }) : (out as Record<string, unknown>);
+      encoded = encodeRecord(packet, 'response', undefined, reading.codec);
     } catch (error) {
       throw new ReplySerializationError(error);
     }
+    if (native && this.v5)
+      encoded.options = nativeProperties(encoded.options, reading.codec, { correlationData });
     const client = this.client;
     if (!client || client.disconnecting) throw new ReplyClosedError();
     return new Promise<void>((resolve, reject) =>

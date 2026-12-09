@@ -1,0 +1,132 @@
+/**
+ * MQTT on the native wire (TEST_MQTT_URL): each client's replies on a topic of its own, over
+ * MQTT 5 (the default) and 3.1.1; clients of the 'nest' wire still answered on
+ * `<topic>/reply`; a codec mismatch told at once over MQTT 5; reply topics a server won't use.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import mqtt from 'mqtt';
+import {
+  createClient,
+  MqttClientTransport,
+  type ClientOptions,
+  type MicroserviceOptions,
+} from 'bunavel/microservices';
+import {
+  closeOpened,
+  events,
+  MQTT_URL,
+  opened,
+  P,
+  start,
+  tagged,
+  tilde,
+} from './fixtures/codec-fixtures';
+import { until } from './fixtures/microservices-helpers';
+
+afterEach(closeOpened);
+
+/** A plain `mqtt` client recording what arrives on `filter`. */
+async function spy(filter: string) {
+  const raw = await mqtt.connectAsync(MQTT_URL!, { protocolVersion: 5 });
+  opened.push({ close: () => raw.endAsync() });
+  const seen: Array<{ topic: string; text: string }> = [];
+  raw.on('message', (topic, payload) => seen.push({ topic, text: payload.toString() }));
+  await raw.subscribeAsync(filter);
+  return { raw, seen };
+}
+
+function client(options: Partial<ClientOptions>, mqttOptions: object = {}) {
+  const proxy = createClient({
+    transport: 'MQTT',
+    options: { url: MQTT_URL, ...mqttOptions },
+    timeout: 3000,
+    ...options,
+  } as ClientOptions);
+  opened.push(proxy);
+  return proxy;
+}
+
+const server = (wire: Partial<MicroserviceOptions>, mqttOptions: object = {}) =>
+  start('MQTT', { ...wire, options: { url: MQTT_URL, ...mqttOptions } } as MicroserviceOptions);
+
+describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
+  for (const protocolVersion of [5, 4] as const)
+    test(`replies reach their own client only (MQTT ${protocolVersion === 5 ? '5' : '3.1.1'})`, async () => {
+      await server({ wire: 'native', codec: tagged }, { protocolVersion });
+      const shared = await spy(`${P('echo')}/reply`);
+      const own = await spy('bv/r/#');
+      const a = client({ wire: 'native', codec: tagged }, { protocolVersion });
+      const b = client({ wire: 'native', codec: tagged }, { protocolVersion });
+      expect(await a.send(P('echo'), 'a')).toEqual({ echoed: 'a' });
+      expect(await b.send(P('echo'), 'b')).toEqual({ echoed: 'b' });
+      const items: number[] = [];
+      for await (const n of a.send<number>(P('count'), 3)) items.push(n);
+      expect(items).toEqual([0, 1, 2]);
+      await until(() => own.seen.length === 2 + 4, 3000);
+      // Two topics, one per client, and nothing on the pattern's shared reply topic.
+      expect(new Set(own.seen.map((m) => m.topic)).size).toBe(2);
+      expect(shared.seen).toEqual([]);
+    });
+
+  test('the native client asks for MQTT 5 unless told otherwise', async () => {
+    const transport = new MqttClientTransport({ url: MQTT_URL }, { wire: 'native' });
+    opened.push(transport);
+    await transport.connect();
+    expect(transport.unwrap().options.protocolVersion).toBe(5);
+  });
+
+  test("a server of the 'nest' wire answers elsewhere: the timeout says so", async () => {
+    await server({ wire: 'nest' });
+    const native = client({ wire: 'native', timeout: 500 });
+    await expect(Promise.resolve(native.send(P('echo'), 1))).rejects.toThrow(
+      `No reply to "${P('echo')}" within 500ms; "${P('echo')}" answered nothing on the native wire; a @nestjs/microservices server needs wire: 'nest'`,
+    );
+  });
+
+  test('the client keeps its own reply topic for as long as it is open', async () => {
+    await server({ wire: 'native' });
+    const transport = new MqttClientTransport(
+      { url: MQTT_URL, replyTopicIdleTimeout: 20 },
+      { wire: 'native' },
+    );
+    const proxy = createClient({ customClass: () => transport });
+    opened.push(proxy);
+    expect(await proxy.send(P('echo'), 1)).toEqual({ echoed: 1 });
+    await Bun.sleep(100);
+    const topics = (transport as unknown as { conn: { replies: { topics: Map<string, unknown> } } })
+      .conn.replies.topics;
+    expect([...topics.keys()]).toEqual([expect.stringMatching(/^bv\/r\//)]);
+  });
+
+  test("a client of the 'nest' wire is answered on <topic>/reply, in JSON", async () => {
+    await server({ wire: 'native', codec: tagged });
+    const nest = client({ wire: 'nest' });
+    expect(await nest.send(P('echo'), { a: 1 })).toEqual({ echoed: { a: 1 } });
+    events.length = 0;
+    await nest.emit(P('seen'), 'from nest');
+    await until(() => events.length === 1, 3000);
+    expect(events).toEqual(['from nest']);
+  });
+
+  test('over MQTT 5 another codec is an error at once', async () => {
+    await server({ wire: 'native', codec: tagged });
+    const other = client({ wire: 'native', codec: tilde });
+    const began = Date.now();
+    await expect(Promise.resolve(other.send(P('echo'), 1))).rejects.toThrow(
+      'MQTT: a message encoded as "application/x-tilde"; this side\'s codec "tagged" reads "application/x-tagged"',
+    );
+    expect(Date.now() - began).toBeLessThan(1500);
+  });
+
+  test("a request whose reply topic isn't a client's is dropped", async () => {
+    const app = await server({ wire: 'native' });
+    const evil = await spy('evil/#');
+    const raw = await mqtt.connectAsync(MQTT_URL!);
+    opened.push({ close: () => raw.endAsync() });
+    const envelope = { pattern: P('echo'), data: 1, id: '1', bv: 1, replyTo: 'evil/topic' };
+    await raw.publishAsync(P('echo'), JSON.stringify(envelope));
+    await until(() => app.logs.warnings.some((w) => w.includes('reply topic')), 3000);
+    await Bun.sleep(100);
+    expect(evil.seen).toEqual([]);
+  });
+});

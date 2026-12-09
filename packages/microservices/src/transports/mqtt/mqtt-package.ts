@@ -8,6 +8,7 @@ import type {
   MqttSubscribeOptions,
   MqttTransportOptions,
 } from '../../interfaces/mqtt-options.interface';
+import { RpcConnectionError } from '../../exceptions/client.errors';
 import { CLOSE_FLUSH_TIMEOUT, MQTT_DEFAULT_URL } from '../../microservices.constants';
 
 /** A PUBLISH packet as `mqtt` hands it to a `message` listener. */
@@ -100,6 +101,7 @@ export async function openMqtt(
     userProperties: _userProperties,
     maxConnectionAttempts: _attempts,
     replyTopicIdleTimeout: _idle,
+    replyPrefix: _replyPrefix,
     ...connectOptions
   } = options;
   return mqtt.connect(url ?? process.env.MQTT_URL ?? MQTT_DEFAULT_URL, {
@@ -194,3 +196,9 @@ export const isUnreachable = (error: { code?: string | number }): boolean =>
 
 export const asError = (error: unknown): Error =>
   error instanceof Error ? error : new Error(String(error));
+
+/** A publish that failed, as the RpcConnectionError the caller gets. */
+export const publishError = (error: unknown): RpcConnectionError =>
+  error instanceof RpcConnectionError
+    ? error
+    : new RpcConnectionError(`Could not publish: ${asError(error).message}`, { cause: error });

@@ -58,12 +58,21 @@ export interface MqttTransportOptions {
    */
   replyTopicIdleTimeout?: number;
   /**
+   * Native wire: each client's replies come on a topic of its own, `<replyPrefix>/r/<id>`, and
+   * a server publishes replies only under `<replyPrefix>/r/`, so clients and servers must
+   * agree on it (and an ACL can keep each client to its own). Default `'bv'`.
+   */
+  replyPrefix?: string;
+  /**
    * Server: connection attempts `listen()` makes before it rejects. Default: no limit (it
    * keeps trying; `close()` stops it), or 1 with `reconnectPeriod: 0`. Once connected it
    * reconnects as `reconnectPeriod` says, regardless.
    */
   maxConnectionAttempts?: number;
-  /** 4 (MQTT 3.1.1, the default), 3 (3.1), or 5 (MQTT 5: user properties and the other properties). */
+  /**
+   * 4 (MQTT 3.1.1, the default on the 'nest' wire), 3 (3.1), or 5 (MQTT 5: user properties and
+   * the other properties; the default on the native wire).
+   */
   protocolVersion?: 3 | 4 | 5;
   /** Default: a random `mqttjs_` id. */
   clientId?: string;
