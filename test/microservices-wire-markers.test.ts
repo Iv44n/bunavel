@@ -65,7 +65,7 @@ for (const { name, enabled } of brokers)
     });
 
     test('a client on the nest wire does not', async () => {
-      const client = await pair({ wire: 'native' }, {});
+      const client = await pair({ wire: 'native' }, { wire: 'nest' });
       expect(await client.send(P('marker'), 1)).toEqual({ wire: null, type: null });
     });
 

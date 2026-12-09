@@ -77,7 +77,7 @@ describe('the wire options as an app starts', () => {
     @Module({
       imports: [
         ClientsModule.registerAsync([
-          { name: 'MATH', useFactory: () => ({ transport: Transport.TCP, codec }) },
+          { name: 'MATH', useFactory: () => ({ transport: Transport.TCP, wire: 'nest', codec }) },
         ]),
       ],
     })
@@ -112,9 +112,9 @@ describe('the wire options as an app starts', () => {
   test('a hybrid app refuses the options when the microservice is connected', async () => {
     const app = await Bunavel.create(EchoModule);
     opened.push(app);
-    expect(() => app.connectMicroservice({ transport: Transport.TCP, codec })).toThrow(
-      "TCP: a codec needs wire: 'native'",
-    );
+    expect(() =>
+      app.connectMicroservice({ transport: Transport.TCP, wire: 'nest', codec }),
+    ).toThrow("TCP: a codec needs wire: 'native'");
     expect(() =>
       // @ts-expect-error in-process has no wire option.
       app.connectMicroservice({ transport: Transport.IN_PROCESS, wire: 'native' }),

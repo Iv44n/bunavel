@@ -167,7 +167,15 @@ describe('replies and peers', () => {
       },
     });
     try {
-      expect(await tcpClient(server.port, 1000).send('x', 1)).toBe(42);
+      // The fake server speaks the 'nest' wire's framing.
+      const client = createClient({
+        transport: Transport.TCP,
+        wire: 'nest',
+        options: { host: '127.0.0.1', port: server.port },
+        timeout: 1000,
+      });
+      expect(await client.send('x', 1)).toBe(42);
+      await client.close();
     } finally {
       server.stop(true);
     }

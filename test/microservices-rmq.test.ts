@@ -179,7 +179,10 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
     seen.length = 0;
     const record = new RmqRecordBuilder([1, 1]).setOptions({ priority: 7, headers: { x: 'y' } });
     expect(await client.send('sum', record.build())).toBe(2);
-    expect(seen).toEqual([{ pattern: 'sum', headers: { app: 'a', x: 'y' }, priority: 7 }]);
+    // The native wire's marker travels as a header too.
+    expect(seen).toEqual([
+      { pattern: 'sum', headers: { app: 'a', 'bv-wire': '1', x: 'y' }, priority: 7 },
+    ]);
   });
 
   test('wildcards route through a topic exchange with * and #', async () => {

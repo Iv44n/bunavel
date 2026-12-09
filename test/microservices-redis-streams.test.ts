@@ -170,7 +170,11 @@ describe.skipIf(!REDIS_URL)('Redis streams', () => {
 
   test('streams need the native wire, no wildcards, and no Cluster', async () => {
     expect(() =>
-      createClient({ transport: Transport.REDIS, options: { url: REDIS_URL, streams: true } }),
+      createClient({
+        transport: Transport.REDIS,
+        wire: 'nest',
+        options: { url: REDIS_URL, streams: true },
+      }),
     ).toThrow("REDIS: `streams` needs wire: 'native'");
     expect(() =>
       createClient({

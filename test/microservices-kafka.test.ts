@@ -45,8 +45,8 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka transport', () => {
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(RpcException);
     expect((error as RpcException).getError()).toEqual({ code: 'NOPE' });
-    // Numbers travel as their text.
-    expect(await client.send(T.num, null)).toBe('42');
+    // On the native wire numbers come back as numbers (the 'nest' wire sends their text).
+    expect(await client.send(T.num, null)).toBe(42);
     expect(await client.send(T.nothing, null)).toBeNull();
     // Concurrent requests are matched by correlation id.
     const many = await Promise.all(

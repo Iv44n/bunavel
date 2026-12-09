@@ -219,6 +219,8 @@ describe('TCP client against a lying server', () => {
     const client = track(
       createClient({
         transport: Transport.TCP,
+        // The lying server speaks the 'nest' wire's framing.
+        wire: 'nest',
         options: { host: '127.0.0.1', port: listener.port },
         timeout: 2000,
       }),

@@ -12,7 +12,7 @@ export type Wire = 'native' | 'nest';
  */
 export interface WireOptions<C extends Codec = Codec> {
   /**
-   * The wire format: `'native'` or `'nest'` (`@nestjs/microservices`). Default `'nest'`.
+   * The wire format: `'native'` (the default) or `'nest'` (`@nestjs/microservices`, to talk to services built with it).
    * Both ends of a connection must agree.
    */
   wire?: Wire;

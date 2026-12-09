@@ -371,6 +371,8 @@ describe('client against a peer that stops reading', () => {
     try {
       const client = createClient({
         transport: Transport.TCP,
+        // A deaf server never answers the native wire's hello: nothing would be sent at all.
+        wire: 'nest',
         options: { host: '127.0.0.1', port: server.port },
       });
       void client.emit('event', 'z'.repeat(32 * 1024 * 1024)).catch(() => {});

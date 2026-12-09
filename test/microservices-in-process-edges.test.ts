@@ -193,8 +193,11 @@ describe('AsyncLocalStorage', () => {
 describe('size limits', () => {
   async function pair(kind: 'TCP' | 'IN_PROCESS', maxBufferSize: number) {
     const bus = `size-${crypto.randomUUID()}`;
+    // The 'nest' wire over TCP: its limit counts characters, as the in-process one does.
+    const wire = kind === 'TCP' ? { wire: 'nest' } : {};
     const app: MicroserviceApplication = await Bunavel.createMicroservice(EdgeModule, {
       transport: kind,
+      ...wire,
       options:
         kind === 'TCP'
           ? { host: '127.0.0.1', port: 0, maxBufferSize }
@@ -205,6 +208,7 @@ describe('size limits', () => {
     await app.listen();
     const client = createClient({
       transport: kind,
+      ...wire,
       options:
         kind === 'TCP'
           ? { host: '127.0.0.1', port: app.port!, maxBufferSize }

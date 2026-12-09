@@ -49,9 +49,15 @@ class SvcModule {}
 
 afterEach(closeOpened);
 
-/** A client whose transport (and so its `mqtt` client) the test can reach. */
+/**
+ * A client whose transport (and so its `mqtt` client) the test can reach. On the 'nest' wire:
+ * these cases are about its per-pattern reply topics.
+ */
 function client(options: MqttTransportOptions = {}, timeout?: number) {
-  const transport = new MqttClientTransport({ url: MQTT_URL, reconnectPeriod: 100, ...options });
+  const transport = new MqttClientTransport(
+    { url: MQTT_URL, reconnectPeriod: 100, ...options },
+    { wire: 'nest' },
+  );
   const proxy = track(createClient({ customClass: () => transport, timeout }));
   /** The packets sent and received, by command, in order. */
   const packets: string[] = [];

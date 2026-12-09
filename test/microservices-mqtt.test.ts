@@ -164,9 +164,10 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
   test('records: QoS and MQTT 5 user properties, both ways', async () => {
     await startMqtt({ protocolVersion: 5 });
     const client = mqttClient({ protocolVersion: 5, userProperties: { tenant: 'acme', v: '1' } });
+    // The native wire's marker travels as a user property too.
     expect(await client.send(t('meta'), null)).toEqual({
       qos: 0,
-      metadata: { tenant: 'acme', v: '1' },
+      metadata: { 'bv-wire': '1', tenant: 'acme', v: '1' },
     });
     // A record's QoS goes on the PUBLISH; its user properties win over the client's.
     const record = new MqttRecordBuilder({})
@@ -176,7 +177,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     // The server subscribes with QoS 0, so the broker delivers at most that.
     expect(await client.send(t('meta'), record)).toEqual({
       qos: 0,
-      metadata: { tenant: 'acme', v: '2' },
+      metadata: { 'bv-wire': '1', tenant: 'acme', v: '2' },
     });
     // A returned record's data is the reply; its options go on the reply message.
     expect(await client.send(t('record'), 'abc')).toBe('ABC');
@@ -199,7 +200,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     await startMqtt({ protocolVersion: 5, subscribeOptions: { qos: 1 } });
     const client = mqttClient({ protocolVersion: 5 });
     const record = new MqttRecordBuilder(null).setQoS(1).build();
-    expect(await client.send(t('meta'), record)).toEqual({ qos: 1, metadata: null });
+    expect(await client.send(t('meta'), record)).toEqual({ qos: 1, metadata: { 'bv-wire': '1' } });
   });
 
   test('a handler subscribes with its own QoS through extras', async () => {
@@ -208,7 +209,8 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     const record = new MqttRecordBuilder(null).setQoS(1).build();
     // Subscribed with QoS 1 (the server's default is 0), so a QoS 1 message arrives as one.
     expect(await client.send(t('qos1'), record)).toBe(1);
-    expect(await client.send(t('meta'), record)).toEqual({ qos: 0, metadata: null });
+    // Native: MQTT 5 by default, with the marker as a user property.
+    expect(await client.send(t('meta'), record)).toEqual({ qos: 0, metadata: { 'bv-wire': '1' } });
   });
 
   test('close() lets a request in flight reply; the client fails what is left', async () => {

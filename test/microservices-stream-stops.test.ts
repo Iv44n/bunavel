@@ -318,6 +318,8 @@ describe('a client whose credit is lost', () => {
     const client = track(
       createClient({
         transport: Transport.TCP,
+        // The fake server speaks the 'nest' wire's framing.
+        wire: 'nest',
         options: { host: '127.0.0.1', port: server.port },
         timeout: 5000,
       }),

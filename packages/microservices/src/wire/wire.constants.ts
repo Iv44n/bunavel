@@ -4,4 +4,4 @@ import type { Wire } from '../interfaces/wire-options.interface';
 export const WIRES: readonly Wire[] = ['native', 'nest'];
 
 /** The wire of a server or client whose options leave `wire` out. */
-export const DEFAULT_WIRE: Wire = 'nest';
+export const DEFAULT_WIRE: Wire = 'native';

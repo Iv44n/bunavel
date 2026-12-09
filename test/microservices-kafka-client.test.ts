@@ -204,14 +204,15 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
         consumer: { groupId: `${t}-c${round}` },
       });
       await first.connect();
-      const pending = Array.from({ length: 4 }, (_, i) => first.send<string>(t, i).toPromise());
+      const pending = Array.from({ length: 4 }, (_, i) => first.send<number>(t, i).toPromise());
       await Bun.sleep(300);
       const second = kafkaClient({
         ...group,
         consumer: { groupId: `${t}-c${round}` },
       });
       await second.connect();
-      expect(await Promise.all(pending)).toEqual(['0', '1', '2', '3']);
+      // The native wire: numbers come back as numbers.
+      expect(await Promise.all(pending)).toEqual([0, 1, 2, 3]);
     }
   }, 90000);
 });

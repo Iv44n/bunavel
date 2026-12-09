@@ -115,11 +115,12 @@ describe('the wire option', () => {
     ).not.toThrow();
   });
 
-  test('a codec is refused with wire nest, given or by default', async () => {
+  test('a codec is refused with wire nest; the default, native, takes one', async () => {
     const message = "a codec needs wire: 'native'";
     expect(() => client({ wire: 'nest', codec })).toThrow(`TCP: ${message}`);
-    expect(() => client({ codec })).toThrow(message);
-    await expect(server({ codec })).rejects.toThrow(message);
+    await expect(server({ wire: 'nest', codec })).rejects.toThrow(message);
+    client({ codec });
+    await server({ codec });
     await expect(server({ transport: Transport.NATS, wire: 'nest', codec })).rejects.toThrow(
       `NATS: ${message}`,
     );
