@@ -19,6 +19,13 @@ import type { MqttPacket } from './mqtt-package';
  * the marker that a side with another codec can't read is refused by its envelope.
  */
 export const MQTT_DEFAULT_REPLY_PREFIX = 'bv';
+/**
+ * The protocol version a native side connects with unless told: MQTT 3.1.1 with JSON (its
+ * messages carry no MQTT 5 property, and mqtt.js handles 3.1.1 packets faster), MQTT 5 with
+ * another codec (its content type tells a mismatch apart at once).
+ */
+export const nativeProtocolVersion = (codec: Codec): 4 | 5 => (codec === jsonCodec ? 4 : 5);
+
 /** The envelope keys of the native wire. */
 const MARK = 'bv';
 const REPLY_TO = 'replyTo';

@@ -1,6 +1,6 @@
 /**
  * MQTT on the native wire (TEST_MQTT_URL): each client's replies on a topic of its own, over
- * MQTT 5 (the default) and 3.1.1; clients of the 'nest' wire still answered on
+ * MQTT 5 and 3.1.1 (the default with JSON); clients of the 'nest' wire still answered on
  * `<topic>/reply`; a codec mismatch told at once (by MQTT 5 properties, or JSON's envelope);
  * reply topics a server won't use.
  */
@@ -69,11 +69,20 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
       expect(shared.seen).toEqual([]);
     });
 
-  test('the native client asks for MQTT 5 unless told otherwise', async () => {
-    const transport = new MqttClientTransport({ url: MQTT_URL }, { wire: 'native' });
-    opened.push(transport);
-    await transport.connect();
-    expect(transport.unwrap().options.protocolVersion).toBe(5);
+  test('a native client asks for MQTT 3.1.1 with JSON, MQTT 5 with another codec', async () => {
+    const json = new MqttClientTransport({ url: MQTT_URL }, { wire: 'native' });
+    opened.push(json);
+    await json.connect();
+    expect(json.unwrap().options.protocolVersion).toBe(4);
+    const other = new MqttClientTransport({ url: MQTT_URL }, { wire: 'native', codec: tagged });
+    opened.push(other);
+    await other.connect();
+    expect(other.unwrap().options.protocolVersion).toBe(5);
+    // An explicit version wins.
+    const five = new MqttClientTransport({ url: MQTT_URL, protocolVersion: 5 }, { wire: 'native' });
+    opened.push(five);
+    await five.connect();
+    expect(five.unwrap().options.protocolVersion).toBe(5);
   });
 
   test("a server of the 'nest' wire answers elsewhere: the timeout says so", async () => {

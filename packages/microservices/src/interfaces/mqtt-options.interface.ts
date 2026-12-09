@@ -70,8 +70,9 @@ export interface MqttTransportOptions {
    */
   maxConnectionAttempts?: number;
   /**
-   * 4 (MQTT 3.1.1, the default on the 'nest' wire), 3 (3.1), or 5 (MQTT 5: user properties and
-   * the other properties; the default on the native wire).
+   * 4 (MQTT 3.1.1), 3 (3.1), or 5 (MQTT 5: user properties and the other properties). Default:
+   * 4, except on the native wire with a codec other than JSON: 5, whose content type tells a
+   * codec mismatch apart at once.
    */
   protocolVersion?: 3 | 4 | 5;
   /** Default: a random `mqttjs_` id. */

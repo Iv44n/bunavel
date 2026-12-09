@@ -26,6 +26,7 @@ import {
   isReplyTopic,
   MQTT_DEFAULT_REPLY_PREFIX,
   nativeEnvelope,
+  nativeProtocolVersion,
   nativeProperties,
   readMqtt,
 } from './mqtt-native';
@@ -68,9 +69,15 @@ export class MqttServerTransport implements ServerTransport {
     this.wire = resolveWire(wire, 'MQTT');
   }
 
-  /** Its connection speaks MQTT 5 (the native wire's default). */
+  /** The protocol version it connects with (see nativeProtocolVersion). */
+  private get protocolVersion(): 3 | 4 | 5 {
+    if (this.options.protocolVersion !== undefined) return this.options.protocolVersion;
+    return this.wire.wire === 'native' ? nativeProtocolVersion(this.wire.codec) : 4;
+  }
+
+  /** Its connection speaks MQTT 5. */
   private get v5(): boolean {
-    return (this.options.protocolVersion ?? (this.wire.wire === 'native' ? 5 : 4)) === 5;
+    return this.protocolVersion === 5;
   }
 
   private get replyPrefix(): string {
@@ -90,7 +97,7 @@ export class MqttServerTransport implements ServerTransport {
     // A broker that refuses a connection (CONNACK error) is retried like any other failure.
     const client = await openMqtt(this.options, {
       reconnectOnConnackError: true,
-      ...(this.wire.wire === 'native' ? { protocolVersion: 5 } : {}),
+      protocolVersion: this.protocolVersion,
     });
     if (epoch !== this.epoch) {
       await endClient(client, true);
@@ -148,8 +155,7 @@ export class MqttServerTransport implements ServerTransport {
     // A broker may not support subscription identifiers (CONNACK says so): copies are then
     // told apart as over MQTT 3.1.1.
     const available = client.connackPacket?.properties?.subscriptionIdentifiersAvailable;
-    const v5 =
-      table.overlap && this.options.protocolVersion === 5 && available !== false && available !== 0;
+    const v5 = table.overlap && this.v5 && available !== false && available !== 0;
     const groups = new Map<string, { topics: string[]; options: Record<string, unknown> }>();
     for (const route of table.routes) {
       const qos = dispatcher.extrasOf?.(route)?.qos;

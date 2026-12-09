@@ -26,6 +26,7 @@ import {
   clientReplyTopic,
   encodeNative,
   MQTT_DEFAULT_REPLY_PREFIX,
+  nativeProtocolVersion,
   readMqtt,
   replyId,
 } from './mqtt-native';
@@ -201,8 +202,14 @@ export class MqttClientTransport implements ClientTransport {
     const { codec } = this.wire;
     if (!this.native)
       return encodeRecord({ ...packet }, 'data', this.options.userProperties, codec);
-    const v5 = (this.options.protocolVersion ?? 5) === 5;
+    const v5 = this.protocolVersion === 5;
     return encodeNative(packet, replyTo, codec, this.options.userProperties, v5);
+  }
+
+  /** The protocol version it connects with (see nativeProtocolVersion). */
+  private get protocolVersion(): 3 | 4 | 5 {
+    if (this.options.protocolVersion !== undefined) return this.options.protocolVersion;
+    return this.native ? nativeProtocolVersion(this.wire.codec) : 4;
   }
 
   private finish(id: string, entry: Pending): void {
@@ -261,7 +268,7 @@ export class MqttClientTransport implements ClientTransport {
     // A broker that refuses a reconnect (CONNACK error) is retried, rather than given up on.
     const client = await openMqtt(this.options, {
       reconnectOnConnackError: true,
-      ...(this.native ? { protocolVersion: 5 } : {}),
+      protocolVersion: this.protocolVersion,
     });
     if (epoch !== this.epoch) {
       await endClient(client, true);
