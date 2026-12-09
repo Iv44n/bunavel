@@ -46,7 +46,8 @@
     "./typeorm": "./src/typeorm.ts",
     "./mongoose": "./src/mongoose.ts",
     "./webhooks": "./src/webhooks.ts",
-    "./webhooks/testing": "./src/webhooks-testing.ts"
+    "./webhooks/testing": "./src/webhooks-testing.ts",
+    "./workflows": "./src/workflows.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -76,6 +77,7 @@
     "@bunavel/testing": "workspace:*",
     "@bunavel/throttler": "workspace:*",
     "@bunavel/typeorm": "workspace:*",
-    "@bunavel/webhooks": "workspace:*"
+    "@bunavel/webhooks": "workspace:*",
+    "@bunavel/workflows": "workspace:*"
   }
 }

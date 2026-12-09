@@ -91,6 +91,7 @@
         "@bunavel/throttler": "workspace:*",
         "@bunavel/typeorm": "workspace:*",
         "@bunavel/webhooks": "workspace:*",
+        "@bunavel/workflows": "workspace:*",
       },
     },
     "packages/cli": {
@@ -527,6 +528,25 @@
         "@bunavel/events",
       ],
     },
+    "packages/workflows": {
+      "name": "@bunavel/workflows",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/events": "workspace:*",
+        "@bunavel/http": "workspace:*",
+        "@bunavel/sql": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/events": "workspace:^",
+        "@bunavel/http": "workspace:^",
+        "@bunavel/sql": "workspace:^",
+      },
+      "optionalPeers": [
+        "@bunavel/events",
+      ],
+    },
   },
   "packages": {
     "@babel/code-frame": ["@babel/code-frame@7.29.17", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.17", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-IdlVpcDeoDATtN2cfmnVk0A4XJKhu7SlpGuSaiOFdko09YC1MD07WokWUSEdw5R2o4o8VObX2LzViQW6VXnzkA=="],
@@ -624,6 +644,8 @@
     "@bunavel/typeorm": ["@bunavel/typeorm@workspace:packages/typeorm"],
 
     "@bunavel/webhooks": ["@bunavel/webhooks@workspace:packages/webhooks"],
+
+    "@bunavel/workflows": ["@bunavel/workflows@workspace:packages/workflows"],
 
     "@electric-sql/pglite": ["@electric-sql/pglite@0.4.3", "", {}, "sha512-ichuWTgtd4mOM1G4SpyGJa5trT03lWbMypDV0fUXUCXg5hiHqVAz/bZyV68NqmkLB7WcYmj1RMJVSp8HV/v/ZQ=="],
 

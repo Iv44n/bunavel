@@ -1,0 +1,27 @@
+{
+  "name": "@bunavel/workflows",
+  "version": "0.0.1",
+  "description": "Durable workflows for bunavel that run inside the app, with state in its own database (Postgres, MySQL or SQLite on Bun.sql): journaled steps with retries and compensation, durable sleeps, signals, child workflows, schedules, concurrency and rate limits, and leased workers.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*",
+    "@bunavel/events": "workspace:*",
+    "@bunavel/http": "workspace:*",
+    "@bunavel/sql": "workspace:*"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^",
+    "@bunavel/events": "workspace:^",
+    "@bunavel/http": "workspace:^",
+    "@bunavel/sql": "workspace:^"
+  },
+  "peerDependenciesMeta": {
+    "@bunavel/events": {
+      "optional": true
+    }
+  }
+}
