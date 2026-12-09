@@ -23,6 +23,7 @@ import {
 import { EventFlushes } from './nats-flush';
 import { DEFAULT_MAX_HELD, type Encoded, HeldQueue, type Pending } from './nats-held';
 import { ownBytes } from '../../wire/codec-io';
+import { markEnvelope, marksEnvelope } from '../../wire/wire-marker';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { markNats, markOf, readReply } from './nats-marker';
 import { encodeOutgoing, toReply } from './nats-packets';
@@ -90,7 +91,7 @@ export class NatsClientTransport implements ClientTransport {
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
     // Serialized first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
-    const message = encodeOutgoing(packet, this.wire.codec);
+    const message = encodeOutgoing(packet, this.wire.codec, marksEnvelope(this.wire));
     const entry: Pending = { handler, id: packet.id, message, sent: false };
     this.pending.set(packet.id, entry);
     this.connection().then(
@@ -125,7 +126,8 @@ export class NatsClientTransport implements ClientTransport {
     if (!to.address || !nc || !this.up) return;
     try {
       const headers = markNats(this.nats!, undefined, markOf(this.wire));
-      nc.publish(to.address, ownBytes(this.wire.codec.encode(packet)), { headers });
+      const control = marksEnvelope(this.wire) ? markEnvelope(packet) : packet;
+      nc.publish(to.address, ownBytes(this.wire.codec.encode(control)), { headers });
     } catch {}
   }
 
@@ -136,7 +138,7 @@ export class NatsClientTransport implements ClientTransport {
    * callers) share one flush.
    */
   async emit(packet: OutgoingEvent): Promise<void> {
-    const message = encodeOutgoing(packet, this.wire.codec);
+    const message = encodeOutgoing(packet, this.wire.codec, marksEnvelope(this.wire));
     const epoch = this.epoch;
     const nc = await this.connection();
     // close() ran while connecting: don't hold it for a reconnect that won't come.
@@ -190,8 +192,9 @@ export class NatsClientTransport implements ClientTransport {
     const id = msg.subject.slice(this.inbox.length + 1);
     const entry = this.pending.get(id);
     if (!entry) return;
-    // The NATS server's "no responders" status (503, no body).
-    if (msg.headers?.code === 503 || msg.data.length === 0) {
+    // The NATS server's "no responders" status (503) has no body: only an empty message can
+    // be one (so other replies' headers aren't parsed for it).
+    if (msg.data.length === 0) {
       this.pending.delete(id);
       return entry.handler.fail(
         new RpcConnectionError(

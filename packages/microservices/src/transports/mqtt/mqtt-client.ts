@@ -22,7 +22,13 @@ import {
 } from './mqtt-package';
 import type { WireOptions } from '../../interfaces/wire-options.interface';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
-import { clientReplyTopic, encodeNative, MQTT_DEFAULT_REPLY_PREFIX, readMqtt } from './mqtt-native';
+import {
+  clientReplyTopic,
+  encodeNative,
+  MQTT_DEFAULT_REPLY_PREFIX,
+  readMqtt,
+  replyId,
+} from './mqtt-native';
 import { encodeRecord } from './mqtt-record';
 import { ReplyTopics } from './mqtt-reply-topics';
 import { assertPublishTopic, replyTopic, toReply } from './mqtt-wire';
@@ -79,7 +85,7 @@ export class MqttClientTransport implements ClientTransport {
   ) {
     this.wire = resolveWire(wire, 'MQTT');
     const prefix = options.replyPrefix ?? MQTT_DEFAULT_REPLY_PREFIX;
-    this.ownReplies = clientReplyTopic(prefix, crypto.randomUUID());
+    this.ownReplies = clientReplyTopic(prefix, replyId());
   }
 
   private get native(): boolean {

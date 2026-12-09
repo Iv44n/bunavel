@@ -114,14 +114,14 @@ export async function hasAckDel(client: RedisClient): Promise<boolean> {
   return major > 8 || (major === 8 && minor >= 2);
 }
 
-/** Acks entry `id` of `key` for `group`, deleting it with XACKDEL where Redis has it. */
+/** Acks entries `ids` of `key` for `group`, deleting them with XACKDEL where Redis has it. */
 export const ackEntry = (
   client: RedisClient,
   ackDel: boolean,
   key: string,
   group: string,
-  id: string,
+  ...ids: string[]
 ): Promise<unknown> =>
   ackDel
-    ? client.send('XACKDEL', [key, group, 'IDS', '1', id])
-    : client.send('XACK', [key, group, id]);
+    ? client.send('XACKDEL', [key, group, 'IDS', String(ids.length), ...ids])
+    : client.send('XACK', [key, group, ...ids]);

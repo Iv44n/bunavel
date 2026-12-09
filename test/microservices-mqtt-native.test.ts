@@ -1,7 +1,8 @@
 /**
  * MQTT on the native wire (TEST_MQTT_URL): each client's replies on a topic of its own, over
  * MQTT 5 (the default) and 3.1.1; clients of the 'nest' wire still answered on
- * `<topic>/reply`; a codec mismatch told at once over MQTT 5; reply topics a server won't use.
+ * `<topic>/reply`; a codec mismatch told at once (by MQTT 5 properties, or JSON's envelope);
+ * reply topics a server won't use.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import mqtt from 'mqtt';
@@ -114,6 +115,17 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
     const began = Date.now();
     await expect(Promise.resolve(other.send(P('echo'), 1))).rejects.toThrow(
       'MQTT: a message encoded as "application/x-tilde"; this side\'s codec "tagged" reads "application/x-tagged"',
+    );
+    expect(Date.now() - began).toBeLessThan(1500);
+  });
+
+  test('a native JSON request to a server with another codec is an error at once', async () => {
+    // JSON goes without MQTT 5 properties: the server refuses it by its envelope marker.
+    await server({ wire: 'native', codec: tagged });
+    const json = client({ wire: 'native' });
+    const began = Date.now();
+    await expect(Promise.resolve(json.send(P('echo'), 1))).rejects.toThrow(
+      'MQTT: a message encoded as "application/json"; this side\'s codec "tagged" reads "application/x-tagged"',
     );
     expect(Date.now() - began).toBeLessThan(1500);
   });

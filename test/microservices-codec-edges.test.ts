@@ -87,14 +87,13 @@ for (const name of ['REDIS'] as const)
 
 describe.skipIf(!RMQ_URL)('a codec over RabbitMQ', () => {
   test("a client fails a request at once on a reply it can't decode", async () => {
-    // The server answers JSON; the client's codec reads nothing.
-    // The server answers marked JSON; the client's codec claims JSON but reads nothing.
-    await start('RMQ', { wire: 'native' });
+    // The server answers marked tilde; the client's codec claims tilde but reads nothing.
+    await start('RMQ', { wire: 'native', codec: tilde });
     const deaf: TextCodec = {
       name: 'deaf',
-      contentType: 'application/json',
+      contentType: tilde.contentType,
       binary: false,
-      encode: (value) => JSON.stringify(value),
+      encode: tilde.encode,
       decode: () => {
         throw new Error('deaf');
       },

@@ -4,20 +4,22 @@ import { FrameError } from './frame-decoder';
  * The native TCP framing. A connection opens with a preamble from each side, `\0BNV` and the
  * wire version, then a hello frame; after that, frames:
  *
- *   u32 big-endian length (of what follows) | u8 kind | payload (codec-encoded)
+ *   kind (one ASCII digit) | payload length in bytes (ASCII decimal) | `:` | payload
  *
  * Lengths count bytes, so frames are cut without decoding text, and a binary codec's payload
- * passes through untouched. The first byte, `\0`, can't start a frame of the 'nest' wire (a
- * decimal length), so a server tells the wires apart on it.
+ * passes through untouched. The header is ASCII so a text payload's frame is a string the
+ * socket encodes as it writes it (no copy of ours). The first byte, `\0`, can't start a frame
+ * of the 'nest' wire (a decimal length), so a server tells the wires apart on it.
  */
 export const PREAMBLE = Uint8Array.of(0x00, 0x42, 0x4e, 0x56, 0x01);
 const MAGIC_LENGTH = 4;
 /** The native wire version, the preamble's last byte. */
 export const NATIVE_VERSION = 1;
-const HEADER = 5;
+/** Longest header: a kind digit, 10 length digits and the `:`. */
+const MAX_HEADER = 12;
+const COLON = 0x3a;
+const ZERO = 0x30;
 const MIN_BUFFER = 4096;
-/** A read buffer larger than this is let go once empty. */
-const KEEP_BUFFER = 1024 * 1024;
 
 export const FrameKind = {
   HELLO: 0,
@@ -52,28 +54,46 @@ export function replyKind(packet: { err?: unknown; isDisposed?: unknown }): Fram
 
 const encoder = new TextEncoder();
 
-/** One frame: its header, then `payload` (text as UTF-8). */
-export function encodeNativeFrame(kind: FrameKind, payload: string | Uint8Array): Uint8Array {
-  const size = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.length;
-  const frame = new Uint8Array(HEADER + size);
-  new DataView(frame.buffer).setUint32(0, size + 1);
-  frame[4] = kind;
-  if (typeof payload === 'string') encoder.encodeInto(payload, frame.subarray(HEADER));
-  else frame.set(payload, HEADER);
+/**
+ * One frame. A text payload makes a string (the socket encodes it as UTF-8 when it writes it);
+ * a binary one, bytes.
+ */
+export function encodeNativeFrame(kind: FrameKind, payload: string): string;
+export function encodeNativeFrame(kind: FrameKind, payload: Uint8Array): Uint8Array;
+export function encodeNativeFrame(
+  kind: FrameKind,
+  payload: string | Uint8Array,
+): string | Uint8Array;
+export function encodeNativeFrame(
+  kind: FrameKind,
+  payload: string | Uint8Array,
+): string | Uint8Array {
+  if (typeof payload === 'string') return `${kind}${Buffer.byteLength(payload)}:${payload}`;
+  const header = encoder.encode(`${kind}${payload.length}:`);
+  const frame = new Uint8Array(header.length + payload.length);
+  frame.set(header);
+  frame.set(payload, header.length);
   return frame;
 }
 
+/** A frame as bytes, whatever its payload (the preamble and hello are sent as bytes). */
+export const frameBytes = (frame: string | Uint8Array): Uint8Array =>
+  typeof frame === 'string' ? encoder.encode(frame) : frame;
+
 /**
  * Reads native frames from a byte stream: the peer's preamble first (once), then frames,
- * handed over as their kind and payload. Handles frames split over reads and several in one
- * read; the reader can stop between frames and resume later (backpressure). A payload is a
+ * handed over as their kind and payload (the bytes it is in, from `start` to `end`: no view
+ * is made per frame). Handles frames split over reads and several in one read; the reader can
+ * stop between frames and resume later (backpressure). A payload is a
  * view into the buffer, valid until the next push().
  */
 export class NativeFrameDecoder {
-  private buffer = new Uint8Array(0);
+  private buffer: Buffer = Buffer.alloc(0);
   private start = 0;
   private end = 0;
   private preambleRead = false;
+  /** `buffer` is the last chunk itself, not a copy of ours. */
+  private borrowed = false;
 
   constructor(private readonly maxLength: number) {}
 
@@ -83,7 +103,10 @@ export class NativeFrameDecoder {
   }
 
   /** Buffer bytes; with `onFrame`, read the whole frames (see read()). Throws FrameError. */
-  push(chunk: Uint8Array, onFrame?: (kind: number, payload: Uint8Array) => boolean | void): void {
+  push(
+    chunk: Uint8Array,
+    onFrame?: (kind: number, bytes: Buffer, start: number, end: number) => boolean | void,
+  ): void {
     this.append(chunk);
     if (onFrame) this.read(onFrame);
   }
@@ -92,20 +115,33 @@ export class NativeFrameDecoder {
    * Hand each whole buffered frame to `onFrame`, until one is incomplete or `onFrame` returns
    * false. Throws FrameError on a bad preamble or an oversized frame.
    */
-  read(onFrame: (kind: number, payload: Uint8Array) => boolean | void): void {
+  read(onFrame: (kind: number, bytes: Buffer, start: number, end: number) => boolean | void): void {
     try {
       if (!this.preambleRead && !this.readPreamble()) return;
-      while (this.end - this.start >= HEADER) {
-        const view = new DataView(this.buffer.buffer, this.buffer.byteOffset + this.start);
-        const length = view.getUint32(0);
-        if (length === 0) throw new FrameError('Frame without a kind');
-        if (length - 1 > this.maxLength)
-          throw new FrameError(`Frame of ${length - 1} bytes exceeds ${this.maxLength}`);
-        if (this.end - this.start < 4 + length) return;
-        const kind = this.buffer[this.start + 4]!;
-        const payload = this.buffer.subarray(this.start + HEADER, this.start + 4 + length);
-        this.start += 4 + length;
-        if (onFrame(kind, payload) === false) return;
+      while (this.end > this.start) {
+        const buffer = this.buffer;
+        const at = this.start;
+        const kind = buffer[at]! - ZERO;
+        if (kind < 0 || kind > 9) throw new FrameError('Corrupted frame header');
+        let length = 0;
+        let i = at + 1;
+        for (; i < this.end && buffer[i] !== COLON; i++) {
+          const digit = buffer[i]! - ZERO;
+          if (digit < 0 || digit > 9 || i - at >= MAX_HEADER)
+            throw new FrameError('Corrupted frame header');
+          length = length * 10 + digit;
+        }
+        if (i >= this.end) {
+          if (i - at >= MAX_HEADER) throw new FrameError('Corrupted frame header');
+          return;
+        }
+        if (i === at + 1) throw new FrameError('Corrupted frame header');
+        if (length > this.maxLength)
+          throw new FrameError(`Frame of ${length} bytes exceeds ${this.maxLength}`);
+        const from = i + 1;
+        if (this.end - from < length) return;
+        this.start = from + length;
+        if (onFrame(kind, buffer, from, from + length) === false) return;
       }
     } catch (error) {
       // Nothing after a bad frame can be trusted.
@@ -132,15 +168,29 @@ export class NativeFrameDecoder {
 
   private append(chunk: Uint8Array): void {
     if (this.start === this.end) {
-      this.start = this.end = 0;
-      // A large frame's room isn't kept once it is read.
-      if (this.buffer.length > KEEP_BUFFER) this.buffer = new Uint8Array(0);
+      // Nothing buffered: frames are read from the chunk itself, not copied. Bun hands each
+      // read a buffer of its own, so it can be kept until the next push().
+      // As a Buffer: payloads read as text through its quicker UTF-8 slice.
+      this.buffer = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      this.borrowed = true;
+      this.start = 0;
+      this.end = chunk.length;
+      return;
+    }
+    if (this.borrowed) {
+      // The rest of a borrowed chunk is copied before another is appended to it.
+      const rest = this.buffer.subarray(this.start, this.end);
+      this.buffer = Buffer.allocUnsafe(Math.max(rest.length + chunk.length, MIN_BUFFER));
+      this.buffer.set(rest);
+      this.borrowed = false;
+      this.start = 0;
+      this.end = rest.length;
     }
     if (this.end + chunk.length > this.buffer.length) {
       const used = this.end - this.start;
       const need = used + chunk.length;
       if (need > this.buffer.length) {
-        const next = new Uint8Array(Math.max(need, this.buffer.length * 2, MIN_BUFFER));
+        const next = Buffer.allocUnsafe(Math.max(need, this.buffer.length * 2, MIN_BUFFER));
         next.set(this.buffer.subarray(this.start, this.end));
         this.buffer = next;
       } else this.buffer.copyWithin(0, this.start, this.end);

@@ -4,7 +4,8 @@ import type { NatsHeaders } from '../transports/nats/nats-connection';
 export class NatsContext {
   constructor(
     private readonly subject: string,
-    private readonly headers: NatsHeaders | undefined,
+    /** The headers, or a function that reads them (parsed only when asked for). */
+    private readonly headers: NatsHeaders | undefined | (() => NatsHeaders | undefined),
     private readonly pattern: string,
   ) {}
 
@@ -15,7 +16,7 @@ export class NatsContext {
 
   /** The message's headers (nats.js' `MsgHdrs`: `get(key)`), or undefined when it has none. */
   getHeaders(): NatsHeaders | undefined {
-    return this.headers;
+    return typeof this.headers === 'function' ? this.headers() : this.headers;
   }
 
   /** The pattern of the handler it was routed to. */

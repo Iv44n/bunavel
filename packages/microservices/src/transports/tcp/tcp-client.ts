@@ -73,13 +73,13 @@ export class TcpClientTransport implements ClientTransport {
     const frame = encodeOutgoing(this.wire, packet);
     this.routes.set(packet.id, handler);
     if (this.conn) {
-      writeOutgoing(this.conn.writer, frame);
+      writeOutgoing(this.conn.writer, this.wire, frame);
       return;
     }
     this.connection().then(
       (conn) => {
         // Not timed out or cancelled while connecting.
-        if (this.routes.has(packet.id)) writeOutgoing(conn.writer, frame);
+        if (this.routes.has(packet.id)) writeOutgoing(conn.writer, this.wire, frame);
       },
       (error: unknown) => {
         if (this.routes.delete(packet.id)) handler.fail(error as Error);
@@ -95,7 +95,7 @@ export class TcpClientTransport implements ClientTransport {
   control(packet: ControlPacket): void {
     // Best effort, like the rest of pacing: a codec that throws leaves the stream as it is.
     try {
-      if (this.conn) writeOutgoing(this.conn.writer, encodeOutgoing(this.wire, packet));
+      if (this.conn) writeOutgoing(this.conn.writer, this.wire, encodeOutgoing(this.wire, packet));
     } catch {}
   }
 
@@ -103,7 +103,7 @@ export class TcpClientTransport implements ClientTransport {
   async emit(packet: OutgoingEvent): Promise<void> {
     const frame = encodeOutgoing(this.wire, packet);
     const conn = await this.connection();
-    if (!writeOutgoing(conn.writer, frame))
+    if (!writeOutgoing(conn.writer, this.wire, frame))
       throw new RpcConnectionError('Connection closed before the event was sent');
     try {
       await conn.writer.flushed();

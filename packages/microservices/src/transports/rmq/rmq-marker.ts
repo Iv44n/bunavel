@@ -3,7 +3,14 @@ import { codecLabel, decodeOrText } from '../../wire/codec-io';
 import { jsonCodec } from '../../wire/json-codec';
 import type { ResolvedWire } from '../../wire/resolve-wire';
 import type { AmqpMessage, PublishOptions } from './rmq-package';
-import { readMarker, WIRE_HEADER, WIRE_VERSION, type Reading } from '../../wire/wire-marker';
+import {
+  headerMarkOf,
+  readMarker,
+  WIRE_HEADER,
+  WIRE_VERSION,
+  type Readable,
+  type Reading,
+} from '../../wire/wire-marker';
 
 const NEST: Reading = { kind: 'nest', codec: jsonCodec };
 
@@ -23,9 +30,18 @@ export function rmqReading(wire: ResolvedWire, properties: MarkedProperties | un
   return readMarker(properties?.headers?.[WIRE_HEADER], properties?.contentType, wire.codec, 'RMQ');
 }
 
-/** The codec to mark a message of `wire` with: its own on the native wire, none on 'nest'. */
-export const markOf = (wire: ResolvedWire): Codec | undefined =>
-  wire.wire === 'native' ? wire.codec : undefined;
+/**
+ * The codec to mark a message of `wire` with in its properties: on the native wire with a
+ * codec other than JSON (with JSON the envelope carries the marker), none on 'nest'.
+ */
+export const markOf = (wire: ResolvedWire): Codec | undefined => headerMarkOf(wire);
+
+/**
+ * The codec to mark a reply with, read as its request was: a native one's, unless JSON (a
+ * client of either wire reads JSON unmarked).
+ */
+export const replyMarkOf = (reading: Readable): Codec | undefined =>
+  reading.kind === 'native' && reading.codec !== jsonCodec ? reading.codec : undefined;
 
 /**
  * Publish options with the native marker of `codec`: the `bv-wire` header (over `headers`)

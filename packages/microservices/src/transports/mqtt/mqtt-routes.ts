@@ -18,7 +18,8 @@ export const COPY_WINDOW = 1000;
  * (ids are only unique per client, so only then, and only briefly). A copy the broker
  * sends again after a lost connection (its dup flag set) counts apart from the first
  * ones. The copies of an event can't be told apart from events published twice, so each
- * copy is handled.
+ * copy is handled. Routes that can't overlap (no wildcards, no topic twice) need neither:
+ * they go without identifiers, which cost every message an MQTT 5 property to parse.
  */
 export class MqttRoutes {
   private readonly exact: Set<string>;
@@ -32,7 +33,12 @@ export class MqttRoutes {
   ) {
     this.exact = new Set(routes);
     routes.forEach((route, i) => this.ids.set(route, i + 1));
+    const topics = routes.map(stripShared);
+    this.overlap = new Set(topics).size < topics.length || topics.some((t) => /[+#]/.test(t));
   }
+
+  /** Whether one topic may match more than one of the routes (each then sends a copy). */
+  readonly overlap: boolean;
 
   /** The subscription identifier of a route (1-based). */
   idOf(route: string): number {
@@ -63,7 +69,7 @@ export class MqttRoutes {
     const want = this.ids.get(route);
     if (raw !== undefined && want !== undefined)
       return (Array.isArray(raw) ? raw : [raw]).includes(want);
-    if (id === undefined) return true;
+    if (id === undefined || !this.overlap) return true;
     // Copies only come for a topic more than one of the subscriptions matches.
     let matching = 0;
     for (const r of this.routes) if (matchTopic(stripShared(r), packet.topic)) matching++;

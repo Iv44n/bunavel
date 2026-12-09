@@ -27,7 +27,7 @@ import {
 import { codecLabel, decodeBytes, ownBytes } from '../../wire/codec-io';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { jsonCodec } from '../../wire/json-codec';
-import type { Readable } from '../../wire/wire-marker';
+import { readEnvelope, type Readable } from '../../wire/wire-marker';
 import { nativePeer } from '../../server/stream-flows';
 import { FlushPacer } from './nats-flush';
 import { markNats, natsReading } from './nats-marker';
@@ -111,11 +111,11 @@ export class NatsServerTransport implements ServerTransport {
               `NATS: no control subject, streamed replies are not paced: ${error.message}`,
             );
           }
-          const reading = natsReading(this.wire, msg.headers);
+          const reading = natsReading(this.wire, msg);
           if (reading.kind === 'refused') return;
           try {
             const control = decodeBytes(reading.codec, msg.data);
-            const peer = this.peerOf(reading);
+            const peer = this.peerOf(readEnvelope(this.wire, reading, control));
             dispatcher.dispatch(control, () => ({}), noReply, undefined, undefined, peer);
           } catch {}
         },
@@ -154,7 +154,7 @@ export class NatsServerTransport implements ServerTransport {
     msg: NatsMsg,
   ): void {
     if (error) return this.logger.error(`NATS: the subscription to "${route}" failed`, error);
-    const reading = natsReading(this.wire, msg.headers);
+    const reading = natsReading(this.wire, msg);
     if (reading.kind === 'refused') return this.refuse(msg, reading.reason);
     let value: unknown;
     try {
@@ -164,6 +164,7 @@ export class NatsServerTransport implements ServerTransport {
         `NATS: dropped a message that is not ${codecLabel(reading.codec)} on "${msg.subject}"`,
       );
     }
+    const read = readEnvelope(this.wire, reading, value);
     // A reply packet published on a subject a handler listens to.
     if (isNestReply(value)) return;
     let packet = toRequest(value, route);
@@ -182,15 +183,15 @@ export class NatsServerTransport implements ServerTransport {
     }
     const reply =
       msg.reply && packet.id !== undefined
-        ? (out: WritePacket) => this.respond(msg, out, reading)
+        ? (out: WritePacket) => this.respond(msg, out, read)
         : noReply;
     dispatcher.dispatch(
       packet,
-      (pattern) => new NatsContext(msg.subject, msg.headers, pattern),
+      (pattern) => new NatsContext(msg.subject, () => msg.headers, pattern),
       reply,
       undefined,
       undefined,
-      this.peerOf(reading),
+      this.peerOf(read),
     );
   }
 
@@ -223,7 +224,9 @@ export class NatsServerTransport implements ServerTransport {
       serializeReply(record ? { ...out, response: record.data } : out, reading.codec),
     );
     const own = record && this.nats ? toNatsHeaders(this.nats, record.headers) : undefined;
-    const marked = reading.kind === 'native' ? reading.codec : undefined;
+    // JSON needs no marker on a reply: a client of either wire reads it.
+    const marked =
+      reading.kind === 'native' && reading.codec !== jsonCodec ? reading.codec : undefined;
     const headers = this.nats ? markNats(this.nats, own, marked) : own;
     const nc = this.nc;
     if (!nc || nc.isClosed()) throw new ReplyClosedError();

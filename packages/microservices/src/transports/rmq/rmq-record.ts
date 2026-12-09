@@ -1,5 +1,6 @@
 import type { Codec } from '../../interfaces/codec.interface';
 import type { OutgoingEvent, OutgoingRequest } from '../../interfaces/transport.interface';
+import { markEnvelope } from '../../wire/wire-marker';
 import { toBuffer } from '../../wire/codec-io';
 
 /**
@@ -53,8 +54,15 @@ export interface Encoded {
   options: Record<string, unknown> | undefined;
 }
 
-/** The packet encoded as the message body, an RmqRecord's options apart. */
-export function encodeOutgoing(packet: OutgoingRequest | OutgoingEvent, codec: Codec): Encoded {
+/**
+ * The packet encoded as the message body, an RmqRecord's options apart; `marked`: with the
+ * envelope marker (the native wire with JSON).
+ */
+export function encodeOutgoing(
+  packet: OutgoingRequest | OutgoingEvent,
+  codec: Codec,
+  marked = false,
+): Encoded {
   const { packet: body, options } = unwrapRecord(packet, 'data');
-  return { content: toBuffer(codec.encode(body)), options };
+  return { content: toBuffer(codec.encode(marked ? markEnvelope(body) : body)), options };
 }

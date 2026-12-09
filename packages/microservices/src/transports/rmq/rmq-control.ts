@@ -5,6 +5,7 @@ import { nativePeer } from '../../server/stream-flows';
 import { decodeBytes, toBuffer } from '../../wire/codec-io';
 import type { ResolvedWire } from '../../wire/resolve-wire';
 import { markOf, markRmq, rmqReading } from './rmq-marker';
+import { markEnvelope, marksEnvelope, readEnvelope } from '../../wire/wire-marker';
 import type { ChannelWrapper, ConnectionManager } from './rmq-package';
 
 const noReply: ReplyFn = () => {};
@@ -54,13 +55,14 @@ export class RmqControlQueue {
             if (reading.kind === 'refused') return;
             try {
               const control = decodeBytes(reading.codec, message.content);
+              const read = readEnvelope(this.wire, reading, control);
               this.dispatcher.dispatch(
                 control,
                 () => ({}),
                 noReply,
                 undefined,
                 undefined,
-                reading.kind === 'native' ? this.native : this.peer,
+                read.kind === 'native' ? this.native : this.peer,
               );
             } catch {}
           },
@@ -93,7 +95,9 @@ export function sendControl(
 ): void {
   if (!channel || !address) return;
   try {
-    const content = toBuffer(wire.codec.encode(packet));
+    const content = toBuffer(
+      wire.codec.encode(marksEnvelope(wire) ? markEnvelope(packet) : packet),
+    );
     const options = markRmq({}, markOf(wire));
     Promise.resolve(channel.sendToQueue(address, content, options)).catch(() => {});
   } catch {}

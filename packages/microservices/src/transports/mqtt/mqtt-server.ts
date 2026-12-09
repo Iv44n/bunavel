@@ -136,8 +136,8 @@ export class MqttServerTransport implements ServerTransport {
 
   /**
    * Subscribes to every route with `subscribeOptions`, or with the QoS its handlers declared
-   * (`extras: { qos }`). Over MQTT 5 each route has a subscription identifier of its own
-   * (see MqttRoutes), so each is a SUBSCRIBE of its own.
+   * (`extras: { qos }`). Over MQTT 5, when routes may overlap, each has a subscription
+   * identifier of its own (see MqttRoutes), so each is a SUBSCRIBE of its own.
    */
   private async subscribe(
     client: MqttClient,
@@ -148,7 +148,8 @@ export class MqttServerTransport implements ServerTransport {
     // A broker may not support subscription identifiers (CONNACK says so): copies are then
     // told apart as over MQTT 3.1.1.
     const available = client.connackPacket?.properties?.subscriptionIdentifiersAvailable;
-    const v5 = this.options.protocolVersion === 5 && available !== false && available !== 0;
+    const v5 =
+      table.overlap && this.options.protocolVersion === 5 && available !== false && available !== 0;
     const groups = new Map<string, { topics: string[]; options: Record<string, unknown> }>();
     for (const route of table.routes) {
       const qos = dispatcher.extrasOf?.(route)?.qos;
@@ -243,12 +244,13 @@ export class MqttServerTransport implements ServerTransport {
     const native = reading.kind === 'native';
     let encoded: ReturnType<typeof encodeRecord>;
     try {
-      const packet = native ? nativeEnvelope({ ...out }) : (out as Record<string, unknown>);
+      const packet = native ? nativeEnvelope(out) : (out as Record<string, unknown>);
       encoded = encodeRecord(packet, 'response', undefined, reading.codec);
     } catch (error) {
       throw new ReplySerializationError(error);
     }
-    if (native && this.v5)
+    // JSON goes without MQTT 5 properties (see mqtt-native).
+    if (native && this.v5 && reading.codec !== jsonCodec)
       encoded.options = nativeProperties(encoded.options, reading.codec, { correlationData });
     const client = this.client;
     if (!client || client.disconnecting) throw new ReplyClosedError();

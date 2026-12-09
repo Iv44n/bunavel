@@ -10,6 +10,7 @@ import { createClient, FrameError, type ClientOptions } from 'bunavel/microservi
 import {
   encodeNativeFrame,
   FrameKind,
+  frameBytes,
   NativeFrameDecoder,
   PREAMBLE,
 } from '../packages/microservices/src/transports/tcp/native-frames';
@@ -51,8 +52,8 @@ const encoder = new TextEncoder();
 function stream(): Uint8Array {
   const parts = [
     PREAMBLE,
-    encodeNativeFrame(FrameKind.HELLO, '{"codec":"application/json"}'),
-    encodeNativeFrame(FrameKind.REQUEST, '{"pattern":"é😀","data":"ü"}'),
+    frameBytes(encodeNativeFrame(FrameKind.HELLO, '{"codec":"application/json"}')),
+    frameBytes(encodeNativeFrame(FrameKind.REQUEST, '{"pattern":"é😀","data":"ü"}')),
   ];
   return Buffer.concat(parts);
 }
@@ -61,8 +62,8 @@ const decodeAll = (chunks: Uint8Array[], max = 1024) => {
   const decoder = new NativeFrameDecoder(max);
   const out: Array<[number, string]> = [];
   for (const chunk of chunks)
-    decoder.push(chunk, (kind, payload) => {
-      out.push([kind, new TextDecoder().decode(payload)]);
+    decoder.push(chunk, (kind, bytes, from, to) => {
+      out.push([kind, bytes.toString('utf8', from, to)]);
     });
   return { out, buffered: decoder.hasBuffered };
 };
@@ -82,7 +83,7 @@ describe('native frames', () => {
   });
 
   test('a frame longer than the limit, in bytes, is refused before it is buffered', () => {
-    const big = encodeNativeFrame(FrameKind.REQUEST, 'é'.repeat(60)); // 120 bytes, 60 chars
+    const big = frameBytes(encodeNativeFrame(FrameKind.REQUEST, 'é'.repeat(60))); // 120 bytes, 60 chars
     const decoder = new NativeFrameDecoder(100);
     expect(() => decoder.push(Buffer.concat([PREAMBLE, big.subarray(0, 6)]), () => {})).toThrow(
       new FrameError('Frame of 120 bytes exceeds 100'),

@@ -13,8 +13,8 @@ import { WireOptionsError } from '../../../wire/wire-options.error';
 import { openRedis, type RedisConnection, type Resolve } from '../redis-connection';
 import { nativePeer } from '../../../server/stream-flows';
 import { StreamsReclaimer } from './streams-reclaim';
+import { StreamAcks } from './streams-acks';
 import {
-  ackEntry,
   controlChannelOf,
   fieldsOf,
   hasAckDel,
@@ -52,6 +52,8 @@ export class RedisStreamsServerTransport implements ServerTransport {
   private wakeReader: (() => void) | undefined;
   /** Redis has XACKDEL (8.2+): acks delete handled entries. */
   private ackDel = false;
+  /** Acks handled entries, in batches. */
+  private readonly acks: StreamAcks;
   /** Where its clients send ControlPackets (its control channel), and the peer it makes. */
   private readonly control = { controlAddress: '' };
   private readonly peer = nativePeer(this.control);
@@ -73,6 +75,11 @@ export class RedisStreamsServerTransport implements ServerTransport {
         "REDIS: `streams` and `wildcards` don't go together: wildcards are pub/sub globs",
       );
     this.config = streamsConfig(options.streams);
+    this.acks = new StreamAcks(
+      () => this.connection?.client,
+      this.config.group,
+      () => this.ackDel,
+    );
   }
 
   async listen(dispatcher: MessageDispatcher, routes: readonly string[]): Promise<void> {
@@ -221,8 +228,7 @@ export class RedisStreamsServerTransport implements ServerTransport {
     entryId: string,
     fields: Record<string, string>,
   ): void {
-    const client = this.connection?.client;
-    const ack = () => client && ackEntry(client, this.ackDel, key, this.config.group, entryId);
+    const ack = () => this.acks.ack(key, entryId);
     const drop = (why: string) => {
       this.logger.warn(`REDIS: dropped entry ${entryId} of "${key}": ${why}`);
       void ack()?.catch(() => {});

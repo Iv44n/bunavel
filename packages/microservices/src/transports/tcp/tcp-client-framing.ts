@@ -36,14 +36,14 @@ export class ClientFraming {
   /** Reads what arrived, handing each reply to `onReply`. Throws FrameError. */
   push(chunk: Uint8Array, onReply: (message: unknown) => void): void {
     if (this.nest) return this.nest.push(chunk, onReply);
-    this.native!.push(chunk, (kind, payload) => {
+    this.native!.push(chunk, (kind, bytes, start, end) => {
       if (!this.greeted) {
         this.greeted = true;
-        this.onHello(readHello(kind, payload).error);
+        this.onHello(readHello(kind, bytes.subarray(start, end)).error);
         return;
       }
       if (!takes('client', kind)) throw new FrameError(`Unexpected frame kind ${kind}`);
-      onReply(decodePayload(this.wire.codec, payload));
+      onReply(decodePayload(this.wire.codec, bytes, start, end));
     });
   }
 }
@@ -58,6 +58,9 @@ export function encodeOutgoing(wire: ResolvedWire, packet: Outgoing): string | U
   return encodeNativeFrame(clientKind(packet), wire.codec.encode(packet));
 }
 
-/** Writes what encodeOutgoing() made; false when the writer is closed. */
-export const writeOutgoing = (writer: SocketWriter, encoded: string | Uint8Array): boolean =>
-  typeof encoded === 'string' ? writer.writeFrame(encoded) : writer.write(encoded);
+/** Writes what encodeOutgoing() made for `wire`; false when the writer is closed. */
+export const writeOutgoing = (
+  writer: SocketWriter,
+  wire: ResolvedWire,
+  encoded: string | Uint8Array,
+): boolean => (wire.wire === 'nest' ? writer.writeFrame(encoded as string) : writer.write(encoded));

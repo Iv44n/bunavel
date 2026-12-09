@@ -3,8 +3,10 @@ import { RpcConnectionError } from '../../exceptions/client.errors';
 import { withTimeout } from '../../utils/with-timeout';
 import { codecLabel, decodeBytes } from '../../wire/codec-io';
 import { jsonCodec } from '../../wire/json-codec';
+
+const BOM = 0xfeff;
 import { FrameError } from './frame-decoder';
-import { encodeNativeFrame, FrameKind, PREAMBLE } from './native-frames';
+import { encodeNativeFrame, FrameKind, frameBytes, PREAMBLE } from './native-frames';
 
 /**
  * The hello each side sends after its preamble, as JSON: the client names its codec (by
@@ -17,7 +19,7 @@ export interface Hello {
 
 /** The preamble, then a hello frame: what each side of a native connection sends first. */
 export function opening(hello: Hello): Uint8Array {
-  const frame = encodeNativeFrame(FrameKind.HELLO, JSON.stringify(hello));
+  const frame = frameBytes(encodeNativeFrame(FrameKind.HELLO, JSON.stringify(hello)));
   const out = new Uint8Array(PREAMBLE.length + frame.length);
   out.set(PREAMBLE);
   out.set(frame, PREAMBLE.length);
@@ -47,9 +49,12 @@ export function refuseHello(hello: Hello, codec: Codec): string | undefined {
  * A frame's payload decoded with `codec` (a binary codec gets bytes of its own: the payload
  * is a view into the reader's buffer). Throws FrameError on one it can't decode.
  */
-export function decodePayload(codec: Codec, payload: Uint8Array): unknown {
+export function decodePayload(codec: Codec, bytes: Buffer, start: number, end: number): unknown {
   try {
-    return decodeBytes(codec, codec.binary ? payload.slice() : payload);
+    // Text straight out of the read buffer, without a view per frame.
+    if (codec.binary) return codec.decode(bytes.slice(start, end));
+    const text = bytes.toString('utf8', start, end);
+    return codec.decode(codec === jsonCodec && text.charCodeAt(0) === BOM ? text.slice(1) : text);
   } catch {
     throw new FrameError(`Invalid ${codecLabel(codec).replaceAll('"', '')} in frame`);
   }

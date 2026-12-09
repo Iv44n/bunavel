@@ -1,6 +1,6 @@
 /**
- * The native wire's marker on NATS and RabbitMQ: the `bv-wire` header and the codec's content
- * type on what a native side sends; a native server answering clients of either wire, each in
+ * The native wire's marker on NATS and RabbitMQ: with JSON a `bv` key in the envelope, with
+ * another codec the `bv-wire` header and the codec's content type on what a native side sends; a native server answering clients of either wire, each in
  * its own format; and a message of another version or codec refused with an error, not misread.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -59,9 +59,16 @@ for (const { name, enabled } of brokers)
       return proxy;
     }
 
-    test('a native client marks what it sends', async () => {
+    test('a native client with a codec of its own marks what it sends in headers', async () => {
+      const client = await pair({ wire: 'native', codec: tilde }, { wire: 'native', codec: tilde });
+      expect(await client.send(P('marker'), 1)).toEqual({ wire: '1', type: tilde.contentType });
+    });
+
+    test('a native client with JSON marks the envelope, not headers', async () => {
       const client = await pair({ wire: 'native' }, { wire: 'native' });
-      expect(await client.send(P('marker'), 1)).toEqual({ wire: '1', type: 'application/json' });
+      expect(await client.send(P('marker'), 1)).toEqual({ wire: null, type: null });
+      // Taken off before the handler: the packet is as a client on the nest wire sends it.
+      expect(await client.send(P('echo'), { a: 1 })).toEqual({ echoed: { a: 1 } });
     });
 
     test('a client on the nest wire does not', async () => {

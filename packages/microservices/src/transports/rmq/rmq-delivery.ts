@@ -14,7 +14,8 @@ import { codecLabel, decodeOrText, toBuffer } from '../../wire/codec-io';
 import { jsonCodec } from '../../wire/json-codec';
 import type { ResolvedWire } from '../../wire/resolve-wire';
 import type { Readable } from '../../wire/wire-marker';
-import { markRmq, rmqReading } from './rmq-marker';
+import { markRmq, replyMarkOf, rmqReading } from './rmq-marker';
+import { readEnvelope } from '../../wire/wire-marker';
 
 const NEST: Readable = { kind: 'nest', codec: jsonCodec };
 import type { AmqpChannel, AmqpMessage, PublishOptions } from './rmq-package';
@@ -82,16 +83,17 @@ export class RmqDeliveryHandler {
     const { content, properties, fields } = message;
     if (content.length > maxMessageSizeOf(this.options))
       return this.skipOversized(message, channel);
-    const reading = rmqReading(this.wire, properties);
-    if (reading.kind === 'refused') return this.refuse(message, channel, reading.reason);
+    const found = rmqReading(this.wire, properties);
+    if (found.kind === 'refused') return this.refuse(message, channel, found.reason);
     let raw: unknown;
     try {
-      raw = decodeOrText(reading.codec, content);
+      raw = decodeOrText(found.codec, content);
     } catch {
-      this.logger.warn(`RMQ: dropped a message that is not ${codecLabel(reading.codec)}`);
+      this.logger.warn(`RMQ: dropped a message that is not ${codecLabel(found.codec)}`);
       if (!this.noAck) this.nack(message, channel);
       return;
     }
+    const reading = readEnvelope(this.wire, found, raw);
     const wirePattern = (raw as { pattern?: unknown } | null)?.pattern;
     const pattern = typeof wirePattern === 'string' ? wirePattern : JSON.stringify(wirePattern);
     // As the server routes it (a string with a handler of its own, '1e3', is that route).
@@ -163,7 +165,7 @@ export class RmqDeliveryHandler {
     const { packet, options } = unwrapRecord(out, 'response');
     // Serialized synchronously: a reply JSON can't hold throws before anything is sent.
     const content = toBuffer(serializeReply(packet, reading.codec));
-    const marked = reading.kind === 'native' ? reading.codec : undefined;
+    const marked = replyMarkOf(reading);
     const publishOptions = markRmq(
       { ...options, correlationId: correlationId as string | undefined },
       marked,

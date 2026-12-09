@@ -53,10 +53,10 @@ export class ServerFraming {
   read(onMessage: (message: unknown) => boolean | void): void {
     if (this.refused) return;
     if (this.nest) return this.nest.read(onMessage);
-    this.native?.read((kind, payload) => {
-      if (!this.greeted) return this.greet(kind, payload);
+    this.native?.read((kind, bytes, start, end) => {
+      if (!this.greeted) return this.greet(kind, bytes.subarray(start, end));
       if (!takes('server', kind)) throw new FrameError(`Unexpected frame kind ${kind}`);
-      return onMessage(decodePayload(this.wire.codec, payload));
+      return onMessage(decodePayload(this.wire.codec, bytes, start, end));
     });
   }
 

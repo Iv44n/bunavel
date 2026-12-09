@@ -7,6 +7,7 @@ import { WireOptionsError } from './wire-options.error';
 // codec of its own gets every byte of the text.
 const stripsBom = new TextDecoder();
 const keepsBom = new TextDecoder('utf-8', { ignoreBOM: true });
+const BOM = 0xfeff;
 
 /**
  * The codec of a transport that carries text only (Redis pub/sub): a binary one
@@ -65,5 +66,10 @@ export const codecLabel = (codec: Codec): string =>
 /** Decodes a message body that arrived as bytes: as they are for a binary codec, else as UTF-8. */
 export function decodeBytes(codec: Codec, bytes: Uint8Array): unknown {
   if (codec.binary) return codec.decode(bytes);
+  // A Buffer's own UTF-8 slice is the quicker read (it keeps a BOM, taken off below for JSON).
+  if (Buffer.isBuffer(bytes)) {
+    const text = bytes.toString();
+    return codec.decode(codec === jsonCodec && text.charCodeAt(0) === BOM ? text.slice(1) : text);
+  }
   return codec.decode((codec === jsonCodec ? stripsBom : keepsBom).decode(bytes));
 }

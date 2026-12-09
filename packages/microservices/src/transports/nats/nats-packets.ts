@@ -3,13 +3,22 @@ import type { WritePacket } from '../../interfaces/packet.interface';
 import type { OutgoingEvent, OutgoingRequest } from '../../interfaces/transport.interface';
 import type { Encoded } from './nats-held';
 import { ownBytes } from '../../wire/codec-io';
+import { markEnvelope } from '../../wire/wire-marker';
 import { NatsRecord } from './nats-record';
 
-/** The packet encoded, a NatsRecord's headers apart (they travel as NATS headers). */
-export function encodeOutgoing(packet: OutgoingRequest | OutgoingEvent, codec: Codec): Encoded {
+/**
+ * The packet encoded, a NatsRecord's headers apart (they travel as NATS headers); `marked`:
+ * with the envelope marker (the native wire with JSON).
+ */
+export function encodeOutgoing(
+  packet: OutgoingRequest | OutgoingEvent,
+  codec: Codec,
+  marked = false,
+): Encoded {
   const record = packet.data instanceof NatsRecord ? packet.data : undefined;
+  const out = record ? { ...packet, data: record.data } : packet;
   // Bytes are copied: a request may wait in the held queue while disconnected.
-  const body = ownBytes(codec.encode(record ? { ...packet, data: record.data } : packet));
+  const body = ownBytes(codec.encode(marked ? markEnvelope(out) : out));
   return { pattern: packet.pattern, body, headers: record?.headers };
 }
 

@@ -37,6 +37,7 @@ import {
   publishFailure,
 } from './rmq-publish-options';
 import { encodeOutgoing as encode, type Encoded } from './rmq-record';
+import { marksEnvelope } from '../../wire/wire-marker';
 import { RMQ_DEFAULT_NOACK, RMQ_DEFAULT_PERSISTENT, RMQ_REPLY_QUEUE } from './rmq.constants';
 
 /**
@@ -89,7 +90,7 @@ export class RmqClientTransport implements ClientTransport {
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
     // Serialized first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
-    const encoded = encode(packet, this.wire.codec);
+    const encoded = encode(packet, this.wire.codec, marksEnvelope(this.wire));
     const route = { handler, sent: false };
     this.routes.set(packet.id, route);
     this.publishRequest(packet, encoded)
@@ -110,7 +111,7 @@ export class RmqClientTransport implements ClientTransport {
   }
 
   async emit(packet: OutgoingEvent): Promise<void> {
-    const { content, options } = encode(packet, this.wire.codec);
+    const { content, options } = encode(packet, this.wire.codec, marksEnvelope(this.wire));
     await this.connect();
     try {
       await this.publish(

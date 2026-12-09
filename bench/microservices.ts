@@ -8,7 +8,16 @@
  *
  * TCP always runs; the brokers run when their URLs are set: BENCH_REDIS_URL, BENCH_NATS_URL,
  * BENCH_RMQ_URL, BENCH_KAFKA_BROKERS, BENCH_MQTT_URL (the TEST_* variables work too).
- * BENCH_ROUNDS (default 3) and BENCH_SECONDS (per measurement, default 3) set the length.
+ * BENCH_ROUNDS (default 3) and BENCH_SECONDS (per measurement, default 3) set the length;
+ * BENCH_ONLY (`TCP,NATS`...) runs only those transports; BENCH_PAD adds that many bytes to the
+ * payload.
+ *
+ * Brokers in Docker Desktop are reached through its port forwarder, which on macOS loses up to
+ * half the rate at some message sizes (and nothing a few bytes away), whatever the
+ * wire. For numbers that compare wires, run the bench in a container on the brokers' network:
+ *
+ *   docker run --rm --network <net> -v "$PWD":/app -w /app -e BENCH_MQTT_URL=mqtt://<broker>:1883 \
+ *     oven/bun bun bench/microservices.ts
  */
 import { Bunavel, Controller, Module } from 'bunavel';
 import {
@@ -25,7 +34,14 @@ const SECONDS = Number(process.env.BENCH_SECONDS ?? 3);
 const CONCURRENCY = [1, 64];
 const run = crypto.randomUUID().slice(0, 8);
 const PATTERN = `bench.${run}.echo`;
-const PAYLOAD = { id: 42, name: 'Ada Lovelace', tags: ['math', 'engines'], active: true };
+const PAD = Number(process.env.BENCH_PAD ?? 0);
+const PAYLOAD = {
+  id: 42,
+  name: 'Ada Lovelace',
+  tags: ['math', 'engines'],
+  active: true,
+  ...(PAD > 0 ? { pad: 'x'.repeat(PAD) } : {}),
+};
 
 @Controller()
 class Echo {
@@ -158,7 +174,8 @@ const median = (values: number[]) =>
 console.log(
   `rounds ${ROUNDS}, ${SECONDS}s per measurement, payload ${JSON.stringify(PAYLOAD).length} bytes\n`,
 );
-for (const bench of benches()) {
+const only = process.env.BENCH_ONLY?.split(',');
+for (const bench of benches().filter((b) => !only || only.includes(b.transport))) {
   const samples = new Map<string, Array<Awaited<ReturnType<typeof once>>>>();
   for (let round = 0; round < ROUNDS; round++) {
     // Alternate which variant goes first.
