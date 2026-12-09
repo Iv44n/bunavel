@@ -12,7 +12,10 @@ import { CREDIT_HEADER } from './kafka-marker';
 import type { KafkaParser } from './kafka-parser';
 import type { PlatformaticConsumer, PlatformaticProducer } from './kafka-package';
 import { retryDelay, type Delivery, type RecordOutcome } from './kafka-partitions';
+import type { ReplyWindow } from './kafka-reply-window';
 import { replyRecord, toProduced } from './kafka-serializer';
+
+type ProducedMessage = ReturnType<typeof toProduced>;
 
 export interface RecordHandlerDeps {
   dispatcher: MessageDispatcher;
@@ -32,6 +35,10 @@ export interface RecordHandlerDeps {
   controlPeer?: () => StreamPeer | undefined;
   /** Commits a record, tracked so close() waits for it. */
   commit(delivery: Delivery): Promise<void>;
+  /** Replies on their way and commits in offset order (see ReplyWindow). */
+  window: ReplyWindow;
+  /** `run.repliesInFlight`: 1, each record waits for its reply to land. */
+  repliesInFlight: number;
 }
 
 const heartbeat = async () => {};
@@ -41,8 +48,10 @@ const heartbeat = async () => {};
  * done:
  * - a record with `kafka_correlationId` and `kafka_replyTopic`, on a topic with a
  *   @MessagePattern handler, is a request: what the handler returns (an error included) is
- *   published to the reply topic, and the record is committed. If publishing a reply fails,
- *   it isn't committed and runs again;
+ *   published to the reply topic, and the record is committed. With `run.repliesInFlight`
+ *   above 1 (the default), the partition's next record doesn't wait for the reply to land,
+ *   and a reply that fails is published again (see ReplyWindow); with 1, it waits, and a
+ *   record whose reply fails isn't committed and runs again;
  * - anything else is an event: committed once its handlers succeed; one that fails (or is
  *   refused by a guard or a schema) runs again after a backoff;
  * - a request whose handler throws a KafkaRetriableException before its first reply value
@@ -89,13 +98,26 @@ export class KafkaRecordHandler {
     let replied = false;
     let heldBack: WritePacket | undefined;
     let replyFailed = false;
+    let landing: (() => Promise<unknown>) | undefined;
     const reply = (packet: WritePacket): Promise<unknown> | void => {
       // Retriable before any value: no reply; the next run answers.
       if (!replied && packet.err && isRetriableError(packet.err)) {
         heldBack = packet;
         return;
       }
+      const first = !replied;
       replied = true;
+      if (first && packet.isDisposed && this.deps.repliesInFlight > 1) {
+        // The whole reply: published without the partition waiting for it (see ReplyWindow).
+        let produced: ProducedMessage;
+        try {
+          produced = this.encode(packet, replyTopic!, correlationId!, replyPartition, codec);
+        } catch (error) {
+          return Promise.reject(error);
+        }
+        landing = () => this.produce(produced);
+        return;
+      }
       const sent = send(packet);
       // An unserializable reply is answered with an internal error instead: not a failure here.
       sent.catch((e: unknown) => {
@@ -112,7 +134,7 @@ export class KafkaRecordHandler {
           return resolve('retry');
         }
         const failed = heldBack !== undefined || (!isRequest && result.failed);
-        if (!failed) return void this.done(delivery).then(resolve);
+        if (!failed) return void this.done(delivery, false, landing).then(resolve);
         const error = heldBack?.err ?? result.error;
         if (!this.exhausted(delivery)) {
           const wait = retryDelay(delivery.attempt, this.deps.retryInitial, this.deps.retryMax);
@@ -174,9 +196,18 @@ export class KafkaRecordHandler {
     return this.done(delivery, true);
   }
 
-  /** Commits (unless `run.autoCommit` is false, or `always` overrides it for a skipped record). */
-  private async done(delivery: Delivery, always = false): Promise<RecordOutcome> {
-    if (this.deps.autoCommit || always) await this.deps.commit(delivery);
+  /**
+   * Commits (unless `run.autoCommit` is false, or `always` overrides it for a skipped record),
+   * once `landing` (its reply, if published without waiting) has. The partition's next record
+   * doesn't wait for the commit: commits go in offset order (see ReplyWindow).
+   */
+  private async done(
+    delivery: Delivery,
+    always = false,
+    landing?: () => Promise<unknown>,
+  ): Promise<RecordOutcome> {
+    const commit = this.deps.autoCommit || always ? () => this.deps.commit(delivery) : undefined;
+    await this.deps.window.take(delivery, landing, commit);
     return 'done';
   }
 
@@ -204,14 +235,33 @@ export class KafkaRecordHandler {
     replyPartition: string | null,
     codec: Codec | undefined,
   ): Promise<unknown> {
+    let message: ProducedMessage;
+    try {
+      message = this.encode(packet, replyTopic, correlationId, replyPartition, codec);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.produce(message);
+  }
+
+  /** The reply as produced; throws ReplySerializationError. */
+  private encode(
+    packet: WritePacket,
+    replyTopic: string,
+    correlationId: string,
+    replyPartition: string | null,
+    codec: Codec | undefined,
+  ): ProducedMessage {
+    try {
+      return toProduced(replyTopic, replyRecord(packet, correlationId, replyPartition, codec));
+    } catch (error) {
+      throw new ReplySerializationError(error);
+    }
+  }
+
+  private produce(message: ProducedMessage): Promise<unknown> {
     const producer = this.deps.producer();
     if (!producer) return Promise.reject(new ReplyClosedError());
-    let message;
-    try {
-      message = toProduced(replyTopic, replyRecord(packet, correlationId, replyPartition, codec));
-    } catch (error) {
-      return Promise.reject(new ReplySerializationError(error));
-    }
     return producer.send({ messages: [message] });
   }
 }

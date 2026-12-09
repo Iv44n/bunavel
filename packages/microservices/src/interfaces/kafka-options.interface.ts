@@ -122,6 +122,15 @@ export interface KafkaRunConfig {
   /** Partitions whose records are handled at once (each in order). Default: every assigned one. */
   partitionsConsumedConcurrently?: number;
   /**
+   * Replies of one partition on their way to the broker at once. Default 64: a request's
+   * reply is published and the partition's next record runs without waiting for it to land;
+   * a reply that fails is published again after a backoff (its handler doesn't run again),
+   * and no record after it is committed until it lands. 1: each record waits for its reply,
+   * and one whose reply fails runs again (the throughput of a partition is then one broker
+   * round trip per request).
+   */
+  repliesInFlight?: number;
+  /**
    * Retries of a failed record before the server gives up on it. Default: no limit (a
    * record retries until it succeeds, and its partition waits behind it). A guard or schema
    * refusal fails the same way every time, so under the default it retries forever.

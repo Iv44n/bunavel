@@ -5,6 +5,7 @@ import type { MessageDispatcher, ServerTransport } from '../../interfaces/transp
 import type { ServerLogger } from '../../server/microservice-server';
 import {
   KAFKA_DEFAULT_MAX_BUFFERED,
+  KAFKA_DEFAULT_REPLIES_IN_FLIGHT,
   KAFKA_RETRY_INITIAL,
   KAFKA_RETRY_MAX,
   KAFKA_SERVER_POSTFIX,
@@ -26,10 +27,11 @@ import {
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { KafkaControlReader } from './kafka-control';
 import { KafkaParser } from './kafka-parser';
-import { commitRecord, flushCommits } from './kafka-commit';
+import { CommitQueue, commitRecord, flushCommits } from './kafka-commit';
 import { PartitionQueues, type Delivery } from './kafka-partitions';
 import { pinPositions, trackStarts } from './kafka-positions';
 import { KafkaRecordHandler } from './kafka-record-handler';
+import { ReplyWindow } from './kafka-reply-window';
 import { abortable, explainGroupError, waitForBroker } from './kafka-startup';
 
 /** ms before a consumer stream that failed is opened again. */
@@ -72,6 +74,16 @@ export class KafkaServerTransport implements ServerTransport {
   /** Where the current stream started reading each partition it was assigned. */
   private starts = new Map<string, bigint>();
   private readonly commits = new Set<Promise<void>>();
+  /** Replies published without their partition waiting, and the commits behind them. */
+  private window: ReplyWindow | undefined;
+  /** One commit in flight per partition; the records done meanwhile go in the next. */
+  private readonly commitQueue = new CommitQueue((delivery) =>
+    commitRecord(
+      delivery,
+      () => !!this.consumer,
+      (m) => this.logger.warn(m),
+    ),
+  );
 
   /** The wire it speaks. */
   /** Native wire: its reader of the control topic. */
@@ -107,6 +119,7 @@ export class KafkaServerTransport implements ServerTransport {
     const producer = (this.producer = new Producer(producerOptions(o, clientId, true)));
     const retryInitial = o.client?.retry?.initialRetryTime ?? KAFKA_RETRY_INITIAL;
     const retryMax = o.client?.retry?.maxRetryTime ?? KAFKA_RETRY_MAX;
+    const repliesInFlight = Math.max(1, o.run?.repliesInFlight ?? KAFKA_DEFAULT_REPLIES_IN_FLIGHT);
     const queues = (this.queues = new PartitionQueues({
       maxBuffered: Math.max(1, o.maxBufferedMessages ?? KAFKA_DEFAULT_MAX_BUFFERED),
       concurrency: Math.max(1, o.run?.partitionsConsumedConcurrently ?? Number.POSITIVE_INFINITY),
@@ -133,6 +146,16 @@ export class KafkaServerTransport implements ServerTransport {
       consumer: () => consumer,
       producer: () => this.producer,
       commit: (delivery) => this.commit(delivery),
+      window: (this.window = new ReplyWindow({
+        size: repliesInFlight,
+        retryInitial,
+        retryMax,
+        maxRetries: o.run?.maxRetries,
+        warn: (m) => this.logger.warn(m),
+        error: (m) => this.logger.error(m),
+        live: () => !!this.producer,
+      })),
+      repliesInFlight,
       controlPeer: () => control?.peer,
     });
     const control = (this.control = KafkaControlReader.of(o, this.wire, this.logger));
@@ -250,11 +273,7 @@ export class KafkaServerTransport implements ServerTransport {
   private commit(delivery: Delivery): Promise<void> {
     // Lost partition, or closed (after drainTimeout): left uncommitted, so delivered again.
     if (!delivery.owned() || !this.consumer) return Promise.resolve();
-    const done = commitRecord(
-      delivery,
-      () => !!this.consumer,
-      (m) => this.logger.warn(m),
-    ).finally(() => this.commits.delete(done));
+    const done = this.commitQueue.commit(delivery).finally(() => this.commits.delete(done));
     this.commits.add(done);
     return done;
   }
@@ -274,6 +293,8 @@ export class KafkaServerTransport implements ServerTransport {
     clearTimeout(this.reopenTimer);
     // A stream still opening is closed by consume() once it sees `stopped`.
     await this.opening?.catch(() => {});
+    // Replies on their way land (or are given up on) first: their commits follow them.
+    await flushCommits(new Set([this.window?.settled()].filter((p) => p !== undefined)));
     await flushCommits(this.commits);
     await this.control?.close();
     const { stream, consumer, producer } = this;

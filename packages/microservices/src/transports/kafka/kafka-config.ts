@@ -11,6 +11,7 @@ import {
   KAFKA_DEFAULT_MAX_BYTES,
   KAFKA_DEFAULT_CLIENT,
   KAFKA_DEFAULT_GROUP,
+  KAFKA_DEFAULT_PRODUCER_INFLIGHTS,
 } from './kafka.constants';
 
 /*
@@ -153,6 +154,9 @@ export function producerOptions(
   };
   if (p.metadataMaxAge !== undefined) out.metadataMaxAge = p.metadataMaxAge;
   out.autocreateTopics = p.allowAutoTopicCreation ?? true;
+  // Requests and replies are each a send of their own: more of them on their way at once.
+  if (p.maxInflights === undefined && options.client?.maxInflights === undefined)
+    out.maxInflights = KAFKA_DEFAULT_PRODUCER_INFLIGHTS;
   const send = options.send ?? {};
   if (send.acks !== undefined) out.acks = send.acks;
   if (send.timeout !== undefined) out.timeout = send.timeout;

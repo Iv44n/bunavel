@@ -23,6 +23,7 @@ import {
 import { kafkaHandlers } from './fixtures/kafka-handlers';
 import { KafkaParser } from '../packages/microservices/src/transports/kafka/kafka-parser';
 import { KafkaRecordHandler } from '../packages/microservices/src/transports/kafka/kafka-record-handler';
+import { ReplyWindow } from '../packages/microservices/src/transports/kafka/kafka-reply-window';
 import type { MessageDispatcher } from '../packages/microservices/src/interfaces/transport.interface';
 
 const { HandlersModule, T, attempts, events } = kafkaHandlers('retry');
@@ -208,9 +209,11 @@ describe('Kafka startup without a broker', () => {
 });
 
 describe('Kafka reply publishing', () => {
-  test('a request whose reply could not be published is not committed: it runs again', async () => {
-    const committed: number[] = [];
+  /** A handler whose dispatcher replies 'ok' and settles; the producer fails `failures` times. */
+  function replying(repliesInFlight: number, failures: number) {
+    const committed: bigint[] = [];
     const warnings: string[] = [];
+    let sends = 0;
     const dispatcher: MessageDispatcher = {
       dispatch(_packet, _context, reply, settle) {
         void (async () => {
@@ -222,10 +225,14 @@ describe('Kafka reply publishing', () => {
       },
       hasMessageHandler: () => true,
     };
+    const logger = {
+      error: (m: string) => warnings.push(`E ${m}`),
+      warn: (m: string) => warnings.push(m),
+    };
     const handler = new KafkaRecordHandler({
       dispatcher,
       parser: new KafkaParser(),
-      logger: { error: (m) => warnings.push(`E ${m}`), warn: (m) => warnings.push(m) },
+      logger,
       routes: new Set(['req']),
       autoCommit: true,
       retryInitial: 10,
@@ -233,28 +240,61 @@ describe('Kafka reply publishing', () => {
       maxRetries: undefined,
       deadLetterTopic: undefined,
       consumer: () => ({}) as never,
-      producer: () => ({ send: () => Promise.reject(new Error('broker gone')) }) as never,
-      commit: async () => void committed.push(1),
+      producer: () =>
+        ({
+          send: () =>
+            ++sends <= failures ? Promise.reject(new Error('broker gone')) : Promise.resolve(),
+        }) as never,
+      commit: async (delivery) => void committed.push(delivery.message.offset),
+      window: new ReplyWindow({
+        size: repliesInFlight,
+        retryInitial: 10,
+        retryMax: 10,
+        maxRetries: undefined,
+        warn: logger.warn,
+        error: logger.error,
+        live: () => true,
+      }),
+      repliesInFlight,
     });
     const headers = new Map([
       ['kafka_correlationId', '1'],
       ['kafka_replyTopic', 'req.reply'],
     ]);
-    const outcome = await handler.handle({
-      message: {
-        topic: 'req',
-        partition: 0,
-        offset: 0n,
-        timestamp: 0n,
-        key: null,
-        value: Buffer.from('"hi"'),
-        headerEntries: [...headers].map(([k, v]) => [Buffer.from(k), Buffer.from(v)]),
-      } as never,
-      attempt: 1,
-      owned: () => true,
-    });
-    expect(outcome).toBe('retry');
+    const handle = (offset: bigint) =>
+      handler.handle({
+        message: {
+          topic: 'req',
+          partition: 0,
+          offset,
+          timestamp: 0n,
+          key: null,
+          value: Buffer.from('"hi"'),
+          headerEntries: [...headers].map(([k, v]) => [Buffer.from(k), Buffer.from(v)]),
+        } as never,
+        attempt: 1,
+        owned: () => true,
+      });
+    return { handle, committed, warnings, sends: () => sends };
+  }
+
+  test('with repliesInFlight 1, a request whose reply could not be published runs again', async () => {
+    const { handle, committed, warnings } = replying(1, 1);
+    expect(await handle(0n)).toBe('retry');
     expect(committed).toEqual([]);
     expect(warnings[0]).toContain('a reply could not be published');
+  });
+
+  test('a reply that fails is published again; nothing after it is committed before it lands', async () => {
+    const { handle, committed, warnings, sends } = replying(64, 2);
+    // Both records return at once: their replies are on their way.
+    expect(await handle(0n)).toBe('done');
+    expect(await handle(1n)).toBe('done');
+    expect(committed).toEqual([]);
+    await until(() => committed.length === 2, 2000);
+    // In offset order, once the first reply landed on its third try.
+    expect(committed).toEqual([0n, 1n]);
+    expect(sends()).toBe(4);
+    expect(warnings[0]).toContain('publishing it again');
   });
 });

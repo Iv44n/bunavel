@@ -56,3 +56,54 @@ export function commitRecord(
     attempt();
   });
 }
+
+/** A partition's commits: one in flight, and the latest record waiting behind it. */
+interface PartitionCommits {
+  running: boolean;
+  next: Delivery | undefined;
+  waiting: Array<() => void>;
+}
+
+/**
+ * Commits records' offsets one partition at a time: one commit in flight per partition, and
+ * the records done meanwhile committed together by the latest one (a commit covers every
+ * offset before it). Their promises settle when a commit covering them has.
+ */
+export class CommitQueue {
+  private readonly partitions = new Map<string, PartitionCommits>();
+
+  constructor(private readonly run: (delivery: Delivery) => Promise<void>) {}
+
+  commit(delivery: Delivery): Promise<void> {
+    const { topic, partition } = delivery.message;
+    const key = `${topic}\u0000${partition}`;
+    let state = this.partitions.get(key);
+    if (!state) {
+      state = { running: false, next: undefined, waiting: [] };
+      this.partitions.set(key, state);
+    }
+    const queued = state;
+    if (!queued.next || queued.next.message.offset < delivery.message.offset)
+      queued.next = delivery;
+    const settled = new Promise<void>((resolve) => queued.waiting.push(resolve));
+    if (!queued.running) this.drain(key, queued);
+    return settled;
+  }
+
+  private drain(key: string, state: PartitionCommits): void {
+    const delivery = state.next;
+    if (!delivery) {
+      state.running = false;
+      if (state.waiting.length === 0) this.partitions.delete(key);
+      return;
+    }
+    const waiting = state.waiting;
+    state.next = undefined;
+    state.waiting = [];
+    state.running = true;
+    void this.run(delivery).then(() => {
+      for (const resolve of waiting) resolve();
+      this.drain(key, state);
+    });
+  }
+}

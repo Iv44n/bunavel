@@ -9,6 +9,10 @@ export const KAFKA_REPLY_SUFFIX = '.reply';
 export const KAFKA_DEFAULT_MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
 /** Records a server holds (queued and in flight) before it stops fetching. */
 export const KAFKA_DEFAULT_MAX_BUFFERED = 1024;
+/** Replies of one partition published at once without the next record waiting for them. */
+export const KAFKA_DEFAULT_REPLIES_IN_FLIGHT = 64;
+/** Requests a producer has on one broker connection at once (platformatic's default is 5). */
+export const KAFKA_DEFAULT_PRODUCER_INFLIGHTS = 16;
 /** Bytes a fetch may return (platformatic's own default is 50 MB), unless `consumer.maxBytes` is set. */
 export const KAFKA_DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
 /** Topic names the broker accepts (a reply topic is checked against it). */
