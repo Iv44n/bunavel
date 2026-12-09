@@ -49,20 +49,28 @@ export class RedisWsAdapter implements WsAdapter {
     const pubsub = new RedisPubSub('ws', this.client, subscriberFactories.get(this.client));
     pubsub.logger = this.logger;
     this.pubsub = pubsub;
-    await pubsub.subscribe(this.channel, (message) => {
-      // `["<instance>","<topic>",0|1]\n<frame>`: the frame isn't re-encoded.
-      const nl = message.indexOf('\n');
-      let header: unknown;
-      try {
-        header = nl === -1 ? undefined : JSON.parse(message.slice(0, nl));
-      } catch {}
-      if (!Array.isArray(header) || typeof header[1] !== 'string') {
-        this.logger.warn(`RedisWsAdapter: ignored a malformed message on "${this.channel}"`);
-        return;
-      }
-      if (header[0] === this.instanceId) return;
-      deliver(header[1], message.slice(nl + 1), header[2] === 1);
-    });
+    // A subscribe that fails (NOPERM on the channel...) closes what it opened: listen() rejects
+    // and never calls close(), and a retry would leave this connection behind.
+    await pubsub
+      .subscribe(this.channel, (message) => {
+        // `["<instance>","<topic>",0|1]\n<frame>`: the frame isn't re-encoded.
+        const nl = message.indexOf('\n');
+        let header: unknown;
+        try {
+          header = nl === -1 ? undefined : JSON.parse(message.slice(0, nl));
+        } catch {}
+        if (!Array.isArray(header) || typeof header[1] !== 'string') {
+          this.logger.warn(`RedisWsAdapter: ignored a malformed message on "${this.channel}"`);
+          return;
+        }
+        if (header[0] === this.instanceId) return;
+        deliver(header[1], message.slice(nl + 1), header[2] === 1);
+      })
+      .catch(async (error: unknown) => {
+        if (this.pubsub === pubsub) this.pubsub = undefined;
+        await pubsub.close().catch(() => {});
+        throw error;
+      });
   }
 
   publish(topic: string, payload: string, compress: boolean): void {
