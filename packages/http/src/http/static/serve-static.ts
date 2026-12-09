@@ -2,6 +2,7 @@ import { statSync } from 'node:fs';
 import type { DirWatcher } from './dir-watcher';
 import { isEmbeddedPath } from './static-def';
 import type { StaticDef } from './static.interface';
+import { staticFiles } from './static-file-tag';
 import { StaticLookup, type StaticTarget } from './static-lookup';
 import { parseStaticPath, searchOf, staticPathKey } from './static-path';
 import {
@@ -57,7 +58,9 @@ export function serveStatic(def: StaticDef, watcher?: DirWatcher): StaticHandler
     const status = conditionalStatus(req, h);
     if (status !== undefined) return new Response(null, { status, headers: h.headers });
     if (embedded) return embeddedResponse(req, Bun.file(t.file), t.size, h.etag, h.headers);
-    return new Response(Bun.file(t.file), { headers: h.headers });
+    const res = new Response(Bun.file(t.file), { headers: h.headers });
+    if (staticFiles.on) staticFiles.of.set(res, t);
+    return res;
   };
   type Out = Response | undefined | Promise<Response | undefined>;
   const respond = (req: Request, key: string, t: StaticTarget | undefined): Out => {

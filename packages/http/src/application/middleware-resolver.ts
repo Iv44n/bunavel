@@ -17,6 +17,7 @@ import {
   requestMatches,
   type RouteShape,
 } from '../http/middleware/route-matching';
+import { nativeStaticEffect } from '../http/middleware/native-static';
 import { toMiddlewareFunction } from '../http/middleware/to-middleware-function';
 import { decodeParam } from '../http/router/decode-param';
 import { isScoped } from '../http/scope';
@@ -28,6 +29,10 @@ import type { MiddlewarePlan, ResolvedGroup } from './application.types';
 export class MiddlewareResolver {
   /** Resolved at compile time: app.use() middleware, then every module's configure() groups. */
   private middleware: MiddlewarePlan = { global: [], groups: [], pathTargeted: false };
+  /** app.use() middleware that must run on static files (see NativeStaticEffect). */
+  private globalOnFiles: MiddlewareFunction[] = [];
+  /** The headers app.use() middleware adds to natively served files instead of running. */
+  nativeHeaders: Readonly<Record<string, string>> = {};
 
   constructor(
     private readonly container: Container,
@@ -43,6 +48,13 @@ export class MiddlewareResolver {
   /** Re-resolves the middleware for a new compile (a failed collect keeps the last plan). */
   collect(): void {
     this.middleware = this.collectMiddleware();
+    const headers: Record<string, string> = {};
+    this.globalOnFiles = this.middleware.global.filter((fn) => {
+      const effect = nativeStaticEffect(fn);
+      if (effect) Object.assign(headers, effect.headers);
+      return effect === undefined;
+    });
+    this.nativeHeaders = headers;
   }
 
   /**
@@ -106,9 +118,9 @@ export class MiddlewareResolver {
     return [...this.container.modules].sort((a, b) => rank(a) - rank(b));
   }
 
-  /** Some app.use() middleware runs on every request. */
+  /** Some app.use() middleware runs on every request, static files included. */
   get hasGlobal(): boolean {
-    return this.middleware.global.length > 0;
+    return this.globalOnFiles.length > 0;
   }
 
   /** Some module middleware is aimed at specific paths (not only classes or catch-alls). */
@@ -124,7 +136,7 @@ export class MiddlewareResolver {
    * `{ middleware: false }` still honours. Excludes apply; class targets never match.
    */
   matchesPath(method: string, path: string, all: boolean): boolean {
-    if (all && this.middleware.global.length > 0) return true;
+    if (all && this.globalOnFiles.length > 0) return true;
     return this.middleware.groups.some(
       (g) =>
         g.include.some(

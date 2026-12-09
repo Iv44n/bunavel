@@ -527,6 +527,34 @@ app.onUnhandledError = (error, ctx) => logger.error({ requestId: ctx.requestId, 
 
 Register it first, so other middleware and the handler can read the id.
 
+## Compression
+
+```ts
+app.useCompression(); // or app.use(compression({ threshold: 2048, encodings: ['br', 'gzip'] }))
+```
+
+Responses are compressed with zstd, Brotli or gzip, whichever the client's `Accept-Encoding` ranks highest (q-values first, then the server's order: zstd, br, gzip). Chrome, Edge and Firefox accept zstd; Safari and older browsers get br (browsers only offer br over HTTPS); curl and most HTTP clients get gzip. `encodings` changes the order or what's offered (`'deflate'` is off unless listed).
+
+- **What's compressed.** Bodies of at least `threshold` bytes (default 1024) whose Content-Type passes `filter` (default `compressible()`: text, JSON, JavaScript, XML, SVG, WebAssembly, uncompressed fonts, SSE). Images, video, archives and woff fonts aren't. A response without a Content-Type isn't compressed: a handler returning a bare string gets its `text/plain` from Bun only when it's sent, so set the type (`ctx.header('content-type', ...)`) to compress it.
+- **What's left alone.** HEAD requests, 204, 205, 206 and 304, requests with a `Range` header, responses that already have a Content-Encoding, and `Cache-Control: no-transform`. Every compressible response gets `Vary: Accept-Encoding`, compressed or not. A compressed one loses its Content-Length (Bun sets the new one, or sends it chunked) and a strong ETag becomes weak.
+- **Levels.** `quality: 'fast'` (default: zstd 3, br 4, gzip 4), `'balanced'` (zstd 6, br 5, gzip 6) or `'small'` (zstd 19, br 11, gzip 9), or explicit levels such as `{ br: 5 }`. Brotli's own default, 11, is around 300 times slower than 4 for a few percent, so it's only used for bodies compressed once (static files).
+- **Threads.** Bodies up to `syncLimit` (default 8 KiB) are compressed in one call on the JavaScript thread. Larger ones go to Bun's worker threads (`Bun.zstdCompress`, `zlib.brotliCompress`, `zlib.gzip`), so the thread that serves every request is free sooner.
+- **Streams and SSE.** A body is read for as long as its chunks are ready without waiting, up to 256 KiB: a body Bun holds in memory comes out whole and is compressed in one call. Anything else (a `ReadableStream`, an async generator, SSE, a stream that's always ready or never ends) is compressed as it arrives with `node:zlib`'s streaming compressors, pulled at the client's pace, so memory stays bounded. Chunks that arrive back to back are compressed together, and the compressor is flushed whenever the source goes quiet (and after 64 KiB that produced no output), so each SSE event (and keep-alive) reaches the client at once. `CompressionStream` can't be used for this: it holds its output until the stream ends (measured on Bun 1.4.5). `sse: false` leaves event streams uncompressed.
+- **Static files.** For `useStaticAssets()` files, a precompressed sibling (`app.js.zst`, `app.js.br`, `app.js.gz`) in an encoding the client accepts is sent as it is, when it's a regular file at least as new as the original. Other files are answered at once at the per-request levels, while a `'small'`-level copy (br 11, zstd 19) is made in the background on Bun's worker threads, one job per file and encoding and two at a time, and kept in memory for later requests (`static: { cacheSize }`, default 32 MiB, least recently used out; files over `maxFileSize`, default 4 MiB, are always streamed through the compressor). A body too big for the cache is remembered and not compressed at those levels again, an evicted one waits a minute before it's redone, `cacheSize: 0` turns the background work off, and a compressor failure is logged once per file version. Conditional requests (304) and ranges work as before. Compression decides per request from `Accept-Encoding`, which a native Bun route can't, so these files are served from JavaScript. `static: false` leaves static files uncompressed, and Bun serves them natively again.
+- **Secrets and BREACH.** Over HTTPS, an attacker who can put text into a compressed response (a search term echoed back, a form field) and watch its size can guess a secret in the same response, such as a CSRF token or session data, a byte at a time. Don't compress such responses: leave their type out of `filter`, call `skipCompression(ctx)` in the handler, or send `Cache-Control: no-transform`. JSON APIs authenticated by a header, static files and pages without secrets are safe to compress.
+
+**In process or at the edge?** Bun's zstd, Brotli and gzip are native code, and with the defaults anything over 8 KiB is compressed off the JavaScript thread, so compressing in the app is fine for API responses and for apps that face clients directly. On an Apple M-series laptop, compressing a 10 KB JSON body costs 30 to 80 µs of CPU per request (zstd cheapest, br most), and the 100 KB body shrinks to 4 to 10 KB (`bun bench/compression.ts`):
+
+| Bun 1.4.5        | 10 KB req/s | CPU µs/req | 100 KB req/s | CPU µs/req | 100 KB on the wire |
+| ---------------- | ----------: | ---------: | -----------: | ---------: | -----------------: |
+| off              |      43,313 |         24 |        9,773 |        111 |          104,387 B |
+| on, not accepted |      42,170 |         25 |        9,635 |        112 |          104,387 B |
+| gzip             |      25,034 |         81 |        7,997 |        349 |            9,992 B |
+| br               |      25,514 |        103 |        8,028 |        480 |            3,523 B |
+| zstd             |      30,763 |         56 |        9,099 |        199 |            4,633 B |
+
+Over loopback the uncompressed rows look fast because bandwidth is free there; on a real network a body a tenth of the size usually wins. Put compression in a CDN or reverse proxy instead when one already terminates TLS in front of the app (it compresses there for free, and caches the result), when static assets are large and hot (precompress them at build time either way), or when CPU is the bottleneck.
+
 ## Error mapping
 
 Known errors that aren't `HttpException`s get proper responses instead of 500s. Mappers run before exception filters pick a handler, so a filter that formats `HttpException`s also formats mapped errors. A filter whose `@Catch()` names the original error type still receives the original. Catch-all filters (`@Catch()` with no types) now receive the mapped `HttpException`; the original error is its `cause`. Mappers must return an `HttpException`. Anything else they return is ignored. Modules can add mappers too: a provider calls `inject(ErrorMappers).add(mapper)` in its constructor (`ResilienceModule` does), and those run after the app's own and before the built-in ones. An error thrown inside an SSE stream after it has started can't change the response; it is logged as unhandled and ends the stream.

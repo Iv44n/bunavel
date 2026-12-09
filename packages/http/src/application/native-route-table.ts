@@ -45,9 +45,12 @@ export class NativeRouteTable {
     const router = new Router(routes as Routes);
     const claimed = new Set<string>();
     const shadows = this.rootShadows(files);
+    // What app.use() middleware would have added (see NativeStaticEffect); the file's own win.
+    const added = this.middleware.nativeHeaders;
     for (const def of eligible) {
       const own = def.key === undefined ? undefined : routes[def.key];
       const earlier = shadows.get(def);
+      const extra = def.middleware ? added : undefined;
       if (earlier === null) continue;
       for (const { url, file, headers } of files.get(def) ?? []) {
         if (claimed.has(url)) continue;
@@ -69,7 +72,7 @@ export class NativeRouteTable {
         // Bun answers HEAD with the GET route when there's no HEAD one: keep HEAD in JavaScript.
         const headInJs = get && !head ? (routes[url]?.HEAD ?? own?.HEAD) : undefined;
         if (get && !head && headInJs === undefined) continue;
-        const res = new Response(Bun.file(file), { headers });
+        const res = new Response(Bun.file(file), { headers: { ...extra, ...headers } });
         out[url] = {
           ...routes[url],
           ...(get && { GET: res }),

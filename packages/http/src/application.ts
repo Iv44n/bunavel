@@ -22,6 +22,8 @@ import type { Context } from './http/context';
 import type { Mountable } from './http/decorators/mount.decorator';
 import type { ErrorMapper } from './http/error-mapping/error-mapper.interface';
 import type { HtmlOptions } from './http/html/html.interface';
+import { compression } from './http/compression/compression.middleware';
+import type { CompressionOptions } from './http/compression/interfaces/compression-options.interface';
 import type { CanActivate } from './http/interfaces/can-activate.interface';
 import type { Enhancer } from './http/interfaces/enhancer.interface';
 import type { ExceptionFilter } from './http/interfaces/exception-filter.interface';
@@ -153,6 +155,11 @@ export class Application extends ApplicationContext {
     for (const m of middleware) checkItem(m, 'app.use');
     this.config.globalMiddleware.push(...middleware);
     return this;
+  }
+
+  /** app.use(compression(options)): zstd, Brotli or gzip, as each client accepts. */
+  useCompression(options?: CompressionOptions): this {
+    return this.use(compression(options));
   }
 
   /**

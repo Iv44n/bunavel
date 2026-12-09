@@ -95,6 +95,16 @@ export type { ErrorMapper } from './http/error-mapping/error-mapper.interface';
 export type { SqlErrorKind, SqlErrorsOptions } from './http/error-mapping/sql-errors';
 export { requestId } from './http/middleware/request-id.middleware';
 export type { RequestIdOptions } from './http/middleware/request-id.middleware';
+export { compression } from './http/compression/compression.middleware';
+export { compressible } from './http/compression/compressible';
+export { skipCompression } from './http/compression/skip-compression';
+export type {
+  CompressionOptions,
+  CompressionLevels,
+  CompressionQuality,
+  Encoding,
+  StaticCompressionOptions,
+} from './http/compression/interfaces/compression-options.interface';
 export type { Ctx, RequestContext } from './http/interfaces/ctx.interface';
 export type { CanActivate } from './http/interfaces/can-activate.interface';
 export type { Interceptor } from './http/interfaces/interceptor.interface';
