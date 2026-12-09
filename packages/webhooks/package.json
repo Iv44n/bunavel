@@ -1,0 +1,30 @@
+{
+  "name": "@bunavel/webhooks",
+  "version": "0.0.1",
+  "description": "Signed webhooks for bunavel, outgoing and incoming: dispatch in your transaction through the outbox, Standard Webhooks signing, retries with backoff and Retry-After, auto-disable, secret rotation, SSRF-safe delivery with pinned IPs, secrets encrypted at rest, and raw-body verification of Standard, Stripe, GitHub or custom signatures with exactly-once processing. Postgres, MySQL and SQLite stores on Bun.sql, or memory.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*",
+    "@bunavel/events": "workspace:*",
+    "@bunavel/http": "workspace:*",
+    "@bunavel/outbox": "workspace:*",
+    "@bunavel/sql": "workspace:*"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^",
+    "@bunavel/events": "workspace:^",
+    "@bunavel/http": "workspace:^",
+    "@bunavel/outbox": "workspace:^",
+    "@bunavel/sql": "workspace:^"
+  },
+  "peerDependenciesMeta": {
+    "@bunavel/events": {
+      "optional": true
+    }
+  }
+}

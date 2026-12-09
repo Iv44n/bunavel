@@ -1776,6 +1776,211 @@ class Emails {
 - **SQLite.** Bun's SQLite client has one connection, and a plain statement sent while a `sql.begin()` is open on it runs inside that transaction. So the relay and the inbox run each of their own statements in a `BEGIN IMMEDIATE` transaction of their own, which waits for yours to end instead of joining it: a relay never sees (or publishes) a message from a transaction that later rolls back, and its bookkeeping never rolls back with yours. The flip side: don't call `relay.runOnce()`, `inbox.process()`, `inbox.has()` or `inbox.record()` without a `tx`, `outbox.stats()` or the dead-letter methods from inside an open `sql.begin()` on the outbox's SQLite client. They wait for the transaction they're called from, so that transaction never ends, and because the client is one connection every later `sql.begin()` queues behind it: the wedge is permanent, until the process restarts. Inside a transaction use the forms that take it: `add(tx, ...)`, `processInTransaction(tx, ...)`, `inbox.has(consumer, id, tx)` and `inbox.record(consumer, id, tx)`. Relays in several processes on one file are safe (the busy timeout makes them take turns); two clients on one file in one process block each other, because Bun runs SQLite on the JS thread.
 - **MySQL / MariaDB.** Tested on MySQL 8 and MariaDB 11. Ids, keys and consumer names compare case-sensitively (`utf8mb4_bin`). Claims run at READ COMMITTED, so MariaDB 11.6+'s `innodb_snapshot_isolation` (on by default, applies to REPEATABLE READ) doesn't fail them; your own transactions keep your isolation level.
 
+## Webhooks
+
+`bunavel/webhooks` sends and receives signed webhooks. Outgoing: `Webhooks.dispatch(tx, ...)` in your transaction (through the outbox, so nothing is sent on rollback), fan-out to subscribed endpoints, Standard Webhooks signatures, retries with backoff and `Retry-After`, auto-disable, secret rotation, a delivery log, SSRF-safe delivery and secrets encrypted at rest. Incoming: `@VerifyWebhook(name)` checks the signature against the raw body (Standard Webhooks, Stripe-style, GitHub or your own scheme), enforces a replay window, and skips ids it has already processed.
+
+```ts
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!), // Postgres, MySQL or SQLite
+    OutboxModule.forRoot(), // outgoing webhooks travel through it
+    WebhooksModule.forRoot({
+      eventTypes: ['order.shipped', 'order.cancelled'],
+      store: {}, // Bun.sql: SqlModule's connection (or store.sql / store.connection)
+      retry: { attempts: 13, backoff: { delay: '10s', factor: 3, maxDelay: '8h' } }, // the default: about 2 days
+      disableEndpointAfter: '5d',
+      secretRotationOverlap: '24h',
+      encryption: { keys: process.env.WEBHOOK_KEYS!.split(',') }, // 32-byte keys; the first encrypts
+      delivery: {
+        timeout: '15s',
+        allowHttp: false,
+        allowPrivateNetworks: false,
+        userAgent: 'acme-webhooks/1',
+      },
+      worker: { enabled: true, pollInterval: '1s' },
+      receivers: {
+        payments: { scheme: 'standard', secret: process.env.PAYMENTS_WEBHOOK_SECRET! },
+        carrier: {
+          scheme: 'stripe',
+          header: 'carrier-signature',
+          secret: process.env.CARRIER_SECRET!,
+        },
+        github: { scheme: 'github', secret: process.env.GITHUB_WEBHOOK_SECRET! },
+      },
+    }),
+  ],
+})
+class AppModule {}
+```
+
+`WebhooksModule.forRootAsync({ imports, inject, useFactory })` takes the same options from a factory. `outbox.topic` and `outgoing` decide which providers exist, so they go beside `useFactory`. The module is global: `Webhooks`, `WebhookEndpoints`, `WebhookDeliveries`, `WebhookWorker`, `WebhookVerifier`, `WebhooksEvents` and `WebhooksStorage` can be injected anywhere.
+
+### Sending
+
+```ts
+class Orders {
+  private readonly sql = inject(Sql);
+  private readonly webhooks = inject(Webhooks);
+
+  async ship(order: Order) {
+    await this.sql.begin(async (tx) => {
+      await tx`update orders set status = 'shipped' where id = ${order.id}`;
+      await this.webhooks.dispatch(tx, {
+        type: 'order.shipped',
+        tenant: order.partnerId,
+        data: order,
+      });
+    }); // rolled back? nothing is ever sent
+    this.webhooks.notify(); // deliver now instead of at the next poll
+  }
+}
+```
+
+`dispatch()` writes an outbox message in `tx` (a `sql.begin()` handle, or a Drizzle or Prisma transaction on Bun.sql, as `Outbox.add()` takes). After commit, the relay hands it to the fan-out, which creates one delivery per enabled endpoint of the tenant subscribed to the type. A delivery is unique per message and endpoint, so a redelivered message creates nothing new. A message id is used once: it's the `webhook-id` receivers deduplicate by, so an id dispatched again with another tenant, type or body (possible with your own `id` once outbox retention has forgotten the first) is refused with `WebhookMessageConflictError` and the outbox dead-letters it, rather than sending the first body or being dropped by receivers. The body is `{ type, timestamp, data }`, serialized once and stored as text, so every attempt and replay sends the same bytes.
+
+Each request carries `webhook-id` (the message id, the same on every attempt), `webhook-timestamp` and `webhook-signature` (`v1,` + base64 HMAC-SHA256 of `id.timestamp.body`, keyed with the `whsec_` secret), as the [Standard Webhooks](https://www.standardwebhooks.com/) spec defines. Receivers can verify with any Standard Webhooks library.
+
+### Endpoints
+
+```ts
+const endpoints = inject(WebhookEndpoints);
+const scope = { tenant: partner.id }; // every call is tenant-scoped
+
+const { endpoint, secret } = await endpoints.create(scope, {
+  url: 'https://partner.example.com/hooks',
+  eventTypes: ['order.shipped'], // or ['*']
+  description: 'orders',
+  metadata: { contact: 'ops@partner.example.com' },
+}); // `secret` (whsec_...) is shown once; pass `secret` to bring your own
+await endpoints.list(scope, { limit: 50, after: lastId });
+await endpoints.get(scope, endpoint.id);
+await endpoints.update(scope, endpoint.id, { eventTypes: ['*'], enabled: true }); // enabled: true re-enables
+const rotated = await endpoints.rotateSecret(scope, endpoint.id); // { secret, previousSecretExpiresAt }
+await endpoints.getSecret(scope, endpoint.id);
+await endpoints.delete(scope, endpoint.id);
+```
+
+Another tenant's endpoint is "not found" (`WebhookEndpointNotFoundError`, status 404). URLs and types are checked when saved: `InvalidWebhookEndpointError` (400) for anything but https (unless `allowHttp`), credentials, fragments, localhost and metadata hosts, blocked IP literals, and types outside `eventTypes`.
+
+After `rotateSecret()`, the old secret keeps signing for `secretRotationOverlap` (24h by default; `{ overlap: 0 }` retires it at once): every request carries both `v1` signatures, so the receiver can switch to the new secret whenever it's ready.
+
+### Deliveries
+
+```ts
+const deliveries = inject(WebhookDeliveries);
+await deliveries.list(scope, { status: 'failed', endpointId, type, since, limit, after });
+await deliveries.get(scope, id); // the delivery, the body sent, and every attempt
+await deliveries.retry(scope, id); // or a filter: { endpointId, status: 'failed', since }
+await deliveries.stats(scope); // { pending, due, leased, succeeded, failed, lagMs }
+await deliveries.stats(); // no scope: every tenant (an operator's view)
+await deliveries.prune('30d'); // every tenant's finished deliveries, attempts and messages
+```
+
+Each attempt is logged with its status code, duration, error and the first `delivery.maxResponseSize` bytes (4096) of the response. A replay starts a new round with the same `webhook-id` and body, so a receiver that stored the id can answer without running its handler again.
+
+### Retries
+
+- A 2xx is a success. Any other status, a timeout or a connection error is a failed attempt; redirects are never followed.
+- Failed attempts are retried with exponential backoff (up to 20% jitter). A `Retry-After` longer than the backoff is waited out, capped at `maxDelay`.
+- A 429, 502, 503 or 504 also pauses the endpoint, so its other deliveries wait: for the `Retry-After` when there is one, else 5 seconds doubling per attempt up to a minute. A pause already longer is kept. A success clears the failure clock as it is stored at that moment (so a failure that overlapped the request is cleared too) and a pause that has run out; a pause still running is kept.
+- A 410 Gone fails the delivery (`rejected`) and disables the endpoint (`gone`). `retry.retryIf` returning false, or a transport throwing `NonRetryableWebhookError`, fails it at once.
+- After the last attempt the delivery fails with reason `exhausted`.
+- An endpoint whose every attempt failed for `disableEndpointAfter` (5 days) is disabled (`failing`); a success resets the clock. A disabled endpoint gets no new deliveries, and its pending ones fail (`endpoint-disabled`).
+
+The worker runs in every process with `worker.enabled` (the default). Workers lease deliveries (`worker.lease`, 1 minute) with `FOR UPDATE SKIP LOCKED`, so any number of them share the work, and every result is written only while the lease holds. A round claims no more than `concurrency` lanes can send within the lease (each attempt taking up to `delivery.timeout`), and a claimed delivery that could no longer finish before its lease ends is handed back unsent, so another worker never sends it at the same time. A delivery interrupted by shutdown is handed back uncharged, and `stop()` then `start()` works. Response excerpts and errors are stored without NUL bytes or invalid UTF-8, so a receiver can't make a result unrecordable; if the store still refuses a result, the delivery is handed back with backoff, its attempt charged, and one claimed past its last attempt fails as `exhausted`. A `retryIf` that throws is logged and counts as a failed attempt. `WebhookWorker.runOnce()` runs one round by hand.
+
+### Security
+
+- **Destinations.** https only, unless `allowHttp`. Before every attempt the host is resolved, and every address must be public: loopback, private, carrier-grade NAT, link-local, unique-local (`fc00::/7`), documentation and reserved ranges are blocked, as are IPv6 forms that carry such an IPv4 address (`::ffff:127.0.0.1`, NAT64, 6to4) and Teredo. `allowPrivateNetworks` allows the private ranges and `allowedAddresses` single CIDRs; cloud metadata (`169.254.169.254`, `fd00:ec2::254`, `fd20:ce::254`, `169.254.170.2`, `168.63.129.16`, `100.100.100.200`, `metadata.google.internal`) stays blocked either way. Hostnames are checked in their punycode form, and DNS resolution counts toward `delivery.timeout`. A blocked send fails at once (`destination-blocked`) and emits `destination-blocked`.
+- **DNS rebinding.** The request goes to the IP that was checked: the URL carries the IP, `Host` and the TLS `serverName` carry the hostname, so SNI and certificate checks still use the name, and nothing resolves it again. Proxies from the environment are bypassed, and each attempt opens its own connection.
+- **Responses.** Redirects are never followed, each attempt has a timeout, and at most `maxResponseSize` bytes are read.
+- **Secrets at rest.** With `encryption.keys`, secrets are sealed with AES-256-GCM (WebCrypto), with the endpoint id as associated data so a sealed secret can't be moved to another endpoint. The first key encrypts and every key decrypts: put a new key first, call `WebhookEndpoints.reencryptSecrets()`, then drop the old key. Production without keys logs a warning.
+
+### Receiving
+
+```ts
+@Controller('/webhooks')
+class PaymentWebhooks {
+  private readonly sql = inject(Sql);
+
+  @Post('/payments')
+  @VerifyWebhook('payments')
+  async receive(ctx: Ctx) {
+    const webhook = incomingWebhook<PaymentEvent>(ctx); // { id, timestamp, payload, rawBody, headers }
+    await this.sql.begin((tx) =>
+      webhook.processInTransaction(tx, (tx) => markPaid(tx, webhook.payload.data)),
+    ); // { duplicate } — the id is recorded with your writes, exactly once
+    return null;
+  }
+}
+```
+
+`@VerifyWebhook(name)` runs before the handler. It reads the raw body (a copy, so validation and the handler can still read it), checks the signature in constant time, the timestamp against `tolerance` (5 minutes), and that the body is JSON. A failure answers a generic 401 (400 for a body that isn't JSON, 413 past `maxBodySize`); the reason goes only to the `verification-failed` event. An id the inbox already holds is answered with an empty 200 and the handler doesn't run. Otherwise the id is claimed before the handler: a copy that arrives while the first is still being handled gets a 409, so the sender retries it later (and then gets the 200, or runs the handler if the first failed). Claiming and the "already processed" check are one step, so a copy never slips between the first finishing and its own claim. A claim belongs to the delivery that took it (only its owner releases it) and is renewed every `claimTimeout / 3` while the handler runs, so a long handler keeps it, for up to `maxProcessing` (5 minutes): after that renewal stops, so a hung handler can't keep its id answered 409, and the claim expires `claimTimeout` later. One left by a crashed process expires after `claimTimeout` (5 minutes). Claims are dated with each instance's clock, so keep instances' clocks in sync. The id is recorded once the handler succeeds, or by `processInTransaction()` inside your transaction; a handler that throws, or answers 4xx/5xx, leaves it unrecorded, so the sender's retry runs it again. Deduplication uses the outbox inbox (`OutboxInbox`, consumer `webhooks:<name>`), so OutboxModule must be registered unless a receiver sets `dedupe: false`. Ids longer than 64 characters are hashed to fit. Decorators can't mark parameters, so the verified webhook comes from `incomingWebhook(ctx)`.
+
+| Scheme       | Header                                                                 | Signed content                    | Id                                                                    |
+| ------------ | ---------------------------------------------------------------------- | --------------------------------- | --------------------------------------------------------------------- |
+| `'standard'` | `webhook-id`, `webhook-timestamp`, `webhook-signature` (`v1,...` list) | `id.timestamp.body`, base64       | `webhook-id`                                                          |
+| `'stripe'`   | `header` (default `stripe-signature`): `t=...,v1=...`                  | `t.body`, hex, key = secret bytes | the payload's `id`                                                    |
+| `'github'`   | `header` (default `x-hub-signature-256`): `sha256=...`                 | the body, hex                     | the unsigned `x-github-delivery` header (set `id` to use signed data) |
+
+GitHub signs no timestamp, so there is no replay window, and its delivery id header isn't signed: set the receiver's `id` to derive the id from the signed body when replays matter. `secret` takes a list during a rotation. For any other sender, extend `WebhookSignatureScheme`:
+
+```ts
+class AcmeScheme extends WebhookSignatureScheme {
+  verify({ headers, body }: IncomingWebhookRequest, keys: readonly Uint8Array[]) {
+    const sent = headers.get('x-acme-signature') ?? this.fail('missing-header');
+    const ok = keys.some((key) =>
+      WebhookSignatureScheme.matches(sent, Buffer.from(WebhookSignatureScheme.hmac('sha256', key, body)).toString('hex')),
+    );
+    if (!ok) this.fail('invalid-signature');
+    return { id: headers.get('x-acme-id') ?? undefined };
+  }
+  idFromPayload(payload: unknown) {
+    return (payload as { id?: string }).id;
+  }
+  key(secret: string) {
+    return new TextEncoder().encode(secret); // the default
+  }
+}
+
+receivers: { acme: { scheme: new AcmeScheme(), secret: process.env.ACME_SECRET! } }
+```
+
+Outside a route, `inject(WebhookVerifier).verify(name, { headers, body })` verifies raw bytes the same way.
+
+### Storage
+
+`store: { sql?, connection?, prefix?, migrate? }` keeps endpoints, messages, deliveries and attempts on Bun.sql: Postgres, MySQL 8 or SQLite, in tables named `webhook_endpoints`, `webhook_messages`, `webhook_deliveries`, `webhook_attempts` and `webhook_migrations` (`prefix` changes `webhook_`, and may start with `schema.` on Postgres). Without `sql` or `connection` it uses SqlModule's connection, else the outbox's. The schema is migrated at boot unless `NODE_ENV=production` (or `migrate: false`); then boot checks the version, and `migrationSql('postgres' | 'mysql' | 'sqlite', { prefix })` gives the DDL for your migrations. Times are epoch milliseconds from the app's clock. On SQLite, don't call the webhooks services from inside an open `sql.begin()` on the same client: each of their statements waits for that transaction.
+
+Without `store`, everything is kept in memory, for development and tests; production refuses that at boot unless `allowInMemoryStorage: true`. A receive-only service (`outgoing: false`) needs no webhook store: incoming deduplication lives in the outbox inbox table, on OutboxModule's database. Any object implementing `WebhookStore` can be passed instead.
+
+### Events
+
+`delivered`, `retry-scheduled`, `delivery-failed`, `endpoint-disabled`, `destination-blocked` and `verification-failed` go to `onEvent`, `WebhooksEvents.on(listener)`, the `node:diagnostics_channel` channel `bunavel:webhooks:<type>`, `@bunavel/events` as `webhooks.<type>` when EventsModule is registered, and the logger (`logger` option; the console by default).
+
+### Testing
+
+```ts
+import { FakeWebhookReceiver, signWebhook } from 'bunavel/webhooks/testing';
+
+const fake = new FakeWebhookReceiver();
+WebhooksModule.forRoot({ transport: fake, worker: { enabled: false } });
+fake.respondWith(503, 503); // then 204
+await relay.runOnce(); // fan out committed messages
+await worker.runOnce(); // send one round
+expect(fake.sent[0]!.isSignedWith(secret)).toBe(true);
+
+const { headers, body } = signWebhook({
+  scheme: 'standard',
+  secret,
+  payload: { type: 'payment.succeeded', data },
+});
+await app.handle('/webhooks/payments', { method: 'POST', headers, body });
+```
+
+`fake.listen()` also serves the fake on a local port, for end-to-end tests through the real HTTP transport (with `allowHttp` and `allowPrivateNetworks`).
+
 ## Drizzle ORM
 
 `bunavel/drizzle` runs Drizzle ORM on Bun's own drivers: Drizzle's `bun-sql` driver for Postgres, and `bun-sqlite` for bun:sqlite. `DrizzleModule.forRoot()` registers a typed database, `@InjectDrizzle()` or `inject(getDrizzleToken())` injects it, and a `DrizzleTransactionHost` with `@Transactional()` carries a transaction through async calls. It can share SqlModule's pool, so Drizzle, raw `Bun.sql` and the outbox use one set of connections and one transaction.
@@ -2321,6 +2526,7 @@ To write your own reusable indicator, implement `HealthIndicator`: `{ name, time
 | `@bunavel/locks`         | `LocksModule`, `Locks`, `@OnOneInstance`, `@WithoutOverlapping`, `@LeaderElection`: leases with fencing tokens on Postgres (`Bun.sql`), Redis (`Bun.redis`) or memory; `bunavel/locks/testing` for a store contract suite                                                                                                                                                                                                                                                                                                            |
 | `@bunavel/health`        | `HealthModule` (`/health/live`, `/health/ready`) and `HealthCheckService` answering `{ status, info, error, details }`; SQL, Drizzle, Prisma, TypeORM, Mongoose, Redis, S3, queue, outbox, microservice, memory, disk, HTTP and custom indicators                                                                                                                                                                                                                                                                                    |
 | `@bunavel/outbox`        | `OutboxModule`, `Outbox.add(tx)`, `@OnOutboxMessage`, `OutboxInbox`, `OutboxDeadLetters`: a transactional outbox and inbox on `Bun.sql` (Postgres, MySQL, SQLite) with `SKIP LOCKED` claims, per-key ordering, retries, dead letters, LISTEN/NOTIFY wakeups and BullMQ, Inngest, in-process events or function publishers                                                                                                                                                                                                            |
+| `@bunavel/webhooks`      | `WebhooksModule`, `Webhooks.dispatch(tx)`, `WebhookEndpoints`, `WebhookDeliveries`, `@VerifyWebhook`: signed webhooks through the outbox (Standard Webhooks, retries, rotation, SSRF checks, encrypted secrets) and verified incoming ones, stores on `Bun.sql`                                                                                                                                                                                                                                                                      |
 | `@bunavel/drizzle`       | `DrizzleModule`, `@InjectDrizzle`, `getDrizzleToken`, `DrizzleTransactionHost`, `@Transactional`, `bunSqlOf`: Drizzle ORM on Bun's drivers (Bun.sql Postgres, bun:sqlite), sharing a SqlModule pool, with AsyncLocalStorage transactions and outbox writes in a Drizzle transaction                                                                                                                                                                                                                                                  |
 | `@bunavel/prisma`        | `PrismaModule`, `@InjectPrisma`, `getPrismaToken`, `PrismaTransactionHost`, `@Transactional`, `PrismaBunSql`: your generated Prisma 7 client as a provider, connected at boot and disconnected on shutdown, AsyncLocalStorage interactive transactions, and a Prisma driver adapter on Bun.sql that shares a SqlModule pool and carries outbox writes                                                                                                                                                                                |
 | `@bunavel/typeorm`       | `TypeOrmModule` (`forRoot`, `forRootAsync`, `forFeature`, `autoLoadEntities`), `@InjectRepository`, `@InjectDataSource`, `@InjectEntityManager`, `TypeOrmTransactionHost`, `@Transactional`, `BunSqliteDriver`, adapted entity decorators: TypeORM data sources as providers, AsyncLocalStorage transactions that injected repositories follow, and TypeORM on bun:sqlite                                                                                                                                                            |
@@ -2328,7 +2534,7 @@ To write your own reusable indicator, implement `HealthIndicator`: `{ name, time
 | `@bunavel/microservices` | `@MessagePattern`, `@EventPattern`, `Bunavel.createMicroservice()`, `app.connectMicroservice()`, `ClientsModule` and `ClientProxy`: TCP and in-process transports, and Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC from their own entries (`@bunavel/microservices/kafka`...), with guards, pipes, interceptors and filters on message handlers                                                                                                                                                                                      |
 | `@bunavel/graphql`       | `GraphQLModule`, code-first (`@ObjectType`, `@Field`, `@Resolver`, `@Query`...) and schema-first resolvers over graphql-js on Bun.serve routes, with guards, interceptors, filters and Standard Schema `@Args`, graphql-ws subscriptions on Bun's WebSocket, SSE, loaders, depth/complexity limits and GraphiQL in development                                                                                                                                                                                                       |
 
-Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi`, `@bunavel/inngest`, `@bunavel/testing` and `@bunavel/resilience` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK, with `@inngest/test` as an optional peer loaded only by `bunavel/inngest/testing`; `@bunavel/queue` also on `bullmq` and `ioredis`, and only its subpath `bunavel/queue` loads them, not the root `bunavel` import; `@bunavel/mail` has no dependencies, with React Email, React and `@bunavel/queue` as optional peers imported only when used, through `bunavel/mail`; `@bunavel/resilience` has `@bunavel/events` as an optional peer; `@bunavel/locks` also on `@bunavel/sql` and `@bunavel/redis`, for their connection tokens; `@bunavel/health` also depends on `@bunavel/http`, with `@bunavel/sql`, `@bunavel/redis`, `@bunavel/storage`, `@bunavel/queue`, `@bunavel/outbox`, `@bunavel/drizzle`, `@bunavel/prisma`, `@bunavel/typeorm`, `@bunavel/mongoose` and `@bunavel/microservices` as optional peers imported only by the indicators that use them; `@bunavel/microservices` also on `@bunavel/http`, for the enhancer decorators, with optional peers each loaded only by its own transport, which only that transport's entry imports (`@bunavel/microservices/redis`...): `@bunavel/redis` (Redis), `@nats-io/transport-node` (NATS), `amqplib` with `amqp-connection-manager` (RabbitMQ), `@platformatic/kafka` (Kafka), `mqtt` (MQTT with `client: 'mqtt.js'`), and `@grpc/grpc-js` with `@grpc/proto-loader` (gRPC); `@bunavel/drizzle` also on `@bunavel/sql`, with `drizzle-orm` as a peer, whose drivers it imports only when it has to pick one; `@bunavel/prisma` also on `@bunavel/sql`, with `@prisma/client` as a peer it never imports: your generated client is passed in; `@bunavel/typeorm` has `typeorm` as a peer, and `@bunavel/mongoose` `mongoose`). The tests in `test/` import public package names only, so they double as a check that the exports work.
+Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openapi`, `@bunavel/inngest`, `@bunavel/testing` and `@bunavel/resilience` also on `@bunavel/http`; `@bunavel/events` only for the `Register` type; `@bunavel/inngest` also on the `inngest` SDK, with `@inngest/test` as an optional peer loaded only by `bunavel/inngest/testing`; `@bunavel/queue` also on `bullmq` and `ioredis`, and only its subpath `bunavel/queue` loads them, not the root `bunavel` import; `@bunavel/mail` has no dependencies, with React Email, React and `@bunavel/queue` as optional peers imported only when used, through `bunavel/mail`; `@bunavel/resilience` has `@bunavel/events` as an optional peer; `@bunavel/locks` also on `@bunavel/sql` and `@bunavel/redis`, for their connection tokens; `@bunavel/health` also depends on `@bunavel/http`, with `@bunavel/sql`, `@bunavel/redis`, `@bunavel/storage`, `@bunavel/queue`, `@bunavel/outbox`, `@bunavel/drizzle`, `@bunavel/prisma`, `@bunavel/typeorm`, `@bunavel/mongoose` and `@bunavel/microservices` as optional peers imported only by the indicators that use them; `@bunavel/microservices` also on `@bunavel/http`, for the enhancer decorators, with optional peers each loaded only by its own transport, which only that transport's entry imports (`@bunavel/microservices/redis`...): `@bunavel/redis` (Redis), `@nats-io/transport-node` (NATS), `amqplib` with `amqp-connection-manager` (RabbitMQ), `@platformatic/kafka` (Kafka), `mqtt` (MQTT with `client: 'mqtt.js'`), and `@grpc/grpc-js` with `@grpc/proto-loader` (gRPC); `@bunavel/drizzle` also on `@bunavel/sql`, with `drizzle-orm` as a peer, whose drivers it imports only when it has to pick one; `@bunavel/prisma` also on `@bunavel/sql`, with `@prisma/client` as a peer it never imports: your generated client is passed in; `@bunavel/webhooks` also on `@bunavel/http`, `@bunavel/outbox` and `@bunavel/sql`, with `@bunavel/events` as an optional peer; `@bunavel/typeorm` has `typeorm` as a peer, and `@bunavel/mongoose` `mongoose`). The tests in `test/` import public package names only, so they double as a check that the exports work.
 
 ```bash
 bun run prisma:generate   # before bun test and bun run typecheck (and after editing test/fixtures/prisma/schema.prisma): the Prisma suites' client

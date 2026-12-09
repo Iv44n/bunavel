@@ -44,7 +44,9 @@
     "./prisma": "./src/prisma.ts",
     "./graphql": "./src/graphql.ts",
     "./typeorm": "./src/typeorm.ts",
-    "./mongoose": "./src/mongoose.ts"
+    "./mongoose": "./src/mongoose.ts",
+    "./webhooks": "./src/webhooks.ts",
+    "./webhooks/testing": "./src/webhooks-testing.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -73,6 +75,7 @@
     "@bunavel/storage": "workspace:*",
     "@bunavel/testing": "workspace:*",
     "@bunavel/throttler": "workspace:*",
-    "@bunavel/typeorm": "workspace:*"
+    "@bunavel/typeorm": "workspace:*",
+    "@bunavel/webhooks": "workspace:*"
   }
 }
