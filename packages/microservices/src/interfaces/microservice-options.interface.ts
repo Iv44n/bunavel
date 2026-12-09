@@ -14,7 +14,10 @@ export interface TcpTransportOptions {
   host?: string;
   /** Default 3000; 0 picks a free port (read it from `server.port`). */
   port?: number;
-  /** Largest frame, in characters of its JSON. Default 16Mi. Bigger closes the connection. */
+  /**
+   * Largest frame: in characters of its JSON on the 'nest' wire, in bytes on the native one.
+   * Default 16Mi. Bigger closes the connection.
+   */
   maxBufferSize?: number;
   /**
    * TLS for `Bun.listen` / `Bun.connect`. A server needs its `key` and `cert`; a client may
@@ -102,7 +105,7 @@ export interface MicroserviceCommonOptions {
   inheritAppConfig?: boolean;
 }
 
-export interface TcpMicroserviceOptions extends MicroserviceCommonOptions, WireOptions<TextCodec> {
+export interface TcpMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {
   transport: 'TCP';
   options?: TcpTransportOptions;
 }

@@ -8,7 +8,7 @@ export type Wire = 'native' | 'nest';
 
 /**
  * Options of the transports with a wire format of their own: TCP, Redis, NATS, RMQ, Kafka,
- * MQTT. `C` narrows the codecs a transport takes (TCP and Redis: text codecs).
+ * MQTT. `C` narrows the codecs a transport takes (Redis: text codecs).
  */
 export interface WireOptions<C extends Codec = Codec> {
   /**
@@ -17,8 +17,8 @@ export interface WireOptions<C extends Codec = Codec> {
    */
   wire?: Wire;
   /**
-   * How messages are encoded, with `wire: 'native'` only. Default `jsonCodec`. TCP and Redis
-   * carry text, so they refuse a binary codec; Kafka takes JSON only for now.
+   * How messages are encoded, with `wire: 'native'` only. Default `jsonCodec`. Redis carries
+   * text, so it refuses a binary codec; Kafka takes JSON only for now.
    */
   codec?: C;
 }

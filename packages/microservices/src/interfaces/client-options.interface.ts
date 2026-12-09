@@ -17,7 +17,7 @@ export interface ClientCommonOptions {
   timeout?: number;
 }
 
-export interface TcpClientOptions extends ClientCommonOptions, WireOptions<TextCodec> {
+export interface TcpClientOptions extends ClientCommonOptions, WireOptions {
   transport: 'TCP';
   options?: TcpTransportOptions;
 }

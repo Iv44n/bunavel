@@ -1,6 +1,5 @@
 import type { Socket, TCPSocketListener } from 'bun';
 import { TcpContext } from '../../context/tcp.context';
-import type { TextCodec } from '../../interfaces/codec.interface';
 import type { TcpTransportOptions } from '../../interfaces/microservice-options.interface';
 import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type { WritePacket } from '../../interfaces/packet.interface';
@@ -15,16 +14,16 @@ import {
   TCP_DEFAULT_PORT,
 } from '../../microservices.constants';
 import type { ServerLogger } from '../../server/microservice-server';
-import { ReplyClosedError, serializeReply } from '../../server/reply-errors';
+import { ReplyClosedError } from '../../server/reply-errors';
 import { withTimeout } from '../../utils/with-timeout';
-import { textCodec } from '../../wire/codec-io';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
-import { FrameDecoder, FrameError } from './frame-decoder';
+import { FrameError } from './frame-decoder';
 import { FrameWatch } from './frame-watch';
 import { SocketWriter } from './socket-writer';
+import { ServerFraming } from './tcp-server-framing';
 
 interface Connection {
-  decoder: FrameDecoder;
+  decoder: ServerFraming;
   writer: SocketWriter;
   watch: FrameWatch;
   context: (pattern: string) => TcpContext;
@@ -48,8 +47,10 @@ function stop(conn: Connection | undefined): void {
 const REFUSE_WARN_INTERVAL = 10_000;
 
 /**
- * The TCP transport's server, on `Bun.listen`. Frames are `<length>#<json>`, the length
- * counting the JSON's UTF-16 code units. A malformed frame closes that connection, nothing
+ * The TCP transport's server, on `Bun.listen`. On the 'nest' wire frames are
+ * `<length>#<json>`, the length counting the JSON's UTF-16 code units. On the native one each
+ * connection is read in the framing its first byte names (see ServerFraming): native frames,
+ * or the 'nest' wire's for its clients. A malformed frame closes that connection, nothing
  * else.
  *
  * Backpressure: once more than a high-water mark is queued for a peer, its connection stops
@@ -64,15 +65,13 @@ export class TcpServerTransport implements ServerTransport {
   private lastRefuseWarning = -Infinity;
   /** The wire it speaks, and the codec of its frames. */
   readonly wire: ResolvedWire;
-  private readonly codec: TextCodec;
 
   constructor(
     private readonly options: TcpTransportOptions,
     private readonly logger: ServerLogger,
-    wire: WireOptions<TextCodec> = {},
+    wire: WireOptions = {},
   ) {
     this.wire = resolveWire(wire, 'TCP');
-    this.codec = textCodec(this.wire, 'TCP');
     if (options.tls === true)
       throw new Error(
         'TCP microservice: `tls: true` gives the server no certificate; pass Bun TLS options ({ key, cert })',
@@ -199,17 +198,20 @@ export class TcpServerTransport implements ServerTransport {
             },
           });
           socket.data = {
-            decoder: new FrameDecoder(maxLength, this.codec),
+            decoder: new ServerFraming(this.wire, maxLength, writer, (reason) => {
+              logger.warn(`TCP: refused a connection from ${socket.remoteAddress}: ${reason}`);
+              // The refusal goes out first.
+              void writer.flushed().finally(() => socket.end());
+            }),
             writer,
             watch: new FrameWatch(idle, deadline, (what) => fail(socket, what)),
             context: (pattern) => new TcpContext(socket, pattern),
             paused: false,
             stall: undefined,
             reply: (packet) => {
-              const json = serializeReply(packet, this.codec);
               // A stream's items (all but its last packet) are joined into fewer writes.
               const more = packet.isDisposed !== true;
-              if (!writer.writeFrame(json, more)) throw new ReplyClosedError();
+              if (!socket.data!.decoder.write(packet, more)) throw new ReplyClosedError();
               if (!writer.backlogged) return;
               watchStall(socket);
               return writer.writable();

@@ -9,7 +9,7 @@ const stripsBom = new TextDecoder();
 const keepsBom = new TextDecoder('utf-8', { ignoreBOM: true });
 
 /**
- * The codec of a transport that carries text only (TCP frames, Redis pub/sub): a binary one
+ * The codec of a transport that carries text only (Redis pub/sub): a binary one
  * is refused when the transport is built.
  */
 export function textCodec({ codec }: ResolvedWire, owner: string): TextCodec {
@@ -32,10 +32,10 @@ export function jsonOnly(wire: ResolvedWire, owner: string): ResolvedWire {
 
 /**
  * Refuses, when a server or client is built, a codec its transport can't carry: a binary one
- * on TCP or Redis, any but JSON on Kafka.
+ * on Redis, any but JSON on Kafka.
  */
 export function checkCarrier(wire: ResolvedWire, transport: string): ResolvedWire {
-  if (transport === 'TCP' || transport === 'REDIS') textCodec(wire, transport);
+  if (transport === 'REDIS') textCodec(wire, transport);
   else if (transport === 'KAFKA') jsonOnly(wire, transport);
   return wire;
 }

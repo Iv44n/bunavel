@@ -54,12 +54,12 @@ describe('the wire option', () => {
       await server({ wire: 'native', codec: c });
       client({ wire: 'native', codec: c });
     }
-    for (const transport of ['NATS', 'RMQ', 'MQTT'] as const)
+    for (const transport of ['TCP', 'NATS', 'RMQ', 'MQTT'] as const)
       client({ transport, wire: 'native', codec: binaryCodec } as ClientOptions);
   });
 
-  test('TCP and Redis refuse a binary codec, Kafka any codec but JSON', async () => {
-    for (const transport of ['TCP', 'REDIS'] as const) {
+  test('Redis refuses a binary codec, Kafka any codec but JSON', async () => {
+    for (const transport of ['REDIS'] as const) {
       const message = `${transport}: the codec "test-bytes" is binary, and ${transport} carries text`;
       expect(() => client({ transport, wire: 'native', codec: binaryCodec } as never)).toThrow(
         message,
@@ -78,9 +78,12 @@ describe('the wire option', () => {
     const logger = { error() {}, warn() {} };
     const binary = { wire: 'native', codec: binaryCodec } as never;
     const text = 'is binary, and';
-    expect(() => new TcpClientTransport({}, binary)).toThrow(`TCP: the codec "test-bytes" ${text}`);
-    expect(() => new TcpServerTransport({}, logger, binary)).toThrow(`TCP: the codec`);
-    expect(() => new RedisClientTransport({}, undefined, binary)).toThrow(`REDIS: the codec`);
+    // TCP's native framing carries bytes.
+    expect(() => new TcpClientTransport({}, binary)).not.toThrow();
+    expect(() => new TcpServerTransport({}, logger, binary)).not.toThrow();
+    expect(() => new RedisClientTransport({}, undefined, binary)).toThrow(
+      `REDIS: the codec "test-bytes" ${text}`,
+    );
     expect(() => new RedisServerTransport({}, logger, undefined, binary)).toThrow(
       `REDIS: the codec`,
     );

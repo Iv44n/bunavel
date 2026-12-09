@@ -1,6 +1,5 @@
 import type { Socket } from 'bun';
 import { RpcConnectionError } from '../../exceptions/client.errors';
-import type { TextCodec } from '../../interfaces/codec.interface';
 import type { TcpTransportOptions } from '../../interfaces/microservice-options.interface';
 import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type { ControlPacket, WritePacket } from '../../interfaces/packet.interface';
@@ -18,10 +17,11 @@ import {
   TCP_DEFAULT_PORT,
 } from '../../microservices.constants';
 import { withTimeout } from '../../utils/with-timeout';
-import { textCodec } from '../../wire/codec-io';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
-import { FrameDecoder, FrameError } from './frame-decoder';
+import { FrameError } from './frame-decoder';
 import { SocketWriter } from './socket-writer';
+import { ClientFraming, encodeOutgoing, writeOutgoing } from './tcp-client-framing';
+import { HelloWait } from './tcp-hello';
 
 interface Connection {
   socket: Socket<undefined>;
@@ -29,9 +29,11 @@ interface Connection {
 }
 
 /**
- * The TCP transport's client, on `Bun.connect`, with `<length>#<json>` frames. Connects on first
- * use (or connect()), and again on the next request after the connection drops: requests in
- * flight when it drops fail with RpcConnectionError, since their replies can't arrive.
+ * The TCP transport's client, on `Bun.connect`: `<length>#<json>` frames on the 'nest' wire,
+ * the native framing (a preamble and hello, then binary frames) on the native one. Connects on
+ * first use (or connect()), and again on the next request after the connection drops:
+ * requests in flight when it drops fail with RpcConnectionError, since their replies can't
+ * arrive.
  */
 export class TcpClientTransport implements ClientTransport {
   private conn: Connection | undefined;
@@ -39,16 +41,16 @@ export class TcpClientTransport implements ClientTransport {
   private readonly routes = new Map<string, ReplyHandler>();
   private readonly host: string;
   private readonly port: number;
+  /** Gives up the connection being opened (close() during a connect or the hello). */
+  private abortOpen: ((error: Error) => void) | undefined;
   /** The wire it speaks, and the codec of its frames. */
   readonly wire: ResolvedWire;
-  private readonly codec: TextCodec;
 
   constructor(
     private readonly options: TcpTransportOptions = {},
-    wire: WireOptions<TextCodec> = {},
+    wire: WireOptions = {},
   ) {
     this.wire = resolveWire(wire, 'TCP');
-    this.codec = textCodec(this.wire, 'TCP');
     this.host = options.host || TCP_DEFAULT_HOST;
     this.port = options.port ?? TCP_DEFAULT_PORT;
   }
@@ -68,16 +70,16 @@ export class TcpClientTransport implements ClientTransport {
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
     // Encoded first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
-    const json = this.codec.encode(packet);
+    const frame = encodeOutgoing(this.wire, packet);
     this.routes.set(packet.id, handler);
     if (this.conn) {
-      this.conn.writer.writeFrame(json);
+      writeOutgoing(this.conn.writer, frame);
       return;
     }
     this.connection().then(
       (conn) => {
         // Not timed out or cancelled while connecting.
-        if (this.routes.has(packet.id)) conn.writer.writeFrame(json);
+        if (this.routes.has(packet.id)) writeOutgoing(conn.writer, frame);
       },
       (error: unknown) => {
         if (this.routes.delete(packet.id)) handler.fail(error as Error);
@@ -93,15 +95,15 @@ export class TcpClientTransport implements ClientTransport {
   control(packet: ControlPacket): void {
     // Best effort, like the rest of pacing: a codec that throws leaves the stream as it is.
     try {
-      this.conn?.writer.writeFrame(this.codec.encode(packet));
+      if (this.conn) writeOutgoing(this.conn.writer, encodeOutgoing(this.wire, packet));
     } catch {}
   }
 
   /** Resolves once the event is handed to the socket; rejects if the connection drops first. */
   async emit(packet: OutgoingEvent): Promise<void> {
-    const json = this.codec.encode(packet);
+    const frame = encodeOutgoing(this.wire, packet);
     const conn = await this.connection();
-    if (!conn.writer.writeFrame(json))
+    if (!writeOutgoing(conn.writer, frame))
       throw new RpcConnectionError('Connection closed before the event was sent');
     try {
       await conn.writer.flushed();
@@ -119,6 +121,8 @@ export class TcpClientTransport implements ClientTransport {
   async close(): Promise<void> {
     const pending = this.connecting;
     this.connecting = undefined;
+    // A connection still opening (or waiting for the native hello) is given up at once.
+    this.abortOpen?.(new RpcConnectionError('Client closed'));
     const conn = this.conn ?? (await pending?.catch(() => undefined));
     if (!conn) return;
     const flushed = await withTimeout(
@@ -142,14 +146,30 @@ export class TcpClientTransport implements ClientTransport {
   }
 
   private async open(): Promise<Connection> {
-    const decoder = new FrameDecoder(
-      this.options.maxBufferSize ?? DEFAULT_MAX_BUFFER_SIZE,
-      this.codec,
-    );
+    const aborted = Promise.withResolvers<never>();
+    aborted.promise.catch(() => {});
+    this.abortOpen = aborted.reject;
+    try {
+      return await this.openUntil(aborted.promise);
+    } finally {
+      if (this.abortOpen === aborted.reject) this.abortOpen = undefined;
+    }
+  }
+
+  /** open(), given up when `aborted` rejects (close()). */
+  private async openUntil(aborted: Promise<never>): Promise<Connection> {
     let conn: Connection | undefined;
+    // Set before the hello is sent: what TLS can't take before its handshake goes on drain.
+    let writing: SocketWriter | undefined;
     let dead = false;
     const tls = this.options.tls;
     const where = `${this.host}:${this.port}`;
+    const hello = new HelloWait(where);
+    const framing = new ClientFraming(
+      this.wire,
+      this.options.maxBufferSize ?? DEFAULT_MAX_BUFFER_SIZE,
+      (error) => hello.settle(error === undefined ? undefined : new RpcConnectionError(error)),
+    );
     const connecting = Bun.connect({
       hostname: this.host,
       port: this.port,
@@ -158,17 +178,20 @@ export class TcpClientTransport implements ClientTransport {
         binaryType: 'uint8array',
         data: (s, chunk) => {
           try {
-            decoder.push(chunk as Uint8Array, (message) => this.onReply(message));
+            framing.push(chunk as Uint8Array, (message) => this.onReply(message));
           } catch (error) {
             if (!(error instanceof FrameError)) throw error;
             // The server's stream can't be trusted past a bad frame.
-            if (conn) this.lost(conn, new RpcConnectionError(`Bad reply: ${error.message}`));
+            const bad = new RpcConnectionError(`Bad reply: ${error.message}`);
+            if (conn) this.lost(conn, bad);
+            hello.settle(bad);
             s.end();
           }
         },
-        drain: () => conn?.writer.drain(),
+        drain: () => writing?.drain(),
         close: (_s, error) => {
           dead = true;
+          hello.settle(hello.unanswered());
           if (conn) this.lost(conn, new RpcConnectionError('Connection closed', { cause: error }));
         },
         error: () => {},
@@ -177,8 +200,13 @@ export class TcpClientTransport implements ClientTransport {
     const timeout = this.options.connectTimeout ?? DEFAULT_CONNECT_TIMEOUT;
     let socket: Socket<undefined> | undefined;
     try {
-      socket = await withTimeout(connecting, timeout, undefined);
+      socket = await Promise.race([withTimeout(connecting, timeout, undefined), aborted]);
     } catch (error) {
+      void connecting.then(
+        (late) => late.end(),
+        () => {},
+      );
+      if (error instanceof RpcConnectionError) throw error;
       throw new RpcConnectionError(`Could not connect to ${where}: ${(error as Error).message}`, {
         cause: error,
       });
@@ -193,7 +221,7 @@ export class TcpClientTransport implements ClientTransport {
     }
     if (dead) throw new RpcConnectionError(`Connection to ${where} closed`);
     socket.setNoDelay(true);
-    const writer = new SocketWriter(socket, {
+    const writer = (writing = new SocketWriter(socket, {
       maxSendBuffer: this.options.maxSendBuffer,
       onOverflow: (bytes) => {
         if (conn)
@@ -203,7 +231,15 @@ export class TcpClientTransport implements ClientTransport {
           );
         socket.terminate();
       },
-    });
+    }));
+    const first = framing.opening;
+    if (first) {
+      writer.write(first);
+      await Promise.race([hello.wait(timeout), aborted]).catch((error: unknown) => {
+        socket.terminate();
+        throw error;
+      });
+    }
     conn = { socket, writer };
     this.conn = conn;
     return conn;

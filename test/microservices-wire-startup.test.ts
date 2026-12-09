@@ -30,7 +30,7 @@ afterEach(closeOpened);
 describe('the wire options as an app starts', () => {
   test("a codec the transport can't carry is refused before the app is built", async () => {
     hooks.init = 0;
-    for (const transport of ['TCP', 'REDIS'] as const)
+    for (const transport of ['REDIS'] as const)
       await expect(
         server({ transport, wire: 'native', codec: binaryCodec } as never),
       ).rejects.toThrow(
@@ -44,7 +44,7 @@ describe('the wire options as an app starts', () => {
 
   test('each transport is built with the wire and codec of its options', async () => {
     const codecs: Record<string, Codec> = {
-      TCP: codec,
+      TCP: binaryCodec,
       REDIS: codec,
       NATS: binaryCodec,
       RMQ: binaryCodec,

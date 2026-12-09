@@ -202,7 +202,7 @@ async function runBunavelClient(
 
 /**
  * The wires a bunavel server answers a reference client on, where it can tell the formats
- * apart (NATS, RabbitMQ): 'nest', and the native wire with JSON or a codec of its own (the
+ * apart (TCP, NATS, RabbitMQ): 'nest', and the native wire with JSON or a codec of its own (the
  * reference client's unmarked requests are read, and answered, as JSON).
  */
 const serverWires: Array<{ wire: 'nest' | 'native'; codec?: TextCodec }> = [
@@ -230,20 +230,21 @@ const freePort = () => {
 };
 
 describe.skipIf(!NEST_DIR)('interop with @nestjs/microservices over TCP', () => {
-  test('a reference client calls a bunavel server', async () => {
-    const app = await Bunavel.createMicroservice(MirrorModule, {
-      transport: Transport.TCP,
-      wire: 'nest',
-      options: { host: '127.0.0.1', port: 0 },
+  for (const wire of serverWires)
+    test(`a reference client calls a bunavel server (${describeWire(wire)})`, async () => {
+      const app = await Bunavel.createMicroservice(MirrorModule, {
+        transport: Transport.TCP,
+        ...wire,
+        options: { host: '127.0.0.1', port: 0 },
+      });
+      app.logger = captureLogs().logger;
+      cleanup.push(() => app.close());
+      await app.listen();
+      events.length = 0;
+      expect(await runNestClient('tcp', String(app.port))).toEqual(expected);
+      await until(() => events.length === 1);
+      expect(events).toEqual([{ hello: 'world' }]);
     });
-    app.logger = captureLogs().logger;
-    cleanup.push(() => app.close());
-    await app.listen();
-    events.length = 0;
-    expect(await runNestClient('tcp', String(app.port))).toEqual(expected);
-    await until(() => events.length === 1);
-    expect(events).toEqual([{ hello: 'world' }]);
-  });
 
   test('a bunavel client calls a reference server', async () => {
     const port = freePort();
@@ -256,6 +257,20 @@ describe.skipIf(!NEST_DIR)('interop with @nestjs/microservices over TCP', () => 
     cleanup.push(() => client.close());
     expect(await runBunavelClient(client)).toEqual(expected);
     await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
+  });
+
+  test('a native bunavel client is told the reference server needs the nest wire', async () => {
+    const port = freePort();
+    await startNestServer('tcp', String(port));
+    const client = createClient({
+      transport: Transport.TCP,
+      wire: 'native',
+      options: { host: '127.0.0.1', port, connectTimeout: 2000 },
+    });
+    cleanup.push(() => client.close());
+    await expect(client.connect()).rejects.toThrow(
+      `127.0.0.1:${port} did not answer the bunavel hello; a @nestjs/microservices server needs wire: 'nest'`,
+    );
   });
 });
 

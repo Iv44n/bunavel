@@ -77,8 +77,9 @@ for (const { name, codec, enabled } of transports)
       },
     );
 
-    // NATS and RabbitMQ tell the wires apart and answer it in JSON (see the marker suite).
-    test.skipIf(name === 'NATS' || name === 'RMQ')(
+    // TCP, NATS and RabbitMQ tell the wires apart and answer it in JSON (see the marker and
+    // TCP framing suites).
+    test.skipIf(name === 'TCP' || name === 'NATS' || name === 'RMQ')(
       'a client without the codec gets no answer, and runs no handler',
       async () => {
         const client = await pair({ timeout: 500 });
