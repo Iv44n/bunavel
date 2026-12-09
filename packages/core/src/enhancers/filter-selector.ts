@@ -15,10 +15,9 @@ export function createFilterSelector<F extends SelectableFilter>(
   filters: F[],
 ): (error: unknown) => FilterEntry<F> | null {
   type Entry = FilterEntry<F>;
-  const entries: Entry[] = filters.map((f) => ({
-    filter: f,
-    types: getCatchTypes(f.constructor),
-  }));
+  // Filled with push(), so the compiler knows each entry's shape.
+  const entries: Entry[] = [];
+  for (const f of filters) entries.push({ filter: f, types: getCatchTypes(f.constructor) });
   // Filter selection is cached per error constructor, so instanceof runs once per error type.
   const cache = new Map<Function, Entry | null>();
 

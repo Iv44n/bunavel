@@ -26,5 +26,9 @@ export function enhancer(kind: EnhancerKind, items: unknown[]): EnhancerDecorato
 }
 
 export function getEnhancers(target: Class): EnhancerDef[] {
-  return readMeta<EnhancerDef[]>(target, ENHANCERS) ?? [];
+  // Copied into objects of our own: metadata is read back without a shape the compiler trusts.
+  const defs: EnhancerDef[] = [];
+  for (const d of readMeta<EnhancerDef[]>(target, ENHANCERS) ?? [])
+    defs.push({ key: d.key, kind: d.kind, items: d.items });
+  return defs;
 }

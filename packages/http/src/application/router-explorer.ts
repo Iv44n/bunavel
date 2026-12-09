@@ -56,6 +56,12 @@ export class RouterExplorer {
     const globalGuards = guardsOf(this.config.globalGuards);
     const globalInterceptors = interceptorsOf(this.config.globalInterceptors);
     const globalFilters = filtersOf(this.config.globalFilters);
+    // Read once, outside the loop: a compiled build reads these fields through a lookup.
+    const resolver = this.middleware;
+    const fallback = this.fallback;
+    const onUnhandled = this.config.onUnhandled;
+    const held = this.config.held;
+    const cancelDefault = this.config.cancelOnDisconnect;
 
     for (const def of getRoutes(controllerClass)) {
       const method = binding.scoped
@@ -119,7 +125,7 @@ export class RouterExplorer {
         ...globalFilters,
       ];
       // Bun serves HEAD with the GET handler, so a GET route's middleware sees HEAD requests too.
-      const middleware = this.middleware.resolve({
+      const middleware = resolver.resolve({
         methods: def.method === 'GET' ? ['GET', 'HEAD'] : [def.method],
         template: path,
         controller: controllerClass,
@@ -140,12 +146,12 @@ export class RouterExplorer {
         sse: def.sse,
         interceptors,
         filters,
-        onUnhandled: this.config.onUnhandled,
-        held: this.config.held,
-        cancelOnDisconnect: cancelsOnDisconnect(metadata, this.config.cancelOnDisconnect),
+        onUnhandled,
+        held,
+        cancelOnDisconnect: cancelsOnDisconnect(metadata, cancelDefault),
         mappers,
         // A request the selector refuses goes through the normal 404 handling.
-        onMismatch: (req, server) => this.fallback.notFoundRoute(req, server),
+        onMismatch: (req, server) => fallback.notFoundRoute(req, server),
         middleware: middleware.plan,
         scoped:
           binding.scoped ||

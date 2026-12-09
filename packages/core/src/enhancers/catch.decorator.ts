@@ -10,5 +10,8 @@ export function Catch(...types: Class<Error>[]) {
 }
 
 export function getCatchTypes(target: Function): Class<Error>[] {
-  return readMeta<Class<Error>[]>(target, CATCH) ?? [];
+  // Copied into an array of our own: metadata is read back without a shape the compiler trusts.
+  const types: Class<Error>[] = [];
+  for (const t of readMeta<Class<Error>[]>(target, CATCH) ?? []) types.push(t);
+  return types;
 }

@@ -98,23 +98,26 @@ export class GatewayExplorer {
       );
     }
     let messagesScoped = false;
+    // Read once, outside the per-message loop: a compiled build reads these fields through a lookup.
+    const { globalGuards, globalInterceptors, globalFilters } = this.config;
+    const cancelDefault = this.config.cancelOnDisconnect;
 
     const compileOne = (m: MessageDef, step: WsStep): CompiledMessage => {
       const methodDefs = enhancers.filter((e) => e.key === m.key);
       const guards = [
-        ...(inherit && guardMessages ? this.config.globalGuards : []),
+        ...(inherit && guardMessages ? globalGuards : []),
         ...(guardMessages ? pick(classDefs, 'guard') : []),
         ...pick(methodDefs, 'guard'),
       ].map((e) => wsGuard(mod, e));
       const interceptors = [
-        ...(inherit ? this.config.globalInterceptors : []),
+        ...(inherit ? globalInterceptors : []),
         ...pick(classDefs, 'interceptor'),
         ...pick(methodDefs, 'interceptor'),
       ].map((e) => wsInterceptor(mod, e));
       const filters = [
         ...pick(methodDefs, 'filter'),
         ...pick(classDefs, 'filter'),
-        ...(inherit ? this.config.globalFilters : []),
+        ...(inherit ? globalFilters : []),
       ].map((e) => wsFilter(mod, e));
       const info: RouteInfo = {
         controller: gatewayClass,
@@ -141,7 +144,7 @@ export class GatewayExplorer {
         interceptors,
         filters,
         report: (error) => console.error(`[bunavel] Unhandled error in ${where}:`, error),
-        cancelOnDisconnect: cancelsOnDisconnect(info.metadata, this.config.cancelOnDisconnect),
+        cancelOnDisconnect: cancelsOnDisconnect(info.metadata, cancelDefault),
         scoped,
       });
     };

@@ -52,10 +52,12 @@ export class StaticAndMountCompiler {
     }
     // A broader GET wildcard ('/api/*' over '/api/files') would never see misses under the
     // prefix: Bun prefers the longer static route.
+    // Read once, outside the loop: a compiled build reads these fields through a lookup.
+    const statics = this.config.statics;
     for (const [key, s] of Object.entries(routes)) {
       const base = key.replace(/\/\*\w*$/, '');
       // '/*' itself is fine (Bun prefers the longer '/assets/*'), as are other static dirs.
-      const own = this.config.statics.some((o) => o.key === key);
+      const own = statics.some((o) => o.key === key);
       if (
         base !== key &&
         base !== '' &&
@@ -155,6 +157,8 @@ export class StaticAndMountCompiler {
       : base === ''
         ? ['/', '/*']
         : [base, `${base}/*`];
+    // Read once, outside the loop: a compiled build reads these fields through a lookup.
+    const fallback = this.fallback;
     for (const path of paths) {
       const slot = (routes[path] ??= {});
       for (const method of methods) {
@@ -164,7 +168,7 @@ export class StaticAndMountCompiler {
           );
         const info: RouteInfo = { controller, handler: 'fetch', method, path, metadata: new Map() };
         const handler =
-          this.fallback.withMiddleware(
+          fallback.withMiddleware(
             { methods: [method], template: path, controller },
             info,
             (ctx) => run(ctx.req, ctx.server, ctx) as Response | Promise<Response>,

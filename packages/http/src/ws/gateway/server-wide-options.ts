@@ -47,7 +47,12 @@ export function serverWideOptions(
         );
       }
     }
-    if (from) Object.assign(out, { [key]: from.shared[key] });
+    // One property at a time, by name: a computed key would hide which property changes.
+    if (!from) continue;
+    if (key === 'backpressureLimit') out.backpressureLimit = from.shared.backpressureLimit;
+    else if (key === 'closeOnBackpressureLimit')
+      out.closeOnBackpressureLimit = from.shared.closeOnBackpressureLimit;
+    else out.perMessageDeflate = from.shared.perMessageDeflate;
   }
   return out;
 }

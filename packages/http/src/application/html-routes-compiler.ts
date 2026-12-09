@@ -72,6 +72,8 @@ export class HtmlRoutesCompiler {
         handler: def.bundle.index,
       });
     };
+    // Read once, outside the loop: a compiled build reads these fields through a lookup.
+    const statics = this.config.statics;
     for (const def of this.config.htmlPages) {
       if (claimed(def.path)) {
         throw new Error(
@@ -79,7 +81,7 @@ export class HtmlRoutesCompiler {
         );
       }
       // Root static files are served for GETs no route claims, which a wildcard page takes.
-      const root = this.config.statics.find(
+      const root = statics.find(
         (s) =>
           s.key === undefined &&
           def.base !== undefined &&
