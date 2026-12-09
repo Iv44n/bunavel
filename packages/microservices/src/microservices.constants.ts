@@ -64,7 +64,8 @@ export const DEFAULT_STREAM_CREDIT = 1024;
 export const STREAM_CREDIT_TIMEOUT = 300_000;
 /**
  * ms a paced stream, its first credit spent, waits for the client's first ControlPacket
- * before it goes on unpaced (the way back doesn't work: a broker's permissions).
+ * before it goes on unpaced (the way back doesn't work: a broker's permissions). For a native
+ * client, which answers the first item at once, counted from the first item.
  */
 export const STREAM_HANDSHAKE_TIMEOUT = 1000;
 /** ms a client waiting on a paced stream lets pass before it sends its credit again. */

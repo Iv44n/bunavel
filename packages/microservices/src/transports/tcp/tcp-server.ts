@@ -24,6 +24,8 @@ import { ServerFraming } from './tcp-server-framing';
 
 interface Connection {
   decoder: ServerFraming;
+  /** It speaks the native wire (a StreamPeer marker: its streams are always paced). */
+  readonly native: boolean;
   writer: SocketWriter;
   watch: FrameWatch;
   context: (pattern: string) => TcpContext;
@@ -208,6 +210,9 @@ export class TcpServerTransport implements ServerTransport {
             context: (pattern) => new TcpContext(socket, pattern),
             paused: false,
             stall: undefined,
+            get native() {
+              return this.decoder.isNative;
+            },
             reply: (packet) => {
               // A stream's items (all but its last packet) are joined into fewer writes.
               const more = packet.isDisposed !== true;

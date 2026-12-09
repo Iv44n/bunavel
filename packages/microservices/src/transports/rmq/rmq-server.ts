@@ -69,7 +69,7 @@ export class RmqServerTransport implements ServerTransport {
           ? publishFailure(this.channel.sendToQueue(queue, content, options), content)
           : Promise.reject(new ReplyClosedError()),
       () => this.stopped,
-      () => control.current,
+      (native) => control.current(native),
       this.wire,
     );
     manager.on('disconnect', ({ err }) => {

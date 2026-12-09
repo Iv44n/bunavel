@@ -1,6 +1,7 @@
 import type { ControlPacket } from '../../interfaces/packet.interface';
 import type { MessageDispatcher, ReplyFn } from '../../interfaces/transport.interface';
 import type { ServerLogger } from '../../server/microservice-server';
+import { nativePeer } from '../../server/stream-flows';
 import { decodeBytes, toBuffer } from '../../wire/codec-io';
 import type { ResolvedWire } from '../../wire/resolve-wire';
 import { markOf, markRmq, rmqReading } from './rmq-marker';
@@ -19,6 +20,8 @@ const noReply: ReplyFn = () => {};
 export class RmqControlQueue {
   /** The peer flows are keyed by; its address follows the queue across reconnects. */
   readonly peer = { controlAddress: '' };
+  /** The same, for native clients: they always pace. */
+  private readonly native = nativePeer(this.peer);
   private channel: ChannelWrapper | undefined;
 
   constructor(
@@ -27,9 +30,10 @@ export class RmqControlQueue {
     private readonly wire: ResolvedWire,
   ) {}
 
-  /** The peer to dispatch requests with, once the queue exists. */
-  get current(): { controlAddress: string } | undefined {
-    return this.peer.controlAddress ? this.peer : undefined;
+  /** The peer to dispatch requests with (of a native client or not), once the queue exists. */
+  current(native = false): { readonly controlAddress: string } | undefined {
+    if (!this.peer.controlAddress) return undefined;
+    return native ? this.native : this.peer;
   }
 
   open(manager: ConnectionManager): void {
@@ -56,7 +60,7 @@ export class RmqControlQueue {
                 noReply,
                 undefined,
                 undefined,
-                this.peer,
+                reading.kind === 'native' ? this.native : this.peer,
               );
             } catch {}
           },

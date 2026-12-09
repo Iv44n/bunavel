@@ -63,8 +63,10 @@ const muteControl: TextCodec = {
   },
 };
 
-for (const name of ['TCP', 'REDIS'] as const)
-  test.skipIf(name === 'REDIS' && !REDIS_URL)(
+// Redis (pub/sub) falls back to an unpaced stream; on TCP's native wire, which always paces,
+// the same guard is covered by the native pacing suite.
+for (const name of ['REDIS'] as const)
+  test.skipIf(!REDIS_URL)(
     `${name}: a control message the codec can't encode leaves the stream going`,
     async () => {
       const app = await start(name, { wire: 'native', codec: tilde });

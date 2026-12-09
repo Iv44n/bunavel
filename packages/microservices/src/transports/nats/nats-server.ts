@@ -28,6 +28,7 @@ import { codecLabel, decodeBytes, ownBytes } from '../../wire/codec-io';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { jsonCodec } from '../../wire/json-codec';
 import type { Readable } from '../../wire/wire-marker';
+import { nativePeer } from '../../server/stream-flows';
 import { FlushPacer } from './nats-flush';
 import { markNats, natsReading } from './nats-marker';
 import { NatsRecord } from './nats-record';
@@ -60,6 +61,7 @@ export class NatsServerTransport implements ServerTransport {
    * server's own (every member of a queue group has one), told to them in `flow`.
    */
   private peer = { controlAddress: '' };
+  private nativePeer: object = nativePeer(this.peer);
 
   /** The wire it speaks, and the codec of its messages. */
   readonly wire: ResolvedWire;
@@ -89,6 +91,7 @@ export class NatsServerTransport implements ServerTransport {
     this.peer = {
       controlAddress: `${this.options.inboxPrefix ?? '_INBOX'}.${crypto.randomUUID()}.control`,
     };
+    this.nativePeer = nativePeer(this.peer);
     try {
       for (const route of routes)
         this.subscriptions.push(
@@ -112,7 +115,8 @@ export class NatsServerTransport implements ServerTransport {
           if (reading.kind === 'refused') return;
           try {
             const control = decodeBytes(reading.codec, msg.data);
-            dispatcher.dispatch(control, () => ({}), noReply, undefined, undefined, this.peer);
+            const peer = this.peerOf(reading);
+            dispatcher.dispatch(control, () => ({}), noReply, undefined, undefined, peer);
           } catch {}
         },
       });
@@ -186,8 +190,13 @@ export class NatsServerTransport implements ServerTransport {
       reply,
       undefined,
       undefined,
-      this.peer,
+      this.peerOf(reading),
     );
+  }
+
+  /** Native clients have a peer of their own: they always pace. */
+  private peerOf(reading: Readable): object {
+    return reading.kind === 'native' ? this.nativePeer : this.peer;
   }
 
   /**

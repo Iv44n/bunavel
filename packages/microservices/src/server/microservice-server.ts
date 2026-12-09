@@ -67,10 +67,10 @@ export class MicroserviceServer implements MessageDispatcher {
     /** ms a paced stream waits for credit before it is stopped (default 5 minutes). */
     streamCreditTimeout = STREAM_CREDIT_TIMEOUT,
   ) {
-    this.flows = new StreamFlows({
-      credit: streamCreditTimeout,
-      handshake: STREAM_HANDSHAKE_TIMEOUT,
-    });
+    this.flows = new StreamFlows(
+      { credit: streamCreditTimeout, handshake: STREAM_HANDSHAKE_TIMEOUT },
+      (message) => this.logger.warn(`${transport.name}: ${message}`),
+    );
   }
 
   /** Streamed replies in flight that can be stopped. */

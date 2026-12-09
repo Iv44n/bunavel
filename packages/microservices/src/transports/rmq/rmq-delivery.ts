@@ -62,7 +62,7 @@ export class RmqDeliveryHandler {
      */
     private readonly draining: () => boolean,
     /** Who requests come from, for streams their clients pace (see RmqControlQueue). */
-    private readonly peer: () => StreamPeer | undefined = () => undefined,
+    private readonly peer: (native: boolean) => StreamPeer | undefined = () => undefined,
     /** The wire it speaks: what message bodies are encoded with, and how they are marked. */
     private readonly wire: ResolvedWire = { wire: 'nest', codec: jsonCodec },
   ) {
@@ -124,7 +124,7 @@ export class RmqDeliveryHandler {
       reply,
       this.settler(message, channel),
       undefined,
-      this.peer(),
+      this.peer(reading.kind === 'native'),
     );
   }
 

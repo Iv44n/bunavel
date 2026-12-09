@@ -18,17 +18,23 @@ export interface FlowTimeouts {
 
 /**
  * One streamed reply the server can stop (cancel, a closed connection, shutdown) and, if the
- * client asked (`credit`), pace. The client's first ControlPacket proves the way back works;
- * until it comes the first `credit` items go out, then the stream waits for it at most
- * `handshake` ms and goes on unpaced: a client or server that may not use the control
- * channel (a broker's permissions) still gets the whole stream. A grant arriving later
- * paces it again. Grants are cumulative (the
- * total the client allows), so a repeated or reordered one is harmless.
+ * client asked (`credit`), pace. On the 'nest' wire the client's first ControlPacket proves
+ * the way back works; until it comes the first `credit` items go out, then the stream waits
+ * for it at most `handshake` ms and goes on unpaced: a client or server that may not use the
+ * control channel (a broker's permissions) still gets the whole stream. A grant arriving
+ * later paces it again. A native client always paces (`known`) and answers the first item at
+ * once, so its stream counts the `handshake` ms from the first item, not from when the first
+ * credit is spent: a way back that works is never waited on, and one that doesn't (a refused
+ * control channel) costs about a second, then the stream goes on unpaced (`onFallback`).
+ * Grants are cumulative (the total the client allows), so a repeated or reordered one is
+ * harmless.
  */
 export class StreamFlow {
   private sent = 0;
   private allowed: number;
   private handshaken = false;
+  /** When the first item was taken (performance.now()). */
+  private firstAt = 0;
   private unpaced: boolean;
   private end: StreamEnd | undefined;
   private wake: (() => void) | undefined;
@@ -45,6 +51,10 @@ export class StreamFlow {
     readonly credit: number | undefined,
     readonly address: string | undefined,
     private readonly timeouts: FlowTimeouts,
+    /** The client is known to pace (the native wire): the handshake counts from item one. */
+    private readonly known = false,
+    /** A known client's stream went on unpaced: its credit never came. */
+    private readonly onFallback?: () => void,
   ) {
     this.allowed = credit ?? 0;
     this.unpaced = credit === undefined;
@@ -64,6 +74,7 @@ export class StreamFlow {
   /** True once an item may go out (counting it), false if the stream was stopped. */
   take(): boolean | Promise<boolean> {
     if (this.end) return false;
+    if (this.sent === 0) this.firstAt = performance.now();
     if (this.unpaced || this.sent < this.allowed) {
       this.sent++;
       return true;
@@ -74,11 +85,16 @@ export class StreamFlow {
   private async waitForCredit(): Promise<boolean> {
     while (!this.end && !this.unpaced && this.sent >= this.allowed) {
       const handshake = !this.handshaken;
-      const waited = await this.sleep(handshake ? this.timeouts.handshake : this.timeouts.credit);
+      let ms = handshake ? this.timeouts.handshake : this.timeouts.credit;
+      if (handshake && this.known)
+        ms = Math.max(0, this.firstAt + this.timeouts.handshake - performance.now());
+      const waited = await this.sleep(ms);
       if (waited || this.end) continue;
       // The client never answered: its way back doesn't work. Go on as an unpaced stream.
-      if (handshake && !this.handshaken) this.unpaced = true;
-      else this.stop('timeout');
+      if (handshake && !this.handshaken) {
+        this.unpaced = true;
+        if (this.known) this.onFallback?.();
+      } else this.stop('timeout');
     }
     if (this.end) return false;
     this.sent++;
@@ -151,7 +167,19 @@ export class StreamFlows {
       credit: STREAM_CREDIT_TIMEOUT,
       handshake: STREAM_HANDSHAKE_TIMEOUT,
     },
+    /** Told, once, that a native client's stream went on unpaced (its credit never came). */
+    private readonly warn?: (message: string) => void,
   ) {}
+
+  private warned = false;
+
+  private readonly onNativeFallback = (): void => {
+    if (this.warned) return;
+    this.warned = true;
+    this.warn?.(
+      `a native client's stream got no credit within ${this.timeouts.handshake}ms of its first item and goes on unpaced; its control channel may be refused (logged once)`,
+    );
+  };
 
   /** Streams in flight. */
   get size(): number {
@@ -171,6 +199,8 @@ export class StreamFlows {
       paceable ? credit : undefined,
       typeof address === 'string' && address !== '' ? address : undefined,
       this.timeouts,
+      (peer as { native?: unknown }).native === true,
+      this.onNativeFallback,
     );
     // A repeated id replaces the earlier flow: its stream keeps its own object.
     flows.set(id, flow);
@@ -218,4 +248,20 @@ export class StreamFlows {
     }
     return Promise.all(stopped).then(() => {});
   }
+}
+
+/**
+ * The peer of a transport's native clients, beside `peer` (its clients of the 'nest' wire):
+ * the same control address, always current, and `native: true`.
+ */
+export function nativePeer(peer: { controlAddress: string }): {
+  readonly controlAddress: string;
+  readonly native: true;
+} {
+  return {
+    get controlAddress() {
+      return peer.controlAddress;
+    },
+    native: true,
+  };
 }

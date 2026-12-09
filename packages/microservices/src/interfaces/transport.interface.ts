@@ -29,7 +29,9 @@ export interface DispatchResult {
 /**
  * Where ControlPackets come from: a connection (any object), or, where clients don't send
  * them on the request's own connection, an object with a `controlAddress: string` (the
- * subject, queue or channel the server reads them on, told to clients in `flow`).
+ * subject, queue or channel the server reads them on, told to clients in `flow`). A peer with
+ * `native: true` speaks the native wire: its clients always pace, so the wait for their
+ * first credit counts from the first item (see StreamFlow).
  */
 export type StreamPeer = object;
 
