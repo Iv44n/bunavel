@@ -2,7 +2,8 @@
  * Microservices request–reply throughput and latency: the native wire against the 'nest' wire
  * per transport, and Redis pub/sub against Redis streams, at concurrency 1 and 64. Server and
  * client run in this process; the variants of a transport alternate, round after round, so a
- * drift of the machine or the broker hits each alike.
+ * drift of the machine or the broker hits each alike. Rates are the mean of the rounds, with
+ * their standard deviation and range; latencies the median.
  *
  *   bun bench/microservices.ts
  *
@@ -188,11 +189,13 @@ for (const bench of benches().filter((b) => !only || only.includes(b.transport))
   for (const c of CONCURRENCY) {
     for (const variant of bench.variants) {
       const runs = samples.get(variant.name)!.map((r) => r[c]!);
-      const rps = median(runs.map((r) => r.rps));
+      const rates = runs.map((r) => r.rps);
+      const mean = rates.reduce((a, b) => a + b, 0) / rates.length;
+      const sd = Math.sqrt(rates.reduce((a, b) => a + (b - mean) ** 2, 0) / rates.length);
       const p50 = median(runs.map((r) => r.p50));
       const p99 = median(runs.map((r) => r.p99));
       console.log(
-        `${bench.transport.padEnd(6)} ${variant.name.padEnd(8)} c=${String(c).padEnd(3)} ${rps.toFixed(0).padStart(7)} req/s   p50 ${p50.toFixed(2)} ms   p99 ${p99.toFixed(2)} ms`,
+        `${bench.transport.padEnd(6)} ${variant.name.padEnd(8)} c=${String(c).padEnd(3)} ${mean.toFixed(0).padStart(7)} req/s ± ${((sd / mean) * 100).toFixed(1).padStart(4)}% (${Math.min(...rates).toFixed(0)}–${Math.max(...rates).toFixed(0)})   p50 ${p50.toFixed(2)} ms   p99 ${p99.toFixed(2)} ms`,
       );
     }
   }

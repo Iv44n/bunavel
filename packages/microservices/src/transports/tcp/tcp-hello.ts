@@ -5,6 +5,12 @@ import { codecLabel, decodeBytes } from '../../wire/codec-io';
 import { jsonCodec } from '../../wire/json-codec';
 
 const BOM = 0xfeff;
+const utf8 = Buffer.prototype.toString as (
+  this: Uint8Array,
+  encoding: 'utf8',
+  start: number,
+  end: number,
+) => string;
 import { FrameError } from './frame-decoder';
 import { encodeNativeFrame, FrameKind, frameBytes, PREAMBLE } from './native-frames';
 
@@ -49,11 +55,18 @@ export function refuseHello(hello: Hello, codec: Codec): string | undefined {
  * A frame's payload decoded with `codec` (a binary codec gets bytes of its own: the payload
  * is a view into the reader's buffer). Throws FrameError on one it can't decode.
  */
-export function decodePayload(codec: Codec, bytes: Buffer, start: number, end: number): unknown {
+export function decodePayload(
+  codec: Codec,
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+): unknown {
   try {
-    // Text straight out of the read buffer, without a view per frame.
-    if (codec.binary) return codec.decode(bytes.slice(start, end));
-    const text = bytes.toString('utf8', start, end);
+    // A copy: the read buffer is reused.
+    if (codec.binary) return codec.decode(Uint8Array.prototype.slice.call(bytes, start, end));
+    // Text straight out of the read buffer, through Buffer's UTF-8 slice (a Buffer of the
+    // chunk isn't made: Bun would create its ArrayBuffer).
+    const text = utf8.call(bytes, 'utf8', start, end);
     return codec.decode(codec === jsonCodec && text.charCodeAt(0) === BOM ? text.slice(1) : text);
   } catch {
     throw new FrameError(`Invalid ${codecLabel(codec).replaceAll('"', '')} in frame`);

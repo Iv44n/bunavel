@@ -14,6 +14,7 @@ import {
   NativeFrameDecoder,
   PREAMBLE,
 } from '../packages/microservices/src/transports/tcp/native-frames';
+import { decodePayload } from '../packages/microservices/src/transports/tcp/tcp-hello';
 import { closeOpened, opened, P, start, tagged, tilde } from './fixtures/codec-fixtures';
 
 afterEach(closeOpened);
@@ -63,7 +64,7 @@ const decodeAll = (chunks: Uint8Array[], max = 1024) => {
   const out: Array<[number, string]> = [];
   for (const chunk of chunks)
     decoder.push(chunk, (kind, bytes, from, to) => {
-      out.push([kind, bytes.toString('utf8', from, to)]);
+      out.push([kind, new TextDecoder().decode(bytes.subarray(from, to))]);
     });
   return { out, buffered: decoder.hasBuffered };
 };
@@ -88,6 +89,21 @@ describe('native frames', () => {
     expect(() => decoder.push(Buffer.concat([PREAMBLE, big.subarray(0, 6)]), () => {})).toThrow(
       new FrameError('Frame of 120 bytes exceeds 100'),
     );
+  });
+
+  test("a binary codec gets bytes of its own, not a view of the reader's buffer", () => {
+    const decoder = new NativeFrameDecoder(100);
+    const chunk = Buffer.concat([
+      PREAMBLE,
+      frameBytes(encodeNativeFrame(FrameKind.REQUEST, Uint8Array.of(1, 2, 3))),
+    ]);
+    const identity = { binary: true, decode: (b: Uint8Array) => b } as never;
+    let got: Uint8Array | undefined;
+    decoder.push(chunk, (_kind, bytes, from, to) => {
+      got = decodePayload(identity, bytes, from, to) as Uint8Array;
+    });
+    chunk.fill(0);
+    expect([...got!]).toEqual([1, 2, 3]);
   });
 
   test('a bad preamble or another version is refused', () => {

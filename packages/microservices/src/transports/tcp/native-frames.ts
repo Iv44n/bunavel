@@ -88,7 +88,7 @@ export const frameBytes = (frame: string | Uint8Array): Uint8Array =>
  * view into the buffer, valid until the next push().
  */
 export class NativeFrameDecoder {
-  private buffer: Buffer = Buffer.alloc(0);
+  private buffer: Uint8Array = new Uint8Array(0);
   private start = 0;
   private end = 0;
   private preambleRead = false;
@@ -105,7 +105,7 @@ export class NativeFrameDecoder {
   /** Buffer bytes; with `onFrame`, read the whole frames (see read()). Throws FrameError. */
   push(
     chunk: Uint8Array,
-    onFrame?: (kind: number, bytes: Buffer, start: number, end: number) => boolean | void,
+    onFrame?: (kind: number, bytes: Uint8Array, start: number, end: number) => boolean | void,
   ): void {
     this.append(chunk);
     if (onFrame) this.read(onFrame);
@@ -115,7 +115,9 @@ export class NativeFrameDecoder {
    * Hand each whole buffered frame to `onFrame`, until one is incomplete or `onFrame` returns
    * false. Throws FrameError on a bad preamble or an oversized frame.
    */
-  read(onFrame: (kind: number, bytes: Buffer, start: number, end: number) => boolean | void): void {
+  read(
+    onFrame: (kind: number, bytes: Uint8Array, start: number, end: number) => boolean | void,
+  ): void {
     try {
       if (!this.preambleRead && !this.readPreamble()) return;
       while (this.end > this.start) {
@@ -170,8 +172,8 @@ export class NativeFrameDecoder {
     if (this.start === this.end) {
       // Nothing buffered: frames are read from the chunk itself, not copied. Bun hands each
       // read a buffer of its own, so it can be kept until the next push().
-      // As a Buffer: payloads read as text through its quicker UTF-8 slice.
-      this.buffer = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      // Kept as it is: wrapping it in a Buffer would make Bun create its ArrayBuffer.
+      this.buffer = chunk;
       this.borrowed = true;
       this.start = 0;
       this.end = chunk.length;
