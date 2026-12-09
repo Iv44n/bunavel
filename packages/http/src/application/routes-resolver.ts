@@ -6,7 +6,7 @@ import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
 import { ErrorMappers } from '../http/error-mapping/error-mappers';
 import { isSqlErrorsMapper, sqlErrors } from '../http/error-mapping/sql-errors';
 import type { HttpMethod } from '../http/interfaces/http-method.interface';
-import type { Routes } from '../http/router/router';
+import { type Match, Router, type Routes } from '../http/router/router';
 import { describeTarget } from '../utils/describe-target';
 import { singleton } from '../utils/singleton';
 import { getGateway } from '../ws/decorators/web-socket-gateway.decorator';
@@ -39,6 +39,8 @@ export class RoutesResolver {
   private readonly statics: StaticHandlers;
   private readonly native: NativeStaticRoutes;
   private table: Routes | undefined;
+  /** handle()'s router over the compiled table (built on first use). */
+  private router: Router | undefined;
 
   constructor(
     private readonly container: Container,
@@ -67,6 +69,24 @@ export class RoutesResolver {
     return this.withNativeStatic(
       this.withHtml(this.routes(), (p) => p.bundle),
     ) as unknown as Routes;
+  }
+
+  /** The route registry, compiling the routes first if needed. */
+  compiledRegistry(): RouteRegistry {
+    this.routes();
+    return this.registry;
+  }
+
+  /** What app.handle() runs for `request`: the route Bun.serve would pick, else the 404. */
+  matchInProcess(request: Request): Match {
+    const url = new URL(request.url);
+    const router = (this.router ??= new Router(this.withHtml(this.routes(), (p) => p.inProcess)));
+    return (
+      router.match(request.method, url.pathname) ?? {
+        handler: this.fallback.notFoundRoute,
+        params: {},
+      }
+    );
   }
 
   /** Routes have compiled: the configuration can't change anymore. */

@@ -2,6 +2,8 @@ import type { BunRequest, HTMLBundle } from 'bun';
 import { htmlDef } from '../http/html/html';
 import type { HtmlDef, HtmlOptions } from '../http/html/html.interface';
 import type { HeldScopes } from '../http/compiler/held-scopes';
+import type { Context } from '../http/context';
+import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
 import type { Match } from '../http/router/router';
 import { staticDef } from '../http/static/static-def';
 import type { StaticAssetsOptions } from '../http/static/static.interface';
@@ -103,4 +105,28 @@ export function newStaticDef(
     throw new Error(`useStaticAssets('${dir}'): '${def.prefix || '/'}' is already served`);
   }
   return def;
+}
+
+/** The default app.onUnhandledError: one log line with the route and request id. */
+export function logUnhandled(error: unknown, ctx: Context): void {
+  const id = ctx.requestId === undefined ? '' : ` [${ctx.requestId}]`;
+  console.error(`[bunavel] Unhandled error in ${ctx.route.method} ${ctx.route.path}${id}:`, error);
+}
+
+/** app.useHtml(): its pages, unless a path already serves one. */
+export function addHtml(pages: HtmlDef[], defs: HtmlDef[]): void {
+  for (const def of defs) {
+    if (pages.some((d) => d.path === def.path)) {
+      throw new Error(`useHtml('${def.path}'): '${def.path}' already serves an HTML page`);
+    }
+    pages.push(def);
+  }
+}
+
+/** app.mapErrors()'s arguments, checked. */
+export function checkMappers(mappers: ErrorMapper[]): ErrorMapper[] {
+  for (const m of mappers) {
+    if (typeof m !== 'function') throw new Error('app.mapErrors(): expected mapper functions');
+  }
+  return mappers;
 }

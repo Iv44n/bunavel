@@ -102,6 +102,16 @@ export { cors } from './http/cors/cors.middleware';
 export { securityHeaders } from './http/security-headers/security-headers.middleware';
 export { cspNonce } from './http/security-headers/csp';
 export { csrf } from './http/csrf/csrf.middleware';
+export { SignedCookies, type VerifiedCookie } from './http/cookies/signed-cookies';
+export {
+  signedCookies,
+  signedCookiesMiddleware,
+  type RequestSignedCookies,
+} from './http/cookies/signed-cookies.middleware';
+export type {
+  SignedCookieInit,
+  SignedCookiesOptions,
+} from './http/cookies/interfaces/signed-cookies-options.interface';
 export { csrfToken, csrfField } from './http/csrf/csrf-token';
 export { CsrfException, type CsrfFailure } from './http/csrf/csrf.exception';
 export { SkipCsrf } from './http/csrf/decorators/skip-csrf.decorator';

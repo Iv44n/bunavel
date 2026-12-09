@@ -635,6 +635,29 @@ app.useCsrf({ token: true, secret: config.get('CSRF_SECRET') }); // and carry a 
 - **Failures** are a `CsrfException`, a 403 whose JSON says why: `{ statusCode: 403, message: 'CSRF check failed: cross-origin request', reason: 'cross-origin' }`. The reasons are `cross-origin`, `same-site`, `null-origin`, `token-missing`, `token-mismatch` and `token-invalid`. The 403 carries the headers of `enableCors()` and `useSecurityHeaders()` whatever order they were registered in (registered after `useCsrf()`, their headers are applied to its 403 on the way out), so an SPA on another origin can read the reason.
 - **Static files** are only read with GET, so the middleware leaves them to Bun's native serving.
 
+## Signed cookies
+
+```ts
+app.useSignedCookies({ keys: [config.get('COOKIE_KEY'), config.get('COOKIE_KEY_OLD')] });
+
+@Get('/login')
+login(ctx: Ctx<'/login'>) {
+  signedCookies(ctx).set('sid', session.id, { maxAge: 3600 });
+}
+
+@Get('/me')
+me(ctx: Ctx<'/me'>) {
+  const sid = signedCookies(ctx).get('sid'); // null when missing or tampered with
+}
+```
+
+`ctx.cookies` is Bun's `CookieMap`, and Bun turns changes to it into `Set-Cookie` headers (bunavel does the same on 404s, mounts and `app.handle()`). Signed cookies sit on top of it:
+
+- **Signing.** `set()` stores `value.signature`, where the signature is an HMAC (`Bun.CryptoHasher`, SHA-256 by default, `algorithm: 'sha384' | 'sha512'`) of the cookie's name and value, base64url. `get()` returns the value only when a key verifies it, compared in constant time. Since the name is signed too, a value signed for one cookie can't be replayed in another. The value is readable by the client: signing stops tampering, not reading.
+- **Key rotation.** `keys` are newest first: the first signs, all verify. Put a new key first, keep the old one until the cookies it signed have expired, then drop it. `new SignedCookies(options).read(ctx, name)` also says whether an older key signed the cookie (`stale: true`), so you can set it again. Keys must be at least 32 characters.
+- **Secure defaults.** `set()` and `delete()` use `httpOnly: true`, `sameSite: 'lax'`, `path: '/'`, and `secure` when `NODE_ENV=production`; `defaults` and each call's options override them.
+- **Without the middleware.** `const cookies = new SignedCookies({ keys })` works on any context: `cookies.set(ctx, name, value)`, `cookies.get(ctx, name)`, and `sign()`/`unsign()` for raw strings. Pass that instance to `app.useSignedCookies(cookies)` to share it.
+
 ## Error mapping
 
 Known errors that aren't `HttpException`s get proper responses instead of 500s. Mappers run before exception filters pick a handler, so a filter that formats `HttpException`s also formats mapped errors. A filter whose `@Catch()` names the original error type still receives the original. Catch-all filters (`@Catch()` with no types) now receive the mapped `HttpException`; the original error is its `cause`. Mappers must return an `HttpException`. Anything else they return is ignored. Modules can add mappers too: a provider calls `inject(ErrorMappers).add(mapper)` in its constructor (`ResilienceModule` does), and those run after the app's own and before the built-in ones. An error thrown inside an SSE stream after it has started can't change the response; it is logged as unhandled and ends the stream.

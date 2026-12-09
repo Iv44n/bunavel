@@ -4,8 +4,11 @@ import type { HTMLBundle, Server } from 'bun';
 import { ApplicationConfig } from './application/application-config';
 import { ApplicationContext } from './application/application-context';
 import {
+  addHtml,
+  checkMappers,
   dispatchInProcess,
   htmlDefsOf,
+  logUnhandled,
   newStaticDef,
   stopThenIdle,
   toRequest,
@@ -18,25 +21,18 @@ import {
 } from './application/microservice-host';
 import { RoutesResolver } from './application/routes-resolver';
 import { ServerHost } from './application/server-host';
+import * as web from './application/web-middleware';
 import type { Context } from './http/context';
 import type { Mountable } from './http/decorators/mount.decorator';
 import type { ErrorMapper } from './http/error-mapping/error-mapper.interface';
 import type { HtmlOptions } from './http/html/html.interface';
-import { compression } from './http/compression/compression.middleware';
-import type { CompressionOptions } from './http/compression/interfaces/compression-options.interface';
-import { cors } from './http/cors/cors.middleware';
-import type { CorsOptions } from './http/cors/interfaces/cors-options.interface';
-import type { SecurityHeadersOptions } from './http/security-headers/interfaces/security-headers-options.interface';
-import { securityHeaders } from './http/security-headers/security-headers.middleware';
-import { csrf } from './http/csrf/csrf.middleware';
-import type { CsrfOptions } from './http/csrf/interfaces/csrf-options.interface';
 import type { CanActivate } from './http/interfaces/can-activate.interface';
 import type { Enhancer } from './http/interfaces/enhancer.interface';
 import type { ExceptionFilter } from './http/interfaces/exception-filter.interface';
 import type { Interceptor } from './http/interfaces/interceptor.interface';
 import { checkItem } from './http/middleware/middleware-consumer';
 import type { MiddlewareItem } from './http/middleware/middleware.interface';
-import { Router, type Routes } from './http/router/router';
+import type { Routes } from './http/router/router';
 import type { StaticAssetsOptions } from './http/static/static.interface';
 import type { RouteDefinition, RouteEntry } from './interfaces/route-definition.interface';
 import { checkTls, type ListenOptions } from './listen';
@@ -52,16 +48,8 @@ export class Application extends ApplicationContext {
   private readonly config: ApplicationConfig;
   private readonly resolver: RoutesResolver;
   private readonly server: ServerHost;
-  /** handle()'s router over the compiled table (built on first use). */
-  private router: Router | undefined;
   private readonly hybrid: HybridMicroservices;
-  onUnhandledError: (error: unknown, ctx: Context) => void = (error, ctx) => {
-    const id = ctx.requestId === undefined ? '' : ` [${ctx.requestId}]`;
-    console.error(
-      `[bunavel] Unhandled error in ${ctx.route.method} ${ctx.route.path}${id}:`,
-      error,
-    );
-  };
+  onUnhandledError: (error: unknown, ctx: Context) => void = logUnhandled;
 
   constructor(container: Container, root: ModuleRef) {
     // Read through `this` when called, so they see the fields assigned below (and overrides).
@@ -132,10 +120,7 @@ export class Application extends ApplicationContext {
   mapErrors(...mappers: ErrorMapper[]): this {
     if (this.resolver.compiled)
       throw new Error('mapErrors() must be called before listen(), init() or handle()');
-    for (const m of mappers) {
-      if (typeof m !== 'function') throw new Error('app.mapErrors(): expected mapper functions');
-    }
-    this.config.errorMappers.push(...mappers);
+    this.config.errorMappers.push(...checkMappers(mappers));
     return this;
   }
 
@@ -164,26 +149,28 @@ export class Application extends ApplicationContext {
   }
 
   /** app.use(compression(options)): zstd, Brotli or gzip, as each client accepts. */
-  useCompression(options?: CompressionOptions): this {
-    return this.use(compression(options));
+  useCompression(options?: web.CompressionOptions): this {
+    return this.use(web.compression(options));
   }
 
-  /**
-   * app.use(cors(options)): CORS headers and preflights, with @Cors() overrides on routes.
-   * Call it before auth middleware, which would otherwise answer preflights 401.
-   */
-  enableCors(options?: CorsOptions): this {
-    return this.use(cors(options));
+  /** app.use(cors(options)). Call it before auth, which would answer preflights 401. */
+  enableCors(options?: web.CorsOptions): this {
+    return this.use(web.cors(options));
   }
 
   /** app.use(securityHeaders(options)): CSP, HSTS and the rest, on static files too. */
-  useSecurityHeaders(options?: SecurityHeadersOptions): this {
-    return this.use(securityHeaders(options));
+  useSecurityHeaders(options?: web.SecurityHeadersOptions): this {
+    return this.use(web.securityHeaders(options));
   }
 
   /** app.use(csrf(options)): unsafe requests must come from the app's origin (and carry a token). */
-  useCsrf(options?: CsrfOptions): this {
-    return this.use(csrf(options));
+  useCsrf(options?: web.CsrfOptions): this {
+    return this.use(web.csrf(options));
+  }
+
+  /** Signed cookies for every request, through signedCookies(ctx). */
+  useSignedCookies(options: web.SignedCookiesOptions | web.SignedCookies): this {
+    return this.use(web.signedCookiesMiddleware(options));
   }
 
   /**
@@ -238,12 +225,7 @@ export class Application extends ApplicationContext {
     maybeOptions?: HtmlOptions,
   ): this {
     const defs = htmlDefsOf(this.resolver.compiled, pathOrPages, pageOrOptions, maybeOptions);
-    for (const def of defs) {
-      if (this.config.htmlPages.some((d) => d.path === def.path)) {
-        throw new Error(`useHtml('${def.path}'): '${def.path}' already serves an HTML page`);
-      }
-      this.config.htmlPages.push(def);
-    }
+    addHtml(this.config.htmlPages, defs);
     return this;
   }
 
@@ -259,14 +241,7 @@ export class Application extends ApplicationContext {
   async handle(input: Request | string, init?: RequestInit): Promise<Response> {
     await this.init();
     const request = toRequest(input, init);
-    const url = new URL(request.url);
-    const match = (this.router ??= new Router(
-      this.resolver.withHtml(this.routes(), (p) => p.inProcess),
-    )).match(request.method, url.pathname) ?? {
-      handler: this.resolver.fallback.notFoundRoute,
-      params: {},
-    };
-    return dispatchInProcess(request, match);
+    return dispatchInProcess(request, this.resolver.matchInProcess(request));
   }
 
   /**
@@ -278,14 +253,12 @@ export class Application extends ApplicationContext {
   }
 
   routeList(): readonly RouteEntry[] {
-    this.routes();
-    return this.resolver.registry.entries;
+    return this.resolver.compiledRegistry().entries;
   }
 
   /** Every compiled route with its schemas, guards and metadata (compiles routes if needed). */
   routeDefinitions(): readonly RouteDefinition[] {
-    this.routes();
-    return this.resolver.registry.definitions;
+    return this.resolver.compiledRegistry().definitions;
   }
 
   /** A hybrid app's microservice (needs `bunavel/microservices`): started by startAllMicroservices(). */
