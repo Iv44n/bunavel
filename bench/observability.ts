@@ -1,6 +1,8 @@
 // HTTP overhead of observability: one route served with nothing, LoggerModule (access logs to
-// /dev/null), TelemetryModule (every request sampled, spans exported to an OTLP collector
-// stub), and both. Each mode runs in a fresh server process; `oha` drives the load.
+// /dev/null, default options), TelemetryModule tracing (every request sampled out, or sampled
+// and exported to an OTLP collector stub), metrics alone, and logger plus tracing. Each mode
+// runs in a fresh server process, in a shuffled order every round (interleaved, so drift on
+// a busy machine hits every mode alike); `oha` drives the load; medians are reported.
 //
 //   bun bench/observability.ts            # SECONDS=5 CONNS=64 RUNS=3
 //   bun bench/observability.ts server <mode> <port>   (internal)
@@ -26,12 +28,19 @@ if (role === 'server') {
           sampler: alwaysOn,
           exporter: { endpoint: `http://127.0.0.1:${collector.port}` },
         },
+        metrics: false,
       }),
     );
   }
   if (mode.includes('sampled-out')) {
     const { TelemetryModule, alwaysOff } = await import('bunavel/telemetry');
-    imports.push(TelemetryModule.forRoot({ tracing: { sampler: alwaysOff, exporter: false } }));
+    imports.push(
+      TelemetryModule.forRoot({ tracing: { sampler: alwaysOff, exporter: false }, metrics: false }),
+    );
+  }
+  if (mode === 'metrics') {
+    const { TelemetryModule } = await import('bunavel/telemetry');
+    imports.push(TelemetryModule.forRoot({ tracing: false }));
   }
   @Controller('/users')
   class Users {
@@ -46,13 +55,13 @@ if (role === 'server') {
   await app.listen(Number(portArg));
   console.log('READY');
 } else {
-  const modes = ['plain', 'sampled-out', 'tracing', 'logger', 'logger+tracing'];
+  const modes = ['plain', 'logger', 'sampled-out', 'metrics', 'tracing', 'logger+tracing'];
   const seconds = process.env.SECONDS ?? '5';
   const conns = process.env.CONNS ?? '64';
   const runs = Number(process.env.RUNS ?? 3);
   const results: Record<string, number[]> = {};
   for (let r = 0; r < runs; r++) {
-    for (const mode of modes) {
+    for (const mode of [...modes].sort(() => Math.random() - 0.5)) {
       const port = 39_000 + Math.floor(Math.random() * 1000);
       const server = Bun.spawn(['bun', import.meta.path, 'server', mode, String(port)], {
         stdout: 'pipe',

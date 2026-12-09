@@ -1,4 +1,8 @@
-import type { CallObserver, FrameworkLoggerFactory } from '../interfaces/call-observer.interface';
+import type {
+  CallObserver,
+  FrameworkLoggerFactory,
+  MetricSource,
+} from '../interfaces/call-observer.interface';
 import type { CallEnd, CallStart } from '../interfaces/observed-call.interface';
 import { currentObservedCall, ObservedCall } from './observed-call';
 
@@ -29,6 +33,8 @@ export class Instrumentation {
   timed = false;
   /** Where the app's packages log by default; console when unset. */
   logger: FrameworkLoggerFactory | undefined;
+  /** Gauges packages report when metrics are collected (health checks' status). */
+  readonly metricSources = new Set<MetricSource>();
 
   /** Adds an observer; the returned function removes it. */
   observe(observer: CallObserver): () => void {

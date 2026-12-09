@@ -3,6 +3,18 @@ import type { Server } from 'bun';
 import type { Context } from '../context';
 import type { BunHandler, Responder } from './compiler.types';
 
+let lastServer: unknown;
+let lastScheme = 'http';
+
+/** The server's protocol, read once per server (a native getter, on every request otherwise). */
+function schemeOf(server: Server<unknown> | undefined): string {
+  if (server !== lastServer) {
+    lastServer = server;
+    lastScheme = (server as { protocol?: string } | undefined)?.protocol ?? 'http';
+  }
+  return lastScheme;
+}
+
 /**
  * Starts observing a request. Nothing here reads the request's headers or URL: Bun builds
  * them on first access, which costs more than the rest of the observation. Observers that
@@ -28,7 +40,7 @@ function begin(
       'http.request.method': method,
       'http.route': route === '*' ? undefined : route,
       // The server's own protocol: no need to build the request URL for it.
-      'url.scheme': (server as { protocol?: string } | undefined)?.protocol ?? 'http',
+      'url.scheme': schemeOf(server),
     },
   });
 }

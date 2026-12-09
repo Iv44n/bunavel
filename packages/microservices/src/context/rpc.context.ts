@@ -20,6 +20,8 @@ declare module '@bunavel/http' {
 export class RpcContext<T = unknown, C = object> {
   /** Set by an authentication guard; undefined when anonymous. */
   user: User | undefined = undefined;
+  /** @internal The message's observed call (logs, spans), when the app observes calls. */
+  _observed: unknown = undefined;
   private _state: Map<unknown, unknown> | undefined = undefined;
   /**
    * This message's provider instances, when the handler or an enhancer is request-scoped.

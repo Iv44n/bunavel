@@ -190,7 +190,10 @@ export class StaticAndMountCompiler {
             true,
           ) ?? plain;
         // Upgrades skip middleware, as on gateways: there is no response for it to see.
-        const observed = observeHandler(handler, this.config.instrumentation, path);
+        const observed =
+          m.observe === false
+            ? handler
+            : observeHandler(handler, this.config.instrumentation, path);
         slot[method] =
           upgrade && method === 'GET'
             ? (req, server) =>

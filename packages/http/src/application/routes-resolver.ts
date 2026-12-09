@@ -180,6 +180,7 @@ export class RoutesResolver {
               owner: record.token.name,
               controller: record.token,
               exact: instance.exact === true,
+              observe: instance.observe,
             });
         }
       }

@@ -2,6 +2,8 @@ import type { Instrumentation } from '@bunavel/core/internal';
 import type { OtelApiBridge } from './bridge/otel-api-bridge';
 import { BatchSpanProcessor, type BatchStats } from './export/batch-span-processor';
 import type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
+import { PeriodicMetricReader } from './export/metric-reader';
+import { Metrics } from './metrics/metrics';
 import { DEFAULT_SPAN_LIMITS } from './telemetry.constants';
 import { Tracer } from './trace/tracer';
 
@@ -33,11 +35,33 @@ export function registerTelemetry(
 export class Telemetry {
   readonly tracer: Tracer | undefined;
   readonly processor: BatchSpanProcessor | undefined;
+  /** The app's instruments (also injectable as Metrics), when metrics are on. */
+  readonly metrics: Metrics | undefined;
+  readonly reader: PeriodicMetricReader | undefined;
+  /** The port of the Prometheus endpoint when it has one of its own (`prometheus.port`). */
+  metricsPort: number | undefined;
 
   constructor(
     readonly options: ResolvedTelemetryOptions,
     readonly bridge?: OtelApiBridge,
   ) {
+    const m = options.metrics;
+    if (m) {
+      const metrics = (this.metrics = new Metrics(m.cardinalityLimit));
+      if (m.exporter)
+        this.reader = new PeriodicMetricReader(
+          () => metrics.collect(),
+          m.exporter,
+          m.interval,
+          m.timeout,
+          (error) => {
+            console.warn(
+              '[bunavel:telemetry] exporting metrics failed:',
+              error instanceof Error ? error.message : error,
+            );
+          },
+        );
+    }
     const t = options.tracing;
     if (!t) return;
     const exporter = bridge ? undefined : t.exporter;
@@ -62,12 +86,12 @@ export class Telemetry {
     return { ...(this.processor?.stats ?? { exported: 0, dropped: 0, failed: 0 }) };
   }
 
-  /** Exports every ended span now. */
-  forceFlush(timeoutMs?: number): Promise<void> {
-    return this.processor?.forceFlush(timeoutMs) ?? Promise.resolve();
+  /** Exports every ended span, and the metrics, now. */
+  async forceFlush(timeoutMs?: number): Promise<void> {
+    await Promise.all([this.processor?.forceFlush(timeoutMs), this.reader?.flush()]);
   }
 
-  shutdown(timeoutMs?: number): Promise<void> {
-    return this.processor?.shutdown(timeoutMs) ?? Promise.resolve();
+  async shutdown(timeoutMs?: number): Promise<void> {
+    await Promise.all([this.processor?.shutdown(timeoutMs), this.reader?.shutdown(timeoutMs)]);
   }
 }

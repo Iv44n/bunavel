@@ -1,4 +1,5 @@
 import { inject, Module, ModuleRef, type DynamicModule, type Token } from '@bunavel/core';
+import { runDetached } from '@bunavel/core/internal';
 import { OtelApiBridge } from './bridge/otel-api-bridge';
 import type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
 import type {
@@ -9,6 +10,10 @@ import { registerTelemetry, Telemetry } from './telemetry';
 import { TELEMETRY_OPTIONS, TELEMETRY_VERSION } from './telemetry.constants';
 import { SpanObserver } from './trace/span-observer';
 import { patchGlobalFetch } from './trace/traced-fetch';
+import { MetricObserver } from './metrics/metric-observer';
+import { Metrics } from './metrics/metrics';
+import { MetricsMount, metricsResponse } from './metrics/metrics.mount';
+import { registerRuntimeMetrics } from './metrics/runtime-metrics';
 import { resolveOptions } from './utils/resolve-options';
 
 /**
@@ -20,17 +25,47 @@ class TelemetryLifecycle {
   private readonly instrumentation = inject(ModuleRef).container.instrumentation;
   private readonly undo: Array<() => void> = [];
 
+  private server: ReturnType<typeof Bun.serve> | undefined;
+
   constructor() {
-    const { tracer } = this.telemetry;
-    const tracing = this.telemetry.options.tracing;
-    if (!tracer || !tracing) return;
+    const { tracer, metrics } = this.telemetry;
+    const { tracing, metrics: m } = this.telemetry.options;
     this.undo.push(registerTelemetry(this.instrumentation, this.telemetry));
-    this.undo.push(this.instrumentation.observe(new SpanObserver(tracer, tracing.ops)));
-    if (tracing.globalFetch) this.undo.push(patchGlobalFetch());
+    if (tracer && tracing) {
+      this.undo.push(this.instrumentation.observe(new SpanObserver(tracer, tracing.ops)));
+      if (tracing.globalFetch) this.undo.push(patchGlobalFetch());
+    }
+    if (metrics && m) {
+      if (m.health) metrics.sources = this.instrumentation;
+      if (m.ops.size > 0)
+        this.undo.push(this.instrumentation.observe(new MetricObserver(metrics, m.ops)));
+      if (m.runtime) this.undo.push(runDetached(() => registerRuntimeMetrics(metrics)));
+    }
+  }
+
+  /** Starts the metric export and, if asked, the Prometheus endpoint on a port of its own. */
+  onApplicationBootstrap(): void {
+    // Detached: the timer and the server keep the async context they start in (init() run
+    // inside a span or a request would parent every export and scrape to it).
+    runDetached(() => {
+      this.telemetry.reader?.start();
+      const prometheus = this.telemetry.options.metrics?.prometheus;
+      if (prometheus?.port === undefined) return;
+      this.server = Bun.serve({
+        port: prometheus.port,
+        hostname: prometheus.hostname,
+        fetch: (req) =>
+          new URL(req.url).pathname === prometheus.path
+            ? metricsResponse(this.telemetry)
+            : new Response('Not Found', { status: 404 }),
+      });
+      this.telemetry.metricsPort = this.server.port;
+    });
   }
 
   async onApplicationShutdown(): Promise<void> {
     for (const undo of this.undo.splice(0).reverse()) undo();
+    await this.server?.stop(true);
     await this.telemetry.shutdown();
   }
 }
@@ -83,9 +118,16 @@ export class TelemetryModule {
             return new Telemetry(options, bridge);
           },
         },
+        {
+          provide: Metrics,
+          inject: [Telemetry],
+          // Instruments that record nothing when metrics are off, so code needn't check.
+          useFactory: (telemetry: Telemetry) => telemetry.metrics ?? new Metrics(1),
+        },
         TelemetryLifecycle,
+        MetricsMount,
       ],
-      exports: [Telemetry, TELEMETRY_OPTIONS],
+      exports: [Telemetry, Metrics, TELEMETRY_OPTIONS],
     };
   }
 }

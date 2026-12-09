@@ -39,6 +39,8 @@ export class Context {
   _query: unknown = undefined;
   _status = 0;
   _headers: Headers | undefined = undefined;
+  /** @internal The request's observed call (logs, spans), when the app observes calls. */
+  _observed: unknown = undefined;
   private _state: Map<unknown, unknown> | undefined = undefined;
   private _bodyCache: Promise<unknown> | undefined = undefined;
   private _formCache: Promise<RequestFormData> | undefined = undefined;

@@ -15,13 +15,14 @@ import type {
 import { DEFAULT_BATCH, DEFAULT_OTLP_ENDPOINT } from '../telemetry.constants';
 import { alwaysOn, parentBased, samplerFromName } from '../trace/samplers';
 import { buildResource } from './resource';
+import { metricsOf } from './resolve-metrics';
 
-const env = (name: string): string | undefined => {
+export const env = (name: string): string | undefined => {
   const v = process.env[name];
   return v === undefined || v.trim() === '' ? undefined : v.trim();
 };
 
-function envNumber(name: string): number | undefined {
+export function envNumber(name: string): number | undefined {
   const v = env(name);
   if (v === undefined) return undefined;
   const n = Number(v);
@@ -129,5 +130,10 @@ function tracingOf(
 /** Validates TelemetryModule options and applies the OTEL_* environment and defaults. */
 export function resolveOptions(options: TelemetryModuleOptions = {}): ResolvedTelemetryOptions {
   const { serviceName, attributes } = buildResource(options);
-  return { serviceName, resource: attributes, tracing: tracingOf(options.tracing, attributes) };
+  return {
+    serviceName,
+    resource: attributes,
+    tracing: tracingOf(options.tracing, attributes),
+    metrics: metricsOf(options.metrics, attributes),
+  };
 }

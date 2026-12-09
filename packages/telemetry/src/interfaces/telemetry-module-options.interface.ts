@@ -1,5 +1,6 @@
 import type { ModuleImport, Token } from '@bunavel/core';
 import type { AttributeValue } from '@bunavel/core/internal';
+import type { MetricExporter } from '../export/metric-reader';
 import type { Sampler } from './sampler.interface';
 import type { SpanExporter } from './span-exporter.interface';
 
@@ -56,6 +57,46 @@ export interface TracingOptions {
   openTelemetryApi?: 'auto' | false | object;
 }
 
+export interface PrometheusOptions {
+  /** Path of the text endpoint. Default `/metrics`. */
+  path?: string;
+  /** Serve it on a port of its own (Bun.serve) instead of the app's server. */
+  port?: number;
+  /** Host for that port. Default `0.0.0.0`. */
+  hostname?: string;
+}
+
+/** Which calls get automatic metrics. All on by default. */
+export interface MetricsInstrumentation {
+  http?: boolean;
+  rpc?: boolean;
+  jobs?: boolean;
+  /** Scheduled runs and CQRS handlers. */
+  handlers?: boolean;
+  fetch?: boolean;
+  /** Event loop delay, memory, CPU time, uptime. */
+  runtime?: boolean;
+  /** Health checks' status (`health.status`, `health.check.status`), with bunavel/health. */
+  health?: boolean;
+}
+
+export interface MetricsOptions {
+  /** Default true (false with OTEL_SDK_DISABLED=true). */
+  enabled?: boolean;
+  /**
+   * OTLP export every `interval` ms: options, your own exporter, or `false`. Default: OTLP
+   * when OTEL_EXPORTER_OTLP_ENDPOINT (or _METRICS_ENDPOINT) is set, or OTEL_METRICS_EXPORTER=otlp.
+   */
+  exporter?: OtlpOptions | MetricExporter | false;
+  /** ms between exports. Default OTEL_METRIC_EXPORT_INTERVAL, else 60 000. */
+  interval?: number;
+  /** A Prometheus text endpoint: on by default at `/metrics`; `false` turns it off. */
+  prometheus?: PrometheusOptions | boolean;
+  instrument?: MetricsInstrumentation;
+  /** Series per instrument before new ones go to one overflow series. Default 2000. */
+  cardinalityLimit?: number;
+}
+
 export interface TelemetryModuleOptions {
   /** `service.name`. Default: OTEL_SERVICE_NAME, else OTEL_RESOURCE_ATTRIBUTES', else `unknown_service:bun`. */
   serviceName?: string;
@@ -63,6 +104,7 @@ export interface TelemetryModuleOptions {
   /** More resource attributes, after OTEL_RESOURCE_ATTRIBUTES. */
   resource?: Record<string, AttributeValue>;
   tracing?: TracingOptions | boolean;
+  metrics?: MetricsOptions | boolean;
 }
 
 export interface TelemetryModuleAsyncOptions {

@@ -96,6 +96,8 @@ export type {
   CallObserver,
   FrameworkLogger,
   FrameworkLoggerFactory,
+  MetricPoint,
+  MetricSource,
 } from './interfaces/call-observer.interface';
 export { Instrumentation, observe } from './observe/instrumentation';
 export {

@@ -8,10 +8,12 @@
     ".": "./src/index.ts"
   },
   "devDependencies": {
-    "@bunavel/core": "workspace:*"
+    "@bunavel/core": "workspace:*",
+    "@bunavel/http": "workspace:*"
   },
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
+    "@bunavel/http": "workspace:^",
     "@opentelemetry/api": "^1.9.0"
   },
   "peerDependenciesMeta": {

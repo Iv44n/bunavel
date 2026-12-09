@@ -15,7 +15,7 @@ import {
   type MicroserviceApplication,
 } from 'bunavel/microservices';
 import { Processor, QueueModule, queueToken, type Job } from 'bunavel/queue';
-import { Telemetry, TelemetryModule } from 'bunavel/telemetry';
+import { Metrics, Telemetry, TelemetryModule } from 'bunavel/telemetry';
 import { OtlpCollector, waitFor } from './fixtures/otlp-collector';
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
@@ -200,6 +200,15 @@ describe('propagation across services', () => {
       expect(logs.orders!.find('mailing')?.fields).toMatchObject({
         requestId: 'req-abc',
         traceId: TRACE,
+      });
+      // The job's duration and outcome, as a metric.
+      const metrics = await orders.get(Metrics).collect();
+      const jobs = metrics.find((m) => m.name === 'messaging.process.duration')!;
+      expect(jobs.points.map((p) => p.attributes)).toContainEqual({
+        'messaging.system': 'bullmq',
+        'messaging.destination.name': 'mail',
+        'messaging.operation.type': 'process',
+        'bunavel.outcome': 'ok',
       });
     }
     if (RMQ_URL) {

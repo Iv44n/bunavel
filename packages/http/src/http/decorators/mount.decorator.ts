@@ -10,6 +10,8 @@ export interface Mountable {
   readonly path: string | null;
   /** Serve only `path` and `path/`, not what's under it (like `app.mount(path, fetch, { exact: true })`). */
   readonly exact?: boolean;
+  /** `false`: requests here aren't observed (no access log line, span or request metric), as a metrics scrape. */
+  readonly observe?: boolean;
   /**
    * `server` is Bun's (a stand-in under `app.handle()`), e.g. for `server.timeout(req, 0)`.
    * When middleware ran on the request, `ctx` is the Context it saw (`ctx.user`, `ctx.state`,

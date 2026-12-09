@@ -35,3 +35,31 @@ export type {
   BatchOptions,
 } from './interfaces/telemetry-module-options.interface';
 export type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
+export { Metrics } from './metrics/metrics';
+export {
+  Counter,
+  UpDownCounter,
+  Gauge,
+  Histogram,
+  DEFAULT_BOUNDARIES,
+  SECONDS_BOUNDARIES,
+} from './metrics/instruments';
+export { renderPrometheus, prometheusName, PROMETHEUS_CONTENT_TYPE } from './metrics/prometheus';
+export {
+  OtlpMetricExporter,
+  PeriodicMetricReader,
+  type MetricExporter,
+} from './export/metric-reader';
+export type {
+  MetricData,
+  MetricPointData,
+  MetricAttributes,
+  HistogramValue,
+  InstrumentOptions,
+  HistogramOptions,
+} from './interfaces/metric-data.interface';
+export type {
+  MetricsOptions,
+  MetricsInstrumentation,
+  PrometheusOptions,
+} from './interfaces/telemetry-module-options.interface';

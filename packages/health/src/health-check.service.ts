@@ -1,4 +1,9 @@
-import { frameworkLogger, instrumentationOf } from '@bunavel/core/internal';
+import {
+  frameworkLogger,
+  instrumentationOf,
+  type MetricPoint,
+  type MetricSource,
+} from '@bunavel/core/internal';
 import { inject, ModuleRef, type Token } from '@bunavel/core';
 import { SHUTDOWN_SIGNAL, type BeforeShutdown } from '@bunavel/http';
 import { DEFAULT_CACHE_TTL, DEFAULT_TIMEOUT, HEALTH_OPTIONS } from './health.constants';
@@ -40,6 +45,8 @@ export class HealthCheckService implements BeforeShutdown {
   private pendingReadiness: Promise<HealthCheckResult> | undefined;
 
   constructor() {
+    // Metrics (TelemetryModule) read the readiness checks' status when they are collected.
+    instrumentationOf(this.moduleRef)?.metricSources.add(this.metricSource);
     // Readiness flips the moment shutdown starts (app.close() or the signal), before any
     // hook. Block body: a value returned from an event listener is not wanted here.
     if (this.shutdownSignal?.aborted) this.flip();
@@ -51,6 +58,29 @@ export class HealthCheckService implements BeforeShutdown {
       { once: true },
     );
   }
+
+  /**
+   * `health.status` (1 when readiness is ok) and `health.check.status` per check (1 up, 0
+   * down), from readiness(), which caches for `cacheTtl`: scrapes don't run checks each time.
+   */
+  private readonly metricSource: MetricSource = async () => {
+    const result = await this.readiness();
+    const points: MetricPoint[] = [
+      {
+        name: 'health.status',
+        value: result.status === 'ok' ? 1 : 0,
+        description: 'Readiness: 1 when every check is up.',
+      },
+    ];
+    for (const [name, entry] of Object.entries(result.details))
+      points.push({
+        name: 'health.check.status',
+        value: entry.status === 'up' ? 1 : 0,
+        attributes: { 'health.check.name': name },
+        description: 'A readiness check: 1 up, 0 down.',
+      });
+    return points;
+  };
 
   /** True once the app has started shutting down. */
   get isShuttingDown(): boolean {

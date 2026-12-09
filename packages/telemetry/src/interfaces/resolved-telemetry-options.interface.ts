@@ -1,4 +1,5 @@
 import type { CallOp } from '@bunavel/core/internal';
+import type { MetricExporter } from '../export/metric-reader';
 import type { KeyValue } from '../export/otlp-json';
 import type { Sampler } from './sampler.interface';
 import type { SpanExporter } from './span-exporter.interface';
@@ -13,10 +14,23 @@ export interface ResolvedTracing {
   openTelemetryApi: 'auto' | false | object;
 }
 
+export interface ResolvedMetrics {
+  exporter: MetricExporter | undefined;
+  interval: number;
+  timeout: number;
+  prometheus: { path: string; port?: number; hostname?: string } | undefined;
+  ops: Set<CallOp>;
+  runtime: boolean;
+  health: boolean;
+  cardinalityLimit: number;
+}
+
 /** TelemetryModule's options with environment and defaults applied. */
 export interface ResolvedTelemetryOptions {
   serviceName: string;
   resource: KeyValue[];
   /** Undefined: tracing off. */
   tracing: ResolvedTracing | undefined;
+  /** Undefined: metrics off. */
+  metrics: ResolvedMetrics | undefined;
 }

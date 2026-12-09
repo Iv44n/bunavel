@@ -31,3 +31,15 @@ export interface FrameworkLogger {
 export interface FrameworkLoggerFactory {
   forContext(context: string): FrameworkLogger;
 }
+
+/** A value a package reports for metrics when they are collected (a health check's status). */
+export interface MetricPoint {
+  name: string;
+  value: number;
+  attributes?: Record<string, string | number | boolean>;
+  description?: string;
+  unit?: string;
+}
+
+/** Called when metrics are collected (an OTLP export, a /metrics scrape): gauges' values now. */
+export type MetricSource = () => MetricPoint[] | Promise<MetricPoint[]>;

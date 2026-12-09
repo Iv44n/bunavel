@@ -16,6 +16,8 @@ export type MountDef = {
   controller?: Function;
   /** Only the path itself (and path/), not what's under it. */
   exact?: boolean;
+  /** `false`: not observed (see Mountable.observe). */
+  observe?: boolean;
 };
 export type MiddlewarePlan = {
   global: MiddlewareFunction[];
