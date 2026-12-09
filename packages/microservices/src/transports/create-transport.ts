@@ -39,19 +39,19 @@ export function createServerTransport(
   }
   switch (options.transport) {
     case Transport.TCP:
-      return new TcpServerTransport(options.options ?? {}, logger);
+      return new TcpServerTransport(options.options ?? {}, logger, options);
     case Transport.REDIS:
-      return new RedisServerTransport(options.options ?? {}, logger, resolve);
+      return new RedisServerTransport(options.options ?? {}, logger, resolve, options);
     case Transport.IN_PROCESS:
       return new InProcessServerTransport(options.options, logger);
     case Transport.NATS:
-      return new NatsServerTransport(options.options ?? {}, logger);
+      return new NatsServerTransport(options.options ?? {}, logger, options);
     case Transport.RMQ:
-      return new RmqServerTransport(options.options ?? {}, logger);
+      return new RmqServerTransport(options.options ?? {}, logger, options);
     case Transport.KAFKA:
-      return new KafkaServerTransport(options.options ?? {}, logger);
+      return new KafkaServerTransport(options.options ?? {}, logger, options);
     case Transport.MQTT:
-      return new MqttServerTransport(options.options ?? {}, logger);
+      return new MqttServerTransport(options.options ?? {}, logger, options);
     case Transport.GRPC:
       return new GrpcServerTransport(options.options, logger);
     default:
@@ -66,19 +66,19 @@ export function createClientTransport(options: ClientOptions, resolve?: Resolve)
   if ('customClass' in options) return options.customClass();
   switch (options.transport) {
     case Transport.TCP:
-      return new TcpClientTransport(options.options);
+      return new TcpClientTransport(options.options, options);
     case Transport.REDIS:
-      return new RedisClientTransport(options.options, resolve);
+      return new RedisClientTransport(options.options, resolve, options);
     case Transport.IN_PROCESS:
       return new InProcessClientTransport(options.options);
     case Transport.NATS:
-      return new NatsClientTransport(options.options);
+      return new NatsClientTransport(options.options, options);
     case Transport.RMQ:
-      return new RmqClientTransport(options.options);
+      return new RmqClientTransport(options.options, options);
     case Transport.KAFKA:
-      return new KafkaClientTransport(options.options);
+      return new KafkaClientTransport(options.options, options);
     case Transport.MQTT:
-      return new MqttClientTransport(options.options);
+      return new MqttClientTransport(options.options, options);
     case Transport.GRPC:
       return new GrpcClientTransport(options.options, options.timeout);
     default:

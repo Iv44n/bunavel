@@ -3,6 +3,7 @@
  * `@bunavel/microservices`, `@bunavel/graphql`). Not covered by semver; apps should import from '@bunavel/http'.
  */
 export { bootstrap } from './bootstrap';
+export { SHUTDOWN_CONTROLLER } from './shutdown/shutdown.constants';
 export { ApplicationContext } from './application/application-context';
 export type { ContextHost } from './application/application.types';
 export {

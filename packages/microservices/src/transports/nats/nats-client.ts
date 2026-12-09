@@ -1,5 +1,6 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { NatsTransportOptions } from '../../interfaces/nats-options.interface';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type { ControlPacket } from '../../interfaces/packet.interface';
 import type {
   ClientTransport,
@@ -12,6 +13,7 @@ import {
   asError,
   loadNats,
   openNats,
+  publishError,
   toNatsHeaders,
   type NatsConnection,
   type NatsHeaders,
@@ -19,23 +21,11 @@ import {
   type NatsPackage,
 } from './nats-connection';
 import { EventFlushes } from './nats-flush';
-import { type Encoded, HeldQueue, type Pending } from './nats-held';
-import { toReply } from './nats-packets';
-import { NatsRecord } from './nats-record';
-
-const DEFAULT_MAX_HELD = 10_000;
-
-const publishError = (error: unknown): RpcConnectionError =>
-  error instanceof RpcConnectionError
-    ? error
-    : new RpcConnectionError(`Could not publish: ${asError(error).message}`, { cause: error });
-
-/** The packet as JSON, a NatsRecord's headers apart (they travel as NATS headers). */
-function encode(packet: OutgoingRequest | OutgoingEvent): Encoded {
-  const record = packet.data instanceof NatsRecord ? packet.data : undefined;
-  const body = JSON.stringify(record ? { ...packet, data: record.data } : packet);
-  return { pattern: packet.pattern, body, headers: record?.headers };
-}
+import { DEFAULT_MAX_HELD, type Encoded, HeldQueue, type Pending } from './nats-held';
+import { ownBytes } from '../../wire/codec-io';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
+import { markNats, markOf, readReply } from './nats-marker';
+import { encodeOutgoing, toReply } from './nats-packets';
 
 /**
  * The NATS transport's client: a request is published on
@@ -63,8 +53,14 @@ export class NatsClientTransport implements ClientTransport {
   private readonly held: HeldQueue;
   /** What an event waits for once published: the pacer, or with `confirm: true` a flush. */
   private readonly flushes: EventFlushes;
+  /** The wire it speaks, and the codec of its messages. */
+  readonly wire: ResolvedWire;
 
-  constructor(private readonly options: NatsTransportOptions = {}) {
+  constructor(
+    private readonly options: NatsTransportOptions = {},
+    wire: WireOptions = {},
+  ) {
+    this.wire = resolveWire(wire, 'NATS');
     this.flushes = new EventFlushes(options.confirm === true);
     this.held = new HeldQueue(
       options.maxHeld ?? DEFAULT_MAX_HELD,
@@ -94,7 +90,8 @@ export class NatsClientTransport implements ClientTransport {
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
     // Serialized first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
-    const entry: Pending = { handler, id: packet.id, message: encode(packet), sent: false };
+    const message = encodeOutgoing(packet, this.wire.codec);
+    const entry: Pending = { handler, id: packet.id, message, sent: false };
     this.pending.set(packet.id, entry);
     this.connection().then(
       (nc) => {
@@ -127,7 +124,8 @@ export class NatsClientTransport implements ClientTransport {
     const nc = this.nc;
     if (!to.address || !nc || !this.up) return;
     try {
-      nc.publish(to.address, JSON.stringify(packet));
+      const headers = markNats(this.nats!, undefined, markOf(this.wire));
+      nc.publish(to.address, ownBytes(this.wire.codec.encode(packet)), { headers });
     } catch {}
   }
 
@@ -138,7 +136,7 @@ export class NatsClientTransport implements ClientTransport {
    * callers) share one flush.
    */
   async emit(packet: OutgoingEvent): Promise<void> {
-    const message = encode(packet);
+    const message = encodeOutgoing(packet, this.wire.codec);
     const epoch = this.epoch;
     const nc = await this.connection();
     // close() ran while connecting: don't hold it for a reconnect that won't come.
@@ -181,9 +179,10 @@ export class NatsClientTransport implements ClientTransport {
     }
   }
 
-  /** The client's headers, then a NatsRecord's on top. */
+  /** The client's headers, then a NatsRecord's on top, then the native wire's marker. */
   private headersOf(message: Encoded): NatsHeaders | undefined {
-    return toNatsHeaders(this.nats!, message.headers, this.options.headers);
+    const headers = toNatsHeaders(this.nats!, message.headers, this.options.headers);
+    return markNats(this.nats!, headers, markOf(this.wire));
   }
 
   private onReply(nc: NatsConnection, error: Error | null, msg: NatsMsg): void {
@@ -200,13 +199,12 @@ export class NatsClientTransport implements ClientTransport {
         ),
       );
     }
-    let value: unknown;
-    try {
-      value = JSON.parse(msg.string());
-    } catch (cause) {
+    const read = readReply(this.wire, msg);
+    if ('error' in read) {
       this.pending.delete(id);
-      return entry.handler.fail(new Error('NATS: received a reply that is not JSON', { cause }));
+      return entry.handler.fail(read.error);
     }
+    const value = read.value;
     const packet = toReply(value);
     // A server sends the request's id back; a reply carrying another one isn't ours.
     if (packet.id !== undefined && packet.id !== id) return;

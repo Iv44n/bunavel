@@ -6,6 +6,7 @@ import type { KafkaTransportOptions } from './kafka-options.interface';
 import type { MqttTransportOptions } from './mqtt-options.interface';
 import type { GrpcTransportOptions } from './grpc-options.interface';
 import type { ServerTransport } from './transport.interface';
+import type { TextCodec } from './codec.interface';
 import type { NoWireOptions, WireOptions } from './wire-options.interface';
 
 export interface TcpTransportOptions {
@@ -101,12 +102,13 @@ export interface MicroserviceCommonOptions {
   inheritAppConfig?: boolean;
 }
 
-export interface TcpMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {
+export interface TcpMicroserviceOptions extends MicroserviceCommonOptions, WireOptions<TextCodec> {
   transport: 'TCP';
   options?: TcpTransportOptions;
 }
 
-export interface RedisMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {
+export interface RedisMicroserviceOptions
+  extends MicroserviceCommonOptions, WireOptions<TextCodec> {
   transport: 'REDIS';
   options?: RedisTransportOptions;
 }

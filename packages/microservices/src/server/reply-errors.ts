@@ -1,3 +1,6 @@
+import type { Codec, TextCodec } from '../interfaces/codec.interface';
+import { jsonCodec } from '../wire/json-codec';
+
 /** Thrown by a transport's reply function when the connection is gone. */
 export class ReplyClosedError extends Error {
   constructor() {
@@ -19,10 +22,15 @@ export class ReplySerializationError extends Error {
   }
 }
 
-/** JSON.stringify, throwing ReplySerializationError on what JSON can't hold. */
-export function serializeReply(packet: unknown): string {
+/**
+ * The reply encoded with `codec` (default JSON), throwing ReplySerializationError on what it
+ * can't hold.
+ */
+export function serializeReply(packet: unknown, codec?: TextCodec): string;
+export function serializeReply(packet: unknown, codec: Codec): string | Uint8Array;
+export function serializeReply(packet: unknown, codec: Codec = jsonCodec): string | Uint8Array {
   try {
-    return JSON.stringify(packet);
+    return codec.encode(packet);
   } catch (error) {
     throw new ReplySerializationError(error);
   }

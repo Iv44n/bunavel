@@ -1,6 +1,8 @@
 import type { Socket } from 'bun';
 import { RpcConnectionError } from '../../exceptions/client.errors';
+import type { TextCodec } from '../../interfaces/codec.interface';
 import type { TcpTransportOptions } from '../../interfaces/microservice-options.interface';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type { ControlPacket, WritePacket } from '../../interfaces/packet.interface';
 import type {
   ClientTransport,
@@ -16,6 +18,8 @@ import {
   TCP_DEFAULT_PORT,
 } from '../../microservices.constants';
 import { withTimeout } from '../../utils/with-timeout';
+import { textCodec } from '../../wire/codec-io';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { FrameDecoder, FrameError } from './frame-decoder';
 import { SocketWriter } from './socket-writer';
 
@@ -35,8 +39,16 @@ export class TcpClientTransport implements ClientTransport {
   private readonly routes = new Map<string, ReplyHandler>();
   private readonly host: string;
   private readonly port: number;
+  /** The wire it speaks, and the codec of its frames. */
+  readonly wire: ResolvedWire;
+  private readonly codec: TextCodec;
 
-  constructor(private readonly options: TcpTransportOptions = {}) {
+  constructor(
+    private readonly options: TcpTransportOptions = {},
+    wire: WireOptions<TextCodec> = {},
+  ) {
+    this.wire = resolveWire(wire, 'TCP');
+    this.codec = textCodec(this.wire, 'TCP');
     this.host = options.host || TCP_DEFAULT_HOST;
     this.port = options.port ?? TCP_DEFAULT_PORT;
   }
@@ -56,7 +68,7 @@ export class TcpClientTransport implements ClientTransport {
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
     // Encoded first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
-    const json = JSON.stringify(packet);
+    const json = this.codec.encode(packet);
     this.routes.set(packet.id, handler);
     if (this.conn) {
       this.conn.writer.writeFrame(json);
@@ -79,12 +91,15 @@ export class TcpClientTransport implements ClientTransport {
 
   /** A ControlPacket on the request's connection (dropped if it is gone: so is the stream). */
   control(packet: ControlPacket): void {
-    this.conn?.writer.writeFrame(JSON.stringify(packet));
+    // Best effort, like the rest of pacing: a codec that throws leaves the stream as it is.
+    try {
+      this.conn?.writer.writeFrame(this.codec.encode(packet));
+    } catch {}
   }
 
   /** Resolves once the event is handed to the socket; rejects if the connection drops first. */
   async emit(packet: OutgoingEvent): Promise<void> {
-    const json = JSON.stringify(packet);
+    const json = this.codec.encode(packet);
     const conn = await this.connection();
     if (!conn.writer.writeFrame(json))
       throw new RpcConnectionError('Connection closed before the event was sent');
@@ -127,7 +142,10 @@ export class TcpClientTransport implements ClientTransport {
   }
 
   private async open(): Promise<Connection> {
-    const decoder = new FrameDecoder(this.options.maxBufferSize ?? DEFAULT_MAX_BUFFER_SIZE);
+    const decoder = new FrameDecoder(
+      this.options.maxBufferSize ?? DEFAULT_MAX_BUFFER_SIZE,
+      this.codec,
+    );
     let conn: Connection | undefined;
     let dead = false;
     const tls = this.options.tls;

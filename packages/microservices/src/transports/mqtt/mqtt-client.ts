@@ -18,9 +18,12 @@ import {
   unsubscribeBounded,
   type MqttClient,
 } from './mqtt-package';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
+import { decodeOrText } from '../../wire/codec-io';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { encodeRecord } from './mqtt-record';
 import { ReplyTopics } from './mqtt-reply-topics';
-import { assertPublishTopic, parsePayload, replyTopic, toReply } from './mqtt-wire';
+import { assertPublishTopic, replyTopic, toReply } from './mqtt-wire';
 
 /** A request, from send() until its last reply. */
 interface Pending {
@@ -64,7 +67,15 @@ export class MqttClientTransport implements ClientTransport {
   /** The client of a first connection in progress. */
   private opening: MqttClient | undefined;
 
-  constructor(private readonly options: MqttTransportOptions = {}) {}
+  /** The wire it speaks, and the codec of its messages. */
+  readonly wire: ResolvedWire;
+
+  constructor(
+    private readonly options: MqttTransportOptions = {},
+    wire: WireOptions = {},
+  ) {
+    this.wire = resolveWire(wire, 'MQTT');
+  }
 
   get connected(): boolean {
     return this.conn?.client.connected ?? false;
@@ -152,10 +163,10 @@ export class MqttClientTransport implements ClientTransport {
   }
 
   private encode(packet: OutgoingRequest | OutgoingEvent): {
-    body: string;
+    body: string | Buffer;
     options: MqttPublishOptions;
   } {
-    return encodeRecord({ ...packet }, 'data', this.options.userProperties);
+    return encodeRecord({ ...packet }, 'data', this.options.userProperties, this.wire.codec);
   }
 
   private finish(id: string, entry: Pending): void {
@@ -166,7 +177,14 @@ export class MqttClientTransport implements ClientTransport {
   }
 
   private onReply(payload: Buffer): void {
-    const packet = toReply(parsePayload(payload));
+    let value: unknown;
+    try {
+      value = decodeOrText(this.wire.codec, payload);
+    } catch {
+      // Not ours to read: its request, if it is one, times out.
+      return;
+    }
+    const packet = toReply(value);
     const id = packet.id === undefined ? undefined : String(packet.id);
     const entry = id === undefined ? undefined : this.pending.get(id);
     if (!entry) return;

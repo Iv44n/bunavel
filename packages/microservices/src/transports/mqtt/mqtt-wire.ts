@@ -12,16 +12,6 @@ export const replyTopic = (topic: string): string => `${topic}${REPLY_SUFFIX}`;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** A payload as JSON, or as its text when it isn't JSON. */
-export function parsePayload(payload: Buffer): unknown {
-  const text = payload.toString();
-  try {
-    return JSON.parse(text);
-  } catch {
-    return text;
-  }
-}
-
 /** `$share/<group>/<filter>` as the filter the messages arrive under. */
 export const stripShared = (filter: string): string =>
   filter.startsWith(SHARED_PREFIX) ? filter.split('/').slice(2).join('/') : filter;

@@ -9,14 +9,14 @@ import {
   serializeReply,
 } from '../../server/reply-errors';
 import { resolveRoute } from '../../server/resolve-route';
-import {
-  exchangeOf,
-  isTooLong,
-  maxMessageSizeOf,
-  packetTooLong,
-  parseContent,
-  queueOf,
-} from './rmq-connection';
+import { exchangeOf, isTooLong, maxMessageSizeOf, packetTooLong, queueOf } from './rmq-connection';
+import { codecLabel, decodeOrText, toBuffer } from '../../wire/codec-io';
+import { jsonCodec } from '../../wire/json-codec';
+import type { ResolvedWire } from '../../wire/resolve-wire';
+import type { Readable } from '../../wire/wire-marker';
+import { markRmq, rmqReading } from './rmq-marker';
+
+const NEST: Readable = { kind: 'nest', codec: jsonCodec };
 import type { AmqpChannel, AmqpMessage, PublishOptions } from './rmq-package';
 import { assertPublishOptions, RmqOptionTypeError } from './rmq-publish-options';
 import { unwrapRecord } from './rmq-record';
@@ -63,6 +63,8 @@ export class RmqDeliveryHandler {
     private readonly draining: () => boolean,
     /** Who requests come from, for streams their clients pace (see RmqControlQueue). */
     private readonly peer: () => StreamPeer | undefined = () => undefined,
+    /** The wire it speaks: what message bodies are encoded with, and how they are marked. */
+    private readonly wire: ResolvedWire = { wire: 'nest', codec: jsonCodec },
   ) {
     this.noAck = options.noAck ?? RMQ_DEFAULT_NOACK;
     this.exact = new Set(routes);
@@ -80,7 +82,16 @@ export class RmqDeliveryHandler {
     const { content, properties, fields } = message;
     if (content.length > maxMessageSizeOf(this.options))
       return this.skipOversized(message, channel);
-    const raw = parseContent(content);
+    const reading = rmqReading(this.wire, properties);
+    if (reading.kind === 'refused') return this.refuse(message, channel, reading.reason);
+    let raw: unknown;
+    try {
+      raw = decodeOrText(reading.codec, content);
+    } catch {
+      this.logger.warn(`RMQ: dropped a message that is not ${codecLabel(reading.codec)}`);
+      if (!this.noAck) this.nack(message, channel);
+      return;
+    }
     const wirePattern = (raw as { pattern?: unknown } | null)?.pattern;
     const pattern = typeof wirePattern === 'string' ? wirePattern : JSON.stringify(wirePattern);
     // As the server routes it (a string with a handler of its own, '1e3', is that route).
@@ -105,7 +116,7 @@ export class RmqDeliveryHandler {
     }
     const packet = known && route !== direct ? { ...(raw as object), pattern: route } : raw;
     const { replyTo, correlationId } = properties;
-    const reply = (out: WritePacket) => this.reply(out, replyTo, correlationId);
+    const reply = (out: WritePacket) => this.reply(out, replyTo, correlationId, reading);
     const context = () => new RmqContext([message, channel, pattern], this.settlements, this.noAck);
     this.dispatcher.dispatch(
       packet,
@@ -131,10 +142,15 @@ export class RmqDeliveryHandler {
     };
   }
 
+  /**
+   * Publishes a reply, as its request was read: a request of the 'nest' wire is answered in it
+   * (JSON, no marker).
+   */
   private reply(
     out: WritePacket,
     replyTo: unknown,
     correlationId: unknown,
+    reading: Readable = NEST,
   ): Promise<unknown> | void {
     if (typeof replyTo !== 'string' || replyTo === '') return;
     // Both come from the request: amqplib can't encode a longer one.
@@ -146,8 +162,12 @@ export class RmqDeliveryHandler {
     }
     const { packet, options } = unwrapRecord(out, 'response');
     // Serialized synchronously: a reply JSON can't hold throws before anything is sent.
-    const content = Buffer.from(serializeReply(packet));
-    const publishOptions = { ...options, correlationId: correlationId as string | undefined };
+    const content = toBuffer(serializeReply(packet, reading.codec));
+    const marked = reading.kind === 'native' ? reading.codec : undefined;
+    const publishOptions = markRmq(
+      { ...options, correlationId: correlationId as string | undefined },
+      marked,
+    );
     try {
       assertPublishOptions(publishOptions, undefined);
     } catch (error) {
@@ -158,6 +178,22 @@ export class RmqDeliveryHandler {
       if (error instanceof RmqOptionTypeError) throw new ReplySerializationError(error);
       throw this.draining() ? new ReplyClosedError() : error;
     });
+  }
+
+  /**
+   * A message this side can't read (another wire version or codec): logged, nacked, and a
+   * request answered in the 'nest' format (JSON, no marker), which every client reads.
+   */
+  private refuse(message: AmqpMessage, channel: AmqpChannel, reason: string): void {
+    this.logger.warn(`${reason}: dropped a message`);
+    if (!this.noAck) this.nack(message, channel);
+    const { replyTo, correlationId } = message.properties;
+    const sent = this.reply(
+      { id: correlationId, err: reason, status: 'error' } as WritePacket,
+      replyTo,
+      correlationId,
+    );
+    sent?.catch((e: unknown) => this.logger.error('RMQ: could not reply', e));
   }
 
   /** An oversized message is never parsed (JSON.parse of a huge body can exhaust the heap). */

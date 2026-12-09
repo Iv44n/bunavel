@@ -1,7 +1,9 @@
 import type { RmqTransportOptions } from '../../interfaces/rmq-options.interface';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type { MessageDispatcher, ServerTransport } from '../../interfaces/transport.interface';
 import type { ServerLogger } from '../../server/microservice-server';
 import { ReplyClosedError } from '../../server/reply-errors';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { exchangeOf, noAssertOf, openManager, queueOf, setupError } from './rmq-connection';
 import { RmqControlQueue } from './rmq-control';
 import { RmqDeliveryHandler } from './rmq-delivery';
@@ -33,10 +35,16 @@ export class RmqServerTransport implements ServerTransport {
   /** Fails a listen() still waiting for the broker (close() was called). */
   private abortListen: ((error: Error) => void) | undefined;
 
+  /** The wire it speaks, and the codec of its messages. */
+  readonly wire: ResolvedWire;
+
   constructor(
     private readonly options: RmqTransportOptions,
     private readonly logger: ServerLogger,
-  ) {}
+    wire: WireOptions = {},
+  ) {
+    this.wire = resolveWire(wire, 'RMQ');
+  }
 
   /** Whether the broker connection is up now. */
   get connected(): boolean {
@@ -49,7 +57,7 @@ export class RmqServerTransport implements ServerTransport {
       this.logger.debug?.(message),
     );
     this.manager = manager;
-    const control = (this.control = new RmqControlQueue(dispatcher, this.logger));
+    const control = (this.control = new RmqControlQueue(dispatcher, this.logger, this.wire));
     this.deliveries = new RmqDeliveryHandler(
       this.options,
       dispatcher,
@@ -62,6 +70,7 @@ export class RmqServerTransport implements ServerTransport {
           : Promise.reject(new ReplyClosedError()),
       () => this.stopped,
       () => control.current,
+      this.wire,
     );
     manager.on('disconnect', ({ err }) => {
       this.consumer = undefined;

@@ -295,7 +295,7 @@ describe.skipIf(!REDIS_URL)('the Redis client after a reconnect', () => {
   test('publishes again within the window after each (re)connect, not between', async () => {
     const px = redisProxy(REDIS_URL!);
     track({ close: async () => px.stop() });
-    const transport = new RedisClientTransport({ url: px.url }, undefined, 100);
+    const transport = new RedisClientTransport({ url: px.url }, undefined, {}, 100);
     const client = track(new ClientProxy(transport));
     await client.connect();
     const republisher = (transport as unknown as { republisher: RedisRepublisher }).republisher;

@@ -1,5 +1,6 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { KafkaTransportOptions } from '../../interfaces/kafka-options.interface';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type {
   ClientTransport,
   OutgoingEvent,
@@ -27,6 +28,8 @@ import {
   type PlatformaticMessage,
   type PlatformaticProducer,
 } from './kafka-package';
+import { jsonOnly } from '../../wire/codec-io';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { KafkaParser, rawHeaders } from './kafka-parser';
 import { KafkaReplyConsumer } from './kafka-reply-consumer';
 import {
@@ -74,7 +77,14 @@ export class KafkaClientTransport implements ClientTransport {
   private readonly routes = new Map<string, Pending>();
   private readonly parser: KafkaParser;
 
-  constructor(private readonly options: KafkaTransportOptions = {}) {
+  /** The wire it speaks. */
+  readonly wire: ResolvedWire;
+
+  constructor(
+    private readonly options: KafkaTransportOptions = {},
+    wire: WireOptions = {},
+  ) {
+    this.wire = jsonOnly(resolveWire(wire, 'KAFKA'), 'KAFKA');
     this.parser = new KafkaParser(options.parser);
     warnUnsupported(options, warn);
     for (const pattern of options.subscribeToResponseOf ?? []) this.subscribeToResponseOf(pattern);

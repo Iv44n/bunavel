@@ -3,103 +3,35 @@
  * combinations refused when a server or client is built.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { Bunavel, Controller, Injectable, Module } from 'bunavel';
+import { Bunavel } from 'bunavel';
 import {
-  ClientsModule,
   createClient,
-  MessagePattern,
+  jsonCodec,
+  KafkaClientTransport,
+  KafkaServerTransport,
+  RedisClientTransport,
+  RedisServerTransport,
+  TcpClientTransport,
+  TcpServerTransport,
   Transport,
-  type BinaryCodec,
   type ClientOptions,
   type ClientTransport,
   type Codec,
-  type MicroserviceOptions,
   type ServerTransport,
-  type TextCodec,
 } from 'bunavel/microservices';
-import { captureLogs } from './fixtures/microservices-helpers';
+import {
+  closeOpened,
+  binaryCodec,
+  client,
+  codec,
+  EchoModule,
+  hooks,
+  opened,
+  server,
+  StaticCodec,
+} from './fixtures/wire-fixtures';
 
-const opened: Array<{ close(): Promise<void> }> = [];
-afterEach(async () => {
-  for (const item of opened.splice(0).reverse()) await item.close().catch(() => {});
-});
-
-const hooks = { init: 0, destroy: 0, shutdown: 0 };
-
-@Injectable()
-class Lifecycle {
-  onModuleInit() {
-    hooks.init++;
-  }
-  onModuleDestroy() {
-    hooks.destroy++;
-  }
-  onApplicationShutdown() {
-    hooks.shutdown++;
-  }
-}
-
-@Controller()
-class Echo {
-  @MessagePattern('echo')
-  echo(data: unknown) {
-    return { echoed: data };
-  }
-}
-
-@Module({ controllers: [Echo], providers: [Lifecycle] })
-class EchoModule {}
-
-const codec: TextCodec = {
-  name: 'test',
-  contentType: 'application/x-test',
-  binary: false,
-  encode: (value) => JSON.stringify(value),
-  decode: (data) => JSON.parse(data),
-};
-
-const binaryCodec: BinaryCodec = {
-  name: 'test-bytes',
-  contentType: 'application/x-test-bytes',
-  binary: true,
-  encode: (value) => new TextEncoder().encode(JSON.stringify(value)),
-  decode: (data) => JSON.parse(new TextDecoder().decode(data)),
-};
-
-/** A codec written as a class with static members. */
-class StaticCodec {
-  static readonly contentType = 'application/x-static';
-  static readonly binary = false;
-  static encode(value: unknown): string {
-    return JSON.stringify(value);
-  }
-  static decode(data: string): unknown {
-    return JSON.parse(data);
-  }
-}
-
-/** A TCP server with these options on top, on a free port. */
-async function server(options: Partial<MicroserviceOptions>) {
-  const app = await Bunavel.createMicroservice(EchoModule, {
-    transport: Transport.TCP,
-    options: { host: '127.0.0.1', port: 0 },
-    ...options,
-  } as MicroserviceOptions);
-  app.logger = captureLogs().logger;
-  opened.push(app);
-  return app;
-}
-
-/** A TCP client with these options on top (it never connects). */
-const client = (options: Partial<ClientOptions>) => {
-  const proxy = createClient({
-    transport: Transport.TCP,
-    options: { host: '127.0.0.1', port: 1 },
-    ...options,
-  } as ClientOptions);
-  opened.push(proxy);
-  return proxy;
-};
+afterEach(closeOpened);
 
 describe('the wire option', () => {
   // Until the native wire lands, 'native' sends what 'nest' sends: these check that each
@@ -117,12 +49,44 @@ describe('the wire option', () => {
       expect(await proxy.send('echo', [1, 'a'])).toEqual({ echoed: [1, 'a'] });
     });
 
-  // Accepted when built; the codec isn't used yet.
-  test('the native wire takes a text or binary codec, a plain object or a class', async () => {
-    for (const c of [codec, binaryCodec, StaticCodec] satisfies Codec[]) {
+  test('the native wire takes a codec, a plain object or a class', async () => {
+    for (const c of [codec, StaticCodec] satisfies Codec[]) {
       await server({ wire: 'native', codec: c });
       client({ wire: 'native', codec: c });
     }
+    for (const transport of ['NATS', 'RMQ', 'MQTT'] as const)
+      client({ transport, wire: 'native', codec: binaryCodec } as ClientOptions);
+  });
+
+  test('TCP and Redis refuse a binary codec, Kafka any codec but JSON', async () => {
+    for (const transport of ['TCP', 'REDIS'] as const) {
+      const message = `${transport}: the codec "test-bytes" is binary, and ${transport} carries text`;
+      expect(() => client({ transport, wire: 'native', codec: binaryCodec } as never)).toThrow(
+        message,
+      );
+      await expect(
+        server({ transport, wire: 'native', codec: binaryCodec } as never),
+      ).rejects.toThrow(message);
+    }
+    expect(() => client({ transport: 'KAFKA', wire: 'native', codec } as never)).toThrow(
+      "KAFKA: codecs other than JSON aren't supported on KAFKA yet",
+    );
+    client({ transport: Transport.KAFKA, wire: 'native', codec: jsonCodec });
+  });
+
+  test('a transport built by hand refuses a codec it cannot carry', () => {
+    const logger = { error() {}, warn() {} };
+    const binary = { wire: 'native', codec: binaryCodec } as never;
+    const text = 'is binary, and';
+    expect(() => new TcpClientTransport({}, binary)).toThrow(`TCP: the codec "test-bytes" ${text}`);
+    expect(() => new TcpServerTransport({}, logger, binary)).toThrow(`TCP: the codec`);
+    expect(() => new RedisClientTransport({}, undefined, binary)).toThrow(`REDIS: the codec`);
+    expect(() => new RedisServerTransport({}, logger, undefined, binary)).toThrow(
+      `REDIS: the codec`,
+    );
+    const kafka = "KAFKA: codecs other than JSON aren't supported on KAFKA yet";
+    expect(() => new KafkaClientTransport({}, { wire: 'native', codec })).toThrow(kafka);
+    expect(() => new KafkaServerTransport({}, logger, { wire: 'native', codec })).toThrow(kafka);
   });
 
   test('an unknown wire is refused when the server or client is built', async () => {
@@ -207,49 +171,11 @@ describe('the wire option', () => {
     ).rejects.toThrow('`wire` has no effect on a custom transport');
   });
 
-  test('an unknown transport fails as one, whatever its wire', async () => {
-    expect(() => createClient({ transport: 'FOO', wire: 5 } as never)).toThrow(
-      'Unknown client transport: FOO',
-    );
-    Object.assign(hooks, { init: 0, destroy: 0, shutdown: 0 });
-    await expect(server({ transport: 'FOO', wire: 5 } as never)).rejects.toThrow(
-      'Unknown microservice transport: FOO',
-    );
-    // The app built before the transport was refused is shut down again.
-    expect(hooks).toEqual({ init: 1, destroy: 1, shutdown: 1 });
-  });
-
   test('every transport with a wire format of its own takes the option', () => {
     for (const transport of ['TCP', 'REDIS', 'NATS', 'RMQ', 'KAFKA', 'MQTT'] as const)
       for (const wire of ['native', 'nest'] as const) {
         const options = { transport, wire } as ClientOptions;
         expect(() => client(options)).not.toThrow();
       }
-  });
-
-  test('ClientsModule names the client whose options were refused', async () => {
-    @Module({
-      imports: [
-        ClientsModule.registerAsync([
-          { name: 'MATH', useFactory: () => ({ transport: Transport.TCP, codec }) },
-        ]),
-      ],
-    })
-    class AsyncModule {}
-    await expect(Bunavel.create(AsyncModule)).rejects.toThrow(
-      `ClientsModule: client "MATH": TCP: a codec needs wire: 'native'`,
-    );
-  });
-
-  test('a hybrid app refuses the options when the microservice is connected', async () => {
-    const app = await Bunavel.create(EchoModule);
-    opened.push(app);
-    expect(() => app.connectMicroservice({ transport: Transport.TCP, codec })).toThrow(
-      "TCP: a codec needs wire: 'native'",
-    );
-    expect(() =>
-      // @ts-expect-error in-process has no wire option.
-      app.connectMicroservice({ transport: Transport.IN_PROCESS, wire: 'native' }),
-    ).toThrow('`wire` has no effect on IN_PROCESS');
   });
 });

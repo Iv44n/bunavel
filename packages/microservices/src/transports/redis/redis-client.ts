@@ -1,5 +1,7 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
+import type { TextCodec } from '../../interfaces/codec.interface';
 import type { RedisTransportOptions } from '../../interfaces/microservice-options.interface';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type { ControlPacket, WritePacket } from '../../interfaces/packet.interface';
 import type {
   ClientTransport,
@@ -7,6 +9,8 @@ import type {
   OutgoingRequest,
   ReplyHandler,
 } from '../../interfaces/transport.interface';
+import { textCodec } from '../../wire/codec-io';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { openRedis, type RedisConnection, type Resolve } from './redis-connection';
 import { REPUBLISH_WINDOW, RedisRepublisher } from './redis-republish';
 import { replyChannel } from './redis-server';
@@ -47,13 +51,19 @@ export class RedisClientTransport implements ClientTransport {
   private readonly published = new Set<string>();
 
   private readonly republisher: RedisRepublisher;
+  /** The wire it speaks, and the codec of its messages. */
+  readonly wire: ResolvedWire;
+  private readonly codec: TextCodec;
 
   constructor(
     private readonly options: RedisTransportOptions = {},
     private readonly resolve?: Resolve,
+    wire: WireOptions<TextCodec> = {},
     /** @internal ms after a (re)connect within which requests are published again. */
     republishWindow = REPUBLISH_WINDOW,
   ) {
+    this.wire = resolveWire(wire, 'REDIS');
+    this.codec = textCodec(this.wire, 'REDIS');
     this.republisher = new RedisRepublisher(
       (pattern) => this.serverMayListen(pattern),
       republishWindow,
@@ -81,7 +91,7 @@ export class RedisClientTransport implements ClientTransport {
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
     // Serialized first, as TCP encodes its frame: a BigInt or a cycle throws JSON's TypeError
     // now, not an RpcConnectionError once connected.
-    const json = JSON.stringify(packet);
+    const json = this.codec.encode(packet);
     this.routes.set(packet.id, handler);
     this.publishRequest(packet, json).catch((error: unknown) => {
       if (this.forget(packet.id))
@@ -103,11 +113,13 @@ export class RedisClientTransport implements ClientTransport {
   control(packet: ControlPacket, to: { address?: string }): void {
     const conn = this.conn;
     if (!conn || !to.address) return;
-    conn.pubsub.publish(to.address, JSON.stringify(packet)).catch(() => {});
+    try {
+      conn.pubsub.publish(to.address, this.codec.encode(packet)).catch(() => {});
+    } catch {}
   }
 
   async emit(packet: OutgoingEvent): Promise<void> {
-    const json = JSON.stringify(packet);
+    const json = this.codec.encode(packet);
     const conn = await this.connection();
     try {
       await conn.pubsub.publish(packet.pattern, json);
@@ -209,7 +221,7 @@ export class RedisClientTransport implements ClientTransport {
   private onReply(message: string): void {
     let packet: WritePacket;
     try {
-      packet = JSON.parse(message) as WritePacket;
+      packet = this.codec.decode(message) as WritePacket;
     } catch {
       return;
     }

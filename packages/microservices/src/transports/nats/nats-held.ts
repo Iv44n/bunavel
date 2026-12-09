@@ -1,10 +1,13 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { ReplyHandler } from '../../interfaces/transport.interface';
 
-/** A packet as it is published: its subject, its JSON, and a NatsRecord's headers. */
+/** Requests and events a client holds while disconnected, at most (default `maxHeld`). */
+export const DEFAULT_MAX_HELD = 10_000;
+
+/** A packet as it is published: its subject, its encoding, and a NatsRecord's headers. */
 export interface Encoded {
   pattern: string;
-  body: string;
+  body: string | Uint8Array;
   /** The NatsRecord's headers, made NATS headers when published. */
   headers: unknown;
 }

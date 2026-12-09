@@ -1,7 +1,7 @@
-import type { ModuleImport } from '@bunavel/core';
+import type { ModuleImport, ModuleRef } from '@bunavel/core';
 import { Container } from '@bunavel/core/internal';
 import { Bunavel } from '@bunavel/http';
-import { bootstrap, registerMicroserviceHost } from '@bunavel/http/internal';
+import { bootstrap, registerMicroserviceHost, SHUTDOWN_CONTROLLER } from '@bunavel/http/internal';
 import type { MicroserviceOptions } from '../interfaces/microservice-options.interface';
 import { wireOf } from '../wire/resolve-wire';
 import { Microservice } from './microservice';
@@ -38,8 +38,8 @@ registerMicroserviceHost({
     try {
       return new MicroserviceApplication(container, ref, options as MicroserviceOptions);
     } catch (error) {
-      // Options the transport refused (an unknown one): tear the built app down again.
-      await tearDown(container);
+      // Options the transport refused (an unknown one): shut the built app down again.
+      await tearDown(container, ref);
       throw error;
     }
   },
@@ -53,8 +53,14 @@ export function createMicroservice(
   return Bunavel.createMicroservice(root, options);
 }
 
-/** The shutdown hooks of an app that was bootstrapped but never handed out. */
-async function tearDown(container: Container): Promise<void> {
+/**
+ * Shuts down an app that was bootstrapped but never handed out, as close() would minus
+ * beforeShutdown: it never served anything, so there is nothing to wait out (pre-stop
+ * delays). SHUTDOWN_SIGNAL aborts, then onModuleDestroy, beforeApplicationShutdown and
+ * onApplicationShutdown run.
+ */
+async function tearDown(container: Container, root: ModuleRef): Promise<void> {
+  (root.get(SHUTDOWN_CONTROLLER) as AbortController).abort('close');
   for (const hook of ['onModuleDestroy', 'beforeApplicationShutdown', 'onApplicationShutdown'])
     await container.runHook(hook, undefined, { reverse: true, isolate: true }).catch(() => {});
 }

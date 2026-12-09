@@ -25,6 +25,7 @@ import {
   Transport,
   createClient,
   type ClientProxy,
+  type TextCodec,
 } from 'bunavel/microservices';
 import { Bunavel } from 'bunavel';
 import { captureLogs, until } from './fixtures/microservices-helpers';
@@ -199,6 +200,28 @@ async function runBunavelClient(
   return out;
 }
 
+/**
+ * The wires a bunavel server answers a reference client on, where it can tell the formats
+ * apart (NATS, RabbitMQ): 'nest', and the native wire with JSON or a codec of its own (the
+ * reference client's unmarked requests are read, and answered, as JSON).
+ */
+const serverWires: Array<{ wire: 'nest' | 'native'; codec?: TextCodec }> = [
+  { wire: 'nest' },
+  { wire: 'native' },
+  {
+    wire: 'native',
+    codec: {
+      name: 'tilde',
+      contentType: 'application/x-tilde',
+      binary: false,
+      encode: (value) => `~${JSON.stringify(value)}`,
+      decode: (data) => JSON.parse(data.slice(1)),
+    },
+  },
+];
+const describeWire = ({ wire, codec }: (typeof serverWires)[number]) =>
+  codec ? `wire ${wire}, codec ${codec.name}` : `wire ${wire}`;
+
 const freePort = () => {
   const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
   const port = s.port;
@@ -274,41 +297,44 @@ describe.skipIf(!NEST_DIR || !NATS_URL)('interop with @nestjs/microservices over
   const noResponders =
     'Empty response. There are no subscribers listening to that message ("missing")';
 
-  test('a reference client calls a bunavel server', async () => {
-    const app = await Bunavel.createMicroservice(MirrorModule, {
-      transport: Transport.NATS,
-      wire: 'nest',
-      options: { servers: NATS_URL },
+  for (const wire of serverWires)
+    test(`a reference client calls a bunavel server (${describeWire(wire)})`, async () => {
+      const app = await Bunavel.createMicroservice(MirrorModule, {
+        transport: Transport.NATS,
+        ...wire,
+        options: { servers: NATS_URL },
+      });
+      app.logger = captureLogs().logger;
+      cleanup.push(() => app.close());
+      await app.listen();
+      events.length = 0;
+      // Over NATS a pattern nobody subscribes to gets the server's "no responders" answer.
+      expect(await runNestClient('nats', NATS_URL!)).toEqual({
+        ...expected,
+        headers: { ok: '7' },
+        missing: { err: { message: noResponders, name: 'Error' } },
+      });
+      await until(() => events.length === 1);
+      expect(events).toEqual([{ hello: 'world' }]);
     });
-    app.logger = captureLogs().logger;
-    cleanup.push(() => app.close());
-    await app.listen();
-    events.length = 0;
-    // Over NATS a pattern nobody subscribes to gets the server's "no responders" answer.
-    expect(await runNestClient('nats', NATS_URL!)).toEqual({
-      ...expected,
-      headers: { ok: '7' },
-      missing: { err: { message: noResponders, name: 'Error' } },
-    });
-    await until(() => events.length === 1);
-    expect(events).toEqual([{ hello: 'world' }]);
-  });
 
-  test('a bunavel client calls a reference server', async () => {
-    const lines = await startNestServer('nats', NATS_URL!);
-    const client = createClient({
-      transport: Transport.NATS,
-      wire: 'nest',
-      options: { servers: NATS_URL },
+  // A native client with the JSON codec: its marker is ignored, the unmarked reply read as JSON.
+  for (const wire of ['nest', 'native'] as const)
+    test(`a bunavel client calls a reference server (wire ${wire})`, async () => {
+      const lines = await startNestServer('nats', NATS_URL!);
+      const client = createClient({
+        transport: Transport.NATS,
+        wire,
+        options: { servers: NATS_URL },
+      });
+      cleanup.push(() => client.close());
+      expect(await runBunavelClient(client, 'nats')).toEqual({
+        ...expected,
+        headers: { ok: '7' },
+        missing: { err: `RpcConnectionError: ${noResponders}` },
+      });
+      await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
     });
-    cleanup.push(() => client.close());
-    expect(await runBunavelClient(client, 'nats')).toEqual({
-      ...expected,
-      headers: { ok: '7' },
-      missing: { err: `RpcConnectionError: ${noResponders}` },
-    });
-    await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
-  });
 });
 
 describe.skipIf(!NEST_DIR || !RMQ_URL)('interop with @nestjs/microservices over RabbitMQ', () => {
@@ -319,30 +345,33 @@ describe.skipIf(!NEST_DIR || !RMQ_URL)('interop with @nestjs/microservices over 
   });
   const queue = () => `bunavel-interop-${crypto.randomUUID().slice(0, 8)}`;
 
-  test('a reference client calls a bunavel server', async () => {
-    const q = queue();
-    const app = await Bunavel.createMicroservice(MirrorModule, {
-      transport: Transport.RMQ,
-      wire: 'nest',
-      options: rmqOptions(q),
+  for (const wire of serverWires)
+    test(`a reference client calls a bunavel server (${describeWire(wire)})`, async () => {
+      const q = queue();
+      const app = await Bunavel.createMicroservice(MirrorModule, {
+        transport: Transport.RMQ,
+        ...wire,
+        options: rmqOptions(q),
+      });
+      app.logger = captureLogs().logger;
+      cleanup.push(() => app.close());
+      await app.listen();
+      events.length = 0;
+      expect(await runNestClient('rmq', RMQ_URL!, q)).toEqual(expected);
+      await until(() => events.length === 1);
+      expect(events).toEqual([{ hello: 'world' }]);
     });
-    app.logger = captureLogs().logger;
-    cleanup.push(() => app.close());
-    await app.listen();
-    events.length = 0;
-    expect(await runNestClient('rmq', RMQ_URL!, q)).toEqual(expected);
-    await until(() => events.length === 1);
-    expect(events).toEqual([{ hello: 'world' }]);
-  });
 
-  test('a bunavel client calls a reference server', async () => {
-    const q = queue();
-    const lines = await startNestServer('rmq', RMQ_URL!, q);
-    const client = createClient({ transport: Transport.RMQ, wire: 'nest', options: rmqOptions(q) });
-    cleanup.push(() => client.close());
-    expect(await runBunavelClient(client)).toEqual(expected);
-    await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
-  });
+  // A native client with the JSON codec: its marker is ignored, the unmarked reply read as JSON.
+  for (const wire of ['nest', 'native'] as const)
+    test(`a bunavel client calls a reference server (wire ${wire})`, async () => {
+      const q = queue();
+      const lines = await startNestServer('rmq', RMQ_URL!, q);
+      const client = createClient({ transport: Transport.RMQ, wire, options: rmqOptions(q) });
+      cleanup.push(() => client.close());
+      expect(await runBunavelClient(client)).toEqual(expected);
+      await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
+    });
 });
 
 describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(

@@ -1,3 +1,4 @@
+import { RpcConnectionError } from '../../exceptions/client.errors';
 import { isTooLong, shortStringTooLong } from './rmq-connection';
 import type { PublishOptions } from './rmq-package';
 
@@ -149,3 +150,13 @@ export async function publishFailure<T>(published: Promise<T>, content: Buffer):
   }
   return result;
 }
+
+// A RangeError or RmqOptionTypeError (an option amqplib can't encode) is the caller's mistake.
+export const connectionError = (what: string, error: unknown) =>
+  error instanceof RpcConnectionError ||
+  error instanceof RangeError ||
+  error instanceof RmqOptionTypeError
+    ? error
+    : new RpcConnectionError(`${what}: ${(error as Error)?.message ?? String(error)}`, {
+        cause: error,
+      });

@@ -1,3 +1,6 @@
+import type { TextCodec } from '../../interfaces/codec.interface';
+import { jsonCodec } from '../../wire/json-codec';
+
 /** Longest length header, in characters (a string length never has more than 16 digits). */
 const MAX_HEADER = 32;
 const DIGITS = /^\d+$/;
@@ -31,7 +34,11 @@ export class FrameDecoder {
   private reads = 0;
   private readonly decoder = new TextDecoder('utf-8');
 
-  constructor(private readonly maxLength: number) {}
+  constructor(
+    private readonly maxLength: number,
+    /** What a frame's text is decoded with (JSON on the 'nest' wire). */
+    private readonly codec: TextCodec = jsonCodec,
+  ) {}
 
   /** Something is buffered: a frame is partly received, or frames wait to be read. */
   get hasBuffered(): boolean {
@@ -79,9 +86,11 @@ export class FrameDecoder {
         this.length = -1;
         let message: unknown;
         try {
-          message = JSON.parse(json);
+          message = this.codec.decode(json);
         } catch {
-          throw new FrameError('Invalid JSON in frame');
+          throw new FrameError(
+            `Invalid ${this.codec === jsonCodec ? 'JSON' : this.codec.name} in frame`,
+          );
         }
         if (onMessage(message) === false) return;
       }

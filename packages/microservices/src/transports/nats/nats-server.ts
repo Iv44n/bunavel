@@ -1,5 +1,6 @@
 import { NatsContext } from '../../context/nats.context';
 import type { NatsTransportOptions } from '../../interfaces/nats-options.interface';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type { WritePacket } from '../../interfaces/packet.interface';
 import type {
   MessageDispatcher,
@@ -23,7 +24,12 @@ import {
   type NatsPackage,
   type NatsSubscription,
 } from './nats-connection';
+import { codecLabel, decodeBytes, ownBytes } from '../../wire/codec-io';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
+import { jsonCodec } from '../../wire/json-codec';
+import type { Readable } from '../../wire/wire-marker';
 import { FlushPacer } from './nats-flush';
+import { markNats, natsReading } from './nats-marker';
 import { NatsRecord } from './nats-record';
 
 const noReply: ReplyFn = () => {};
@@ -55,10 +61,16 @@ export class NatsServerTransport implements ServerTransport {
    */
   private peer = { controlAddress: '' };
 
+  /** The wire it speaks, and the codec of its messages. */
+  readonly wire: ResolvedWire;
+
   constructor(
     private readonly options: NatsTransportOptions,
     private readonly logger: ServerLogger,
-  ) {}
+    wire: WireOptions = {},
+  ) {
+    this.wire = resolveWire(wire, 'NATS');
+  }
 
   /** The nats.js connection, once listening: `(app.transport as NatsServerTransport).unwrap()`. */
   unwrap(): NatsConnection {
@@ -96,8 +108,10 @@ export class NatsServerTransport implements ServerTransport {
               `NATS: no control subject, streamed replies are not paced: ${error.message}`,
             );
           }
+          const reading = natsReading(this.wire, msg.headers);
+          if (reading.kind === 'refused') return;
           try {
-            const control: unknown = JSON.parse(msg.string());
+            const control = decodeBytes(reading.codec, msg.data);
             dispatcher.dispatch(control, () => ({}), noReply, undefined, undefined, this.peer);
           } catch {}
         },
@@ -136,11 +150,15 @@ export class NatsServerTransport implements ServerTransport {
     msg: NatsMsg,
   ): void {
     if (error) return this.logger.error(`NATS: the subscription to "${route}" failed`, error);
+    const reading = natsReading(this.wire, msg.headers);
+    if (reading.kind === 'refused') return this.refuse(msg, reading.reason);
     let value: unknown;
     try {
-      value = JSON.parse(msg.string());
+      value = decodeBytes(reading.codec, msg.data);
     } catch {
-      return this.logger.warn(`NATS: dropped a message that is not JSON on "${msg.subject}"`);
+      return this.logger.warn(
+        `NATS: dropped a message that is not ${codecLabel(reading.codec)} on "${msg.subject}"`,
+      );
     }
     // A reply packet published on a subject a handler listens to.
     if (isNestReply(value)) return;
@@ -159,7 +177,9 @@ export class NatsServerTransport implements ServerTransport {
         packet = { pattern: packet.pattern, data: packet.data };
     }
     const reply =
-      msg.reply && packet.id !== undefined ? (out: WritePacket) => this.respond(msg, out) : noReply;
+      msg.reply && packet.id !== undefined
+        ? (out: WritePacket) => this.respond(msg, out, reading)
+        : noReply;
     dispatcher.dispatch(
       packet,
       (pattern) => new NatsContext(msg.subject, msg.headers, pattern),
@@ -170,12 +190,32 @@ export class NatsServerTransport implements ServerTransport {
     );
   }
 
-  /** Sends one reply; returns a flush to wait for once enough went out since the last. */
-  private respond(msg: NatsMsg, out: WritePacket): Promise<void> | undefined {
+  /**
+   * A message this side can't read (another wire version or codec): logged, and a request
+   * answered in the 'nest' format (JSON, no marker), which every client reads.
+   */
+  private refuse(msg: NatsMsg, reason: string): void {
+    this.logger.warn(`${reason}: dropped a message on "${msg.subject}"`);
+    if (!msg.reply) return;
+    try {
+      msg.respond(jsonCodec.encode({ err: reason, status: 'error', isDisposed: true }));
+    } catch {}
+  }
+
+  /**
+   * Sends one reply, read back as its request was (a request of the 'nest' wire is answered
+   * in it); returns a flush to wait for once enough went out since the last.
+   */
+  private respond(msg: NatsMsg, out: WritePacket, reading: Readable): Promise<void> | undefined {
     const record = out.response instanceof NatsRecord ? out.response : undefined;
     // Serialized here, synchronously: a reply JSON can't hold throws before anything is sent.
-    const body = serializeReply(record ? { ...out, response: record.data } : out);
-    const headers = record && this.nats ? toNatsHeaders(this.nats, record.headers) : undefined;
+    // Bytes are copied: nats.js keeps them until it flushes.
+    const body = ownBytes(
+      serializeReply(record ? { ...out, response: record.data } : out, reading.codec),
+    );
+    const own = record && this.nats ? toNatsHeaders(this.nats, record.headers) : undefined;
+    const marked = reading.kind === 'native' ? reading.codec : undefined;
+    const headers = this.nats ? markNats(this.nats, own, marked) : own;
     const nc = this.nc;
     if (!nc || nc.isClosed()) throw new ReplyClosedError();
     try {

@@ -1,7 +1,9 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
-import type { WritePacket } from '../../interfaces/packet.interface';
-import type { ControlPacket } from '../../interfaces/packet.interface';
+import type { ControlPacket, WritePacket } from '../../interfaces/packet.interface';
 import type { RmqTransportOptions } from '../../interfaces/rmq-options.interface';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
+import { markOf, markRmq, readReply } from './rmq-marker';
 import { sendControl } from './rmq-control';
 import type {
   ClientTransport,
@@ -17,7 +19,6 @@ import {
   noAssertOf,
   openManager,
   packetTooLong,
-  parseContent,
   queueOf,
   rmqUrls,
   setupError,
@@ -31,33 +32,12 @@ import type {
 } from './rmq-package';
 import {
   assertPublishOptions,
+  connectionError,
   guardPublishes,
   publishFailure,
-  RmqOptionTypeError,
 } from './rmq-publish-options';
-import { unwrapRecord } from './rmq-record';
+import { encodeOutgoing as encode, type Encoded } from './rmq-record';
 import { RMQ_DEFAULT_NOACK, RMQ_DEFAULT_PERSISTENT, RMQ_REPLY_QUEUE } from './rmq.constants';
-
-// A RangeError or RmqOptionTypeError (an option amqplib can't encode) is the caller's mistake.
-const connectionError = (what: string, error: unknown) =>
-  error instanceof RpcConnectionError ||
-  error instanceof RangeError ||
-  error instanceof RmqOptionTypeError
-    ? error
-    : new RpcConnectionError(`${what}: ${(error as Error)?.message ?? String(error)}`, {
-        cause: error,
-      });
-
-interface Encoded {
-  content: Buffer;
-  options: Record<string, unknown> | undefined;
-}
-
-/** The packet as the message body, an RmqRecord's options apart. */
-function encode(packet: OutgoingRequest | OutgoingEvent): Encoded {
-  const { packet: body, options } = unwrapRecord(packet, 'data');
-  return { content: Buffer.from(JSON.stringify(body)), options };
-}
 
 /**
  * The RabbitMQ transport's client: publishes requests to the queue (or,
@@ -81,8 +61,14 @@ export class RmqClientTransport implements ClientTransport {
   /** Requests waiting for replies; `sent` once their publish resolved (the broker has them). */
   private readonly routes = new Map<string, { handler: ReplyHandler; sent: boolean }>();
   private readonly replyQueue: string;
+  /** The wire it speaks, and the codec of its messages. */
+  readonly wire: ResolvedWire;
 
-  constructor(private readonly options: RmqTransportOptions = {}) {
+  constructor(
+    private readonly options: RmqTransportOptions = {},
+    wire: WireOptions = {},
+  ) {
+    this.wire = resolveWire(wire, 'RMQ');
     this.replyQueue = options.replyQueue ?? RMQ_REPLY_QUEUE;
   }
 
@@ -103,7 +89,7 @@ export class RmqClientTransport implements ClientTransport {
 
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
     // Serialized first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
-    const encoded = encode(packet);
+    const encoded = encode(packet, this.wire.codec);
     const route = { handler, sent: false };
     this.routes.set(packet.id, route);
     this.publishRequest(packet, encoded)
@@ -120,16 +106,16 @@ export class RmqClientTransport implements ClientTransport {
 
   /** A ControlPacket to the server's own queue, the address it named. */
   control(packet: ControlPacket, to: { address?: string }): void {
-    sendControl(this.channel, packet, to.address);
+    sendControl(this.channel, packet, to.address, this.wire);
   }
 
   async emit(packet: OutgoingEvent): Promise<void> {
-    const { content, options } = encode(packet);
+    const { content, options } = encode(packet, this.wire.codec);
     await this.connect();
     try {
       await this.publish(
         content,
-        { persistent: this.persistent, ...options, headers: this.headers(options) },
+        this.mark({ persistent: this.persistent, ...options, headers: this.headers(options) }),
         packet.pattern,
       );
     } catch (error) {
@@ -250,7 +236,12 @@ export class RmqClientTransport implements ClientTransport {
       this.routes.delete(id!);
       return handler.fail(new Error(packetTooLong(message.content.length)));
     }
-    const packet = parseContent(message.content);
+    const read = readReply(this.wire, message);
+    if ('error' in read) {
+      this.routes.delete(id!);
+      return handler.fail(read.error);
+    }
+    const packet = read.value;
     if (typeof packet !== 'object' || packet === null) return;
     const reply = packet as WritePacket;
     if (reply.isDisposed || reply.err) this.routes.delete(id!);
@@ -266,13 +257,13 @@ export class RmqClientTransport implements ClientTransport {
     if (!this.routes.has(request.id)) return;
     await this.publish(
       content,
-      {
+      this.mark({
         replyTo: this.replyQueue,
         persistent: this.persistent,
         ...options,
         headers: this.headers(options),
         correlationId: request.id,
-      },
+      }),
       request.pattern,
     );
   }
@@ -288,6 +279,11 @@ export class RmqClientTransport implements ClientTransport {
       ? channel.publish(exchangeOf(o), pattern, content, options)
       : channel.sendToQueue(queueOf(o), content, options);
     return publishFailure(published, content);
+  }
+
+  /** Publish options with the native wire's marker (as they are on the 'nest' wire). */
+  private mark(options: PublishOptions): PublishOptions {
+    return markRmq(options, markOf(this.wire));
   }
 
   private get persistent(): boolean {

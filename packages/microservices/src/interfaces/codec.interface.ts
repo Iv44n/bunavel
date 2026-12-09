@@ -1,13 +1,14 @@
 /**
  * Turns messages into what goes on the native wire and back. A codec encodes whole envelopes
  * (a request's id, pattern and data, a reply's id, response, error and end flag...), not just
- * the payloads in them. Both ends of a connection must use the same one; `name` and
- * `contentType` let a peer tell which it got.
+ * the payloads in them. Both ends of a connection must use the same one. NATS and RabbitMQ
+ * send its `contentType` with each message, so a peer with another codec answers with an
+ * error; elsewhere it can't read the messages and drops them.
  *
  * A text codec (`binary: false`) encodes to a string and decodes the string its peer encoded;
- * a binary codec (`binary: true`) does the same with bytes. Where a transport can only carry
- * text, it refuses a binary codec when the server or client is built, or carries it as
- * base64; its documentation says which.
+ * a binary codec (`binary: true`) does the same with bytes. TCP and Redis carry text and
+ * refuse a binary codec when the server or client is built; Kafka takes JSON only for now.
+ * `encode()` may return a view of a buffer it reuses: the transports copy bytes they queue.
  *
  * Plain objects and classes with static members both work.
  */
@@ -16,7 +17,7 @@ export type Codec = TextCodec | BinaryCodec;
 interface CodecBase {
   /** Short, stable name, such as `'json'`. */
   readonly name: string;
-  /** MIME type, sent where the transport has a place for one, such as `'application/json'`. */
+  /** MIME type, such as `'application/json'`: sent with each message on NATS and RabbitMQ. */
   readonly contentType: string;
 }
 

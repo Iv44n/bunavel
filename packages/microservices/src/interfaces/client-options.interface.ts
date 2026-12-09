@@ -8,6 +8,7 @@ import type { KafkaTransportOptions } from './kafka-options.interface';
 import type { MqttTransportOptions } from './mqtt-options.interface';
 import type { GrpcTransportOptions } from './grpc-options.interface';
 import type { ClientTransport } from './transport.interface';
+import type { TextCodec } from './codec.interface';
 import type { NoWireOptions, WireOptions } from './wire-options.interface';
 
 /** Options every client takes. */
@@ -16,12 +17,12 @@ export interface ClientCommonOptions {
   timeout?: number;
 }
 
-export interface TcpClientOptions extends ClientCommonOptions, WireOptions {
+export interface TcpClientOptions extends ClientCommonOptions, WireOptions<TextCodec> {
   transport: 'TCP';
   options?: TcpTransportOptions;
 }
 
-export interface RedisClientOptions extends ClientCommonOptions, WireOptions {
+export interface RedisClientOptions extends ClientCommonOptions, WireOptions<TextCodec> {
   transport: 'REDIS';
   options?: RedisTransportOptions;
 }

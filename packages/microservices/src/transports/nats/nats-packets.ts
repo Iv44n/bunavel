@@ -1,4 +1,17 @@
+import type { Codec } from '../../interfaces/codec.interface';
 import type { WritePacket } from '../../interfaces/packet.interface';
+import type { OutgoingEvent, OutgoingRequest } from '../../interfaces/transport.interface';
+import type { Encoded } from './nats-held';
+import { ownBytes } from '../../wire/codec-io';
+import { NatsRecord } from './nats-record';
+
+/** The packet encoded, a NatsRecord's headers apart (they travel as NATS headers). */
+export function encodeOutgoing(packet: OutgoingRequest | OutgoingEvent, codec: Codec): Encoded {
+  const record = packet.data instanceof NatsRecord ? packet.data : undefined;
+  // Bytes are copied: a request may wait in the held queue while disconnected.
+  const body = ownBytes(codec.encode(record ? { ...packet, data: record.data } : packet));
+  return { pattern: packet.pattern, body, headers: record?.headers };
+}
 
 // How @nestjs/microservices' NATS (de)serializers read packets, so both sides agree on odd
 // messages.

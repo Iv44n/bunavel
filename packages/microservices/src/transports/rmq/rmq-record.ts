@@ -1,3 +1,7 @@
+import type { Codec } from '../../interfaces/codec.interface';
+import type { OutgoingEvent, OutgoingRequest } from '../../interfaces/transport.interface';
+import { toBuffer } from '../../wire/codec-io';
+
 /**
  * A payload with per-message AMQP options: `headers`, `priority`, `persistent`,
  * `expiration`... Send it as `data` from a client, or return it from a handler to set the
@@ -41,4 +45,16 @@ export function unwrapRecord<P extends object>(
   const value = (packet as Record<string, unknown>)[field];
   if (!(value instanceof RmqRecord)) return { packet, options: undefined };
   return { packet: { ...packet, [field]: value.data }, options: value.options };
+}
+
+/** A request or event as it is published: its body, and an RmqRecord's options. */
+export interface Encoded {
+  content: Buffer;
+  options: Record<string, unknown> | undefined;
+}
+
+/** The packet encoded as the message body, an RmqRecord's options apart. */
+export function encodeOutgoing(packet: OutgoingRequest | OutgoingEvent, codec: Codec): Encoded {
+  const { packet: body, options } = unwrapRecord(packet, 'data');
+  return { content: toBuffer(codec.encode(body)), options };
 }

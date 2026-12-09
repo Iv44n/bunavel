@@ -14,6 +14,7 @@ import type {
 } from '../interfaces/client-options.interface';
 import { ClientProxy } from './client-proxy';
 import { createClient } from './create-client';
+import { WireOptionsError } from '../wire/wire-options.error';
 
 const tokens = new Map<string, InjectionToken<ClientProxy>>();
 
@@ -108,8 +109,10 @@ export class ClientsModule {
           try {
             return createClient(clientOptions, resolver.resolve);
           } catch (error) {
-            throw new Error(
-              `ClientsModule: client "${String(entry.name)}": ${error instanceof Error ? error.message : String(error)}`,
+            // Name the client whose wire options were refused; other errors pass as they are.
+            if (!(error instanceof WireOptionsError)) throw error;
+            throw new WireOptionsError(
+              `ClientsModule: client "${String(entry.name)}": ${error.message}`,
               { cause: error },
             );
           }

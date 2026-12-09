@@ -1,3 +1,6 @@
+import type { Codec } from '../../interfaces/codec.interface';
+import { toBuffer } from '../../wire/codec-io';
+import { jsonCodec } from '../../wire/json-codec';
 import type {
   MqttPublishOptions,
   MqttPublishProperties,
@@ -58,18 +61,21 @@ export class MqttRecordBuilder<TData = unknown> {
 }
 
 /**
- * The packet's JSON and its publish options: an MqttRecord's data goes in the packet (as
- * `data`, or `response` for a reply) and its options on the message. `userProperties` (a
- * client's) fill in what the record's own don't set.
+ * The packet encoded with `codec`, and its publish options: an MqttRecord's data goes in the
+ * packet (as `data`, or `response` for a reply) and its options on the message.
+ * `userProperties` (a client's) fill in what the record's own don't set.
  */
 export function encodeRecord(
   packet: Record<string, unknown>,
   key: 'data' | 'response',
   userProperties?: Record<string, string | string[]>,
-): { body: string; options: MqttPublishOptions } {
+  codec: Codec = jsonCodec,
+): { body: string | Buffer; options: MqttPublishOptions } {
   const value = packet[key];
   const record = value instanceof MqttRecord ? value : undefined;
-  const body = JSON.stringify(record ? { ...packet, [key]: record.data } : packet);
+  const encoded = codec.encode(record ? { ...packet, [key]: record.data } : packet);
+  // Bytes are copied: mqtt queues a message published while disconnected.
+  const body = typeof encoded === 'string' ? encoded : toBuffer(encoded);
   const options: MqttPublishOptions = { ...record?.options };
   // Only when there are some: a broker drops a message whose user properties are an empty object.
   if (userProperties && Object.keys(userProperties).length > 0)

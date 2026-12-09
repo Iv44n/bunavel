@@ -50,6 +50,8 @@ export type {
 export type { PatternOptions } from './interfaces/pattern-handler.interface';
 export type { NoWireOptions, Wire, WireOptions } from './interfaces/wire-options.interface';
 export type { BinaryCodec, Codec, TextCodec } from './interfaces/codec.interface';
+export { jsonCodec } from './wire/json-codec';
+export { WireOptionsError } from './wire/wire-options.error';
 export type {
   MicroserviceOptions,
   MicroserviceCommonOptions,

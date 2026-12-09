@@ -1,10 +1,14 @@
 import { RedisContext } from '../../context/redis.context';
+import type { TextCodec } from '../../interfaces/codec.interface';
 import type { RedisTransportOptions } from '../../interfaces/microservice-options.interface';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type { WritePacket } from '../../interfaces/packet.interface';
 import type { MessageDispatcher, ServerTransport } from '../../interfaces/transport.interface';
 import { DEFAULT_CONNECT_TIMEOUT, DEFAULT_MAX_BUFFER_SIZE } from '../../microservices.constants';
 import type { ServerLogger } from '../../server/microservice-server';
 import { serializeReply } from '../../server/reply-errors';
+import { codecLabel, textCodec } from '../../wire/codec-io';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { RecentRequests } from './recent-requests';
 import { openRedis, redisUrl, type RedisConnection, type Resolve } from './redis-connection';
 import { RespPatternSubscriber, type PatternSubscriber } from './redis-pattern-subscriber';
@@ -46,12 +50,18 @@ export class RedisServerTransport implements ServerTransport {
    */
   private peer = { controlAddress: '' };
   private controlOff: (() => Promise<void>) | undefined;
+  /** The wire it speaks, and the codec of its messages. */
+  readonly wire: ResolvedWire;
+  private readonly codec: TextCodec;
 
   constructor(
     private readonly options: RedisTransportOptions,
     private readonly logger: ServerLogger,
     private readonly resolve?: Resolve,
+    wire: WireOptions<TextCodec> = {},
   ) {
+    this.wire = resolveWire(wire, 'REDIS');
+    this.codec = textCodec(this.wire, 'REDIS');
     if (options.wildcards && options.connection !== undefined)
       throw new Error(
         'Redis microservice: `wildcards` subscribes on a connection of its own; give `url` (or host/port), not `connection`',
@@ -74,7 +84,7 @@ export class RedisServerTransport implements ServerTransport {
       }
       // Serialized here, synchronously: a reply JSON can't hold throws before anything is sent.
       const reply = (out: WritePacket) =>
-        pubsub.publish(replyChannel(channel), serializeReply(out));
+        pubsub.publish(replyChannel(channel), serializeReply(out, this.codec));
       dispatcher.dispatch(
         packet,
         () => new RedisContext(channel),
@@ -86,9 +96,11 @@ export class RedisServerTransport implements ServerTransport {
     };
     const parse = (message: string, channel: string): { packet: unknown } | undefined => {
       try {
-        return { packet: JSON.parse(message) };
+        return { packet: this.codec.decode(message) };
       } catch {
-        this.logger.warn(`REDIS: dropped a message that is not JSON on "${channel}"`);
+        this.logger.warn(
+          `REDIS: dropped a message that is not ${codecLabel(this.codec)} on "${channel}"`,
+        );
       }
     };
     const control = `${CONTROL_PREFIX}${crypto.randomUUID()}`;

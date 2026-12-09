@@ -1,5 +1,6 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { KafkaTransportOptions } from '../../interfaces/kafka-options.interface';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type { MessageDispatcher, ServerTransport } from '../../interfaces/transport.interface';
 import type { ServerLogger } from '../../server/microservice-server';
 import {
@@ -22,6 +23,8 @@ import {
   type PlatformaticConsumer,
   type PlatformaticProducer,
 } from './kafka-package';
+import { jsonOnly } from '../../wire/codec-io';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { KafkaParser } from './kafka-parser';
 import { commitRecord } from './kafka-commit';
 import { PartitionQueues, type Delivery } from './kafka-partitions';
@@ -72,10 +75,16 @@ export class KafkaServerTransport implements ServerTransport {
   private starts = new Map<string, bigint>();
   private readonly commits = new Set<Promise<void>>();
 
+  /** The wire it speaks. */
+  readonly wire: ResolvedWire;
+
   constructor(
     private readonly options: KafkaTransportOptions,
     private readonly logger: ServerLogger,
-  ) {}
+    wire: WireOptions = {},
+  ) {
+    this.wire = jsonOnly(resolveWire(wire, 'KAFKA'), 'KAFKA');
+  }
 
   /** Whether the consumer and producer are connected to a broker now. */
   get connected(): boolean {

@@ -18,9 +18,12 @@ import {
   type MqttClient,
   type MqttPacket,
 } from './mqtt-package';
+import type { WireOptions } from '../../interfaces/wire-options.interface';
+import { codecLabel, decodeOrText } from '../../wire/codec-io';
+import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { encodeRecord } from './mqtt-record';
 import { MqttRoutes } from './mqtt-routes';
-import { assertTopicLength, isOwnReply, parsePayload, replyTopic, toRequest } from './mqtt-wire';
+import { assertTopicLength, isOwnReply, replyTopic, toRequest } from './mqtt-wire';
 
 const noReply: ReplyFn = () => {};
 
@@ -43,10 +46,16 @@ export class MqttServerTransport implements ServerTransport {
   private epoch = 0;
   private lastError: Error | undefined;
 
+  /** The wire it speaks, and the codec of its messages. */
+  readonly wire: ResolvedWire;
+
   constructor(
     private readonly options: MqttTransportOptions,
     private readonly logger: ServerLogger,
-  ) {}
+    wire: WireOptions = {},
+  ) {
+    this.wire = resolveWire(wire, 'MQTT');
+  }
 
   /** The `mqtt` client, once listening: `(app.transport as MqttServerTransport).unwrap()`. */
   unwrap(): MqttClient {
@@ -157,7 +166,14 @@ export class MqttServerTransport implements ServerTransport {
     packet: MqttPacket,
   ): void {
     if (this.closing) return;
-    const value = parsePayload(payload);
+    let value: unknown;
+    try {
+      value = decodeOrText(this.wire.codec, payload);
+    } catch {
+      return this.logger.warn(
+        `MQTT: dropped a message that is not ${codecLabel(this.wire.codec)} on "${topic}"`,
+      );
+    }
     if (isOwnReply(topic, value, table.routes)) return;
     const parsed = toRequest(value, topic);
     const request = { ...parsed, pattern: table.routeOf(topic, parsed.id !== undefined) };
@@ -179,7 +195,12 @@ export class MqttServerTransport implements ServerTransport {
   private publish(topic: string, out: WritePacket): Promise<void> {
     let encoded: ReturnType<typeof encodeRecord>;
     try {
-      encoded = encodeRecord(out as Record<string, unknown>, 'response');
+      encoded = encodeRecord(
+        out as Record<string, unknown>,
+        'response',
+        undefined,
+        this.wire.codec,
+      );
     } catch (error) {
       throw new ReplySerializationError(error);
     }

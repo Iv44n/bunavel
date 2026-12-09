@@ -1,6 +1,9 @@
 import type { ControlPacket } from '../../interfaces/packet.interface';
 import type { MessageDispatcher, ReplyFn } from '../../interfaces/transport.interface';
 import type { ServerLogger } from '../../server/microservice-server';
+import { decodeBytes, toBuffer } from '../../wire/codec-io';
+import type { ResolvedWire } from '../../wire/resolve-wire';
+import { markOf, markRmq, rmqReading } from './rmq-marker';
 import type { ChannelWrapper, ConnectionManager } from './rmq-package';
 
 const noReply: ReplyFn = () => {};
@@ -21,6 +24,7 @@ export class RmqControlQueue {
   constructor(
     private readonly dispatcher: MessageDispatcher,
     private readonly logger: ServerLogger,
+    private readonly wire: ResolvedWire,
   ) {}
 
   /** The peer to dispatch requests with, once the queue exists. */
@@ -42,8 +46,10 @@ export class RmqControlQueue {
           queue,
           (message) => {
             if (!message) return;
+            const reading = rmqReading(this.wire, message.properties);
+            if (reading.kind === 'refused') return;
             try {
-              const control: unknown = JSON.parse(message.content.toString());
+              const control = decodeBytes(reading.codec, message.content);
               this.dispatcher.dispatch(
                 control,
                 () => ({}),
@@ -79,11 +85,12 @@ export function sendControl(
   channel: ChannelWrapper | undefined,
   packet: ControlPacket,
   address: string | undefined,
+  wire: ResolvedWire,
 ): void {
   if (!channel || !address) return;
   try {
-    Promise.resolve(channel.sendToQueue(address, Buffer.from(JSON.stringify(packet)), {})).catch(
-      () => {},
-    );
+    const content = toBuffer(wire.codec.encode(packet));
+    const options = markRmq({}, markOf(wire));
+    Promise.resolve(channel.sendToQueue(address, content, options)).catch(() => {});
   } catch {}
 }

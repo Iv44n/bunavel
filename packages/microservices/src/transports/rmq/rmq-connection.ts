@@ -65,16 +65,6 @@ export function maxMessageSizeOf(options: RmqTransportOptions): number {
 export const isTooLong = (value: unknown): boolean =>
   typeof value === 'string' && Buffer.byteLength(value) > RMQ_MAX_SHORT_STRING_LENGTH;
 
-/** A body as JSON, else the text. */
-export function parseContent(content: Buffer): unknown {
-  const text = content.toString();
-  try {
-    return JSON.parse(text);
-  } catch {
-    return text;
-  }
-}
-
 /** The text @nestjs/microservices sends for a packet that is too long. */
 export const packetTooLong = (length: number): string =>
   `The packet length (${length}) exceeds the maximum allowed length`;

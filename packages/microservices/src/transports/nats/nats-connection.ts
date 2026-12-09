@@ -1,4 +1,5 @@
 import type { NatsTransportOptions } from '../../interfaces/nats-options.interface';
+import { RpcConnectionError } from '../../exceptions/client.errors';
 import { NATS_DEFAULT_URL } from '../../microservices.constants';
 
 // What the transports use of @nats-io/transport-node, typed here: it is an optional peer,
@@ -127,3 +128,9 @@ function isNatsHeaders(value: unknown): value is NatsHeaders {
 /** What nats.js threw, as an Error. */
 export const asError = (error: unknown): Error =>
   error instanceof Error ? error : new Error(String(error));
+
+/** A publish that failed, as the RpcConnectionError the caller gets. */
+export const publishError = (error: unknown): RpcConnectionError =>
+  error instanceof RpcConnectionError
+    ? error
+    : new RpcConnectionError(`Could not publish: ${asError(error).message}`, { cause: error });

@@ -1,13 +1,16 @@
 import type { Codec } from '../interfaces/codec.interface';
 import type { Wire } from '../interfaces/wire-options.interface';
 import { Transport } from '../microservices.constants';
+import { checkCarrier } from './codec-io';
+import { jsonCodec } from './json-codec';
 import { DEFAULT_WIRE, WIRES } from './wire.constants';
+import { WireOptionsError } from './wire-options.error';
 
 /** The wire a transport was built for, its options checked. */
 export interface ResolvedWire {
   wire: Wire;
-  /** The codec the options gave (native wire only); undefined: the default. */
-  codec: Codec | undefined;
+  /** What envelopes are encoded with: JSON on the 'nest' wire, the options' codec (default JSON) on the native one. */
+  codec: Codec;
 }
 
 /** What resolveWire() reads: a server's or a client's options, typed or not. */
@@ -34,15 +37,15 @@ const WIRED: readonly string[] = [
 export function resolveWire(options: WireSource, owner: string): ResolvedWire {
   const wire = options.wire ?? DEFAULT_WIRE;
   if (!isWire(wire))
-    throw new Error(`${owner}: unknown wire ${show(wire)}; use 'native' or 'nest'`);
+    throw new WireOptionsError(`${owner}: unknown wire ${show(wire)}; use 'native' or 'nest'`);
   const codec = options.codec ?? undefined;
-  if (codec === undefined) return { wire, codec: undefined };
+  if (codec === undefined) return { wire, codec: jsonCodec };
   if (!isCodec(codec))
-    throw new Error(
+    throw new WireOptionsError(
       `${owner}: a codec needs a name, a contentType, a binary flag, and encode() and decode() methods`,
     );
   if (wire === 'nest')
-    throw new Error(
+    throw new WireOptionsError(
       `${owner}: a codec needs wire: 'native'; wire 'nest' is the JSON format of @nestjs/microservices`,
     );
   return { wire, codec };
@@ -68,13 +71,13 @@ export function wireOf(
     return undefined;
   }
   if (typeof transport !== 'string' || !WIRED.includes(transport)) return undefined;
-  return resolveWire(options, transport);
+  return checkCarrier(resolveWire(options, transport), transport);
 }
 
 /** Throws when the options of a transport without a wire format of its own set one. */
 function refuseWire(options: WireSource, owner: string): void {
   for (const key of ['wire', 'codec'] as const)
-    if (options[key] != null) throw new Error(`\`${key}\` has no effect on ${owner}`);
+    if (options[key] != null) throw new WireOptionsError(`\`${key}\` has no effect on ${owner}`);
 }
 
 const isWire = (value: unknown): value is Wire => WIRES.includes(value as Wire);
