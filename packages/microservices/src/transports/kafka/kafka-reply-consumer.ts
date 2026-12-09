@@ -1,3 +1,4 @@
+import { invalidKafkaClientTopic } from './kafka.constants';
 import type {
   GroupAssignment,
   MessagesStream,
@@ -155,5 +156,13 @@ export class KafkaReplyConsumer {
     const settling = this.settling;
     this.settling = undefined;
     settling?.resolve();
+  }
+}
+
+/** No partition of the reply topic is this client's. */
+export class InvalidReplyTopicError extends Error {
+  constructor(topic: string) {
+    super(invalidKafkaClientTopic(topic));
+    this.name = 'InvalidKafkaClientTopicException';
   }
 }

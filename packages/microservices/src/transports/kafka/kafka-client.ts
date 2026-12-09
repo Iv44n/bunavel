@@ -1,5 +1,6 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { KafkaTransportOptions } from '../../interfaces/kafka-options.interface';
+import type { ControlPacket } from '../../interfaces/packet.interface';
 import type { WireOptions } from '../../interfaces/wire-options.interface';
 import type {
   ClientTransport,
@@ -29,7 +30,8 @@ import {
   type PlatformaticProducer,
 } from './kafka-package';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
-import { markOf } from './kafka-marker';
+import { controlRecord, controlTopicOf } from './kafka-control';
+import { CREDIT_HEADER, markOf } from './kafka-marker';
 import { KafkaParser, rawHeaders } from './kafka-parser';
 import { KafkaReplyConsumer } from './kafka-reply-consumer';
 import {
@@ -38,6 +40,7 @@ import {
   replyPartitionAssigner,
 } from './kafka-reply-partitions';
 import { deserializeReply, serializeRecord, toProduced } from './kafka-serializer';
+import { InvalidReplyTopicError } from './kafka-reply-consumer';
 import { explainGroupError } from './kafka-startup';
 
 interface Pending {
@@ -124,6 +127,7 @@ export class KafkaClientTransport implements ClientTransport {
     const replyTopic = packet.pattern + KAFKA_REPLY_SUFFIX;
     // Serialized first: data JSON can't hold fails the send() at once.
     const record = serializeRecord(packet.data, markOf(this.wire));
+    if (packet.credit && this.controlTopic) record.headers[CREDIT_HEADER] = String(packet.credit);
     this.routes.set(packet.id, { handler, replyTopic, replyPartition: -1 });
     this.publishRequest(packet, record, replyTopic).catch((error: unknown) => {
       if (!this.routes.delete(packet.id)) return;
@@ -137,6 +141,21 @@ export class KafkaClientTransport implements ClientTransport {
 
   cancel(id: string): void {
     this.routes.delete(id);
+  }
+
+  /** Native wire: a ControlPacket to the control topic, keyed by its server (best effort). */
+  control(packet: ControlPacket, to: { address?: string }): void {
+    const topic = this.controlTopic;
+    if (!topic || !to.address || !this.producer) return;
+    try {
+      const message = controlRecord(topic, to.address, packet, this.wire.codec);
+      this.producer.send({ messages: [message] }).catch(() => {});
+    } catch {}
+  }
+
+  /** Where ControlPackets go (native wire, unless `controlTopic: false`). */
+  private get controlTopic(): string | undefined {
+    return controlTopicOf(this.options, this.wire);
   }
 
   async emit(packet: OutgoingEvent): Promise<void> {
@@ -273,13 +292,5 @@ export class KafkaClientTransport implements ClientTransport {
     const pending = [...this.routes.values()];
     this.routes.clear();
     for (const p of pending) p.handler.fail(error);
-  }
-}
-
-/** No partition of the reply topic is this client's. */
-export class InvalidReplyTopicError extends Error {
-  constructor(topic: string) {
-    super(invalidKafkaClientTopic(topic));
-    this.name = 'InvalidKafkaClientTopicException';
   }
 }

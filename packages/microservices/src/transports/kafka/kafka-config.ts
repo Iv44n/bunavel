@@ -97,7 +97,12 @@ function retryOptions(retry: KafkaRetryConfig | undefined, forever: boolean) {
 }
 
 /** Options every platformatic client of this transport gets (connection, auth, retries). */
-function baseOptions(options: KafkaTransportOptions, clientId: string, forever: boolean) {
+/** The connection options every platformatic client takes (an Admin takes only these). */
+export function baseOptions(
+  options: KafkaTransportOptions,
+  clientId: string,
+  forever: boolean,
+): Record<string, unknown> {
   const c = options.client ?? {};
   const out: Record<string, unknown> = {
     clientId,

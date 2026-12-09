@@ -29,6 +29,11 @@ export function kafkaReading(wire: ResolvedWire, raw: Record<string, RawHeaderVa
   return readMarker(text(raw[WIRE_HEADER]), text(raw[CONTENT_TYPE_HEADER]), wire.codec, 'KAFKA');
 }
 
+/** The header of a native request's credit (items of a streamed reply before more). */
+export const CREDIT_HEADER = 'bv-credit';
+/** The header of a paced stream's first reply: where its client sends credit (`flow`). */
+export const FLOW_HEADER = 'bv-flow';
+
 /** The codec to mark a record of `wire` with: its own on the native wire, none on 'nest'. */
 export const markOf = (wire: ResolvedWire): Codec | undefined =>
   wire.wire === 'native' ? wire.codec : undefined;

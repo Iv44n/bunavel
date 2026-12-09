@@ -15,6 +15,12 @@ export interface KafkaTransportOptions {
   run?: KafkaRunConfig;
   /** Where a group with no committed offset starts reading. */
   subscribe?: { fromBeginning?: boolean };
+  /**
+   * Native wire: the topic clients send credit and cancels of streamed replies to, keyed by
+   * server (every server reads it from the end, keeping its own). Servers create it if they
+   * may. `false`: streams aren't paced or cancelled. Default `'bunavel.control'`.
+   */
+  controlTopic?: string | false;
   /** Options for every record sent. */
   send?: KafkaSendConfig;
   /** How received records are decoded. */

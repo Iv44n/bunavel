@@ -108,9 +108,16 @@ export interface PlatformaticProducer extends EventSource {
   close(force?: boolean): Promise<void>;
 }
 
+/** platformatic's Admin: the part the transport uses (deleting a server's control group). */
+export interface PlatformaticAdmin {
+  deleteGroups(options: { groups: string[] }): Promise<void>;
+  close(): Promise<void>;
+}
+
 export interface KafkaPackage {
   Consumer: new (options: Record<string, unknown>) => PlatformaticConsumer;
   Producer: new (options: Record<string, unknown>) => PlatformaticProducer;
+  Admin: new (options: Record<string, unknown>) => PlatformaticAdmin;
 }
 
 let loaded: Promise<KafkaPackage> | undefined;

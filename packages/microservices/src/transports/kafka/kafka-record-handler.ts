@@ -7,6 +7,8 @@ import { ReplyClosedError, ReplySerializationError } from '../../server/reply-er
 import { KAFKA_TOPIC_NAME, KafkaHeaders } from './kafka.constants';
 import { deadLetterRecord, describeError } from './kafka-dead-letter';
 import type { Codec } from '../../interfaces/codec.interface';
+import type { StreamPeer } from '../../interfaces/transport.interface';
+import { CREDIT_HEADER } from './kafka-marker';
 import type { KafkaParser } from './kafka-parser';
 import type { PlatformaticConsumer, PlatformaticProducer } from './kafka-package';
 import { retryDelay, type Delivery, type RecordOutcome } from './kafka-partitions';
@@ -26,6 +28,8 @@ export interface RecordHandlerDeps {
   deadLetterTopic: string | undefined;
   consumer: () => PlatformaticConsumer;
   producer: () => PlatformaticProducer | undefined;
+  /** Who native clients' requests come from (the control topic's reader), if anyone. */
+  controlPeer?: () => StreamPeer | undefined;
   /** Commits a record, tracked so close() waits for it. */
   commit(delivery: Delivery): Promise<void>;
 }
@@ -119,13 +123,19 @@ export class KafkaRecordHandler {
         }
         void this.giveUp(delivery, error, heldBack && send(heldBack)).then(resolve);
       };
+      const native = reading.kind === 'native';
+      const credit = Number(native ? record.headers[CREDIT_HEADER] : undefined);
       dispatcher.dispatch(
         isRequest
-          ? { pattern: topic, data: record.value, id: correlationId }
+          ? credit > 0
+            ? { pattern: topic, data: record.value, id: correlationId, credit }
+            : { pattern: topic, data: record.value, id: correlationId }
           : { pattern: topic, data: record.value },
         context,
         reply,
         settle,
+        undefined,
+        native ? this.deps.controlPeer?.() : undefined,
       );
     });
   }

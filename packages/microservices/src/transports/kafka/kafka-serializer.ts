@@ -1,6 +1,6 @@
 import type { Codec } from '../../interfaces/codec.interface';
 import type { WritePacket } from '../../interfaces/packet.interface';
-import { encodeValue, markerHeaders } from './kafka-marker';
+import { encodeValue, FLOW_HEADER, markerHeaders } from './kafka-marker';
 import { KafkaHeaders } from './kafka.constants';
 import type { KafkaMessage } from './kafka-parser';
 import type { ProducedMessage } from './kafka-package';
@@ -111,6 +111,9 @@ export function toProduced(topic: string, record: OutgoingRecord): ProducedMessa
 /** A reply record as a packet for ClientProxy. */
 export function deserializeReply(message: KafkaMessage, id: string): WritePacket {
   const h = message.headers;
+  const flow = h[FLOW_HEADER];
+  if (typeof flow === 'string' && h[KafkaHeaders.NEST_IS_DISPOSED] === undefined)
+    return { id, response: message.value, isDisposed: false, flow };
   if (h[KafkaHeaders.NEST_ERR] !== undefined)
     return { id, err: h[KafkaHeaders.NEST_ERR], isDisposed: true };
   if (h[KafkaHeaders.NEST_IS_DISPOSED] !== undefined) {
@@ -139,6 +142,8 @@ export function replyRecord(
     record.headers[KafkaHeaders.NEST_ERR] = Buffer.from(
       typeof packet.err === 'object' ? JSON.stringify(packet.err) : String(packet.err),
     );
+  // Native: a paced stream's first item names where its credit goes (the value is the data).
+  if (codec && typeof packet.flow === 'string') record.headers[FLOW_HEADER] = packet.flow;
   if (packet.isDisposed) {
     record.headers[KafkaHeaders.NEST_IS_DISPOSED] = Buffer.alloc(1);
     // A completion sent on its own: its null value is no response.

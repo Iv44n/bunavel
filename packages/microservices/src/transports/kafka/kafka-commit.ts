@@ -1,5 +1,19 @@
 import type { Delivery } from './kafka-partitions';
 
+/** ms close() waits for commits on their way. */
+const COMMIT_FLUSH_TIMEOUT = 5000;
+
+/** Waits for `commits` to settle, for COMMIT_FLUSH_TIMEOUT ms at most. */
+export async function flushCommits(commits: ReadonlySet<Promise<unknown>>): Promise<void> {
+  if (commits.size === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.allSettled(commits),
+    new Promise((resolve) => (timer = setTimeout(resolve, COMMIT_FLUSH_TIMEOUT))),
+  ]);
+  clearTimeout(timer);
+}
+
 /** ms between asks to flush a commit that hasn't settled. */
 const COMMIT_NUDGE_INTERVAL = 500;
 

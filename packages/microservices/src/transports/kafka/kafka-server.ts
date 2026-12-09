@@ -24,8 +24,9 @@ import {
   type PlatformaticProducer,
 } from './kafka-package';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
+import { KafkaControlReader } from './kafka-control';
 import { KafkaParser } from './kafka-parser';
-import { commitRecord } from './kafka-commit';
+import { commitRecord, flushCommits } from './kafka-commit';
 import { PartitionQueues, type Delivery } from './kafka-partitions';
 import { pinPositions, trackStarts } from './kafka-positions';
 import { KafkaRecordHandler } from './kafka-record-handler';
@@ -33,8 +34,6 @@ import { abortable, explainGroupError, waitForBroker } from './kafka-startup';
 
 /** ms before a consumer stream that failed is opened again. */
 const RESTREAM_DELAY = 1000;
-/** ms close() waits for commits still on their way. */
-const COMMIT_FLUSH_TIMEOUT = 5000;
 
 /** Group timings (shorter than platformatic's defaults, so a dead member is noticed sooner). */
 const GROUP_DEFAULTS = {
@@ -75,6 +74,8 @@ export class KafkaServerTransport implements ServerTransport {
   private readonly commits = new Set<Promise<void>>();
 
   /** The wire it speaks. */
+  /** Native wire: its reader of the control topic. */
+  private control: KafkaControlReader | undefined;
   readonly wire: ResolvedWire;
 
   constructor(
@@ -95,7 +96,8 @@ export class KafkaServerTransport implements ServerTransport {
     this.routes = routes;
     const o = this.options;
     warnUnsupported(o, (m) => this.logger.warn(m));
-    const { Consumer, Producer } = await loadKafka();
+    const kafka = await loadKafka();
+    const { Consumer, Producer } = kafka;
     const clientId = clientIdOf(o, KAFKA_SERVER_POSTFIX);
     const groupId = groupIdOf(o, KAFKA_SERVER_POSTFIX);
     const consumer = (this.consumer = new Consumer({
@@ -131,7 +133,9 @@ export class KafkaServerTransport implements ServerTransport {
       consumer: () => consumer,
       producer: () => this.producer,
       commit: (delivery) => this.commit(delivery),
+      controlPeer: () => control?.peer,
     });
+    const control = (this.control = KafkaControlReader.of(o, this.wire, this.logger));
     consumer.on('consumer:group:join', (payload: { assignments?: GroupAssignment[] }) =>
       queues.retain(assignedKeys(payload.assignments ?? consumer.assignments ?? [])),
     );
@@ -147,6 +151,7 @@ export class KafkaServerTransport implements ServerTransport {
         retryMax,
         warn: (m) => this.logger.warn(m),
       });
+      await control?.open(kafka, o, clientId, groupId, dispatcher);
       if (routes.length > 0) await abortable(this.openStream(), startup.signal);
     } catch (error) {
       await this.close();
@@ -269,14 +274,8 @@ export class KafkaServerTransport implements ServerTransport {
     clearTimeout(this.reopenTimer);
     // A stream still opening is closed by consume() once it sees `stopped`.
     await this.opening?.catch(() => {});
-    if (this.commits.size > 0) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        Promise.allSettled(this.commits),
-        new Promise((resolve) => (timer = setTimeout(resolve, COMMIT_FLUSH_TIMEOUT))),
-      ]);
-      clearTimeout(timer);
-    }
+    await flushCommits(this.commits);
+    await this.control?.close();
     const { stream, consumer, producer } = this;
     this.stream = undefined;
     this.consumer = undefined;
