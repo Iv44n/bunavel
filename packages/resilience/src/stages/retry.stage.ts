@@ -1,3 +1,4 @@
+import { currentCall } from '@bunavel/core/internal';
 import type { Hooks } from '../interfaces/hooks.interface';
 import type { ResolvedRetry } from '../interfaces/resolved-stages.interface';
 import type { Stages } from '../interfaces/stages.interface';
@@ -13,7 +14,7 @@ function shouldRetry(
   retry: ResolvedRetry,
   parent: AbortSignal | undefined,
 ): boolean {
-  if (parent?.aborted || isRejection(error)) return false;
+  if (parent?.aborted || currentCall()?.aborted || isRejection(error)) return false;
   return retry.retryIf ? retry.retryIf(error, attempt) : !isClientError(error);
 }
 
@@ -50,6 +51,7 @@ export async function runStages<T>(
     if (
       retry.retryOnResult !== undefined &&
       attempt < retry.attempts &&
+      !currentCall()?.aborted &&
       retry.retryOnResult(result, attempt) &&
       (canRetry === undefined || canRetry())
     ) {
@@ -71,5 +73,6 @@ function backoff(
 ): Promise<void> {
   const delayMs = retry.delay(attempt, error);
   hooks.emit({ type: 'retry', policy: s.label, source, attempt, delayMs, error });
-  return sleep(delayMs, parent);
+  // The wait ends when the caller's signal or the call it runs in aborts.
+  return sleep(delayMs, parent, currentCall());
 }

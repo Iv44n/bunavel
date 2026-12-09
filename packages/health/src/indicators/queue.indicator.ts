@@ -1,3 +1,4 @@
+import { runOutsideCall } from '@bunavel/core/internal';
 import { HealthCheckError } from '../errors/health-check.error';
 import type { HealthData } from '../health.types';
 import type { HealthIndicator, IndicatorOptions } from '../interfaces/indicator.interface';
@@ -84,7 +85,8 @@ function singleFlight<T>(): (key: string, work: () => Promise<T>) => Promise<T> 
   return (key, work) => {
     let current = pending.get(key);
     if (!current) {
-      const started = (current = work());
+      // Shared by every caller: outside the first caller's call (see run-check).
+      const started = (current = runOutsideCall(work));
       pending.set(key, started);
       const clear = () => {
         if (pending.get(key) === started) pending.delete(key);

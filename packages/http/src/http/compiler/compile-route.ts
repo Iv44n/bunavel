@@ -1,4 +1,6 @@
+import { nextOf, runInCall } from '@bunavel/core/internal';
 import { Context } from '../context';
+import { HttpException } from '../exceptions/http.exception';
 import type { MiddlewareFunction } from '../middleware/middleware.interface';
 import { withValidation } from '../pipes/validation.pipe';
 import { sse } from '../sse/sse';
@@ -8,6 +10,7 @@ import type { BunHandler, CompileInput, Responder, Step } from './compiler.types
 import { runGuards } from './enhancer-chain';
 import { createErrorHandler } from './error-handler';
 import { composeMiddleware } from './middleware-chain';
+import { untrackedHeld } from './held-scopes';
 import { scopedStream, streaming, withScope } from './request-scope';
 import { toResponse } from './response';
 
@@ -26,20 +29,36 @@ export function compileRoute(input: CompileInput): BunHandler {
     const handler = run;
     run = (ctx) => (ctx.req.method === 'HEAD' ? [] : handler(ctx));
   }
-  if (
+  const validated = !!(
     schemas &&
     (schemas.body || schemas.query || schemas.params || schemas.headers || schemas.files)
-  ) {
-    run = withValidation(schemas, run);
+  );
+  // Checkpoints: a request aborted while an earlier stage ran stops before the next one. A
+  // route with no stages calls its handler synchronously: nothing to check.
+  // The client's own signal is read there only under @CancelOnDisconnect() (see
+  // Context._checkpoint): otherwise Bun would build it for every such request.
+  const client = input.cancelOnDisconnect === true;
+  if (validated || interceptors.length > 0 || guards.length > 0 || input.middleware) {
+    run = checkpoint(run, client);
   }
+  if (validated) run = checkpoint(withValidation(schemas!, run), client);
+  // An error from work an abort left running: an HttpException is an answer nobody waits
+  // for any more, not a bug.
+  const onLate = (error: unknown, ctx: Context) => {
+    if (!(error instanceof HttpException)) input.onUnhandled(error, ctx);
+  };
   for (let i = interceptors.length - 1; i >= 0; i--) {
     const interceptor = interceptors[i]!;
     const inner = run;
-    run = (ctx) => interceptor.intercept(ctx, async () => inner(ctx));
+    const watchClient = i === 0 && input.cancelOnDisconnect === true;
+    run = (ctx) => {
+      ctx._checkpoint(client);
+      return interceptor.intercept(ctx, nextOf(ctx, inner, watchClient, onLate));
+    };
   }
   if (guards.length > 0) {
     const inner = run;
-    run = (ctx) => runGuards(guards, 0, ctx, inner);
+    run = (ctx) => runGuards(guards, 0, ctx, inner, client);
   }
   const limit = info.maxBodySize;
   if (limit !== undefined) {
@@ -97,6 +116,8 @@ export function compileRoute(input: CompileInput): BunHandler {
 
   const middleware = input.middleware;
   if (input.scoped) return scopedEntry(input, respond, handleError);
+  // No scope to end: the app's close() still waits for work an abort leaves running.
+  if (input.held) untrackedHeld.set(info, input.held);
   if (typeof middleware === 'function') {
     const chains = new WeakMap<MiddlewareFunction[], Responder>();
     return (req, server) => {
@@ -107,17 +128,25 @@ export function compileRoute(input: CompileInput): BunHandler {
           : Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 });
       }
       const ctx = new Context(req, server, info);
-      if (fns.length === 0) return respond(ctx);
+      if (fns.length === 0) return runInCall(ctx, respond);
       let chain = chains.get(fns);
       if (!chain) chains.set(fns, (chain = composeMiddleware(fns, respond, handleError)));
-      return chain(ctx);
+      return runInCall(ctx, chain);
     };
   }
   if (middleware?.length) {
     const chain = composeMiddleware(middleware, respond, handleError);
-    return (req, server) => chain(new Context(req, server, info));
+    return (req, server) => runInCall(new Context(req, server, info), chain);
   }
-  return (req, server) => respond(new Context(req, server, info));
+  return (req, server) => runInCall(new Context(req, server, info), respond);
+}
+
+/** A checkpoint before `next`: an aborted request stops there with the abort's reason. */
+function checkpoint(next: Step, client: boolean): Step {
+  return (ctx) => {
+    ctx._checkpoint(client);
+    return next(ctx);
+  };
 }
 
 /** compileRoute's entry for routes that use request-scoped providers. */
@@ -128,6 +157,8 @@ function scopedEntry(
 ): BunHandler {
   const { info, middleware } = input;
   if (typeof middleware === 'function') {
+    const scopedRespond = (ctx: Context) => withScope(ctx, respond, input.held);
+    // Per selection: its middleware chain, in a RequestScope.
     const chains = new WeakMap<MiddlewareFunction[], Responder>();
     return (req, server) => {
       const fns = middleware(req);
@@ -137,12 +168,16 @@ function scopedEntry(
           : Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 });
       }
       const ctx = new Context(req, server, info);
-      if (fns.length === 0) return withScope(ctx, respond);
+      if (fns.length === 0) return runInCall(ctx, scopedRespond);
       let chain = chains.get(fns);
-      if (!chain) chains.set(fns, (chain = composeMiddleware(fns, respond, handleError)));
-      return withScope(ctx, chain);
+      if (!chain) {
+        const composed = composeMiddleware(fns, respond, handleError);
+        chains.set(fns, (chain = (c) => withScope(c, composed, input.held)));
+      }
+      return runInCall(ctx, chain);
     };
   }
   const run = middleware?.length ? composeMiddleware(middleware, respond, handleError) : respond;
-  return (req, server) => withScope(new Context(req, server, info), run);
+  const scoped = (ctx: Context) => withScope(ctx, run, input.held);
+  return (req, server) => runInCall(new Context(req, server, info), scoped);
 }

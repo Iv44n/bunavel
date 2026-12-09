@@ -1,4 +1,10 @@
+import { MAX_PACKET_ID_LENGTH } from '../microservices.constants';
 import { exceedsPatternLimits, routeFromWire } from '../utils/transform-pattern';
+
+/** A request id the server takes: a finite number, or a string of bounded length. */
+export const validId = (id: unknown): id is string | number =>
+  (typeof id === 'number' && Number.isFinite(id)) ||
+  (typeof id === 'string' && id.length <= MAX_PACKET_ID_LENGTH);
 
 /**
  * The route a received pattern is handled under, given the routes that have a handler. A

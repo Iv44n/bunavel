@@ -131,7 +131,9 @@ export interface RedisStreamsOptions {
 export interface MicroserviceCommonOptions {
   /**
    * How long close() waits for handlers in flight (and their replies) before closing
-   * connections, in ms. Default 10_000.
+   * connections, in ms. Default 10_000. As a positive number it also caps how long a
+   * handler an abort left running keeps its scope and in-flight slot (then they are
+   * released with a warning); otherwise that cap is 30 s, so held work always ends.
    */
   drainTimeout?: number;
   /**
@@ -144,6 +146,12 @@ export interface MicroserviceCommonOptions {
    * handlers too. They then get an `RpcContext`. Default false.
    */
   inheritAppConfig?: boolean;
+  /**
+   * The default for @CancelOnDisconnect() on this server's handlers: when the transport
+   * cancels a call (a gRPC cancel or deadline), the outermost interceptor's next() rejects at
+   * once. Default false.
+   */
+  cancelOnDisconnect?: boolean;
 }
 
 export interface TcpMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {

@@ -1,3 +1,4 @@
+import { runOutsideCall } from '@bunavel/core/internal';
 import type { CronJob } from 'bun';
 import type { ScheduleLogger } from './interfaces/schedule-logger.interface';
 import type { JobKind } from './schedule.types';
@@ -57,7 +58,9 @@ export class ScheduledJob {
     this.lastRun = new Date();
     this.current = (async () => {
       try {
-        await this.fn();
+        // Outside any call: a job registered or run from a request isn't refused, nor its
+        // transactions rolled back, once that request aborts.
+        await runOutsideCall(() => this.fn());
       } catch (error) {
         this.lastError = error;
         this.logger.error(`"${this.name}" failed`, error);
@@ -76,6 +79,13 @@ export class ScheduledJob {
 
   start(): this {
     if (this.active) return this;
+    // Timers keep the async context they were made in: one started in a request would hold
+    // its Context (and see its call) for as long as the job lives.
+    runOutsideCall(() => this.startTimer());
+    return this;
+  }
+
+  private startTimer(): void {
     this.startedAt = Date.now();
     if (this.kind === 'cron') {
       // Bun computes the next fire only after the callback settles, so cron runs never stack.
@@ -88,7 +98,6 @@ export class ScheduledJob {
         void this.run();
       }, this.schedule as number);
     }
-    return this;
   }
 
   stop(): this {

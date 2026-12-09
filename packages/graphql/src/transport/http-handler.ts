@@ -169,7 +169,11 @@ export async function handleHttp(
       handedOff = true;
       if (inherited) inherited.detached = true;
       const scope = own ?? inherited;
-      return sseResponse(engine, http, outcome, () => void scope?.end());
+      // Ends once the stream does and work an aborted resolver left running settled.
+      return sseResponse(engine, http, outcome, () => {
+        if (scope) engine.held.endWhenSettled(http, () => void scope.end());
+        else engine.held.track(http);
+      });
     }
     if (outcome.kind === 'stream') throw new Error('unreachable: a stream without event-stream');
     const result = outcome.result;
@@ -177,6 +181,10 @@ export async function handleHttp(
     const status = result.data === undefined && result.errors?.length && modern ? 400 : 200;
     return jsonResponse(engine.format(result, http), status, type);
   } finally {
-    if (!handedOff) void own?.end();
+    // Work an aborted resolver left running still uses the scope: it ends once that settles.
+    if (!handedOff && own) engine.held.endWhenSettled(http, () => void own.end());
+    // No scope of its own (and none from scoped middleware, whose own end tracks it): close()
+    // still waits for that work.
+    else if (!handedOff && !http._scope) engine.held.track(http);
   }
 }

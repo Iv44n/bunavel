@@ -7,7 +7,6 @@ import type {
 } from '../interfaces/transport.interface';
 import {
   CLOSE_STREAMS_TIMEOUT,
-  MAX_PACKET_ID_LENGTH,
   STREAM_CREDIT_TIMEOUT,
   STREAM_HANDSHAKE_TIMEOUT,
   NO_MESSAGE_HANDLER,
@@ -17,27 +16,18 @@ import {
 import type { CompiledHandler, Outcome } from '../pipeline/pipeline.types';
 import { failedLater, NOT_HANDLED, settleAfter, verdictOf, type Verdict } from './dispatch-verdict';
 import type { HandlerRegistry } from './handler-registry';
-import { finishRun, handlerContext } from './handler-run';
+import { finishRun, handlerContext, isStream, linkFlow, runHandler } from './handler-run';
 import { InFlight } from './in-flight';
-import { resolveRoute } from './resolve-route';
+import { resolveRoute, validId } from './resolve-route';
+import type { Abandon, ServerLogger } from './server-logger';
 import { replyFailed, safeReply } from './reply-safely';
-import { runEvent } from './run-event';
+import { runEvent, type EventEnv } from './run-event';
 import { sendReplies } from './send-replies';
 import { creditOf, isControlPacket, StreamFlows, type StreamFlow } from './stream-flows';
 import { withTimeout } from '../utils/with-timeout';
 
 export { ReplyClosedError, ReplySerializationError } from './reply-errors';
-
-export interface ServerLogger {
-  error(message: string, error?: unknown): void;
-  warn(message: string): void;
-  /** Optional: detail a transport notes once, such as an optimization it couldn't apply. */
-  debug?(message: string): void;
-}
-
-const validId = (id: unknown): id is string | number =>
-  (typeof id === 'number' && Number.isFinite(id)) ||
-  (typeof id === 'string' && id.length <= MAX_PACKET_ID_LENGTH);
+export type { ServerLogger } from './server-logger';
 
 /**
  * One microservice server: routes the packets its transport decodes to compiled handlers,
@@ -67,6 +57,8 @@ export class MicroserviceServer implements MessageDispatcher {
     /** ms a paced stream waits for credit before it is stopped (default 5 minutes). */
     streamCreditTimeout = STREAM_CREDIT_TIMEOUT,
   ) {
+    this.abandon = { timeout: drainTimeout, warn: this.warn };
+    this.eventEnv = { inflight: this.inflight, logger, warn: this.warn, abandon: this.abandon };
     this.flows = new StreamFlows(
       { credit: streamCreditTimeout, handshake: STREAM_HANDSHAKE_TIMEOUT },
       (message) => this.logger.warn(`${transport.name}: ${message}`),
@@ -176,8 +168,8 @@ export class MicroserviceServer implements MessageDispatcher {
         return false;
       }
       const done = settle && settleAfter(list.length, settle);
-      const env = { inflight: this.inflight, logger: this.logger, warn: this.warn };
-      for (const handler of list) runEvent(env, handler, route, packet.data, context, done);
+      for (const handler of list)
+        runEvent(this.eventEnv, handler, route, packet.data, context, done);
       return true;
     }
     if (!entry?.message) {
@@ -222,12 +214,16 @@ export class MicroserviceServer implements MessageDispatcher {
       },
       { once: true },
     );
-    const ctx = handlerContext(handler, route, data, context, id);
+    const ctx = handlerContext(handler, route, data, context, id, signal);
     let verdict: Verdict = { internalError: false, rejected: false, failed: false };
     const paced = opts.flow;
-    const openFlow = paced && (() => (flow = this.flows.open(paced.peer, id, paced.credit)));
+    const openFlow =
+      paced &&
+      (() => linkFlow((flow = this.flows.open(paced.peer, id, paced.credit)), ctx, signal));
     const send = (outcome: Outcome) => {
       verdict = verdictOf(outcome);
+      // The requester went away (a cancelled call): nobody reads a reply.
+      if (signal?.aborted && !isStream(outcome)) return Promise.resolve(false);
       return sendReplies(
         outcome,
         id,
@@ -239,19 +235,22 @@ export class MicroserviceServer implements MessageDispatcher {
         this.warn,
       );
     };
-    const out = handler.run(ctx);
+    const out = runHandler(handler, ctx);
     (out instanceof Promise ? out.then(send) : send(out))
       // A streamed reply that failed midway with an internal error.
       .then((internal) => void (verdict.internalError ||= internal))
       .catch((error: unknown) => replyFailed(this.logger, route, error, reply, id))
       .finally(() => {
         if (flow && paced) this.flows.close(paced.peer, id, flow);
-        finishRun(ctx, done, settled && (() => settled(verdict)));
+        finishRun(ctx, done, settled && (() => settled(verdict)), this.abandon);
       });
   }
 
   private readonly warn = (message: string): void =>
     this.logger.warn(`${this.transport.name}: ${message}`);
+  /** Work an abort left running holds a message's scope and in-flight slot for drainTimeout. */
+  private readonly abandon: Abandon;
+  private readonly eventEnv: EventEnv;
 
   /**
    * Take no new messages, then wait up to drainTimeout for handlers in flight and their

@@ -23,6 +23,8 @@ export const noEventHandler = (pattern: string): string =>
   `There is no matching event handler defined in the remote service. Event pattern: ${pattern}`;
 export const UNKNOWN_EXCEPTION_MESSAGE = 'Internal server error';
 export const FORBIDDEN_MESSAGE = 'Forbidden resource';
+/** The reply to a call that was aborted (an interceptor's signal, a timeout) and threw so. */
+export const ABORTED_MESSAGE = 'The call was aborted';
 export const SHUTTING_DOWN_MESSAGE = 'The remote service is shutting down';
 
 export const TCP_DEFAULT_HOST = 'localhost';

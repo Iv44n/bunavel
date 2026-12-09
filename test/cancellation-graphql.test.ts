@@ -1,0 +1,156 @@
+// Cooperative cancellation on resolvers: next({ signal }), the call's signal, checkpoints.
+import { afterEach, describe, expect, test } from 'bun:test';
+import {
+  Bunavel,
+  callSignal,
+  Injectable,
+  inject,
+  Module,
+  UseInterceptors,
+  type Application,
+  type Interceptor,
+  type InterceptorNext,
+} from 'bunavel';
+import { Args, GqlExecutionContext, GraphQLModule, Query, Resolver } from 'bunavel/graphql';
+import { ResilienceModule, Timeout } from 'bunavel/resilience';
+import { gql } from './fixtures/graphql';
+
+const apps: Application[] = [];
+afterEach(async () => {
+  for (const app of apps.splice(0)) await app.close();
+});
+
+class Deadline implements Interceptor<GqlExecutionContext> {
+  intercept(_ctx: GqlExecutionContext, next: InterceptorNext) {
+    return next({ signal: AbortSignal.timeout(20) });
+  }
+}
+
+class AlreadyAborted implements Interceptor<GqlExecutionContext> {
+  intercept(_ctx: GqlExecutionContext, next: InterceptorNext) {
+    return next({ signal: AbortSignal.abort() });
+  }
+}
+
+@Injectable()
+class Store {
+  readonly written: string[] = [];
+  @Timeout('5s')
+  async write(value: string, ms = 0) {
+    if (ms) await Bun.sleep(ms);
+    this.written.push(value);
+  }
+}
+
+const seen: { signal?: AbortSignal; service?: AbortSignal } = {};
+
+@Resolver()
+class Writes {
+  private readonly store = inject(Store);
+
+  @Query(() => String)
+  @UseInterceptors(Deadline)
+  async twoWrites(ctx: GqlExecutionContext) {
+    seen.signal = ctx.signal;
+    await this.store.write('a', 40);
+    await this.store.write('b');
+    return 'done';
+  }
+
+  // Parameter decorators: the method isn't handed its context, yet it is the resolver.
+  @Query(() => String)
+  @Args('name', () => String)
+  @Timeout(20)
+  async slow(name: string) {
+    seen.service = callSignal();
+    await Bun.sleep(60);
+    return name;
+  }
+
+  @Query(() => String)
+  @UseInterceptors(AlreadyAborted)
+  aborted() {
+    return 'never';
+  }
+
+  @Query(() => String)
+  @UseInterceptors(Deadline)
+  async quick(ctx: GqlExecutionContext) {
+    seen.service = callSignal();
+    seen.signal = ctx.signal;
+    return 'quick';
+  }
+}
+
+async function create() {
+  @Module({
+    imports: [GraphQLModule.forRoot(), ResilienceModule.forRoot({ logger: false })],
+    providers: [Writes, Store],
+  })
+  class M {}
+  const app = await Bunavel.create(M);
+  apps.push(app);
+  const errors: unknown[] = [];
+  app.onUnhandledError = (error) => errors.push(error);
+  return { app, errors };
+}
+
+describe('resolvers', () => {
+  test('a timeout interceptor fails the field at once; the next write never happens', async () => {
+    const { app, errors } = await create();
+    const started = performance.now();
+    const { body } = await gql(app, '{ twoWrites }');
+    expect(performance.now() - started).toBeLessThan(150);
+    expect(body.data).toBeNull();
+    expect(body.errors).toHaveLength(1);
+    expect(body.errors![0].extensions.code).toBe('SERVICE_UNAVAILABLE');
+    expect(seen.signal!.aborted).toBe(true);
+    await Bun.sleep(60);
+    expect(app.get(Store).written).toEqual(['a']);
+    expect(errors).toEqual([]);
+  });
+
+  test('each resolver call has its own signal, reached by services through callSignal()', async () => {
+    const { app } = await create();
+    const { body } = await gql(app, '{ quick }');
+    expect(body.data).toEqual({ quick: 'quick' });
+    expect(seen.service).toBe(seen.signal);
+    expect(seen.signal!.aborted).toBe(false);
+  });
+
+  test('a @Timeout on a resolver with parameter decorators aborts its call', async () => {
+    const { app, errors } = await create();
+    const { body } = await gql(app, '{ slow(name: "x") }');
+    expect(body.data).toBeNull();
+    expect(seen.service!.aborted).toBe(true);
+    await Bun.sleep(60);
+    expect(errors).toEqual([]);
+  });
+
+  test('an already-aborted next() signal is a SERVICE_UNAVAILABLE error, not a logged bug', async () => {
+    const { app, errors } = await create();
+    const { body } = await gql(app, '{ aborted }');
+    expect(body.errors![0].extensions.code).toBe('SERVICE_UNAVAILABLE');
+    expect(errors).toEqual([]);
+  });
+
+  test('a client that leaves aborts the resolver signal', async () => {
+    const { app } = await create();
+    const client = new AbortController();
+    const pending = app
+      .handle('/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: '{ twoWrites }' }),
+        signal: client.signal,
+      })
+      .catch(() => undefined);
+    app.get(Store).written.length = 0;
+    await Bun.sleep(5);
+    client.abort();
+    await pending;
+    expect(seen.signal!.aborted).toBe(true);
+    await Bun.sleep(60);
+    expect(app.get(Store).written).toEqual(['a']);
+  });
+});

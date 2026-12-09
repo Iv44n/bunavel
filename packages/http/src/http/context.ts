@@ -1,5 +1,7 @@
 import type { RequestScope } from '@bunavel/core';
+import { abortFor, CallAbort } from '@bunavel/core/internal';
 import type { BunRequest, Server } from 'bun';
+import { untrackedHeld } from './compiler/held-scopes';
 import { BadRequestException } from './exceptions/http-exceptions';
 import { HttpException } from './exceptions/http.exception';
 import { type BodySource, limitBody } from './upload/body-limit';
@@ -52,6 +54,15 @@ export class Context {
    * @internal
    */
   declare _scope: RequestScope | undefined;
+  /**
+   * The request's abort state, once something needs more than the client's signal.
+   * @internal
+   */
+  declare _call: CallAbort | undefined;
+  /** @internal The handler the pipeline calls (see markHandler). */
+  declare _handlerSelf: object | undefined;
+  /** @internal */
+  declare _handlerKey: string | symbol | undefined;
 
   constructor(
     readonly req: BunRequest,
@@ -91,9 +102,54 @@ export class Context {
     return this;
   }
 
-  /** Aborts when the client disconnects: pass it to long waits (SSE sources, upstream fetches). */
+  /**
+   * The request's one signal: aborts when the client disconnects, when an interceptor's
+   * `next({ signal })` signal aborts, or when a `@Timeout` on the handler gives up. Pass it to
+   * long waits (SSE sources, upstream fetches, drivers that take one).
+   */
   get signal(): AbortSignal {
+    return abortFor(this, this._callAbort()).signal;
+  }
+
+  /** Whether the request was aborted (see `signal`), without building the signal. */
+  get aborted(): boolean {
+    const call = this._call;
+    return call ? abortFor(this, call).aborted : this.req.signal.aborted;
+  }
+
+  /** A checkpoint: throws the abort's reason if the request was aborted. */
+  throwIfAborted(): void {
+    const call = this._call;
+    if (call) abortFor(this, call).throwIfAborted();
+    else if (this.req.signal.aborted) throw this.req.signal.reason;
+  }
+
+  /**
+   * @internal A framework checkpoint (before a guard, validation, an interceptor, the
+   * handler): the call's aborts once its state exists, and the client's own signal only with
+   * `client` (@CancelOnDisconnect()). Bun builds a request's signal when it is first read,
+   * so a route that never asks pays nothing for it.
+   */
+  _checkpoint(client: boolean): void {
+    const call = this._call;
+    if (call) abortFor(this, call).throwIfAborted();
+    else if (client && this.req.signal.aborted) throw this.req.signal.reason;
+  }
+
+  /** @internal */
+  get _baseSignal(): AbortSignal {
     return this.req.signal;
+  }
+
+  /** @internal */
+  _callAbort(): CallAbort {
+    let call = this._call;
+    if (call) return call;
+    call = this._call = new CallAbort(this.req.signal);
+    // A route without a RequestScope: close() still waits for work an abort leaves running.
+    const held = untrackedHeld.get(this.route);
+    if (held) call.onHold = () => held.track(this);
+    return call;
   }
 
   /**

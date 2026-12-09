@@ -1,6 +1,6 @@
 import { RequestScope } from '@bunavel/core';
 import { parseSize, type Context } from '@bunavel/http';
-import type { GlobalEnhancers } from '@bunavel/http/internal';
+import type { GlobalEnhancers, HeldScopes } from '@bunavel/http/internal';
 import {
   execute,
   getOperationAST,
@@ -149,6 +149,11 @@ export class GraphQLEngine {
   /** Reports an error outside any result (a stream that failed), through onUnhandledError. */
   reportError(error: unknown, http: Context): void {
     this.globals.onUnhandled(error, http);
+  }
+
+  /** The app's request scopes waiting for work an abort left running. */
+  get held(): HeldScopes {
+    return this.globals.held;
   }
 
   /** Gives `http` a RequestScope when something request-scoped may be resolved. */

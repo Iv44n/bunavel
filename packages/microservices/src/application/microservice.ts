@@ -130,9 +130,12 @@ export class Microservice {
       guards: [...(inherited?.guards ?? []), ...this.globals.guards],
       interceptors: [...(inherited?.interceptors ?? []), ...this.globals.interceptors],
       filters: [...this.globals.filters, ...(inherited?.filters ?? [])],
+      cancelOnDisconnect: this.options.cancelOnDisconnect,
     };
-    const explorer = new MicroservicesExplorer(this.root, (e, ctx) =>
-      this.onUnhandledError(e, ctx),
+    const explorer = new MicroservicesExplorer(
+      this.root,
+      (e, ctx) => this.onUnhandledError(e, ctx),
+      (message) => this.safeLogger.warn(message),
     );
     const registry = explorer.explore(this.transport.name, globals);
     await this.container.runHook('onModuleInit');

@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from '@bunavel/core';
-import { type Binding, scopeOf } from '@bunavel/core/internal';
+import { type Binding, handlerMarksWanted, markHandler, scopeOf } from '@bunavel/core/internal';
 import { ValidationException } from '@bunavel/http';
 import type { ParamDef } from '../interfaces/resolver-options.interface';
 import type { GqlStep } from './compile-resolver';
@@ -70,9 +70,13 @@ export function callMethod(
   const instanceOf: (ctx: GqlExecutionContext) => Instance = binding.scoped
     ? (ctx) => binding.get(scopeOf(ctx))
     : () => binding.instance;
+  // Once a resilient method exists, the resolver call is marked (see markHandler).
+  const marked = handlerMarksWanted();
   const invoke = (ctx: GqlExecutionContext, values: unknown[]): unknown => {
     const instance = instanceOf(ctx);
-    return (instance[key] as (...args: unknown[]) => unknown).apply(instance, values);
+    const fn = instance[key] as (...args: unknown[]) => unknown;
+    if (marked) markHandler(ctx, instance, key);
+    return fn.apply(instance, values);
   };
   if (params.length === 0) return (ctx) => invoke(ctx, [ctx]);
   const fns = params.map(paramFn);

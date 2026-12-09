@@ -1,3 +1,4 @@
+import { runInCall } from '@bunavel/core/internal';
 import type { RpcContext } from '../context/rpc.context';
 import type { ReplyFn } from '../interfaces/transport.interface';
 import { SHUTTING_DOWN_MESSAGE } from '../microservices.constants';
@@ -59,11 +60,26 @@ export async function sendReplies(
     await reply({ err: outcome.err, isDisposed: true, id });
     return outcome.internal === true;
   }
-  const stream = streamOf(outcome.value, warn);
-  if (!stream) {
-    await reply({ response: outcome.value, isDisposed: true, id });
+  const value = outcome.value;
+  if (!isAsyncIterable(value) && !isSubscribable(value)) {
+    await reply({ response: value, isDisposed: true, id });
     return false;
   }
+  // Its items are pulled in the call (a generator's body sees currentCall(), callSignal()).
+  return runInCall(ctx, () =>
+    streamReplies(streamOf(value, warn)!, id, reply, handleError, ctx, onFailure, openFlow),
+  );
+}
+
+async function streamReplies(
+  stream: AsyncIterable<unknown>,
+  id: string | number,
+  reply: ReplyFn,
+  handleError: ErrorHandler,
+  ctx: RpcContext,
+  onFailure: ((failure: Outcome) => void) | undefined,
+  openFlow: (() => StreamFlow) | undefined,
+): Promise<boolean> {
   let failure: Outcome | undefined;
   const flow = openFlow?.();
   const it = stream[Symbol.asyncIterator]();
@@ -139,8 +155,18 @@ export async function drainEvent(
     onFailure?.(outcome);
     return outcome.internal === true;
   }
-  const stream = streamOf(outcome.value, warn);
-  if (!stream) return false;
+  const value = outcome.value;
+  if (!isAsyncIterable(value) && !isSubscribable(value)) return false;
+  // Drained in the call, as a request's stream is (see sendReplies).
+  return runInCall(ctx, () => drain(streamOf(value, warn)!, handleError, ctx, onFailure));
+}
+
+async function drain(
+  stream: AsyncIterable<unknown>,
+  handleError: ErrorHandler,
+  ctx: RpcContext,
+  onFailure: ((failure: Outcome) => void) | undefined,
+): Promise<boolean> {
   try {
     for await (const _ of stream);
   } catch (error) {

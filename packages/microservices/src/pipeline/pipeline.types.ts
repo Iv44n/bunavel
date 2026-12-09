@@ -31,8 +31,12 @@ export interface CompileHandlerInput {
   /** Most specific first: method → class → global. */
   filters: RpcExceptionFilter[];
   onUnhandled: (error: unknown, ctx: RpcContext) => void;
+  /** Logs a warning: an event handler that was aborted. */
+  warn?: (message: string) => void;
   /** Some stage needs request-scoped providers: each message gets a RequestScope. */
   scoped: boolean;
+  /** @CancelOnDisconnect(): the outermost interceptor's next() rejects when the call is cancelled. */
+  cancelOnDisconnect?: boolean;
 }
 
 /** One handler, compiled once at startup. */

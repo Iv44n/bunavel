@@ -15,7 +15,13 @@ const REPEAT_SIGNAL_WINDOW_MS = 1500;
  * ContextHost.
  */
 export class ApplicationContext {
-  /** How long close() waits for in-flight requests before forcing connections shut. */
+  /**
+   * How long close() waits for in-flight requests before forcing connections shut, and then
+   * for request scopes still held by work an abort left running (0 or less: no wait); scopes
+   * still held after that end at once. As a positive number it also caps how long one
+   * request's scope waits for such work (then it ends with a warning); otherwise that cap is
+   * 30 s, so held work always ends.
+   */
   shutdownTimeout = 10_000;
   /**
    * How long close() waits for `beforeShutdown` hooks before going on with shutdown anyway

@@ -1,29 +1,23 @@
-import { BEFORE_EMIT, consoleLogger, MAX_CACHED, NONE } from './events.constants';
+import { currentCall, runOutsideCall } from '@bunavel/core/internal';
+import { BEFORE_EMIT, consoleLogger } from './events.constants';
 import type {
   EmitArgs,
   EventListener,
   EventName,
   EventPayload,
-  Fn,
   Key,
   NamesOf,
   Unsubscribe,
 } from './events.types';
 import type { EventEmitterOptions } from './interfaces/event-emitter-options.interface';
 import type { EventsLogger } from './interfaces/events-logger.interface';
-import type { Entry, Registration } from './interfaces/listener-entry.interface';
+import type { Entry } from './interfaces/listener-entry.interface';
 import type { ListenerOptions } from './interfaces/listener-options.interface';
-import { insert } from './utils/insert.util';
 import { isThenable } from './utils/is-thenable.util';
-import { matches } from './utils/matches.util';
+import { ListenerTable } from './listener-table';
 import { normalize } from './utils/normalize.util';
 
-/**
- * In-process event bus. Listener lists are copy-on-write, so `emit()` iterates
- * without copying, and an exact name is one Map lookup. With wildcard listeners,
- * each emitted name's matching list is computed once and cached until the
- * listeners change.
- */
+/** In-process event bus (listeners kept in a ListenerTable). */
 export class EventEmitter {
   logger: EventsLogger;
   shutdownTimeout: number;
@@ -33,18 +27,15 @@ export class EventEmitter {
   /** @internal */
   [BEFORE_EMIT]: (() => void) | undefined = undefined;
 
-  private readonly exact = new Map<Key, readonly Entry[]>();
-  private patterns: readonly Entry[] = NONE;
-  private readonly cache = new Map<string, readonly Entry[]>();
+  private readonly table: ListenerTable;
   private readonly pending = new Set<Promise<unknown>>();
-  private head = 0;
-  private tail = 0;
   private closed = false;
 
   constructor(options: EventEmitterOptions = {}) {
     this.wildcard = options.wildcard ?? true;
     this.delimiter = options.delimiter ?? '.';
     if (this.delimiter === '') throw new TypeError('EventEmitter: delimiter must not be empty');
+    this.table = new ListenerTable(this.wildcard, this.delimiter);
     this.logger = options.logger ?? consoleLogger;
     const timeout = options.shutdownTimeout ?? 10_000;
     if (typeof timeout !== 'number' || !(timeout >= 0) || !Number.isFinite(timeout))
@@ -62,11 +53,19 @@ export class EventEmitter {
   emit<const K extends EventName>(event: K, ...args: EmitArgs<K>): boolean;
   emit(event: Key, payload?: unknown): boolean {
     this[BEFORE_EMIT]?.();
-    const list = this.match(event);
+    // Fire and forget: listeners run outside the call (a request, a message) that emits, so
+    // its abort doesn't refuse their work. A listener's transaction that joins one still
+    // open around the emit commits or rolls back with that one.
+    if (currentCall() === undefined) return this.notify(event, payload);
+    return runOutsideCall(() => this.notify(event, payload));
+  }
+
+  private notify(event: Key, payload: unknown): boolean {
+    const list = this.table.match(event);
     let called = false;
     for (let i = 0; i < list.length; i++) {
       const e = list[i]!;
-      if (!this.claim(e)) continue;
+      if (!this.table.claim(e)) continue;
       called = true;
       if (e.async) {
         this.track(
@@ -99,13 +98,13 @@ export class EventEmitter {
     } catch (error) {
       return Promise.reject(error);
     }
-    const list = this.match(event);
+    const list = this.table.match(event);
     if (list.length === 0) return Promise.resolve([]);
     const runs: Promise<unknown>[] = [];
     const called: Entry[] = [];
     for (let i = 0; i < list.length; i++) {
       const e = list[i]!;
-      if (!this.claim(e)) continue;
+      if (!this.table.claim(e)) continue;
       called.push(e);
       let run: Promise<unknown>;
       if (e.async) {
@@ -165,9 +164,9 @@ export class EventEmitter {
   /** Remove `listener` from `event` (the name or pattern it was registered with). */
   off(event: EventName, listener: Function): boolean {
     let removed = false;
-    for (const e of this.registered(event)) {
+    for (const e of this.table.registered(event)) {
       if (e.reg.fn !== listener) continue;
-      this.removeEntries([e]);
+      this.table.remove([e]);
       removed = true;
     }
     return removed;
@@ -175,26 +174,19 @@ export class EventEmitter {
 
   /** Remove every listener registered under `event`, or every listener. */
   removeAllListeners(event?: EventName): void {
-    if (event === undefined) {
-      this.exact.clear();
-      this.patterns = NONE;
-      this.cache.clear();
-      return;
-    }
-    this.removeEntries(this.registered(event));
+    if (event === undefined) return this.table.clear();
+    this.table.remove(this.table.registered(event));
   }
 
   /** How many listeners an emit of `event` would call (wildcards included). */
   listenerCount(event: EventName): number {
     this[BEFORE_EMIT]?.();
-    return this.match(event).length;
+    return this.table.match(event).length;
   }
 
   /** Names and patterns that have listeners. */
   eventNames(): Array<string | symbol> {
-    const names = new Set<Key>(this.exact.keys());
-    for (const e of this.patterns) names.add(e.event);
-    return [...names];
+    return this.table.names();
   }
 
   /** Resolves when listeners still running (async ones, returned promises) settle. Never rejects. */
@@ -238,89 +230,8 @@ export class EventEmitter {
     if (typeof listener !== 'function')
       throw new TypeError('EventEmitter: listener must be a function');
     if (this.closed) throw new Error('EventEmitter: closed (the app has shut down)');
-    const names = normalize(event);
-    const reg: Registration = { fn: listener, once, consumed: false, entries: [] };
-    const label = options.name ?? (listener.name || 'anonymous');
-    const fn = listener as Fn;
-    for (const name of names) {
-      const order = options.prependListener ? --this.head : ++this.tail;
-      const segments = this.patternOf(name);
-      const entry: Entry = {
-        event: name,
-        fn,
-        label,
-        async: options.async ?? false,
-        suppressErrors: options.suppressErrors ?? true,
-        order,
-        segments,
-        reg,
-      };
-      reg.entries.push(entry);
-      if (segments) this.patterns = insert(this.patterns, entry);
-      else this.exact.set(name, insert(this.exact.get(name) ?? NONE, entry));
-    }
-    this.cache.clear();
-    return () => this.removeEntries(reg.entries);
-  }
-
-  /** Entries registered under exactly this name or pattern. */
-  private registered(event: Key): Entry[] {
-    const exact = this.exact.get(event) ?? NONE;
-    return [...exact, ...this.patterns.filter((e) => e.event === event)];
-  }
-
-  private removeEntries(entries: readonly Entry[]): void {
-    let changed = false;
-    for (const e of entries) {
-      if (e.segments) {
-        const next = this.patterns.filter((x) => x !== e);
-        if (next.length !== this.patterns.length) {
-          this.patterns = next.length ? next : NONE;
-          changed = true;
-        }
-      } else {
-        const list = this.exact.get(e.event);
-        if (!list?.includes(e)) continue;
-        const next = list.filter((x) => x !== e);
-        if (next.length) this.exact.set(e.event, next);
-        else this.exact.delete(e.event);
-        changed = true;
-      }
-    }
-    if (changed) this.cache.clear();
-  }
-
-  /**
-   * A `once` listener is consumed by whichever emit reaches it first (a nested emit
-   * included). Like `on()` listeners, one removed during an emit still runs in it.
-   */
-  private claim(e: Entry): boolean {
-    if (!e.reg.once) return true;
-    if (e.reg.consumed) return false;
-    e.reg.consumed = true;
-    this.removeEntries(e.reg.entries);
-    return true;
-  }
-
-  private match(event: Key): readonly Entry[] {
-    if (this.patterns.length === 0 || typeof event === 'symbol') {
-      return this.exact.get(event) ?? NONE;
-    }
-    const hit = this.cache.get(event);
-    if (hit) return hit;
-    const names = event.split(this.delimiter);
-    const wild = this.patterns.filter((e) => matches(e.segments!, names, 0, 0));
-    const exact = this.exact.get(event) ?? NONE;
-    const list = wild.length === 0 ? exact : [...exact, ...wild].sort((a, b) => a.order - b.order);
-    if (this.cache.size >= MAX_CACHED) this.cache.clear();
-    this.cache.set(event, list);
-    return list;
-  }
-
-  private patternOf(name: Key): readonly string[] | undefined {
-    if (!this.wildcard || typeof name !== 'string') return undefined;
-    const segments = name.split(this.delimiter);
-    return segments.some((s) => s === '*' || s === '**') ? segments : undefined;
+    const reg = this.table.register(normalize(event), listener, options, once);
+    return () => this.table.remove(reg.entries);
   }
 
   /** For emit(): a running listener whose failure is logged. */

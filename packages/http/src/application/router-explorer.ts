@@ -1,4 +1,6 @@
+import { cancelsOnDisconnect } from '../http/decorators/cancel-on-disconnect.decorator';
 import type { Class, ModuleRef } from '@bunavel/core';
+import { handlerMarksWanted, markHandler } from '@bunavel/core/internal';
 import { compileRoute } from '../http/compiler/compile-route';
 import { NO_RESPONSE } from '../http/compiler/response';
 import type { Context } from '../http/context';
@@ -114,6 +116,7 @@ export class RouterExplorer {
       interceptors: [],
       filters,
       onUnhandled: this.config.onUnhandled,
+      held: this.config.held,
       mappers,
       scoped: binding.scoped || guards.some(isScoped) || filters.some(isScoped),
     });
@@ -162,10 +165,23 @@ export class RouterExplorer {
       if (typeof method !== 'function')
         throw new Error(`${controllerClass.name}.${String(def.key)} is not a method`);
       let handler: (ctx: Context) => unknown;
+      // Once a resilient method exists, the handler call is marked (see markHandler).
+      const key = def.key;
       if (binding.scoped) {
         const get = scopeGetter(binding);
-        const key = def.key;
-        handler = (ctx) => (get(ctx)[key] as (ctx: Context) => unknown)(ctx);
+        handler = handlerMarksWanted()
+          ? (ctx) => {
+              const instance = get(ctx);
+              markHandler(ctx, instance, key);
+              return (instance[key] as (ctx: Context) => unknown)(ctx);
+            }
+          : (ctx) => (get(ctx)[key] as (ctx: Context) => unknown)(ctx);
+      } else if (handlerMarksWanted()) {
+        const instance = binding.instance;
+        handler = (ctx) => {
+          markHandler(ctx, instance, key);
+          return method.call(instance, ctx);
+        };
       } else {
         handler = method.bind(binding.instance) as (ctx: Context) => unknown;
       }
@@ -226,6 +242,8 @@ export class RouterExplorer {
         interceptors,
         filters,
         onUnhandled: this.config.onUnhandled,
+        held: this.config.held,
+        cancelOnDisconnect: cancelsOnDisconnect(metadata, this.config.cancelOnDisconnect),
         mappers,
         // A request the selector refuses goes through the normal 404 handling.
         onMismatch: (req, server) => this.fallback.notFoundRoute(req, server),

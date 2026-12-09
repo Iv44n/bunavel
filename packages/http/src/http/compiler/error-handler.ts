@@ -7,6 +7,17 @@ import { toResponse } from './response';
 
 // -------------------------------------------------------------------- errors
 
+/**
+ * The error is the reason the request was aborted with (see Context.signal): the client's
+ * disconnect, or a signal's own abort (`AbortSignal.timeout()`, `controller.abort()`). An
+ * error of the app's own that aborted it (a resilience TimeoutError) is handled as any error.
+ */
+function isOwnAbort(error: unknown, ctx: Context): boolean {
+  if (ctx.req.signal.aborted && error === ctx.req.signal.reason) return true;
+  // The request's, or one interceptor's next({ signal }) attempt's.
+  return error instanceof DOMException && ctx._call?.isAbortReason(error) === true;
+}
+
 export function createErrorHandler(
   filters: ExceptionFilter[],
   onUnhandled: (error: unknown, ctx: Context) => void,
@@ -26,6 +37,13 @@ export function createErrorHandler(
 
   const fallback = (error: unknown, ctx: Context): Response => {
     if (error instanceof HttpException) return error.toResponse();
+    // The request's own abort, thrown at a checkpoint: expected, not a bug to log. A client
+    // that went away reads nothing; any other abort (an interceptor's timeout signal) is a 503.
+    if (isOwnAbort(error, ctx)) {
+      return ctx.req.signal.aborted
+        ? new Response(null, { status: 499 })
+        : Response.json({ statusCode: 503, message: 'Service Unavailable' }, { status: 503 });
+    }
     onUnhandled(error, ctx);
     return Response.json({ statusCode: 500, message: 'Internal Server Error' }, { status: 500 });
   };

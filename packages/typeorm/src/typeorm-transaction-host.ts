@@ -1,4 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import {
+  currentCall,
+  runOutsideCall,
+  runOutsideCallKeepingMark,
+  guardTransaction,
+  type CallScope,
+} from '@bunavel/core/internal';
 import type { DataSource, EntityManager, EntityTarget, ObjectLiteral, Repository } from 'typeorm';
 import { TransactionFinishedError } from './errors';
 import type { TransactionOptions } from './interfaces/transaction-options.interface';
@@ -131,6 +138,10 @@ export class TypeOrmTransactionHost {
   }
 
   private async run<R>(options: TransactionOptions, fn: () => R | Promise<R>): Promise<R> {
+    // Not cancellable: it runs outside the call, so neither it nor the transactions it reaches
+    // answer to the call. Joined to a transaction already open, it still ends with that one.
+    if (options.cancellable === false && currentCall() !== undefined)
+      return runOutsideCallKeepingMark(() => this.run(options, fn));
     const store = this.als.getStore();
     if (store && rootEnded(store)) return this.als.exit(() => this.run(options, fn));
     if (store?.suspended) throw this.sqliteNested('a transaction inside withoutTransaction()');
@@ -141,11 +152,14 @@ export class TypeOrmTransactionHost {
         `TypeOrmTransactionHost(${this.name}): isolationLevel applies only when a transaction` +
           ` starts; this one ${propagation === 'nested' ? 'is a savepoint in' : 'joins'} the one in progress`,
       );
+    // The call it runs in: checked before the work starts and before the commit.
+    const call = currentCall();
+    call?.throwIfAborted();
     if (current && propagation === 'required') return fn();
-    if (current && propagation === 'nested') return this.savepoint(current, fn);
+    if (current && propagation === 'nested') return this.savepoint(current, fn, call);
     if (current && this.turns) throw this.sqliteNested('requiresNew inside a transaction');
     const frame: TransactionFrame = { manager: undefined, hooks: [], done: false };
-    const work = (manager: EntityManager) => this.enter(frame, manager, fn);
+    const work = (manager: EntityManager) => this.enter(frame, manager, fn, call);
     const level = options.isolationLevel;
     const begin = () =>
       level ? this.dataSource.transaction(level, work) : this.dataSource.transaction(work);
@@ -155,15 +169,22 @@ export class TypeOrmTransactionHost {
     } finally {
       frame.done = true;
     }
-    await runHooks(frame.hooks);
+    // After the commit, whatever the call does now: they run outside it.
+    await runOutsideCall(() => runHooks(frame.hooks));
     return result;
   }
 
   /** `manager.transaction()` on the open transaction's runner: TypeORM makes it a savepoint. */
-  private async savepoint<R>(parent: TransactionFrame, fn: () => R | Promise<R>): Promise<R> {
+  private async savepoint<R>(
+    parent: TransactionFrame,
+    fn: () => R | Promise<R>,
+    call: CallScope | undefined,
+  ): Promise<R> {
     const frame: TransactionFrame = { manager: undefined, hooks: [], done: false, parent };
     try {
-      const result = await parent.manager!.transaction((manager) => this.enter(frame, manager, fn));
+      const result = await parent.manager!.transaction((manager) =>
+        this.enter(frame, manager, fn, call),
+      );
       parent.hooks.push(...frame.hooks); // released: its callbacks wait for the outer commit
       return result;
     } finally {
@@ -182,8 +203,9 @@ export class TypeOrmTransactionHost {
     frame: TransactionFrame,
     manager: EntityManager,
     fn: () => R | Promise<R>,
+    call: CallScope | undefined,
   ): Promise<R> {
     frame.manager = manager;
-    return this.als.run(frame, async () => fn());
+    return this.als.run(frame, () => guardTransaction(call, fn));
   }
 }

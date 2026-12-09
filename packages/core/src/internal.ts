@@ -59,3 +59,25 @@ export {
   scopeOf,
   type ScopedContext,
 } from './enhancers/enhancer-binding';
+// calls (cooperative cancellation)
+export type { CallScope, AbortableCall } from './interfaces/call-scope.interface';
+export type { NextOptions, InterceptorNext } from './interfaces/next-options.interface';
+export { CallAbort, HELD_WORK_CAP, heldWorkCap, waitHeld } from './call/call-abort';
+export { abortFor, CallAttempt, holderOf, ownerOf } from './call/call-attempt';
+export { iterateInCall } from './call/iterate-in-call';
+export {
+  handlerMarksWanted,
+  markHandler,
+  runOutsideCallKeepingMark,
+  takeHandlerMark,
+  wantHandlerMarks,
+} from './call/handler-mark';
+export { nextOf } from './call/call-next';
+export { guardTransaction } from './call/transaction-guard';
+export {
+  callSignal,
+  currentCall,
+  runInCall,
+  runOutsideCall,
+  throwIfCallAborted,
+} from './call/call-scope';

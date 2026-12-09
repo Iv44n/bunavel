@@ -12,6 +12,8 @@ export {
   type MicroserviceHost,
 } from './application/microservice-host';
 export { GlobalEnhancers } from './application/global-enhancers';
+export { cancelsOnDisconnect } from './http/decorators/cancel-on-disconnect.decorator';
+export { HeldScopes } from './http/compiler/held-scopes';
 export { upgradeRaw } from './ws/raw-socket';
 export type { RawSocketHandler, SocketData } from './ws/client';
 export { originPolicy } from './ws/origin-policy';

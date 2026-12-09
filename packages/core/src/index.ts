@@ -20,3 +20,6 @@ export { InjectionToken } from './di/injection-token';
 export type { Class, AbstractClass, Token } from './core.types';
 export type { Provider } from './interfaces/provider.interface';
 export type { StandardSchemaV1 } from './interfaces/standard-schema.interface';
+export type { CallScope } from './interfaces/call-scope.interface';
+export type { NextOptions, InterceptorNext } from './interfaces/next-options.interface';
+export { callSignal, currentCall, runOutsideCall, throwIfCallAborted } from './call/call-scope';

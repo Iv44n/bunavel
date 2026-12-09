@@ -1,4 +1,5 @@
 import type { RequestScope } from '@bunavel/core';
+import { abortFor, CallAbort } from '@bunavel/core/internal';
 import type { Context, RouteInfo, User } from '@bunavel/http';
 import type { GraphQLResolveInfo } from 'graphql';
 import type { GraphQLContext } from '../interfaces/graphql-context.interface';
@@ -24,6 +25,16 @@ export class GqlExecutionContext<
   TArgs extends Record<string, unknown> = Record<string, unknown>,
   TParent = unknown,
 > {
+  /**
+   * The resolver call's abort state, once something needs more than the operation's signal.
+   * @internal
+   */
+  declare _call: CallAbort | undefined;
+  /** @internal The handler the pipeline calls (see markHandler). */
+  declare _handlerSelf: object | undefined;
+  /** @internal */
+  declare _handlerKey: string | symbol | undefined;
+
   constructor(
     /** The field's arguments, as graphql-js coerced them. */
     readonly args: TArgs,
@@ -87,8 +98,42 @@ export class GqlExecutionContext<
     return this.context.http.cookies;
   }
 
+  /**
+   * This resolver call's one signal: aborts when the request's client goes away (for
+   * WebSocket operations, when the connection closes), when an interceptor's
+   * `next({ signal })` signal aborts, or when a `@Timeout` on the resolver gives up.
+   * graphql-js' own execution signal is `info.getAbortSignal()`.
+   */
   get signal(): AbortSignal {
+    return abortFor(this, this._callAbort()).signal;
+  }
+
+  /** Whether the call was aborted (see `signal`), without building the signal. */
+  get aborted(): boolean {
+    const call = this._call;
+    return call ? abortFor(this, call).aborted : this._baseSignal.aborted;
+  }
+
+  /** A checkpoint: throws the abort's reason if the call was aborted. */
+  throwIfAborted(): void {
+    const call = this._call;
+    if (call) abortFor(this, call).throwIfAborted();
+    else this._baseSignal.throwIfAborted();
+  }
+
+  /** @internal The request's signal (the upgrade request's, over WebSocket). */
+  get _baseSignal(): AbortSignal {
     return this.context.http.req.signal;
+  }
+
+  /** @internal */
+  _callAbort(): CallAbort {
+    return (this._call ??= new CallAbort(this._baseSignal));
+  }
+
+  /** @internal Work an abort left running holds the HTTP request (and its RequestScope). */
+  _holder(): CallAbort {
+    return this.context.http._callAbort();
   }
 
   /** The request's user (shared by every resolver of the request). */

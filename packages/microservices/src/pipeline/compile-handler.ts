@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from '@bunavel/core';
+import { nextOf } from '@bunavel/core/internal';
 import type { RpcContext } from '../context/rpc.context';
 import { RpcException, RpcValidationException } from '../exceptions/rpc.exception';
 import { FORBIDDEN_MESSAGE } from '../microservices.constants';
@@ -27,6 +28,7 @@ function unwrap(result: StandardSchemaV1.Result<unknown>): unknown {
 /** Validates `ctx.data` (replacing it with the parsed value) before `next`. */
 function withValidation(schema: StandardSchemaV1, next: RpcStep): RpcStep {
   return (ctx) => {
+    ctx.throwIfAborted();
     const result = schema['~standard'].validate(ctx.data);
     if (result instanceof Promise) {
       return result.then((r) => {
@@ -42,6 +44,7 @@ function withValidation(schema: StandardSchemaV1, next: RpcStep): RpcStep {
 /** Guards in order; a false one denies with RpcException('Forbidden resource'). */
 function runGuards(guards: RpcGuard[], start: number, ctx: RpcContext, next: RpcStep): unknown {
   for (let i = start; i < guards.length; i++) {
+    ctx.throwIfAborted();
     const result = guards[i]!.canActivate(ctx);
     if (result instanceof Promise) {
       return result.then((ok) => {
@@ -64,21 +67,32 @@ const markRejected = (outcome: Outcome): Outcome => ({ ...outcome, rejected: tru
 export function compileHandler(input: CompileHandlerInput): CompiledHandler {
   const { guards, interceptors } = input;
   const method = input.handler;
+  // Checkpoints before each stage and the handler: an aborted call stops there.
   let run: RpcStep = (ctx) => {
+    ctx.throwIfAborted();
     ctx._invoked = true;
     return method(ctx);
   };
   if (input.schema) run = withValidation(input.schema, run);
+  // An error from work an abort left running: an RpcException is an answer nobody waits for
+  // any more, not a bug.
+  const onLate = (error: unknown, ctx: RpcContext) => {
+    if (!(error instanceof RpcException)) input.onUnhandled(error, ctx);
+  };
   for (let i = interceptors.length - 1; i >= 0; i--) {
     const interceptor = interceptors[i]!;
     const inner = run;
-    run = (ctx) => interceptor.intercept(ctx, async () => inner(ctx));
+    const watchCancel = i === 0 && input.cancelOnDisconnect === true;
+    run = (ctx) => {
+      ctx.throwIfAborted();
+      return interceptor.intercept(ctx, nextOf(ctx, inner, watchCancel, onLate));
+    };
   }
   if (guards.length > 0) {
     const inner = run;
     run = (ctx) => runGuards(guards, 0, ctx, inner);
   }
-  const handleError = createErrorHandler(input.filters, input.onUnhandled, input.kind);
+  const handleError = createErrorHandler(input.filters, input.onUnhandled, input.kind, input.warn);
   // An error before the handler method ran is a rejection (see Outcome's `rejected`).
   const fail = (error: unknown, ctx: RpcContext): Outcome | Promise<Outcome> => {
     const out = handleError(error, ctx);

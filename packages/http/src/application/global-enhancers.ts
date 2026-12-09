@@ -1,3 +1,4 @@
+import { type HeldScopes, UNTRACKED } from '../http/compiler/held-scopes';
 import type { Context } from '../http/context';
 import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
 import type { ApplicationConfig } from './application-config';
@@ -29,6 +30,16 @@ export class GlobalEnhancers {
 
   get filters(): readonly unknown[] {
     return this.config?.globalFilters ?? [];
+  }
+
+  /** The app's default for @CancelOnDisconnect(). */
+  get cancelOnDisconnect(): boolean {
+    return this.config?.cancelOnDisconnect ?? false;
+  }
+
+  /** The app's request scopes waiting for work an abort left running. */
+  get held(): HeldScopes {
+    return this.config?.held ?? UNTRACKED;
   }
 
   /** The error mappers routes use: the app's, then modules', then the defaults kept. */

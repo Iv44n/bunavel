@@ -11,10 +11,10 @@ export const interceptorSchematic: Schematic = {
     writeWithSpec(
       ctx,
       'interceptor',
-      `import type { Context, Interceptor } from 'bunavel';
+      `import type { Context, Interceptor, InterceptorNext } from 'bunavel';
 
 export class ${className} implements Interceptor {
-  async intercept(ctx: Context, next: () => Promise<unknown>) {
+  async intercept(ctx: Context, next: InterceptorNext) {
     const start = performance.now();
     const result = await next();
     ctx.header('x-response-time', \`\${(performance.now() - start).toFixed(2)}ms\`);

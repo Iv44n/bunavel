@@ -1,3 +1,4 @@
+import { runOutsideCall } from '@bunavel/core/internal';
 import type { CacheStore } from '../interfaces/cache-store.interface';
 import { assertTtl } from '../utils/assert-ttl';
 
@@ -63,7 +64,8 @@ export class Cache {
     const pending = this.inflight.get(key);
     if (pending) return pending as Promise<T>;
     this.generations.set(key, 0);
-    const run = (async () => {
+    // Shared by every caller: outside the first caller's call, so its abort fails none of them.
+    const run = runOutsideCall(async () => {
       const hit = await this.get<T>(key);
       if (hit !== undefined) return hit;
       const value = await fn();
@@ -71,7 +73,7 @@ export class Cache {
         await this.store.set(this.k(key), JSON.stringify(value), ttlSeconds);
       }
       return value;
-    })().finally(() => {
+    }).finally(() => {
       this.inflight.delete(key);
       this.generations.delete(key);
     });

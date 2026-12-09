@@ -1,3 +1,4 @@
+import { runInCall, runOutsideCall } from '@bunavel/core/internal';
 import type { GraphQLContext } from '../interfaces/graphql-context.interface';
 
 /**
@@ -103,7 +104,19 @@ export class Loader<K, V> {
    * sibling resolver (synchronous or not yet awaiting anything) join the same batch.
    */
   private schedule(): void {
-    void resolved.then(() => process.nextTick(() => this.dispatch()));
+    void resolved.then(() => process.nextTick(() => this.dispatchInRequest()));
+  }
+
+  /**
+   * The batch serves every resolver that joined it, so it runs as the HTTP request's call
+   * (aborted when the client goes away), not as the resolver call that loaded first: one
+   * field's abort (its interceptor's timeout) doesn't fail the others' loads.
+   */
+  private dispatchInRequest(): void {
+    // A loader built by hand (no request): outside any call.
+    const http = this.context.http as GraphQLContext['http'] | undefined;
+    if (http) runInCall(http, () => this.dispatch());
+    else runOutsideCall(() => this.dispatch());
   }
 
   private dispatch(): void {

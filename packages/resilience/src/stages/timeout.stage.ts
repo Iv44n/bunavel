@@ -8,6 +8,12 @@ import type { Fn, Out } from '../resilience.types';
 /** A signal that never aborts: the attempt signal when the caller gave none and there's no timeout. */
 const NEVER = new AbortController().signal;
 
+/** @internal Called when the attempt's timeout fires, without building its signal. */
+export const ON_TIMEOUT = Symbol('bunavel.onTimeout');
+
+/** @internal An attempt context a caller can be told of its timeout on. */
+export type TimedAttempt = AttemptContext & { [ON_TIMEOUT]?: (error: TimeoutError) => void };
+
 export function timed<T>(
   s: Stages,
   hooks: Hooks,
@@ -22,7 +28,7 @@ export function timed<T>(
   // AbortController (plus AbortSignal.any) is most of a timeout's cost.
   let controller: AbortController | undefined;
   let signal: AbortSignal | undefined;
-  const ctx: AttemptContext = {
+  const ctx: TimedAttempt = {
     get signal() {
       if (!signal) {
         controller = new AbortController();
@@ -40,6 +46,7 @@ export function timed<T>(
       // Read later (after an await), the signal is already aborted with this error.
       if (!signal) signal = AbortSignal.abort(error);
       else controller!.abort(error);
+      ctx[ON_TIMEOUT]?.(error);
       reject(error);
     }, ms);
     let out: T | PromiseLike<T>;

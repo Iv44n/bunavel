@@ -1,3 +1,4 @@
+import type { HeldScopes } from './held-scopes';
 import type { BunRequest, Server } from 'bun';
 import type { Context, RouteInfo } from '../context';
 import type { ErrorMapper } from '../error-mapping/error-mapper.interface';
@@ -35,6 +36,10 @@ export interface CompileInput {
   onUnhandled: (error: unknown, ctx: Context) => void;
   /** An @Sse() route: what the pipeline (interceptors included) produces is streamed as events. */
   sse?: SseOptions;
+  /** @CancelOnDisconnect(): the outermost interceptor's next() rejects when the client leaves. */
+  cancelOnDisconnect?: boolean;
+  /** Where a scoped request's scope waits for work an abort left running (the app's). */
+  held?: HeldScopes;
   /** Turn known non-HTTP errors (database constraints, ...) into HttpExceptions. */
   mappers?: ErrorMapper[];
   /**

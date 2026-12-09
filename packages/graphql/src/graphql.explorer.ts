@@ -1,7 +1,7 @@
 import { inject, ModuleRef } from '@bunavel/core';
-import { type Binding, isScoped, type Class } from '@bunavel/core/internal';
-import { getEnhancers, type EnhancerDef, type RouteInfo } from '@bunavel/http';
-import { GlobalEnhancers } from '@bunavel/http/internal';
+import { type Binding, isScoped, runInCall, type Class } from '@bunavel/core/internal';
+import { getEnhancers, HttpException, type EnhancerDef, type RouteInfo } from '@bunavel/http';
+import { cancelsOnDisconnect, GlobalEnhancers } from '@bunavel/http/internal';
 import type { GraphQLFieldResolver } from 'graphql';
 import { getParams } from './decorators/param.decorators';
 import { decoratorName, getOperations, getResolverDef } from './decorators/resolver.decorators';
@@ -131,9 +131,18 @@ export class GraphQLExplorer {
         guards,
         interceptors,
         filters,
+        // An HttpException left by work an abort left running: an answer nobody waits for.
+        onLate: (error, ctx) => {
+          if (!(error instanceof HttpException)) this.globals.onUnhandled(error, ctx.http);
+        },
+        cancelOnDisconnect: cancelsOnDisconnect(route.metadata, this.globals.cancelOnDisconnect),
       });
+      // Each call runs as the current call: services it reaches see its signal.
       const run: GraphQLFieldResolver<unknown, unknown> = (parent, args, context, info) =>
-        step(new GqlExecutionContext(args, parent, context as GraphQLContext, info, route));
+        runInCall(
+          new GqlExecutionContext(args, parent, context as GraphQLContext, info, route),
+          step,
+        );
       const field: ResolvedField = {
         name,
         type: def.type,
@@ -141,7 +150,21 @@ export class GraphQLExplorer {
         params,
         config:
           def.kind === 'subscription'
-            ? subscriptionConfig(name, where, run, def.options)
+            ? subscriptionConfig(
+                name,
+                where,
+                (parent, args, context, info) => {
+                  const call = new GqlExecutionContext(
+                    args,
+                    parent,
+                    context as GraphQLContext,
+                    info,
+                    route,
+                  );
+                  return { call, out: runInCall(call, step) };
+                },
+                def.options,
+              )
             : { resolve: run },
         where: `${where} (@${decoratorName(def.kind)})`,
       };

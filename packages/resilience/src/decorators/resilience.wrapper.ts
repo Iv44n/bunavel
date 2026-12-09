@@ -1,4 +1,4 @@
-import { currentModuleRef } from '@bunavel/core/internal';
+import { currentModuleRef, wantHandlerMarks } from '@bunavel/core/internal';
 import type { ResilienceDecorator } from '../interfaces/resilience-decorator.interface';
 import type { Layer, LayerKey } from '../interfaces/layer.interface';
 import type { Site } from '../interfaces/site.interface';
@@ -55,6 +55,8 @@ function wrap(site: Site): Function {
   };
   Object.defineProperty(wrapper, 'name', { value: site.original.name });
   Object.defineProperty(wrapper, 'length', { value: site.original.length });
+  // Pipelines tell it when they call it as a handler (see site.call's isHandler).
+  wantHandlerMarks();
   sites.set(wrapper, site);
   site.wrapper = wrapper;
   return wrapper;

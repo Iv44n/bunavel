@@ -73,7 +73,7 @@ export class FallbackCompiler {
     // Chains that may reach request-scoped middleware or filters run inside a scope.
     const compose = (fns: MiddlewareFunction[]): Responder => {
       const chain = composeMiddleware(fns, last, handleError);
-      return scoped ? (ctx) => withScope(ctx, chain) : chain;
+      return scoped ? (ctx) => withScope(ctx, chain, this.config.held) : chain;
     };
     if (Array.isArray(plan)) {
       const chain = compose(plan);

@@ -1,3 +1,4 @@
+import { throwIfCallAborted } from '@bunavel/core/internal';
 import type { ExecuteOptions } from './interfaces/execute-options.interface';
 import type { HandlerEntry } from './interfaces/handler-def.interface';
 import { DuplicateHandlerError } from './errors/duplicate-handler.error';
@@ -29,10 +30,14 @@ export class HandlerRegistry {
     return this.handlers.has(type);
   }
 
-  /** Runs the message's handler. Rejects (never throws) on a bad message or a missing handler. */
+  /**
+   * Runs the message's handler. Rejects (never throws) on a bad message, a missing handler, or
+   * when the call it runs in (a request, a message) was aborted: a checkpoint.
+   */
   dispatch(message: object, options: ExecuteOptions | undefined): Promise<unknown> {
     let entry: HandlerEntry | undefined;
     try {
+      throwIfCallAborted();
       const type = messageClassOf(message, this.kind);
       entry = this.handlers.get(type);
       if (!entry) throw this.notFound(nameOf(type));

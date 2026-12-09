@@ -20,6 +20,14 @@ export interface TransactionOptions {
   propagation?: Propagation;
   /** The isolation level of a transaction that starts here: `'SERIALIZABLE'`... */
   isolationLevel?: IsolationLevel;
+  /**
+   * Roll back when the call it runs in (an HTTP request, a message, a resolver) was aborted
+   * by the time it would commit, and don't start once it was. Default true. Set it to false
+   * for work that must commit whatever the caller does: it then runs outside the call, as
+   * in `runOutsideCall()`, and so do the transactions it starts in turn. Joined to a
+   * transaction already open (a cancellable one), it commits or rolls back with that one.
+   */
+  cancellable?: boolean;
 }
 
 /** `@Transactional(options)`: which data source, plus the transaction options. */

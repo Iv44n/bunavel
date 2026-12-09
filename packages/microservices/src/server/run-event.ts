@@ -1,6 +1,7 @@
 import type { CompiledHandler, Outcome } from '../pipeline/pipeline.types';
 import { failedLater, verdictOf, type Verdict } from './dispatch-verdict';
-import { finishRun, handlerContext } from './handler-run';
+import { finishRun, handlerContext, runHandler } from './handler-run';
+import type { Abandon } from './server-logger';
 import type { InFlight } from './in-flight';
 import { drainEvent } from './send-replies';
 
@@ -8,6 +9,7 @@ export interface EventEnv {
   inflight: InFlight;
   logger: { error(message: string, error?: unknown): void };
   warn: (message: string) => void;
+  abandon: Abandon;
 }
 
 /**
@@ -24,7 +26,7 @@ export function runEvent(
 ): void {
   const done = env.inflight.start();
   const ctx = handlerContext(handler, route, data, context, undefined);
-  const out = handler.run(ctx);
+  const out = runHandler(handler, ctx);
   let verdict: Verdict = { internalError: false, rejected: false, failed: false };
   const drain = (outcome: Outcome) => {
     verdict = verdictOf(outcome);
@@ -40,5 +42,5 @@ export function runEvent(
       }
       env.logger.error(`Event handler for "${route}" failed`, error);
     })
-    .finally(() => finishRun(ctx, done, settled && (() => settled(verdict))));
+    .finally(() => finishRun(ctx, done, settled && (() => settled(verdict)), env.abandon));
 }

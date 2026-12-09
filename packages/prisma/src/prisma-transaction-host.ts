@@ -1,4 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import {
+  currentCall,
+  runOutsideCall,
+  runOutsideCallKeepingMark,
+  guardTransaction,
+  type CallScope,
+} from '@bunavel/core/internal';
 import type { SQL } from 'bun';
 import { bindSqlHandle } from '@bunavel/sql';
 import { transactionSlots, type TransactionSlot } from './adapter/transaction-slot';
@@ -123,6 +130,10 @@ export class PrismaTransactionHost<P = PrismaClientLike> {
   }
 
   private async run<R>(options: TransactionOptions, fn: () => R | Promise<R>): Promise<R> {
+    // Not cancellable: it runs outside the call, so neither it nor the transactions it reaches
+    // answer to the call. Joined to a transaction already open, it still ends with that one.
+    if (options.cancellable === false && currentCall() !== undefined)
+      return runOutsideCallKeepingMark(() => this.run(options, fn));
     const store = this.als.getStore();
     // Left over from a transaction that ended: start clean.
     if (store && rootEnded(store)) return this.als.exit(() => this.run(options, fn));
@@ -133,8 +144,11 @@ export class PrismaTransactionHost<P = PrismaClientLike> {
         `PrismaTransactionHost(${this.name}): config applies only when a transaction starts;` +
           ` this one ${propagation === 'nested' ? 'is a savepoint in' : 'joins'} the one in progress`,
       );
+    // The call it runs in: checked before the work starts and before the commit.
+    const call = currentCall();
+    call?.throwIfAborted();
     if (current && propagation === 'required') return fn();
-    if (current && propagation === 'nested') return this.savepoint(current, fn);
+    if (current && propagation === 'nested') return this.savepoint(current, fn, call);
     const frame: TransactionFrame = { tx: undefined, sql: undefined, hooks: [], done: false };
     const slot: TransactionSlot = {};
     let result: unknown;
@@ -142,19 +156,24 @@ export class PrismaTransactionHost<P = PrismaClientLike> {
       result = await transactionSlots.run(slot, () =>
         ((this.client as PrismaClientLike).$transaction as unknown as Begin).call(
           this.client,
-          (tx) => this.enter(frame, tx, slot.sql, fn),
+          (tx) => this.enter(frame, tx, slot.sql, fn, call),
           options.config,
         ),
       );
     } finally {
       frame.done = true;
     }
-    await runHooks(frame.hooks);
+    // After the commit, whatever the call does now: they run outside it.
+    await runOutsideCall(() => runHooks(frame.hooks));
     return result as R;
   }
 
   /** A nested `$transaction()` on the transaction client: Prisma runs it in a savepoint. */
-  private async savepoint<R>(parent: TransactionFrame, fn: () => R | Promise<R>): Promise<R> {
+  private async savepoint<R>(
+    parent: TransactionFrame,
+    fn: () => R | Promise<R>,
+    call: CallScope | undefined,
+  ): Promise<R> {
     const frame: TransactionFrame = {
       tx: undefined,
       sql: undefined,
@@ -164,7 +183,7 @@ export class PrismaTransactionHost<P = PrismaClientLike> {
     };
     try {
       const result = await (parent.tx as { $transaction: Begin }).$transaction((tx) =>
-        this.enter(frame, tx, parent.sql, fn),
+        this.enter(frame, tx, parent.sql, fn, call),
       );
       parent.hooks.push(...frame.hooks); // released: its callbacks wait for the outer commit
       return result as R;
@@ -178,12 +197,13 @@ export class PrismaTransactionHost<P = PrismaClientLike> {
     tx: unknown,
     sql: SQL | undefined,
     fn: () => R | Promise<R>,
+    call: CallScope | undefined,
   ): Promise<R> {
     frame.tx = tx;
     frame.sql = sql;
     // Outbox.add(host.tx) and unwrapSql() find Bun's handle under Prisma's transaction.
     if (sql && (typeof tx === 'object' || typeof tx === 'function') && tx !== null)
       bindSqlHandle(tx, sql);
-    return this.als.run(frame, async () => fn());
+    return this.als.run(frame, () => guardTransaction(call, fn));
   }
 }

@@ -20,6 +20,14 @@ export interface TransactionOptions {
   propagation?: Propagation;
   /** Passed to the driver when a transaction starts. */
   options?: MongoTransactionOptions;
+  /**
+   * Abort the transaction when the call it runs in (an HTTP request, a message, a resolver)
+   * was aborted by the time it would commit, and don't start once it was. Default true. Set
+   * it to false for work that must commit whatever the caller does: it then runs outside the call, as
+   * in `runOutsideCall()`, and so do the transactions it starts in turn. Joined to a
+   * transaction already open (a cancellable one), it commits or rolls back with that one.
+   */
+  cancellable?: boolean;
 }
 
 /** `@Transactional(options)`: which connection, plus the transaction options. */

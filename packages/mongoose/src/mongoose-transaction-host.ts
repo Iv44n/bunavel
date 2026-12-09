@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { currentCall, runOutsideCall, runOutsideCallKeepingMark } from '@bunavel/core/internal';
 import type { ClientSession, Connection } from 'mongoose';
 import { TransactionFinishedError, TransactionsUnsupportedError } from './errors';
 import type { TransactionOptions } from './interfaces/transaction-options.interface';
@@ -100,9 +101,16 @@ export class MongooseTransactionHost {
   }
 
   private async run<R>(options: TransactionOptions, fn: () => R | Promise<R>): Promise<R> {
+    // Not cancellable: it runs outside the call, so neither it nor the transactions it reaches
+    // answer to the call. Joined to a transaction already open, it still ends with that one.
+    if (options.cancellable === false && currentCall() !== undefined)
+      return runOutsideCallKeepingMark(() => this.run(options, fn));
     const store = this.als.getStore();
     if (store?.done) return this.als.exit(() => this.run(options, fn));
     const propagation = options.propagation ?? 'required';
+    // The call it runs in: checked before the work starts and before the commit.
+    const call = currentCall();
+    call?.throwIfAborted();
     if (store && propagation === 'required') {
       if (options.options !== undefined)
         throw new TypeError(
@@ -130,6 +138,8 @@ export class MongooseTransactionHost {
           const mongooseStore = storeOf(this.connection);
           if (mongooseStore) stores.push(mongooseStore);
           const value = await fn();
+          // The call was aborted meanwhile: throwing makes the driver abort the transaction.
+          call?.throwIfAborted();
           // Aborted by hand (an `abortTransaction()` of the caller's); a commit of its own
           // still runs the afterCommit callbacks.
           const state = (session as unknown as { transaction?: { state?: string } }).transaction
@@ -147,7 +157,8 @@ export class MongooseTransactionHost {
       for (const ended of stores) ended.session = null;
       detachSession(frame.session);
     }
-    if (!frame.aborted) await runHooks(frame.hooks);
+    // After the commit, whatever the call does now: they run outside it.
+    if (!frame.aborted) await runOutsideCall(() => runHooks(frame.hooks));
     return result;
   }
 }

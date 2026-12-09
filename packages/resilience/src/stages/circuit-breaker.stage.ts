@@ -1,3 +1,4 @@
+import { currentCall } from '@bunavel/core/internal';
 import type { BreakerImpl } from '../circuit-breaker';
 import type { Hooks } from '../interfaces/hooks.interface';
 import type { Stages } from '../interfaces/stages.interface';
@@ -12,7 +13,9 @@ function outcomeOf(
   recordIf: Stages['recordIf'],
   parent: AbortSignal | undefined,
 ): BreakerOutcome {
-  if (parent?.aborted || isRejection(error)) return 'ignored';
+  // The caller's abort (its signal, or the call it runs in) says nothing of the dependency;
+  // a genuine failure that lands after the call was aborted still counts.
+  if (parent?.aborted || isRejection(error) || isCallAbort(error)) return 'ignored';
   if (recordIf) {
     // A throwing recordIf counts the call as failed: the outcome must still be recorded, or a
     // half-open breaker would wait for this probe forever.
@@ -25,6 +28,24 @@ function outcomeOf(
   return isClientError(error) ? 'ignored' : 'failure';
 }
 
+/** The error is the current call's abort: its reason, caused by it, or an abort/timeout DOMException. */
+function isCallAbort(error: unknown): boolean {
+  const call = currentCall();
+  if (!call?.aborted) return false;
+  if (
+    error instanceof DOMException &&
+    (error.name === 'AbortError' || error.name === 'TimeoutError')
+  )
+    return true;
+  let reason: unknown;
+  try {
+    call.throwIfAborted();
+  } catch (abort) {
+    reason = abort;
+  }
+  return error === reason || (error instanceof Error && error.cause === reason);
+}
+
 /** One attempt. Stages it doesn't use add no async frame (callers await the result). */
 export function attemptOnce<T>(
   s: Stages,
@@ -35,6 +56,8 @@ export function attemptOnce<T>(
   source: string | undefined,
 ): Out<T> {
   if (parent?.aborted) throw parent.reason;
+  // A checkpoint: no attempt (a retry's included) starts once the call was aborted.
+  currentCall()?.throwIfAborted();
   if (!s.breaker) return limited(s, hooks, fn, attempt, parent, source);
   return guarded(s, s.breaker, hooks, fn, attempt, parent, source);
 }

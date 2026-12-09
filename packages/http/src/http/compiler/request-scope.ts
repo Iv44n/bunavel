@@ -1,36 +1,53 @@
 import { RequestScope } from '@bunavel/core';
 import type { Context } from '../context';
+import { type HeldScopes, UNTRACKED } from './held-scopes';
 import type { SseSource } from '../sse/sse.interface';
 import type { Responder } from './compiler.types';
 
 /**
  * Run `run` with a fresh RequestScope on ctx, and end the scope (onRequestDestroy hooks)
  * once the response is ready, unless a WebSocket connection took it over. Stays
- * synchronous when `run` is.
+ * synchronous when `run` is. Work an abort left running (an interceptor's next(), a
+ * @Timeout on the handler) still uses the scope's providers: the scope ends once that
+ * settles, within `held`'s cap (see HeldScopes). The response doesn't wait.
  */
-export function withScope(ctx: Context, run: Responder): Response | Promise<Response> {
+export function withScope(
+  ctx: Context,
+  run: Responder,
+  held: HeldScopes = UNTRACKED,
+): Response | Promise<Response> {
   const scope = (ctx._scope = new RequestScope(ctx));
   let out: Response | Promise<Response>;
   try {
     out = run(ctx);
   } catch (error) {
-    endScope(scope, undefined);
+    finish(ctx, scope, undefined, held);
     throw error;
   }
   if (out instanceof Promise) {
     return out.then(
       (res) => {
-        endScope(scope, res);
+        finish(ctx, scope, res, held);
         return res;
       },
       (error: unknown) => {
-        endScope(scope, undefined);
+        finish(ctx, scope, undefined, held);
         throw error;
       },
     );
   }
-  endScope(scope, out);
+  finish(ctx, scope, out, held);
   return out;
+}
+
+function finish(
+  ctx: Context,
+  scope: RequestScope,
+  res: Response | undefined,
+  held: HeldScopes,
+): void {
+  if (!ctx._call) return endScope(scope, res);
+  held.endWhenSettled(ctx, () => endScope(scope, res));
 }
 
 /** Scoped @Sse() responses whose stream ends their scope (see scopedStream). */

@@ -1,4 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import {
+  currentCall,
+  runOutsideCall,
+  runOutsideCallKeepingMark,
+  guardTransaction,
+  type CallScope,
+} from '@bunavel/core/internal';
 import type { Database } from 'bun:sqlite';
 import type { SQL } from 'bun';
 import type { DrizzleClientOf, DrizzleDatabase, DrizzleTransactionConfigOf } from './drizzle.types';
@@ -158,6 +165,10 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
   }
 
   private async run<R>(options: TransactionOptions, fn: () => R | Promise<R>): Promise<R> {
+    // Not cancellable: it runs outside the call, so neither it nor the transactions it reaches
+    // answer to the call. Joined to a transaction already open, it still ends with that one.
+    if (options.cancellable === false && currentCall() !== undefined)
+      return runOutsideCallKeepingMark(() => this.run(options, fn));
     const store = this.als.getStore();
     // Left over from a transaction that ended: start clean, so this call (and its
     // afterCommit callbacks) don't see that frame.
@@ -170,13 +181,16 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
         `DrizzleTransactionHost(${this.name}): config applies only when a transaction starts;` +
           ` this one ${propagation === 'nested' ? 'is a savepoint in' : 'joins'} the one in progress`,
       );
+    // The call it runs in: checked before the work starts and before the commit.
+    const call = currentCall();
+    call?.throwIfAborted();
     if (current && propagation === 'required') return fn();
-    if (current && propagation === 'nested') return this.savepoint(current, fn);
+    if (current && propagation === 'nested') return this.savepoint(current, fn, call);
     if (current && this.sqlite) throw this.sqliteNested('requiresNew inside a transaction');
     const frame: TransactionFrame = { tx: undefined, hooks: [], done: false };
     const enter = (tx: unknown) => {
       frame.tx = tx;
-      return this.als.run(frame, async () => fn());
+      return this.als.run(frame, () => guardTransaction(call, fn));
     };
     let result: unknown;
     try {
@@ -193,15 +207,20 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
     } finally {
       frame.done = true;
     }
-    await runHooks(frame.hooks);
+    // After the commit, whatever the call does now: they run outside it.
+    await runOutsideCall(() => runHooks(frame.hooks));
     return result as R;
   }
 
-  private async savepoint<R>(parent: TransactionFrame, fn: () => R | Promise<R>): Promise<R> {
+  private async savepoint<R>(
+    parent: TransactionFrame,
+    fn: () => R | Promise<R>,
+    call: CallScope | undefined,
+  ): Promise<R> {
     const frame: TransactionFrame = { tx: undefined, hooks: [], done: false, parent };
     const enter = (tx: unknown) => {
       frame.tx = tx;
-      return this.als.run(frame, async () => fn());
+      return this.als.run(frame, () => guardTransaction(call, fn));
     };
     try {
       const result = this.sqlite

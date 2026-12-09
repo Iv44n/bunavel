@@ -1,10 +1,25 @@
 import { createFilterSelector } from '@bunavel/core/internal';
 import type { RpcContext } from '../context/rpc.context';
 import { RpcException } from '../exceptions/rpc.exception';
-import { UNKNOWN_EXCEPTION_MESSAGE } from '../microservices.constants';
+import { ABORTED_MESSAGE, UNKNOWN_EXCEPTION_MESSAGE } from '../microservices.constants';
 import { isThenable } from '../utils/is-async-iterable';
 import type { ErrorHandler, Outcome, RpcExceptionFilter } from './pipeline.types';
 import { serializeError } from './serialize-error';
+
+/**
+ * The error is the reason the call was aborted with (see RpcContext.signal): the transport's
+ * cancel, a stopped stream, or a signal's own abort (`AbortSignal.timeout()`). An error of
+ * the app's own that aborted it (a resilience TimeoutError) is handled as any error.
+ */
+function isOwnAbort(error: unknown, ctx: RpcContext): boolean {
+  const base = ctx._baseSignal;
+  if (base?.aborted && error === base.reason) return true;
+  // The call's, or one interceptor's next({ signal }) attempt's.
+  return error instanceof DOMException && ctx._call?.isAbortReason(error) === true;
+}
+
+const describeAbort = (error: unknown): string =>
+  error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 
 /**
  * Errors from guards, interceptors and the handler go to the first matching filter
@@ -17,6 +32,7 @@ export function createErrorHandler(
   filters: RpcExceptionFilter[],
   onUnhandled: (error: unknown, ctx: RpcContext) => void,
   kind: 'message' | 'event',
+  warn: (message: string) => void = () => {},
 ): ErrorHandler {
   const select = createFilterSelector(filters);
   // onUnhandled is the app's (a logger): if it throws, the client still gets its reply and
@@ -34,6 +50,17 @@ export function createErrorHandler(
     }
   };
   const serialize = (error: unknown, ctx: RpcContext): Outcome => {
+    // The call's own abort, thrown at a checkpoint: expected, so not reported as a bug. A
+    // handler stopped midway is an internal error all the same: it never settled its
+    // message (an RMQ ack), so the transport's own settle (nackOnInternalError) must.
+    if (!(error instanceof RpcException) && isOwnAbort(error, ctx)) {
+      if (kind === 'event') {
+        warn(`The ${ctx.pattern} event was aborted: ${describeAbort(error)}`);
+        return { ok: false, err: undefined, internal: ctx._invoked === true, error };
+      }
+      const err = { status: 'error', message: ABORTED_MESSAGE };
+      return { ok: false, err, internal: ctx._invoked === true, error };
+    }
     if (kind === 'event') {
       report(error, ctx);
       return { ok: false, err: undefined, internal: !(error instanceof RpcException), error };

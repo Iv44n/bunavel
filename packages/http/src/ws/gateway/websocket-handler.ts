@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from '@bunavel/core';
+import { runOutsideCall } from '@bunavel/core/internal';
 import type { ServerWebSocket, WebSocketHandler } from 'bun';
 import { HttpException } from '../../http/exceptions/http.exception';
 import { ValidationException } from '../../http/exceptions/validation.exception';
@@ -104,51 +105,57 @@ export function createWebSocketHandler(
     }
   };
 
+  const opened = (ws: ServerWebSocket<SocketData>): void => {
+    const raw = ws.data.raw;
+    if (raw) {
+      if (closing) {
+        // Never opened for its handler, but it may hold resources (a request scope): its
+        // close runs now, since Bun's close event won't reach it (it isn't in rawOpen).
+        ws.close(1001, 'Server shutting down');
+        rawCall('close', () => raw.close(ws, 1001, 'Server shutting down'));
+        return;
+      }
+      rawOpen.add(ws);
+      rawCall('open', () => raw.open(ws));
+      return;
+    }
+    // An upgrade that finished after shutdown began (e.g. behind a slow async guard):
+    // close without ever "connecting", so no handleConnection/handleDisconnect pair fires.
+    if (closing) {
+      void ws.data.scope?.end();
+      ws.close(1001, 'Server shutting down');
+      return;
+    }
+    const client = new WsClient(ws);
+    const gw = gateways[ws.data.gateway]!;
+    if (gw.prepare) {
+      try {
+        gw.prepare(client);
+      } catch (e) {
+        // Never connected: close() then just ends the scope.
+        onUnhandled(e, `${gw.name} (building the connection's instance)`);
+        ws.close(1011, 'Internal error');
+        return;
+      }
+    }
+    ws.data.client = client;
+    open.add(client);
+    if (!gw.onConnect) return;
+    try {
+      const r = gw.onConnect(client);
+      if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleConnection`));
+    } catch (e) {
+      onUnhandled(e, `${gw.name}.handleConnection`);
+    }
+  };
+
   const handler: WebSocketHandler<SocketData> = {
     ...serverWideOptions(gateways),
     maxPayloadLength: bunLimit,
+    // Bun runs open() in the upgrade request's async context: what a connection starts there
+    // (timers, subscriptions) would see that request's call, aborted once it ends.
     open(ws: ServerWebSocket<SocketData>) {
-      const raw = ws.data.raw;
-      if (raw) {
-        if (closing) {
-          // Never opened for its handler, but it may hold resources (a request scope): its
-          // close runs now, since Bun's close event won't reach it (it isn't in rawOpen).
-          ws.close(1001, 'Server shutting down');
-          rawCall('close', () => raw.close(ws, 1001, 'Server shutting down'));
-          return;
-        }
-        rawOpen.add(ws);
-        rawCall('open', () => raw.open(ws));
-        return;
-      }
-      // An upgrade that finished after shutdown began (e.g. behind a slow async guard):
-      // close without ever "connecting", so no handleConnection/handleDisconnect pair fires.
-      if (closing) {
-        void ws.data.scope?.end();
-        ws.close(1001, 'Server shutting down');
-        return;
-      }
-      const client = new WsClient(ws);
-      const gw = gateways[ws.data.gateway]!;
-      if (gw.prepare) {
-        try {
-          gw.prepare(client);
-        } catch (e) {
-          // Never connected: close() then just ends the scope.
-          onUnhandled(e, `${gw.name} (building the connection's instance)`);
-          ws.close(1011, 'Internal error');
-          return;
-        }
-      }
-      ws.data.client = client;
-      open.add(client);
-      if (!gw.onConnect) return;
-      try {
-        const r = gw.onConnect(client);
-        if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleConnection`));
-      } catch (e) {
-        onUnhandled(e, `${gw.name}.handleConnection`);
-      }
+      runOutsideCall(() => opened(ws));
     },
     message(ws: ServerWebSocket<SocketData>, raw: string | Buffer) {
       const own = ws.data.raw;

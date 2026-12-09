@@ -1,8 +1,14 @@
 import type { ModuleRef } from '@bunavel/core';
 import type { Container } from '@bunavel/core/internal';
-import type { BunRequest, HTMLBundle, Server } from 'bun';
+import type { HTMLBundle, Server } from 'bun';
 import { ApplicationConfig } from './application/application-config';
 import { ApplicationContext } from './application/application-context';
+import {
+  dispatchInProcess,
+  htmlDefsOf,
+  stopThenIdle,
+  toRequest,
+} from './application/application-helpers';
 import { GlobalEnhancers } from './application/global-enhancers';
 import {
   type ConnectedMicroservice,
@@ -14,7 +20,6 @@ import { ServerHost } from './application/server-host';
 import type { Context } from './http/context';
 import type { Mountable } from './http/decorators/mount.decorator';
 import type { ErrorMapper } from './http/error-mapping/error-mapper.interface';
-import { htmlDef } from './http/html/html';
 import type { HtmlOptions } from './http/html/html.interface';
 import type { CanActivate } from './http/interfaces/can-activate.interface';
 import type { Enhancer } from './http/interfaces/enhancer.interface';
@@ -27,10 +32,6 @@ import { staticDef } from './http/static/static-def';
 import type { StaticAssetsOptions } from './http/static/static.interface';
 import type { RouteDefinition, RouteEntry } from './interfaces/route-definition.interface';
 import { checkTls, type ListenOptions } from './listen';
-import { inProcessServer } from './utils/in-process-server';
-import { uncaught } from './utils/uncaught';
-import { withCookies } from './utils/with-cookies';
-import { withRouteFields } from './utils/with-route-fields';
 
 /**
  * The HTTP application. Provider lookup, init() and close() come from ApplicationContext;
@@ -60,11 +61,13 @@ export class Application extends ApplicationContext {
       },
       stop: (timeout) => {
         this.resolver.closeStatic();
-        return this.server.stop(timeout);
+        // Then the request scopes work an abort left running holds, within what's left.
+        return stopThenIdle(this.server.stop(timeout), this.config.held, timeout);
       },
     });
     this.server = new ServerHost(root);
     this.config = new ApplicationConfig((error, ctx) => this.onUnhandledError(error, ctx));
+    this.config.held.timeout = () => this.shutdownTimeout;
     this.resolver = new RoutesResolver(container, root, this.config);
     this.hybrid = new HybridMicroservices(container, root, this.config);
     (root.get(GlobalEnhancers) as GlobalEnhancers).attach(this.config, () =>
@@ -82,6 +85,18 @@ export class Application extends ApplicationContext {
   }
   useGlobalFilters(...filters: Enhancer<ExceptionFilter>[]): this {
     this.config.globalFilters.push(...filters);
+    return this;
+  }
+
+  /**
+   * App-wide @CancelOnDisconnect(): when the client goes away, the outermost interceptor's
+   * next() rejects at once (routes and resolvers; a route's own setting wins). Off by default,
+   * which keeps a listener off every request's signal. Call before listen(), init() or handle().
+   */
+  cancelOnDisconnect(enabled = true): this {
+    if (this.resolver.compiled)
+      throw new Error('cancelOnDisconnect() must be called before listen(), init() or handle()');
+    this.config.cancelOnDisconnect = enabled;
     return this;
   }
 
@@ -189,25 +204,7 @@ export class Application extends ApplicationContext {
     pageOrOptions?: HTMLBundle | HtmlOptions,
     maybeOptions?: HtmlOptions,
   ): this {
-    const single = typeof pathOrPages === 'string';
-    const pages: Array<[string, unknown]> = single
-      ? [[pathOrPages, pageOrOptions]]
-      : Object.entries(pathOrPages);
-    const options: HtmlOptions | undefined = single ? maybeOptions : (pageOrOptions as HtmlOptions);
-    if (this.resolver.compiled) {
-      throw new Error(
-        `useHtml('${pages[0]?.[0]}') must be called before listen(), init() or handle()`,
-      );
-    }
-    // With a map, the options belong to its wildcard pages: there must be one.
-    if (!single && options?.exclude !== undefined && !pages.some(([p]) => p.endsWith('/*'))) {
-      throw new Error(
-        `useHtml({ ${pages.map(([p]) => `'${p}'`).join(', ')} }): 'exclude' only applies to a wildcard page like '/*'`,
-      );
-    }
-    const defs = pages.map(([path, page]) =>
-      htmlDef(path, page, single || path.endsWith('/*') ? options : undefined),
-    );
+    const defs = htmlDefsOf(this.resolver.compiled, pathOrPages, pageOrOptions, maybeOptions);
     for (const def of defs) {
       if (this.config.htmlPages.some((d) => d.path === def.path)) {
         throw new Error(`useHtml('${def.path}'): '${def.path}' already serves an HTML page`);
@@ -228,12 +225,7 @@ export class Application extends ApplicationContext {
    */
   async handle(input: Request | string, init?: RequestInit): Promise<Response> {
     await this.init();
-    const request =
-      typeof input === 'string'
-        ? new Request(input.startsWith('/') ? `http://localhost${input}` : input, init)
-        : init
-          ? new Request(input, init)
-          : input;
+    const request = toRequest(input, init);
     const url = new URL(request.url);
     const match = (this.router ??= new Router(
       this.resolver.withHtml(this.routes(), (p) => p.inProcess),
@@ -241,24 +233,7 @@ export class Application extends ApplicationContext {
       handler: this.resolver.fallback.notFoundRoute,
       params: {},
     };
-    const cookies = withRouteFields(request, match.params);
-    let response: Response | undefined;
-    try {
-      response = await match.handler(request as BunRequest, inProcessServer);
-    } catch (error) {
-      // Bun still applies cookie changes to its error response; so do we.
-      response = uncaught(error);
-    }
-    if (!response) return new Response('Expected a WebSocket upgrade', { status: 426 });
-    response = withCookies(response, cookies);
-    if (request.method === 'HEAD') {
-      response = new Response(null, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      });
-    }
-    return response;
+    return dispatchInProcess(request, match);
   }
 
   /**

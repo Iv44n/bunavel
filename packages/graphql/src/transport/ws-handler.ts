@@ -124,7 +124,9 @@ export function createWsUpgrade(
             try {
               abort.abort();
             } catch {}
-            void scope?.end();
+            // Work an aborted resolver left running holds the upgrade request's scope.
+            if (scope) engine.held.endWhenSettled(http, () => void scope.end());
+            else engine.held.track(http); // close() still waits for that work
           });
       },
     };

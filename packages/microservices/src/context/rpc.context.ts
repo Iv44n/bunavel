@@ -1,4 +1,5 @@
 import type { RequestScope } from '@bunavel/core';
+import { abortFor, CallAbort } from '@bunavel/core/internal';
 import type { RouteInfo, User } from '@bunavel/http';
 
 declare module '@bunavel/http' {
@@ -31,6 +32,15 @@ export class RpcContext<T = unknown, C = object> {
    * @internal
    */
   declare _invoked: boolean | undefined;
+  /**
+   * The message's abort state, once something needs more than the transport's signal.
+   * @internal
+   */
+  declare _call: CallAbort | undefined;
+  /** @internal The handler the pipeline calls (see markHandler). */
+  declare _handlerSelf: object | undefined;
+  /** @internal */
+  declare _handlerKey: string | symbol | undefined;
 
   constructor(
     /** The pattern, as a route string (`'sum'`, `'{"cmd":"sum"}'`). */
@@ -46,7 +56,42 @@ export class RpcContext<T = unknown, C = object> {
     readonly route: RouteInfo,
     /** The request's id; undefined for events. */
     readonly id: string | number | undefined,
+    /** The transport's cancel or deadline signal, for a call it can abort (gRPC). */
+    private readonly cancel?: AbortSignal,
   ) {}
+
+  /**
+   * The message's one signal: aborts when the transport cancels the call (a gRPC cancel or
+   * deadline), when its streamed reply is stopped (a cancel, a closed connection, shutdown),
+   * when an interceptor's `next({ signal })` signal aborts, or when a `@Timeout` on the
+   * handler gives up.
+   */
+  get signal(): AbortSignal {
+    return abortFor(this, this._callAbort()).signal;
+  }
+
+  /** Whether the message's call was aborted (see `signal`), without building the signal. */
+  get aborted(): boolean {
+    const call = this._call;
+    return call ? abortFor(this, call).aborted : this.cancel?.aborted === true;
+  }
+
+  /** A checkpoint: throws the abort's reason if the call was aborted. */
+  throwIfAborted(): void {
+    const call = this._call;
+    if (call) abortFor(this, call).throwIfAborted();
+    else if (this.cancel?.aborted) throw this.cancel.reason;
+  }
+
+  /** @internal */
+  get _baseSignal(): AbortSignal | undefined {
+    return this.cancel;
+  }
+
+  /** @internal */
+  _callAbort(): CallAbort {
+    return (this._call ??= new CallAbort(this.cancel));
+  }
 
   /** `'message'` (request–response) or `'event'`. */
   get kind(): 'message' | 'event' {

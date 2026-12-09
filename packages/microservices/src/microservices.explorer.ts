@@ -1,6 +1,7 @@
 import type { Binding, Class, ModuleRef } from '@bunavel/core/internal';
-import { bindEnhancer, isScoped } from '@bunavel/core/internal';
+import { bindEnhancer, handlerMarksWanted, isScoped, markHandler } from '@bunavel/core/internal';
 import { type EnhancerDef, getEnhancers, type RouteInfo } from '@bunavel/http';
+import { cancelsOnDisconnect } from '@bunavel/http/internal';
 import type { RpcContext } from './context/rpc.context';
 import { getPatternHandlers } from './decorators/pattern.util';
 import type { PatternHandlerDef } from './interfaces/pattern-handler.interface';
@@ -20,6 +21,8 @@ export interface GlobalEnhancers {
   guards: readonly unknown[];
   interceptors: readonly unknown[];
   filters: readonly unknown[];
+  /** The default for @CancelOnDisconnect() (the server's `cancelOnDisconnect` option). */
+  cancelOnDisconnect?: boolean;
 }
 
 const bindGuard = (mod: ModuleRef, item: Enhancer<RpcGuard>): RpcGuard =>
@@ -48,6 +51,7 @@ export class MicroservicesExplorer {
   constructor(
     private readonly root: ModuleRef,
     private readonly onUnhandled: (error: unknown, ctx: RpcContext) => void,
+    private readonly warn?: (message: string) => void,
   ) {}
 
   /** Every handler for a server of `transport`, compiled. */
@@ -144,6 +148,8 @@ export class MicroservicesExplorer {
           interceptors,
           filters,
           onUnhandled: this.onUnhandled,
+          warn: this.warn,
+          cancelOnDisconnect: cancelsOnDisconnect(info.metadata, globals.cancelOnDisconnect),
           scoped:
             binding.scoped ||
             guards.some(isScoped) ||
@@ -165,6 +171,13 @@ export class MicroservicesExplorer {
     if (binding.scoped) {
       if (typeof (cls.prototype as Record<string | symbol, unknown>)[key] !== 'function')
         throw new Error(`${cls.name}.${String(key)} is not a method`);
+      // Once a resilient method exists, the handler call is marked (see markHandler).
+      if (handlerMarksWanted())
+        return (ctx) => {
+          const instance = binding.get(ctx._scope!);
+          markHandler(ctx, instance, key);
+          return (instance[key] as Function).call(instance, ctx.data, ctx.transport, ctx);
+        };
       return (ctx) => {
         const instance = binding.get(ctx._scope!);
         return (instance[key] as Function).call(instance, ctx.data, ctx.transport, ctx);
@@ -173,6 +186,11 @@ export class MicroservicesExplorer {
     const instance = binding.instance;
     const method = instance[key];
     if (typeof method !== 'function') throw new Error(`${cls.name}.${String(key)} is not a method`);
+    if (handlerMarksWanted())
+      return (ctx) => {
+        markHandler(ctx, instance, key);
+        return method.call(instance, ctx.data, ctx.transport, ctx);
+      };
     return (ctx) => method.call(instance, ctx.data, ctx.transport, ctx);
   }
 }

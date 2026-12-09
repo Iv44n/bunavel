@@ -1,3 +1,4 @@
+import { iterateInCall, type CallScope } from '@bunavel/core/internal';
 import type { GraphQLFieldResolver } from 'graphql';
 import type { GraphQLContext } from '../interfaces/graphql-context.interface';
 import type { SubscriptionOptions } from '../interfaces/resolver-options.interface';
@@ -40,7 +41,11 @@ export function filterIterable<T>(
 export function subscriptionConfig(
   name: string,
   where: string,
-  run: GraphQLFieldResolver<unknown, unknown>,
+  /** The method's pipeline, run as a call: its result and the call it ran as. */
+  run: (...args: Parameters<GraphQLFieldResolver<unknown, unknown>>) => {
+    call: CallScope;
+    out: unknown;
+  },
   options: SubscriptionOptions,
 ): {
   subscribe: GraphQLFieldResolver<unknown, unknown>;
@@ -55,7 +60,7 @@ export function subscriptionConfig(
   };
   const filter = options.filter;
   const subscribe: GraphQLFieldResolver<unknown, unknown> = (parent, args, context, info) => {
-    const out = run(parent, args, context, info);
+    const { call, out } = run(parent, args, context, info);
     const wrap = (value: unknown) => {
       const source = check(value);
       // The client left while guards or interceptors ran: nothing will ever return it.
@@ -66,9 +71,11 @@ export function subscriptionConfig(
           ? signal.reason
           : new Error('The operation was aborted');
       }
-      return filter
+      const events = filter
         ? filterIterable(source, (payload) => filter(payload, args, context as GraphQLContext))
         : source;
+      // graphql-js pulls the events outside the call: each step runs in it again.
+      return iterateInCall(call, events);
     };
     return out instanceof Promise ? out.then(wrap) : wrap(out);
   };

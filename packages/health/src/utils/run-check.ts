@@ -1,3 +1,4 @@
+import { runOutsideCall } from '@bunavel/core/internal';
 import { HealthCheckError } from '../errors/health-check.error';
 import type { HealthCheck, HealthIndicatorDetails } from '../health.types';
 import type { HealthCheckContext } from '../interfaces/indicator.interface';
@@ -82,10 +83,13 @@ function startRun(
   ms: number,
   resolve: RunOptions['resolve'],
 ): Slot {
-  const run =
+  // Shared by every request that joins it: outside the call that started it, so that call's
+  // abort fails none of the others.
+  const run = runOutsideCall(() =>
     typeof check === 'function'
       ? Promise.resolve().then(() => check())
-      : Promise.resolve().then(() => check.check({ signal: abort.signal, timeout: ms, resolve }));
+      : Promise.resolve().then(() => check.check({ signal: abort.signal, timeout: ms, resolve })),
+  );
   const slot: Slot = { run, startedAt: performance.now(), overdue: false };
   flight.slots.push(slot);
   // Frees the slot when the run settles, even long after a timeout. Also keeps a late

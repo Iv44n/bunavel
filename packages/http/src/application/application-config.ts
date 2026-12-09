@@ -1,3 +1,4 @@
+import { HeldScopes } from '../http/compiler/held-scopes';
 import type { Context } from '../http/context';
 import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
 import type { HtmlDef } from '../http/html/html.interface';
@@ -20,6 +21,10 @@ export class ApplicationConfig {
   readonly globalMiddleware: MiddlewareItem[] = [];
   readonly errorMappers: ErrorMapper[] = [];
   defaultErrorMappings = true;
+  /** The default for @CancelOnDisconnect() (see app.cancelOnDisconnect()). */
+  cancelOnDisconnect = false;
+  /** Request scopes waiting for work an abort left running (capped by shutdownTimeout). */
+  readonly held = new HeldScopes(() => 10_000);
   readonly mounts: MountDef[] = [];
   readonly statics: StaticDef[] = [];
   readonly htmlPages: HtmlDef[] = [];

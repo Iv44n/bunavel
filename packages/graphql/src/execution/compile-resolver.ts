@@ -1,12 +1,13 @@
-import { createFilterSelector } from '@bunavel/core/internal';
-import { ForbiddenException } from '@bunavel/http';
+import type { InterceptorNext } from '@bunavel/core';
+import { createFilterSelector, nextOf } from '@bunavel/core/internal';
+import { ForbiddenException, ServiceUnavailableException } from '@bunavel/http';
 import type { GqlExecutionContext } from './gql-execution-context';
 
 export interface GqlGuard {
   canActivate(ctx: GqlExecutionContext): boolean | Promise<boolean>;
 }
 export interface GqlInterceptor {
-  intercept(ctx: GqlExecutionContext, next: () => Promise<unknown>): unknown;
+  intercept(ctx: GqlExecutionContext, next: InterceptorNext): unknown;
 }
 export interface GqlExceptionFilter {
   catch(error: unknown, ctx: GqlExecutionContext): unknown;
@@ -21,6 +22,10 @@ export interface CompileResolverInput {
   interceptors: GqlInterceptor[];
   /** Most specific first: method → class → global. */
   filters: GqlExceptionFilter[];
+  /** Reports an error a call raised after it was aborted (nobody awaits it any more). */
+  onLate?: (error: unknown, ctx: GqlExecutionContext) => void;
+  /** @CancelOnDisconnect(): the outermost interceptor's next() rejects when the client leaves. */
+  cancelOnDisconnect?: boolean;
 }
 
 function runGuards(
@@ -30,6 +35,7 @@ function runGuards(
   next: GqlStep,
 ): unknown {
   for (let i = start; i < guards.length; i++) {
+    ctx.throwIfAborted();
     const result = guards[i]!.canActivate(ctx);
     if (result instanceof Promise) {
       return result.then((ok) => {
@@ -40,6 +46,12 @@ function runGuards(
     if (!result) throw new ForbiddenException();
   }
   return next(ctx);
+}
+
+function throwAbort(error: unknown, ctx: GqlExecutionContext): never {
+  if (error instanceof DOMException && ctx._call?.isAbortReason(error) === true)
+    throw new ServiceUnavailableException('The operation was aborted', { cause: error });
+  throw error;
 }
 
 /**
@@ -55,14 +67,40 @@ function runGuards(
 export function compileResolver(input: CompileResolverInput): GqlStep {
   const { guards, interceptors, filters } = input;
   let run = input.call;
+  if (guards.length > 0 || interceptors.length > 0) {
+    // A checkpoint before the method: a call aborted while a stage ran stops here.
+    const call = run;
+    run = (ctx) => {
+      ctx.throwIfAborted();
+      return call(ctx);
+    };
+  }
+  const onLate = input.onLate ?? (() => {});
   for (let i = interceptors.length - 1; i >= 0; i--) {
     const interceptor = interceptors[i]!;
     const inner = run;
-    run = (ctx) => interceptor.intercept(ctx, async () => inner(ctx));
+    const watchClient = i === 0 && input.cancelOnDisconnect === true;
+    run = (ctx) => {
+      ctx.throwIfAborted();
+      return interceptor.intercept(ctx, nextOf(ctx, inner, watchClient, onLate));
+    };
   }
   if (guards.length > 0) {
     const inner = run;
     run = (ctx) => runGuards(guards, 0, ctx, inner);
+  }
+  if (interceptors.length > 0) {
+    // An interceptor's abort that no one turned into an error of their own (an
+    // AbortSignal.timeout() reason): a SERVICE_UNAVAILABLE field error, not a logged bug.
+    const inner = run;
+    run = (ctx) => {
+      try {
+        const out = inner(ctx);
+        return out instanceof Promise ? out.catch((e: unknown) => throwAbort(e, ctx)) : out;
+      } catch (error) {
+        return throwAbort(error, ctx);
+      }
+    };
   }
   if (filters.length === 0) return run;
 

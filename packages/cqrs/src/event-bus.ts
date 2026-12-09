@@ -1,5 +1,6 @@
 import { refuseNotReady } from './utils/refuse-while-building.util';
 import { inject } from '@bunavel/core';
+import { runOutsideCall } from '@bunavel/core/internal';
 import { CommandBus } from './command-bus';
 import { BEFORE_DISPATCH, CQRS_OPTIONS } from './cqrs.constants';
 import type { SagaFn } from './cqrs.types';
@@ -43,6 +44,18 @@ export class EventBus {
     if (Array.isArray(event))
       throw new TypeError('EventBus.publish() takes one event: use publishAll() for an array');
     const type = messageClassOf(event, 'event');
+    // Sagas and handlers react to the event outside the call (a request, a message) that
+    // publishes it, awaited or not (their errors never reach the publisher): its abort
+    // doesn't refuse their commands. A handler's transaction that joins one still open around
+    // the publish commits or rolls back with that one.
+    return runOutsideCall(() => this.deliver(event, type, options));
+  }
+
+  private deliver(
+    event: IEvent,
+    type: Function,
+    options: ExecuteOptions | undefined,
+  ): Promise<void> {
     for (const saga of this.sagas) saga.push(event);
     const list = this.handlers.get(type);
     if (!list) return RESOLVED;

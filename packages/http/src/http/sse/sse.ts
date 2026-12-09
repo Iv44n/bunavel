@@ -1,3 +1,4 @@
+import { currentCall, runInCall, type CallScope } from '@bunavel/core/internal';
 import { isAsyncIterable } from '../../utils/is-async-iterable';
 import { isIterable } from '../../utils/is-iterable';
 import type { RequestContext } from '../interfaces/ctx.interface';
@@ -7,7 +8,10 @@ import type { SseOptions, SseSource } from './sse.interface';
 const DEFAULT_KEEP_ALIVE = 15_000;
 const MAX_TIMER = 2 ** 31 - 1;
 
-type SseContext = Pick<RequestContext, 'req' | 'server' | '_status' | '_headers'>;
+type SseContext = Pick<RequestContext, 'req' | 'server' | '_status' | '_headers'> & {
+  /** The request's signal (Context.signal): the stream also stops when the request aborts. */
+  readonly signal?: AbortSignal;
+};
 
 /**
  * Streams `source` as Server-Sent Events from any route. `@Sse()` routes do this for you.
@@ -44,7 +48,10 @@ export function sse(
     closeSource(source, onError);
     return new Response(null, { status: ctx._status || 200, headers });
   }
-  return new Response(frames(source, ctx.req.signal, first, keepAlive, onError), {
+  // Bun pulls the body outside the request's call: the source's steps run in it again.
+  const call = currentCall();
+  const signal = ctx.signal ?? ctx.req.signal;
+  return new Response(frames(source, signal, first, keepAlive, onError, call), {
     status: ctx._status || 200,
     headers,
   });
@@ -87,6 +94,7 @@ async function* frames(
   first: string,
   keepAlive: number | false,
   onError: (error: unknown) => void,
+  call: CallScope | undefined,
 ): AsyncGenerator<string> {
   // Nothing below runs until Bun starts reading the body, so a dropped response never
   // starts the source.
@@ -122,7 +130,7 @@ async function* frames(
     for (;;) {
       if (aborted) return; // set by the abort listener
       ready = undefined;
-      Promise.resolve(iterator.next()).then(
+      Promise.resolve(call ? runInCall(call, () => iterator.next()) : iterator.next()).then(
         (result) => deliver({ result }),
         (error: unknown) => deliver({ error }),
       );
@@ -152,6 +160,9 @@ async function* frames(
     signal.removeEventListener('abort', onAbort);
     // On disconnect (Bun calls our return(), or the signal fired) stop the source so its
     // finally runs. A source parked in an await stops once that settles: pass ctx.signal to it.
-    if (!finished) void Promise.resolve(iterator.return?.()).catch(onError);
+    if (!finished) {
+      const stop = () => iterator.return?.();
+      void Promise.resolve(call ? runInCall(call, stop) : stop()).catch(onError);
+    }
   }
 }
