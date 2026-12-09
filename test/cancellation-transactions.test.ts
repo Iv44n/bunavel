@@ -236,32 +236,40 @@ describe('@Transactional and an aborted call', () => {
     await suite([module], TypeOrmWriter);
   }, 15_000);
 
-  test.skipIf(!PG_URL)('Prisma on Postgres (TEST_PG_URL)', async () => {
-    const admin = new SQL(PG_URL!);
-    await createPrismaTables(admin);
-    try {
-      await suite(
-        [Prisma.PrismaModule.forRoot({ client: PrismaClient, connection: PG_URL! })],
-        PrismaWriter,
-      );
-    } finally {
-      await dropPrismaTables(admin);
-      await admin.close();
-    }
-  }, 15_000);
+  test.skipIf(!PG_URL)(
+    'Prisma on Postgres (TEST_PG_URL)',
+    async () => {
+      const admin = new SQL(PG_URL!);
+      await createPrismaTables(admin);
+      try {
+        await suite(
+          [Prisma.PrismaModule.forRoot({ client: PrismaClient, connection: PG_URL! })],
+          PrismaWriter,
+        );
+      } finally {
+        await dropPrismaTables(admin);
+        await admin.close();
+      }
+    },
+    15_000,
+  );
 
-  test.skipIf(!MONGO_URL)('Mongoose on a replica set (TEST_MONGO_URL)', async () => {
-    const dbName = `bunavel_cancel_${Bun.randomUUIDv7().replaceAll('-', '').slice(-10)}`;
-    const imports = [
-      Mongoose.MongooseModule.forRoot(MONGO_URL!, { dbName }),
-      Mongoose.MongooseModule.forFeature([{ name: 'Row', schema: Row }]),
-    ];
-    try {
-      await suite(imports, MongooseWriter);
-    } finally {
-      const admin = await mongoose.createConnection(MONGO_URL!, { dbName }).asPromise();
-      await admin.dropDatabase();
-      await admin.close();
-    }
-  }, 15_000);
+  test.skipIf(!MONGO_URL)(
+    'Mongoose on a replica set (TEST_MONGO_URL)',
+    async () => {
+      const dbName = `bunavel_cancel_${Bun.randomUUIDv7().replaceAll('-', '').slice(-10)}`;
+      const imports = [
+        Mongoose.MongooseModule.forRoot(MONGO_URL!, { dbName }),
+        Mongoose.MongooseModule.forFeature([{ name: 'Row', schema: Row }]),
+      ];
+      try {
+        await suite(imports, MongooseWriter);
+      } finally {
+        const admin = await mongoose.createConnection(MONGO_URL!, { dbName }).asPromise();
+        await admin.dropDatabase();
+        await admin.close();
+      }
+    },
+    15_000,
+  );
 });
