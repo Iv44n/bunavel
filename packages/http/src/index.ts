@@ -101,6 +101,11 @@ export { skipCompression } from './http/compression/skip-compression';
 export { cors } from './http/cors/cors.middleware';
 export { securityHeaders } from './http/security-headers/security-headers.middleware';
 export { cspNonce } from './http/security-headers/csp';
+export { csrf } from './http/csrf/csrf.middleware';
+export { csrfToken, csrfField } from './http/csrf/csrf-token';
+export { CsrfException, type CsrfFailure } from './http/csrf/csrf.exception';
+export { SkipCsrf } from './http/csrf/decorators/skip-csrf.decorator';
+export type { CsrfOptions, CsrfTokenOptions } from './http/csrf/interfaces/csrf-options.interface';
 export type {
   SecurityHeadersOptions,
   ContentSecurityPolicyOptions,

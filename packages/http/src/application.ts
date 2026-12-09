@@ -28,6 +28,8 @@ import { cors } from './http/cors/cors.middleware';
 import type { CorsOptions } from './http/cors/interfaces/cors-options.interface';
 import type { SecurityHeadersOptions } from './http/security-headers/interfaces/security-headers-options.interface';
 import { securityHeaders } from './http/security-headers/security-headers.middleware';
+import { csrf } from './http/csrf/csrf.middleware';
+import type { CsrfOptions } from './http/csrf/interfaces/csrf-options.interface';
 import type { CanActivate } from './http/interfaces/can-activate.interface';
 import type { Enhancer } from './http/interfaces/enhancer.interface';
 import type { ExceptionFilter } from './http/interfaces/exception-filter.interface';
@@ -177,6 +179,11 @@ export class Application extends ApplicationContext {
   /** app.use(securityHeaders(options)): CSP, HSTS and the rest, on static files too. */
   useSecurityHeaders(options?: SecurityHeadersOptions): this {
     return this.use(securityHeaders(options));
+  }
+
+  /** app.use(csrf(options)): unsafe requests must come from the app's origin (and carry a token). */
+  useCsrf(options?: CsrfOptions): this {
+    return this.use(csrf(options));
   }
 
   /**
