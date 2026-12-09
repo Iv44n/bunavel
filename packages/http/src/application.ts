@@ -26,6 +26,8 @@ import { compression } from './http/compression/compression.middleware';
 import type { CompressionOptions } from './http/compression/interfaces/compression-options.interface';
 import { cors } from './http/cors/cors.middleware';
 import type { CorsOptions } from './http/cors/interfaces/cors-options.interface';
+import type { SecurityHeadersOptions } from './http/security-headers/interfaces/security-headers-options.interface';
+import { securityHeaders } from './http/security-headers/security-headers.middleware';
 import type { CanActivate } from './http/interfaces/can-activate.interface';
 import type { Enhancer } from './http/interfaces/enhancer.interface';
 import type { ExceptionFilter } from './http/interfaces/exception-filter.interface';
@@ -170,6 +172,11 @@ export class Application extends ApplicationContext {
    */
   enableCors(options?: CorsOptions): this {
     return this.use(cors(options));
+  }
+
+  /** app.use(securityHeaders(options)): CSP, HSTS and the rest, on static files too. */
+  useSecurityHeaders(options?: SecurityHeadersOptions): this {
+    return this.use(securityHeaders(options));
   }
 
   /**

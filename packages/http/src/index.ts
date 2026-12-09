@@ -99,6 +99,14 @@ export { compression } from './http/compression/compression.middleware';
 export { compressible } from './http/compression/compressible';
 export { skipCompression } from './http/compression/skip-compression';
 export { cors } from './http/cors/cors.middleware';
+export { securityHeaders } from './http/security-headers/security-headers.middleware';
+export { cspNonce } from './http/security-headers/csp';
+export type {
+  SecurityHeadersOptions,
+  ContentSecurityPolicyOptions,
+  CspDirectives,
+  StrictTransportSecurityOptions,
+} from './http/security-headers/interfaces/security-headers-options.interface';
 export { Cors } from './http/cors/decorators/cors.decorator';
 export type {
   CorsOptions,
