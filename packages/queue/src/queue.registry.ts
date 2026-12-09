@@ -1,3 +1,4 @@
+import { carryContext } from './utils/job-context.util';
 import { frameworkLogger, instrumentationOf, runDetached } from '@bunavel/core/internal';
 import { FlowProducer, Queue, type QueueOptions, type Worker } from 'bullmq';
 import { inject, ModuleRef } from '@bunavel/core';
@@ -179,6 +180,8 @@ export class QueueRegistry {
       (factory) => new Queue(name, opts, factory),
     );
     queue.on('error', (error) => this.logger(config).error(`queue "${name}" error`, error));
+    // Jobs carry the trace context and request id of the code that adds them.
+    carryContext(queue, () => instrumentationOf(this.moduleRef));
     const entry: QueueEntry = {
       name,
       queue,

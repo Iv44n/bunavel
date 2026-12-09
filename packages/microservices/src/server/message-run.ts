@@ -12,6 +12,8 @@ export interface MessageRunOptions {
   /** The requester went away (a cancelled call): stop counting the handler in flight. */
   signal?: AbortSignal;
   flow?: { peer: StreamPeer; credit: number | undefined };
+  /** The packet's `headers` field (trace context, the request id), if any. */
+  headers?: unknown;
 }
 
 /**

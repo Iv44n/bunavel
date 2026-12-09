@@ -239,3 +239,11 @@ describe('testing capture', () => {
     expect(logs.records).toHaveLength(0);
   });
 });
+
+describe('field names', () => {
+  test('keys named like Object.prototype members are plain fields', () => {
+    const { logger, json } = lines();
+    logger.info('proto', { constructor: 'c', toString: 't', hasOwnProperty: 'h' });
+    expect(json()[0]).toMatchObject({ constructor: 'c', toString: 't', hasOwnProperty: 'h' });
+  });
+});

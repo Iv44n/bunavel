@@ -135,12 +135,14 @@ export class RedisStreamsClientTransport implements ClientTransport {
     packet: OutgoingRequest | OutgoingEvent,
     extra: Record<string, string>,
   ): string[] {
-    const { pattern, data } = packet;
+    const { pattern, data, headers } = packet;
     const credit = 'credit' in packet ? packet.credit : undefined;
     const id = 'id' in packet ? packet.id : crypto.randomUUID();
-    const d = this.wire.codec.encode(
-      credit === undefined ? { pattern, data } : { pattern, data, credit },
-    );
+    const message: Record<string, unknown> = { pattern, data };
+    if (credit !== undefined) message.credit = credit;
+    // The trace context and request id (see ReadPacket.headers).
+    if (headers !== undefined) message.headers = headers;
+    const d = this.wire.codec.encode(message);
     const out = ['v', STREAMS_VERSION, 'k', kind, 'id', id, 'd', d as string];
     for (const [field, value] of Object.entries(extra)) out.push(field, value);
     return out;

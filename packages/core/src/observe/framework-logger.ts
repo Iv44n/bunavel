@@ -56,21 +56,25 @@ export function frameworkLogger(
  * by hand) the app of the current call, else the latest app with observers.
  */
 export function appLogger(context: string, fallback: Fallback): FrameworkLogger {
-  const ref = currentModuleRef();
-  const logger = frameworkLogger(
-    () =>
-      ref
-        ? instrumentationOf(ref)
-        : (currentObservedCall()?.instrumentation ?? Instrumentation.latest),
-    context,
-    fallback,
-  );
+  const logger = frameworkLogger(instrumentationHere(), context, fallback);
   // Made outside any app (options resolved by forRoot()): bindLoggerOption() ties it to one.
-  if (!ref)
+  if (!currentModuleRef())
     Object.defineProperty(logger, REBIND, {
       value: (app: ModuleRef) => frameworkLogger(() => instrumentationOf(app), context, fallback),
     });
   return logger;
+}
+
+/**
+ * The instrumentation of the app an object being built belongs to, looked up when called:
+ * inside a provider's construction, that app's; elsewhere the current call's app, else the
+ * latest app with observers.
+ */
+export function instrumentationHere(): () => Instrumentation | undefined {
+  const ref = currentModuleRef();
+  return ref
+    ? () => instrumentationOf(ref)
+    : () => currentObservedCall()?.instrumentation ?? Instrumentation.latest;
 }
 
 const REBIND = Symbol('bunavel:appLogger.rebind');

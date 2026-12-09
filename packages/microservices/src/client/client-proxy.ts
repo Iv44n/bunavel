@@ -1,3 +1,4 @@
+import { instrumentationHere } from '@bunavel/core/internal';
 import type { SendOptions } from '../interfaces/client-options.interface';
 import type { Pattern } from '../interfaces/packet.interface';
 import type { ClientTransport } from '../interfaces/transport.interface';
@@ -5,6 +6,7 @@ import { DEFAULT_REQUEST_TIMEOUT, DEFAULT_STREAM_CREDIT } from '../microservices
 import { patternToRoute } from '../utils/transform-pattern';
 import { ReplyStream } from './reply-stream';
 import { startRequest } from './start-request';
+import { beginClientCall, endingSink } from './observe-client';
 
 /**
  * A client of a microservice. `send()` is request–response and
@@ -17,6 +19,8 @@ import { startRequest } from './start-request';
  */
 export class ClientProxy {
   private readonly timeout: number;
+  /** The app's observability hooks, looked up per call (requests and events are traced). */
+  protected readonly instrumentation = instrumentationHere();
 
   constructor(
     private readonly transport: ClientTransport,
@@ -52,14 +56,37 @@ export class ClientProxy {
     const timeout = options?.timeout ?? this.timeout;
     const signal = options?.signal;
     const credit = options?.credit ?? DEFAULT_STREAM_CREDIT;
-    return new ReplyStream<R>((sink, iterating) =>
-      startRequest(this.transport, route, data, sink, iterating, { timeout, signal, credit }),
-    );
+    return new ReplyStream<R>((sink, iterating) => {
+      const observed = beginClientCall(this.instrumentation(), this.transport, route, false);
+      if (!observed)
+        return startRequest(this.transport, route, data, sink, iterating, {
+          timeout,
+          signal,
+          credit,
+        });
+      const { call, headers } = observed;
+      return startRequest(this.transport, route, data, endingSink(sink, call), iterating, {
+        timeout,
+        signal,
+        credit,
+        headers,
+      });
+    });
   }
 
   /** Send an event (no reply). Resolves once it is handed to the connection. */
   emit<D = unknown>(pattern: Pattern, data: D): Promise<void> {
-    return this.transport.emit({ pattern: patternToRoute(pattern), data });
+    const route = patternToRoute(pattern);
+    const observed = beginClientCall(this.instrumentation(), this.transport, route, true);
+    if (!observed) return this.transport.emit({ pattern: route, data });
+    const { call, headers } = observed;
+    return this.transport.emit({ pattern: route, data, headers }).then(
+      () => call.end(),
+      (error: unknown) => {
+        call.end({ error });
+        throw error;
+      },
+    );
   }
 
   onApplicationShutdown(): Promise<void> {

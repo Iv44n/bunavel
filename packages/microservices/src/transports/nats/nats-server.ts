@@ -179,7 +179,7 @@ export class NatsServerTransport implements ServerTransport {
         !answers(route) &&
         [...this.routes].some((r) => r !== route && answers(r) && matchSubject(r, msg.subject))
       )
-        packet = { pattern: packet.pattern, data: packet.data };
+        packet = { pattern: packet.pattern, data: packet.data, headers: packet.headers };
     }
     const reply =
       msg.reply && packet.id !== undefined

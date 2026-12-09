@@ -406,8 +406,8 @@ describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(
     ];
     const namespace = async () => {
       const ns = `interop${crypto.randomUUID().slice(0, 8)}`;
-      // The reference server fixture also reads `headers` and `props` (NATS and MQTT cases).
-      await createTopics([...names, 'headers', 'props'].map((n) => `${ns}.${n}`));
+      // The reference server fixture also reads `headers`, `props` (NATS and MQTT cases) and `trace`.
+      await createTopics([...names, 'headers', 'props', 'trace'].map((n) => `${ns}.${n}`));
       return { ns, P: (name: string) => `${ns}.${name}` };
     };
     afterAll(dropTopics);

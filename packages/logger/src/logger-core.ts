@@ -45,7 +45,12 @@ export class LoggerCore {
     this.sanitizer = new Sanitizer({
       limits: options.limits,
       redactor,
-      serializers: { req: serializeReq, res: serializeRes, ...options.serializers },
+      // No prototype: a field named `constructor` or `toString` has no serializer.
+      serializers: Object.assign(
+        Object.create(null) as Record<string, (value: unknown) => unknown>,
+        { req: serializeReq, res: serializeRes },
+        options.serializers,
+      ),
     });
     this.formatter =
       options.format === 'json'

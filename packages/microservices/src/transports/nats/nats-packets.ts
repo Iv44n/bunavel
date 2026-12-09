@@ -47,10 +47,18 @@ export function isNestReply(value: unknown): boolean {
 export function toRequest(
   value: unknown,
   route: string,
-): { pattern: string; data: unknown; id?: unknown; credit?: unknown } {
+): {
+  pattern: string;
+  data: unknown;
+  id?: unknown;
+  credit?: unknown;
+  headers?: Record<string, string>;
+} {
   if (isRecord(value) && (value.pattern !== undefined || value.data !== undefined)) {
-    if (value.id === undefined) return { pattern: route, data: value.data };
-    const request = { pattern: route, data: value.data, id: value.id };
+    // The trace context and request id a bunavel client added (see ReadPacket.headers).
+    const headers = isRecord(value.headers) ? (value.headers as Record<string, string>) : undefined;
+    if (value.id === undefined) return { pattern: route, data: value.data, headers };
+    const request = { pattern: route, data: value.data, id: value.id, headers };
     // A client pacing a streamed reply (see ReadPacket.credit).
     return value.credit === undefined ? request : { ...request, credit: value.credit };
   }

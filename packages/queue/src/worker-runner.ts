@@ -1,3 +1,4 @@
+import { jobCarrier } from './utils/job-context.util';
 import { instrumentationOf, observe } from '@bunavel/core/internal';
 import { UnrecoverableError, Worker, type Job, type QueueOptions } from 'bullmq';
 import type { ProcessorDef } from './interfaces/decorator-metadata.interface';
@@ -86,6 +87,7 @@ export function planProcessor(
         op: 'job',
         name: `${def.queue}/${job.name}`,
         root: true,
+        carrier: jobCarrier(job),
         attributes: {
           'messaging.system': 'bullmq',
           'messaging.destination.name': def.queue,

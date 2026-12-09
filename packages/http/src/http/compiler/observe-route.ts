@@ -6,7 +6,7 @@ import type { BunHandler, Responder } from './compiler.types';
 /**
  * Starts observing a request. Nothing here reads the request's headers or URL: Bun builds
  * them on first access, which costs more than the rest of the observation. Observers that
- * need them read them through the lazy carrier and `httpDetails()`.
+ * need them read them through the call's carrier and `httpDetails()`.
  */
 function begin(
   instrumentation: Instrumentation,
@@ -20,8 +20,9 @@ function begin(
     op: 'http',
     // A request starts from its own headers, never from the call app.listen() ran in.
     root: true,
-    name: route === '*' ? method : `${method} ${route}`,
-    carrier: { get: (key) => req.headers.get(key) },
+    // The route; a tracer names its span `GET /users/:id`. Headers are read through the
+    // call's carrier, made from the request on first use.
+    name: route === '*' ? method : route,
     request: req,
     attributes: {
       'http.request.method': method,

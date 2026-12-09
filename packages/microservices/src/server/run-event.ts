@@ -28,10 +28,12 @@ export function runEvent(
   data: unknown,
   context: (pattern: string) => object,
   settled?: (verdict: Verdict) => void,
+  /** The packet's `headers` field (trace context, the request id), if any. */
+  headers?: unknown,
 ): void {
   const done = env.inflight.start();
   const ctx = handlerContext(handler, route, data, context, undefined);
-  const call = beginMessage(env.instrumentation, env.transport, route, undefined, undefined);
+  const call = beginMessage(env.instrumentation, env.transport, ctx, headers);
   let verdict: Verdict = { internalError: false, rejected: false, failed: false };
   const drain = (outcome: Outcome) => {
     verdict = verdictOf(outcome);
@@ -54,6 +56,6 @@ export function runEvent(
         finishRun(ctx, done, settled && (() => settled(verdict)), env.abandon);
       });
   };
-  if (call) call.run(go);
+  if (call) call.runOn(ctx, go);
   else go();
 }

@@ -73,11 +73,14 @@ export const isReplyShaped = (value: unknown): boolean =>
 export function toRequest(
   value: unknown,
   route: string,
-): { pattern: string; data: unknown; id?: unknown } {
-  if (isRecord(value) && (value.pattern !== undefined || value.data !== undefined))
+): { pattern: string; data: unknown; id?: unknown; headers?: Record<string, string> } {
+  if (isRecord(value) && (value.pattern !== undefined || value.data !== undefined)) {
+    // The trace context and request id a bunavel client added (see ReadPacket.headers).
+    const headers = isRecord(value.headers) ? (value.headers as Record<string, string>) : undefined;
     return value.id === undefined
-      ? { pattern: route, data: value.data }
-      : { pattern: route, data: value.data, id: value.id };
+      ? { pattern: route, data: value.data, headers }
+      : { pattern: route, data: value.data, id: value.id, headers };
+  }
   return { pattern: route, data: value };
 }
 

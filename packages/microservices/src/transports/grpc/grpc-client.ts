@@ -1,3 +1,4 @@
+import type { Instrumentation } from '@bunavel/core/internal';
 import { ClientProxy } from '../../client/client-proxy';
 import type { ReplyStream } from '../../client/reply-stream';
 import { RpcConnectionError } from '../../exceptions/client.errors';
@@ -133,7 +134,11 @@ export class GrpcClientTransport implements ClientTransport {
   }
 
   /** The service's methods (by its name below a package, or its full name). */
-  getService<T extends object = GrpcServiceMethods>(name: string): T {
+  getService<T extends object = GrpcServiceMethods>(
+    name: string,
+    /** The app's observability hooks, looked up per call: calls are traced, context sent. */
+    instrumentation?: () => Instrumentation | undefined,
+  ): T {
     const ctor = this.lookup(name);
     const host: MethodHost = {
       client: () => {
@@ -141,6 +146,9 @@ export class GrpcClientTransport implements ClientTransport {
         return this.getClientByServiceName(name);
       },
       deadline: this.deadline,
+      service: name,
+      instrumentation,
+      metadata: () => new (loadGrpc().Metadata)(),
     };
     const methods: Record<string, unknown> = {};
     for (const [key, method] of Object.entries(ctor.service)) {
@@ -208,7 +216,7 @@ export class ClientGrpc extends ClientProxy {
   }
 
   getService<T extends object = GrpcServiceMethods>(name: string): T {
-    return this.grpcTransport.getService<T>(name);
+    return this.grpcTransport.getService<T>(name, this.instrumentation);
   }
 
   getClientByServiceName<T = GrpcServiceClient>(name: string): T {

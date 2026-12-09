@@ -1,0 +1,72 @@
+import type { ModuleImport, Token } from '@bunavel/core';
+import type { AttributeValue } from '@bunavel/core/internal';
+import type { Sampler } from './sampler.interface';
+import type { SpanExporter } from './span-exporter.interface';
+
+export interface OtlpOptions {
+  /** The collector's base URL. Default: OTEL_EXPORTER_OTLP_ENDPOINT, else `http://localhost:4318`. */
+  endpoint?: string;
+  /** The full traces URL (overrides `endpoint` + `/v1/traces`). Default: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT. */
+  url?: string;
+  /** Request headers (an API key). Default: OTEL_EXPORTER_OTLP_HEADERS. */
+  headers?: Record<string, string>;
+  /** `'http/json'` (default) or `'http/protobuf'`. Default: OTEL_EXPORTER_OTLP_PROTOCOL. */
+  protocol?: 'http/json' | 'http/protobuf';
+  /** ms one export request may take. Default: OTEL_EXPORTER_OTLP_TIMEOUT, else 10 000. */
+  timeout?: number;
+}
+
+export interface BatchOptions {
+  /** Spans held at most; past it new ones are dropped (counted). OTEL_BSP_MAX_QUEUE_SIZE, 2048. */
+  maxQueueSize: number;
+  /** Spans per export. OTEL_BSP_MAX_EXPORT_BATCH_SIZE, 512. */
+  maxExportBatchSize: number;
+  /** ms between exports. OTEL_BSP_SCHEDULE_DELAY, 5000. */
+  scheduledDelayMillis: number;
+  /** ms an export may take, retries included. OTEL_BSP_EXPORT_TIMEOUT, 30 000. */
+  exportTimeoutMillis: number;
+}
+
+/** Which calls get spans. All on by default. */
+export interface TracingInstrumentation {
+  http?: boolean;
+  rpc?: boolean;
+  jobs?: boolean;
+  schedule?: boolean;
+  cqrs?: boolean;
+  graphql?: boolean;
+  /** `trace.fetch()` (and globalThis.fetch when `'global'`). Default true: the helper only. */
+  fetch?: boolean | 'global';
+}
+
+export interface TracingOptions {
+  /** Default true (false with OTEL_SDK_DISABLED=true or OTEL_TRACES_EXPORTER=none). */
+  enabled?: boolean;
+  /** Default: OTEL_TRACES_SAMPLER / _ARG, else parent-based always-on. */
+  sampler?: Sampler;
+  /** Where spans go: OTLP over HTTP (default), your own exporter, or `false` for none. */
+  exporter?: OtlpOptions | SpanExporter | false;
+  batch?: Partial<BatchOptions>;
+  instrument?: TracingInstrumentation;
+  /**
+   * Report spans through `@opentelemetry/api` when the app uses the OpenTelemetry SDK:
+   * `'auto'` (default) when the package can be imported and a tracer provider is registered;
+   * pass the API module itself to use it directly; `false` never.
+   */
+  openTelemetryApi?: 'auto' | false | object;
+}
+
+export interface TelemetryModuleOptions {
+  /** `service.name`. Default: OTEL_SERVICE_NAME, else OTEL_RESOURCE_ATTRIBUTES', else `unknown_service:bun`. */
+  serviceName?: string;
+  serviceVersion?: string;
+  /** More resource attributes, after OTEL_RESOURCE_ATTRIBUTES. */
+  resource?: Record<string, AttributeValue>;
+  tracing?: TracingOptions | boolean;
+}
+
+export interface TelemetryModuleAsyncOptions {
+  imports?: ModuleImport[];
+  inject?: Token[];
+  useFactory: (...deps: never[]) => TelemetryModuleOptions | Promise<TelemetryModuleOptions>;
+}

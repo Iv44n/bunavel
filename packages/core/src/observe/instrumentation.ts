@@ -25,6 +25,8 @@ export class Instrumentation {
   private observers: readonly CallObserver[] = [];
   /** Whether any observer watches calls. Read on every call: keep it a plain field. */
   active = false;
+  /** Whether any observer needs calls' start and duration (two clock reads per call). */
+  timed = false;
   /** Where the app's packages log by default; console when unset. */
   logger: FrameworkLoggerFactory | undefined;
 
@@ -32,10 +34,12 @@ export class Instrumentation {
   observe(observer: CallObserver): () => void {
     this.observers = [...this.observers, observer];
     this.active = true;
+    this.timed = this.observers.some((o) => o.timed !== false);
     Instrumentation.latest = this;
     return () => {
       this.observers = this.observers.filter((o) => o !== observer);
       this.active = this.observers.length > 0;
+      this.timed = this.observers.some((o) => o.timed !== false);
       if (!this.active && Instrumentation.latest === this) Instrumentation.latest = undefined;
     };
   }
@@ -61,7 +65,7 @@ export class Instrumentation {
   finish(call: ObservedCall, result: CallEnd): void {
     if (call.ended) return;
     call.ended = true;
-    call.durationNs = Bun.nanoseconds() - call.startNs;
+    call.durationNs = this.timed ? Bun.nanoseconds() - call.startNs : 0;
     if (result.error !== undefined) call.fail(result.error);
     const list = this.observers;
     for (let i = list.length - 1; i >= 0; i--) {

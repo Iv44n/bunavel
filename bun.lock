@@ -88,6 +88,7 @@
         "@bunavel/schedule": "workspace:*",
         "@bunavel/sql": "workspace:*",
         "@bunavel/storage": "workspace:*",
+        "@bunavel/telemetry": "workspace:*",
         "@bunavel/testing": "workspace:*",
         "@bunavel/throttler": "workspace:*",
         "@bunavel/typeorm": "workspace:*",
@@ -479,6 +480,20 @@
         "@bunavel/core": "workspace:^",
       },
     },
+    "packages/telemetry": {
+      "name": "@bunavel/telemetry",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@opentelemetry/api": "^1.9.0",
+      },
+      "optionalPeers": [
+        "@opentelemetry/api",
+      ],
+    },
     "packages/testing": {
       "name": "@bunavel/testing",
       "version": "0.0.1",
@@ -649,6 +664,8 @@
     "@bunavel/sql": ["@bunavel/sql@workspace:packages/sql"],
 
     "@bunavel/storage": ["@bunavel/storage@workspace:packages/storage"],
+
+    "@bunavel/telemetry": ["@bunavel/telemetry@workspace:packages/telemetry"],
 
     "@bunavel/testing": ["@bunavel/testing@workspace:packages/testing"],
 

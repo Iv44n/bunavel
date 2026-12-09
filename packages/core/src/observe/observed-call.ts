@@ -33,13 +33,13 @@ setKeepObserved((call, fn) => {
  * log lines written while it runs read it through one AsyncLocalStorage lookup.
  */
 export class ObservedCall {
-  /** Bun.nanoseconds() when it began. */
-  readonly startNs = Bun.nanoseconds();
+  /** Bun.nanoseconds() when it began; 0 when no observer times calls (see CallObserver.timed). */
+  readonly startNs: number;
   readonly kind: CallKind;
   readonly op: CallOp;
   name: string;
   attributes: Attributes;
-  readonly carrier: Carrier | undefined;
+  private _carrier: Carrier | undefined;
   /** The HTTP request served, if this is one (see httpDetails()). */
   readonly request: Request | undefined;
   /** @internal httpDetails()'s cache. */
@@ -48,9 +48,51 @@ export class ObservedCall {
   requestId: string | undefined;
   /** Fields added with `logger.assign()`, copied on write so a parent's stay its own. */
   fields: Readonly<Record<string, unknown>> | undefined;
-  /** Set by a tracer: what log lines carry for correlation. */
-  traceId: string | undefined;
-  spanId: string | undefined;
+  private _traceId: string | undefined;
+  private _spanId: string | undefined;
+  /** The incoming `tracestate`, kept by a tracer that resolved the ids lazily. */
+  traceState: string | undefined;
+  /**
+   * Set by a tracer that defers the ids (a sampled-out call): called once, on first read of
+   * `traceId` or `spanId`, so a call nobody logs or propagates never reads its headers.
+   */
+  traceResolver: ((call: ObservedCall) => void) | undefined;
+
+  /**
+   * Where incoming context is read: the one given, or an HTTP request's headers (made on
+   * first use: most requests never need one).
+   */
+  get carrier(): Carrier | undefined {
+    if (this._carrier === undefined && this.request) {
+      const req = this.request;
+      this._carrier = { get: (key) => req.headers.get(key) };
+    }
+    return this._carrier;
+  }
+
+  /** The trace id log lines carry for correlation (set by a tracer). */
+  get traceId(): string | undefined {
+    if (this.traceResolver) this.resolveTrace();
+    return this._traceId;
+  }
+
+  get spanId(): string | undefined {
+    if (this.traceResolver) this.resolveTrace();
+    return this._spanId;
+  }
+
+  /** Sets the ids a tracer assigned (and drops a pending resolver). */
+  setTrace(traceId: string, spanId: string): void {
+    this.traceResolver = undefined;
+    this._traceId = traceId;
+    this._spanId = spanId;
+  }
+
+  private resolveTrace(): void {
+    const resolve = this.traceResolver!;
+    this.traceResolver = undefined;
+    resolve(this);
+  }
   /** A tracer's own state for this call (its span). */
   span: unknown;
   /** The error it failed with (see fail()). */
@@ -58,6 +100,8 @@ export class ObservedCall {
   /** Response headers an observer wants sent (an echoed request id). */
   responseHeaders: Array<[string, string]> | undefined;
   durationNs = -1;
+  /** Set by setAttribute(): attributes changed after observers' start(). */
+  attributesChanged = false;
   ended = false;
 
   constructor(
@@ -65,11 +109,12 @@ export class ObservedCall {
     start: CallStart,
     readonly parent: ObservedCall | undefined,
   ) {
+    this.startNs = instrumentation.timed ? Bun.nanoseconds() : 0;
     this.kind = start.kind;
     this.op = start.op;
     this.name = start.name;
     this.attributes = start.attributes ?? {};
-    this.carrier = start.carrier;
+    this._carrier = start.carrier;
     this.request = start.request;
     this.requestId = parent?.requestId;
     this.fields = parent?.fields;
@@ -81,6 +126,7 @@ export class ObservedCall {
   }
 
   setAttribute(key: string, value: AttributeValue | undefined): void {
+    this.attributesChanged = true;
     // A value OpenTelemetry can't carry (null, an object) is dropped: see attributeValue().
     this.attributes[key] = attributeValue(value);
   }

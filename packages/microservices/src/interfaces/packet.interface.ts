@@ -11,6 +11,12 @@ export interface ReadPacket<T = unknown> {
    * then waits for more credit (ControlPacket). A server that doesn't know it ignores it.
    */
   credit?: number;
+  /**
+   * Context for the server (trace context, the request id): `traceparent`, `tracestate`,
+   * `x-request-id`. Carried as a packet field by transports that send the packet whole
+   * (servers that don't know it ignore it), as native headers by Kafka.
+   */
+  headers?: Record<string, string>;
 }
 
 /**

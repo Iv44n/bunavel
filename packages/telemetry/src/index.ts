@@ -1,0 +1,37 @@
+export { TelemetryModule } from './telemetry.module';
+export { Telemetry } from './telemetry';
+export { TELEMETRY_OPTIONS } from './telemetry.constants';
+export { trace } from './trace/trace-api';
+export { tracedFetch } from './trace/traced-fetch';
+export { Span } from './decorators/span.decorator';
+export type { Span as TraceSpan } from './trace/span';
+export {
+  alwaysOn,
+  alwaysOff,
+  traceIdRatio,
+  parentBased,
+  samplerFromName,
+  type ParentBasedOptions,
+} from './trace/samplers';
+export { parseTraceparent, formatTraceparent, parseTracestate } from './trace/trace-context';
+export { BatchSpanProcessor, type BatchStats } from './export/batch-span-processor';
+export { OtlpTraceExporter, InMemorySpanExporter } from './export/otlp-trace-exporter';
+export { SpanKind, SpanStatusCode } from './interfaces/span-data.interface';
+export type {
+  SpanData,
+  SpanEvent,
+  SpanLink,
+  SpanAttributes,
+} from './interfaces/span-data.interface';
+export type { SpanContext } from './interfaces/span-context.interface';
+export type { Sampler } from './interfaces/sampler.interface';
+export type { SpanExporter, ExportResult } from './interfaces/span-exporter.interface';
+export type {
+  TelemetryModuleOptions,
+  TelemetryModuleAsyncOptions,
+  TracingOptions,
+  TracingInstrumentation,
+  OtlpOptions,
+  BatchOptions,
+} from './interfaces/telemetry-module-options.interface';
+export type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';

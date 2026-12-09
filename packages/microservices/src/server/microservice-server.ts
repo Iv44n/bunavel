@@ -150,7 +150,7 @@ export class MicroserviceServer implements MessageDispatcher {
       this.logger.warn(`${this.transport.name}: dropped a packet without a pattern`);
       return false;
     }
-    const packet = raw as { pattern: unknown; data?: unknown; id?: unknown };
+    const packet = raw as { pattern: unknown; data?: unknown; id?: unknown; headers?: unknown };
     const id = packet.id;
     if (id !== undefined && !validId(id)) {
       this.logger.warn(`${this.transport.name}: dropped a packet with an invalid id`);
@@ -181,7 +181,7 @@ export class MicroserviceServer implements MessageDispatcher {
       }
       const done = settle && settleAfter(list.length, settle);
       for (const handler of list)
-        runEvent(this.eventEnv, handler, route, packet.data, context, done);
+        runEvent(this.eventEnv, handler, route, packet.data, context, done, packet.headers);
       return true;
     }
     if (!entry?.message) {
@@ -195,6 +195,7 @@ export class MicroserviceServer implements MessageDispatcher {
       settled: settle && settleAfter(1, settle),
       signal,
       flow: stoppable || undefined,
+      headers: packet.headers,
     });
     return true;
   }
@@ -221,7 +222,7 @@ export class MicroserviceServer implements MessageDispatcher {
     const send = replier(handler, ctx, id, reply, signal, openFlow || undefined, this.warn, (v) => {
       verdict = v;
     });
-    const call = beginMessage(this.instrumentation, this.transport.name, route, id, undefined);
+    const call = beginMessage(this.instrumentation, this.transport.name, ctx, opts.headers);
     const go = () => {
       const out = runHandler(handler, ctx);
       (out instanceof Promise ? out.then(send) : send(out))
@@ -234,7 +235,7 @@ export class MicroserviceServer implements MessageDispatcher {
           finishRun(ctx, done, settled && (() => settled(verdict)), this.abandon);
         });
     };
-    if (call) call.run(go);
+    if (call) call.runOn(ctx, go);
     else go();
   }
 

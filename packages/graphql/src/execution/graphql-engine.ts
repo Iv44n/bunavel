@@ -1,3 +1,4 @@
+import { currentObservedCall, observe } from '@bunavel/core/internal';
 import { RequestScope } from '@bunavel/core';
 import { parseSize, type Context } from '@bunavel/http';
 import type { GlobalEnhancers, HeldScopes } from '@bunavel/http/internal';
@@ -103,16 +104,33 @@ export class GraphQLEngine {
       ok: true,
       operation,
       args,
-      run: async (http, runOptions = {}) => {
-        const context = await this.context(http, runOptions.connectionParams);
-        const execArgs = args(context, runOptions.signal ?? http.req.signal);
-        if (operation.operation === 'subscription') {
-          const out = await subscribe(execArgs);
-          if (Symbol.asyncIterator in out) return { kind: 'stream', stream: out, context };
-          return { kind: 'result', result: out, context };
-        }
-        return { kind: 'result', result: await execute(execArgs), context };
-      },
+      // Observed (a span) inside an observed request: `query GetUser`, failed on errors.
+      run: (http, runOptions = {}) =>
+        observe(
+          currentObservedCall()?.instrumentation,
+          () => ({
+            kind: 'internal',
+            op: 'graphql',
+            name: operation.name
+              ? `${operation.operation} ${operation.name.value}`
+              : operation.operation,
+            attributes: {
+              'graphql.operation.type': operation.operation,
+              'graphql.operation.name': operation.name?.value,
+            },
+          }),
+          async (): Promise<Outcome> => {
+            const context = await this.context(http, runOptions.connectionParams);
+            const execArgs = args(context, runOptions.signal ?? http.req.signal);
+            if (operation.operation === 'subscription') {
+              const out = await subscribe(execArgs);
+              if (Symbol.asyncIterator in out) return { kind: 'stream', stream: out, context };
+              return { kind: 'result', result: out, context };
+            }
+            return { kind: 'result', result: await execute(execArgs), context };
+          },
+          (out) => ({ failed: out.kind === 'result' && (out.result.errors?.length ?? 0) > 0 }),
+        ),
     };
   }
 

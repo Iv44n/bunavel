@@ -53,6 +53,19 @@ class MathController {
   ev(data) {
     console.log('EVENT ' + JSON.stringify(data));
   }
+  // The trace context as this server sees it: Kafka record headers, the packet's `headers`
+  // field where the context exposes the raw message (RabbitMQ, MQTT); null when absent,
+  // 'n/a' where the context gives handlers no way to read it (TCP, Redis, NATS bodies).
+  trace(data, ctx) {
+    if (kind === 'kafka') {
+      const h = ctx.getMessage().headers?.traceparent;
+      return h === undefined ? null : String(h);
+    }
+    const raw =
+      kind === 'rmq' ? ctx.getMessage().content : kind === 'mqtt' ? ctx.getPacket().payload : null;
+    if (raw === null) return 'n/a';
+    return JSON.parse(raw.toString()).headers?.traceparent ?? null;
+  }
 }
 const d = (dec, key) =>
   dec(
@@ -74,6 +87,9 @@ Ctx()(MathController.prototype, 'headers', 1);
 d(MessagePattern(P('props')), 'props');
 Payload()(MathController.prototype, 'props', 0);
 Ctx()(MathController.prototype, 'props', 1);
+d(MessagePattern(P('trace')), 'trace');
+Payload()(MathController.prototype, 'trace', 0);
+Ctx()(MathController.prototype, 'trace', 1);
 d(EventPattern(P('ev')), 'ev');
 Controller()(MathController);
 

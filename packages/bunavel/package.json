@@ -49,7 +49,8 @@
     "./webhooks/testing": "./src/webhooks-testing.ts",
     "./workflows": "./src/workflows.ts",
     "./logger": "./src/logger.ts",
-    "./logger/testing": "./src/logger-testing.ts"
+    "./logger/testing": "./src/logger-testing.ts",
+    "./telemetry": "./src/telemetry.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -77,6 +78,7 @@
     "@bunavel/schedule": "workspace:*",
     "@bunavel/sql": "workspace:*",
     "@bunavel/storage": "workspace:*",
+    "@bunavel/telemetry": "workspace:*",
     "@bunavel/testing": "workspace:*",
     "@bunavel/throttler": "workspace:*",
     "@bunavel/typeorm": "workspace:*",

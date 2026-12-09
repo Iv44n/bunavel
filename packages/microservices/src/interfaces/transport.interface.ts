@@ -104,6 +104,8 @@ export interface OutgoingRequest {
   id: string;
   /** Items of a streamed reply the server may send before more credit (iterated replies). */
   credit?: number;
+  /** Trace context and the request id for the server (see ReadPacket.headers). */
+  headers?: Record<string, string>;
 }
 
 /** What a client transport may know of a request besides its packet. */
@@ -115,6 +117,8 @@ export interface SendInfo {
 export interface OutgoingEvent {
   pattern: string;
   data: unknown;
+  /** Trace context and the request id for the server (see ReadPacket.headers). */
+  headers?: Record<string, string>;
 }
 
 /** A client transport, which `ClientProxy` drives. */

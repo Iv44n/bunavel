@@ -8,6 +8,8 @@ import type { CallEnd } from './observed-call.interface';
  * reported once and never breaks the call.
  */
 export interface CallObserver {
+  /** `false`: it never reads a call's start or duration, so calls needn't read the clock. */
+  readonly timed?: boolean;
   start?(call: ObservedCall): void;
   end?(call: ObservedCall, result: CallEnd): void;
   /**

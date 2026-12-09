@@ -1,4 +1,5 @@
 import { RpcConnectionError } from '../../exceptions/client.errors';
+import { connectionError, withContextHeaders } from './kafka-client-helpers';
 import type { KafkaTransportOptions } from '../../interfaces/kafka-options.interface';
 import type { ControlPacket } from '../../interfaces/packet.interface';
 import type { WireOptions } from '../../interfaces/wire-options.interface';
@@ -48,13 +49,6 @@ interface Pending {
   replyTopic: string;
   replyPartition: number;
 }
-
-const connectionError = (what: string, error: unknown) =>
-  error instanceof RpcConnectionError
-    ? error
-    : new RpcConnectionError(`${what}: ${(error as Error)?.message ?? String(error)}`, {
-        cause: error,
-      });
 
 const warn = (message: string) => console.warn(`[bunavel] ${message}`);
 
@@ -135,6 +129,7 @@ export class KafkaClientTransport implements ClientTransport {
     // Serialized first: data JSON can't hold fails the send() at once.
     const record = serializeRecord(packet.data, markOf(this.wire));
     if (packet.credit && this.control) record.headers[CREDIT_HEADER] = String(packet.credit);
+    withContextHeaders(record.headers, packet.headers);
     this.routes.set(packet.id, { handler, replyTopic, replyPartition: -1 });
     this.publishRequest(packet, record, replyTopic).catch((error: unknown) => {
       if (!this.routes.delete(packet.id)) return;
@@ -161,6 +156,7 @@ export class KafkaClientTransport implements ClientTransport {
 
   async emit(packet: OutgoingEvent): Promise<void> {
     const record = serializeRecord(packet.data, markOf(this.wire));
+    withContextHeaders(record.headers, packet.headers);
     // An event's headers can't ask for a reply (they may come from forwarded data).
     delete record.headers[KafkaHeaders.REPLY_TOPIC];
     delete record.headers[KafkaHeaders.REPLY_PARTITION];

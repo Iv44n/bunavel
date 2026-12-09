@@ -10,6 +10,14 @@ import { STREAM_CREDIT_RESEND } from '../microservices.constants';
 import type { ReplySink, RequestHandle } from './reply-stream';
 import { StreamPacing } from './stream-pacing';
 
+/** What a request given up by its consumer (a `for await` left early) ends with. */
+export class RequestAbandoned extends Error {
+  constructor() {
+    super('Request abandoned');
+    this.name = 'RequestAbandoned';
+  }
+}
+
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const hasTimer = (ms: number) => Number.isFinite(ms) && ms > 0 && ms <= MAX_TIMER_MS;
 /** Most ms between two resends of a paced stream's credit while its consumer waits. */
@@ -36,6 +44,8 @@ export interface RequestOptions {
   signal?: AbortSignal;
   /** Items a paced stream may run ahead of its consumer; 0: not paced. */
   credit: number;
+  /** Trace context and the request id, sent with the request. */
+  headers?: Record<string, string>;
 }
 
 /**
@@ -176,6 +186,7 @@ export function startRequest<R>(
   try {
     const request: OutgoingRequest = { pattern: route, data, id };
     if (pacing) request.credit = options.credit;
+    if (options.headers) request.headers = options.headers;
     transport.send(request, handler, hasTimer(timeout) ? { timeout } : {});
   } catch (error) {
     // Data JSON can't hold (a BigInt, a cycle): reject now, and clear the timer.
@@ -184,7 +195,7 @@ export function startRequest<R>(
     fail(error);
   }
   return {
-    abandon: () => abandon(new Error('Request abandoned')),
+    abandon: () => abandon(new RequestAbandoned()),
     pulled: () => {
       waitingSince = 0;
       if (!settled && pacing?.pulled()) arm();

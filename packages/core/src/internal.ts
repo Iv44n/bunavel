@@ -113,6 +113,7 @@ export {
   bindLoggerOption,
   boundToApp,
   frameworkLogger,
+  instrumentationHere,
   instrumentationOf,
 } from './observe/framework-logger';
 export { isSecretKey, redactText } from './observe/redact';

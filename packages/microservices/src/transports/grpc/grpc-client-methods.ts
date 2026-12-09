@@ -1,3 +1,5 @@
+import type { Instrumentation, ObservedCall } from '@bunavel/core/internal';
+import { endingSink } from '../../client/observe-client';
 import { ReplyStream, type ReplySink } from '../../client/reply-stream';
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import type { GrpcMethodDefinition, GrpcMetadata, GrpcServiceClient } from './grpc-package';
@@ -33,6 +35,37 @@ export interface MethodHost {
   client(): GrpcServiceClient;
   /** ms each call may take, unless it passes a deadline; undefined: none. */
   readonly deadline: number | undefined;
+  /** The service's name, for the call's span. */
+  readonly service?: string;
+  /** The app's observability hooks: each call is observed and sends its context. */
+  readonly instrumentation?: () => Instrumentation | undefined;
+  /** A new, empty grpc-js Metadata. */
+  readonly metadata?: () => GrpcMetadata;
+}
+
+/**
+ * Begins a client call for a gRPC method when the app has observers: the call, and the
+ * metadata to send with `traceparent`, `tracestate` and the request id added (a copy of the
+ * caller's own, which is left as it was).
+ */
+function beginGrpcCall(
+  host: MethodHost,
+  key: string,
+  metadata: GrpcMetadata | undefined,
+): { call: ObservedCall; metadata: GrpcMetadata } | undefined {
+  const instrumentation = host.instrumentation?.();
+  if (!instrumentation?.active || !host.metadata) return undefined;
+  const service = host.service ?? '';
+  const call = instrumentation.begin({
+    kind: 'client',
+    op: 'rpc',
+    name: `${service}/${key}`,
+    attributes: { 'rpc.system': 'grpc', 'rpc.service': service, 'rpc.method': key },
+  });
+  if (!call) return undefined;
+  const md = metadata ? metadata.clone() : host.metadata();
+  instrumentation.inject((k, v) => md.set(k, v), call);
+  return { call, metadata: md };
 }
 
 /** grpc-js reads a nil argument as the next one: only what was given is passed. */
@@ -86,8 +119,11 @@ export function clientMethod(
   key: string,
   method: GrpcMethodDefinition,
 ): (input?: unknown, metadata?: GrpcMetadata, options?: GrpcCallOptions) => ReplyStream<unknown> {
-  return (input, metadata, options) =>
-    new ReplyStream<unknown>((sink: ReplySink<unknown>) => {
+  return (input, callerMetadata, options) =>
+    new ReplyStream<unknown>((reader: ReplySink<unknown>) => {
+      const observed = beginGrpcCall(host, key, callerMetadata);
+      const sink = observed ? endingSink(reader, observed.call) : reader;
+      const metadata = observed ? observed.metadata : callerMetadata;
       let done = false;
       const fail = (error: unknown) => {
         if (done) return;
@@ -136,6 +172,11 @@ export function clientMethod(
         if (done) return;
         done = true;
         call.cancel();
+        // The consumer stopped early: not a failure.
+        if (observed) {
+          observed.call.setAttribute('bunavel.reply.abandoned', true);
+          observed.call.end();
+        }
       };
     });
 }
