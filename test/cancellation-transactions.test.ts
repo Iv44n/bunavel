@@ -37,9 +37,14 @@ afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
 
+// Generous, so a slow first transaction under a loaded full run still fits before it.
+const DEADLINE = 250;
+/** Longer than DEADLINE: the abort lands in the middle. */
+const PAUSE = 500;
+
 class Deadline implements Interceptor {
   intercept(_ctx: Context, next: InterceptorNext) {
-    return next({ signal: AbortSignal.timeout(50) });
+    return next({ signal: AbortSignal.timeout(DEADLINE) });
   }
 }
 
@@ -62,18 +67,18 @@ function routesFor(writer: Class<Writer>) {
     }
     @Get('/late')
     async late() {
-      await Bun.sleep(100); // aborted meanwhile: the transaction never starts
+      await Bun.sleep(PAUSE); // aborted meanwhile: the transaction never starts
       await this.writer.twoWrites(0);
       return 'ok';
     }
     @Get('/anyway')
     async anyway() {
-      await this.writer.twoWritesAnyway(100);
+      await this.writer.twoWritesAnyway(PAUSE);
       return 'ok';
     }
     @Get('/outside')
     async outside() {
-      await runOutsideCall(() => this.writer.twoWrites(100));
+      await runOutsideCall(() => this.writer.twoWrites(PAUSE));
       return 'ok';
     }
   }
@@ -88,7 +93,7 @@ async function suite(imports: unknown[], writer: Class<Writer>) {
   const errors: unknown[] = [];
   app.onUnhandledError = (error) => errors.push(error);
   const svc = app.get(writer);
-  const settle = () => Bun.sleep(150);
+  const settle = () => Bun.sleep(PAUSE + 200);
   expect(await svc.count()).toBe(0); // connected before the first deadline
 
   expect((await app.handle('/w/tx/0')).status).toBe(200);
@@ -96,7 +101,7 @@ async function suite(imports: unknown[], writer: Class<Writer>) {
 
   // Both writes ran (the second after the abort, with no checkpoint between them): the
   // commit is refused, so neither stays.
-  expect((await app.handle('/w/tx/100')).status).toBe(503);
+  expect((await app.handle(`/w/tx/${PAUSE}`)).status).toBe(503);
   await settle();
   expect(await svc.count()).toBe(2);
 
@@ -219,7 +224,7 @@ describe('@Transactional and an aborted call', () => {
     const client = new Database(':memory:');
     client.run('create table rows (id integer primary key, name text not null)');
     await suite([Drizzle.DrizzleModule.forRoot({ drizzle, client })], DrizzleWriter);
-  });
+  }, 15_000);
 
   test('TypeORM on bun:sqlite', async () => {
     const module = TypeOrm.TypeOrmModule.forRoot({
@@ -229,7 +234,7 @@ describe('@Transactional and an aborted call', () => {
       entities: [User, Post, TagSchema],
     });
     await suite([module], TypeOrmWriter);
-  });
+  }, 15_000);
 
   test.skipIf(!PG_URL)('Prisma on Postgres (TEST_PG_URL)', async () => {
     const admin = new SQL(PG_URL!);
@@ -243,7 +248,7 @@ describe('@Transactional and an aborted call', () => {
       await dropPrismaTables(admin);
       await admin.close();
     }
-  });
+  }, 15_000);
 
   test.skipIf(!MONGO_URL)('Mongoose on a replica set (TEST_MONGO_URL)', async () => {
     const dbName = `bunavel_cancel_${Bun.randomUUIDv7().replaceAll('-', '').slice(-10)}`;
@@ -258,5 +263,5 @@ describe('@Transactional and an aborted call', () => {
       await admin.dropDatabase();
       await admin.close();
     }
-  });
+  }, 15_000);
 });

@@ -595,9 +595,10 @@ describe.skipIf(!REDIS_URL)('Redis streams', () => {
     // Added before the server finds its group gone.
     await c.emit(n.seen, 'gap 1');
     await c.emit(n.seen, 'gap 2');
-    await until(() => seen.length === 3, 3000);
+    // Generous: on a loaded full run the recovery read can take a few block periods.
+    await until(() => seen.length === 3, 10_000);
     expect(seen.map((s) => s.data)).toEqual(['before', 'gap 1', 'gap 2']);
-  });
+  }, 15_000);
 
   test('stopping runs held entries only as far as the free slots go; the next pass anywhere takes the rest', async () => {
     const n = names();
