@@ -58,7 +58,7 @@ export class BunavelMqttClient extends MqttClientBase implements MqttClient {
     const bad = propertiesError(properties);
     if (bad) return (cb(bad), this);
     // An unsubscribe() before the SUBACK wins: the topic isn't recorded then.
-    const since = this.subs.clock;
+    const since = this.subs.started();
     this.session.submit({
       kind: 'subscribe',
       subs,
@@ -74,6 +74,7 @@ export class BunavelMqttClient extends MqttClientBase implements MqttClient {
             ),
             properties,
           );
+        this.subs.settled();
         callSafely(() => cb(error, granted));
       },
     });

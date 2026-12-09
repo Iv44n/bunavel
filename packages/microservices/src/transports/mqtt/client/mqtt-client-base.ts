@@ -1,7 +1,8 @@
 import { OutBuffer } from './mqtt-buffer';
 import { resolveOptions, writeConnectOf, type ResolvedMqttOptions } from './mqtt-client-options';
 import { MqttReasonError, reasonOf } from './mqtt-constants';
-import { MqttConnection, type ConnectionOwner } from './mqtt-connection';
+import { MqttConnection } from './mqtt-connection';
+import type { ConnectionOwner } from './mqtt-connection-owner';
 import { MqttEmitter } from './mqtt-emitter';
 import { MqttInbound } from './mqtt-inbound';
 import type { ConnackPacket, IncomingPacket } from './mqtt-packets';

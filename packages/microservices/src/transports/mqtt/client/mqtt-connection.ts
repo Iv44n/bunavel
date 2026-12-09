@@ -4,17 +4,11 @@ import { MqttProtocolError } from './mqtt-constants';
 import { PacketReader } from './mqtt-decoder';
 import { writeDisconnect, writePingreq } from './mqtt-encoder';
 import type { MqttProperties } from './mqtt-properties';
+import type { ConnectionOwner } from './mqtt-connection-owner';
+import { closeReason, protocolFailure, untilPing } from './mqtt-connection-helpers';
 import { decodePacket, type IncomingPacket } from './mqtt-packets';
 import type { MqttTarget } from './mqtt-target';
 import { CLOSE_FLUSH_TIMEOUT } from '../../../microservices.constants';
-
-/** What a connection reports to its client. */
-export interface ConnectionOwner {
-  /** Packets read from one chunk, in order. */
-  onPackets(conn: MqttConnection, packets: IncomingPacket[]): void;
-  /** The socket closed (or never opened): once per connection, with why when known. */
-  onClose(conn: MqttConnection, error: (Error & { code?: string | number }) | undefined): void;
-}
 
 /** A buffer over this size is given back once the socket took everything in it. */
 const KEEP_BUFFER = 1024 * 1024;
@@ -199,11 +193,16 @@ export class MqttConnection {
       if (this.pingSentAt > 0) {
         const waited = now - this.pingSentAt;
         if (waited >= timeout) return onTimeout();
-        // Still waiting for a PINGRESP, past the interval: ping again, or the broker drops us;
-        // once an interval at most, and not while the socket still holds the last one.
+        // Waiting for a PINGRESP past the interval: ping again (at most once an interval, not
+        // while the socket still holds the last), or the broker drops us.
         if (!this.blocked && now - this.lastWrite >= every && now - this.lastPing >= every)
           this.ping();
-        next = Math.min(timeout - waited, every - (Date.now() - this.lastPing));
+        const t = Date.now(); // not pinged (blocked, written lately): next when one could go
+        const sincePing = t - this.lastPing;
+        next = Math.min(
+          timeout - waited,
+          untilPing(every, sincePing, t - this.lastWrite, this.blocked),
+        );
       } else if (now - this.lastWrite >= every) {
         this.ping();
         this.pingSentAt = now;
@@ -268,10 +267,7 @@ export class MqttConnection {
         writeDisconnect(this.out, true, error.reasonCode);
         this.flush();
       }
-      // With a code, so the client reports it as an `error`.
-      this.failure ??= Object.assign(new Error(`MQTT: protocol error: ${error.message}`), {
-        code: 'ERR_MQTT_PROTOCOL',
-      });
+      this.failure ??= protocolFailure(error.message);
       return this.terminate(`protocol error: ${error.message}`);
     }
     if (packets.length > 0) this.owner.onPackets(this, packets);
@@ -285,14 +281,7 @@ export class MqttConnection {
     clearTimeout(this.endTimer);
     const unsent = this.waiters;
     this.waiters = [];
-    const why =
-      this.failure ??
-      (error && (error.code || !this.reason)
-        ? error
-        : this.reason
-          ? new Error(this.reason, { cause: error })
-          : undefined);
-    this.owner.onClose(this, why);
+    this.owner.onClose(this, this.failure ?? closeReason(error, this.reason));
     const lost = new Error('Connection closed');
     for (const w of unsent) w.fn(lost);
   }

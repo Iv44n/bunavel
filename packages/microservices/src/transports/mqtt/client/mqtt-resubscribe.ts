@@ -17,8 +17,24 @@ export class Resubscriptions {
 
   /** Bumped by each remove(): a SUBSCRIBE remembers it, to tell an unsubscribe since. */
   clock = 0;
-  /** When each topic was last removed (by the clock). */
+  /** When each topic was last removed (by the clock), while a SUBSCRIBE is waiting. */
   private readonly removedAt = new Map<string, number>();
+  /** SUBSCRIBEs sent and not yet answered: removals matter only to them. */
+  private waiting = 0;
+
+  /** A SUBSCRIBE goes out: the clock now, to pass to settled(). */
+  started(): number {
+    this.waiting++;
+    return this.clock;
+  }
+
+  /** A SUBSCRIBE was answered (or failed): with none waiting, no removal matters any more. */
+  settled(): void {
+    if (--this.waiting <= 0) {
+      this.waiting = 0;
+      this.removedAt.clear();
+    }
+  }
 
   add(subs: readonly SubscriptionFields[], properties: MqttProperties | undefined): void {
     for (const sub of subs) this.topics.set(sub.topic, { sub, properties });
@@ -28,7 +44,7 @@ export class Resubscriptions {
     this.clock++;
     for (const topic of topics) {
       this.topics.delete(topic);
-      this.removedAt.set(topic, this.clock);
+      if (this.waiting > 0) this.removedAt.set(topic, this.clock);
     }
   }
 
