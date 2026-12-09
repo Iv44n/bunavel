@@ -202,7 +202,7 @@ async function runBunavelClient(
 
 /**
  * The wires a bunavel server answers a reference client on, where it can tell the formats
- * apart (TCP, NATS, RabbitMQ): 'nest', and the native wire with JSON or a codec of its own (the
+ * apart (TCP, NATS, RabbitMQ, Kafka): 'nest', and the native wire with JSON or a codec of its own (the
  * reference client's unmarked requests are read, and answered, as JSON).
  */
 const serverWires: Array<{ wire: 'nest' | 'native'; codec?: TextCodec }> = [
@@ -462,23 +462,25 @@ describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(
       missing,
     });
 
-    test('a reference client calls a bunavel server', async () => {
-      const { ns, P } = await namespace();
-      const app = await Bunavel.createMicroservice(kafkaMirror(P), {
-        transport: Transport.KAFKA,
-        wire: 'nest',
-        options: kafkaOptions(),
-      });
-      app.logger = captureLogs().logger;
-      cleanup.push(() => app.close());
-      await app.listen();
-      events.length = 0;
-      expect(await runNestClient('kafka', KAFKA_BROKERS!, ns)).toEqual(
-        kafkaExpected({ err: { message: 'Timeout has occurred', name: 'TimeoutError' } }),
-      );
-      await until(() => events.length === 1, 10000);
-      expect(events).toEqual([{ hello: 'world' }]);
-    }, 90000);
+    // Its unmarked records are read, and answered, the 'nest' way by a native server too.
+    for (const wire of serverWires)
+      test(`a reference client calls a bunavel server (${describeWire(wire)})`, async () => {
+        const { ns, P } = await namespace();
+        const app = await Bunavel.createMicroservice(kafkaMirror(P), {
+          transport: Transport.KAFKA,
+          ...wire,
+          options: kafkaOptions(),
+        });
+        app.logger = captureLogs().logger;
+        cleanup.push(() => app.close());
+        await app.listen();
+        events.length = 0;
+        expect(await runNestClient('kafka', KAFKA_BROKERS!, ns)).toEqual(
+          kafkaExpected({ err: { message: 'Timeout has occurred', name: 'TimeoutError' } }),
+        );
+        await until(() => events.length === 1, 10000);
+        expect(events).toEqual([{ hello: 'world' }]);
+      }, 90000);
 
     test('a bunavel client calls a reference server', async () => {
       const { ns, P } = await namespace();

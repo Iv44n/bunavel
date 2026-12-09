@@ -6,6 +6,7 @@ import type { ServerLogger } from '../../server/microservice-server';
 import { ReplyClosedError, ReplySerializationError } from '../../server/reply-errors';
 import { KAFKA_TOPIC_NAME, KafkaHeaders } from './kafka.constants';
 import { deadLetterRecord, describeError } from './kafka-dead-letter';
+import type { Codec } from '../../interfaces/codec.interface';
 import type { KafkaParser } from './kafka-parser';
 import type { PlatformaticConsumer, PlatformaticProducer } from './kafka-package';
 import { retryDelay, type Delivery, type RecordOutcome } from './kafka-partitions';
@@ -60,7 +61,7 @@ export class KafkaRecordHandler {
       logger.error(`KAFKA: record skipped (${where(delivery)}): ${(error as Error).message}`);
       return this.done(delivery, true);
     }
-    const { message: record, raw } = parsed;
+    const { message: record, raw, reading } = parsed;
     const topic = message.topic;
     const correlationId = record.headers[KafkaHeaders.CORRELATION_ID] as string | null | undefined;
     const replyTopic = record.headers[KafkaHeaders.REPLY_TOPIC] as string | null | undefined;
@@ -77,8 +78,10 @@ export class KafkaRecordHandler {
         raw,
         () => this.deps.commit(delivery),
       );
+    // Answered as it was read: a request of the 'nest' wire in its format.
+    const codec = reading.kind === 'native' ? reading.codec : undefined;
     const send = (packet: WritePacket) =>
-      this.publish(packet, replyTopic!, correlationId!, replyPartition);
+      this.publish(packet, replyTopic!, correlationId!, replyPartition, codec);
     let replied = false;
     let heldBack: WritePacket | undefined;
     let replyFailed = false;
@@ -189,12 +192,13 @@ export class KafkaRecordHandler {
     replyTopic: string,
     correlationId: string,
     replyPartition: string | null,
+    codec: Codec | undefined,
   ): Promise<unknown> {
     const producer = this.deps.producer();
     if (!producer) return Promise.reject(new ReplyClosedError());
     let message;
     try {
-      message = toProduced(replyTopic, replyRecord(packet, correlationId, replyPartition));
+      message = toProduced(replyTopic, replyRecord(packet, correlationId, replyPartition, codec));
     } catch (error) {
       return Promise.reject(new ReplySerializationError(error));
     }

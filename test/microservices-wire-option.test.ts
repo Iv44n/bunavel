@@ -6,7 +6,6 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { Bunavel } from 'bunavel';
 import {
   createClient,
-  jsonCodec,
   KafkaClientTransport,
   KafkaServerTransport,
   RedisClientTransport,
@@ -58,7 +57,7 @@ describe('the wire option', () => {
       client({ transport, wire: 'native', codec: binaryCodec } as ClientOptions);
   });
 
-  test('Redis refuses a binary codec, Kafka any codec but JSON', async () => {
+  test('Redis refuses a binary codec', async () => {
     for (const transport of ['REDIS'] as const) {
       const message = `${transport}: the codec "test-bytes" is binary, and ${transport} carries text`;
       expect(() => client({ transport, wire: 'native', codec: binaryCodec } as never)).toThrow(
@@ -68,10 +67,8 @@ describe('the wire option', () => {
         server({ transport, wire: 'native', codec: binaryCodec } as never),
       ).rejects.toThrow(message);
     }
-    expect(() => client({ transport: 'KAFKA', wire: 'native', codec } as never)).toThrow(
-      "KAFKA: codecs other than JSON aren't supported on KAFKA yet",
-    );
-    client({ transport: Transport.KAFKA, wire: 'native', codec: jsonCodec });
+    // Kafka encodes record values with any codec.
+    client({ transport: Transport.KAFKA, wire: 'native', codec: binaryCodec });
   });
 
   test('a transport built by hand refuses a codec it cannot carry', () => {
@@ -87,9 +84,8 @@ describe('the wire option', () => {
     expect(() => new RedisServerTransport({}, logger, undefined, binary)).toThrow(
       `REDIS: the codec`,
     );
-    const kafka = "KAFKA: codecs other than JSON aren't supported on KAFKA yet";
-    expect(() => new KafkaClientTransport({}, { wire: 'native', codec })).toThrow(kafka);
-    expect(() => new KafkaServerTransport({}, logger, { wire: 'native', codec })).toThrow(kafka);
+    expect(() => new KafkaClientTransport({}, binary)).not.toThrow();
+    expect(() => new KafkaServerTransport({}, logger, binary)).not.toThrow();
   });
 
   test('an unknown wire is refused when the server or client is built', async () => {

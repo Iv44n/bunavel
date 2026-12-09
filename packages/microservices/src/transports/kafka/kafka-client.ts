@@ -28,8 +28,8 @@ import {
   type PlatformaticMessage,
   type PlatformaticProducer,
 } from './kafka-package';
-import { jsonOnly } from '../../wire/codec-io';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
+import { markOf } from './kafka-marker';
 import { KafkaParser, rawHeaders } from './kafka-parser';
 import { KafkaReplyConsumer } from './kafka-reply-consumer';
 import {
@@ -84,8 +84,8 @@ export class KafkaClientTransport implements ClientTransport {
     private readonly options: KafkaTransportOptions = {},
     wire: WireOptions = {},
   ) {
-    this.wire = jsonOnly(resolveWire(wire, 'KAFKA'), 'KAFKA');
-    this.parser = new KafkaParser(options.parser);
+    this.wire = resolveWire(wire, 'KAFKA');
+    this.parser = new KafkaParser(options.parser, this.wire);
     warnUnsupported(options, warn);
     for (const pattern of options.subscribeToResponseOf ?? []) this.subscribeToResponseOf(pattern);
   }
@@ -123,7 +123,7 @@ export class KafkaClientTransport implements ClientTransport {
     }
     const replyTopic = packet.pattern + KAFKA_REPLY_SUFFIX;
     // Serialized first: data JSON can't hold fails the send() at once.
-    const record = serializeRecord(packet.data);
+    const record = serializeRecord(packet.data, markOf(this.wire));
     this.routes.set(packet.id, { handler, replyTopic, replyPartition: -1 });
     this.publishRequest(packet, record, replyTopic).catch((error: unknown) => {
       if (!this.routes.delete(packet.id)) return;
@@ -140,7 +140,7 @@ export class KafkaClientTransport implements ClientTransport {
   }
 
   async emit(packet: OutgoingEvent): Promise<void> {
-    const record = serializeRecord(packet.data);
+    const record = serializeRecord(packet.data, markOf(this.wire));
     // An event's headers can't ask for a reply (they may come from forwarded data).
     delete record.headers[KafkaHeaders.REPLY_TOPIC];
     delete record.headers[KafkaHeaders.REPLY_PARTITION];

@@ -23,7 +23,6 @@ import {
   type PlatformaticConsumer,
   type PlatformaticProducer,
 } from './kafka-package';
-import { jsonOnly } from '../../wire/codec-io';
 import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { KafkaParser } from './kafka-parser';
 import { commitRecord } from './kafka-commit';
@@ -83,7 +82,7 @@ export class KafkaServerTransport implements ServerTransport {
     private readonly logger: ServerLogger,
     wire: WireOptions = {},
   ) {
-    this.wire = jsonOnly(resolveWire(wire, 'KAFKA'), 'KAFKA');
+    this.wire = resolveWire(wire, 'KAFKA');
   }
 
   /** Whether the consumer and producer are connected to a broker now. */
@@ -121,7 +120,7 @@ export class KafkaServerTransport implements ServerTransport {
     }));
     const records = new KafkaRecordHandler({
       dispatcher,
-      parser: new KafkaParser(o.parser),
+      parser: new KafkaParser(o.parser, this.wire),
       logger: this.logger,
       routes: new Set(routes),
       autoCommit: o.run?.autoCommit ?? true,

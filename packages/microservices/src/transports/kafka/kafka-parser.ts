@@ -1,4 +1,9 @@
 import type { KafkaParserConfig } from '../../interfaces/kafka-options.interface';
+import { codecLabel, decodeBytes } from '../../wire/codec-io';
+import { jsonCodec } from '../../wire/json-codec';
+import type { ResolvedWire } from '../../wire/resolve-wire';
+import type { Readable } from '../../wire/wire-marker';
+import { kafkaReading } from './kafka-marker';
 import { KAFKA_DEFAULT_MAX_MESSAGE_SIZE, KafkaHeaders } from './kafka.constants';
 import type { PlatformaticMessage } from './kafka-package';
 
@@ -53,25 +58,37 @@ export function rawHeaders(message: PlatformaticMessage): Record<string, RawHead
 /**
  * Decodes records: a value (and key, and each header) that reads as a JSON object or array
  * is parsed, other text stays a string, and a value starting with a zero byte (a schema
- * registry payload) stays a Buffer. `keepBinary` leaves the value as it came.
+ * registry payload) stays a Buffer. `keepBinary` leaves the value as it came. On the native
+ * wire a marked record's value is decoded with the codec instead, exactly; an unmarked one is
+ * read as above.
  */
 export class KafkaParser {
   private readonly keepBinary: boolean;
   private readonly maxMessageSize: number;
 
-  constructor(config: KafkaParserConfig = {}) {
+  constructor(
+    config: KafkaParserConfig = {},
+    private readonly wire: ResolvedWire = { wire: 'nest', codec: jsonCodec },
+  ) {
     this.keepBinary = config.keepBinary ?? false;
     const max = config.maxMessageSize;
     this.maxMessageSize =
       max === undefined || max === null || Number.isNaN(max) ? KAFKA_DEFAULT_MAX_MESSAGE_SIZE : max;
   }
 
-  /** Throws KafkaMessageTooLargeError for a record past `maxMessageSize`. */
+  /**
+   * Throws KafkaMessageTooLargeError for a record past `maxMessageSize`, and an Error for one
+   * this side can't read (another wire version or codec, or a value the codec can't decode).
+   */
   parse(message: PlatformaticMessage): {
     message: KafkaMessage;
     raw: Record<string, RawHeaderValue>;
+    /** How it was read: answered the same way. */
+    reading: Readable;
   } {
     const raw = rawHeaders(message);
+    const reading = kafkaReading(this.wire, raw);
+    if (reading.kind === 'refused') throw new Error(reading.reason);
     const size = this.sizeOf(message, raw);
     if (size > this.maxMessageSize) throw new KafkaMessageTooLargeError(size);
     const headers: Record<string, unknown> = {};
@@ -83,9 +100,15 @@ export class KafkaParser {
           : decode(value);
     return {
       raw,
+      reading,
       message: {
         key: message.key === undefined ? null : decode(message.key),
-        value: this.keepBinary ? (message.value ?? null) : decode(message.value ?? null),
+        value:
+          reading.kind === 'native'
+            ? decodeValue(reading, message.value ?? null)
+            : this.keepBinary
+              ? (message.value ?? null)
+              : decode(message.value ?? null),
         headers,
         offset: message.offset.toString(),
         timestamp: message.timestamp.toString(),
@@ -103,6 +126,16 @@ export class KafkaParser {
       for (const item of Array.isArray(value) ? value : [value]) size += item?.length ?? 0;
     }
     return size;
+  }
+}
+
+/** A native record's value, decoded with its codec (a null value is null). */
+function decodeValue({ codec }: Readable, value: Buffer | null): unknown {
+  if (value === null) return null;
+  try {
+    return decodeBytes(codec, value);
+  } catch (cause) {
+    throw new Error(`KAFKA: a value that is not ${codecLabel(codec)}`, { cause });
   }
 }
 

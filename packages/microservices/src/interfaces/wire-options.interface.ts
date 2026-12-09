@@ -18,7 +18,7 @@ export interface WireOptions<C extends Codec = Codec> {
   wire?: Wire;
   /**
    * How messages are encoded, with `wire: 'native'` only. Default `jsonCodec`. Redis carries
-   * text, so it refuses a binary codec; Kafka takes JSON only for now.
+   * text, so it refuses a binary codec.
    */
   codec?: C;
 }

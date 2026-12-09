@@ -7,7 +7,6 @@ import { Bunavel, Module } from 'bunavel';
 import {
   ClientsModule,
   createClient,
-  jsonCodec,
   Transport,
   WireOptionsError,
   type ClientOptions,
@@ -36,9 +35,6 @@ describe('the wire options as an app starts', () => {
       ).rejects.toThrow(
         `${transport}: the codec "test-bytes" is binary, and ${transport} carries text`,
       );
-    await expect(
-      server({ transport: Transport.KAFKA, wire: 'native', codec, options: {} }),
-    ).rejects.toThrow("KAFKA: codecs other than JSON aren't supported on KAFKA yet");
     expect(hooks.init).toBe(0);
   });
 
@@ -49,7 +45,7 @@ describe('the wire options as an app starts', () => {
       NATS: binaryCodec,
       RMQ: binaryCodec,
       MQTT: binaryCodec,
-      KAFKA: jsonCodec,
+      KAFKA: binaryCodec,
     };
     for (const [transport, c] of Object.entries(codecs)) {
       const options = { transport, wire: 'native', codec: c, options: {} };

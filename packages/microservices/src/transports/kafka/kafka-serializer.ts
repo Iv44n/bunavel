@@ -1,4 +1,6 @@
+import type { Codec } from '../../interfaces/codec.interface';
 import type { WritePacket } from '../../interfaces/packet.interface';
+import { encodeValue, markerHeaders } from './kafka-marker';
 import { KafkaHeaders } from './kafka.constants';
 import type { KafkaMessage } from './kafka-parser';
 import type { ProducedMessage } from './kafka-package';
@@ -27,11 +29,12 @@ const isPlainObject = (v: unknown): boolean => {
 /**
  * Data that looks like a record (`{ key?, value?, headers?,
  * partition?, timestamp? }` with a key or a value, and nothing else) is sent as that record,
- * anything else as a record's value. Objects and arrays are sent as JSON; numbers, booleans
- * and other values as their `toString()` (so `42` arrives as `"42"`); undefined
- * as null.
+ * anything else as a record's value. On the 'nest' wire objects and arrays are sent as JSON;
+ * numbers, booleans and other values as their `toString()` (so `42` arrives as `"42"`);
+ * undefined as null. With `codec` (the native wire) the value is the codec's encoding, read
+ * back exactly as it was, and the record carries the native marker.
  */
-export function serializeRecord(data: unknown): OutgoingRecord {
+export function serializeRecord(data: unknown, codec?: Codec): OutgoingRecord {
   const isRecord =
     isObject(data) &&
     ('key' in data || 'value' in data) &&
@@ -47,7 +50,9 @@ export function serializeRecord(data: unknown): OutgoingRecord {
     throw new Error(
       `The number of Kafka header values (${values}) exceeds the maximum allowed (${MAX_HEADER_VALUES})`,
     );
-  const out: OutgoingRecord = { ...record, headers: { ...headers }, value: encode(record.value) };
+  const value = codec ? encodeValue(codec, record.value) : encode(record.value);
+  const marker = codec ? markerHeaders(codec) : undefined;
+  const out: OutgoingRecord = { ...record, headers: { ...headers, ...marker }, value };
   if (record.key !== null && record.key !== undefined) out.key = encode(record.key);
   return out;
 }
@@ -121,8 +126,10 @@ export function replyRecord(
   packet: WritePacket,
   correlationId: string,
   replyPartition: string | null,
+  /** The native wire's codec, when the request came on it. */
+  codec?: Codec,
 ): OutgoingRecord {
-  const record = serializeRecord(packet.response);
+  const record = serializeRecord(packet.response, codec);
   // Copied from a request (an echo), a reply topic would make the reply read as a request.
   delete record.headers[KafkaHeaders.REPLY_TOPIC];
   delete record.headers[KafkaHeaders.REPLY_PARTITION];

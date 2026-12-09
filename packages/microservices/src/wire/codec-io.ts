@@ -21,22 +21,11 @@ export function textCodec({ codec }: ResolvedWire, owner: string): TextCodec {
 }
 
 /**
- * The wire of a transport whose messages are not one encoded envelope (Kafka: the data in the
- * value, the rest in headers), which takes no codec but JSON for now.
- */
-export function jsonOnly(wire: ResolvedWire, owner: string): ResolvedWire {
-  if (wire.codec !== jsonCodec)
-    throw new WireOptionsError(`${owner}: codecs other than JSON aren't supported on ${owner} yet`);
-  return wire;
-}
-
-/**
  * Refuses, when a server or client is built, a codec its transport can't carry: a binary one
- * on Redis, any but JSON on Kafka.
+ * on Redis.
  */
 export function checkCarrier(wire: ResolvedWire, transport: string): ResolvedWire {
   if (transport === 'REDIS') textCodec(wire, transport);
-  else if (transport === 'KAFKA') jsonOnly(wire, transport);
   return wire;
 }
 
