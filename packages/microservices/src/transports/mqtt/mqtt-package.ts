@@ -1,7 +1,7 @@
 /*
- * A transport connects on `mqtt` (client: 'mqtt.js', the default), an optional peer loaded
- * with import() the first time a server or client connects on it, or on bunavel's own MQTT
- * client (client: 'bunavel'), which needs no package. The shapes below are what the transport
+ * A transport connects on bunavel's own MQTT client (client: 'bunavel', the default), which
+ * needs no package, or on `mqtt` (client: 'mqtt.js'), an optional peer loaded with import()
+ * the first time a server or client connects on it. The shapes below are what the transport
  * uses of an MQTT client: both clients have them. This package typechecks without `mqtt`
  * installed.
  */
@@ -14,6 +14,7 @@ import type {
 import { RpcConnectionError } from '../../exceptions/client.errors';
 import { CLOSE_FLUSH_TIMEOUT, MQTT_DEFAULT_URL } from '../../microservices.constants';
 import { BunavelMqttClient } from './client/bunavel-mqtt-client';
+import { withSessionExpiry } from './mqtt-session-expiry';
 
 /** A PUBLISH packet as `mqtt` hands it to a `message` listener. */
 export interface MqttPacket {
@@ -103,9 +104,9 @@ export function loadMqtt(): Promise<MqttPackage> {
   }));
 }
 
-/** The MQTT client a transport uses: `options.client`, else MQTT_CLIENT, else `'mqtt.js'`. */
+/** The MQTT client a transport uses: `options.client`, else MQTT_CLIENT, else `'bunavel'`. */
 export function clientKind(options: MqttTransportOptions): MqttClientKind {
-  const kind = options.client ?? process.env.MQTT_CLIENT ?? 'mqtt.js';
+  const kind = options.client ?? process.env.MQTT_CLIENT ?? 'bunavel';
   if (kind !== 'bunavel' && kind !== 'mqtt.js')
     throw new Error(`MQTT: client "${kind}" (expected 'bunavel' or 'mqtt.js')`);
   return kind;
@@ -113,8 +114,8 @@ export function clientKind(options: MqttTransportOptions): MqttClientKind {
 
 /**
  * Starts connecting, with the options as `mqtt` takes them, minus the transport's own: on
- * `mqtt` (`client: 'mqtt.js'`, the default), or on bunavel's own client (`client: 'bunavel'`),
- * which takes the same options.
+ * bunavel's own client (`client: 'bunavel'`, the default), which takes the same options, or on
+ * `mqtt` (`client: 'mqtt.js'`).
  */
 export async function openMqtt(
   options: MqttTransportOptions,
@@ -132,7 +133,7 @@ export async function openMqtt(
     ...connectOptions
   } = options;
   const given = url ?? process.env.MQTT_URL;
-  const merged = { ...defaults, ...connectOptions };
+  const merged = withSessionExpiry({ ...defaults, ...connectOptions });
   // No URL: bunavel's client reads `protocol`, `host` and `port`, else mqtt://localhost:1883.
   // It connects once firstConnect() has its listeners on (manualConnect), so a connect that
   // fails at once (bad TLS material) is seen.

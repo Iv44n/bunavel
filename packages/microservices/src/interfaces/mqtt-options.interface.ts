@@ -48,10 +48,10 @@ export type MqttClientKind = 'bunavel' | 'mqtt.js';
 
 export interface MqttTransportOptions {
   /**
-   * The MQTT client: `'mqtt.js'` (the `mqtt` package: `bun add mqtt`; it also speaks `ws://`
-   * and `wss://` and MQTT 5 AUTH) or `'bunavel'` (bunavel's own, on Bun.connect: MQTT 3.1.1
-   * and 5 over TCP and TLS, no package needed; it refuses WebSockets and MQTT 5 enhanced
-   * authentication). Default: MQTT_CLIENT, else `'mqtt.js'`.
+   * The MQTT client: `'bunavel'` (bunavel's own, on Bun.connect: MQTT 3.1.1 and 5 over TCP and
+   * TLS, no package needed; it refuses WebSockets and MQTT 5 enhanced authentication) or
+   * `'mqtt.js'` (the `mqtt` package: `bun add mqtt`), for `ws://` and `wss://` URLs and MQTT 5
+   * AUTH. Default: MQTT_CLIENT, else `'bunavel'`.
    */
   client?: MqttClientKind;
   /**
@@ -86,8 +86,7 @@ export interface MqttTransportOptions {
   maxConnectionAttempts?: number;
   /**
    * 4 (MQTT 3.1.1), 3 (3.1), or 5 (MQTT 5: user properties and the other properties). Default:
-   * 4, except on the native wire with a codec other than JSON: 5, whose content type tells a
-   * codec mismatch apart at once.
+   * 5 on the native wire, whatever the codec; 4 on the 'nest' wire.
    */
   protocolVersion?: 3 | 4 | 5;
   /** Default: a random id (`bunavel_...` on bunavel's client, `mqttjs_...` on mqtt.js). */

@@ -1,6 +1,6 @@
 /**
  * MQTT on the native wire (TEST_MQTT_URL): each client's replies on a topic of its own, over
- * MQTT 5 and 3.1.1 (the default with JSON); clients of the 'nest' wire still answered on
+ * MQTT 5 (the default) and 3.1.1; clients of the 'nest' wire still answered on
  * `<topic>/reply`; a codec mismatch told at once (by MQTT 5 properties, or JSON's envelope);
  * reply topics a server won't use.
  */
@@ -74,7 +74,7 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
 
   // The protocol-version preload (test/fixtures/mqtt-protocol-version.ts) changes the defaults.
   test.skipIf(Boolean(process.env.MQTT_PROTOCOL_VERSION))(
-    "by default MQTT 3.1.1 with JSON and on the 'nest' wire, MQTT 5 with another codec",
+    "MQTT 5 by default on the native wire, whatever the codec; 3.1.1 on the 'nest' wire",
     async () => {
       const versionOf = async (options: object, wire: object) => {
         const c = new MqttClientTransport({ url: MQTT_URL, ...options }, wire);
@@ -83,16 +83,16 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
         return { version: c.unwrap().options.protocolVersion, raw: c.unwrap() };
       };
       const json = await versionOf({}, { wire: 'native' });
-      expect(json.version).toBe(4);
+      expect(json.version).toBe(5);
       expect((await versionOf({}, { wire: 'native', codec: tagged })).version).toBe(5);
       expect((await versionOf({}, { wire: 'nest' })).version).toBe(4);
       // An explicit version wins.
-      expect((await versionOf({ protocolVersion: 5 }, { wire: 'native' })).version).toBe(5);
-      // On mqtt.js unless told (MQTT_CLIENT or client).
-      if (!process.env.MQTT_CLIENT) expect(json.raw).not.toBeInstanceOf(BunavelMqttClient);
-      const own = await versionOf({ client: 'bunavel' }, { wire: 'native' });
-      expect(own.raw).toBeInstanceOf(BunavelMqttClient);
-      expect(own.version).toBe(4);
+      expect((await versionOf({ protocolVersion: 4 }, { wire: 'native' })).version).toBe(4);
+      // On bunavel's client unless told (MQTT_CLIENT or client).
+      if (!process.env.MQTT_CLIENT) expect(json.raw).toBeInstanceOf(BunavelMqttClient);
+      const mqttJs = await versionOf({ client: 'mqtt.js' }, { wire: 'native' });
+      expect(mqttJs.raw).not.toBeInstanceOf(BunavelMqttClient);
+      expect(mqttJs.version).toBe(5);
     },
   );
 

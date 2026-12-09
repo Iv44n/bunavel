@@ -1,7 +1,7 @@
 /**
  * Preload: the MQTT servers and clients connect with MQTT_PROTOCOL_VERSION unless told a
- * version, so the suites run over the versions the defaults don't pick: with 4, those with
- * another codec than JSON (MQTT 5 by default) over MQTT 3.1.1; with 5, the rest over MQTT 5.
+ * version, so the suites run over the version the defaults don't pick: with 4, the native
+ * wire's (MQTT 5 by default) over MQTT 3.1.1; with 5, the 'nest' wire's (3.1.1) over MQTT 5.
  *
  *   MQTT_PROTOCOL_VERSION=4 bun test --preload ./test/fixtures/mqtt-protocol-version.ts test/microservices-mqtt
  */
