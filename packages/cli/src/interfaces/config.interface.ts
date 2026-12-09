@@ -34,12 +34,36 @@ export interface BuildConfig {
   bytecode?: boolean;
   /** Produce a single executable. */
   compile?: boolean;
+  /**
+   * Experimental: compile to machine code ahead of time (`bun compile`), which implies `compile`.
+   * Needs a Bun that has the compiler (1.4.6-canary.1 or later). Builds only for this machine,
+   * and not together with `bytecode`.
+   */
+  aot?: boolean;
+  /** With `aot`: extra runtime checks against compiler bugs, `proof-checks` and/or `ignore-told-ranges`. */
+  aotHarden?: ('proof-checks' | 'ignore-told-ranges')[];
+  /**
+   * With `aot`: order files written by runs of an `aotRecordOrder` build (`BUN_AOT_ORDER_OUT`),
+   * most important first, relative to the workspace root. Lays the executable out for a faster
+   * cold start.
+   */
+  aotOrder?: string[];
+  /** With `aot`: an executable that records an order file when run with `BUN_AOT_ORDER_OUT` (Linux). */
+  aotRecordOrder?: boolean;
+  /** Leave out the Bun and Node.js APIs the app never calls. Needs `compile` and a Bun with `aot`. */
+  trim?: boolean;
   /** `bun`, or a cross-compile target such as `bun-linux-x64` (with `compile`). */
   target?: string;
   /** Imports left out of the bundle, resolved at runtime. Unresolvable optional peers are added. */
   external?: string[];
   /** Build-time constants, as in `Bun.build({ define })`. */
   define?: Record<string, string>;
+}
+
+/** `bunavel build`'s flags: the config's options, plus those that only make sense per run. */
+export interface BuildFlags extends BuildConfig {
+  /** With `aot`: print the compiler's report on the app (compile.aotExplain), from the build itself. */
+  explain?: 'text' | 'json' | 'guards' | 'guards-json' | 'trim' | 'allocations';
 }
 
 /** Defaults for `bunavel start`. */

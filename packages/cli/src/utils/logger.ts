@@ -32,6 +32,8 @@ const defaultSink: Sink = {
 };
 
 let sink = defaultSink;
+/** Where log.data() writes while progressToStderr() is on: the stdout it took over. */
+let dataOut: ((text: string) => void) | undefined;
 
 /** Redirects output; returns a function that restores the previous sink. */
 export function setSink(next: Sink): () => void {
@@ -71,7 +73,23 @@ export const log = {
   error: (text: string) => sink.err(paint(31, 'err')(text)),
   /** A dim line on stderr, under an error: what to run or read next. */
   hint: (text: string) => sink.err(paint(2, 'err')(text)),
+  /** Output meant for a program (a JSON report): stdout, as is, even under progressToStderr(). */
+  data: (text: string) => (dataOut ?? sink.out)(text),
 };
+
+/**
+ * Sends the progress lines (log.info, log.success) to stderr, so stdout carries only
+ * log.data(). Returns a function that undoes it.
+ */
+export function progressToStderr(): () => void {
+  const previous = sink;
+  dataOut = previous.out;
+  sink = { ...previous, out: previous.err, color: previous.errColor ?? previous.color };
+  return () => {
+    sink = previous;
+    dataOut = undefined;
+  };
+}
 
 /** An error whose message is meant for the user as is (no stack trace). */
 export class CliError extends Error {

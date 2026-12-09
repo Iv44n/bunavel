@@ -1,4 +1,5 @@
 import { BUILD_TARGET, BUILD_TARGET_EXAMPLES } from '../cli.constants';
+import { AOT_HARDEN } from '../utils/aot';
 import type { BunavelConfig } from '../interfaces/config.interface';
 import { CliError } from '../utils/logger';
 import { suggestSimilar } from '../help/suggest';
@@ -39,6 +40,11 @@ const record: Check = (v) =>
 
 const relPaths: Check = (v) =>
   strings(v) ?? (v as string[]).map(relPath).find((issue) => issue !== undefined);
+const harden: Check = (v) =>
+  strings(v) ??
+  ((v as string[]).every((x) => (AOT_HARDEN as readonly string[]).includes(x))
+    ? undefined
+    : `must list only ${AOT_HARDEN.map((x) => `'${x}'`).join(', ')}`);
 
 const BUILD: Record<string, Check> = {
   outdir: relPath,
@@ -47,6 +53,11 @@ const BUILD: Record<string, Check> = {
   sourcemap: oneOf('none', 'linked', 'external', 'inline'),
   bytecode: bool,
   compile: bool,
+  aot: bool,
+  aotHarden: harden,
+  aotOrder: relPaths,
+  aotRecordOrder: bool,
+  trim: bool,
   target,
   external: strings,
   define: record,

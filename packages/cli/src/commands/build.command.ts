@@ -4,10 +4,19 @@ import { loadConfig } from '../config/load-config';
 import { requireEntry, resolveProject } from '../config/resolve-project';
 import type { Command } from '../interfaces/command.interface';
 import { COMMAND_HEADERS } from './command.registry';
-import type { BuildConfig, LoadedConfig } from '../interfaces/config.interface';
+import type { BuildFlags, LoadedConfig } from '../interfaces/config.interface';
+import {
+  AOT_HARDEN,
+  aotFailureHint,
+  EXPLAIN_KINDS,
+  attributed,
+  isJsonExplain,
+  requireAot,
+  splitExplain,
+} from '../utils/aot';
 import { copyAssets } from '../utils/assets';
 import { buildPlan } from '../utils/build-plan';
-import { c, CliError, log } from '../utils/logger';
+import { c, CliError, log, progressToStderr } from '../utils/logger';
 
 const SOURCEMAPS = ['none', 'linked', 'external', 'inline'] as const;
 
@@ -28,11 +37,14 @@ const kb = (bytes: number) =>
 async function buildOne(
   loaded: LoadedConfig,
   name: string | undefined,
-  flags: BuildConfig,
+  flags: BuildFlags,
 ): Promise<boolean> {
   const project = resolveProject(loaded, name);
   const entry = requireEntry(project, loaded);
   const plan = buildPlan(loaded, project, entry, flags);
+  // A Bun without the compiler ignores `compile.aot` and builds a JIT executable: ask first.
+  if (plan.merged.aot) requireAot('--aot');
+  else if (plan.merged.trim) requireAot('--trim');
   const rel = (p: string) => relative(loaded.root, p);
   // Stale chunks next to a fresh bundle confuse; only the default dist folder is cleaned, never
   // a folder the user named (it could hold anything).
@@ -47,10 +59,14 @@ async function buildOne(
     throw new CliError(`Build of ${project.name} failed: ${(error as Error).message}`);
   }
   const ms = (performance.now() - started).toFixed(0);
-  for (const message of result.logs) {
+  const kind = plan.merged.explain;
+  const explained = kind ? splitExplain(result.logs, kind) : undefined;
+  for (const message of explained?.logs ?? result.logs) {
     (message.level === 'error' ? log.error : log.warn)(String(message));
   }
   if (!result.success) {
+    const hint = plan.merged.aot ? aotFailureHint(result.logs.map(String)) : undefined;
+    if (hint) log.error(hint);
     log.error(`Build of ${project.name} failed.`);
     return false;
   }
@@ -67,8 +83,13 @@ async function buildOne(
   const assets = await copyAssets(project.root, project.build.assets ?? [], plan.outdir);
   if (assets.length)
     log.info(c.dim(`  copied ${assets.length} asset file(s) to ${rel(plan.outdir)}`));
-  const how = plan.options.compile ? 'executable' : 'bundle';
+  const how = plan.merged.aot ? 'AOT executable' : plan.options.compile ? 'executable' : 'bundle';
   log.success(`Built ${project.name} (${how}) in ${ms} ms → ${rel(plan.output)}`);
+  if (!explained) return true;
+  // The report of this build itself (compile.aotExplain): JSON lines go to stdout alone.
+  if (!isJsonExplain(plan.merged.explain)) log.info(c.dim(`  explain (${plan.merged.explain}):`));
+  const json = isJsonExplain(kind);
+  for (const line of explained.report) log.data(json ? attributed(line, project.name) : line);
   return true;
 }
 
@@ -116,7 +137,45 @@ export const buildCommand: Command = {
     },
     bytecode: {
       type: 'boolean',
+      negatable: true,
       description: 'Precompile to bytecode for faster startup (needs --compile)',
+    },
+    aot: {
+      type: 'boolean',
+      negatable: true,
+      description:
+        'Experimental: compile to machine code ahead of time (bun compile; implies --compile). ' +
+        'Needs Bun 1.4.6-canary.1 or later, builds for this machine only',
+    },
+    'aot-harden': {
+      type: 'string',
+      valueName: 'list',
+      description: `With --aot: extra runtime checks, comma-separated: ${AOT_HARDEN.join(', ')}`,
+      complete: AOT_HARDEN,
+    },
+    'aot-order': {
+      type: 'string',
+      valueName: 'files',
+      description:
+        'With --aot: order files from --aot-record-order runs, comma-separated, most important first',
+      complete: 'file',
+    },
+    'aot-record-order': {
+      type: 'boolean',
+      description: 'With --aot: an executable that writes an order file (BUN_AOT_ORDER_OUT)',
+    },
+    explain: {
+      type: 'string',
+      valueName: 'kind',
+      description:
+        "With --aot: print the compiler's report on the app, from the build itself; a bare --explain means text. " +
+        'json and guards-json go alone to stdout, the progress to stderr',
+      choices: EXPLAIN_KINDS,
+    },
+    trim: {
+      type: 'boolean',
+      negatable: true,
+      description: 'Leave out the Bun APIs the app never calls (needs --compile and an AOT Bun)',
     },
     all: { type: 'boolean', description: 'Build every app of a monorepo' },
     config: {
@@ -137,20 +196,40 @@ export const buildCommand: Command = {
       command: 'bunavel build --compile --target bun-linux-x64-musl',
       description: 'Cross-compile for Alpine Linux',
     },
+    {
+      command: 'bunavel build --aot --explain',
+      description: 'An ahead-of-time compiled executable, and the lines that slow it down',
+    },
     { command: 'bunavel build --all', description: 'Every app of a monorepo' },
   ],
-  bareValues: { sourcemap: { value: 'linked', next: /^(none|linked|external|inline)$/ } },
+  bareValues: {
+    sourcemap: { value: 'linked', next: /^(none|linked|external|inline)$/ },
+    explain: { value: 'text', next: /^(text|json|guards|guards-json|trim|allocations)$/ },
+  },
   async run({ positionals, values, cwd }) {
     const loaded = await loadConfig(cwd, values.config as string | undefined);
     // parseArgs checked it against `choices`.
-    const sourcemap = values.sourcemap as BuildConfig['sourcemap'] | undefined;
-    const flags: BuildConfig = {
+    const sourcemap = values.sourcemap as BuildFlags['sourcemap'] | undefined;
+    const list = (v: unknown) =>
+      typeof v === 'string'
+        ? v
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean)
+        : undefined;
+    const flags: BuildFlags = {
       compile: values.compile as boolean | undefined,
       minify: values.minify as boolean | undefined,
       sourcemap,
       target: values.target as string | undefined,
       outdir: values.outdir ? resolve(cwd, values.outdir as string) : undefined,
       bytecode: values.bytecode as boolean | undefined,
+      aot: values.aot as boolean | undefined,
+      aotHarden: list(values['aot-harden']) as BuildFlags['aotHarden'],
+      aotOrder: list(values['aot-order'])?.map((f) => resolve(cwd, f)),
+      aotRecordOrder: values['aot-record-order'] as boolean | undefined,
+      explain: values.explain as BuildFlags['explain'],
+      trim: values.trim as boolean | undefined,
     };
     const names = values.all
       ? Object.entries(loaded.config.projects ?? {})
@@ -161,8 +240,14 @@ export const buildCommand: Command = {
       throw new CliError('--all builds the apps of a monorepo; this project has no projects map.');
     if (values.all && flags.outdir)
       throw new CliError('--outdir and --all would write every app to one folder.');
-    let ok = true;
-    for (const name of names) ok = (await buildOne(loaded, name, flags)) && ok;
-    return ok ? 0 : 1;
+    // A JSON report stays parseable: everything else goes to stderr meanwhile.
+    const restore = isJsonExplain(flags.explain) ? progressToStderr() : undefined;
+    try {
+      let ok = true;
+      for (const name of names) ok = (await buildOne(loaded, name, flags)) && ok;
+      return ok ? 0 : 1;
+    } finally {
+      restore?.();
+    }
   },
 };
