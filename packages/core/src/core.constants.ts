@@ -1,6 +1,12 @@
 import { InjectionToken } from './di/injection-token';
 
 export const MODULE = Symbol.for('bunavel:module');
+
+/**
+ * @internal A framework-only lifecycle hook, run after every app's onApplicationShutdown: for
+ * what must outlive them (the logger's output, so their shutdown lines are written).
+ */
+export const AFTER_SHUTDOWN_HOOK = 'onFrameworkShutdown';
 export const INJECTABLE = Symbol.for('bunavel:injectable');
 
 /**

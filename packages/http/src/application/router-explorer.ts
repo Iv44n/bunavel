@@ -147,11 +147,12 @@ export class RouterExplorer {
         interceptors,
         filters,
         onUnhandled,
+        instrumentation: this.config.instrumentation,
         held,
         cancelOnDisconnect: cancelsOnDisconnect(metadata, cancelDefault),
         mappers,
-        // A request the selector refuses goes through the normal 404 handling.
-        onMismatch: (req, server) => fallback.notFoundRoute(req, server),
+        // A request the selector refuses goes through the normal 404 handling, observed.
+        onMismatch: fallback.observedNotFound,
         middleware: middleware.plan,
         scoped:
           binding.scoped ||

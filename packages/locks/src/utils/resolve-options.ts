@@ -1,3 +1,4 @@
+import { appLogger } from '@bunavel/core/internal';
 import { MemoryLockStore } from '../stores/memory.store';
 import type { LocksModuleOptions } from '../interfaces/locks-module-options.interface';
 import type { ResolvedLocksOptions } from '../interfaces/resolved-locks-options.interface';
@@ -35,6 +36,6 @@ export function resolveOptions(options: LocksModuleOptions): ResolvedLocksOption
     storeTimeout: toMs(options.storeTimeout ?? '10s', 'LocksModule storeTimeout'),
     shutdownTimeout: toMs(options.shutdownTimeout ?? '10s', 'LocksModule shutdownTimeout', true),
     handoverGrace: toMs(options.handoverGrace ?? '1s', 'LocksModule handoverGrace', true),
-    logger: options.logger ?? defaultLogger,
+    logger: options.logger ?? appLogger('bunavel:locks', defaultLogger),
   });
 }

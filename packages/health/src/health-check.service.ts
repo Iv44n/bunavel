@@ -1,3 +1,4 @@
+import { frameworkLogger, instrumentationOf } from '@bunavel/core/internal';
 import { inject, ModuleRef, type Token } from '@bunavel/core';
 import { SHUTDOWN_SIGNAL, type BeforeShutdown } from '@bunavel/http';
 import { DEFAULT_CACHE_TTL, DEFAULT_TIMEOUT, HEALTH_OPTIONS } from './health.constants';
@@ -24,6 +25,14 @@ const empty = (status: HealthStatus): HealthCheckResult => ({
 export class HealthCheckService implements BeforeShutdown {
   private readonly options = inject(HEALTH_OPTIONS);
   private readonly moduleRef = inject(ModuleRef);
+  private readonly appLogger = frameworkLogger(
+    () => instrumentationOf(this.moduleRef),
+    'bunavel:health',
+    {
+      warn: (m) => console.warn(`[bunavel] ${m}`),
+      log: (m) => console.log(`[bunavel] ${m}`),
+    },
+  );
   private readonly shutdownSignal = inject(SHUTDOWN_SIGNAL, { optional: true });
   private readonly lastStatus = new Map<string, 'up' | 'down'>();
   private shuttingDown = false;
@@ -133,7 +142,10 @@ export class HealthCheckService implements BeforeShutdown {
   }
 
   private logChanges(outcomes: IndicatorOutcome[]): void {
-    const logger = this.options.logger === undefined ? console : this.options.logger;
+    // The app's LoggerModule (context bunavel:health) or the console, unless a logger was given.
+    const own = this.options.logger;
+    const logger = own === undefined ? this.appLogger : own;
+    const prefix = own === undefined ? '' : '[bunavel] ';
     for (const { name, details } of outcomes) {
       const previous = this.lastStatus.get(name);
       this.lastStatus.set(name, details.status);
@@ -141,9 +153,9 @@ export class HealthCheckService implements BeforeShutdown {
       if (details.status === 'down') {
         const code = typeof details.code === 'string' ? ` (${details.code})` : '';
         const message = typeof details.message === 'string' ? `: ${details.message}` : '';
-        logger.warn(`[bunavel] health check "${name}" is down${message}${code}`);
+        logger.warn(`${prefix}health check "${name}" is down${message}${code}`);
       } else if (previous === 'down') {
-        logger.log(`[bunavel] health check "${name}" is up again`);
+        logger.log(`${prefix}health check "${name}" is up again`);
       }
     }
   }

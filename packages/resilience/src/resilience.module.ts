@@ -1,4 +1,5 @@
 import { Module, type DynamicModule, type ModuleImport, type Token } from '@bunavel/core';
+import { boundToApp } from '@bunavel/core/internal';
 import type { ResilienceModuleOptions } from './interfaces/resilience-module-options.interface';
 import { RESILIENCE_OPTIONS } from './resilience.constants';
 import { ResilienceExplorer } from './resilience.explorer';
@@ -21,7 +22,7 @@ export class ResilienceModule {
       module: ResilienceModule,
       global: options.isGlobal ?? true,
       providers: [
-        { provide: RESILIENCE_OPTIONS, useValue: resolved },
+        { provide: RESILIENCE_OPTIONS, useFactory: boundToApp(() => resolved) },
         ResilienceService,
         ResilienceExplorer,
       ],
@@ -47,7 +48,9 @@ export class ResilienceModule {
         {
           provide: RESILIENCE_OPTIONS,
           inject: options.inject ?? [],
-          useFactory: async (...deps: unknown[]) => resolveModuleOptions(await factory(...deps)),
+          useFactory: boundToApp(async (...deps: unknown[]) =>
+            resolveModuleOptions(await factory(...deps)),
+          ),
         },
         ResilienceService,
         ResilienceExplorer,

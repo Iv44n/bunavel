@@ -1,3 +1,4 @@
+import type { Instrumentation } from '@bunavel/core/internal';
 import type { BunRequest, HTMLBundle } from 'bun';
 import { htmlDef } from '../http/html/html';
 import type { HtmlDef, HtmlOptions } from '../http/html/html.interface';
@@ -107,10 +108,13 @@ export function newStaticDef(
   return def;
 }
 
-/** The default app.onUnhandledError: one log line with the route and request id. */
-export function logUnhandled(error: unknown, ctx: Context): void {
+/** The default app.onUnhandledError: the app's logger (with the request id), else the console. */
+export function logUnhandled(instrumentation: Instrumentation, error: unknown, ctx: Context): void {
+  const where = `${ctx.route.method} ${ctx.route.path}`;
+  const logger = instrumentation.logger;
+  if (logger) return logger.forContext('bunavel:http').error(`Unhandled error in ${where}`, error);
   const id = ctx.requestId === undefined ? '' : ` [${ctx.requestId}]`;
-  console.error(`[bunavel] Unhandled error in ${ctx.route.method} ${ctx.route.path}${id}:`, error);
+  console.error(`[bunavel] Unhandled error in ${where}${id}:`, error);
 }
 
 /** app.useHtml(): its pages, unless a path already serves one. */

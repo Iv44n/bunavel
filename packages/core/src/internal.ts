@@ -41,7 +41,8 @@ export type {
 } from './interfaces/provider.interface';
 export { tokenName } from './utils/token-name';
 // scope
-export { Scope, REQUEST } from './core.constants';
+export { Scope, REQUEST, AFTER_SHUTDOWN_HOOK } from './core.constants';
+export { runAfterShutdown, AFTER_SHUTDOWN_BUDGET_MS } from './di/after-shutdown';
 export type { OnRequestDestroy } from './interfaces/on-request-destroy.interface';
 export { RequestScope } from './di/request-scope';
 export { RequestScopeRequiredError } from './errors/request-scope-required.error';
@@ -81,3 +82,37 @@ export {
   runOutsideCall,
   throwIfCallAborted,
 } from './call/call-scope';
+// observability (loggers, tracers and metrics watch calls through an app's Instrumentation)
+export type {
+  AttributeValue,
+  Attributes,
+  CallEnd,
+  CallKind,
+  CallOp,
+  CallStart,
+  Carrier,
+} from './interfaces/observed-call.interface';
+export type {
+  CallObserver,
+  FrameworkLogger,
+  FrameworkLoggerFactory,
+} from './interfaces/call-observer.interface';
+export { Instrumentation, observe } from './observe/instrumentation';
+export {
+  ObservedCall,
+  currentObservedCall,
+  failObservedCall,
+  runDetached,
+} from './observe/observed-call';
+export { httpDetails, type HttpDetails } from './observe/http-details';
+export { bodyKind, probeResponse, readableHeaders } from './observe/response-body';
+export { epochMs, originMs } from './observe/clock';
+export { attributeValue } from './observe/attribute-value';
+export {
+  appLogger,
+  bindLoggerOption,
+  boundToApp,
+  frameworkLogger,
+  instrumentationOf,
+} from './observe/framework-logger';
+export { isSecretKey, redactText } from './observe/redact';

@@ -1,3 +1,4 @@
+import { appLogger } from '@bunavel/core/internal';
 import type { PolicyOptions } from '../interfaces/policy-options.interface';
 import type { ResilienceLogger } from '../interfaces/resilience-logger.interface';
 import type { ResilienceModuleOptions } from '../interfaces/resilience-module-options.interface';
@@ -31,7 +32,10 @@ export function resolveModuleOptions(
     checkPolicyOptions(preset, defaults, `ResilienceModule preset '${name}'`);
     presets[name] = preset;
   }
-  const logger = input.logger === false ? undefined : (input.logger ?? consoleLogger);
+  const logger =
+    input.logger === false
+      ? undefined
+      : (input.logger ?? appLogger('bunavel:resilience', consoleLogger));
   return {
     defaults,
     presets: Object.freeze(presets),

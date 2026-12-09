@@ -1,4 +1,4 @@
-import { createFilterSelector } from '@bunavel/core/internal';
+import { createFilterSelector, failObservedCall } from '@bunavel/core/internal';
 import type { Context } from '../context';
 import type { ErrorMapper } from '../error-mapping/error-mapper.interface';
 import { HttpException } from '../exceptions/http.exception';
@@ -44,6 +44,8 @@ export function createErrorHandler(
         ? new Response(null, { status: 499 })
         : Response.json({ statusCode: 503, message: 'Service Unavailable' }, { status: 503 });
     }
+    // An observed request (a span, an access log line) records what it failed with.
+    failObservedCall(error);
     onUnhandled(error, ctx);
     return Response.json({ statusCode: 500, message: 'Internal Server Error' }, { status: 500 });
   };

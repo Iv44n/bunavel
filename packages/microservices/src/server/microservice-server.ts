@@ -13,18 +13,20 @@ import {
   noEventHandler,
   SHUTTING_DOWN_MESSAGE,
 } from '../microservices.constants';
-import type { CompiledHandler, Outcome } from '../pipeline/pipeline.types';
-import { failedLater, NOT_HANDLED, settleAfter, verdictOf, type Verdict } from './dispatch-verdict';
+import type { CompiledHandler } from '../pipeline/pipeline.types';
+import { NOT_HANDLED, settleAfter, type Verdict } from './dispatch-verdict';
 import type { HandlerRegistry } from './handler-registry';
-import { finishRun, handlerContext, isStream, linkFlow, runHandler } from './handler-run';
+import { finishRun, handlerContext, linkFlow, runHandler } from './handler-run';
 import { InFlight } from './in-flight';
+import { type MessageRunOptions, releaseOnAbort, replier } from './message-run';
 import { resolveRoute, validId } from './resolve-route';
 import type { Abandon, ServerLogger } from './server-logger';
 import { replyFailed, safeReply } from './reply-safely';
 import { runEvent, type EventEnv } from './run-event';
-import { sendReplies } from './send-replies';
 import { creditOf, isControlPacket, StreamFlows, type StreamFlow } from './stream-flows';
 import { withTimeout } from '../utils/with-timeout';
+import { type Instrumentation, runDetached } from '@bunavel/core/internal';
+import { beginMessage, messageEnd } from './observe-message';
 
 export { ReplyClosedError, ReplySerializationError } from './reply-errors';
 export type { ServerLogger } from './server-logger';
@@ -56,9 +58,18 @@ export class MicroserviceServer implements MessageDispatcher {
     private readonly drainAfterHttp = false,
     /** ms a paced stream waits for credit before it is stopped (default 5 minutes). */
     streamCreditTimeout = STREAM_CREDIT_TIMEOUT,
+    /** The app's observability hooks: messages are observed while it has observers. */
+    private readonly instrumentation?: Instrumentation,
   ) {
     this.abandon = { timeout: drainTimeout, warn: this.warn };
-    this.eventEnv = { inflight: this.inflight, logger, warn: this.warn, abandon: this.abandon };
+    this.eventEnv = {
+      inflight: this.inflight,
+      logger,
+      warn: this.warn,
+      abandon: this.abandon,
+      instrumentation,
+      transport: transport.name,
+    };
     this.flows = new StreamFlows(
       { credit: streamCreditTimeout, handshake: STREAM_HANDSHAKE_TIMEOUT },
       (message) => this.logger.warn(`${transport.name}: ${message}`),
@@ -84,7 +95,8 @@ export class MicroserviceServer implements MessageDispatcher {
       throw new Error(`${this.transport.name} microservice already started`);
     this.state = 'listening';
     try {
-      await this.transport.listen(this, this.handlers.routes());
+      // Detached: sockets and consumers keep the async context they start in (a bootstrap span).
+      await runDetached(() => this.transport.listen(this, this.handlers.routes()));
     } catch (error) {
       if (this.closing === undefined) this.state = 'idle';
       throw error;
@@ -194,56 +206,36 @@ export class MicroserviceServer implements MessageDispatcher {
     id: string | number,
     context: (pattern: string) => object,
     reply: ReplyFn,
-    opts: {
-      settled?: (verdict: Verdict) => void;
-      /** The requester went away (a cancelled call): stop counting the handler in flight. */
-      signal?: AbortSignal;
-      flow?: { peer: StreamPeer; credit: number | undefined };
-    },
+    opts: MessageRunOptions,
   ): void {
     const { settled, signal } = opts;
     let flow: StreamFlow | undefined;
     const done = this.inflight.start();
-    // The requester went away: a drain doesn't wait for this handler any more (done() runs
-    // once), and its stream stops.
-    signal?.addEventListener(
-      'abort',
-      () => {
-        done();
-        flow?.stop('gone');
-      },
-      { once: true },
-    );
+    releaseOnAbort(signal, done, () => flow);
     const ctx = handlerContext(handler, route, data, context, id, signal);
     let verdict: Verdict = { internalError: false, rejected: false, failed: false };
     const paced = opts.flow;
     const openFlow =
       paced &&
       (() => linkFlow((flow = this.flows.open(paced.peer, id, paced.credit)), ctx, signal));
-    const send = (outcome: Outcome) => {
-      verdict = verdictOf(outcome);
-      // The requester went away (a cancelled call): nobody reads a reply.
-      if (signal?.aborted && !isStream(outcome)) return Promise.resolve(false);
-      return sendReplies(
-        outcome,
-        id,
-        reply,
-        handler.handleError,
-        ctx,
-        failedLater(verdict),
-        openFlow || undefined,
-        this.warn,
-      );
+    const send = replier(handler, ctx, id, reply, signal, openFlow || undefined, this.warn, (v) => {
+      verdict = v;
+    });
+    const call = beginMessage(this.instrumentation, this.transport.name, route, id, undefined);
+    const go = () => {
+      const out = runHandler(handler, ctx);
+      (out instanceof Promise ? out.then(send) : send(out))
+        // A streamed reply that failed midway with an internal error.
+        .then((internal) => void (verdict.internalError ||= internal))
+        .catch((error: unknown) => replyFailed(this.logger, route, error, reply, id))
+        .finally(() => {
+          call?.end(messageEnd(verdict));
+          if (flow && paced) this.flows.close(paced.peer, id, flow);
+          finishRun(ctx, done, settled && (() => settled(verdict)), this.abandon);
+        });
     };
-    const out = runHandler(handler, ctx);
-    (out instanceof Promise ? out.then(send) : send(out))
-      // A streamed reply that failed midway with an internal error.
-      .then((internal) => void (verdict.internalError ||= internal))
-      .catch((error: unknown) => replyFailed(this.logger, route, error, reply, id))
-      .finally(() => {
-        if (flow && paced) this.flows.close(paced.peer, id, flow);
-        finishRun(ctx, done, settled && (() => settled(verdict)), this.abandon);
-      });
+    if (call) call.run(go);
+    else go();
   }
 
   private readonly warn = (message: string): void =>

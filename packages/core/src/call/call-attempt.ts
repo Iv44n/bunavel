@@ -44,6 +44,11 @@ export class CallAttempt implements AbortableCall {
   _holder(): CallAbort {
     return holderOf(this.owner);
   }
+
+  /** The owner's observed call (see ObservedCall.rideOn): code in an attempt logs as the call. */
+  get _observed(): unknown {
+    return (this.owner as { _observed?: unknown })._observed;
+  }
 }
 
 /** @internal Where work an abort left running is held: the call that answers the client. */

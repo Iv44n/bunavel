@@ -1,3 +1,4 @@
+import { appLogger, currentModuleRef, instrumentationOf } from '@bunavel/core/internal';
 import type { ScheduleLogger } from './interfaces/schedule-logger.interface';
 import { consoleLogger } from './schedule.constants';
 import { ScheduledJob } from './scheduled-job';
@@ -5,7 +6,8 @@ import { ScheduledJob } from './scheduled-job';
 /** Injectable registry of every scheduled job (decorated or added at runtime). */
 export class SchedulerRegistry {
   private readonly jobs = new Map<string, ScheduledJob>();
-  logger: ScheduleLogger = consoleLogger;
+  logger: ScheduleLogger = appLogger('bunavel:schedule', consoleLogger);
+  private readonly instrumentation = instrumentationOf(currentModuleRef());
   /** Max ms to wait for running jobs on shutdown. */
   shutdownTimeout = 10_000;
 
@@ -29,15 +31,29 @@ export class SchedulerRegistry {
     fn: () => unknown,
     options: { timeZone?: string } = {},
   ): ScheduledJob {
-    return this.add(new ScheduledJob(name, 'cron', expression, fn, this.logger, options.timeZone));
+    return this.add(
+      new ScheduledJob(
+        name,
+        'cron',
+        expression,
+        fn,
+        this.logger,
+        options.timeZone,
+        this.instrumentation,
+      ),
+    );
   }
 
   addInterval(name: string, ms: number, fn: () => unknown): ScheduledJob {
-    return this.add(new ScheduledJob(name, 'interval', ms, fn, this.logger));
+    return this.add(
+      new ScheduledJob(name, 'interval', ms, fn, this.logger, undefined, this.instrumentation),
+    );
   }
 
   addTimeout(name: string, ms: number, fn: () => unknown): ScheduledJob {
-    return this.add(new ScheduledJob(name, 'timeout', ms, fn, this.logger));
+    return this.add(
+      new ScheduledJob(name, 'timeout', ms, fn, this.logger, undefined, this.instrumentation),
+    );
   }
 
   /** Stop and remove a job. */

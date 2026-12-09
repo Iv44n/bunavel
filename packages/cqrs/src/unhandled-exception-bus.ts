@@ -1,3 +1,4 @@
+import { appLogger } from '@bunavel/core/internal';
 import { inject } from '@bunavel/core';
 import { consoleLogger, CQRS_OPTIONS } from './cqrs.constants';
 import type { CqrsLogger } from './interfaces/cqrs-logger.interface';
@@ -14,7 +15,8 @@ export type Unsubscribe = (() => void) & { unsubscribe(): void };
  */
 export class UnhandledExceptionBus {
   /** Where errors go with no subscriber (and where a throwing subscriber is reported). */
-  logger: CqrsLogger = inject(CQRS_OPTIONS, { optional: true })?.logger ?? consoleLogger;
+  logger: CqrsLogger =
+    inject(CQRS_OPTIONS, { optional: true })?.logger ?? appLogger('bunavel:cqrs', consoleLogger);
   private listeners: readonly Listener[] = [];
 
   /**

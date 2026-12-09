@@ -1,6 +1,11 @@
 import { refuseNotReady } from './utils/refuse-while-building.util';
 import { inject } from '@bunavel/core';
-import { runOutsideCall } from '@bunavel/core/internal';
+import {
+  currentModuleRef,
+  instrumentationOf,
+  observe,
+  runOutsideCall,
+} from '@bunavel/core/internal';
 import { CommandBus } from './command-bus';
 import { BEFORE_DISPATCH, CQRS_OPTIONS } from './cqrs.constants';
 import type { SagaFn } from './cqrs.types';
@@ -32,6 +37,7 @@ export class EventBus {
   private readonly handlers = new Map<Function, HandlerEntry[]>();
   private sagas: readonly SagaRunner[] = [];
   private readonly pending = new Set<Promise<unknown>>();
+  private readonly instrumentation = instrumentationOf(currentModuleRef());
 
   /**
    * Hands the event to every saga, then calls every handler of the event's class (exact
@@ -60,8 +66,18 @@ export class EventBus {
     const list = this.handlers.get(type);
     if (!list) return RESOLVED;
     const runs = list.map((entry) =>
-      invoke(entry, options?.scope, (handler) =>
-        (handler as { handle(e: object): unknown }).handle(event),
+      observe(
+        this.instrumentation,
+        () => ({
+          kind: 'internal',
+          op: 'cqrs.event',
+          name: type.name,
+          attributes: { 'bunavel.cqrs.handler': entry.label },
+        }),
+        () =>
+          invoke(entry, options?.scope, (handler) =>
+            (handler as { handle(e: object): unknown }).handle(event),
+          ),
       ).catch((exception: unknown) =>
         this.unhandled.publish({
           exception,

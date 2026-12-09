@@ -1,4 +1,4 @@
-import { runOutsideCall } from '@bunavel/core/internal';
+import { type Instrumentation, observe, runDetached, runOutsideCall } from '@bunavel/core/internal';
 import type { CronJob } from 'bun';
 import type { ScheduleLogger } from './interfaces/schedule-logger.interface';
 import type { JobKind } from './schedule.types';
@@ -23,6 +23,8 @@ export class ScheduledJob {
     private readonly fn: () => unknown,
     private readonly logger: ScheduleLogger,
     readonly timeZone?: string,
+    /** The app's observability hooks: each run is observed while it has observers. */
+    private readonly instrumentation?: Instrumentation,
   ) {
     if (kind === 'cron') {
       let next: Date | null;
@@ -60,7 +62,17 @@ export class ScheduledJob {
       try {
         // Outside any call: a job registered or run from a request isn't refused, nor its
         // transactions rolled back, once that request aborts.
-        await runOutsideCall(() => this.fn());
+        await observe(
+          this.instrumentation,
+          () => ({
+            kind: 'internal',
+            op: 'schedule',
+            name: this.name,
+            root: true,
+            attributes: { 'bunavel.schedule.kind': this.kind },
+          }),
+          () => runOutsideCall(() => this.fn()),
+        );
       } catch (error) {
         this.lastError = error;
         this.logger.error(`"${this.name}" failed`, error);
@@ -80,8 +92,8 @@ export class ScheduledJob {
   start(): this {
     if (this.active) return this;
     // Timers keep the async context they were made in: one started in a request would hold
-    // its Context (and see its call) for as long as the job lives.
-    runOutsideCall(() => this.startTimer());
+    // its Context (and see its call, observed call included) for as long as the job lives.
+    runDetached(() => this.startTimer());
     return this;
   }
 

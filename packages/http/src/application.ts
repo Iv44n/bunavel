@@ -20,6 +20,7 @@ import {
   type MicroserviceConnectOptions,
 } from './application/microservice-host';
 import { RoutesResolver } from './application/routes-resolver';
+import { observeHandler } from './http/compiler/observe-route';
 import { ServerHost } from './application/server-host';
 import * as web from './application/web-middleware';
 import type { Context } from './http/context';
@@ -49,7 +50,12 @@ export class Application extends ApplicationContext {
   private readonly resolver: RoutesResolver;
   private readonly server: ServerHost;
   private readonly hybrid: HybridMicroservices;
-  onUnhandledError: (error: unknown, ctx: Context) => void = logUnhandled;
+  /**
+   * Called with errors no filter handled (answered 500). By default logged through the app's
+   * LoggerModule when it has one (the line carries the request id), else to the console.
+   */
+  onUnhandledError: (error: unknown, ctx: Context) => void = (error, ctx) =>
+    logUnhandled(this.container.instrumentation, error, ctx);
 
   constructor(container: Container, root: ModuleRef) {
     // Read through `this` when called, so they see the fields assigned below (and overrides).
@@ -65,6 +71,7 @@ export class Application extends ApplicationContext {
     });
     this.server = new ServerHost(root);
     this.config = new ApplicationConfig((error, ctx) => this.onUnhandledError(error, ctx));
+    this.config.instrumentation = container.instrumentation;
     this.config.held.timeout = () => this.shutdownTimeout;
     this.resolver = new RoutesResolver(container, root, this.config);
     this.hybrid = new HybridMicroservices(container, root, this.config);
@@ -289,7 +296,11 @@ export class Application extends ApplicationContext {
       gateways: this.resolver.registry.gateways,
       held: this.config.held,
       routes: this.resolver.serveRoutes(),
-      fetch: this.resolver.fallback.notFoundFetch(),
+      fetch: observeHandler(
+        this.resolver.fallback.notFoundFetch(),
+        this.container.instrumentation,
+        '*',
+      ) as (req: Request, server: Server<unknown>) => Response | Promise<Response>,
     });
     // Changes on disk rebuild the native static routes (a no-op without any).
     this.resolver.attachNativeStatic((routes) => this.server.reload(routes));

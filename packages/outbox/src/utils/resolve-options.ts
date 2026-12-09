@@ -1,3 +1,4 @@
+import { appLogger } from '@bunavel/core/internal';
 import type { OutboxModuleOptions } from '../interfaces/outbox-module-options.interface';
 import type { ResolvedOutboxOptions } from '../interfaces/resolved-outbox-options.interface';
 import { defaultLogger, LOCAL_PUBLISHER, MAX_TIMER_MS } from '../outbox.constants';
@@ -102,6 +103,6 @@ export function resolveOptions(options: OutboxModuleOptions): ResolvedOutboxOpti
       batch: toCount(ret.batch, 'OutboxModule retention.batch', 1000),
     }),
     onEvent: options.onEvent,
-    logger: options.logger ?? defaultLogger,
+    logger: options.logger ?? appLogger('bunavel:outbox', defaultLogger),
   });
 }

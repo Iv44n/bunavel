@@ -1,4 +1,9 @@
-import { throwIfCallAborted } from '@bunavel/core/internal';
+import {
+  currentModuleRef,
+  instrumentationOf,
+  observe,
+  throwIfCallAborted,
+} from '@bunavel/core/internal';
 import type { ExecuteOptions } from './interfaces/execute-options.interface';
 import type { HandlerEntry } from './interfaces/handler-def.interface';
 import { DuplicateHandlerError } from './errors/duplicate-handler.error';
@@ -8,6 +13,8 @@ import { messageClassOf, nameOf } from './utils/message-class.util';
 /** One handler per class: the shared core of CommandBus and QueryBus. */
 export class HandlerRegistry {
   private readonly handlers = new Map<Function, HandlerEntry>();
+  /** The app's observability hooks (the bus is built in its DI context). */
+  private readonly instrumentation = instrumentationOf(currentModuleRef());
 
   constructor(
     private readonly kind: 'command' | 'query',
@@ -44,8 +51,19 @@ export class HandlerRegistry {
     } catch (error) {
       return Promise.reject(error);
     }
-    return invoke(entry, options?.scope, (handler) =>
-      (handler as { execute(m: object): unknown }).execute(message),
+    const name = entry.label;
+    return observe(
+      this.instrumentation,
+      () => ({
+        kind: 'internal',
+        op: this.kind,
+        name: nameOf(messageClassOf(message, this.kind)),
+        attributes: { 'bunavel.cqrs.handler': name },
+      }),
+      () =>
+        invoke(entry!, options?.scope, (handler) =>
+          (handler as { execute(m: object): unknown }).execute(message),
+        ),
     );
   }
 }

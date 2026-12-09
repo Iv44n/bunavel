@@ -1,3 +1,4 @@
+import type { Instrumentation } from '@bunavel/core/internal';
 import { HeldScopes } from '../http/compiler/held-scopes';
 import type { Context } from '../http/context';
 import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
@@ -28,6 +29,8 @@ export class ApplicationConfig {
   readonly mounts: MountDef[] = [];
   readonly statics: StaticDef[] = [];
   readonly htmlPages: HtmlDef[] = [];
+  /** The app's observability hooks (set by Application): routes observe requests through it. */
+  instrumentation: Instrumentation | undefined;
 
   constructor(
     /**

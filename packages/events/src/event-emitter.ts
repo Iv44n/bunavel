@@ -1,3 +1,4 @@
+import { appLogger } from '@bunavel/core/internal';
 import { currentCall, runOutsideCall } from '@bunavel/core/internal';
 import { BEFORE_EMIT, consoleLogger } from './events.constants';
 import type {
@@ -36,7 +37,7 @@ export class EventEmitter {
     this.delimiter = options.delimiter ?? '.';
     if (this.delimiter === '') throw new TypeError('EventEmitter: delimiter must not be empty');
     this.table = new ListenerTable(this.wildcard, this.delimiter);
-    this.logger = options.logger ?? consoleLogger;
+    this.logger = options.logger ?? appLogger('bunavel:events', consoleLogger);
     const timeout = options.shutdownTimeout ?? 10_000;
     if (typeof timeout !== 'number' || !(timeout >= 0) || !Number.isFinite(timeout))
       throw new TypeError(

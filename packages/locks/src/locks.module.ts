@@ -1,4 +1,5 @@
 import { Module, type DynamicModule, type Token } from '@bunavel/core';
+import { boundToApp } from '@bunavel/core/internal';
 import type {
   LocksModuleAsyncOptions,
   LocksModuleOptions,
@@ -44,7 +45,14 @@ export class LocksModule {
     return {
       module: LocksModule,
       global: true,
-      providers: [{ provide: LOCKS_OPTIONS, ...factory }, Locks],
+      providers: [
+        {
+          provide: LOCKS_OPTIONS,
+          inject: factory.inject,
+          useFactory: boundToApp(factory.useFactory),
+        },
+        Locks,
+      ],
       exports: [Locks, LOCKS_OPTIONS],
     };
   }

@@ -1,3 +1,4 @@
+import { currentObservedCall } from '@bunavel/core/internal';
 import type { Context } from '../context';
 import type { MiddlewareFunction } from './middleware.interface';
 
@@ -48,9 +49,20 @@ export function requestId(options: RequestIdOptions = {}): MiddlewareFunction {
   };
 
   const middleware: MiddlewareFunction = (ctx: Context, next) => {
+    // This middleware's options decide the id, LoggerModule's or not: it replaces one the
+    // logger gave the request, on the Context and on the observed call alike, so the logs,
+    // the access line and the response agree.
     const incoming = trust ? ctx.req.headers.get(header) : null;
     const id = incoming !== null && validate(incoming) ? incoming : generate();
     ctx.requestId = id;
+    const call = currentObservedCall();
+    if (call) {
+      const before = call.requestId;
+      call.requestId = id;
+      // The logger's echoed header, if it asked for one, carries the same id.
+      if (call.responseHeaders && before !== undefined)
+        for (const pair of call.responseHeaders) if (pair[1] === before) pair[1] = id;
+    }
     const res = next();
     // Synchronous routes stay promise-free.
     return res instanceof Promise ? res.then((r) => echo(r, id)) : echo(res, id);

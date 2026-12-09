@@ -1,5 +1,5 @@
 import type { ModuleRef } from '@bunavel/core';
-import type { Container } from '@bunavel/core/internal';
+import { frameworkLogger, type Container } from '@bunavel/core/internal';
 import type { AnyExceptionFilter, AnyGuard, AnyInterceptor } from '@bunavel/http';
 import type { RpcContext } from '../context/rpc.context';
 import type { MicroserviceOptions } from '../interfaces/microservice-options.interface';
@@ -32,7 +32,15 @@ export class Microservice {
   };
   private server: MicroserviceServer | undefined;
   private starting: Promise<void> | undefined;
-  logger: ServerLogger = consoleLogger;
+  /**
+   * Where the server and its transport log: the app's LoggerModule when it has one (and this
+   * isn't assigned), else the console.
+   */
+  logger: ServerLogger = frameworkLogger(
+    () => this.container.instrumentation,
+    'bunavel:microservices',
+    consoleLogger,
+  );
   /** Called with errors handlers throw that become 'Internal server error' (logged by default). */
   onUnhandledError: (error: unknown, ctx: RpcContext) => void = (error, ctx) => {
     this.logger.error(`Unhandled error in ${ctx.route.method} ${ctx.pattern}:`, error);
@@ -149,6 +157,7 @@ export class Microservice {
       // The app's HTTP handlers may call an in-process server: it stays up until HTTP stopped.
       this.hybrid && this.transport instanceof InProcessServerTransport,
       this.options.streamCreditTimeout,
+      this.container.instrumentation,
     );
     // Set before listen(): close() during a slow start (a broker not up yet) stops it.
     this.server = server;

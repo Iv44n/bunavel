@@ -1,4 +1,4 @@
-import { runInCall, runOutsideCall } from '@bunavel/core/internal';
+import { runDetached, runInCall, runOutsideCall } from '@bunavel/core/internal';
 import type { ServerWebSocket, WebSocketHandler } from 'bun';
 import { type HeldScopes, UNTRACKED } from '../../http/compiler/held-scopes';
 import { type SocketData, WsClient } from '../client';
@@ -127,9 +127,10 @@ export function createWebSocketHandler(
     ...serverWideOptions(gateways),
     maxPayloadLength: bunLimit,
     // Bun runs open() in the upgrade request's async context: what a connection starts there
-    // (timers, subscriptions) would see that request's call, aborted once it ends.
+    // (timers, subscriptions) would see that request's call, aborted once it ends, and log
+    // with its request id and trace.
     open(ws: ServerWebSocket<SocketData>) {
-      runOutsideCall(() => opened(ws));
+      runDetached(() => opened(ws));
     },
     message(ws: ServerWebSocket<SocketData>, raw: string | Buffer) {
       const own = ws.data.raw;

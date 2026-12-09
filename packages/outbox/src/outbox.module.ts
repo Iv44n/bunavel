@@ -1,4 +1,5 @@
 import { Module, type DynamicModule, type Token } from '@bunavel/core';
+import { boundToApp } from '@bunavel/core/internal';
 import type {
   OutboxModuleAsyncOptions,
   OutboxModuleOptions,
@@ -43,7 +44,10 @@ export class OutboxModule {
     return {
       module: OutboxModule,
       global: true,
-      providers: outboxProviders(factory),
+      providers: outboxProviders({
+        inject: factory.inject,
+        useFactory: boundToApp(factory.useFactory),
+      }),
       exports: [...OUTBOX_EXPORTS],
     };
   }

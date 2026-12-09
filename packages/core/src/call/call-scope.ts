@@ -34,6 +34,19 @@ export function throwIfCallAborted(): void {
   calls.getStore()?.throwIfAborted();
 }
 
+/** @internal Runs `fn` outside the current call scope, observed call included. */
+export function exitCall<R>(fn: () => R): R {
+  return calls.getStore() === undefined ? fn() : calls.exit(fn);
+}
+
+/** Set by the observability module: runs `fn` keeping the call's observed call current. */
+let keepObserved: (<R>(call: CallScope, fn: () => R) => R) | undefined;
+
+/** @internal */
+export function setKeepObserved(hook: <R>(call: CallScope, fn: () => R) => R): void {
+  keepObserved = hook;
+}
+
 /**
  * Runs `fn` outside the current call: work that should outlive it (a background job, a
  * fire-and-forget write) isn't stopped when the call aborts, and its transactions commit.
@@ -41,5 +54,9 @@ export function throwIfCallAborted(): void {
  *   runOutsideCall(() => void this.audit.record(event));
  */
 export function runOutsideCall<R>(fn: () => R): R {
-  return calls.getStore() === undefined ? fn() : calls.exit(fn);
+  const call = calls.getStore();
+  if (call === undefined) return fn();
+  // Outside the call's cancellation, not its observability: log lines and spans of work it
+  // starts still belong to its request (see ObservedCall.rideOn).
+  return calls.exit(keepObserved ? () => keepObserved!(call, fn) : fn);
 }

@@ -1,3 +1,4 @@
+import type { Instrumentation } from '@bunavel/core/internal';
 import type { HeldScopes } from './held-scopes';
 import type { BunRequest, Server } from 'bun';
 import type { Context, RouteInfo } from '../context';
@@ -48,6 +49,8 @@ export interface CompileInput {
    * exactly as before.
    */
   scoped?: boolean;
+  /** The app's observability hooks: requests are observed while it has observers. */
+  instrumentation?: Instrumentation;
 }
 
 export type Responder = (ctx: Context) => Response | Promise<Response>;

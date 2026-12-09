@@ -83,7 +83,8 @@ export class RoutesResolver {
     const router = (this.router ??= new Router(this.withHtml(this.routes(), (p) => p.inProcess)));
     return (
       router.match(request.method, url.pathname) ?? {
-        handler: this.fallback.notFoundRoute,
+        // The 404, observed (an access line, a span) like the server's.
+        handler: this.fallback.observedNotFound,
         params: {},
       }
     );

@@ -4,12 +4,17 @@ import { finishRun, handlerContext, runHandler } from './handler-run';
 import type { Abandon } from './server-logger';
 import type { InFlight } from './in-flight';
 import { drainEvent } from './send-replies';
+import type { Instrumentation } from '@bunavel/core/internal';
+import { beginMessage, messageEnd } from './observe-message';
 
 export interface EventEnv {
   inflight: InFlight;
   logger: { error(message: string, error?: unknown): void };
   warn: (message: string) => void;
   abandon: Abandon;
+  instrumentation?: Instrumentation;
+  /** The transport's name, for observed calls. */
+  transport: string;
 }
 
 /**
@@ -26,21 +31,29 @@ export function runEvent(
 ): void {
   const done = env.inflight.start();
   const ctx = handlerContext(handler, route, data, context, undefined);
-  const out = runHandler(handler, ctx);
+  const call = beginMessage(env.instrumentation, env.transport, route, undefined, undefined);
   let verdict: Verdict = { internalError: false, rejected: false, failed: false };
   const drain = (outcome: Outcome) => {
     verdict = verdictOf(outcome);
     return drainEvent(outcome, handler.handleError, ctx, failedLater(verdict), env.warn);
   };
-  (out instanceof Promise ? out.then(drain) : drain(out))
-    .then((internal) => void (verdict.internalError ||= internal))
-    .catch((error: unknown) => {
-      verdict.internalError = true;
-      if (!verdict.failed) {
-        verdict.failed = true;
-        verdict.error = error;
-      }
-      env.logger.error(`Event handler for "${route}" failed`, error);
-    })
-    .finally(() => finishRun(ctx, done, settled && (() => settled(verdict)), env.abandon));
+  const go = () => {
+    const out = runHandler(handler, ctx);
+    (out instanceof Promise ? out.then(drain) : drain(out))
+      .then((internal) => void (verdict.internalError ||= internal))
+      .catch((error: unknown) => {
+        verdict.internalError = true;
+        if (!verdict.failed) {
+          verdict.failed = true;
+          verdict.error = error;
+        }
+        env.logger.error(`Event handler for "${route}" failed`, error);
+      })
+      .finally(() => {
+        call?.end(messageEnd(verdict));
+        finishRun(ctx, done, settled && (() => settled(verdict)), env.abandon);
+      });
+  };
+  if (call) call.run(go);
+  else go();
 }

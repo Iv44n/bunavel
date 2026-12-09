@@ -1,3 +1,4 @@
+import { instrumentationOf, observe } from '@bunavel/core/internal';
 import { UnrecoverableError, Worker, type Job, type QueueOptions } from 'bullmq';
 import type { ProcessorDef } from './interfaces/decorator-metadata.interface';
 import type { JobSchemas } from './interfaces/queue-definition.interface';
@@ -78,7 +79,26 @@ export function planProcessor(
       );
     await endPutBack(job);
     if (jobs) await validate(job, def.queue, jobs);
-    return invoke(p, key, args);
+    return observe(
+      instrumentationOf(host.moduleRef),
+      () => ({
+        kind: 'consumer',
+        op: 'job',
+        name: `${def.queue}/${job.name}`,
+        root: true,
+        attributes: {
+          'messaging.system': 'bullmq',
+          'messaging.destination.name': def.queue,
+          'messaging.operation.type': 'process',
+          'messaging.message.id': job.id,
+          'bunavel.job.name': job.name,
+          'bunavel.job.attempt': job.attemptsMade + 1,
+        },
+      }),
+      () => invoke(p, key, args),
+      undefined,
+      (error) => (isControlFlow(error) ? { outcome: 'deferred' } : undefined),
+    );
   };
   const run = track(inflight, handle);
 
@@ -125,4 +145,16 @@ async function validate(job: Job, queue: string, jobs: JobSchemas): Promise<void
       `Invalid data for job "${job.name}" (id ${job.id}) on queue "${queue}": ${formatIssues(result.issues)}`,
     );
   job.data = result.value;
+}
+
+/** BullMQ's errors that move a job (delayed, waiting for children, rate-limited), not failures. */
+const CONTROL_FLOW = new Set([
+  'DelayedError',
+  'RateLimitError',
+  'WaitingChildrenError',
+  'WaitingError',
+]);
+
+function isControlFlow(error: unknown): boolean {
+  return error instanceof Error && CONTROL_FLOW.has(error.name);
 }

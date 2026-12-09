@@ -1,6 +1,6 @@
 import { constants } from 'node:os';
 import type { ModuleRef, RequestScope, Token } from '@bunavel/core';
-import type { Container } from '@bunavel/core/internal';
+import { type Container, runAfterShutdown } from '@bunavel/core/internal';
 import { SHUTDOWN_CONTROLLER } from '../shutdown/shutdown.constants';
 import type { ContextHost } from './application.types';
 
@@ -146,5 +146,7 @@ export class ApplicationContext {
     const stopping = this.host.stop(this.shutdownTimeout);
     if (stopping) await stopping;
     await this.container.runHook('onApplicationShutdown', signal, { reverse: true, isolate: true });
+    // Last, after every app hook: what they log is still written (the logger closes here).
+    await runAfterShutdown(this.container, signal);
   }
 }

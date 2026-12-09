@@ -12,6 +12,7 @@ import { createErrorHandler } from './error-handler';
 import { composeMiddleware } from './middleware-chain';
 import { untrackedHeld } from './held-scopes';
 import { scopedStream, streaming, withScope } from './request-scope';
+import { observeResponder } from './observe-route';
 import { toResponse } from './response';
 
 /**
@@ -115,11 +116,15 @@ export function compileRoute(input: CompileInput): BunHandler {
   };
 
   const middleware = input.middleware;
-  if (input.scoped) return scopedEntry(input, respond, handleError);
+  // Outermost, around middleware: an observed request starts before it and ends with the
+  // response it sends.
+  const observed = (r: Responder): Responder => observeResponder(r, input.instrumentation);
+  if (input.scoped) return scopedEntry(input, respond, handleError, observed);
   // No scope to end: the app's close() still waits for work an abort leaves running.
   if (input.held) untrackedHeld.set(info, input.held);
   if (typeof middleware === 'function') {
     const chains = new WeakMap<MiddlewareFunction[], Responder>();
+    const bare = observed(respond);
     return (req, server) => {
       const fns = middleware(req);
       if (fns === null) {
@@ -128,17 +133,18 @@ export function compileRoute(input: CompileInput): BunHandler {
           : Response.json({ statusCode: 404, message: 'Not Found' }, { status: 404 });
       }
       const ctx = new Context(req, server, info);
-      if (fns.length === 0) return runInCall(ctx, respond);
+      if (fns.length === 0) return runInCall(ctx, bare);
       let chain = chains.get(fns);
-      if (!chain) chains.set(fns, (chain = composeMiddleware(fns, respond, handleError)));
+      if (!chain) chains.set(fns, (chain = observed(composeMiddleware(fns, respond, handleError))));
       return runInCall(ctx, chain);
     };
   }
   if (middleware?.length) {
-    const chain = composeMiddleware(middleware, respond, handleError);
+    const chain = observed(composeMiddleware(middleware, respond, handleError));
     return (req, server) => runInCall(new Context(req, server, info), chain);
   }
-  return (req, server) => runInCall(new Context(req, server, info), respond);
+  const bare = observed(respond);
+  return (req, server) => runInCall(new Context(req, server, info), bare);
 }
 
 /** A checkpoint before `next`: an aborted request stops there with the abort's reason. */
@@ -154,10 +160,11 @@ function scopedEntry(
   input: CompileInput,
   respond: Responder,
   handleError: (error: unknown, ctx: Context) => Response | Promise<Response>,
+  observed: (r: Responder) => Responder,
 ): BunHandler {
   const { info, middleware } = input;
   if (typeof middleware === 'function') {
-    const scopedRespond = (ctx: Context) => withScope(ctx, respond, input.held);
+    const scopedRespond = observed((ctx: Context) => withScope(ctx, respond, input.held));
     // Per selection: its middleware chain, in a RequestScope.
     const chains = new WeakMap<MiddlewareFunction[], Responder>();
     return (req, server) => {
@@ -172,12 +179,12 @@ function scopedEntry(
       let chain = chains.get(fns);
       if (!chain) {
         const composed = composeMiddleware(fns, respond, handleError);
-        chains.set(fns, (chain = (c) => withScope(c, composed, input.held)));
+        chains.set(fns, (chain = observed((c) => withScope(c, composed, input.held))));
       }
       return runInCall(ctx, chain);
     };
   }
   const run = middleware?.length ? composeMiddleware(middleware, respond, handleError) : respond;
-  const scoped = (ctx: Context) => withScope(ctx, run, input.held);
+  const scoped = observed((ctx: Context) => withScope(ctx, run, input.held));
   return (req, server) => runInCall(new Context(req, server, info), scoped);
 }

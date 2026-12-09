@@ -1,8 +1,10 @@
 import type { ModuleRef } from '@bunavel/core';
+import { currentObservedCall } from '@bunavel/core/internal';
 import type { BunRequest, Server } from 'bun';
 import type { BunHandler } from '../http/compiler/compiler.types';
 import { createErrorHandler } from '../http/compiler/error-handler';
 import { composeMiddleware } from '../http/compiler/middleware-chain';
+import { observeHandler } from '../http/compiler/observe-route';
 import { withScope } from '../http/compiler/request-scope';
 import { Context, type RouteInfo } from '../http/context';
 import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
@@ -30,6 +32,20 @@ export class FallbackCompiler {
   notFoundRoute: BunHandler = notFound;
   /** The 404 handler's last step: root-prefix static files, then the JSON 404. */
   notFoundLast: (ctx: Context) => Response | Promise<Response> = notFound;
+  /**
+   * notFoundRoute, observed (an access line, a span, metrics): for 404s answered from inside
+   * a route's own handler, outside its observation (a middleware selector's mismatch, an
+   * HTML reservation's miss). Reads notFoundRoute at request time.
+   */
+  readonly observedNotFound: BunHandler = (req, server) => this.observedFallback(req, server);
+  private observedFallback: BunHandler = (req, server) => {
+    this.observedFallback = observeHandler(
+      (r, s) => this.notFoundRoute(r, s),
+      this.config.instrumentation,
+      '*',
+    );
+    return this.observedFallback(req, server);
+  };
   private fallbackErrors: ReturnType<typeof createErrorHandler> | undefined;
   /** Resolved at compile time from mapErrors() and the defaults. */
   private mappers: ErrorMapper[] = [];
@@ -68,6 +84,8 @@ export class FallbackCompiler {
     const context = (req: BunRequest, server: Server<unknown>) => {
       const ctx = new Context(req, server, info);
       ctx._cloneBody = cloneBody;
+      // 404s, static files and mounts: the id the logger gave the request, as routes have it.
+      ctx.requestId = currentObservedCall()?.requestId;
       return ctx;
     };
     type Responder = (ctx: Context) => Response | Promise<Response>;
@@ -165,7 +183,7 @@ export class FallbackCompiler {
         const shape: RouteShape = { methods: [method], template: undefined, controller: undefined };
         plan =
           this.withMiddleware(shape, info, last, false) ??
-          (last === notFound ? notFound : (req, server) => last(new Context(req, server, info)));
+          (last === notFound ? notFound : (req, server) => last(contextWithId(req, server, info)));
         plans.set(method, plan);
       }
       return plan;
@@ -222,4 +240,15 @@ export class FallbackCompiler {
         : withCookies(out, cookies);
     };
   }
+}
+
+/** A Context for a handler outside a route, with the request id the logger gave the request. */
+export function contextWithId(
+  req: Request,
+  server: Server<unknown> | undefined,
+  info: RouteInfo,
+): Context {
+  const ctx = new Context(req as BunRequest, server as Server<unknown>, info);
+  ctx.requestId = currentObservedCall()?.requestId;
+  return ctx;
 }

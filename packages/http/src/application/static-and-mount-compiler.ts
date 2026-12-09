@@ -1,3 +1,4 @@
+import { observeHandler } from '../http/compiler/observe-route';
 import type { BunHandler } from '../http/compiler/compiler.types';
 import { Context, type RouteInfo } from '../http/context';
 import type { HttpMethod } from '../http/interfaces/http-method.interface';
@@ -8,7 +9,7 @@ import { uncaught } from '../utils/uncaught';
 import { appMetadata } from '../http/middleware/middleware-hooks';
 import type { MountDef } from './application.types';
 import type { ApplicationConfig } from './application-config';
-import type { FallbackCompiler } from './fallback-compiler';
+import { contextWithId, type FallbackCompiler } from './fallback-compiler';
 import type { RouteRegistry } from './route-registry';
 import type { StaticHandlers } from './static-handlers';
 
@@ -107,7 +108,9 @@ export class StaticAndMountCompiler {
     const handler: BunHandler = d.middleware
       ? (this.fallback.withMiddleware(shape, info, last, false) ?? plain)
       : this.fallback.withoutCatchAll(shape, info, last, plain);
-    slot.GET = slot.HEAD = handler;
+    // Files served from JavaScript are observed like routes (an access line, a span, metrics);
+    // files Bun serves natively never reach JavaScript.
+    slot.GET = slot.HEAD = observeHandler(handler, this.config.instrumentation, d.key);
     this.registry.record(
       { method: 'GET', path: d.key, controller: 'static', handler: d.dir },
       { kind: 'static' },
@@ -123,10 +126,15 @@ export class StaticAndMountCompiler {
       const bareInfo: RouteInfo = { ...info, path: d.prefix };
       const bareShape = { ...shape, template: d.prefix };
       const plainRedirect: BunHandler = (req, server) =>
-        redirect(new Context(req, server, bareInfo));
-      bare.GET = bare.HEAD = d.middleware
-        ? (this.fallback.withMiddleware(bareShape, bareInfo, redirect, false) ?? plainRedirect)
-        : this.fallback.withoutCatchAll(bareShape, bareInfo, redirect, plainRedirect);
+        redirect(contextWithId(req, server, bareInfo));
+      // Observed like the files: the redirect gets an access line too.
+      bare.GET = bare.HEAD = observeHandler(
+        d.middleware
+          ? (this.fallback.withMiddleware(bareShape, bareInfo, redirect, false) ?? plainRedirect)
+          : this.fallback.withoutCatchAll(bareShape, bareInfo, redirect, plainRedirect),
+        this.config.instrumentation,
+        d.prefix,
+      );
     }
   }
 
@@ -182,13 +190,14 @@ export class StaticAndMountCompiler {
             true,
           ) ?? plain;
         // Upgrades skip middleware, as on gateways: there is no response for it to see.
+        const observed = observeHandler(handler, this.config.instrumentation, path);
         slot[method] =
           upgrade && method === 'GET'
             ? (req, server) =>
                 req.headers.get('upgrade')?.toLowerCase() === 'websocket'
                   ? upgradeOrFail(upgrade, req, server)
-                  : handler(req, server)
-            : handler;
+                  : observed(req, server)
+            : observed;
       }
       this.registry.record(
         { method: '*', path, controller: m.owner, handler: 'fetch' },

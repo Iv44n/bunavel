@@ -75,6 +75,7 @@
         "@bunavel/http": "workspace:*",
         "@bunavel/inngest": "workspace:*",
         "@bunavel/locks": "workspace:*",
+        "@bunavel/logger": "workspace:*",
         "@bunavel/mail": "workspace:*",
         "@bunavel/microservices": "workspace:*",
         "@bunavel/mongoose": "workspace:*",
@@ -256,6 +257,16 @@
         "@bunavel/core": "workspace:^",
         "@bunavel/redis": "workspace:^",
         "@bunavel/sql": "workspace:^",
+      },
+    },
+    "packages/logger": {
+      "name": "@bunavel/logger",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
       },
     },
     "packages/mail": {
@@ -612,6 +623,8 @@
     "@bunavel/inngest": ["@bunavel/inngest@workspace:packages/inngest"],
 
     "@bunavel/locks": ["@bunavel/locks@workspace:packages/locks"],
+
+    "@bunavel/logger": ["@bunavel/logger@workspace:packages/logger"],
 
     "@bunavel/mail": ["@bunavel/mail@workspace:packages/mail"],
 

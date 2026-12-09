@@ -1,6 +1,7 @@
 import type { Scope } from '../core.constants';
 import type { Token } from '../core.types';
 import type { RequestScope } from '../di/request-scope';
+import type { Instrumentation } from '../observe/instrumentation';
 import type { Provider } from './provider.interface';
 
 /**
@@ -15,6 +16,8 @@ export interface ModuleContainer<TModule, TRecord> {
   readonly modules: TModule[];
   /** Every distinct instance, in the order it finished constructing. */
   readonly instantiated: unknown[];
+  /** The app's observability hooks (loggers, tracers, metrics). */
+  readonly instrumentation: Instrumentation;
   /** A record for a token no module provides, from the testing mocker (if any). */
   mock(token: Token, from: TModule): TRecord | undefined;
   resolve(record: TRecord): unknown;

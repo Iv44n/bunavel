@@ -11,6 +11,7 @@ import { tokenName } from '../utils/token-name';
 import { DependenciesScanner } from './dependencies-scanner';
 import { bubble, circular, PendingFactoryError, resolving, runInContext } from './injector';
 import { InstanceLoader } from './instance-loader';
+import { Instrumentation } from '../observe/instrumentation';
 import { LifecycleHooks } from './lifecycle';
 import { createRecord, type ModuleRef, type ProviderRecord } from './module-ref';
 import type { RequestScope } from './request-scope';
@@ -43,12 +44,14 @@ export class Container implements ModuleContainer<ModuleRef, ProviderRecord> {
    * are the caller's: not tracked, so they don't pile up or get onModuleDestroy.
    */
   trackTransients = true;
+  /** The app's observability hooks: its loggers, tracers and metrics observe calls here. */
+  readonly instrumentation = new Instrumentation();
   private readonly seen = new Set<unknown>();
   private request: ProviderRecord | undefined;
   private readonly testing = new TestingOverrides();
   private readonly scanner = new DependenciesScanner(this, this.testing);
   private readonly loader = new InstanceLoader(this);
-  private readonly hooks = new LifecycleHooks(this.instantiated);
+  private readonly hooks = new LifecycleHooks(this.instantiated, () => this.instrumentation.logger);
 
   /** @internal Set before scan(); see ContainerOverrides. */
   get overrides(): ContainerOverrides | undefined {

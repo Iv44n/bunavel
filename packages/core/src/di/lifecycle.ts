@@ -1,10 +1,16 @@
+import type { FrameworkLoggerFactory } from '../interfaces/call-observer.interface';
+
 /** Lifecycle hooks (onModuleInit, onApplicationShutdown...) over every tracked instance. */
 export class LifecycleHooks {
   /** Per hook, the instances it already ran on. */
   private readonly hooksRun = new Map<string, Set<unknown>>();
 
   /** `instantiated`: the container's tracked instances (read on each run). */
-  constructor(private readonly instantiated: readonly unknown[]) {}
+  constructor(
+    private readonly instantiated: readonly unknown[],
+    /** Where a failed hook is reported: the app's logger, else the console. */
+    private readonly logger: () => FrameworkLoggerFactory | undefined = () => undefined,
+  ) {}
 
   /**
    * Call `hook` on every instance that has it, in construction order (or
@@ -29,10 +35,10 @@ export class LifecycleHooks {
       } catch (error) {
         // Not marked done, so a retried init() runs this hook again.
         if (!options.isolate) throw error;
-        console.error(
-          `[bunavel] ${hook} failed in ${(instance as object).constructor?.name ?? 'provider'}:`,
-          error,
-        );
+        const name = (instance as object).constructor?.name ?? 'provider';
+        const logger = this.logger();
+        if (logger) logger.forContext('bunavel').error(`${hook} failed in ${name}`, error);
+        else console.error(`[bunavel] ${hook} failed in ${name}:`, error);
       }
       done.add(instance);
     };

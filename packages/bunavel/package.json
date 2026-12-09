@@ -47,7 +47,9 @@
     "./mongoose": "./src/mongoose.ts",
     "./webhooks": "./src/webhooks.ts",
     "./webhooks/testing": "./src/webhooks-testing.ts",
-    "./workflows": "./src/workflows.ts"
+    "./workflows": "./src/workflows.ts",
+    "./logger": "./src/logger.ts",
+    "./logger/testing": "./src/logger-testing.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -62,6 +64,7 @@
     "@bunavel/http": "workspace:*",
     "@bunavel/inngest": "workspace:*",
     "@bunavel/locks": "workspace:*",
+    "@bunavel/logger": "workspace:*",
     "@bunavel/mail": "workspace:*",
     "@bunavel/microservices": "workspace:*",
     "@bunavel/mongoose": "workspace:*",

@@ -1,3 +1,4 @@
+import { frameworkLogger, instrumentationOf, runDetached } from '@bunavel/core/internal';
 import { FlowProducer, Queue, type QueueOptions, type Worker } from 'bullmq';
 import { inject, ModuleRef } from '@bunavel/core';
 import { DEFAULT_CLIENTS, openConnection } from './connection';
@@ -23,6 +24,12 @@ import { within } from './utils/within.util';
  */
 export class QueueRegistry {
   private readonly moduleRef = inject(ModuleRef);
+  /** The app's LoggerModule, else the console. */
+  private readonly appLogger = frameworkLogger(
+    () => instrumentationOf(this.moduleRef),
+    'bunavel:queue',
+    consoleLogger,
+  );
   private readonly state: QueueState;
   private readonly host: QueueHost;
 
@@ -79,10 +86,13 @@ export class QueueRegistry {
   register(): Promise<void> {
     const state = this.state;
     if (state.closing || state.draining) return Promise.reject(new Error('QueueModule: closed'));
-    return (state.registering ??= discoverAndStart(this.host).catch(async (error: unknown) => {
-      state.registering = undefined;
-      throw error;
-    }));
+    // Detached: workers and their connections keep the async context they start in.
+    return (state.registering ??= runDetached(() => discoverAndStart(this.host)).catch(
+      async (error: unknown) => {
+        state.registering = undefined;
+        throw error;
+      },
+    ));
   }
 
   /**
@@ -245,7 +255,7 @@ export class QueueRegistry {
   }
 
   private logger(config?: ResolvedQueueConfig): QueueLogger {
-    return config?.logger ?? this.state.configs.get('default')?.logger ?? consoleLogger;
+    return config?.logger ?? this.state.configs.get('default')?.logger ?? this.appLogger;
   }
 
   private connect(config: ResolvedQueueConfig, component: QueueComponent, client?: QueueClient) {

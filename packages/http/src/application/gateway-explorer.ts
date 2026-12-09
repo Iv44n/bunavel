@@ -206,6 +206,7 @@ export class GatewayExplorer {
       interceptors: [],
       filters,
       onUnhandled: this.config.onUnhandled,
+      instrumentation: this.config.instrumentation,
       held: this.config.held,
       mappers,
       scoped: connectionScoped || guards.some(isScoped) || filters.some(isScoped),

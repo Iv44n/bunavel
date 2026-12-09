@@ -118,7 +118,7 @@ export class HtmlRoutesCompiler {
     let fallback: Router | undefined;
     const reserved: BunHandler = (req, server) => {
       const match = (fallback ??= new Router(before)).match(req.method, pathnameOf(req.url));
-      if (!match) return this.fallback.notFoundRoute(req, server);
+      if (!match) return this.fallback.observedNotFound(req, server);
       Object.defineProperty(req, 'params', { value: match.params, configurable: true });
       return match.handler(req, server);
     };

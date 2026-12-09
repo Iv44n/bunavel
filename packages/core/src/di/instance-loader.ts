@@ -2,7 +2,7 @@ import { Scope } from '../core.constants';
 import { RequestScopeRequiredError } from '../errors/request-scope-required.error';
 import type { Token } from '../core.types';
 import { tokenName } from '../utils/token-name';
-import { bubble, circular, PendingFactoryError, resolving } from './injector';
+import { bubble, circular, PendingFactoryError, resolving, runInContext } from './injector';
 import type { ModuleRef, ProviderRecord } from './module-ref';
 
 /** The container as the loader uses it. */
@@ -105,7 +105,9 @@ export class InstanceLoader {
           deps.push(await this.resolveAsync(depRecord));
         }
         const factory = p.useFactory as (...args: unknown[]) => unknown;
-        r.instance = await factory(...deps);
+        // In the host module's context, as the synchronous path builds it: inject() and
+        // anything reading the current module work in the factory's synchronous part.
+        r.instance = await runInContext(r.host, () => factory(...deps));
         r.state = 'done';
         this.container.track(r.instance);
         return r.instance;

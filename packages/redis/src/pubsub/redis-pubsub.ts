@@ -5,7 +5,7 @@ import type { RedisJsonHandler, RedisMessageHandler, RedisUnsubscribe } from '..
 import { normalize } from '../utils/normalize';
 import { ChannelHandlers, type HandlerEntry } from './channel-handlers';
 import { ChannelListeners } from './channel-listeners';
-import { consoleLogger } from './console-logger';
+import { defaultLogger } from './console-logger';
 import { InflightCommands } from './inflight-commands';
 import { jsonHandler, notJson } from './json-handler';
 import { SubscriberReadiness } from './subscriber-readiness';
@@ -23,7 +23,7 @@ import { SubscriberReconnect } from './subscriber-reconnect';
  * Redis pub/sub's at-most-once delivery.
  */
 export class RedisPubSub {
-  logger: PubSubLogger = consoleLogger;
+  logger: PubSubLogger = defaultLogger();
   /** After Bun gives up on the subscriber: first retry is immediate, then this many ms, doubling to 30s. */
   reconnectDelay = 1000;
 

@@ -1,3 +1,4 @@
+import { instrumentationOf, runDetached } from '@bunavel/core/internal';
 import type { ModuleRef } from '@bunavel/core';
 import type { Server, TLSOptions } from 'bun';
 import type { HeldScopes } from '../http/compiler/held-scopes';
@@ -41,24 +42,31 @@ export class ServerHost {
     const ws = (this.ws = createWebSocketHandler(
       input.gateways,
       wsServer,
-      (e, where) => console.error(`[bunavel] Unhandled error in ${where}:`, e),
+      (e, where) => {
+        const logger = instrumentationOf(this.root)?.logger;
+        if (logger) logger.forContext('bunavel:ws').error(`Unhandled error in ${where}`, e);
+        else console.error(`[bunavel] Unhandled error in ${where}:`, e);
+      },
       input.held,
     ));
     // Always configured: an idle websocket handler costs nothing until a gateway upgrades.
-    this.server = Bun.serve({
-      // Leaving port unset lets Bun read $BUN_PORT / $PORT / $NODE_PORT (Cloud Run, Render, Fly...).
-      port: opts.port,
-      hostname: opts.hostname,
-      reusePort: opts.reusePort ?? false,
-      idleTimeout: opts.idleTimeout,
-      development: opts.development ?? process.env.NODE_ENV !== 'production',
-      maxRequestBodySize: opts.maxRequestBodySize,
-      tls: input.tls,
-      routes: input.routes,
-      fetch: input.fetch,
-      error: uncaught,
-      websocket: ws.handler,
-    }) as Server<unknown>;
+    // Detached: handlers keep the async context Bun.serve() ran in (a bootstrap span).
+    this.server = runDetached(() =>
+      Bun.serve({
+        // Leaving port unset lets Bun read $BUN_PORT / $PORT / $NODE_PORT (Cloud Run, Render, Fly...).
+        port: opts.port,
+        hostname: opts.hostname,
+        reusePort: opts.reusePort ?? false,
+        idleTimeout: opts.idleTimeout,
+        development: opts.development ?? process.env.NODE_ENV !== 'production',
+        maxRequestBodySize: opts.maxRequestBodySize,
+        tls: input.tls,
+        routes: input.routes,
+        fetch: input.fetch,
+        error: uncaught,
+        websocket: ws.handler,
+      }),
+    ) as Server<unknown>;
     ws.start();
     wsServer.attach(
       this.server,
