@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createServer, type Socket as NetSocket } from 'node:net';
 import { join } from 'node:path';
-import { MqttClientTransport, MqttServerTransport } from 'bunavel/microservices';
+import { MqttClientTransport, MqttServerTransport } from 'bunavel/microservices/mqtt';
 import { BunavelMqttClient } from '../packages/microservices/src/transports/mqtt/client/bunavel-mqtt-client';
 import { resolveOptions } from '../packages/microservices/src/transports/mqtt/client/mqtt-client-options';
 import { mqttTarget } from '../packages/microservices/src/transports/mqtt/client/mqtt-target';

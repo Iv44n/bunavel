@@ -1,3 +1,6 @@
+// TCP and in-process. Every other transport has an entry of its own that registers it when
+// imported, so a bundle carries only the transports (and optional peers) an app uses:
+// '@bunavel/microservices/redis', '/nats', '/rmq', '/kafka', '/mqtt', '/grpc', or '/all'.
 import '@bunavel/core';
 // Registers the host behind Bunavel.createMicroservice() and app.connectMicroservice().
 import './application/install';
@@ -25,22 +28,14 @@ export { patternToRoute } from './utils/transform-pattern';
 export { encodeFrame, FrameDecoder, FrameError } from './transports/tcp/frame-decoder';
 export { TcpServerTransport } from './transports/tcp/tcp-server';
 export { TcpClientTransport } from './transports/tcp/tcp-client';
-export { RedisServerTransport } from './transports/redis/redis-server';
-export { RedisClientTransport } from './transports/redis/redis-client';
-export { RedisStreamsServerTransport } from './transports/redis/streams/streams-server';
-export { RedisStreamsClientTransport } from './transports/redis/streams/streams-client';
 export { InProcessServerTransport } from './transports/in-process/in-process-server';
 export { InProcessClientTransport } from './transports/in-process/in-process-client';
 export { NatsContext } from './context/nats.context';
 export { NatsRecord, NatsRecordBuilder } from './transports/nats/nats-record';
-export { NatsServerTransport } from './transports/nats/nats-server';
-export { NatsClientTransport } from './transports/nats/nats-client';
 export type { NatsConnection, NatsHeaders, NatsMsg } from './transports/nats/nats-connection';
 export type { NatsTransportOptions } from './interfaces/nats-options.interface';
 export type { NatsMicroserviceOptions } from './interfaces/microservice-options.interface';
 export type { NatsClientOptions } from './interfaces/client-options.interface';
-export { RmqServerTransport } from './transports/rmq/rmq-server';
-export { RmqClientTransport } from './transports/rmq/rmq-client';
 export type { ServerLogger } from './server/microservice-server';
 export type { RpcGuard, RpcInterceptor, RpcExceptionFilter } from './pipeline/pipeline.types';
 export type {
@@ -90,8 +85,6 @@ export type {
 export type { AmqpChannel, AmqpMessage } from './transports/rmq/rmq-package';
 export { KafkaContext } from './context/kafka.context';
 export { KafkaRetriableException } from './exceptions/kafka-retriable.exception';
-export { KafkaServerTransport } from './transports/kafka/kafka-server';
-export { KafkaClientTransport } from './transports/kafka/kafka-client';
 export type { KafkaMessage } from './transports/kafka/kafka-parser';
 export type {
   KafkaTransportOptions,
@@ -121,8 +114,6 @@ export type {
 } from './interfaces/transport.interface';
 export { MqttContext } from './context/mqtt.context';
 export { MqttRecord, MqttRecordBuilder } from './transports/mqtt/mqtt-record';
-export { MqttServerTransport } from './transports/mqtt/mqtt-server';
-export { MqttClientTransport } from './transports/mqtt/mqtt-client';
 export type { MqttClient, MqttPacket } from './transports/mqtt/mqtt-package';
 export type {
   MqttTransportOptions,
@@ -143,8 +134,7 @@ export {
   GrpcMethodStreamingType,
 } from './decorators/grpc.decorators';
 export type { GrpcPattern } from './decorators/grpc.decorators';
-export { GrpcServerTransport } from './transports/grpc/grpc-server';
-export { ClientGrpc, GrpcClientTransport } from './transports/grpc/grpc-client';
+export type { ClientGrpc } from './transports/grpc/grpc-client';
 export type { GrpcServiceMethods } from './transports/grpc/grpc-client';
 export type { GrpcCallOptions } from './transports/grpc/grpc-client-methods';
 export type { GrpcMetadata } from './transports/grpc/grpc-package';

@@ -6,10 +6,6 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { Bunavel } from 'bunavel';
 import {
   createClient,
-  KafkaClientTransport,
-  KafkaServerTransport,
-  RedisClientTransport,
-  RedisServerTransport,
   TcpClientTransport,
   TcpServerTransport,
   Transport,
@@ -18,6 +14,8 @@ import {
   type Codec,
   type ServerTransport,
 } from 'bunavel/microservices';
+import { KafkaClientTransport, KafkaServerTransport } from 'bunavel/microservices/kafka';
+import { RedisClientTransport, RedisServerTransport } from 'bunavel/microservices/redis';
 import {
   closeOpened,
   binaryCodec,

@@ -4,6 +4,7 @@
  */
 import { Bunavel, Module } from 'bunavel';
 import { Transport } from 'bunavel/microservices';
+import 'bunavel/microservices/kafka';
 
 @Module({})
 class Empty {}

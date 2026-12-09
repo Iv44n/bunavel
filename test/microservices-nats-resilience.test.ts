@@ -15,9 +15,9 @@ import {
   createClient,
   type ClientProxy,
   type MicroserviceApplication,
-  type NatsServerTransport,
   type NatsTransportOptions,
 } from 'bunavel/microservices';
+import type { NatsServerTransport } from 'bunavel/microservices/nats';
 import { connect } from '@nats-io/transport-node';
 import { captureLogs, until } from './fixtures/microservices-helpers';
 import { tcpProxy } from './fixtures/tcp-proxy';

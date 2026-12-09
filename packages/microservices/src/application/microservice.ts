@@ -4,11 +4,10 @@ import type { AnyExceptionFilter, AnyGuard, AnyInterceptor } from '@bunavel/http
 import type { RpcContext } from '../context/rpc.context';
 import type { MicroserviceOptions } from '../interfaces/microservice-options.interface';
 import type { ServerTransport } from '../interfaces/transport.interface';
-import { DEFAULT_DRAIN_TIMEOUT } from '../microservices.constants';
+import { DEFAULT_DRAIN_TIMEOUT, Transport } from '../microservices.constants';
 import { type GlobalEnhancers, MicroservicesExplorer } from '../microservices.explorer';
 import { MicroserviceServer, type ServerLogger } from '../server/microservice-server';
 import { createServerTransport } from '../transports/create-transport';
-import { GrpcServerTransport } from '../transports/grpc/grpc-server';
 import { InProcessServerTransport } from '../transports/in-process/in-process-server';
 import { TcpServerTransport } from '../transports/tcp/tcp-server';
 
@@ -96,11 +95,13 @@ export class Microservice {
 
   /** The TCP port bound (with `port: 0`, the one picked); undefined for other transports. */
   get port(): number | undefined {
-    if (
-      this.transport instanceof TcpServerTransport ||
-      this.transport instanceof GrpcServerTransport
-    )
-      return this.transport.port;
+    const transport = this.transport;
+    if (transport instanceof TcpServerTransport) return transport.port;
+    // The gRPC server comes from its own entry (`@bunavel/microservices/grpc`), never imported here.
+    if (transport.name === Transport.GRPC) {
+      const port: unknown = Reflect.get(transport, 'port');
+      return typeof port === 'number' ? port : undefined;
+    }
     return undefined;
   }
 

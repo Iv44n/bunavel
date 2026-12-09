@@ -7,7 +7,6 @@ import {
   ClientsModule,
   EventPattern,
   MessagePattern,
-  NatsClientTransport,
   NatsContext,
   NatsRecord,
   NatsRecordBuilder,
@@ -20,6 +19,7 @@ import {
   type MicroserviceApplication,
   type NatsTransportOptions,
 } from 'bunavel/microservices';
+import { NatsClientTransport } from 'bunavel/microservices/nats';
 import { Outbox, OutboxModule, OutboxRelay, microservicePublisher } from 'bunavel/outbox';
 import { captureLogs, until } from './fixtures/microservices-helpers';
 

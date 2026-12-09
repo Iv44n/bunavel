@@ -11,12 +11,12 @@ import {
   createClient,
   EventPattern,
   MessagePattern,
-  RedisStreamsClientTransport,
   Transport,
   type ClientOptions,
   type MicroserviceOptions,
   type RedisStreamsOptions,
 } from 'bunavel/microservices';
+import { RedisStreamsClientTransport } from 'bunavel/microservices/redis';
 import { refuseCluster } from '../packages/microservices/src/transports/redis/streams/streams-keys';
 import { captureLogs, until } from './fixtures/microservices-helpers';
 import { RedisClock } from '../packages/microservices/src/transports/redis/streams/streams-clock';

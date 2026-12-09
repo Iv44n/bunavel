@@ -5,7 +5,14 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./redis": "./src/redis.ts",
+    "./nats": "./src/nats.ts",
+    "./rmq": "./src/rmq.ts",
+    "./kafka": "./src/kafka.ts",
+    "./mqtt": "./src/mqtt.ts",
+    "./grpc": "./src/grpc.ts",
+    "./all": "./src/all.ts"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

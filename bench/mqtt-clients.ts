@@ -29,6 +29,7 @@ import {
   type ClientProxy,
   type MicroserviceOptions,
 } from 'bunavel/microservices';
+import 'bunavel/microservices/mqtt';
 
 const URL_ = process.env.BENCH_MQTT_URL ?? process.env.TEST_MQTT_URL;
 if (!URL_) throw new Error('BENCH_MQTT_URL is required');

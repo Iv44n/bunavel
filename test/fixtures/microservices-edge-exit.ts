@@ -4,6 +4,7 @@
 // as the app and client are closed, not when a 30s request timeout would have fired.
 import { Bunavel, Controller, Module } from 'bunavel';
 import { createClient, MessagePattern, Transport } from 'bunavel/microservices';
+import 'bunavel/microservices/redis';
 
 const transport = process.argv[2] as 'TCP' | 'REDIS' | 'IN_PROCESS';
 const url = process.env.TEST_REDIS_URL;

@@ -5,7 +5,6 @@ import {
   ClientsModule,
   EventPattern,
   MessagePattern,
-  RedisClientTransport,
   RedisContext,
   RpcConnectionError,
   RpcException,
@@ -15,6 +14,7 @@ import {
   type ClientProxy,
   type MicroserviceApplication,
 } from 'bunavel/microservices';
+import { RedisClientTransport } from 'bunavel/microservices/redis';
 import { RedisModule } from 'bunavel/redis';
 import { captureLogs, until } from './fixtures/microservices-helpers';
 

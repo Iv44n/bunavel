@@ -8,13 +8,13 @@ import { Bunavel, Controller, Module } from 'bunavel';
 import {
   createClient,
   EventPattern,
-  KafkaClientTransport,
   MessagePattern,
   Transport,
   type BinaryCodec,
   type ClientOptions,
   type MicroserviceOptions,
 } from 'bunavel/microservices';
+import { KafkaClientTransport } from 'bunavel/microservices/kafka';
 import { captureLogs, until } from './fixtures/microservices-helpers';
 import { KafkaControlReader } from '../packages/microservices/src/transports/kafka/kafka-control';
 import { jsonCodec } from '../packages/microservices/src/wire/json-codec';

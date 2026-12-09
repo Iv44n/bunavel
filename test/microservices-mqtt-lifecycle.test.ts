@@ -7,13 +7,12 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { Controller, Module } from 'bunavel';
 import {
   MessagePattern,
-  MqttClientTransport,
-  MqttServerTransport,
   MqttRecordBuilder,
   RpcConnectionError,
   createClient,
   type MqttTransportOptions,
 } from 'bunavel/microservices';
+import { MqttClientTransport, MqttServerTransport } from 'bunavel/microservices/mqtt';
 import { until } from './fixtures/microservices-helpers';
 import {
   MQTT_URL,

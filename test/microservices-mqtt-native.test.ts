@@ -10,10 +10,10 @@ import { Bunavel, Controller, Module } from 'bunavel';
 import {
   createClient,
   EventPattern,
-  MqttClientTransport,
   type ClientOptions,
   type MicroserviceOptions,
 } from 'bunavel/microservices';
+import { MqttClientTransport } from 'bunavel/microservices/mqtt';
 import {
   closeOpened,
   events,

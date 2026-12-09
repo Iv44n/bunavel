@@ -1,3 +1,5 @@
+// Every transport: these helpers serve the tests of all of them.
+import 'bunavel/microservices/all';
 import { Bunavel, type ModuleImport } from 'bunavel';
 import {
   createClient,

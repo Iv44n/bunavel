@@ -28,6 +28,8 @@ import {
   type ClientProxy,
   type MicroserviceOptions,
 } from 'bunavel/microservices';
+// Every transport it may bench.
+import 'bunavel/microservices/all';
 
 const env = (name: string) => process.env[`BENCH_${name}`] ?? process.env[`TEST_${name}`];
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 3);
