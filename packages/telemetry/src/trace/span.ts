@@ -118,11 +118,21 @@ export class Span implements SpanData {
     const e = error instanceof Error ? error : undefined;
     // Error texts can carry credentials (a driver's DSN, a token in a URL): stripped as the
     // logger strips them, before they leave the process.
-    const attributes: SpanAttributes = {
-      'exception.type': e ? e.name || e.constructor?.name || 'Error' : typeof error,
-      'exception.message': clean(e ? safeString(e.message) : safeString(error)),
+    // Getters on a thrown value may throw, and `stack` may not be a string.
+    const read = (f: () => unknown): unknown => {
+      try {
+        return f();
+      } catch {
+        return undefined;
+      }
     };
-    if (e?.stack) attributes['exception.stacktrace'] = clean(e.stack);
+    const name = e ? read(() => e.name || e.constructor?.name) : undefined;
+    const stack = e ? read(() => e.stack) : undefined;
+    const attributes: SpanAttributes = {
+      'exception.type': e ? (typeof name === 'string' && name) || 'Error' : typeof error,
+      'exception.message': clean(safeString(e ? read(() => e.message) : error)),
+    };
+    if (typeof stack === 'string' && stack) attributes['exception.stacktrace'] = clean(stack);
     return this.addEvent('exception', attributes);
   }
 

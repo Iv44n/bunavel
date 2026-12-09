@@ -137,9 +137,9 @@ export function observeHandler(
  * - A file body (`Bun.file()`, a slice of one) is passed on as a clone without the headers:
  *   Bun answers a file slice with an implicit 206 and Content-Range only while the headers
  *   are untouched, and serves files with sendfile. The id isn't echoed on such responses.
- * - A stream body moves over as is, never teed: a teed stream would keep a branch nobody
- *   reads, so a client's disconnect would never reach the stream's cancel() (cursors and
- *   handles left open). Such a Response can be sent once (create one per request).
+ * - A stream body moves over as is: the probe's clone lets go of its branch at once, so a
+ *   client's disconnect still reaches the stream's cancel() (cursors and handles closed).
+ *   Such a Response can be sent once (create one per request).
  */
 function withHeaders(res: Response, extra: Array<[string, string]>): Response {
   // Probed on a clone: reading a Response's headers (as inspecting it does) is enough for Bun
@@ -154,7 +154,7 @@ function withHeaders(res: Response, extra: Array<[string, string]>): Response {
       // Immutable headers: the general copy below.
     }
   }
-  // A stream (the probe's branch already let go): moved over, never teed.
+  // A stream (the probe's branch already let go): moved over.
   const headers = new Headers(res.headers);
   for (const [k, v] of extra) headers.set(k, v);
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });

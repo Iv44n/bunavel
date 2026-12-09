@@ -1,4 +1,5 @@
 import type { LoggerLike } from '../interfaces/log-destination.interface';
+import { put } from '../format/values';
 import type { LineFormatter } from '../interfaces/line-formatter.interface';
 import type { LogRecord } from '../interfaces/log-record.interface';
 import type { LevelName } from '../logger.constants';
@@ -30,7 +31,8 @@ export function forwarder(target: LoggerLike, formatter: LineFormatter): (rec: L
       const fn = (target[rec.level] ?? target.info) as (o: object, m: string) => void;
       const obj: Record<string, unknown> =
         rec.context === undefined ? {} : { context: rec.context };
-      Object.assign(obj, rec.fields);
+      // put(): a `__proto__` field stays a field.
+      for (const k of Object.keys(rec.fields ?? {})) put(obj, k, rec.fields[k]);
       if (rec.err !== undefined) obj.err = rec.err;
       fn.call(target, obj, rec.msg);
     };
