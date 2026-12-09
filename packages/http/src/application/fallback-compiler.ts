@@ -16,6 +16,7 @@ import { notFound } from '../utils/not-found';
 import { withCookies } from '../utils/with-cookies';
 import { pathnameOf } from '../utils/pathname-of';
 import { withRouteFields } from '../utils/with-route-fields';
+import { appMetadata } from '../http/middleware/middleware-hooks';
 import type { ApplicationConfig } from './application-config';
 import type { MiddlewareResolver } from './middleware-resolver';
 
@@ -159,7 +160,7 @@ export class FallbackCompiler {
           handler: 'notFound',
           method,
           path: '*',
-          metadata: new Map(),
+          metadata: appMetadata(this.config),
         };
         const shape: RouteShape = { methods: [method], template: undefined, controller: undefined };
         plan =

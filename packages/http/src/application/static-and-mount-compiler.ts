@@ -5,6 +5,7 @@ import type { Routes } from '../http/router/router';
 import { serveStatic } from '../http/static/serve-static';
 import type { StaticDef } from '../http/static/static.interface';
 import { uncaught } from '../utils/uncaught';
+import { appMetadata } from '../http/middleware/middleware-hooks';
 import type { MountDef } from './application.types';
 import type { ApplicationConfig } from './application-config';
 import type { FallbackCompiler } from './fallback-compiler';
@@ -82,7 +83,7 @@ export class StaticAndMountCompiler {
       handler: 'static',
       method: 'GET',
       path: d.key,
-      metadata: new Map(),
+      metadata: appMetadata(this.config),
     };
     // A miss falls back like any unmatched GET (root-prefix files, then the 404), with or
     // without middleware.
@@ -166,7 +167,13 @@ export class StaticAndMountCompiler {
           throw new Error(
             `Duplicate route ${method} ${path} (mount by ${m.owner} conflicts with an existing route)`,
           );
-        const info: RouteInfo = { controller, handler: 'fetch', method, path, metadata: new Map() };
+        const info: RouteInfo = {
+          controller,
+          handler: 'fetch',
+          method,
+          path,
+          metadata: appMetadata(this.config),
+        };
         const handler =
           fallback.withMiddleware(
             { methods: [method], template: path, controller },

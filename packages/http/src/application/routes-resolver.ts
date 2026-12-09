@@ -168,6 +168,8 @@ export class RoutesResolver {
     for (const m of mounts) this.assets.compileMount(m, routes);
     for (const d of this.config.statics) this.assets.compileStatic(d, routes);
     this.html.compile(routes);
+    // Middleware with per-route settings checks them now, failing the boot rather than requests.
+    this.middleware.routesCompiled(this.registry.definitions);
     for (const g of this.middleware.groups) {
       for (const t of g.include) {
         // A config-disabled mount (path null) legitimately has no routes.

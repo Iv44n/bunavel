@@ -24,6 +24,8 @@ import type { ErrorMapper } from './http/error-mapping/error-mapper.interface';
 import type { HtmlOptions } from './http/html/html.interface';
 import { compression } from './http/compression/compression.middleware';
 import type { CompressionOptions } from './http/compression/interfaces/compression-options.interface';
+import { cors } from './http/cors/cors.middleware';
+import type { CorsOptions } from './http/cors/interfaces/cors-options.interface';
 import type { CanActivate } from './http/interfaces/can-activate.interface';
 import type { Enhancer } from './http/interfaces/enhancer.interface';
 import type { ExceptionFilter } from './http/interfaces/exception-filter.interface';
@@ -160,6 +162,14 @@ export class Application extends ApplicationContext {
   /** app.use(compression(options)): zstd, Brotli or gzip, as each client accepts. */
   useCompression(options?: CompressionOptions): this {
     return this.use(compression(options));
+  }
+
+  /**
+   * app.use(cors(options)): CORS headers and preflights, with @Cors() overrides on routes.
+   * Call it before auth middleware, which would otherwise answer preflights 401.
+   */
+  enableCors(options?: CorsOptions): this {
+    return this.use(cors(options));
   }
 
   /**

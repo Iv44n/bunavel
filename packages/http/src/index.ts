@@ -98,6 +98,13 @@ export type { RequestIdOptions } from './http/middleware/request-id.middleware';
 export { compression } from './http/compression/compression.middleware';
 export { compressible } from './http/compression/compressible';
 export { skipCompression } from './http/compression/skip-compression';
+export { cors } from './http/cors/cors.middleware';
+export { Cors } from './http/cors/decorators/cors.decorator';
+export type {
+  CorsOptions,
+  CorsOrigin,
+  CorsOriginItem,
+} from './http/cors/interfaces/cors-options.interface';
 export type {
   CompressionOptions,
   CompressionLevels,

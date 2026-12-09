@@ -17,11 +17,19 @@ import {
   requestMatches,
   type RouteShape,
 } from '../http/middleware/route-matching';
+import { groupCoverage, headerPassGuard, shapeOf } from '../http/middleware/header-passes';
+import {
+  type CoveredRoute,
+  headerPassOf,
+  type HeaderPass,
+  routesCompiledHook,
+} from '../http/middleware/middleware-hooks';
 import { nativeStaticEffect } from '../http/middleware/native-static';
 import { toMiddlewareFunction } from '../http/middleware/to-middleware-function';
 import { decodeParam } from '../http/router/decode-param';
 import { isScoped } from '../http/scope';
 import { pathnameOf } from '../utils/pathname-of';
+import type { RouteDefinition } from '../interfaces/route-definition.interface';
 import type { ApplicationConfig } from './application-config';
 import type { MiddlewarePlan, ResolvedGroup } from './application.types';
 
@@ -64,6 +72,13 @@ export class MiddlewareResolver {
    */
   private collectMiddleware(): MiddlewarePlan {
     const global = this.config.globalMiddleware.map((m) => toMiddlewareFunction(m, this.root));
+    // A header-adding middleware after another one: a guard in front applies its headers to
+    // what the earlier ones answer or throw (see HeaderPass). The order itself is kept.
+    const passes = global
+      .slice(1)
+      .map(headerPassOf)
+      .filter((p): p is HeaderPass => p !== undefined);
+    if (passes.length > 0) global.unshift(headerPassGuard(passes));
     const groups: ResolvedGroup[] = [];
     // Module classes were constructed in boot() (dependency order); configure root-first.
     for (const mod of this.modulesRootFirst()) {
@@ -116,6 +131,34 @@ export class MiddlewareResolver {
     const rank = (m: ModuleRef) => (m.global ? -1 : (depth.get(m) ?? Number.MAX_SAFE_INTEGER));
     // Array.prototype.sort is stable: ties keep container (dependency) order.
     return [...this.container.modules].sort((a, b) => rank(a) - rank(b));
+  }
+
+  /**
+   * Tells middleware that asked (onRoutesCompiled) about the compiled routes each applies to:
+   * app.use() middleware to every route, module middleware to those its targets cover.
+   */
+  routesCompiled(defs: readonly RouteDefinition[]): void {
+    const hooked = new Map<MiddlewareFunction, Map<RouteDefinition, CoveredRoute>>();
+    const cover = (fn: MiddlewareFunction, def: RouteDefinition, coverage: 'always' | 'maybe') => {
+      if (!routesCompiledHook(fn)) return;
+      let routes = hooked.get(fn);
+      if (!routes) hooked.set(fn, (routes = new Map()));
+      if (routes.get(def)?.coverage !== 'always') routes.set(def, { def, coverage });
+    };
+    for (const def of defs) {
+      for (const fn of this.middleware.global) cover(fn, def, 'always');
+      const shape = shapeOf(def);
+      for (const g of this.middleware.groups) {
+        const c = groupCoverage(g, shape);
+        if (c !== 'never') for (const fn of g.fns) cover(fn, def, c);
+      }
+    }
+    const all = new Set([
+      ...this.middleware.global,
+      ...this.middleware.groups.flatMap((g) => g.fns),
+    ]);
+    for (const fn of all)
+      routesCompiledHook(fn)?.([...(hooked.get(fn)?.values() ?? [])], this.config);
   }
 
   /** Some app.use() middleware runs on every request, static files included. */
