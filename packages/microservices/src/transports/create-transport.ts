@@ -10,6 +10,8 @@ import { InProcessServerTransport } from './in-process/in-process-server';
 import type { Resolve } from './redis/redis-connection';
 import { RedisClientTransport } from './redis/redis-client';
 import { RedisServerTransport } from './redis/redis-server';
+import { RedisStreamsClientTransport } from './redis/streams/streams-client';
+import { RedisStreamsServerTransport } from './redis/streams/streams-server';
 import { RmqClientTransport } from './rmq/rmq-client';
 import { RmqServerTransport } from './rmq/rmq-server';
 import { KafkaClientTransport } from './kafka/kafka-client';
@@ -41,6 +43,8 @@ export function createServerTransport(
     case Transport.TCP:
       return new TcpServerTransport(options.options ?? {}, logger, options);
     case Transport.REDIS:
+      if (options.options?.streams)
+        return new RedisStreamsServerTransport(options.options, logger, resolve, options);
       return new RedisServerTransport(options.options ?? {}, logger, resolve, options);
     case Transport.IN_PROCESS:
       return new InProcessServerTransport(options.options, logger);
@@ -68,6 +72,8 @@ export function createClientTransport(options: ClientOptions, resolve?: Resolve)
     case Transport.TCP:
       return new TcpClientTransport(options.options, options);
     case Transport.REDIS:
+      if (options.options?.streams)
+        return new RedisStreamsClientTransport(options.options, resolve, options);
       return new RedisClientTransport(options.options, resolve, options);
     case Transport.IN_PROCESS:
       return new InProcessClientTransport(options.options);

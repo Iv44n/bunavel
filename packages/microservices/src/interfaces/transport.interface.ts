@@ -106,6 +106,12 @@ export interface OutgoingRequest {
   credit?: number;
 }
 
+/** What a client transport may know of a request besides its packet. */
+export interface SendInfo {
+  /** ms the client waits for it, when it has a timeout (a transport may tell the server). */
+  timeout?: number;
+}
+
 export interface OutgoingEvent {
   pattern: string;
   data: unknown;
@@ -119,7 +125,7 @@ export interface ClientTransport {
   /** Close the connection; requests in flight fail. */
   close(): Promise<void>;
   /** Send a request. Failures, including a lost connection, go to `handler.fail`. */
-  send(packet: OutgoingRequest, handler: ReplyHandler): void;
+  send(packet: OutgoingRequest, handler: ReplyHandler, info?: SendInfo): void;
   /** Forget a request (timed out or abandoned): later replies for it are dropped. */
   cancel(id: string): void;
   /** Send an event. Resolves once it is handed to the connection. */

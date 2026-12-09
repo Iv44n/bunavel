@@ -27,6 +27,8 @@ export { TcpServerTransport } from './transports/tcp/tcp-server';
 export { TcpClientTransport } from './transports/tcp/tcp-client';
 export { RedisServerTransport } from './transports/redis/redis-server';
 export { RedisClientTransport } from './transports/redis/redis-client';
+export { RedisStreamsServerTransport } from './transports/redis/streams/streams-server';
+export { RedisStreamsClientTransport } from './transports/redis/streams/streams-client';
 export { InProcessServerTransport } from './transports/in-process/in-process-server';
 export { InProcessClientTransport } from './transports/in-process/in-process-client';
 export { NatsContext } from './context/nats.context';
@@ -61,6 +63,7 @@ export type {
   CustomMicroserviceOptions,
   TcpTransportOptions,
   RedisTransportOptions,
+  RedisStreamsOptions,
 } from './interfaces/microservice-options.interface';
 export type {
   ClientOptions,
@@ -114,6 +117,7 @@ export type {
   SettleFn,
   OutgoingRequest,
   OutgoingEvent,
+  SendInfo,
 } from './interfaces/transport.interface';
 export { MqttContext } from './context/mqtt.context';
 export { MqttRecord, MqttRecordBuilder } from './transports/mqtt/mqtt-record';

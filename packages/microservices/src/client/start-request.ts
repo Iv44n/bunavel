@@ -1,7 +1,11 @@
 import { RpcTimeoutError } from '../exceptions/client.errors';
 import { RpcException } from '../exceptions/rpc.exception';
 import type { WritePacket } from '../interfaces/packet.interface';
-import type { ClientTransport, ReplyHandler } from '../interfaces/transport.interface';
+import type {
+  ClientTransport,
+  OutgoingRequest,
+  ReplyHandler,
+} from '../interfaces/transport.interface';
 import { STREAM_CREDIT_RESEND } from '../microservices.constants';
 import type { ReplySink, RequestHandle } from './reply-stream';
 import { StreamPacing } from './stream-pacing';
@@ -170,10 +174,9 @@ export function startRequest<R>(
     },
   };
   try {
-    transport.send(
-      pacing ? { pattern: route, data, id, credit: options.credit } : { pattern: route, data, id },
-      handler,
-    );
+    const request: OutgoingRequest = { pattern: route, data, id };
+    if (pacing) request.credit = options.credit;
+    transport.send(request, handler, hasTimer(timeout) ? { timeout } : {});
   } catch (error) {
     // Data JSON can't hold (a BigInt, a cycle): reject now, and clear the timer.
     settle();

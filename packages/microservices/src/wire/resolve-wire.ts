@@ -58,7 +58,12 @@ export function resolveWire(options: WireSource, owner: string): ResolvedWire {
  * anyway (an untyped config), and for an unknown transport, left to its own error.
  */
 export function wireOf(
-  options: WireSource & { transport?: unknown; strategy?: unknown; customClass?: unknown },
+  options: WireSource & {
+    transport?: unknown;
+    strategy?: unknown;
+    customClass?: unknown;
+    options?: unknown;
+  },
   side: 'server' | 'client',
 ): ResolvedWire | undefined {
   if (side === 'server' ? 'strategy' in options : 'customClass' in options) {
@@ -71,7 +76,23 @@ export function wireOf(
     return undefined;
   }
   if (typeof transport !== 'string' || !WIRED.includes(transport)) return undefined;
-  return checkCarrier(resolveWire(options, transport), transport);
+  const resolved = checkCarrier(resolveWire(options, transport), transport);
+  if (transport === Transport.REDIS) refuseStreams(options, resolved);
+  return resolved;
+}
+
+/** Redis `streams` need the native wire, and can't go with `wildcards` (a pub/sub glob). */
+function refuseStreams(options: { options?: unknown }, { wire }: ResolvedWire): void {
+  const redis = (options.options ?? {}) as { streams?: unknown; wildcards?: unknown };
+  if (!redis.streams) return;
+  if (wire === 'nest')
+    throw new WireOptionsError(
+      "REDIS: `streams` needs wire: 'native'; the 'nest' wire is pub/sub, as @nestjs/microservices speaks it",
+    );
+  if (redis.wildcards)
+    throw new WireOptionsError(
+      "REDIS: `streams` and `wildcards` don't go together: wildcards are pub/sub globs",
+    );
 }
 
 /** Throws when the options of a transport without a wire format of its own set one. */
