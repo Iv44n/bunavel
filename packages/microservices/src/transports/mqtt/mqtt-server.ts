@@ -7,7 +7,7 @@ import type {
   ServerTransport,
 } from '../../interfaces/transport.interface';
 import type { ServerLogger } from '../../server/microservice-server';
-import { ReplyClosedError, ReplySerializationError } from '../../server/reply-errors';
+import { ReplyClosedError } from '../../server/reply-errors';
 import {
   asError,
   endClient,
@@ -23,16 +23,15 @@ import { resolveWire, type ResolvedWire } from '../../wire/resolve-wire';
 import { jsonCodec } from '../../wire/json-codec';
 import type { Readable } from '../../wire/wire-marker';
 import {
+  encodeReply,
+  isMarked,
   isReplyTopic,
   MQTT_DEFAULT_REPLY_PREFIX,
-  nativeEnvelope,
   nativeProtocolVersion,
-  nativeProperties,
   readMqtt,
 } from './mqtt-native';
-import { encodeRecord } from './mqtt-record';
 import { MqttRoutes } from './mqtt-routes';
-import { assertTopicLength, isOwnReply, replyTopic, toRequest } from './mqtt-wire';
+import { assertTopicLength, isOwnReply, isReplyShaped, replyTopic, toRequest } from './mqtt-wire';
 
 const noReply: ReplyFn = () => {};
 const NEST: Readable = { kind: 'nest', codec: jsonCodec };
@@ -200,7 +199,12 @@ export class MqttServerTransport implements ServerTransport {
     const { reading, replyTo, correlationData } = read;
     if (reading.kind === 'refused') return this.refuse(topic, reading.reason, read);
     const value = read.value;
-    if (isOwnReply(topic, value, table.routes, this.replyPrefix)) return;
+    // Under a native client's reply topic: on the 'nest' wire only a native peer's reply (with
+    // the native mark) or refusal (reply-shaped, unmarked), so a `#` filter still gets other
+    // systems' messages there.
+    const replyLike = this.wire.wire === 'native' || isMarked(value) || isReplyShaped(value);
+    const own = replyLike ? this.replyPrefix : undefined;
+    if (isOwnReply(topic, value, table.routes, own)) return;
     // A native reply (no pattern) on a topic a `#` filter of this server matches.
     if (reading.kind === 'native' && (value as { pattern?: unknown }).pattern === undefined) return;
     const parsed = toRequest(value, topic);
@@ -247,17 +251,7 @@ export class MqttServerTransport implements ServerTransport {
     reading: Readable = NEST,
     correlationData?: Buffer,
   ): Promise<void> {
-    const native = reading.kind === 'native';
-    let encoded: ReturnType<typeof encodeRecord>;
-    try {
-      const packet = native ? nativeEnvelope(out) : (out as Record<string, unknown>);
-      encoded = encodeRecord(packet, 'response', undefined, reading.codec);
-    } catch (error) {
-      throw new ReplySerializationError(error);
-    }
-    // JSON goes without MQTT 5 properties (see mqtt-native).
-    if (native && this.v5 && reading.codec !== jsonCodec)
-      encoded.options = nativeProperties(encoded.options, reading.codec, { correlationData });
+    const encoded = encodeReply(out, reading, this.v5, correlationData);
     const client = this.client;
     if (!client || client.disconnecting) throw new ReplyClosedError();
     return new Promise<void>((resolve, reject) =>

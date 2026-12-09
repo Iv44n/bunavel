@@ -480,6 +480,40 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
     }
   });
 
+  test('onReconnect: told on each reconnect; one that throws stops neither the others nor the re-subscribe', async () => {
+    const px = redisProxy(REDIS_URL!);
+    const client = new RedisClient(px.url);
+    const pubsub = new RedisPubSub('t', client as Redis);
+    const logs = captureLogger();
+    pubsub.logger = logs.logger;
+    try {
+      const received: string[] = [];
+      await pubsub.subscribe('rc', (m) => void received.push(m));
+      let told = 0;
+      const off = pubsub.onReconnect(() => {
+        throw new Error('listener failed');
+      });
+      pubsub.onReconnect(() => void told++);
+      px.killAll();
+      await until(() => told === 1, 5000);
+      await pubsub.ready();
+      // Re-subscribed: messages arrive again.
+      const publisher = new RedisClient(REDIS_URL);
+      try {
+        await until(async () => (await publisher.publish('rc', 'back')) > 0);
+      } finally {
+        publisher.close();
+      }
+      await until(() => received.includes('back'));
+      expect(logs.errors.map((e) => e.message)).toContain('an onReconnect listener threw');
+      off();
+    } finally {
+      await pubsub.close();
+      client.close();
+      px.stop();
+    }
+  });
+
   test('a re-subscribe cut off by another drop is retried on the next reconnect', async () => {
     const px = redisProxy(REDIS_URL!);
     try {

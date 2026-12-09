@@ -7,6 +7,7 @@ import { ChannelHandlers, type HandlerEntry } from './channel-handlers';
 import { ChannelListeners } from './channel-listeners';
 import { consoleLogger } from './console-logger';
 import { InflightCommands } from './inflight-commands';
+import { jsonHandler, notJson } from './json-handler';
 import { SubscriberReadiness } from './subscriber-readiness';
 import { SubscriberReconnect } from './subscriber-reconnect';
 
@@ -39,7 +40,7 @@ export class RedisPubSub {
     this.inflight,
   );
   private readonly reconnect: SubscriberReconnect;
-  private readonly readiness = new SubscriberReadiness();
+  private readonly readiness = new SubscriberReadiness(() => this.logger);
 
   /**
    * @param createSubscriber Returns a new, unconnected client for subscriptions. Default:
@@ -78,14 +79,16 @@ export class RedisPubSub {
    * on the next reconnect. Resolves at once without a subscriber (none was opened, or
    * opening it failed); rejects once closed.
    */
-  async ready(): Promise<void> {
-    for (;;) {
-      if (this.closed) throw new Error('RedisPubSub: closed');
-      const sub = this.current;
-      if (!sub) return;
-      if (sub.connected && this.readiness.settled) return;
-      await this.readiness.changed();
-    }
+  ready(): Promise<void> {
+    return this.readiness.until(
+      () => this.current,
+      () => this.closed,
+    );
+  }
+
+  /** Calls `listener` when the subscriber is back after a drop (messages meanwhile are lost). */
+  onReconnect(listener: () => void): () => void {
+    return this.readiness.onReconnect(listener);
   }
 
   /** Publish on the shared client. Resolves to the number of subscribers that received it. */
@@ -96,9 +99,7 @@ export class RedisPubSub {
   /** `publish(channel, JSON.stringify(value))`. */
   publishJson(channel: string, value: unknown): Promise<number> {
     const json = JSON.stringify(value);
-    if (json === undefined)
-      return Promise.reject(new TypeError(`RedisPubSub.publishJson(${channel}): not JSON`));
-    return this.publish(channel, json);
+    return json === undefined ? notJson(channel) : this.publish(channel, json);
   }
 
   /**
@@ -149,16 +150,10 @@ export class RedisPubSub {
     channel: string | readonly string[],
     handler: RedisJsonHandler<T>,
   ): Promise<RedisUnsubscribe> {
-    return this.subscribe(channel, (message, from) => {
-      let value: T;
-      try {
-        value = JSON.parse(message) as T;
-      } catch (error) {
-        this.logger.error(`invalid JSON on "${from}"`, error);
-        return;
-      }
-      return handler(value, from);
-    });
+    return this.subscribe(
+      channel,
+      jsonHandler(handler, () => this.logger),
+    );
   }
 
   /** Close the subscriber connection and drop every handler. Later `subscribe()` calls reject. */
@@ -298,5 +293,7 @@ export class RedisPubSub {
         if (!this.closed) this.logger.error('re-subscribing after reconnect failed', error);
       })
       .finally(resubscribed);
+    // After the re-subscribe is queued: a listener that throws can't keep it from running.
+    this.readiness.reconnected();
   }
 }

@@ -3,6 +3,8 @@ import type { ServerLogger } from '../../../server/microservice-server';
 
 /** ms between two readings of Redis's clock. */
 const RESYNC_INTERVAL = 60_000;
+/** ms before a failed first reading is tried again (the offset is still a guess). */
+const FIRST_RETRY = 1000;
 /** ms between two warnings about expired requests. */
 const EXPIRED_WARN_INTERVAL = 10_000;
 
@@ -15,6 +17,8 @@ export class RedisClock {
   /** Redis's time minus this process's, in ms. */
   private offset = 0;
   private syncedAt = Number.NEGATIVE_INFINITY;
+  /** It has read Redis's clock once. */
+  private read = false;
   private syncing: Promise<void> | undefined;
 
   constructor(private readonly client: () => RedisClient | undefined) {}
@@ -23,12 +27,23 @@ export class RedisClock {
     const client = this.client();
     if (!client) return;
     const before = Date.now();
-    const [seconds, micros] = (await client.send('TIME', [])) as [string, string];
+    let redis: number;
+    try {
+      const [seconds, micros] = (await client.send('TIME', [])) as [string, string];
+      redis = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+      if (!Number.isFinite(redis)) throw new Error(`REDIS: an unreadable TIME reply`);
+    } catch (error) {
+      // Refused (an ACL), or failing after a reading it can keep using: tried again once per
+      // RESYNC_INTERVAL, not on every request. Else (never read yet) again in a second.
+      const denied = /NOPERM|permission/i.test(String((error as Error)?.message));
+      const wait = denied || this.read ? RESYNC_INTERVAL : FIRST_RETRY;
+      this.syncedAt = Date.now() - RESYNC_INTERVAL + wait;
+      throw error;
+    }
     const after = Date.now();
-    const redis = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
-    if (!Number.isFinite(redis)) return;
     // Taken halfway through the round trip.
     this.offset = redis - (before + after) / 2;
+    this.read = true;
     this.syncedAt = after;
   }
 

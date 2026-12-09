@@ -1,12 +1,10 @@
 import type { TextCodec } from '../../../interfaces/codec.interface';
-import type { RedisClient } from 'bun';
 import { RedisContext } from '../../../context/redis.context';
 import type { RedisTransportOptions } from '../../../interfaces/microservice-options.interface';
 import type { WritePacket } from '../../../interfaces/packet.interface';
 import type { MessageDispatcher, ServerTransport } from '../../../interfaces/transport.interface';
 import type { ServerLogger } from '../../../server/microservice-server';
-import { serializeReply } from '../../../server/reply-errors';
-import { codecLabel } from '../../../wire/codec-io';
+import { ReplyClosedError, serializeReply } from '../../../server/reply-errors';
 import type { ResolvedWire } from '../../../wire/resolve-wire';
 import type { WireOptions } from '../../../interfaces/wire-options.interface';
 import { WireOptionsError } from '../../../wire/wire-options.error';
@@ -15,11 +13,12 @@ import { nativePeer } from '../../../server/stream-flows';
 import { assertClaimTimings, RunningEntries, StreamsReclaimer } from './streams-reclaim';
 import { StreamAcks } from './streams-acks';
 import { ExpiredWarnings, isExpired, RedisClock } from './streams-clock';
+import { createGroups, StreamsReader, type ReadEntry } from './streams-read';
+import { releaseHeld } from './streams-release';
+import { readEntry } from './streams-entry';
 import {
   controlChannelOf,
-  fieldsOf,
   hasAckDel,
-  isReplyChannel,
   refuseCluster,
   STREAMS_VERSION,
   streamKey,
@@ -41,13 +40,15 @@ import {
  */
 export class RedisStreamsServerTransport implements ServerTransport {
   readonly name = 'REDIS';
+  /** Entries read (or claimed) before stopAccepting() returns are run, not refused. */
+  readonly deliversUntilStopped = true;
   private readonly config: StreamsConfig;
   /** The native wire, and the (text) codec of entries and replies. */
   readonly wire: ResolvedWire & { codec: TextCodec };
   /** This server's consumer name in its groups. */
   private readonly consumer = `server-${crypto.randomUUID()}`;
   private connection: RedisConnection | undefined;
-  private reader: RedisClient | undefined;
+  private reader: StreamsReader | undefined;
   private reading: Promise<void> | undefined;
   private stopped = false;
   private inFlight = 0;
@@ -97,29 +98,43 @@ export class RedisStreamsServerTransport implements ServerTransport {
       this.resolve,
       'microservices:server',
     ));
+    try {
+      await this.start(dispatcher, routes, conn);
+    } catch (error) {
+      // Its connection and subscriptions don't outlive a listen() that failed.
+      await this.close().catch(() => {});
+      throw error;
+    }
+  }
+
+  private async start(
+    dispatcher: MessageDispatcher,
+    routes: readonly string[],
+    conn: RedisConnection,
+  ): Promise<void> {
     await refuseCluster(conn.client);
     this.ackDel = await hasAckDel(conn.client);
     // TIME refused (an ACL): ages are measured on this process's clock instead.
     await this.clock.sync().catch(() => {});
-    const keys = routes.map((route) => streamKey(this.config.prefix, route));
-    // At the stream's end: a new group doesn't run what came before it.
-    for (const key of keys)
-      await conn.client
-        .send('XGROUP', ['CREATE', key, this.config.group, '$', 'MKSTREAM'])
-        .catch((error: unknown) => {
-          if (!String((error as Error)?.message).startsWith('BUSYGROUP')) throw error;
-        });
-    if (keys.length === 0) return;
+    const { group, block, prefix } = this.config;
+    const streams = routes.map((route) => ({ key: streamKey(prefix, route), route }));
+    await createGroups(conn.client, streams, group);
+    if (streams.length === 0) return;
     await this.subscribe(dispatcher, routes);
     // Blocking reads on a connection of their own: on the shared, auto-pipelined client they
     // would hold up every command queued behind them.
-    this.reader = await conn.client.duplicate();
-    this.reading = this.readLoop(dispatcher, routes, keys);
+    const options = { group, consumer: this.consumer, streams, block, logger: this.logger };
+    const reader = (this.reader = await StreamsReader.open(
+      await conn.client.duplicate(),
+      () => this.connection?.client,
+      { ...options, running: this.running },
+    ));
+    this.reading = this.readLoop(dispatcher, reader);
     this.reclaimer = new StreamsReclaimer(
       () => this.connection?.client,
       this.config,
       this.consumer,
-      routes.map((route, i) => ({ key: keys[i]!, route })),
+      streams,
       this.logger,
       (route, key, id, fields) => this.handle(dispatcher, route, key, id, fields),
       this.ackDel,
@@ -134,7 +149,7 @@ export class RedisStreamsServerTransport implements ServerTransport {
     this.stopped = true;
     await this.reclaimer?.stop();
     this.wakeReader?.();
-    // Ends a blocked read at once; entries it would have brought stay in the stream.
+    // Ends a blocked read at once (CLIENT UNBLOCK); what reads brought and held still runs.
     this.reader?.close();
     this.reader = undefined;
     await this.reading;
@@ -192,47 +207,35 @@ export class RedisStreamsServerTransport implements ServerTransport {
     await conn?.release();
   }
 
-  private async readLoop(
-    dispatcher: MessageDispatcher,
-    routes: readonly string[],
-    keys: string[],
-  ): Promise<void> {
-    const { group, block, count } = this.config;
+  private async readLoop(dispatcher: MessageDispatcher, reader: StreamsReader): Promise<void> {
+    const { block, count } = this.config;
+    const run = (entries: ReadEntry[]) => {
+      for (const e of entries) this.handle(dispatcher, e.route, e.key, e.id, e.fields);
+    };
     while (!this.stopped) {
       // Room for more handlers, or wait for some to finish (claimed entries count too).
       while (!this.stopped && this.inFlight >= count)
         await new Promise<void>((r) => (this.wakeReader = r));
-      const reader = this.reader;
-      if (this.stopped || !reader) return;
-      let result: unknown;
+      if (this.stopped) break;
+      const free = count - this.inFlight;
       try {
-        result = await reader.send('XREADGROUP', [
-          'GROUP',
-          group,
-          this.consumer,
-          'COUNT',
-          // At least 1: Redis reads a COUNT of 0 or less as no limit.
-          String(Math.max(1, count - this.inFlight)),
-          'BLOCK',
-          String(block),
-          'STREAMS',
-          ...keys,
-          ...keys.map(() => '>'),
-        ]);
+        // What earlier reads brought first; Redis again only once none is held.
+        const held = reader.take(free);
+        run(held.length > 0 ? held : await reader.read(free));
       } catch (error) {
-        if (this.stopped) return;
+        if (this.stopped) break;
         this.logger.error('REDIS: reading the streams failed; reading again', error);
-        await Bun.sleep(block);
-        continue;
-      }
-      if (!result || typeof result !== 'object') continue;
-      for (const [key, entries] of Object.entries(result as Record<string, unknown>)) {
-        const route = routes[keys.indexOf(key)];
-        if (route === undefined || !Array.isArray(entries)) continue;
-        for (const entry of entries as Array<[string, unknown]>)
-          this.handle(dispatcher, route, key, entry[0], fieldsOf(entry[1]));
+        await reader.sleep(block);
       }
     }
+    // Stopping: held entries run as far as the free slots go (deliversUntilStopped); the rest
+    // go back unacked, as if idle claimIdle already, for the next reclaim pass of any server.
+    run(reader.take(Math.max(0, count - this.inFlight)));
+    const left = reader.takeAll();
+    for (const e of left) this.running.delete(e.key, e.id);
+    const { group, claimIdle } = this.config;
+    const within = this.config.block + 1000; // Redis gone: reclaimed after claimIdle anyway
+    await releaseHeld(this.connection?.client, group, this.consumer, left, claimIdle, within);
   }
 
   private handle(
@@ -242,7 +245,11 @@ export class RedisStreamsServerTransport implements ServerTransport {
     entryId: string,
     fields: Record<string, string>,
   ): void {
-    const ack = () => this.acks.ack(key, entryId);
+    const ack = () => {
+      // Done with (run, or dropped unrun): no longer kept from being claimed.
+      this.running.delete(key, entryId);
+      return this.acks.ack(key, entryId);
+    };
     const drop = (why: string) => {
       this.logger.warn(`REDIS: dropped entry ${entryId} of "${key}": ${why}`);
       void ack()?.catch(() => {});
@@ -256,25 +263,18 @@ export class RedisStreamsServerTransport implements ServerTransport {
       void ack()?.catch(() => {});
       return;
     }
-    let envelope: { pattern?: unknown; data?: unknown; credit?: unknown };
-    try {
-      envelope = this.wire.codec.decode(fields.d ?? '') as typeof envelope;
-    } catch {
-      return drop(`not ${codecLabel(this.wire.codec)}`);
-    }
-    if (typeof envelope !== 'object' || envelope === null) return drop('not a message');
-    if (request && !isReplyChannel(this.config.prefix, fields.r))
-      return drop(`its reply channel isn't under "${this.config.prefix}:r:"`);
-    const replyTo = fields.r!;
-    const pattern = envelope.pattern ?? route;
-    const packet = request
-      ? typeof envelope.credit === 'number'
-        ? { pattern, data: envelope.data, id: fields.id, credit: envelope.credit }
-        : { pattern, data: envelope.data, id: fields.id }
-      : { pattern, data: envelope.data };
+    const read = readEntry(this.wire.codec, this.config.prefix, route, fields);
+    if ('drop' in read) return drop(read.drop);
+    const { packet, replyTo } = read;
     const reply = request
-      ? (out: WritePacket) =>
-          this.connection!.pubsub.publish(replyTo, serializeReply(out, this.wire.codec) as string)
+      ? (out: WritePacket) => {
+          // Closed: the reply has nowhere to go (as on every transport, silently).
+          if (!this.connection) throw new ReplyClosedError();
+          return this.connection.pubsub.publish(
+            replyTo,
+            serializeReply(out, this.wire.codec) as string,
+          );
+        }
       : () => {};
     this.inFlight++;
     this.running.add(key, entryId);

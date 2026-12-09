@@ -18,6 +18,12 @@ import {
 import { captureLogs, until } from './fixtures/microservices-helpers';
 import { KafkaControlReader } from '../packages/microservices/src/transports/kafka/kafka-control';
 import { jsonCodec } from '../packages/microservices/src/wire/json-codec';
+import { KafkaParser } from '../packages/microservices/src/transports/kafka/kafka-parser';
+import { readMarker } from '../packages/microservices/src/wire/wire-marker';
+import {
+  serializeRecord,
+  toProduced,
+} from '../packages/microservices/src/transports/kafka/kafka-serializer';
 import {
   closeKafka,
   createTopics,
@@ -106,6 +112,123 @@ describe('Kafka stream control', () => {
     expect(
       new KafkaClientTransport({ controlTopic: false }, { wire: 'native' }).control,
     ).toBeUndefined();
+  });
+});
+
+describe('Kafka record headers', () => {
+  test("a record's headers are its own copy, on either wire", () => {
+    for (const codec of [undefined, jsonCodec]) {
+      const headers = { kafka_replyTopic: 'x.reply', trace: 't1' };
+      const record = serializeRecord({ value: 1, headers }, codec);
+      record.headers['kafka_nest-isDisposed'] = '1';
+      delete record.headers.kafka_replyTopic;
+      expect(headers).toEqual({ kafka_replyTopic: 'x.reply', trace: 't1' });
+    }
+  });
+});
+
+describe('Kafka native values', () => {
+  /** A value as a native record goes out and is read back, with `headers`. */
+  function roundTrip(value: unknown, headers: Record<string, string> = {}) {
+    const produced = toProduced('t', serializeRecord({ value, headers }, jsonCodec));
+    const parsed = new KafkaParser(undefined, { wire: 'native', codec: jsonCodec }).parse({
+      topic: 't',
+      partition: 0,
+      offset: 0n,
+      timestamp: 0n,
+      key: null,
+      value: produced.value,
+      headerEntries: [...produced.headers!],
+    } as never);
+    return parsed.message;
+  }
+
+  test('bytes go as they are and come back as a Buffer, with their own content-type', () => {
+    const bytes = Buffer.from([0, 255, 1, 0x7b]);
+    const read = roundTrip(bytes, { 'content-type': 'application/avro' });
+    expect(Buffer.isBuffer(read.value)).toBe(true);
+    expect(read.value).toEqual(bytes);
+    expect(read.headers['content-type']).toBe('application/avro');
+    expect(roundTrip(new Uint8Array([9, 8, 7])).value).toEqual(Buffer.from([9, 8, 7]));
+    // Other values are still the codec's encoding, read back exactly.
+    expect(roundTrip({ n: 1 }).value).toEqual({ n: 1 });
+  });
+
+  test("headers forwarded from a native record don't carry its marker into a new one", () => {
+    const forwarded = {
+      'bv-wire': '1',
+      'bv-bytes': '1',
+      'content-type': 'application/json',
+      trace: 't1',
+    };
+    // The 'nest' wire: headers go as they are.
+    expect(serializeRecord({ value: 1, headers: forwarded }).headers).toEqual(forwarded);
+    // Bytes: a forwarded codec record's type (its marker had no bv-bytes) isn't theirs...
+    const { 'bv-bytes': _bytes, ...fromCodecRecord } = forwarded;
+    const bytes = toProduced(
+      't',
+      serializeRecord({ value: Buffer.from([1]), headers: fromCodecRecord }, jsonCodec),
+    );
+    const read = Object.fromEntries(
+      [...bytes.headers!].map(([k, v]) => [k.toString(), v.toString()]),
+    );
+    expect(read['content-type']).toBe('application/octet-stream');
+    // ...one set on this record is.
+    const own = serializeRecord(
+      { value: Buffer.from([1]), headers: { 'content-type': 'image/png' } },
+      jsonCodec,
+    );
+    expect(String(own.headers['content-type'])).toBe('image/png');
+  });
+
+  test("a relayed bytes record keeps its content type; a header's case doesn't double it", () => {
+    const relayed = { 'bv-wire': '1', 'bv-bytes': '1', 'content-type': 'image/png', trace: 't1' };
+    const out = serializeRecord({ value: Buffer.from([1]), headers: relayed }, jsonCodec);
+    expect(out.headers).toEqual({
+      trace: 't1',
+      'content-type': 'image/png',
+      'bv-wire': Buffer.from('1'),
+      'bv-bytes': Buffer.from('1'),
+    });
+    const cased = serializeRecord(
+      { value: Buffer.from([1]), headers: { 'Content-Type': 'image/png' } },
+      jsonCodec,
+    );
+    expect(Object.keys(cased.headers).filter((k) => k.toLowerCase() === 'content-type')).toEqual([
+      'content-type',
+    ]);
+    expect(String(cased.headers['content-type'])).toBe('image/png');
+    // A codec value: the marker's type, once.
+    const codec = serializeRecord(
+      { value: 1, headers: { 'Content-Type': 'text/plain' } },
+      jsonCodec,
+    );
+    expect(Object.keys(codec.headers).filter((k) => k.toLowerCase() === 'content-type')).toEqual([
+      'content-type',
+    ]);
+  });
+
+  test("a new native record carries no forwarded credit or flow; the 'nest' wire passes headers as they are", () => {
+    const forwarded = { 'bv-credit': '64', 'bv-flow': 'server-1', trace: 't1' };
+    const out = serializeRecord({ value: 1, headers: forwarded }, jsonCodec);
+    expect(Object.keys(out.headers).sort()).toEqual(['bv-wire', 'content-type', 'trace']);
+    const nest = { 'Content-Type': 'a', 'content-type': 'b', 'bv-wire': '1', trace: 't1' };
+    expect(serializeRecord({ value: 1, headers: nest }).headers).toEqual(nest);
+  });
+
+  test("a forwarded bv-bytes header doesn't make a codec value read as bytes", () => {
+    expect(roundTrip({ n: 1 }, { 'bv-bytes': '1' }).value).toEqual({ n: 1 });
+  });
+
+  test('bytes without a content-type of their own are application/octet-stream, which an older peer refuses', () => {
+    const produced = toProduced('t', serializeRecord(Buffer.from('{"n":1}'), jsonCodec));
+    const headers = Object.fromEntries(
+      [...produced.headers!].map(([k, v]) => [k.toString(), v.toString()]),
+    );
+    expect(headers['content-type']).toBe('application/octet-stream');
+    // A native peer from before bytes records reads the marker alone: refused, not misread.
+    const older = readMarker(headers['bv-wire'], headers['content-type'], jsonCodec, 'KAFKA');
+    expect(older.kind).toBe('refused');
   });
 });
 

@@ -15,6 +15,7 @@ import { WireOptionsError } from '../../../wire/wire-options.error';
 import { openRedis, type RedisConnection, type Resolve } from '../redis-connection';
 import { checkRoute } from './streams-check';
 import {
+  compareIds,
   refuseCluster,
   replyChannelOf,
   STREAMS_VERSION,
@@ -38,7 +39,10 @@ export class RedisStreamsClientTransport implements ClientTransport {
   private conn: RedisConnection | undefined;
   private connecting: Promise<RedisConnection> | undefined;
   private unsubscribe: (() => Promise<void>) | undefined;
+  private offReconnect: (() => void) | undefined;
   private readonly routes = new Map<string, ReplyHandler>();
+  /** Requests Redis took (XADDed), with their stream and entry id. */
+  private readonly added = new Map<string, { key: string; entry: string }>();
   /** Patterns checked to be read by one group (see checked()). */
   private readonly checks = new Map<string, Promise<void>>();
 
@@ -72,13 +76,24 @@ export class RedisStreamsClientTransport implements ClientTransport {
       ...(info.timeout ? { t: String(info.timeout) } : {}),
     });
     this.routes.set(packet.id, handler);
-    this.add(packet.pattern, fields, () => this.routes.has(packet.id)).catch((error: unknown) => {
-      if (this.routes.delete(packet.id)) handler.fail(asConnectionError(error));
-    });
+    const alive = () => this.routes.has(packet.id);
+    // Tracked once Redis took it, not before: one queued during an outage goes out after the
+    // reconnect, and failing it then would make a retrying caller run it twice.
+    this.add(packet.pattern, fields, alive).then(
+      (at) => at && alive() && this.added.set(packet.id, at),
+      (error: unknown) => {
+        if (this.forget(packet.id)) handler.fail(asConnectionError(error));
+      },
+    );
   }
 
   cancel(id: string): void {
-    this.routes.delete(id);
+    this.forget(id);
+  }
+
+  private forget(id: string): boolean {
+    this.added.delete(id);
+    return this.routes.delete(id);
   }
 
   /** A ControlPacket to the control channel its server named (best effort). */
@@ -103,8 +118,11 @@ export class RedisStreamsClientTransport implements ClientTransport {
     const conn = this.conn ?? (await this.connecting?.catch(() => undefined));
     this.conn = undefined;
     this.connecting = undefined;
+    this.offReconnect?.();
+    this.offReconnect = undefined;
     const handlers = [...this.routes.values()];
     this.routes.clear();
+    this.added.clear();
     for (const handler of handlers) handler.fail(new RpcConnectionError('Client closed'));
     await this.unsubscribe?.().catch(() => {});
     this.unsubscribe = undefined;
@@ -129,7 +147,11 @@ export class RedisStreamsClientTransport implements ClientTransport {
   }
 
   /** Adds an entry; a request's (`alive`: still waited for) after its checks, if still live. */
-  private async add(pattern: string, fields: string[], alive?: () => boolean): Promise<void> {
+  private async add(
+    pattern: string,
+    fields: string[],
+    alive?: () => boolean,
+  ): Promise<{ key: string; entry: string } | undefined> {
     const conn = await this.connection();
     const key = streamKey(this.config.prefix, pattern);
     if (alive) {
@@ -137,9 +159,9 @@ export class RedisStreamsClientTransport implements ClientTransport {
       // After a reconnect, the reply channel is subscribed again before a server can answer.
       await conn.pubsub.ready?.();
       // Timed out or cancelled meanwhile: added now, it would still run.
-      if (!alive()) return;
+      if (!alive()) return undefined;
     }
-    await conn.client.send('XADD', [
+    const entry = await conn.client.send('XADD', [
       key,
       'MAXLEN',
       '~',
@@ -147,6 +169,7 @@ export class RedisStreamsClientTransport implements ClientTransport {
       '*',
       ...fields,
     ]);
+    return { key, entry: String(entry) };
   }
 
   /**
@@ -191,7 +214,62 @@ export class RedisStreamsClientTransport implements ClientTransport {
       throw error;
     }
     this.conn = conn;
+    // Replies come on the subscriber: those published while it was away are lost (see
+    // failAdded()).
+    this.offReconnect = conn.pubsub.onReconnect?.(() => void this.failAdded());
     return conn;
+  }
+
+  /**
+   * The subscriber reconnected: a request a server was already given may have had its reply
+   * published while it was away, so it fails now rather than wait out its timeout. One no
+   * server has read yet still runs, and its reply comes on the subscriber, now back: it goes on
+   * waiting (failing it would make a retrying caller run it twice), unless its entry is gone
+   * (Redis restarted without persistence): then nothing would ever answer it.
+   *
+   * A request a server reads between ready() and the XINFO below is failed though its reply
+   * would arrive: accepted (rare, and the caller only retries what may not have run).
+   */
+  private async failAdded(): Promise<void> {
+    const error = new RpcConnectionError(
+      'The Redis connection was lost; the reply may have been missed',
+    );
+    const byKey = new Map<string, Array<[string, string]>>();
+    for (const [id, { key, entry }] of this.added) {
+      const list = byKey.get(key) ?? [];
+      list.push([id, entry]);
+      byKey.set(key, list);
+    }
+    // Once subscribed again: a request spared now can't have its reply land before SUBSCRIBE.
+    await this.conn?.pubsub.ready?.().catch(() => {});
+    for (const [key, requests] of byKey) {
+      const given = await this.lastGiven(key);
+      for (const [id, entry] of requests) {
+        const unread = given !== undefined && compareIds(entry, given) > 0;
+        if (unread && (await this.exists(key, entry))) continue;
+        const handler = this.routes.get(id);
+        if (this.forget(id)) handler?.fail(error);
+      }
+    }
+  }
+
+  /** Whether entry `id` is still in `key` (false if that can't be told). */
+  private async exists(key: string, id: string): Promise<boolean> {
+    const found = await this.conn?.client.send('XRANGE', [key, id, id]).catch(() => []);
+    return Array.isArray(found) && found.length > 0;
+  }
+
+  /** The furthest entry any group of `key` was given; undefined if that can't be told. */
+  private async lastGiven(key: string): Promise<string | undefined> {
+    try {
+      const groups = (await this.conn?.client.send('XINFO', ['GROUPS', key])) as Array<
+        Record<string, unknown>
+      >;
+      const ids = (groups ?? []).map((g) => String(g['last-delivered-id'] ?? '0-0'));
+      return ids.reduce((a, b) => (compareIds(a, b) >= 0 ? a : b), '0-0');
+    } catch {
+      return undefined;
+    }
   }
 
   private onReply(message: string): void {
@@ -204,7 +282,7 @@ export class RedisStreamsClientTransport implements ClientTransport {
     if (typeof packet !== 'object' || packet === null || typeof packet.id !== 'string') return;
     const handler = this.routes.get(packet.id);
     if (!handler) return;
-    if (packet.isDisposed || packet.err) this.routes.delete(packet.id);
+    if (packet.isDisposed || packet.err) this.forget(packet.id);
     handler.packet(packet);
   }
 }

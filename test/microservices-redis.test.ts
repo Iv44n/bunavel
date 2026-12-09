@@ -91,6 +91,15 @@ async function killOwnConnection(transport: RedisClientTransport): Promise<void>
   }
 }
 
+/** The ids of the connections subscribed to a channel. */
+async function subscriberIds(admin: RedisClient): Promise<string[]> {
+  const list = String(await admin.send('CLIENT', ['LIST']));
+  return list
+    .split('\n')
+    .filter((line) => / sub=[1-9]/.test(line))
+    .map((line) => /id=(\d+)/.exec(line)![1]!);
+}
+
 function redisClient(timeout?: number): ClientProxy {
   const client = createClient({ transport: Transport.REDIS, options: { url: REDIS_URL }, timeout });
   opened.push(client);
@@ -247,8 +256,11 @@ describe.skipIf(!REDIS_URL)('Redis transport', () => {
     }
   });
 
-  test('requests in flight fail when the client reconnects to Redis', async () => {
+  test("requests in flight fail when the client's subscriber reconnects", async () => {
     await startRedis();
+    const admin = new RedisClient(REDIS_URL);
+    opened.push({ close: async () => admin.close() });
+    const before = await subscriberIds(admin);
     const transport = new RedisClientTransport({ url: REDIS_URL });
     const client = createClient({ customClass: () => transport, timeout: 10_000 });
     opened.push(client);
@@ -258,11 +270,30 @@ describe.skipIf(!REDIS_URL)('Redis transport', () => {
       .toPromise()
       .catch((e: unknown) => e);
     await Bun.sleep(100);
-    // Only this client's connection: other suites share this Redis.
-    await killOwnConnection(transport);
+    // Only this client's subscriber (replies come there): other suites share this Redis.
+    let mine: string[] = [];
+    // Polled: the subscriber connection may take a moment to show.
+    for (let i = 0; i < 100 && mine.length !== 1; i++) {
+      mine = (await subscriberIds(admin)).filter((id) => !before.includes(id));
+      if (mine.length !== 1) await Bun.sleep(20);
+    }
+    expect(mine).toHaveLength(1);
+    await admin.send('CLIENT', ['KILL', 'ID', mine[0]!]);
     const error = await pending;
     expect(error).toBeInstanceOf(RpcConnectionError);
     expect((error as Error).message).toContain('The Redis connection was lost');
+  });
+
+  test('a drop of the connection it publishes on alone leaves requests in flight answered', async () => {
+    await startRedis();
+    const transport = new RedisClientTransport({ url: REDIS_URL });
+    const client = createClient({ customClass: () => transport, timeout: 10_000 });
+    opened.push(client);
+    await client.connect();
+    const pending = client.send(p('slow'), 500).toPromise();
+    await Bun.sleep(100);
+    await killOwnConnection(transport);
+    expect(await pending).toBe(500);
   });
 });
 

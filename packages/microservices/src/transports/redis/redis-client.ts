@@ -24,10 +24,10 @@ type Unsubscribe = () => Promise<void>;
  * until close(). Replies are matched by id (a random UUID, since every client on the
  * channel sees every reply).
  *
- * On a connection of its own, a reconnect fails the requests already published: replies
- * published while the subscriber was away are lost (pub/sub is at most once), so they would
- * only time out. Requests made during the outage are queued by Bun and published after the
- * reconnect (failing them would make a retrying caller run them twice).
+ * A reconnect of the subscriber fails the requests already published: replies published
+ * while it was away are lost (pub/sub is at most once), so they would only time out.
+ * Requests made during the outage are queued by Bun and published after the reconnect
+ * (failing them would make a retrying caller run them twice).
  *
  * The client and the servers reconnect independently, so a request published right after
  * a (re)connect may find no server subscribed yet. For a while after this client connects
@@ -37,8 +37,7 @@ type Unsubscribe = () => Promise<void>;
  * published again. A subscriber of the request channel that is not a server counts as a
  * receiver: the request is then not published again. Servers also drop a request id they
  * have seen on that channel lately. On a borrowed RedisModule connection this client
- * doesn't see reconnects, so it publishes again only after its first connect; requests
- * already published when that connection drops time out.
+ * doesn't see the publisher's reconnects, so it publishes again only after its first connect.
  */
 export class RedisClientTransport implements ClientTransport {
   private conn: RedisConnection | undefined;
@@ -49,6 +48,8 @@ export class RedisClientTransport implements ClientTransport {
   private readonly routes = new Map<string, ReplyHandler>();
   /** Ids of requests Redis took (publish() resolved): the ones a reconnect may have cut off. */
   private readonly published = new Set<string>();
+  /** Stops the subscriber's reconnect listener. */
+  private offReconnect: (() => void) | undefined;
 
   private readonly republisher: RedisRepublisher;
   /** The wire it speaks, and the codec of its messages. */
@@ -155,6 +156,8 @@ export class RedisClientTransport implements ClientTransport {
         ),
       );
     if (conn.owned) conn.client.onconnect = null;
+    this.offReconnect?.();
+    this.offReconnect = undefined;
     await conn.release();
   }
 
@@ -171,6 +174,8 @@ export class RedisClientTransport implements ClientTransport {
       await conn.pubsub.ready?.();
       // Timed out, cancelled or closed meanwhile.
       if (!alive()) return;
+      // Tracked once Redis took it, not before: one queued during an outage goes out after
+      // the reconnect, and failing it then would make a retrying caller run it twice.
       const receivers = await conn.pubsub.publish(packet.pattern, json);
       if (!alive()) return;
       if (receivers > 0 || !this.republisher.active) {
@@ -270,15 +275,13 @@ export class RedisClientTransport implements ClientTransport {
         this.conn = conn;
         this.republisher.connected();
         // Bun calls onconnect when it reconnects; it has no callback for the drop itself.
-        if (conn.owned)
-          conn.client.onconnect = () => {
-            this.republisher.connected();
-            this.failPublished(
-              new RpcConnectionError(
-                'The Redis connection was lost; the reply may have been missed',
-              ),
-            );
-          };
+        if (conn.owned) conn.client.onconnect = () => this.republisher.connected();
+        // Replies come on the subscriber: what was published while it was away is lost.
+        this.offReconnect = conn.pubsub.onReconnect?.(() =>
+          this.failPublished(
+            new RpcConnectionError('The Redis connection was lost; the reply may have been missed'),
+          ),
+        );
         return conn;
       },
       (error: unknown) => {

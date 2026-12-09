@@ -130,3 +130,11 @@ export const ackEntry = (
   ackDel
     ? client.send('XACKDEL', [key, group, 'ACKED', 'IDS', String(ids.length), ...ids])
     : client.send('XACK', [key, group, ...ids]);
+
+/** Orders two stream entry ids (`<ms>-<seq>`): negative, zero or positive. */
+export function compareIds(a: string, b: string): number {
+  const [am = 0n, as = 0n] = a.split('-').map((part) => (/^\d+$/.test(part) ? BigInt(part) : 0n));
+  const [bm = 0n, bs = 0n] = b.split('-').map((part) => (/^\d+$/.test(part) ? BigInt(part) : 0n));
+  if (am !== bm) return am < bm ? -1 : 1;
+  return as === bs ? 0 : as < bs ? -1 : 1;
+}

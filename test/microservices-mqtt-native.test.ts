@@ -6,8 +6,10 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import mqtt from 'mqtt';
+import { Bunavel, Controller, Module } from 'bunavel';
 import {
   createClient,
+  EventPattern,
   MqttClientTransport,
   type ClientOptions,
   type MicroserviceOptions,
@@ -22,7 +24,7 @@ import {
   tagged,
   tilde,
 } from './fixtures/codec-fixtures';
-import { until } from './fixtures/microservices-helpers';
+import { captureLogs, until } from './fixtures/microservices-helpers';
 
 afterEach(closeOpened);
 
@@ -166,6 +168,41 @@ describe.skipIf(!MQTT_URL)('MQTT on the native wire', () => {
     const reply = JSON.parse(replies.seen[0]!.text);
     expect(reply.id).toBe('r1');
     expect(reply.err).toContain('MQTT: a message that is not application/json');
+  });
+
+  test("a 'nest' server's # filter still gets other systems' messages under <replyPrefix>/r/", async () => {
+    const prefix = `nr${crypto.randomUUID().slice(0, 8)}`;
+    const seen: unknown[] = [];
+    @Controller()
+    class Everything {
+      @EventPattern(`${prefix}/#`)
+      on(data: unknown) {
+        seen.push(data);
+      }
+    }
+    @Module({ controllers: [Everything] })
+    class EverythingModule {}
+    const app = await Bunavel.createMicroservice(EverythingModule, {
+      transport: 'MQTT',
+      wire: 'nest',
+      options: { url: MQTT_URL, replyPrefix: prefix },
+    } as MicroserviceOptions);
+    app.logger = captureLogs().logger;
+    opened.push(app);
+    await app.listen();
+    const raw = await mqtt.connectAsync(MQTT_URL!);
+    opened.push({ close: () => raw.endAsync() });
+    // A native peer's reply there (with the native mark) is still skipped...
+    const reply = { id: '1', response: 2, isDisposed: true, bv: 1 };
+    await raw.publishAsync(`${prefix}/r/abc`, JSON.stringify(reply));
+    // ...and so is a native server's refusal, sent unmarked in the 'nest' format.
+    const refusal = { id: '2', err: 'MQTT: refused', status: 'error', isDisposed: true };
+    await raw.publishAsync(`${prefix}/r/abc`, JSON.stringify(refusal));
+    // ...a sensor of another system publishing a plain JSON object isn't.
+    await raw.publishAsync(`${prefix}/r/sensor`, JSON.stringify({ temp: 20 }));
+    await until(() => seen.length === 1, 3000);
+    await Bun.sleep(100);
+    expect(seen).toEqual([{ temp: 20 }]);
   });
 
   test("a request whose reply topic isn't a client's is dropped", async () => {

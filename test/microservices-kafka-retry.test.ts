@@ -505,4 +505,21 @@ describe('Kafka reply publishing', () => {
     await replies.settled();
     expect(replies.held().size).toBe(0);
   });
+
+  test('closing gives up on a failing reply at once, its backoff cut short', async () => {
+    const committed: bigint[] = [];
+    const replies = window({ retryInitial: 10_000, retryMax: 10_000 });
+    await replies.take(
+      at(3),
+      () => Promise.reject(new Error('broker gone')),
+      async () => void committed.push(3n),
+    );
+    await Bun.sleep(20);
+    const began = performance.now();
+    replies.close();
+    await replies.settled();
+    expect(performance.now() - began).toBeLessThan(200);
+    // Left uncommitted: delivered again.
+    expect(committed).toEqual([]);
+  });
 });

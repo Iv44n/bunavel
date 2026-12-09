@@ -67,6 +67,9 @@ export class ReplyWindow {
   private readonly open = new Set<PartitionWindow>();
   private readonly commits = new Set<Promise<void>>();
   private readonly maxPending: number;
+  /** close() was called: replies still failing are given up on, backoffs cut short. */
+  private closed = false;
+  private readonly sleeping = new Set<() => void>();
 
   constructor(private readonly options: ReplyWindowOptions) {
     this.maxPending = Math.max(1, options.maxPending ?? DEFAULT_MAX_PENDING);
@@ -130,6 +133,16 @@ export class ReplyWindow {
     return out;
   }
 
+  /**
+   * The server is closing: a reply still failing is given up on (its record left uncommitted,
+   * so delivered again), and a backoff in progress ends now rather than holding close().
+   */
+  close(): void {
+    this.closed = true;
+    for (const wake of this.sleeping) wake();
+    this.sleeping.clear();
+  }
+
   /** Settles once every record taken is committed or left (close() waits for it). */
   async settled(): Promise<void> {
     await Promise.allSettled([...this.open].map((w) => w.idle!.promise));
@@ -173,7 +186,7 @@ export class ReplyWindow {
         await reply();
         return true;
       } catch (failure) {
-        if (!delivery.owned() || !live()) return false;
+        if (!delivery.owned() || !live() || this.closed) return false;
         if (maxRetries !== undefined && attempt > maxRetries) {
           error(
             `KAFKA: gave up publishing a reply after ${attempt} attempts (${where(delivery)}): ${describeError(failure)}`,
@@ -184,9 +197,22 @@ export class ReplyWindow {
         warn(
           `KAFKA: a reply could not be published (${where(delivery)}, attempt ${attempt}), publishing it again in ${wait}ms: ${describeError(failure)}`,
         );
-        await Bun.sleep(wait);
-        if (!delivery.owned() || !live()) return false;
+        await this.backoff(wait);
+        if (!delivery.owned() || !live() || this.closed) return false;
       }
     }
+  }
+
+  /** Waits `ms`, or until close(). */
+  private backoff(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        this.sleeping.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, ms);
+      this.sleeping.add(wake);
+    });
   }
 }

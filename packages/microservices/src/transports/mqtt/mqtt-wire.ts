@@ -59,6 +59,12 @@ export function isOwnReply(
   );
 }
 
+/** A reply packet's shape: only reply keys, with a response, an error or the end flag. */
+export const isReplyShaped = (value: unknown): boolean =>
+  isRecord(value) &&
+  Object.keys(value).every((key) => REPLY_KEYS.has(key)) &&
+  ('response' in value || 'err' in value || 'isDisposed' in value);
+
 /**
  * A received message as a packet routed to `route`. A message that isn't a packet (no
  * pattern and no data: another system published it) is an event whose data is the whole

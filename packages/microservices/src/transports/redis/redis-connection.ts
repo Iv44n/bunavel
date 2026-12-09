@@ -13,6 +13,8 @@ export interface PubSub {
   close(): Promise<void>;
   /** Resolves once the subscriber is connected and subscribed again after a reconnect. */
   ready?(): Promise<void>;
+  /** Calls `listener` each time the subscriber reconnects; returns a function that stops it. */
+  onReconnect?(listener: () => void): () => void;
 }
 
 /** A publisher and a subscriber for one transport. `release()` closes what the transport opened. */

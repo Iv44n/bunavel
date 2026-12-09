@@ -3,7 +3,7 @@ import { codecLabel, decodeBytes } from '../../wire/codec-io';
 import { jsonCodec } from '../../wire/json-codec';
 import type { ResolvedWire } from '../../wire/resolve-wire';
 import type { Readable } from '../../wire/wire-marker';
-import { kafkaReading } from './kafka-marker';
+import { isBytesRecord, kafkaReading } from './kafka-marker';
 import { KAFKA_DEFAULT_MAX_MESSAGE_SIZE, KafkaHeaders } from './kafka.constants';
 import type { PlatformaticMessage } from './kafka-package';
 
@@ -105,7 +105,9 @@ export class KafkaParser {
         key: message.key === undefined ? null : decode(message.key),
         value:
           reading.kind === 'native'
-            ? decodeValue(reading, message.value ?? null)
+            ? isBytesRecord(raw)
+              ? (message.value ?? null)
+              : decodeValue(reading, message.value ?? null)
             : this.keepBinary
               ? (message.value ?? null)
               : decode(message.value ?? null),

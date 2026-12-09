@@ -272,6 +272,8 @@ export class KafkaServerTransport implements ServerTransport {
 
   /** Waits for commits on their way, then closes the stream, leaves the group, closes the producer. */
   async close(): Promise<void> {
+    // Replies still failing are given up on now (their records are delivered again).
+    this.window?.close();
     await this.stopAccepting();
     clearTimeout(this.reopenTimer);
     // A stream still opening is closed by consume() once it sees `stopped`.

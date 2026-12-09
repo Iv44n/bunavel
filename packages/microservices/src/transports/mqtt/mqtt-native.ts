@@ -6,7 +6,15 @@ import { jsonCodec } from '../../wire/json-codec';
 import type { ResolvedWire } from '../../wire/resolve-wire';
 import { encodeRecord } from './mqtt-record';
 import { isPublishTopic } from './mqtt-wire';
-import { readMarker, WIRE_HEADER, WIRE_VERSION, type Reading } from '../../wire/wire-marker';
+import {
+  readMarker,
+  WIRE_HEADER,
+  WIRE_VERSION,
+  type Readable,
+  type Reading,
+} from '../../wire/wire-marker';
+import type { WritePacket } from '../../interfaces/packet.interface';
+import { ReplySerializationError } from '../../server/reply-errors';
 import type { MqttPacket } from './mqtt-package';
 
 /**
@@ -74,7 +82,7 @@ export function nativeProperties(
 }
 
 /** Whether a decoded message carries the native marker in its envelope. */
-const isMarked = (value: unknown): value is Record<string, unknown> =>
+export const isMarked = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && (value as Record<string, unknown>)[MARK] === 1;
 
 const fatalUtf8 = new TextDecoder('utf-8', { fatal: true });
@@ -190,4 +198,29 @@ export function encodeNative(
     ? { responseTopic: replyTo, correlationData: Buffer.from('id' in packet ? packet.id : '') }
     : {};
   return { body: encoded.body, options: nativeProperties(encoded.options, codec, extra) };
+}
+
+/**
+ * A reply as published to a request read so: a native one in the native envelope (with the
+ * MQTT 5 properties over MQTT 5, unless JSON), one of the 'nest' wire in its format. Throws
+ * ReplySerializationError.
+ */
+export function encodeReply(
+  out: WritePacket,
+  reading: Readable,
+  v5: boolean,
+  correlationData?: Buffer,
+): { body: string | Buffer; options: MqttPublishOptions } {
+  const native = reading.kind === 'native';
+  let encoded: ReturnType<typeof encodeRecord>;
+  try {
+    const packet = native ? nativeEnvelope(out) : (out as Record<string, unknown>);
+    encoded = encodeRecord(packet, 'response', undefined, reading.codec);
+  } catch (error) {
+    throw new ReplySerializationError(error);
+  }
+  // JSON goes without MQTT 5 properties (see above).
+  if (native && v5 && reading.codec !== jsonCodec)
+    encoded.options = nativeProperties(encoded.options, reading.codec, { correlationData });
+  return encoded;
 }

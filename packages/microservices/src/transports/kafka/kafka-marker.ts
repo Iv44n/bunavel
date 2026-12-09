@@ -26,8 +26,31 @@ const text = (value: RawHeaderValue | undefined): string | undefined => {
  */
 export function kafkaReading(wire: ResolvedWire, raw: Record<string, RawHeaderValue>): Reading {
   if (wire.wire === 'nest') return NEST;
-  return readMarker(text(raw[WIRE_HEADER]), text(raw[CONTENT_TYPE_HEADER]), wire.codec, 'KAFKA');
+  // Raw bytes: the content type is the sender's own, not a codec's.
+  const contentType = isBytesRecord(raw) ? undefined : text(raw[CONTENT_TYPE_HEADER]);
+  return readMarker(text(raw[WIRE_HEADER]), contentType, wire.codec, 'KAFKA');
 }
+
+/**
+ * The header of a native record whose value is bytes (a Buffer or Uint8Array) sent as they
+ * are, not through the codec: read back as a Buffer, its content-type header left the sender's.
+ */
+export const BYTES_HEADER = 'bv-bytes';
+/** The content type of a bytes record that came without one of its own. */
+export const OCTET_STREAM = 'application/octet-stream';
+
+/** A value sent as its own bytes on the native wire. */
+export const isBytes = (value: unknown): value is Uint8Array => value instanceof Uint8Array;
+
+/** Whether a received native record's value is raw bytes. */
+export const isBytesRecord = (raw: Record<string, RawHeaderValue>): boolean =>
+  text(raw[BYTES_HEADER]) === '1';
+
+/** The marker headers of a native record whose value is raw bytes. */
+export const bytesMarkerHeaders = (): Record<string, Buffer> => ({
+  [WIRE_HEADER]: Buffer.from(WIRE_VERSION),
+  [BYTES_HEADER]: Buffer.from('1'),
+});
 
 /** The header of a native request's credit (items of a streamed reply before more). */
 export const CREDIT_HEADER = 'bv-credit';
