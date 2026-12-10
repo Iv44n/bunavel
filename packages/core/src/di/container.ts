@@ -1,8 +1,8 @@
 import { REQUEST, Scope } from '../core.constants';
-import type { Token } from '../core.types';
+import type { Class, Token } from '../core.types';
 import { RequestScopeRequiredError } from '../errors/request-scope-required.error';
 import type { ContainerOverrides } from '../interfaces/container-overrides.interface';
-import type { ModuleImport } from '../interfaces/module-options.interface';
+import type { DynamicModule, ModuleImport } from '../interfaces/module-options.interface';
 import type { ModuleContainer } from '../interfaces/module-container.interface';
 import type { Provider } from '../interfaces/provider.interface';
 import { hasDestroyHook } from '../utils/has-destroy-hook';
@@ -96,9 +96,14 @@ export class Container implements ModuleContainer<ModuleRef, ProviderRecord> {
   runHook(
     hook: string,
     arg?: unknown,
-    options?: { reverse?: boolean; isolate?: boolean; concurrent?: boolean },
+    options?: { reverse?: boolean; isolate?: boolean; concurrent?: boolean; after?: string },
   ): Promise<void> {
     return this.hooks.run(hook, arg, options);
+  }
+
+  /** The module scanned for `entry` (a module class or the DynamicModule object imported). */
+  moduleFor(entry: Class | DynamicModule): ModuleRef | undefined {
+    return this.scanner.moduleFor(entry);
   }
 
   /** @internal See TestingOverrides.registration(). */

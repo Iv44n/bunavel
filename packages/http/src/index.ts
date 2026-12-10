@@ -8,6 +8,12 @@ export type {
   StandaloneMicroservice,
 } from './application/microservice-host';
 export { Application } from './application';
+export { StandaloneApplicationContext } from './application/standalone-context';
+export { ModuleSelection } from './application/module-selection';
+export type {
+  ApplicationContextOptions,
+  GetOptions,
+} from './interfaces/application-context-options.interface';
 export { SHUTDOWN_SIGNAL } from './shutdown/shutdown.constants';
 export type { OnModuleInit, OnApplicationBootstrap } from './interfaces/lifecycle-hooks.interface';
 export type {

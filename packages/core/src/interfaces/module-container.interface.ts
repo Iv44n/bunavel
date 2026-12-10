@@ -35,6 +35,6 @@ export interface ModuleContainer<TModule, TRecord> {
   runHook(
     hook: string,
     arg?: unknown,
-    options?: { reverse?: boolean; isolate?: boolean; concurrent?: boolean },
+    options?: { reverse?: boolean; isolate?: boolean; concurrent?: boolean; after?: string },
   ): Promise<void>;
 }

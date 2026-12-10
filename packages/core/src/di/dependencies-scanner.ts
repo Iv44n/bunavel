@@ -108,6 +108,11 @@ export class DependenciesScanner {
     return ref;
   }
 
+  /** The module scanned for `entry`: the same class, or the same DynamicModule object. */
+  moduleFor(entry: Class | DynamicModule): ModuleRef | undefined {
+    return this.byKey.get(entry);
+  }
+
   findGlobal(token: Token, from: ModuleRef): ProviderRecord | undefined {
     for (const g of this.globals) {
       if (g === from) continue;
