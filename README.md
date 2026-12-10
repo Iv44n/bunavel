@@ -226,6 +226,32 @@ betterAuth({ emailAndPassword: { enabled: true, password: bunPassword() } });
 
 New and changed passwords are stored as argon2id. Existing Better Auth scrypt hashes go to Better Auth's own verifier (loaded from `better-auth/crypto` on first use), so current users can still sign in. Each user moves to argon2id the next time their password is set, changed or reset. Better Auth's hook only answers yes or no, so a plain sign-in can't rewrite the hash. Input is NFKC-normalized, the same as Better Auth's default. If the normalized form fails against an argon2 or bcrypt hash, the raw input is tried too, for hashes made without normalization (imported, or from `Passwords`). While users are migrating, response timing is uneven: sign-ins for unknown emails cost an argon2id hash, while legacy users cost a scrypt check. Timing can therefore hint at which accounts are still unmigrated.
 
+### Encryption
+
+`Encryption` (in `bunavel/auth`) encrypts values with AES-256-GCM and rotates keys. It also gives a blind index for looking up encrypted rows. It's synchronous. Under Bun, node:crypto's cipher (BoringSSL) runs inline and is about 10× faster than `crypto.subtle` for small values (`bench/encryption.ts`). `crypto.subtle` is async and goes through a thread pool. So `Encryption` uses node:crypto.
+
+```ts
+@Module({ imports: [EncryptionModule.forRoot({
+  keys: [{ id: '2025', key: process.env.APP_KEY! }],
+  hashKey: deriveKey(process.env.INDEX_SECRET!, { info: 'blind-index' }),   // for hash()
+})] })
+
+private readonly encryption = inject(Encryption);
+
+const token = this.encryption.encrypt(user.ssn, { aad: user.id });   // 'v1.2025.<base64url>'
+const ssn = this.encryption.decrypt(token, { aad: user.id });
+const prefs = this.encryption.decryptJson(row.prefs, { schema: Prefs });   // any Standard Schema
+const emailIndex = this.encryption.hash(email.trim().toLowerCase(), { context: 'users.email' });
+```
+
+- **Tokens.** A token is `v1.<key id>.<base64url(iv ‖ ciphertext ‖ tag)>`, with a random 12-byte IV and a 16-byte tag. The version and key id are authenticated too, so relabelling a token fails. `aad` (additional authenticated data, such as the row id) isn't stored, but decrypting needs it. That stops a token copied onto another row from opening there. An empty `aad` (`''`) is the same as none. `encrypt()` takes a string (encoded as UTF-8) or bytes. `decrypt()` returns text exactly as it went in (a leading U+FEFF included), `decryptBytes()` returns bytes, and `encryptJson()`/`decryptJson()` handle JSON values. Only canonical base64url is accepted.
+- **Rotation.** List every key that may still decrypt. New tokens use `current` (default: the first key), and `decrypt()` picks the key by the id in the token. To rotate, put the new key first, re-encrypt rows where `needsReencrypt(token)` is true with `reencrypt(token, { aad })`, then drop the old key. `reencrypt()` always decrypts first, so a token already under the current key is verified before it comes back unchanged. Ids are letters, digits, `_` and `-`. Without an id, a key is named by a fingerprint (the start of its SHA-256). Keep a key under about 2³² encryptions: IVs are random.
+- **Errors.** Every failure throws `EncryptionError`, and its `code` says only what's safe to say. `malformed` means not a token of this format. `unknown_key` means the token's key id isn't configured. `failed` means the tag didn't verify: it was tampered with, encrypted with another key under the same id, or given a different aad. Which byte was wrong is never known. `invalid_content` means the token decrypted but isn't UTF-8, JSON, or what the schema expects. A schema failure gives only the number of issues, never paths, keys or messages. Errors never carry a `cause`, the token, the key or the plaintext.
+- **Blind index.** `hash(value, { context })` is HMAC-SHA256 over the context, a NUL byte and the value, as 43 base64url characters. Store it next to the ciphertext and query by it. The context keeps two columns' indexes apart. It needs `hashKey`, a key of its own that is never derived from the encryption keys, so rotating those leaves every stored hash valid; without it `hash()` throws. `deriveKey(secret, { info: 'blind-index' })` makes one. `blindIndex(value, hashKey)` gives the same result outside DI.
+- **Keys.** A key is 32 bytes. Pass the bytes, or text holding them as base64, base64url or 64 hex characters. A `hex:` or `base64:` prefix restricts reading to that encoding. Bad keys throw at boot, and the options (raw keys) are never registered as a provider anyone can look up. `generateKey()` (or `generateKey('hex')`) makes one. `keysFromEnv(process.env.APP_KEYS, 'APP_KEYS')` reads `id:key,id:key` pairs, current first. `deriveKey(secret, { info })` derives independent keys from one high-entropy secret with HKDF-SHA256. Its `secret` is raw bytes: a string counts as its UTF-8 and is never decoded from base64 or hex the way a key is. For a passphrase a person typed, use `deriveKeyFromPassphrase(passphrase, salt)`, which uses scrypt, N=2¹⁵. HKDF alone would make a weak passphrase cheap to guess.
+- **Outside DI.** `encrypt`, `decrypt`, `decryptBytes`, `encryptJson`, `decryptJson`, `needsReencrypt` and `blindIndex` are plain functions taking a key, `{ id, key }` or a keyring (current first). Keys given as text are checked once and cached. `needsReencrypt` reads only the token's header. `safeEqual(a, b)` compares strings (as UTF-8) or bytes in constant time. A string with a lone surrogate never compares equal; it returns false rather than throwing. Only a value of the wrong type throws.
+- **Speed** (Apple M-series, Bun 1.4): 64-byte strings about 670k encrypts/s and 670k decrypts/s, 1 KB about 430k/s, 64 KB about 35k/s, and `hash()` about 3M/s. `forRootAsync({ inject, useFactory })` reads keys from config.
+
 ## Middleware
 
 A `MiddlewareConsumer` with Bun-native signatures: middleware get the request `Context` and a `next()` that returns the final `Response`.

@@ -20,3 +20,33 @@ export type {
   PasswordHashOptions,
   PasswordsOptions,
 } from './interfaces';
+export { Encryption } from './encryption.service';
+export { EncryptionModule } from './encryption.module';
+export { EncryptionError, type EncryptionErrorCode } from './encryption.error';
+export {
+  blindIndex,
+  decrypt,
+  decryptBytes,
+  decryptJson,
+  encrypt,
+  encryptJson,
+  keysFromEnv,
+  needsReencrypt,
+} from './encryption.helpers';
+export {
+  deriveKey,
+  deriveKeyFromPassphrase,
+  generateKey,
+  safeEqual,
+} from './utils/encryption-key.util';
+export type {
+  DecryptJsonOptions,
+  DeriveKeyOptions,
+  EncryptionKey,
+  EncryptionOptions,
+  EncryptOptions,
+  HashOptions,
+  KeyEncoding,
+  KeyMaterial,
+  Keys,
+} from './interfaces';

@@ -7,3 +7,14 @@ export type {
   PasswordHashOptions,
   PasswordsOptions,
 } from './passwords-options.interface';
+export type {
+  DecryptJsonOptions,
+  DeriveKeyOptions,
+  EncryptionKey,
+  EncryptionOptions,
+  EncryptOptions,
+  HashOptions,
+  KeyEncoding,
+  KeyMaterial,
+  Keys,
+} from './encryption-options.interface';
