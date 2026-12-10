@@ -1,13 +1,14 @@
 import type { RedisClient } from 'bun';
 import type { ServerLogger } from '../../../server/microservice-server';
-import { ackEntry, deadKey, fieldsOf, type StreamsConfig } from './streams-keys';
+import { isRefused, moveDead } from './streams-dead';
+import { fieldsOf, type StreamsConfig } from './streams-keys';
 
 /** ms a consumer may be idle, with nothing pending, before it is dropped from its group. */
 export const IDLE_CONSUMER = 24 * 60 * 60 * 1000;
 /** Pending entries looked at per stream and pass. */
 const PER_PASS = 100;
-/** ms between two warnings that running entries couldn't be claimed again. */
-const REFRESH_WARN_INTERVAL = 60_000;
+/** ms between two warnings that a stream's entries couldn't be claimed (running, or pending). */
+const WARN_INTERVAL = 60_000;
 /** The most a pass's delay is stretched by, to keep servers' passes apart. */
 const JITTER_MAX = 1.2;
 
@@ -57,7 +58,7 @@ export class RunningEntries {
  *   resets their idle time, so a long handler isn't taken for a dead one and run twice;
  * - an entry pending longer than `claimIdle` (its server died, or is stuck) is claimed and
  *   run here, unless it was delivered `maxDeliveries` times already: then it is copied to
- *   the pattern's `:dead` stream and acked;
+ *   the pattern's `:dead` stream and acked (both need XCLAIM: refused, it is warned about);
  * - consumers idle for a day with nothing pending are dropped, so restarted servers don't
  *   pile up in the group;
  * - a group whose backlog (`lag`) passes 80 % of `maxLength` is warned about: trimming the
@@ -68,7 +69,8 @@ export class StreamsReclaimer {
   private running: Promise<void> | undefined;
   private stopped = false;
   private readonly lagWarned = new Set<string>();
-  private refreshWarnedAt = Number.NEGATIVE_INFINITY;
+  /** When a warning last went out, per kind and stream key. */
+  private readonly warnedAt = new Map<string, number>();
 
   constructor(
     private readonly client: () => RedisClient | undefined,
@@ -111,8 +113,7 @@ export class StreamsReclaimer {
       // On its own: refused (an ACL), it mustn't stop the rest of the pass.
       await this.refresh(key).catch((error: unknown) => this.refreshFailed(key, error));
       try {
-        await this.deadLetter(key, route);
-        await this.claim(key, route);
+        await this.reclaim(key, route);
         await this.dropIdleConsumers(key);
         await this.checkLag(key);
       } catch (error) {
@@ -152,19 +153,41 @@ export class StreamsReclaimer {
   }
 
   private refreshFailed(key: string, error: unknown): void {
-    const now = Date.now();
-    if (now - this.refreshWarnedAt < REFRESH_WARN_INTERVAL) return;
-    this.refreshWarnedAt = now;
-    this.logger.warn(
+    this.warnAtMost(
+      'refresh',
+      key,
       `REDIS: could not claim the entries running here again on "${key}" (XCLAIM): ${(error as Error)?.message ?? error}; past claimIdle another server may run them too`,
     );
   }
 
-  /** Entries pending past `claimIdle` that ran out of deliveries go to the dead stream. */
-  private async deadLetter(key: string, route: string): Promise<void> {
+  private claimFailed(key: string, error: unknown): void {
+    this.warnAtMost(
+      'claim',
+      key,
+      `REDIS: could not take over entries pending too long on "${key}" (XCLAIM): ${(error as Error)?.message ?? error}; the Redis user needs XCLAIM to run other servers' entries again or move them to the dead stream`,
+    );
+  }
+
+  /** Warns, unless one of this kind went out for this stream in the last `WARN_INTERVAL` ms. */
+  private warnAtMost(kind: 'refresh' | 'claim', key: string, message: string): void {
+    const now = Date.now();
+    const slot = `${kind} ${key}`;
+    if (now - (this.warnedAt.get(slot) ?? Number.NEGATIVE_INFINITY) < WARN_INTERVAL) return;
+    this.warnedAt.set(slot, now);
+    this.logger.warn(message);
+  }
+
+  /**
+   * Entries pending past `claimIdle`, from one XPENDING: those short of `maxDeliveries` are
+   * claimed and run, the rest go to the dead stream. Only an entry this look found short of
+   * `maxDeliveries` is run again, and XCLAIM's min-idle skips one another server took since,
+   * so it runs past them only if another server ran it and `claimIdle` passed again between
+   * the look and the XCLAIM that follows it at once.
+   */
+  private async reclaim(key: string, route: string): Promise<void> {
     const client = this.client();
     if (!client) return;
-    const { group, claimIdle, maxDeliveries, maxLength, prefix } = this.config;
+    const { group, claimIdle, maxDeliveries } = this.config;
     const pending = (await client.send('XPENDING', [
       key,
       group,
@@ -174,48 +197,57 @@ export class StreamsReclaimer {
       '+',
       String(PER_PASS),
     ])) as Array<[string, string, number, number]> | null;
+    const claimable: string[] = [];
+    const spent = new Map<string, number>();
     for (const [id, , , deliveries] of pending ?? []) {
-      if (deliveries < maxDeliveries) continue;
-      const entries = (await client.send('XRANGE', [key, id, id])) as Array<[string, unknown]>;
-      const fields = entries?.[0]?.[1];
-      if (Array.isArray(fields)) {
-        const extra = ['dead-from', key, 'dead-id', id, 'deliveries', String(deliveries)];
-        await client.send('XADD', [
-          deadKey(prefix, route),
-          'MAXLEN',
-          '~',
-          String(maxLength),
-          '*',
-          ...fields.map(String),
-          ...extra,
-        ]);
-      }
-      await ackEntry(client, this.ackDel, key, group, id);
-      this.logger.warn(
-        `REDIS: entry ${id} of "${key}" was delivered ${deliveries} times (maxDeliveries ${maxDeliveries}): moved to its dead stream`,
-      );
+      // One this server runs is neither run twice nor dead-lettered mid-run.
+      if (this.ownEntries.has(key, id)) continue;
+      if (deliveries >= maxDeliveries) spent.set(id, deliveries);
+      else claimable.push(id);
     }
+    // An XCLAIM the ACL refuses is warned about and the pass goes on; other errors are logged.
+    const refused = (error: unknown) => this.claimFailed(key, error);
+    if (claimable.length > 0) await this.claim(client, key, route, claimable, refused);
+    const { ackDel, consumer, logger } = this;
+    const ctx = { client, config: this.config, consumer, ackDel, logger };
+    if (spent.size > 0) await moveDead(ctx, key, route, spent, refused);
   }
 
-  /** Entries pending past `claimIdle` are taken over by this server and run. */
-  private async claim(key: string, route: string): Promise<void> {
-    const client = this.client();
-    if (!client) return;
+  /**
+   * Takes the entries over (XCLAIM) and runs those it got: its min-idle-time leaves out any
+   * another server claimed meanwhile. A deleted entry (trimmed) is left out too and dropped
+   * from the pending list; Redis before 7 returns it as null instead.
+   */
+  private async claim(
+    client: RedisClient,
+    key: string,
+    route: string,
+    ids: string[],
+    refused: (error: unknown) => void,
+  ): Promise<void> {
     const { group, claimIdle } = this.config;
-    const result = (await client.send('XAUTOCLAIM', [
-      key,
-      group,
-      this.consumer,
-      String(claimIdle),
-      '0-0',
-      'COUNT',
-      String(PER_PASS),
-    ])) as [string, Array<[string, unknown] | null>, unknown] | null;
-    for (const entry of result?.[1] ?? []) {
-      // A deleted entry (trimmed) comes back as null; one this server runs isn't run twice.
-      if (!entry || this.ownEntries.has(key, entry[0])) continue;
+    let claimed: Array<[string, unknown] | null> | null;
+    try {
+      claimed = (await client.send('XCLAIM', [
+        key,
+        group,
+        this.consumer,
+        String(claimIdle),
+        ...ids,
+      ])) as typeof claimed;
+    } catch (error) {
+      if (!isRefused(error)) throw error;
+      return refused(error);
+    }
+    for (const entry of claimed ?? []) {
+      if (!entry) continue;
       this.logger.warn(`REDIS: entry ${entry[0]} of "${key}" was pending too long: run again here`);
-      this.run(route, key, entry[0], fieldsOf(entry[1]));
+      try {
+        this.run(route, key, entry[0], fieldsOf(entry[1]));
+      } catch (error) {
+        // One that can't be started doesn't keep the rest of the batch from running.
+        this.logger.error(`REDIS: could not run entry ${entry[0]} of "${key}"`, error);
+      }
     }
   }
 

@@ -118,7 +118,8 @@ export interface RedisStreamsOptions {
   maxDeliveries?: number;
   /**
    * Server: ms an entry stays pending before another server of the group takes it over and
-   * runs it again. Longer than the longest handler. Default 60_000.
+   * runs it again. Longer than the longest handler. Default 60_000. Taking entries over needs
+   * XCLAIM in the Redis user's ACL.
    */
   claimIdle?: number;
   /**

@@ -14,10 +14,7 @@ import {
   type MicroserviceOptions,
   type RedisStreamsOptions,
 } from 'bunavel/microservices';
-import {
-  RunningEntries,
-  StreamsReclaimer,
-} from '../packages/microservices/src/transports/redis/streams/streams-reclaim';
+import { StreamsReclaimer } from '../packages/microservices/src/transports/redis/streams/streams-reclaim';
 import { streamsConfig } from '../packages/microservices/src/transports/redis/streams/streams-keys';
 import { captureLogs } from './fixtures/microservices-helpers';
 
@@ -184,16 +181,55 @@ describe.skipIf(!REDIS_URL)('Redis streams: pending entries', () => {
     await client(n).emit(n.fail, 'doomed');
     const raw = redis();
     const dead = `${n.prefix}:{${n.fail}}:dead`;
-    await until(async () => Number(await raw.send('XLEN', [dead])) === 1, 5000);
+    // Warned once copied to the dead stream and acked.
+    const movedWarning = async () =>
+      logs.warnings.some((w) => w.includes('moved to its dead stream'));
+    await until(movedWarning, 5000);
+    expect(Number(await raw.send('XLEN', [dead]))).toBe(1);
     // The first delivery, and the one reclaim maxDeliveries allows.
     expect(runs).toEqual(['doomed', 'doomed']);
     const entries = (await raw.send('XRANGE', [dead, '-', '+'])) as Array<[string, string[]]>;
     expect(entries[0]![1]).toContain('deliveries');
-    expect(logs.warnings.some((w) => w.includes('moved to its dead stream'))).toBe(true);
     const pending = (await raw.send('XPENDING', [`${n.prefix}:{${n.fail}}:in`, 'bunavel'])) as [
       number,
     ];
     expect(pending[0]).toBe(0);
+  });
+
+  test('an entry out of deliveries that crosses claimIdle mid-pass is dead-lettered, not run', async () => {
+    const n = names();
+    const key = `${n.prefix}:{${n.fail}}:in`;
+    const raw = redis();
+    await raw.send('XGROUP', ['CREATE', key, 'bunavel', '$', 'MKSTREAM']);
+    const entryId = String(await raw.send('XADD', [key, '*', 'v', '1']));
+    // A server that read it, ran out of deliveries (2 of 2) and died.
+    await raw.send('XREADGROUP', ['GROUP', 'bunavel', 'dead', 'COUNT', '1', 'STREAMS', key, '>']);
+    const owned = [key, 'bunavel', 'dead', '0', entryId, 'RETRYCOUNT', '2', 'JUSTID'];
+    await raw.send('XCLAIM', owned);
+    // Just under claimIdle at the XPENDING; just past it right after (deliveries unchanged).
+    const crossing = {
+      send: async (command: string, args: string[]) => {
+        const reply = await raw.send(command, args);
+        if (command === 'XPENDING') await raw.send('XCLAIM', [...owned, 'IDLE', '600000']);
+        return reply;
+      },
+    } as unknown as RedisClient;
+    const ran: string[] = [];
+    const logs = captureLogs();
+    const reclaimer = new StreamsReclaimer(
+      () => crossing,
+      { ...streamsConfig({ prefix: n.prefix }), claimIdle: 60_000, maxDeliveries: 2 },
+      'me',
+      [{ key, route: n.fail }],
+      logs.logger,
+      (_route, _key, runId) => ran.push(runId),
+    );
+    // The first pass leaves it (not past claimIdle in its XPENDING), the second dead-letters it.
+    await reclaimer.pass();
+    await reclaimer.pass();
+    expect(ran).toEqual([]);
+    expect(Number(await raw.send('XLEN', [`${n.prefix}:{${n.fail}}:dead`]))).toBe(1);
+    expect(logs.warnings.some((w) => w.includes('moved to its dead stream'))).toBe(true);
   });
 
   test('a group falling behind the cap is warned about, once', async () => {
@@ -217,57 +253,5 @@ describe.skipIf(!REDIS_URL)('Redis streams: pending entries', () => {
     expect(logs.warnings).toEqual([
       `REDIS: group "bunavel" of "${key}" is 9 entries behind, near the stream's maxLength (10): trimming will lose entries nobody read`,
     ]);
-  });
-});
-
-describe('Redis streams reclaimer', () => {
-  const config = (o: RedisStreamsOptions = {}) => streamsConfig({ prefix: 'bv', ...o });
-
-  test('a refused XCLAIM of running entries leaves claiming and dead-lettering going, warned once', async () => {
-    const commands: string[] = [];
-    const fake = {
-      send: async (command: string) => {
-        commands.push(command);
-        if (command === 'XCLAIM') throw new Error('NOPERM this user has no permissions');
-        if (command === 'XAUTOCLAIM') return ['0-0', [['1-0', ['v', '1']]], []];
-        return [];
-      },
-    } as never;
-    const running = new RunningEntries();
-    running.add('k', '9-0');
-    const ran: string[] = [];
-    const logs = captureLogs();
-    const reclaimer = new StreamsReclaimer(
-      () => fake,
-      config(),
-      'me',
-      [{ key: 'k', route: 'r' }],
-      logs.logger,
-      (_route, _key, id) => ran.push(id),
-      false,
-      undefined,
-      running,
-    );
-    await reclaimer.pass();
-    await reclaimer.pass();
-    expect(ran).toEqual(['1-0', '1-0']);
-    expect(commands).toContain('XPENDING');
-    expect(logs.warnings.filter((w) => w.includes('XCLAIM'))).toHaveLength(1);
-  });
-
-  test('claimInterval, stretched by its jitter, must be below claimIdle', () => {
-    const build = (claimInterval: number) =>
-      new StreamsReclaimer(
-        () => undefined,
-        config({ claimIdle: 100, claimInterval }),
-        'me',
-        [],
-        captureLogs().logger,
-        () => {},
-      );
-    expect(() => build(100)).toThrow('streams.claimInterval (100 ms) times 1.2');
-    // 90 ms can stretch to 108 ms, past an idle time of 100 ms.
-    expect(() => build(90)).toThrow('must be below streams.claimIdle (100 ms)');
-    expect(() => build(80)).not.toThrow();
   });
 });

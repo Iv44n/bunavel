@@ -137,6 +137,8 @@ describe.skipIf(!REDIS_URL)('idle consumers', () => {
     await raw.send('XREADGROUP', ['GROUP', 'bunavel', 'ghost', 'COUNT', '1', 'STREAMS', key, '>']);
     await raw.send('XADD', [key, '*', 'v', '1']);
     await raw.send('XREADGROUP', ['GROUP', 'bunavel', 'busy', 'COUNT', '1', 'STREAMS', key, '>']);
+    // The reclaimer's own, idle too: never dropped.
+    await raw.send('XGROUP', ['CREATECONSUMER', key, 'bunavel', 'me']);
     await Bun.sleep(50);
     const reclaimer = new StreamsReclaimer(
       () => raw,
@@ -153,7 +155,7 @@ describe.skipIf(!REDIS_URL)('idle consumers', () => {
     const consumers = (await raw.send('XINFO', ['CONSUMERS', key, 'bunavel'])) as Array<{
       name: string;
     }>;
-    // `me` is the reclaimer's own (its XAUTOCLAIM made it), never dropped.
+    // Nothing was claimable, so no XCLAIM was sent: `me` is the one made above.
     expect(consumers.map((c) => c.name).sort()).toEqual(['busy', 'me']);
   });
 });
