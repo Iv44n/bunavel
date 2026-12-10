@@ -2,6 +2,7 @@ import type { RedisClient } from 'bun';
 import type { ServerLogger } from '../../../server/microservice-server';
 import { compareIds, fieldsOf } from './streams-keys';
 import type { RunningEntries } from './streams-reclaim';
+import { groupMark, regroup, type StreamMark } from './streams-regroup';
 
 /**
  * Creates `group` on each stream, past `from`: by default at its end (listen(): a new group
@@ -49,9 +50,10 @@ const FAILED_STREAM_RETRY = 30_000;
  * stream doesn't keep another's entries waiting.
  *
  * Redis is read again only once nothing is held; the read blocks (up to `block` ms) only
- * after one that brought nothing. A stream whose group is gone (the key deleted) gets it again,
- * past the last entry this reader was given (or the stream's end at open, else the start); one
- * that still fails is warned about and left out a while.
+ * after one that brought nothing. A stream whose group is gone gets it again: from the start
+ * if its key was deleted (every entry in the stream now is new), else past the last entry this
+ * reader was given (or where its group was at open), so nothing is delivered twice (see
+ * regroup()); one that still fails is warned about and left out a while.
  * close() ends a blocked read: CLIENT UNBLOCK from `main` with the reader's current id (read
  * again on each reconnect), else, or if that doesn't end it soon, by closing the connection
  * (a read that took entries just then leaves them pending, to be reclaimed).
@@ -70,10 +72,10 @@ export class StreamsReader {
   private wake: (() => void) | undefined;
   /** Streams left out after a failure, until this time. */
   private readonly failed = new Map<string, number>();
-  /** Per stream key, the highest entry id this reader was given (where a lost group restarts). */
-  private readonly given = new Map<string, string>();
-  /** Per stream key, its last entry at open: where a lost group restarts when none was given. */
-  private readonly ends = new Map<string, string>();
+  /** Per stream key, the entry with the highest id this reader was given (a lost group's mark). */
+  private readonly given = new Map<string, StreamMark>();
+  /** Per stream key, where its group was at open: the mark when none was given. */
+  private readonly starts = new Map<string, StreamMark>();
 
   private constructor(
     private readonly client: RedisClient,
@@ -91,7 +93,7 @@ export class StreamsReader {
   ): Promise<StreamsReader> {
     const reader = new StreamsReader(client, main, options);
     await reader.identify();
-    await reader.markEnds();
+    await reader.markStarts();
     // Ids aren't kept across a reconnect: read again, never a stale one (another client's).
     client.onconnect = () => void reader.identify();
     client.onclose = () => (reader.clientId = undefined);
@@ -155,11 +157,12 @@ export class StreamsReader {
     const perStream = streams.map(({ key, route }) => {
       const entries = result?.[key];
       if (!Array.isArray(entries)) return [];
-      return (entries as Array<[string, unknown]>).map(([id, fields]) => {
+      return (entries as Array<[string, unknown]>).map((raw) => {
+        const [id, fields] = raw;
         // Pending from now on: kept from being claimed until it has run.
         this.options.running.add(key, id);
         const last = this.given.get(key);
-        if (last === undefined || compareIds(id, last) > 0) this.given.set(key, id);
+        if (last === undefined || compareIds(id, last[0]) > 0) this.given.set(key, raw);
         return { route, key, id, fields: fieldsOf(fields) };
       });
     });
@@ -187,17 +190,14 @@ export class StreamsReader {
   }
 
   /**
-   * Each stream's last entry at open, where a lost group restarts when this reader was given
-   * nothing there yet: an XGROUP DESTROY then replays nothing older (best effort: unread, `0`).
+   * Where each stream's group is at open, the mark of a lost group when this reader was given
+   * nothing there yet (an XGROUP DESTROY then replays nothing the group had passed; unread, `0`).
    */
-  private async markEnds(): Promise<void> {
+  private async markStarts(): Promise<void> {
     await Promise.all(
       this.options.streams.map(async ({ key }) => {
-        const last = (await this.client
-          .send('XREVRANGE', [key, '+', '-', 'COUNT', '1'])
-          .catch(() => undefined)) as Array<[string, unknown]> | undefined;
-        const id = last?.[0]?.[0];
-        if (typeof id === 'string') this.ends.set(key, id);
+        const mark = await groupMark(this.client, key, this.options.group);
+        if (mark) this.starts.set(key, mark);
       }),
     );
   }
@@ -232,9 +232,9 @@ export class StreamsReader {
   }
 
   /**
-   * A stream named by a NOGROUP error (its key was deleted): its group is made again, past the
-   * last entry this reader was given there (or the stream's end at open), and the streams read
-   * on. If that fails, it is warned about and left out a while.
+   * A stream named by a NOGROUP error (its key was deleted, or its group destroyed): its group is
+   * made again (see regroup()), and the streams read on. If that fails, it is warned about and
+   * left out a while.
    */
   private async recover(error: unknown): Promise<boolean> {
     const message = String((error as Error)?.message);
@@ -244,12 +244,15 @@ export class StreamsReader {
     if (key === undefined || !this.options.streams.some((s) => s.key === key)) return false;
     const { group, logger } = this.options;
     try {
-      // Past what this reader was given, or the stream's end at open (else from the start): what
-      // was added since the key went is delivered, and replay after an XGROUP DESTROY is bounded.
-      const from = this.given.get(key) ?? this.ends.get(key) ?? '0';
-      await createGroups(this.client, [{ key }], group, from);
+      const mark = this.given.get(key) ?? this.starts.get(key);
+      const made = await regroup(this.client, key, group, mark);
+      // Another stream: what was marked in the old one says nothing about it.
+      if (made.from === '0') {
+        this.given.delete(key);
+        this.starts.delete(key);
+      }
       logger.warn(
-        `REDIS: the group "${group}" of "${key}" was gone (${message}); made it again, after ${from}`,
+        `REDIS: the group "${group}" of "${key}" was gone (${message}); made it again, ${made.where}`,
       );
     } catch (cause) {
       this.failed.set(key, Date.now() + FAILED_STREAM_RETRY);

@@ -77,7 +77,8 @@ export const isReplyChannel = (prefix: string, channel: unknown): channel is str
 
 /** An entry's fields, as a record (the last of a repeated field wins). */
 export function fieldsOf(raw: unknown): Record<string, string> {
-  const out: Record<string, string> = {};
+  // No prototype: a field named `__proto__` is kept, and none reads as an inherited one.
+  const out: Record<string, string> = Object.create(null);
   if (!Array.isArray(raw)) return out;
   for (let i = 0; i + 1 < raw.length; i += 2) out[String(raw[i])] = String(raw[i + 1]);
   return out;
