@@ -52,7 +52,7 @@ export async function checkSchema(
   names: TableNames,
 ): Promise<void> {
   const latest = migrations(dialect.name, names).at(-1)!.version;
-  const fix = `apply SqlWorkflowStore.migrationSql('${dialect.name}')`;
+  let fix = `apply SqlWorkflowStore.migrationSql('${dialect.name}')`;
   let current = 0;
   try {
     const [row] = await sql`select max(version) as v from ${sql(names.migrations)}`;
@@ -63,6 +63,7 @@ export async function checkSchema(
       { cause: error },
     );
   }
+  fix = `apply SqlWorkflowStore.migrationSql('${dialect.name}', { from: ${current} })`;
   if (current < latest)
     throw new WorkflowSchemaError(
       `WorkflowsModule: the workflow schema is at version ${current}, this version needs ${latest}; ${fix}`,

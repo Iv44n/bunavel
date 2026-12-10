@@ -1,5 +1,6 @@
 import type { SQL } from 'bun';
-import type { InstanceRecord } from '../interfaces/records.interface';
+import { claimAtOnce } from './claim-at-once';
+import { decodeClaimed, journalIds, type ClaimedInstance } from './claim-decode';
 import { decodeInstance, num } from './rows';
 import type { SqlWorkflowStore } from './sql-workflow-store';
 
@@ -21,7 +22,11 @@ export interface ClaimRequest {
   exclude?: string[];
   /** How long an instance held back by a full concurrency group waits before it is looked at again. */
   blockedDelayMs?: number;
+  /** Read each claimed instance's journal too (the worker does; `claim()` doesn't). */
+  journals?: boolean;
 }
+
+export type { ClaimedInstance } from './claim-decode';
 
 interface Candidate {
   id: string;
@@ -40,13 +45,19 @@ interface Candidate {
  * up to twice `max`). An instance over its rate limit waits for the next window; one held back
  * by a full concurrency group waits `blockedDelayMs` (until an execution of its group ends,
  * which makes the group runnable again), so a blocked backlog never fills the claim window.
- * Each claimed instance gets a lease token of its own: its execution's.
+ * Each claimed instance gets a lease token of its own: its execution's. Their journals are read
+ * in the same transaction, after the leases are taken: a fenced write of an earlier holder that
+ * was under way held the instance row, so the lease update waited for it and the read sees it.
+ * Each instance is decoded on its own (`decodeClaimed`): a row that can't be read fails only its
+ * instance.
  */
 export async function claimInstances(
   store: SqlWorkflowStore,
   req: ClaimRequest,
-): Promise<InstanceRecord[]> {
+): Promise<ClaimedInstance[]> {
   if (req.max <= 0 || req.workflows.length === 0) return [];
+  if (store.dialect.name !== 'sqlite' && !req.workflows.some((w) => w.concurrency || w.rateLimit))
+    return claimAtOnce(store, req);
   const defs = new Map(req.workflows.map((w) => [w.name, w]));
   const n = store.names;
   return store.transaction(async (tx) => {
@@ -84,11 +95,14 @@ export async function claimInstances(
     const tokens: string[] = [];
     const full = new Set<string>();
     const blocked: string[] = [];
+    // Leases are written after the loop: count this claim's picks against each group's limit.
+    const pickedIn = new Map<string, number>();
     for (const c of candidates) {
       const def = defs.get(c.name)!;
       const group = `${c.name}\u0000${c.concurrency_key ?? ''}`;
       if (def.concurrency) {
-        if (full.has(group) || !(await hasSlot(tx, store, c, def.concurrency.limit, req.now))) {
+        const room = def.concurrency.limit - (pickedIn.get(group) ?? 0);
+        if (full.has(group) || room <= 0 || !(await hasSlot(tx, store, c, room, req.now))) {
           full.add(group);
           blocked.push(c.id);
           continue;
@@ -96,15 +110,9 @@ export async function claimInstances(
       }
       if (picked.length >= req.max) continue;
       if (def.rateLimit && !(await takeRate(tx, store, c, def.rateLimit, req.now))) continue;
-      const token = Bun.randomUUIDv7();
-      await tx`update ${tx(n.instances)}
-          set locked_by = ${token}, locked_until = ${req.now + req.leaseMs},
-              status = case when status in ('pending', 'suspended') then 'running' else status end,
-              executions = executions + 1, started_at = coalesce(started_at, ${req.now}),
-              updated_at = ${req.now}
-        where id = ${c.id}`;
       picked.push(c.id);
-      tokens.push(token);
+      tokens.push(Bun.randomUUIDv7());
+      pickedIn.set(group, (pickedIn.get(group) ?? 0) + 1);
     }
     if (blocked.length > 0)
       // A woken suspended instance is due to run: 'running' (unleased) says so, and lets
@@ -113,9 +121,35 @@ export async function claimInstances(
           status = case when status = 'suspended' then 'running' else status end
         where id in ${tx(blocked)}`;
     if (picked.length === 0) return [];
+    // One statement leases them all, each under a token of its own.
+    let token = tx`case id`;
+    picked.forEach((id, i) => (token = tx`${token} when ${id} then ${tokens[i]}`));
+    const lease = tx`update ${tx(n.instances)}
+        set locked_by = ${token} end, locked_until = ${req.now + req.leaseMs},
+            status = case when status in ('pending', 'suspended') then 'running' else status end,
+            executions = executions + 1, started_at = coalesce(started_at, ${req.now}),
+            updated_at = ${req.now}
+      where id in ${tx(picked)}`;
+    // MySQL has no RETURNING: it reads the leased rows back.
+    if (store.dialect.name === 'mysql') await lease;
     const rows =
-      await tx`select * from ${tx(n.instances)} where id in ${tx(picked)} and locked_by in ${tx(tokens)}`;
-    return [...rows].map(decodeInstance);
+      store.dialect.name === 'mysql'
+        ? await tx`select * from ${tx(n.instances)} where id in ${tx(picked)} and locked_by in ${tx(tokens)}`
+        : await tx`${lease} returning *`;
+    const ids = req.journals ? journalIds([...rows]) : [];
+    const journal =
+      ids.length > 0
+        ? ((await tx`select * from ${tx(n.journal)} where instance_id in ${tx(ids)}
+          order by started_at, seq`) as Array<Record<string, unknown>>)
+        : undefined;
+    return decodeClaimed(
+      [...rows].map((row: Record<string, unknown>) => ({
+        id: String(row.id),
+        token: String(row.locked_by),
+        decode: () => decodeInstance(row),
+      })),
+      journal,
+    );
   });
 }
 

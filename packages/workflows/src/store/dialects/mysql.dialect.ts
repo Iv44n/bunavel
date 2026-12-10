@@ -13,6 +13,7 @@ export const mysqlDialect: WorkflowDialect = {
   supportsListen: false,
   skipLocked: 'for update skip locked',
   forUpdate: 'for update',
+  forShare: 'lock in share mode',
 
   placeholder: () => '?',
 
@@ -38,11 +39,16 @@ export const mysqlDialect: WorkflowDialect = {
 
   insertIgnore: () => ({ head: 'insert ignore into', tail: '' }),
 
-  upsertTail(_conflict, columns, _table, guard) {
-    // Assignments run left to right and see earlier ones: the guard's columns go last.
+  upsertTail(_conflict, columns, table, guard) {
+    // Assignments run left to right and see earlier ones: the guard's columns go last. Columns
+    // are qualified: an `insert ... select` may join tables with the same column names.
     const ordered = [...columns].sort((a, b) => Number(a === 'state') - Number(b === 'state'));
     const set = ordered
-      .map((c) => (guard ? `${c} = if(${guard}, ${c}, values(${c}))` : `${c} = values(${c})`))
+      .map((c) =>
+        guard
+          ? `${table}.${c} = if(${table}.${guard}, ${table}.${c}, values(${c}))`
+          : `${table}.${c} = values(${c})`,
+      )
       .join(', ');
     return `on duplicate key update ${set}`;
   },

@@ -1,16 +1,12 @@
 import { runOutsideCall } from '@bunavel/core/internal';
-import {
-  WorkflowCancelledError,
-  WorkflowError,
-  WorkflowNonDeterminismError,
-  WorkflowTimeoutError,
-} from '../errors';
+import { WorkflowError, WorkflowNonDeterminismError } from '../errors';
 import type { ExecutionOutcome, InstanceRecord } from '../interfaces/records.interface';
+import type { JournalRecord } from '../interfaces/records.interface';
 import { serializeError, toJson } from '../utils/json';
 import { longTimeout } from '../utils/timers';
 import type { SerializedError, WorkflowStatus } from '../workflows.types';
 import type { RegisteredWorkflow } from '../workflow.registry';
-import { runCompensations, type UnwindResult } from './compensation';
+import { runCompensations, unwindOf, type UnwindResult } from './compensation';
 import type { EngineHost } from './engine-host.interface';
 import { releaseExecution, saveExecution } from './execution-save';
 import { ExecutionState } from './execution-state';
@@ -25,8 +21,6 @@ type Driven =
   | { kind: 'threw'; error: unknown }
   | { kind: 'quiet' }
   | { kind: 'aborted' };
-
-type Unwind = { status: WorkflowStatus; reason: SerializedError };
 
 /**
  * @internal One execution of a claimed instance, under its own lease token: replay `run()`
@@ -46,6 +40,8 @@ export class Execution {
     private readonly host: EngineHost,
     readonly record: InstanceRecord,
     private readonly def: RegisteredWorkflow,
+    /** The journal as read with the claim. */
+    private readonly claimedJournal: JournalRecord[],
   ) {}
 
   get id(): string {
@@ -85,29 +81,10 @@ export class Execution {
     return this;
   }
 
-  private unwindOf(r: InstanceRecord): Unwind | undefined {
-    if (r.cancelRequested)
-      return {
-        status: 'cancelled',
-        reason: serializeError(new WorkflowCancelledError(r.cancelReason ?? 'cancelled')),
-      };
-    if (r.status === 'compensating') {
-      // Resumed (or retried after compensation_failed): the reason is what started the unwind.
-      const reason = r.error?.original ?? r.error ?? { name: 'Error', message: 'failed' };
-      return { status: reason.name === 'WorkflowCancelledError' ? 'cancelled' : 'failed', reason };
-    }
-    if (r.deadlineAt !== undefined && this.host.clock.now() >= r.deadlineAt)
-      return {
-        status: 'failed',
-        reason: serializeError(new WorkflowTimeoutError('workflow ran past its timeout')),
-      };
-    return undefined;
-  }
-
   private async run(): Promise<void> {
     const r = this.record;
-    const journal = await this.host.store.journal.load(r.id);
-    const unwind = this.unwindOf(r);
+    const journal = this.claimedJournal;
+    const unwind = unwindOf(r, this.host.clock.now());
     const s = new ExecutionState(
       this.host,
       r,
@@ -205,8 +182,11 @@ export class Execution {
       const settle = (d: Driven) => {
         s.onQuiet = undefined;
         s.draining = true;
-        // A returned run that visited its whole journal has nothing left to replay.
-        if (d.kind === 'returned' && s.inflight === 0 && s.unvisited().length === 0) return end(d);
+        // Nothing in flight and every entry visited: nothing is left to replay (an answer from the
+        // journal goes only to an operation visiting its entry). After a throw, sibling branches
+        // may still reach a new operation: it halts quietly (it isn't run() awaiting outside ctx).
+        if (d.kind === 'threw') s.warnedClosed = true;
+        if (s.inflight === 0 && s.unvisited().length === 0) return end(d);
         void s.waitQuiet().then(() => end(d));
       };
       result.then(

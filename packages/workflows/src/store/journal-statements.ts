@@ -1,33 +1,28 @@
 import type { SQL } from 'bun';
 import type { JournalRecord, SignalRecord } from '../interfaces/records.interface';
+import { JournalBatcher } from './journal-batcher';
+import { consumeInOne, upsertTail } from './journal-upsert';
 import { changed, decodeJournal, decodeSignal, encodeJournal } from './rows';
 import type { SqlWorkflowStore } from './sql-workflow-store';
-
-/** Columns an upsert may change; `state` last (MySQL's guarded assignments read it). */
-const JOURNAL_COLUMNS = [
-  'seq',
-  'result',
-  'error',
-  'attempts',
-  'wake_at',
-  'progress',
-  'started_at',
-  'finished_at',
-  'state',
-];
 
 /** Signals read per page while looking for one a wait's `match` accepts. */
 export const SIGNAL_PAGE = 100;
 
 /**
  * @internal The journal and signal deliveries. Entries are keyed by (instance, kind, name).
- * Every write an execution makes is fenced by its lease token: the instance row is locked and
- * checked first, so an execution that lost its lease writes nothing. A finished entry (`done` or `failed`)
- * is never overwritten, and writers get back what the journal holds, so the first writer's result is
- * the one every execution goes on with.
+ * Every write an execution makes is fenced by its lease token: an execution that lost its lease
+ * writes nothing. The check and the write are one statement (see `writeBatch`), shared by the
+ * writes made together. A finished entry (`done` or `failed`) is never overwritten, and writers get
+ * back what the journal holds, so the first writer's result is the one every execution goes on
+ * with.
  */
 export class JournalStatements {
-  constructor(private readonly store: SqlWorkflowStore) {}
+  /** Writes made together share a statement (see `JournalBatcher`). */
+  private readonly batcher: JournalBatcher;
+
+  constructor(private readonly store: SqlWorkflowStore) {
+    this.batcher = new JournalBatcher(store);
+  }
 
   async load(id: string): Promise<JournalRecord[]> {
     const rows = await this.store.exec(
@@ -47,20 +42,11 @@ export class JournalStatements {
   /**
    * Upsert entries under the lease. Resolves the entries as journaled (a `done` one written
    * first by another execution wins), or undefined when `token` no longer holds the instance.
+   * Writes made while others are in flight share one statement (group commit).
    */
   write(id: string, token: string, entries: JournalRecord[]): Promise<JournalRecord[] | undefined> {
     if (entries.length === 0) return Promise.resolve([]);
-    return this.store.transaction(async (tx) => {
-      if (!(await this.fence(tx, id, token))) return undefined;
-      for (const e of entries) await this.upsert(tx, id, e);
-      const out: JournalRecord[] = [];
-      for (const e of entries) {
-        const [row] = await tx`select * from ${tx(this.store.names.journal)}
-          where instance_id = ${id} and kind = ${e.kind} and name = ${e.name}`;
-        out.push(row ? decodeJournal(row) : e);
-      }
-      return out;
-    });
+    return this.batcher.write(id, token, entries);
   }
 
   /**
@@ -90,13 +76,7 @@ export class JournalStatements {
   /** @internal An upsert in an open transaction (the caller fences). */
   async upsert(sql: SQL, id: string, e: JournalRecord): Promise<void> {
     const n = this.store.names;
-    const tail = this.store.dialect.upsertTail(
-      'instance_id, kind, name',
-      JOURNAL_COLUMNS,
-      n.quote(n.journal),
-      "state <> 'pending'",
-    );
-    await sql`insert into ${sql(n.journal)} ${sql(encodeJournal(id, e))} ${sql.unsafe(tail)}`;
+    await sql`insert into ${sql(n.journal)} ${sql(encodeJournal(id, e))} ${sql.unsafe(upsertTail(this.store))}`;
   }
 
   /**
@@ -123,7 +103,8 @@ export class JournalStatements {
 
   /**
    * Take a signal and journal its delivery, atomically and under the lease: `taken`, `lost`
-   * (another wait took it first) or `fenced` (the lease is gone).
+   * (another wait took it first) or `fenced` (the lease is gone). Postgres: one statement;
+   * elsewhere a transaction whose signal update carries the lease check.
    */
   consume(
     instanceId: string,
@@ -132,12 +113,19 @@ export class JournalStatements {
     entry: JournalRecord,
     now: number,
   ): Promise<'taken' | 'lost' | 'fenced'> {
+    if (this.store.dialect.name === 'postgres')
+      return this.store.statement((sql) =>
+        consumeInOne(this.store, sql, instanceId, token, s, entry, now),
+      );
     return this.store.transaction(async (tx) => {
-      if (!(await this.fence(tx, instanceId, token))) return 'fenced';
-      const result = await tx`update ${tx(this.store.names.signals)}
-          set consumed_by = ${instanceId}, consumed_at = ${now}
-        where target = ${s.target} and id = ${s.id} and consumed_at is null`;
-      if (changed(result) === 0) return 'lost';
+      const n = this.store.names;
+      const result =
+        await tx`update ${tx(n.signals)} set consumed_by = ${instanceId}, consumed_at = ${now}
+        where target = ${s.target} and id = ${s.id} and consumed_at is null
+          and exists (select 1 from ${tx(n.instances)} where id = ${instanceId} and locked_by = ${token}
+            ${tx.unsafe(this.store.dialect.forShare)})`;
+      if (changed(result) === 0)
+        return (await this.fence(tx, instanceId, token)) ? 'lost' : 'fenced';
       await this.upsert(tx, instanceId, entry);
       return 'taken';
     });

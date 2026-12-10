@@ -170,7 +170,13 @@ export function migrations(dialect: WorkflowDialectName, n: TableNames): Migrati
     ),
     create(n.locks, `  lock_key ${t.id} not null primary key`),
   ];
-  return [{ version: 1, statements: v1 }];
+  // Leases are renewed and saved by token (`locked_by in (...)`): without an index MySQL scans,
+  // and at REPEATABLE READ locks every row it scans.
+  const v2 = [ix('instances_lock_idx', n.instances, 'locked_by', 'locked_by is not null')];
+  return [
+    { version: 1, statements: v1 },
+    { version: 2, statements: v2 },
+  ];
 }
 
 /** The migrations table itself (created before any migration runs). */

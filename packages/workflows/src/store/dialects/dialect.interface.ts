@@ -14,6 +14,11 @@ export interface WorkflowDialect {
   readonly skipLocked: string;
   /** `for update`, or nothing on SQLite (its write lock covers it). */
   readonly forUpdate: string;
+  /**
+   * `for share`, or nothing on SQLite: a lease check in a single statement takes it, so the
+   * statement waits for a claim changing that row and then reads its commit.
+   */
+  readonly forShare: string;
   /** The `n`th (1-based) bind placeholder in raw SQL. */
   placeholder(n: number): string;
   /** One-time connection setup (SQLite's busy timeout). */

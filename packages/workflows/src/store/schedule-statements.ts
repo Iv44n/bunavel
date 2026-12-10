@@ -118,6 +118,25 @@ export class ScheduleStatements {
     max: number,
   ): Promise<ScheduleRecord[]> {
     if (workflows.length === 0) return Promise.resolve([]);
+    return this.claimDue(token, now, leaseMs, workflows, max);
+  }
+
+  private async claimDue(
+    token: string,
+    now: number,
+    leaseMs: number,
+    workflows: string[],
+    max: number,
+  ): Promise<ScheduleRecord[]> {
+    // Most rounds find nothing due: a plain read says so without a transaction.
+    const [due] = await this.store.statement(
+      (sql) => sql`select 1 as due from ${sql(this.t)}
+         where paused = 0 and workflow in ${sql(workflows)}
+           and ((next_at is not null and next_at <= ${now}) or buffered_at is not null)
+           and (locked_until is null or locked_until <= ${now})
+         limit 1`,
+    );
+    if (!due) return [];
     return this.store.transaction(async (tx) => {
       const ids = (
         await tx`

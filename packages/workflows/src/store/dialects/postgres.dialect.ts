@@ -11,6 +11,7 @@ export const postgresDialect: WorkflowDialect = {
   supportsListen: true,
   skipLocked: 'for update skip locked',
   forUpdate: 'for update',
+  forShare: 'for share',
 
   placeholder: (n) => `$${n}`,
 

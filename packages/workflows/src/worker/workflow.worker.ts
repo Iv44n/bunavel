@@ -3,9 +3,10 @@ import { SHUTDOWN_SIGNAL } from '@bunavel/http';
 import { WorkflowSchedules } from '../client/workflow-schedules';
 import { Execution } from '../engine/execution';
 import { WorkflowEngine } from '../engine/workflow-engine';
-import type { InstanceRecord } from '../interfaces/records.interface';
+import type { InstanceRecord, JournalRecord } from '../interfaces/records.interface';
 import { settleWithin } from '../utils/timers';
 import { WorkflowScheduler } from './scheduler';
+import { UnreadableInstances } from './unreadable';
 import { Wakeup } from './wakeup';
 
 /** What `drain()` did. */
@@ -47,6 +48,7 @@ export class WorkflowWorker {
   private executions = 0;
   private occurrences = 0;
   private stopping = false;
+  private readonly unreadable = new UnreadableInstances(this.engine);
   private synced: Promise<void> | undefined;
 
   /** Executions running in this process. */
@@ -134,7 +136,7 @@ export class WorkflowWorker {
     const occurrences = await this.scheduler.tick();
     const free = this.options.worker.concurrency - this.running.size;
     if (free <= 0) return occurrences;
-    const rows = await this.store.claim({
+    const rows = await this.store.claimWithJournals({
       now: this.engine.clock.now(),
       leaseMs: this.options.worker.leaseDuration,
       max: free,
@@ -143,18 +145,35 @@ export class WorkflowWorker {
       exclude: [...this.running.keys()],
       blockedDelayMs: this.options.worker.leaseDuration,
     });
+    const now = this.engine.clock.now();
     if (this.stopping && !foreground) {
       // Claimed while shutting down: hand them straight back.
-      const now = this.engine.clock.now();
-      await Promise.all(rows.map((r) => this.store.release(r.lockedBy!, r.id, now, now)));
+      await Promise.all(rows.map((c) => this.giveBack('record' in c ? c.record : c, now, now)));
       return 0;
     }
-    for (const row of rows) this.execute(row);
+    let started = 0;
+    const unreadable: Array<Promise<void>> = [];
+    for (const c of rows) {
+      if ('record' in c) {
+        this.execute(c.record, c.journal);
+        started++;
+      } // Its stored state can't be read: hand it back (in the end, fail it); run the rest.
+      else unreadable.push(this.unreadable.handle(c.id, c.token, c.error, now));
+    }
+    await Promise.all(unreadable);
     this.occurrences += occurrences;
-    return rows.length;
+    return started;
   }
 
-  private execute(row: InstanceRecord): void {
+  private giveBack(
+    r: { id: string; token?: string; lockedBy?: string },
+    at: number,
+    now: number,
+  ): Promise<boolean> {
+    return this.store.release(r.token ?? r.lockedBy!, r.id, at, now).catch(() => false);
+  }
+
+  private execute(row: InstanceRecord, journal: JournalRecord[]): void {
     const def = this.engine.registry.find(row.name, row.version);
     if (!def) {
       // Can't happen (claims filter by registered versions), but never strand the lease.
@@ -166,7 +185,7 @@ export class WorkflowWorker {
       );
       return;
     }
-    const execution = new Execution(this.engine, row, def).start();
+    const execution = new Execution(this.engine, row, def, journal).start();
     this.executions++;
     this.running.set(row.id, execution);
     this.armLeases();

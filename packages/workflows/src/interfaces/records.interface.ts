@@ -132,6 +132,11 @@ export interface ExecutionOutcome {
   clearCancel?: boolean;
   /** The workflow has a concurrency limit: wake instances held back for its group. */
   freeGroup?: boolean;
+  /**
+   * The instance may have waits rows to clear (its journal had signal waits when loaded).
+   * Only `false` lets a save with nothing else to write skip the transaction.
+   */
+  waitsRows?: boolean;
 }
 
 /** @internal A schedule row, decoded. */

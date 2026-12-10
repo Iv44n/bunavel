@@ -14,6 +14,7 @@ const TARGETS = [
   ['SQLite', `sqlite://${base}.sqlite`],
   ['Postgres', process.env.TEST_PG_URL],
   ['MySQL', process.env.TEST_MYSQL_URL],
+  ['MariaDB', process.env.TEST_MARIADB_URL],
 ] as const;
 
 afterAll(() => {

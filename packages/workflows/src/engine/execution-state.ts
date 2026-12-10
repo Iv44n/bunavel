@@ -43,6 +43,8 @@ export class ExecutionState {
   /** The execution's lease token: every write is fenced by it. */
   readonly token: string;
   readonly journal: Map<string, JournalRecord>;
+  /** May have waits rows: only a suspension with keyed waits writes them (with their entries). */
+  readonly waitsRows: boolean;
   private readonly visited = new Set<string>();
   private readonly autoNames = new Map<string, number>();
   private readonly childIds = new Map<string, number>();
@@ -81,6 +83,7 @@ export class ExecutionState {
     this.id = record.id;
     this.token = record.lockedBy ?? '';
     this.journal = new Map(entries.map((e) => [journalKey(e.kind, e.name), e]));
+    this.waitsRows = entries.some((e) => e.kind === 'signal' || e.kind === 'any');
   }
 
   now(): number {
@@ -103,14 +106,12 @@ export class ExecutionState {
   closed = false;
   /** The outcome was saved: the lease is gone by design, not lost. */
   released = false;
-  private warnedClosed = false;
+  /** The closed-run warning was given, or isn't due (run() threw). */
+  warnedClosed = false;
   /** The latest commit point: its journal time, and how many compensations were registered then. */
   commit: { at: number; index: number } | undefined;
 
-  /**
-   * Set once run() has settled: journaled answers still resolve (so every branch replays and
-   * registers its compensations), but nothing new runs.
-   */
+  /** run() settled: journaled answers still resolve (branches replay), nothing new runs. */
   draining = false;
 
   /** Refuse `ctx` use inside a step function (it would journal in the step's place). */

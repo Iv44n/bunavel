@@ -22,17 +22,19 @@ import { bootWorkflows, closeWorkflowApps } from './fixtures/workflows-helpers';
  * Every SQL backend. SQLite runs in-process on a temp file; the servers run when their URL is set:
  *   TEST_PG_URL=postgres://postgres:pw@127.0.0.1:5432/test
  *   TEST_MYSQL_URL=mysql://root:pw@127.0.0.1:3306/test?sslmode=require
+ *   TEST_MARIADB_URL=mariadb://root:pw@127.0.0.1:3307/test
  */
 const dir = join(tmpdir(), `bunavel-wf-${process.pid}-${Date.now()}`);
 const BACKENDS = [
   ['SQLite', `sqlite://${dir}-db.sqlite`],
   ['Postgres', process.env.TEST_PG_URL],
   ['MySQL', process.env.TEST_MYSQL_URL],
+  ['MariaDB', process.env.TEST_MARIADB_URL],
 ] as const;
 for (const [label, url] of BACKENDS.slice(1))
   if (process.env.TEST_REQUIRE_SERVICES && !url)
     throw new Error(
-      `TEST_${label === 'Postgres' ? 'PG' : 'MYSQL'}_URL is required when TEST_REQUIRE_SERVICES is set`,
+      `TEST_${label === 'Postgres' ? 'PG' : label.toUpperCase()}_URL is required when TEST_REQUIRE_SERVICES is set`,
     );
 
 const run = Bun.randomUUIDv7().replaceAll('-', '').slice(-8);
@@ -388,7 +390,7 @@ for (const [label, url] of BACKENDS)
         const opts = store();
         const { client: wf } = await boot([Basic], { store: opts });
         const other = client();
-        const created = await opts.sql.begin(async (tx) => {
+        const created = opts.sql.begin(async (tx) => {
           if (label === 'Postgres') await tx`set transaction isolation level read committed`;
           await tx`select count(*) as n from ${tx(`${opts.tablePrefix}instances`)}`; // snapshot taken
           // Another connection starts the same id and commits.
@@ -396,7 +398,10 @@ for (const [label, url] of BACKENDS)
           expect((await wf2.start(Basic, { n: 1 }, { id: 'rr' })).created).toBe(true);
           return (await wf.start(Basic, { n: 1 }, { id: 'rr', transaction: tx })).created;
         });
-        expect(created).toBe(false);
+        // MariaDB (innodb_snapshot_isolation, on by default since 11.6) refuses a write to a row
+        // changed after the transaction's snapshot: the app's transaction fails, to be retried.
+        if (label === 'MariaDB') await expect(created).rejects.toThrow('Record has changed');
+        else expect(await created).toBe(false);
       });
 
     if (label !== 'SQLite')

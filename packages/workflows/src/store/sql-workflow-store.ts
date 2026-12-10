@@ -11,7 +11,7 @@ import type { SqlWorkflowStoreOptions } from '../interfaces/module-options.inter
 import { WORKFLOWS_OPTIONS } from '../workflows.constants';
 import type { WorkflowDialectName } from '../workflows.types';
 import { AdminStatements } from './admin-statements';
-import { claimInstances, type ClaimRequest } from './claims';
+import { claimInstances, type ClaimedInstance, type ClaimRequest } from './claims';
 import type { WorkflowDialect } from './dialects/dialect.interface';
 import { DIALECTS, dialectOf, resolveSql } from './dialects/resolve-dialect';
 import { bunExecutor, type RawExecutor } from './executor';
@@ -20,9 +20,13 @@ import { migrations, migrationsTable } from './migrations';
 import { checkSchema, migrate } from './migrator';
 import { saveOutcome } from './outcome';
 import { RawStatements } from './raw-statements';
+import { SaveBatcher } from './save-batcher';
 import { changed, decodeInstance } from './rows';
 import { ScheduleStatements } from './schedule-statements';
 import { tableNames, type TableNames } from './table-names';
+
+/** How long transient failures (deadlocks, serialization failures, lock waits) are retried. */
+const RETRY_BUDGET_MS = 10_000;
 
 /**
  * The workflow tables on one Bun SQL client (Postgres, MySQL or SQLite), or on a private
@@ -54,26 +58,35 @@ export class SqlWorkflowStore {
   readonly journal = new JournalStatements(this);
   readonly schedules = new ScheduleStatements(this);
   readonly admin = new AdminStatements(this);
+  /** SQLite: saves that only update the instance row, group-committed. */
+  readonly saves = new SaveBatcher(this);
   private ready: Promise<void> | undefined;
 
   /**
    * The DDL of every migration for `dialect`, for your migration tool: statements end in `;`
-   * and record themselves in `<prefix>migrations`. Pass the same `tablePrefix`/`schema`.
+   * and record themselves in `<prefix>migrations`. Pass the same `tablePrefix`/`schema`, and
+   * `from`: the version the tables are at (`select max(version) from <prefix>migrations`) to get
+   * only the migrations after it.
    */
   static migrationSql(
     dialect: WorkflowDialectName,
-    options: { tablePrefix?: string; schema?: string } = {},
+    options: { tablePrefix?: string; schema?: string; from?: number } = {},
   ): string {
     if (!DIALECTS[dialect])
       throw new TypeError(
         `migrationSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
       );
     const n = tableNames(dialect, options.tablePrefix, options.schema);
-    const out = [migrationsTable(dialect, n)];
+    const from = options.from ?? 0;
+    const out = from === 0 ? [migrationsTable(dialect, n)] : [];
+    // A migration's row is recorded idempotently: re-applying a script doesn't fail on it.
+    const [head, tail] =
+      dialect === 'mysql' ? ['insert ignore into', ''] : ['insert into', ' on conflict do nothing'];
     for (const m of migrations(dialect, n)) {
+      if (m.version <= from) continue;
       out.push(...m.statements);
       out.push(
-        `insert into ${n.quote(n.migrations)} (version, applied_at) values (${m.version}, 0)`,
+        `${head} ${n.quote(n.migrations)} (version, applied_at) values (${m.version}, 0)${tail}`,
       );
     }
     return out.map((s) => `${s};`).join('\n');
@@ -89,12 +102,30 @@ export class SqlWorkflowStore {
   }
 
   /** A store transaction (READ COMMITTED; IMMEDIATE on SQLite), retried on deadlocks. */
-  async transaction<T>(fn: (tx: SQL) => Promise<T>): Promise<T> {
+  transaction<T>(fn: (tx: SQL) => Promise<T>): Promise<T> {
+    return this.retrying(() => this.dialect.transaction(this.sql, fn));
+  }
+
+  /**
+   * One statement outside the app's transactions (`exec`), retried like a transaction: it must be
+   * safe to run again after a rollback. It runs at the connection's isolation level: a single
+   * statement takes one snapshot either way, and where READ COMMITTED would re-check a row a
+   * concurrent commit changed, REPEATABLE READ and SERIALIZABLE fail it instead (40001), and the
+   * retry runs it on a fresh snapshot, so it reads what READ COMMITTED would.
+   */
+  statement<T>(fn: (sql: SQL) => Promise<T>): Promise<T> {
+    return this.retrying(() => this.exec(fn));
+  }
+
+  /** Retries transient failures, up to 5 attempts within about 10s (a lock wait timeout ends it). */
+  private async retrying<T>(run: () => Promise<T>): Promise<T> {
+    const started = performance.now();
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.dialect.transaction(this.sql, fn);
+        return await run();
       } catch (error) {
         if (attempt >= 5 || !this.dialect.isTransient(error)) throw error;
+        if (performance.now() - started > RETRY_BUDGET_MS) throw error;
         await Bun.sleep(5 * attempt + Math.random() * 10);
       }
     }
@@ -133,6 +164,15 @@ export class SqlWorkflowStore {
     return this.exec((sql) => this.raw.createInstance(bunExecutor(sql), row, token));
   }
 
+  /** An instance without its JSON columns (input, output, error, status): for one that won't decode. */
+  async getInstanceShell(id: string): Promise<InstanceRecord | undefined> {
+    const [row] = await this.statement(
+      (sql) => sql`select * from ${sql(this.names.instances)} where id = ${id}`,
+    );
+    if (!row) return undefined;
+    return decodeInstance({ ...row, input: null, output: null, error: null, custom_status: null });
+  }
+
   async getInstance(id: string): Promise<InstanceRecord | undefined> {
     const rows = await this.exec(
       (sql) => sql`select * from ${sql(this.names.instances)} where id = ${id}`,
@@ -140,8 +180,19 @@ export class SqlWorkflowStore {
     return rows[0] ? decodeInstance(rows[0]) : undefined;
   }
 
-  claim(request: ClaimRequest): Promise<InstanceRecord[]> {
-    return claimInstances(this, request);
+  /** Lease due instances. One whose row can't be read is handed back for a lease's time. */
+  async claim(request: ClaimRequest): Promise<InstanceRecord[]> {
+    const out: InstanceRecord[] = [];
+    for (const c of await claimInstances(this, { ...request, journals: false })) {
+      if ('record' in c) out.push(c.record);
+      else await this.release(c.token, c.id, request.now + request.leaseMs, request.now);
+    }
+    return out;
+  }
+
+  /** `claim()`, each instance with its journal (read once its lease is taken), or its error. */
+  claimWithJournals(request: ClaimRequest): Promise<ClaimedInstance[]> {
+    return claimInstances(this, { ...request, journals: true });
   }
 
   /**
@@ -150,7 +201,7 @@ export class SqlWorkflowStore {
    */
   async renew(tokens: string[], until: number): Promise<Array<{ token: string; cancel: boolean }>> {
     if (tokens.length === 0) return [];
-    return this.exec(async (sql) => {
+    return this.statement(async (sql) => {
       const t = sql(this.names.instances);
       await sql`update ${t} set locked_until = ${until} where locked_by in ${sql(tokens)}`;
       const rows =

@@ -6,6 +6,11 @@ import type { WorkflowStatus } from '../workflows.types';
 import type { EngineHost } from './engine-host.interface';
 import type { ExecutionState } from './execution-state';
 
+/** @internal What a save is made for: an execution's state, or a bare leased instance. */
+export type SaveSource = Pick<ExecutionState, 'record' | 'token' | 'customStatus' | 'waitsRows'> & {
+  released: boolean;
+};
+
 /**
  * @internal Write an execution's outcome under its lease; then report a final one (events,
  * local `result()` waiters) and apply `parentClose` to its children. False if the lease was
@@ -13,8 +18,8 @@ import type { ExecutionState } from './execution-state';
  */
 export async function saveExecution(
   host: EngineHost,
-  s: ExecutionState,
-  def: RegisteredWorkflow,
+  s: SaveSource,
+  def: Pick<RegisteredWorkflow, 'concurrency'>,
   o: Partial<ExecutionOutcome> & { status: WorkflowStatus },
 ): Promise<boolean> {
   const { store, clock, events } = host;
@@ -33,6 +38,7 @@ export async function saveExecution(
     finishedAt: final ? now : null,
     clearCancel: final,
     freeGroup: def.concurrency !== undefined,
+    waitsRows: s.waitsRows,
   };
   const saved = await store.save(s.token, r, outcome, now);
   if (saved) s.released = true;

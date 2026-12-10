@@ -1,9 +1,33 @@
 import { CallAbort, runInCall } from '@bunavel/core/internal';
-import { CompensationFailedError } from '../errors';
+import type { InstanceRecord } from '../interfaces/records.interface';
+import { CompensationFailedError, WorkflowCancelledError, WorkflowTimeoutError } from '../errors';
 import { serializeError } from '../utils/json';
-import type { SerializedError } from '../workflows.types';
+import type { SerializedError, WorkflowStatus } from '../workflows.types';
 import { HALT, type ExecutionState } from './execution-state';
 import { delayOf, givesUp } from './step-op';
+
+/** Why an instance is unwound instead of run: cancelled, compensating, or past its deadline. */
+export function unwindOf(
+  r: InstanceRecord,
+  now: number,
+): { status: WorkflowStatus; reason: SerializedError } | undefined {
+  if (r.cancelRequested)
+    return {
+      status: 'cancelled',
+      reason: serializeError(new WorkflowCancelledError(r.cancelReason ?? 'cancelled')),
+    };
+  if (r.status === 'compensating') {
+    // Resumed (or retried after compensation_failed): the reason is what started the unwind.
+    const reason = r.error?.original ?? r.error ?? { name: 'Error', message: 'failed' };
+    return { status: reason.name === 'WorkflowCancelledError' ? 'cancelled' : 'failed', reason };
+  }
+  if (r.deadlineAt !== undefined && now >= r.deadlineAt)
+    return {
+      status: 'failed',
+      reason: serializeError(new WorkflowTimeoutError('workflow ran past its timeout')),
+    };
+  return undefined;
+}
 
 /** How an unwind ended. */
 export type UnwindResult =

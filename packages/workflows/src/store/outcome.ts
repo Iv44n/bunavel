@@ -25,10 +25,7 @@ export function saveOutcome(
   const n = store.names;
   const id = record.id;
   const final = isFinal(o.status);
-  return store.transaction(async (tx: SQL) => {
-    const lockKeys = [...new Set(o.keyedWaits.map((w) => `sig:${w.name}:${w.key}`))].sort();
-    for (const key of lockKeys) await store.dialect.lockRow(tx, n.locks, key);
-
+  const update = (tx: SQL) => {
     const set: Record<string, unknown> = {
       status: o.status,
       locked_by: null,
@@ -47,9 +44,23 @@ export function saveOutcome(
     const available = final
       ? tx`null`
       : tx`case when wakes <> ${o.wakesSeen} then ${now} else ${later} end`;
-    const result = await tx`update ${tx(n.instances)} set ${tx(set)}, available_at = ${available}
+    return tx`update ${tx(n.instances)} set ${tx(set)}, available_at = ${available}
       where id = ${id} and locked_by = ${token}`;
-    if (changed(result) === 0) return false;
+  };
+  // Nothing but the instance row to write: one guarded statement (group-committed on SQLite).
+  const alone =
+    o.journal.length === 0 &&
+    o.keyedWaits.length === 0 &&
+    o.waitsRows === false &&
+    !o.freeGroup &&
+    !(final && record.parentId !== undefined);
+  if (alone && store.dialect.name !== 'sqlite')
+    return store.statement(async (sql) => changed(await update(sql)) > 0);
+  if (alone) return store.saves.save(id, update);
+  return store.transaction(async (tx: SQL) => {
+    const lockKeys = [...new Set(o.keyedWaits.map((w) => `sig:${w.name}:${w.key}`))].sort();
+    for (const key of lockKeys) await store.dialect.lockRow(tx, n.locks, key);
+    if (changed(await update(tx)) === 0) return false;
 
     for (const e of o.journal) await store.journal.upsert(tx, id, e);
 

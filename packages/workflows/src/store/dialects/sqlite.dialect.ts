@@ -11,6 +11,7 @@ export const sqliteDialect: WorkflowDialect = {
   supportsListen: false,
   skipLocked: '',
   forUpdate: '',
+  forShare: '',
 
   placeholder: () => '?',
 
