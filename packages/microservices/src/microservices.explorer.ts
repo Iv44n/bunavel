@@ -132,6 +132,7 @@ export class MicroservicesExplorer {
         handler: String(def.key),
         method: def.kind === 'event' ? 'EVENT' : 'MESSAGE',
         path: route,
+        app: mod.container,
         metadata: new Map([
           ...pick(classDefs, 'metadata'),
           ...pick(methodDefs, 'metadata'),

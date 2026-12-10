@@ -103,6 +103,11 @@ export {
   GatewayTimeoutException,
 } from './http/exceptions/http-exceptions';
 export { type ValidationIssue, ValidationException } from './http/exceptions/validation.exception';
+export {
+  setValidationMessageFormatter,
+  type ValidationMessageFormatter,
+  type ValidationSource,
+} from './http/exceptions/validation-messages';
 export { UploadedFile, UploadedFiles } from './http/upload/uploaded-file.decorators';
 export { randomFilename } from './http/upload/random-filename';
 export { parseSize } from './http/upload/parse-size';

@@ -128,6 +128,7 @@ export class GatewayExplorer {
         handler: String(m.key),
         method: 'MESSAGE',
         path: m.event,
+        app: mod.container,
         metadata: new Map([
           ...pick(classDefs, 'metadata'),
           ...pick(methodDefs, 'metadata'),
@@ -183,7 +184,14 @@ export class GatewayExplorer {
     // The upgrade is an ordinary GET route, so guards (auth, rate limits) run on
     // the upgrade request and can reject with a normal HTTP error response.
     const handler = compileRoute({
-      info: { controller: gatewayClass, handler: 'upgrade', method: 'GET', path, metadata },
+      info: {
+        controller: gatewayClass,
+        handler: 'upgrade',
+        method: 'GET',
+        path,
+        metadata,
+        app: mod.container,
+      },
       handler: (ctx) => {
         // Browsers don't apply the same-origin policy to WebSocket handshakes: check Origin
         // before upgrading so another site can't ride the user's cookies (CSWSH).

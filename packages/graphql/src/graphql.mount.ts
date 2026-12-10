@@ -1,4 +1,4 @@
-import { inject } from '@bunavel/core';
+import { inject, ModuleRef } from '@bunavel/core';
 import { Context, Mount, type Mountable, type RouteInfo } from '@bunavel/http';
 import type { Server } from 'bun';
 import { DEFAULT_PATH, GRAPHQL_OPTIONS } from './graphql.constants';
@@ -16,6 +16,8 @@ import { createWsUpgrade } from './transport/ws-handler';
 export class GraphQLMount implements Mountable {
   private readonly options = inject(GRAPHQL_OPTIONS);
   private readonly host = inject(GraphQLSchemaHost);
+  /** This app (its container), stamped on the endpoint's RouteInfo for per-app hooks. */
+  private readonly app: object = inject(ModuleRef).container;
   readonly exact = true;
   private http: HttpHandlerOptions | undefined;
   private ws: ((req: Request, server: Server<unknown>) => Response | undefined) | undefined;
@@ -32,6 +34,7 @@ export class GraphQLMount implements Mountable {
       method: req.method,
       path: this.path,
       metadata: new Map(),
+      app: this.app,
     });
     const http = ctx ?? new Context(req as Context['req'], server, info);
     return handleHttp(this.host.engine, http, (this.http ??= this.httpOptions()));
@@ -45,6 +48,7 @@ export class GraphQLMount implements Mountable {
       this.host.engine,
       this.path,
       typeof options === 'object' ? options : {},
+      this.app,
     );
     return this.ws(req, server);
   }

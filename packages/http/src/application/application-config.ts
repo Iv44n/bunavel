@@ -37,6 +37,8 @@ export class ApplicationConfig {
   globalPrefix: GlobalPrefix | undefined;
   /** The app's observability hooks (set by Application): routes observe requests through it. */
   instrumentation: Instrumentation | undefined;
+  /** The app's DI container, stamped on synthetic routes' RouteInfo (`app`). */
+  app: object | undefined;
 
   constructor(
     /**

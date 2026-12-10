@@ -67,6 +67,7 @@ export class Application extends ConfigurableApplication {
     this.server = new ServerHost(root);
     this.config = new ApplicationConfig((error, ctx) => this.onUnhandledError(error, ctx));
     this.config.instrumentation = container.instrumentation;
+    this.config.app = container;
     this.config.held.timeout = () => this.shutdownTimeout;
     this.resolver = new RoutesResolver(container, root, this.config);
     this.hybrid = new HybridMicroservices(container, root, this.config);

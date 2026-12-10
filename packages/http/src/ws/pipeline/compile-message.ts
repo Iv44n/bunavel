@@ -1,5 +1,6 @@
 import type { StandardSchemaV1 } from '@bunavel/core';
 import { nextOf } from '@bunavel/core/internal';
+import { validationMessage } from '../../http/exceptions/validation-messages';
 import { ValidationException } from '../../http/exceptions/validation.exception';
 import type { WsContext } from '../context/ws-context';
 import { WsException } from '../exceptions/ws.exception';
@@ -20,7 +21,7 @@ function unwrap(result: StandardSchemaV1.Result<unknown>): unknown {
       result.issues.map((issue) => ({
         in: 'body' as const,
         path: (issue.path ?? []).map((p) => String(typeof p === 'object' ? p.key : p)).join('.'),
-        message: issue.message,
+        message: validationMessage(issue, 'body'),
       })),
     );
   }

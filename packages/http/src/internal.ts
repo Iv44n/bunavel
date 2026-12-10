@@ -17,3 +17,8 @@ export { HeldScopes } from './http/compiler/held-scopes';
 export { upgradeRaw } from './ws/raw-socket';
 export type { RawSocketHandler, SocketData } from './ws/client';
 export { originPolicy } from './ws/origin-policy';
+export {
+  appOfCall,
+  setAppValidationMessageFormatter,
+  validationMessage,
+} from './http/exceptions/validation-messages';

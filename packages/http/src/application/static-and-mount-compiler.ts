@@ -85,6 +85,7 @@ export class StaticAndMountCompiler {
       method: 'GET',
       path: d.key,
       metadata: appMetadata(this.config),
+      app: this.config.app,
     };
     // A miss falls back like any unmatched GET (root-prefix files, then the 404), with or
     // without middleware.
@@ -181,6 +182,7 @@ export class StaticAndMountCompiler {
           method,
           path,
           metadata: appMetadata(this.config),
+          app: this.config.app,
         };
         const handler =
           fallback.withMiddleware(

@@ -96,6 +96,7 @@ export class FallbackCompiler {
       method,
       path: '*',
       metadata: appMetadata(this.config),
+      app: this.config.app,
     };
     const handleError = this.fallbackErrorHandler();
     // The error becomes a response where a handler's would: inside the middleware.
@@ -223,6 +224,7 @@ export class FallbackCompiler {
           method,
           path: '*',
           metadata: appMetadata(this.config),
+          app: this.config.app,
         };
         const shape: RouteShape = { methods: [method], template: undefined, controller: undefined };
         plan =

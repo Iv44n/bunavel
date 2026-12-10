@@ -52,7 +52,8 @@
     "./logger/testing": "./src/logger-testing.ts",
     "./telemetry": "./src/telemetry.ts",
     "./idempotency": "./src/idempotency.ts",
-    "./session": "./src/session.ts"
+    "./session": "./src/session.ts",
+    "./i18n": "./src/i18n.ts"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",
@@ -65,6 +66,7 @@
     "@bunavel/graphql": "workspace:*",
     "@bunavel/health": "workspace:*",
     "@bunavel/http": "workspace:*",
+    "@bunavel/i18n": "workspace:*",
     "@bunavel/idempotency": "workspace:*",
     "@bunavel/inngest": "workspace:*",
     "@bunavel/locks": "workspace:*",

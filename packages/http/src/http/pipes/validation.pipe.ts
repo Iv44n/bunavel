@@ -3,6 +3,7 @@ import type { Step } from '../compiler/compiler.types';
 import { BodyConsumedError, type Context } from '../context';
 import { UnsupportedMediaTypeException } from '../exceptions/http-exceptions';
 import { HttpException } from '../exceptions/http.exception';
+import { validationMessage } from '../exceptions/validation-messages';
 import { ValidationException, type ValidationIssue } from '../exceptions/validation.exception';
 import type { RouteSchemas } from '../interfaces/route-schemas.interface';
 import { extractUpload, isMultipart, malformedMultipart } from '../upload/extract-upload';
@@ -23,7 +24,7 @@ function unwrap(result: StandardSchemaV1.Result<unknown>, where: Where): unknown
       result.issues.map((issue) => ({
         in: where,
         path: (issue.path ?? []).map((p) => String(typeof p === 'object' ? p.key : p)).join('.'),
-        message: issue.message,
+        message: validationMessage(issue, where),
       })),
     );
   }

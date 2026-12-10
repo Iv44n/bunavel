@@ -73,6 +73,7 @@
         "@bunavel/graphql": "workspace:*",
         "@bunavel/health": "workspace:*",
         "@bunavel/http": "workspace:*",
+        "@bunavel/i18n": "workspace:*",
         "@bunavel/idempotency": "workspace:*",
         "@bunavel/inngest": "workspace:*",
         "@bunavel/locks": "workspace:*",
@@ -226,6 +227,18 @@
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
+      },
+    },
+    "packages/i18n": {
+      "name": "@bunavel/i18n",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
       },
     },
     "packages/idempotency": {
@@ -670,6 +683,8 @@
     "@bunavel/health": ["@bunavel/health@workspace:packages/health"],
 
     "@bunavel/http": ["@bunavel/http@workspace:packages/http"],
+
+    "@bunavel/i18n": ["@bunavel/i18n@workspace:packages/i18n"],
 
     "@bunavel/idempotency": ["@bunavel/idempotency@workspace:packages/idempotency"],
 

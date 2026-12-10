@@ -150,6 +150,7 @@ export class RouterExplorer {
             version,
             metadata,
             maxBodySize: def.schemas ? routeBodyLimit(def.schemas) : undefined,
+            app: mod.container,
           },
           handler,
           schemas: def.schemas,

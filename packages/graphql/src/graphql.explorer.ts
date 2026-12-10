@@ -120,6 +120,7 @@ export class GraphQLExplorer {
         handler: def.key,
         method: def.kind === 'field' ? 'FIELD' : def.kind.toUpperCase(),
         path: `${parentType}.${name}`,
+        app: mod.container,
         metadata: new Map([
           ...pick(classDefs, 'metadata'),
           ...pick(methodDefs, 'metadata'),

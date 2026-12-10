@@ -1,6 +1,7 @@
 import type { StandardSchemaV1 } from '@bunavel/core';
 import { type Binding, handlerMarksWanted, markHandler, scopeOf } from '@bunavel/core/internal';
 import { ValidationException } from '@bunavel/http';
+import { validationMessage } from '@bunavel/http/internal';
 import type { ParamDef } from '../interfaces/resolver-options.interface';
 import type { GqlStep } from './compile-resolver';
 import type { GqlExecutionContext } from './gql-execution-context';
@@ -14,7 +15,11 @@ function unwrap(result: StandardSchemaV1.Result<unknown>, prefix: string | undef
       result.issues.map((issue) => {
         const path = (issue.path ?? []).map((p) => String(typeof p === 'object' ? p.key : p));
         if (prefix !== undefined) path.unshift(prefix);
-        return { in: 'args' as const, path: path.join('.'), message: issue.message };
+        return {
+          in: 'args' as const,
+          path: path.join('.'),
+          message: validationMessage(issue, 'args'),
+        };
       }),
     );
   }

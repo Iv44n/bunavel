@@ -1,5 +1,6 @@
 import type { StandardSchemaV1 } from '@bunavel/core';
 import { nextOf } from '@bunavel/core/internal';
+import { validationMessage } from '@bunavel/http/internal';
 import type { RpcContext } from '../context/rpc.context';
 import { RpcException, RpcValidationException } from '../exceptions/rpc.exception';
 import { FORBIDDEN_MESSAGE } from '../microservices.constants';
@@ -18,7 +19,7 @@ function unwrap(result: StandardSchemaV1.Result<unknown>): unknown {
     throw new RpcValidationException(
       result.issues.map((issue) => ({
         path: (issue.path ?? []).map((p) => String(typeof p === 'object' ? p.key : p)).join('.'),
-        message: issue.message,
+        message: validationMessage(issue, 'data'),
       })),
     );
   }

@@ -24,6 +24,8 @@ export function createWsUpgrade(
   engine: GraphQLEngine,
   path: string,
   options: SubscriptionsOptions,
+  /** The app (its container), stamped on the subscriptions' RouteInfo for per-app hooks. */
+  app?: object,
 ): (req: Request, server: Server<unknown>) => Response | undefined {
   const allowOrigin = originPolicy(options.origin, path, `GraphQL subscriptions at '${path}'`);
   const info: RouteInfo = {
@@ -32,6 +34,7 @@ export function createWsUpgrade(
     method: 'GET',
     path,
     metadata: new Map(),
+    app,
   };
   const onConnect = options.onConnect;
   const formatErrors = (errors: readonly GraphQLError[], http: Context) =>

@@ -251,6 +251,11 @@ export interface RouteInfo {
   version?: string;
   /** Largest body the route reads, in bytes (`maxBodySize`, or derived from `files`). */
   maxBodySize?: number;
+  /**
+   * @internal The app the route belongs to (its DI container), so per-app hooks (validation
+   * messages, translations) find their app from a call.
+   */
+  app?: object;
 }
 
 function parseQuery(url: string): Record<string, string> {
