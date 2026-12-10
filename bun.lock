@@ -73,6 +73,7 @@
         "@bunavel/graphql": "workspace:*",
         "@bunavel/health": "workspace:*",
         "@bunavel/http": "workspace:*",
+        "@bunavel/idempotency": "workspace:*",
         "@bunavel/inngest": "workspace:*",
         "@bunavel/locks": "workspace:*",
         "@bunavel/logger": "workspace:*",
@@ -86,6 +87,7 @@
         "@bunavel/redis": "workspace:*",
         "@bunavel/resilience": "workspace:*",
         "@bunavel/schedule": "workspace:*",
+        "@bunavel/session": "workspace:*",
         "@bunavel/sql": "workspace:*",
         "@bunavel/storage": "workspace:*",
         "@bunavel/telemetry": "workspace:*",
@@ -224,6 +226,22 @@
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
+      },
+    },
+    "packages/idempotency": {
+      "name": "@bunavel/idempotency",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
+        "@bunavel/redis": "workspace:*",
+        "@bunavel/sql": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
+        "@bunavel/redis": "workspace:^",
+        "@bunavel/sql": "workspace:^",
       },
     },
     "packages/inngest": {
@@ -460,6 +478,22 @@
         "@bunavel/core": "workspace:^",
       },
     },
+    "packages/session": {
+      "name": "@bunavel/session",
+      "version": "0.0.1",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
+        "@bunavel/redis": "workspace:*",
+        "@bunavel/sql": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
+        "@bunavel/redis": "workspace:^",
+        "@bunavel/sql": "workspace:^",
+      },
+    },
     "packages/sql": {
       "name": "@bunavel/sql",
       "version": "0.0.1",
@@ -637,6 +671,8 @@
 
     "@bunavel/http": ["@bunavel/http@workspace:packages/http"],
 
+    "@bunavel/idempotency": ["@bunavel/idempotency@workspace:packages/idempotency"],
+
     "@bunavel/inngest": ["@bunavel/inngest@workspace:packages/inngest"],
 
     "@bunavel/locks": ["@bunavel/locks@workspace:packages/locks"],
@@ -662,6 +698,8 @@
     "@bunavel/resilience": ["@bunavel/resilience@workspace:packages/resilience"],
 
     "@bunavel/schedule": ["@bunavel/schedule@workspace:packages/schedule"],
+
+    "@bunavel/session": ["@bunavel/session@workspace:packages/session"],
 
     "@bunavel/sql": ["@bunavel/sql@workspace:packages/sql"],
 
