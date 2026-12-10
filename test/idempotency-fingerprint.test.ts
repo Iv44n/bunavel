@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { canonical, MemoryIdempotencyStore } from 'bunavel/idempotency';
+import { Bunavel, Controller, Module, Post, type Ctx } from 'bunavel';
+import { ResilienceModule, Retry } from 'bunavel/resilience';
+import {
+  canonical,
+  IdempotencyModule,
+  Idempotent,
+  MemoryIdempotencyStore,
+} from 'bunavel/idempotency';
 import { cleanup, make, post, send, t } from './fixtures/idempotency-app';
 
 afterEach(cleanup);
@@ -50,6 +57,95 @@ describe('idempotency fingerprints', () => {
     expect(await (await send(app, '/pay/raw', 'j', '{"a":1}', json)).json()).toEqual({
       text: '{"a":1}',
     });
+  });
+
+  test('keyed or not, double reads of the body behave the same', async () => {
+    @Controller('/s')
+    class Shared {
+      @Post('/parsed-then-raw')
+      @Idempotent()
+      async a(ctx: Ctx<'/parsed-then-raw'>) {
+        const body = await ctx.readBody();
+        const raw = await ctx.req.text().catch((e: Error) => `ERR ${e.name}`);
+        return { body, raw, cached: ctx.bodyCached };
+      }
+      @Post('/raw-then-parsed')
+      @Idempotent()
+      async b(ctx: Ctx<'/raw-then-parsed'>) {
+        const raw = await ctx.req.text();
+        const body = await ctx.readBody().catch((e: Error) => `ERR ${e.name}`);
+        return { body, raw };
+      }
+    }
+    @Module({ imports: [IdempotencyModule.forRoot()], controllers: [Shared] })
+    class M {}
+    const app = await Bunavel.create(M);
+    let n = 0;
+    const call = (path: string, key: boolean) =>
+      app
+        .handle(path, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(key ? { 'idempotency-key': `k${n++}` } : {}),
+          },
+          body: '{"b":1,"a":2}',
+        })
+        .then((r) => r.json());
+    try {
+      for (const path of ['/s/parsed-then-raw', '/s/raw-then-parsed'])
+        expect(await call(path, true)).toEqual(await call(path, false));
+      expect(await call('/s/parsed-then-raw', true)).toEqual({
+        body: { b: 1, a: 2 },
+        raw: 'ERR TypeError',
+        cached: true,
+      });
+      expect(await call('/s/raw-then-parsed', true)).toEqual({
+        body: 'ERR BodyConsumedError',
+        raw: '{"b":1,"a":2}',
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('@Retry knows a keyed handler that read ctx.req directly cannot run again', async () => {
+    class Upstream extends Error {}
+    let runs = 0;
+    @Controller('/r')
+    class Retried {
+      @Post('/')
+      @Idempotent()
+      @Retry({ attempts: 3, backoff: () => 1, idempotent: true })
+      async raw(ctx: Ctx<'/'>) {
+        await ctx.req.json();
+        runs++;
+        throw new Upstream('upstream down');
+      }
+    }
+    @Module({
+      imports: [
+        IdempotencyModule.forRoot(),
+        ResilienceModule.forRoot({ logger: { log: () => {}, warn: () => {} } }),
+      ],
+      controllers: [Retried],
+    })
+    class M {}
+    const app = await Bunavel.create(M);
+    const errors: unknown[] = [];
+    app.onUnhandledError = (e: unknown) => void errors.push(e);
+    try {
+      const res = await app.handle('/r', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'idempotency-key': 'r1' },
+        body: '{"a":1}',
+      });
+      expect(res.status).toBe(500);
+      expect(runs).toBe(1);
+      expect(errors.map((e) => (e as Error).message)).toEqual(['upstream down']);
+    } finally {
+      await app.close();
+    }
   });
 
   test('fingerprint: false never replays across routes', async () => {
@@ -120,6 +216,40 @@ describe('the memory store', () => {
     await done('d', 990); // over maxBytes with a: a goes too
     expect(await s.get('a')).toBeUndefined();
     expect(await s.get('d')).toBeDefined();
+  });
+
+  test('stays bounded over many keys, keeping a key read between writes', async () => {
+    const s = new MemoryIdempotencyStore({ maxKeys: 50, sweepInterval: 0 });
+    const done = async (k: string) => {
+      const c = (await s.claim(k, 'f', 60_000)) as { token: string };
+      await s.complete(k, c.token, { status: 200, headers: [], body: new Uint8Array(1) }, 60_000);
+    };
+    await done('hot');
+    for (let i = 0; i < 5000; i++) {
+      await done(`k${i}`);
+      if (i % 10 === 0) await s.get('hot');
+    }
+    expect(s.size).toBe(50);
+    expect(await s.get('hot')).toBeDefined();
+    expect(await s.get('k0')).toBeUndefined();
+    expect(await s.get('k4999')).toBeDefined();
+  });
+
+  test('a key swept or expired while queued is not evicted twice', async () => {
+    const s = new MemoryIdempotencyStore({ maxKeys: 2, sweepInterval: 0 });
+    const done = async (k: string, ttl: number) => {
+      const c = (await s.claim(k, 'f', 60_000)) as { token: string };
+      await s.complete(k, c.token, { status: 200, headers: [], body: new Uint8Array(1) }, ttl);
+    };
+    await done('short', 5);
+    await done('b', 60_000);
+    await Bun.sleep(10);
+    s.sweep();
+    await done('c', 60_000);
+    // 'short' went with the sweep: 'b' and 'c' both fit.
+    expect(await s.get('b')).toBeDefined();
+    expect(await s.get('c')).toBeDefined();
+    expect(s.size).toBe(2);
   });
 
   test('expired keys are swept', async () => {

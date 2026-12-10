@@ -30,6 +30,8 @@ export interface DocumentCacheOptions {
  */
 export class DocumentCache {
   private readonly entries = new Map<string, DocumentNode>();
+  /** The most recently used query: hit again, it is already where a move would put it. */
+  private newest: string | undefined;
   private readonly rules: readonly ValidationRule[];
 
   constructor(
@@ -49,8 +51,11 @@ export class DocumentCache {
     const hit = this.entries.get(query);
     if (hit) {
       // Most recently used last: the oldest is evicted first.
-      this.entries.delete(query);
-      this.entries.set(query, hit);
+      if (query !== this.newest) {
+        this.entries.delete(query);
+        this.entries.set(query, hit);
+        this.newest = query;
+      }
       return { ok: true, document: hit };
     }
     const prepared = this.compute(query);
@@ -58,6 +63,7 @@ export class DocumentCache {
       if (this.entries.size >= this.options.size)
         this.entries.delete(this.entries.keys().next().value!);
       this.entries.set(query, prepared.document);
+      this.newest = query;
     }
     return prepared;
   }

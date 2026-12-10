@@ -142,4 +142,46 @@ describe('chunked bodies and the fingerprint limit', () => {
     expect(res.status).toBe(413);
     expect(runs).toBe(0);
   });
+
+  test('a chunked form is fingerprinted with its boundary as sent (case kept)', async () => {
+    // The real parts use `Bnd`; a decoy inside a field uses `bnd`, which a lowercased
+    // boundary would parse instead of the form the handler sees.
+    const multipart = (file: string) => {
+      const decoy =
+        '\r\n--bnd\r\nContent-Disposition: form-data; name="f"; filename="d"\r\n\r\nD\r\n--bnd--';
+      const text =
+        `--Bnd\r\nContent-Disposition: form-data; name="note"\r\n\r\n${decoy}\r\n` +
+        `--Bnd\r\nContent-Disposition: form-data; name="f"; filename="x.bin"\r\n\r\n${file}\r\n--Bnd--\r\n`;
+      return new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode(text));
+          c.close();
+        },
+      });
+    };
+    const type = 'multipart/form-data; boundary=Bnd';
+    runs = 0;
+    const first = await send('/b/form', 'case', multipart('AAAA'), type);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ size: 4 });
+    // Another file under the same key: a different request, not a replay of the decoy's hash.
+    expect((await send('/b/form', 'case', multipart('BBBBBB'), type)).status).toBe(422);
+    const same = await send('/b/form', 'case', multipart('AAAA'), type);
+    expect(same.headers.get('idempotent-replayed')).toBe('true');
+    expect(runs).toBe(1);
+  });
+
+  test('a chunked form with an uppercase boundary reaches the handler', async () => {
+    const text =
+      '--UPPER\r\nContent-Disposition: form-data; name="f"; filename="x.bin"\r\n\r\nAAA\r\n--UPPER--\r\n';
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(text));
+        c.close();
+      },
+    });
+    const res = await send('/b/form', 'upper', body, 'multipart/form-data; boundary=UPPER');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ size: 3 });
+  });
 });

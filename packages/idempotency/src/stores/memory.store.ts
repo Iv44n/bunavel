@@ -7,6 +7,7 @@ import type {
 } from '../interfaces/store.interface';
 
 interface Entry {
+  key: string;
   record: IdempotencyRecord;
   token: string;
   expiresAt: number;
@@ -15,6 +16,8 @@ interface Entry {
   /** Read since eviction last passed it (a second chance, so recently used keys stay). */
   used: boolean;
 }
+
+const DROPPED: IdempotencyRecord = { state: 'pending', fingerprint: '' };
 
 export interface MemoryIdempotencyStoreOptions {
   /** Finished responses kept at most; past it the least recently used goes (approximately). Default 10,000. */
@@ -31,9 +34,17 @@ export interface MemoryIdempotencyStoreOptions {
  * used first past `maxKeys` or `maxBytes`. Expired keys are swept on a timer (unref'd).
  */
 export class MemoryIdempotencyStore implements IdempotencyStore {
-  /** Finished responses, oldest written (or passed over by eviction) first. */
+  /** Finished responses, by key. */
   private readonly done = new Map<string, Entry>();
   private readonly pending = new Map<string, Entry>();
+  /**
+   * Finished responses, oldest written (or passed over by eviction) first, from `head` on:
+   * a queue kept beside the Map, because evicting from the front of a large Map (and
+   * re-adding passed-over keys at its back) makes each operation slower as the Map grows.
+   * Entries dropped some other way (expired, swept) stay until passed or compacted.
+   */
+  private order: Array<Entry | undefined> = [];
+  private head = 0;
   private readonly maxKeys: number;
   private readonly maxBytes: number;
   private bytes = 0;
@@ -67,6 +78,7 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
   sweep(now = Date.now()): void {
     for (const [k, e] of this.pending) if (e.expiresAt <= now) this.pending.delete(k);
     for (const [k, e] of this.done) if (e.expiresAt <= now) this.drop(k, e);
+    this.compact();
   }
 
   async claim(key: string, fingerprint: string, lockMs: number): Promise<ClaimResult> {
@@ -74,6 +86,7 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
     if (live) return { claimed: false, record: live.record };
     const token = crypto.randomUUID();
     this.pending.set(key, {
+      key,
       record: { state: 'pending', fingerprint },
       token,
       expiresAt: Date.now() + lockMs,
@@ -98,7 +111,10 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
     this.pending.delete(key);
     let bytes = key.length + response.body.byteLength;
     for (const [n, v] of response.headers) bytes += n.length + v.length;
+    const old = this.done.get(key);
+    if (old !== undefined) this.drop(key, old);
     const entry: Entry = {
+      key,
       record: { state: 'done', fingerprint: e.record.fingerprint, response },
       token,
       expiresAt: Date.now() + ttl,
@@ -106,8 +122,10 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
       used: false,
     };
     this.done.set(key, entry);
+    this.order.push(entry);
     this.bytes += bytes;
-    this.evict(key);
+    this.evict(entry);
+    this.compact();
     return true;
   }
 
@@ -149,19 +167,46 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
   private drop(key: string, e: Entry): void {
     this.done.delete(key);
     this.bytes -= e.bytes;
+    // The queue may still hold the entry until it is passed: not its response body, though.
+    e.record = DROPPED;
   }
 
   /** Makes room, sparing `fresh` (the response just stored) while anything else can go. */
-  private evict(fresh: string): void {
+  private evict(fresh: Entry): void {
     // The oldest first; one read since it was last passed goes to the back once instead
     // (approximately least recently used, without moving entries on reads).
     while (this.done.size > this.maxKeys || this.bytes > this.maxBytes) {
-      const [key, e] = this.done.entries().next().value as [string, Entry];
-      if ((e.used || key === fresh) && this.done.size > 1) {
+      const e = this.order[this.head]!;
+      this.order[this.head++] = undefined;
+      // Dropped already (expired, swept, replaced): nothing to evict.
+      if (this.done.get(e.key) !== e) continue;
+      if ((e.used || e === fresh) && this.done.size > 1) {
         e.used = false;
-        this.done.delete(key);
-        this.done.set(key, e);
-      } else this.drop(key, e);
+        this.order.push(e);
+      } else this.drop(e.key, e);
+    }
+  }
+
+  /**
+   * Drops the queue's evicted front and entries dropped some other way, once they make up
+   * most of it: linear work, but only after as many operations, so O(1) amortized.
+   */
+  private compact(): void {
+    const order = this.order;
+    const queued = order.length - this.head;
+    if (this.head > 1024 && this.head >= queued) {
+      order.copyWithin(0, this.head);
+      order.length = queued;
+      this.head = 0;
+    }
+    if (order.length > 2 * this.done.size + 1024) {
+      let at = 0;
+      for (let i = this.head; i < order.length; i++) {
+        const e = order[i]!;
+        if (this.done.get(e.key) === e) order[at++] = e;
+      }
+      order.length = at;
+      this.head = 0;
     }
   }
 }

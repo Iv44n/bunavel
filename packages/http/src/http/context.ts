@@ -44,6 +44,9 @@ export class Context {
   private _state: Map<unknown, unknown> | undefined = undefined;
   private _bodyCache: Promise<unknown> | undefined = undefined;
   private _formCache: Promise<RequestFormData> | undefined = undefined;
+  /** A body parsed elsewhere from the same bytes, for readBody()/formData() (see _shareBody). */
+  declare private _sharedBody: Promise<unknown> | undefined;
+  declare private _sharedForm: Promise<RequestFormData> | undefined;
   /**
    * Set on mount routes: middleware may read the body, and the mounted handler
    * still needs the original stream, so reads go through a clone.
@@ -173,6 +176,7 @@ export class Context {
     // Shares the parsed FormData with formData() (and the upload validator).
     if (!type.includes('json') && type.includes('form'))
       return (this._bodyCache = this.formData().then(formToObject));
+    if (this._sharedBody) return (this._bodyCache = this.takeShared(this._sharedBody));
     try {
       const source = this.bodySource();
       return (this._bodyCache =
@@ -184,9 +188,33 @@ export class Context {
     }
   }
 
+  /**
+   * Hands readBody() (`body`) or formData() (`form`) a body parsed already from a clone's
+   * bytes, within the route's body limit (the idempotency fingerprint reads one), so they
+   * don't parse it again. Nothing counts as read until they are called (`bodyCached` stays
+   * false, and code reading `ctx.req` first still gets the body).
+   * @internal
+   */
+  _shareBody(body: { value: unknown } | undefined, form?: RequestFormData): void {
+    if (body) this._sharedBody ??= Promise.resolve(body.value);
+    if (form) this._sharedForm ??= Promise.resolve(form);
+  }
+
+  /**
+   * A shared body, taken the way an unshared read would go: a body `ctx.req` read already
+   * throws, and taking it uses the request's own body up (except on mounts, which read a
+   * clone), so a later direct read fails just as it would without the share.
+   */
+  private takeShared<T>(value: Promise<T>): Promise<T> {
+    if (this.req.bodyUsed) return Promise.reject(new BodyConsumedError());
+    if (!this._cloneBody) this.req.arrayBuffer().catch(() => {});
+    return value;
+  }
+
   /** The body as Bun's native `FormData` (multipart or urlencoded), parsed once. */
   formData(): Promise<RequestFormData> {
     if (this._formCache) return this._formCache;
+    if (this._sharedForm) return (this._formCache = this.takeShared(this._sharedForm));
     try {
       const source = this.bodySource();
       return (this._formCache = (

@@ -198,3 +198,37 @@ describe('body limit behind middleware', () => {
     expect(res.status).toBe(413);
   });
 });
+
+describe('bodies with a declared length', () => {
+  test('are read natively on a real server: a good one runs, a malformed one is a 400', async () => {
+    const app = await create([LeafResolver], { maxBodySize: '1kb' });
+    const server = await listenLocal(app);
+    const send = (body: string) =>
+      fetch(`http://${server.hostname}:${server.port}/graphql`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      });
+    const ok = await send(JSON.stringify({ query: '{ leaf { id } }' }));
+    expect(await ok.json()).toEqual({ data: { leaf: { id: 'l' } } });
+    const bad = await send('{"query":');
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ errors: [{ message: 'Malformed request body' }] });
+    const big = await send(JSON.stringify({ query: `{ leaf { id } } # ${'x'.repeat(2000)}` }));
+    expect(big.status).toBe(413);
+  });
+
+  test('a body longer than it declares, built in process, still meets maxBodySize', async () => {
+    const app = await create([LeafResolver], { maxBodySize: '1kb' });
+    const big = JSON.stringify({ query: `{ leaf { id } } # ${'x'.repeat(5000)}` });
+    for (const body of [big, new Response(big).body]) {
+      const res = await app.handle('/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': '5' },
+        body,
+        duplex: 'half',
+      } as RequestInit);
+      expect(res.status).toBe(413);
+    }
+  });
+});
