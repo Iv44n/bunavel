@@ -389,6 +389,13 @@ for (const [label, url] of BACKENDS)
       test('a start in a transaction whose snapshot predates the existing row returns created: false', async () => {
         const opts = store();
         const { client: wf } = await boot([Basic], { store: opts });
+        // Read before the transaction, not alongside it: with a query on this pool while the
+        // other client's pool connected, the test intermittently hung with connections stuck in
+        // the handshake (Bun 1.4.5).
+        const [iso] =
+          label === 'MariaDB'
+            ? await opts.sql`show variables like 'innodb_snapshot_isolation'`
+            : [undefined];
         const other = client();
         const created = opts.sql.begin(async (tx) => {
           if (label === 'Postgres') await tx`set transaction isolation level read committed`;
@@ -401,10 +408,6 @@ for (const [label, url] of BACKENDS)
         // MariaDB with innodb_snapshot_isolation (on by default since 11.6; older servers lack it)
         // refuses a write to a row changed after the transaction's snapshot: the app's
         // transaction fails, to be retried.
-        const [iso] =
-          label === 'MariaDB'
-            ? await opts.sql`show variables like 'innodb_snapshot_isolation'`
-            : [undefined];
         if (String(iso?.Value).toUpperCase() === 'ON')
           await expect(created).rejects.toThrow('Record has changed');
         else expect(await created).toBe(false);
