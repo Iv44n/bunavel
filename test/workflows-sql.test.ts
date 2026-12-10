@@ -398,9 +398,15 @@ for (const [label, url] of BACKENDS)
           expect((await wf2.start(Basic, { n: 1 }, { id: 'rr' })).created).toBe(true);
           return (await wf.start(Basic, { n: 1 }, { id: 'rr', transaction: tx })).created;
         });
-        // MariaDB (innodb_snapshot_isolation, on by default since 11.6) refuses a write to a row
-        // changed after the transaction's snapshot: the app's transaction fails, to be retried.
-        if (label === 'MariaDB') await expect(created).rejects.toThrow('Record has changed');
+        // MariaDB with innodb_snapshot_isolation (on by default since 11.6; older servers lack it)
+        // refuses a write to a row changed after the transaction's snapshot: the app's
+        // transaction fails, to be retried.
+        const [iso] =
+          label === 'MariaDB'
+            ? await opts.sql`show variables like 'innodb_snapshot_isolation'`
+            : [undefined];
+        if (String(iso?.Value).toUpperCase() === 'ON')
+          await expect(created).rejects.toThrow('Record has changed');
         else expect(await created).toBe(false);
       });
 

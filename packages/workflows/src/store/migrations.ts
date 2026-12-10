@@ -173,9 +173,33 @@ export function migrations(dialect: WorkflowDialectName, n: TableNames): Migrati
   // Leases are renewed and saved by token (`locked_by in (...)`): without an index MySQL scans,
   // and at REPEATABLE READ locks every row it scans.
   const v2 = [ix('instances_lock_idx', n.instances, 'locked_by', 'locked_by is not null')];
+  // Due instances in the claim's own order, so a scan can stop at its LIMIT without a sort.
+  // MySQL claims force it, one priority at a time (`eachPriority()`), so `FOR UPDATE SKIP
+  // LOCKED` locks only the rows returned, not every due row (which left concurrent claims short).
+  // Postgres and SQLite planners choose it or not (Postgres locks after its sort anyway). MySQL
+  // indexes an expression through a virtual column (MariaDB has no functional indexes), null
+  // while `available_at` is. No `locked_until` in it: a lease would then rewrite index entries
+  // that concurrent claims hold gap locks on (deadlocks). Two statements: adding the column is
+  // instant and the index is built online, which one ALTER can't do.
+  const v3 =
+    dialect === 'mysql'
+      ? [
+          `alter table ${q(n.instances)} add column claim_priority int
+  as (if(available_at is null, null, coalesce(priority, 0))) virtual`,
+          ix('instances_claim_idx', n.instances, 'claim_priority, available_at, id'),
+        ]
+      : [
+          ix(
+            'instances_claim_idx',
+            n.instances,
+            'coalesce(priority, 0), available_at, id',
+            'available_at is not null',
+          ),
+        ];
   return [
     { version: 1, statements: v1 },
     { version: 2, statements: v2 },
+    { version: 3, statements: v3 },
   ];
 }
 

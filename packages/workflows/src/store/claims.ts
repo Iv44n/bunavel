@@ -1,5 +1,6 @@
 import type { SQL } from 'bun';
 import { claimAtOnce } from './claim-at-once';
+import { claimFilter, dueRows, eachPriority } from './claim-due';
 import { decodeClaimed, journalIds, type ClaimedInstance } from './claim-decode';
 import { decodeInstance, num } from './rows';
 import type { SqlWorkflowStore } from './sql-workflow-store';
@@ -61,26 +62,33 @@ export async function claimInstances(
   const defs = new Map(req.workflows.map((w) => [w.name, w]));
   const n = store.names;
   return store.transaction(async (tx) => {
-    let filter: SQL.Query<unknown> | undefined;
-    for (const w of req.workflows) {
-      const one = tx`(name = ${w.name} and version in ${tx(w.versions)})`;
-      filter = filter ? tx`${filter} or ${one}` : one;
-    }
-    let exclude = req.exclude?.length ? tx`and id not in ${tx(req.exclude)}` : tx``;
+    let where = claimFilter(tx, req);
     // Concurrency groups already at their limit are left out, so their backlog can't fill
     // the window and hide other due work (the lock rows below still decide; this only filters).
     for (const g of await fullGroups(tx, store, req)) {
-      exclude = tx`${exclude} and not (name = ${g.name} and coalesce(concurrency_key, '') = ${g.key})`;
+      where = tx`${where} and not (name = ${g.name} and coalesce(concurrency_key, '') = ${g.key})`;
     }
     const limited = req.workflows.some((w) => w.concurrency || w.rateLimit);
-    const candidates = (await tx`
-      select id, name, concurrency_key, rate_limit_key from ${tx(n.instances)}
-       where available_at is not null and available_at <= ${req.now}
-         and (locked_until is null or locked_until <= ${req.now})
-         and (${filter!}) ${exclude}
-       order by coalesce(priority, 0), available_at, id
-       limit ${limited ? req.max * 4 + 8 : req.max}
-       ${tx.unsafe(store.dialect.skipLocked)}`) as Candidate[];
+    const cap = limited ? req.max * 4 + 8 : req.max;
+    const pick = (priorities: number[] | undefined, room: number) =>
+      tx`select id, name, concurrency_key, rate_limit_key
+        ${dueRows(tx, store, req.now, where, priorities)}
+        limit ${room} ${tx.unsafe(store.dialect.skipLocked)}` as Promise<Candidate[]>;
+    let candidates: Candidate[] = [];
+    if (store.dialect.name !== 'mysql') candidates = await pick(undefined, cap);
+    else
+      await eachPriority(
+        (fn) => fn(tx),
+        store,
+        req.now,
+        () => where,
+        cap,
+        async (_, priorities, room) => {
+          const got = await pick(priorities, room);
+          candidates.push(...got);
+          return got.length;
+        },
+      );
     if (candidates.length === 0) return [];
 
     const lockKeys = new Set<string>();

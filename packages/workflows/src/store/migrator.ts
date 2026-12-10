@@ -29,8 +29,10 @@ export async function migrate(
           try {
             await tx.unsafe(statement);
           } catch (error) {
-            // MySQL commits DDL at once: a migration cut short leaves its indexes behind.
-            if ((error as { errno?: unknown }).errno !== 1061) throw error;
+            // MySQL commits DDL at once: a migration cut short leaves its indexes (1061) and
+            // columns (1060) behind.
+            const errno = (error as { errno?: unknown }).errno;
+            if (errno !== 1061 && errno !== 1060) throw error;
           }
         }
         await tx`insert into ${tx(names.migrations)} (version, applied_at)
