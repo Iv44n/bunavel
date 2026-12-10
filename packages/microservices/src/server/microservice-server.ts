@@ -213,7 +213,7 @@ export class MicroserviceServer implements MessageDispatcher {
     let flow: StreamFlow | undefined;
     const done = this.inflight.start();
     releaseOnAbort(signal, done, () => flow);
-    const ctx = handlerContext(handler, route, data, context, id, signal);
+    const ctx = handlerContext(handler, route, data, context, id, signal, opts.headers);
     let verdict: Verdict = { internalError: false, rejected: false, failed: false };
     const paced = opts.flow;
     const openFlow =

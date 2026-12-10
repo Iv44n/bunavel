@@ -94,4 +94,15 @@ export interface SendOptions {
    * source back (default 1024). `0` doesn't pace the stream.
    */
   credit?: number;
+  /**
+   * Text headers for the server (a tenant id, an API key), read there with
+   * `ctx.header(name)`. Trace context the app adds wins over a header of the same name.
+   */
+  headers?: Record<string, string>;
+}
+
+/** Options of one `emit()`. */
+export interface EmitOptions {
+  /** As SendOptions' `headers`. */
+  headers?: Record<string, string>;
 }

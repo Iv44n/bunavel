@@ -3,6 +3,16 @@ import './polyfills/symbol-metadata';
 
 export { inject } from './di/injector';
 export { ModuleRef } from './di/module-ref';
+export { LazyModuleLoader } from './di/lazy-module-loader';
+export type { LazyModuleSource } from './interfaces/lazy-module.interface';
+export { DiscoveryService } from './discovery/discovery.service';
+export type {
+  DecoratedMethod,
+  DiscoverableDecorator,
+  DiscoverableDecoratorFn,
+  DiscoveryOptions,
+  InstanceWrapper,
+} from './interfaces/discovery.interface';
 export type { InjectOptions } from './interfaces/inject-options.interface';
 export { Module } from './decorators/module.decorator';
 export { Injectable } from './decorators/injectable.decorator';

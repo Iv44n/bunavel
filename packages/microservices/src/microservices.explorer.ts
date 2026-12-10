@@ -5,6 +5,7 @@ import { cancelsOnDisconnect } from '@bunavel/http/internal';
 import type { RpcContext } from './context/rpc.context';
 import { getPatternHandlers } from './decorators/pattern.util';
 import type { PatternHandlerDef } from './interfaces/pattern-handler.interface';
+import type { PreRequestHookFn } from './interfaces/pre-request-hook.interface';
 import { compileHandler } from './pipeline/compile-handler';
 import type {
   RpcExceptionFilter,
@@ -23,6 +24,8 @@ export interface GlobalEnhancers {
   filters: readonly unknown[];
   /** The default for @CancelOnDisconnect() (the server's `cancelOnDisconnect` option). */
   cancelOnDisconnect?: boolean;
+  /** Run before guards on every handler (none: no extra stage). */
+  preRequestHooks?: readonly PreRequestHookFn[];
 }
 
 const bindGuard = (mod: ModuleRef, item: Enhancer<RpcGuard>): RpcGuard =>
@@ -151,6 +154,7 @@ export class MicroservicesExplorer {
           onUnhandled: this.onUnhandled,
           warn: this.warn,
           cancelOnDisconnect: cancelsOnDisconnect(info.metadata, globals.cancelOnDisconnect),
+          preRequestHooks: globals.preRequestHooks?.length ? globals.preRequestHooks : undefined,
           scoped:
             binding.scoped ||
             guards.some(isScoped) ||

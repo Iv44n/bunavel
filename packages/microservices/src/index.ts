@@ -39,6 +39,12 @@ export type { NatsClientOptions } from './interfaces/client-options.interface';
 export type { ServerLogger } from './server/microservice-server';
 export type { RpcGuard, RpcInterceptor, RpcExceptionFilter } from './pipeline/pipeline.types';
 export type {
+  PreRequestHook,
+  PreRequestHookFn,
+  PreRequestHookHandler,
+  PreRequestNext,
+} from './interfaces/pre-request-hook.interface';
+export type {
   ControlPacket,
   Pattern,
   ReadPacket,
@@ -70,6 +76,7 @@ export type {
   ClientProviderOptions,
   ClientsModuleAsyncEntry,
   SendOptions,
+  EmitOptions,
 } from './interfaces/client-options.interface';
 export type {
   InProcessTransportOptions,

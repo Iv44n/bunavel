@@ -3,6 +3,8 @@ import { frameworkLogger, type Container } from '@bunavel/core/internal';
 import type { AnyExceptionFilter, AnyGuard, AnyInterceptor } from '@bunavel/http';
 import type { RpcContext } from '../context/rpc.context';
 import type { MicroserviceOptions } from '../interfaces/microservice-options.interface';
+import type { PreRequestHook } from '../interfaces/pre-request-hook.interface';
+import { resolvePreRequestHooks } from '../pipeline/pre-request-hooks';
 import type { ServerTransport } from '../interfaces/transport.interface';
 import { DEFAULT_DRAIN_TIMEOUT, Transport } from '../microservices.constants';
 import { type GlobalEnhancers, MicroservicesExplorer } from '../microservices.explorer';
@@ -30,6 +32,7 @@ export class Microservice {
     interceptors: [],
     filters: [],
   };
+  private readonly hooks: PreRequestHook[] = [];
   private server: MicroserviceServer | undefined;
   private starting: Promise<void> | undefined;
   /**
@@ -101,6 +104,17 @@ export class Microservice {
     return this;
   }
 
+  /**
+   * Run `hooks` before guards on every message and event, in order (after the
+   * `preRequestHooks` option's): to set call context (an AsyncLocalStorage around `next()`),
+   * measure, or answer early. See PreRequestHook.
+   */
+  registerPreRequestHook(...hooks: PreRequestHook[]): this {
+    this.assertNotStarted('registerPreRequestHook');
+    this.hooks.push(...hooks);
+    return this;
+  }
+
   /** The TCP port bound (with `port: 0`, the one picked); undefined for other transports. */
   get port(): number | undefined {
     const transport = this.transport;
@@ -140,6 +154,10 @@ export class Microservice {
       interceptors: [...(inherited?.interceptors ?? []), ...this.globals.interceptors],
       filters: [...this.globals.filters, ...(inherited?.filters ?? [])],
       cancelOnDisconnect: this.options.cancelOnDisconnect,
+      preRequestHooks: resolvePreRequestHooks(this.root, [
+        ...(this.options.preRequestHooks ?? []),
+        ...this.hooks,
+      ]),
     };
     const explorer = new MicroservicesExplorer(
       this.root,

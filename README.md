@@ -996,6 +996,77 @@ const perJob = ctx.resolve(JobContext); // request-scoped or transient
 
 There's no `bunavel run` command: `bun scripts/backfill.ts` runs a script with a context already.
 
+## Lazy-loaded modules
+
+`LazyModuleLoader` loads a module the app didn't import at boot, the first time it's needed, and returns its `ModuleRef`. The module's file, and the libraries it imports, are only read then. That keeps cold starts short for serverless functions and CLI commands that don't need every feature.
+
+```ts
+class ReportsCommand {
+  private readonly loader = inject(LazyModuleLoader);
+
+  async run() {
+    const reports = await this.loader.load(() =>
+      import('./reports/reports.module').then((m) => m.ReportsModule),
+    );
+    return reports.get(ReportsService)!.build();
+  }
+}
+
+const ref = await ctx.get(LazyModuleLoader).load(() => ReportsModule); // or from the app
+```
+
+- **What loads.** The module's providers are built, with those of modules it imports that the app hasn't loaded yet. Then they get `onModuleInit` and `onApplicationBootstrap`, dependencies first. Modules already loaded (global modules, imports shared with the app or with an earlier lazy module) are reused, not built again. Async factories are awaited. Testing overrides apply as at boot.
+- **Once.** A second `load()` of the same module returns the same `ModuleRef`, and concurrent loads share one. The cache is keyed by the module class, or by the DynamicModule object: `load(() => Reports.forRoot())` builds a new module on every call, so create the object once (`const reports = Reports.forRoot()`) and load that. A module the app imported at boot comes back as it is.
+- **One at a time.** Loads run one after another. Loads a lazy module's hooks start run one after another too, beside the load that started them; any still queued when it ends join the top-level queue. Loads can't deadlock: the loader tracks which load waits for which (a hook that awaits a load, a load queued behind another), and when a wait would close a loop, the queued load on it starts at once. A hook that fires a load and doesn't await it (`void load(...)`, `load(...).catch(log)`) isn't waiting for it. A loop of awaits only (A's hook awaits B, whose hook awaits A) rejects that await, naming it: `circular lazy load B → A → B`. The loader sees a wait only through the promise `load()` returns: a hook that awaits a promise of its own wrapping a load, made outside the hook (a memoized `this.ready ??= (async () => { await loader.load(B) })()`), is invisible to it and can deadlock. Memoize the promise itself (`this.ready ??= loader.load(() => B)`). As a safety net, a load that waits 10 s in a queue behind a running one logs a warning naming both.
+- **What a load owns.** Exactly what it tracked first in its own new modules: the providers and module classes it built, and transients built in its async context, not an app singleton it only re-provides (an alias, a `useValue` holding it, a factory returning it). Hooks run on those only, in the order boot uses (providers in module order, imports first, then module classes), and a failure tears down those only. Instances the app builds meanwhile (route guards at listen, a transient someone fetched), and ones a lazy hook builds in an app module (`moduleRef.instantiate()`), aren't touched.
+- **Shutdown.** Loaded instances shut down with the app, in reverse order like the rest, so before the boot providers they use. `close()` waits up to 10 s for loads still running, then tears them down with the rest. Queued loads, and `load()` once `close()` has begun, throw.
+- **Failures.** A load that fails (a provider that throws, an `onModuleInit` that rejects) leaves nothing of its own behind. What initialized gets `onModuleDestroy`, `beforeApplicationShutdown`, `onApplicationShutdown` and the framework's last phase, then its modules and instances are dropped, and a later `load()` tries again. A module another load uses (one that succeeded or is still running) stays, so a ModuleRef a finished load handed out stays usable (and its instances get the phases the failed load didn't reach, `onApplicationBootstrap` included); a finished load whose module was dropped is forgotten, so loading it again rebuilds it. A loader that returns something other than a module (the import itself, a class without `@Module()`) throws a `TypeError` saying so.
+- **Testing.** `overrideProvider(LazyModuleLoader)` and `overrideProvider(DiscoveryService)` replace them like any provider.
+- **Providers only.** A lazily loaded module can't declare controllers: routes are compiled into `Bun.serve` when the app starts listening, so `load()` throws, naming the module and its controllers. Import such a module at boot. Explorers also look only at boot, so gateways, message handlers, `@Cron` jobs and `@OnEvent` listeners in a lazy module aren't picked up.
+
+Measured with `bench/lazy-modules.ts`: a sample CLI whose reports feature imports mongoose, typeorm and graphql and has 150 providers, each variant run as 15 fresh processes (medians, Apple M2 Max, Bun 1.4.5):
+
+| Command                        | Ready (eager) | Ready (lazy) | Done (eager) | Done (lazy) |
+| ------------------------------ | ------------: | -----------: | -----------: | ----------: |
+| `greet` (doesn't need reports) |      195.0 ms |      29.6 ms |     195.1 ms |     29.7 ms |
+| `report` (loads reports)       |      192.6 ms |      29.6 ms |     192.7 ms |    192.6 ms |
+
+A command that doesn't need the feature starts 6.6 times faster. One that does takes the same time in all, since the import is the cost and it moves rather than goes away.
+
+## Discovery
+
+`DiscoveryService` finds the app's providers and controllers, and what decorators say about them. Use it in a module that acts on decorated classes or methods: handlers, jobs, listeners. `DiscoveryService.createDecorator<T>()` makes a typed decorator for classes and public methods whose values discovery can query.
+
+```ts
+const Command = DiscoveryService.createDecorator<{ name: string }>();
+
+class Greeter {
+  @Command({ name: 'hello' })
+  hello() {}
+}
+
+class Commands {
+  private readonly discovery = inject(DiscoveryService);
+  readonly table = new Map<string, () => unknown>();
+
+  onModuleInit() {
+    for (const { wrapper, methodName, metadata } of this.discovery.getDecoratedMethods(Command)) {
+      const instance = wrapper.instance as Record<string | symbol, () => unknown>;
+      this.table.set(metadata.name, () => instance[methodName]!());
+    }
+  }
+}
+
+discovery.getProviders({ metadataKey: Command.KEY }); // classes it is on (on the class or a method)
+discovery.getControllers({ metadataKey: MY_KEY }); // a key your own decorator writes to ctx.metadata
+discovery.getMetadataByDecorator(Command, wrapper, 'hello'); // { name: 'hello' }; no method: the class's value
+```
+
+- **What it lists.** `getProviders()` returns every module's providers and `getControllers()` their controllers, in module order (imports first). Each is an `InstanceWrapper`: `token`, `name`, `metatype` (the class discovery reads metadata from: the provider's class, `useClass`, or the constructor of a `useValue` / `useFactory` object), `instance`, `host` (its module), `scope` and `isController`. Aliases (`useExisting`) are left out, and an object registered in several modules comes back once. `include: [UsersModule]` limits the search to those modules. `getProviders({ includeModuleClasses: true, includeEnhancers: true })` adds module class instances and the classes the app built without registering them (guards, interceptors, filters, class pre-request hooks).
+- **When to look.** Every provider is built before the first `onModuleInit` runs, so look from a lifecycle hook. `instance` is undefined before then, and always for request-scoped and transient providers, which have no single instance. Their `scope` is `'request'` (with `requestChain` naming what made it so) or `'transient'`, so an explorer can fail boot instead of skipping them.
+- **Metadata keys.** `metadataKey` matches a class with metadata under that key: a discoverable decorator's `KEY`, or a key your own decorator sets on `ctx.metadata` (TC39 decorators keep metadata on the class, and subclasses inherit it). A discoverable decorator matches classes it is on, or that have a method it is on. Its method values are inherited too, and it refuses static and private methods, which discovery can't call.
+- **Inject it anywhere.** `inject(DiscoveryService)`, a factory's `inject: [DiscoveryService]` or `app.get(DiscoveryService)` work without importing a module, one per app. The schedule module finds its `@Cron`, `@Interval` and `@Timeout` methods through it (on module classes and guards too).
+
 ## Single-file executable
 
 `bun build --compile` bundles the app and the Bun runtime into one binary. bunavel needs no extra configuration for this: it has no dynamic imports, and its decorator metadata needs neither `reflect-metadata` nor `emitDecoratorMetadata`.
@@ -1824,6 +1895,43 @@ Upgrading: an app on Redis, NATS, RabbitMQ, Kafka, MQTT or gRPC adds the import 
 - **Shutdown.** `app.close()` (and SIGTERM with `enableShutdownHooks()`) stops accepting connections, replies "The remote service is shutting down" to new requests on open ones, and waits up to `drainTimeout` (10s) for handlers in flight to reply before closing connections. Events that arrive while it drains are still handled. It drains in `beforeApplicationShutdown`, before providers' `onApplicationShutdown`, so handlers can still use them.
 - **Health and outbox.** `microserviceCheck({ client: 'MATH' })` (or `{ transport, options }`) in `bunavel/health` checks a service accepts a connection. `microservicePublisher({ client, mode?: 'emit' | 'send', pattern?, data? })` in `bunavel/outbox` publishes outbox messages through a client.
 - **Custom transports.** `{ strategy }` takes a `ServerTransport` (`listen(dispatcher, routes)`, `stopAccepting()`, `close()`), and a client's `customClass` returns a `ClientTransport`; the dispatcher, pipeline and drain are shared. `dispatcher.dispatch(packet, context, reply, settle?)` calls `settle({ handled, internalError, rejected, failed, error? })` once a message's handlers and replies are done, for a transport that acknowledges deliveries (RMQ acks with it, Kafka commits with it). `failed` says a handler ended with an error no filter answered, and `error` is the first such error as thrown.
+
+### Pre-request hooks
+
+A pre-request hook runs before guards on every message and event a server handles, on every transport. Use it to set context for the whole call (a tenant id from a header, in an AsyncLocalStorage), to measure, or to answer early:
+
+```ts
+const tenant = new AsyncLocalStorage<string>();
+
+const app = await Bunavel.createMicroservice(AppModule, {
+  transport: Transport.NATS,
+  preRequestHooks: [TenantHook], // a provider of some module, so it can inject
+});
+app.registerPreRequestHook(
+  (ctx, next) => tenant.run(ctx.header('x-tenant') ?? 'public', next), // the handler and its services see it
+  async (ctx, next) => {
+    const started = performance.now();
+    try {
+      return await next();
+    } finally {
+      metrics.record(ctx.pattern, performance.now() - started);
+    }
+  },
+);
+
+// A client sends headers with a request or an event:
+await orders.send('order.get', { id }, { headers: { 'x-tenant': 'acme' } });
+await orders.emit('order.placed', order, { headers: { 'x-tenant': 'acme' } });
+```
+
+- **Order.** Hooks run in the order given: the `preRequestHooks` option first, then each `registerPreRequestHook()` call. Then come guards, interceptors, validation and the handler. On a hybrid app, `app.connectMicroservice(...)` returns the microservice to call `registerPreRequestHook()` on. Hooks are registered before the server starts; later calls throw. A server without hooks has no extra stage.
+- **`next()`.** It runs the rest of the pipeline once and resolves to the handler's result. A hook that calls it replies with that result, whatever it returns itself (`await next()` without `return` is fine). A hook that catches the error `next()` rejects with replies with what it returns instead. A second call rejects.
+- **Answering early and refusing.** A hook that returns without calling `next()` replies with its return value, and guards and the handler never run. One that throws refuses the message: the handler's filters get the error, as they would a guard's, and it counts as a rejection.
+- **Context.** A hook gets the message's `RpcContext`: `pattern`, `data`, `kind`, `id`, `transport` (the transport's own context), `state`, and `header(name)`. `header()` ignores the name's case. It reads the transport's own headers first (Kafka, NATS, AMQP and MQTT 5 headers, gRPC metadata), so a sender can't mask one a broker or proxy set, then the headers a bunavel client sent: `send()` and `emit()` take `headers`, text values only (anything else is a `TypeError`), and trace context the app adds wins over a header of the same name. Numbers and bytes a transport carries come back as text.
+- **Cancellation and tracing.** Hooks run inside the message's call. `ctx.signal` and `callSignal()` work in them, and a checkpoint before each hook stops an aborted call there. A message's span and log context cover its hooks too. A streamed reply (an `async *` handler, an Observable) runs after `next()` resolved; each step of it runs in the context the hook called `next()` in, so an AsyncLocalStorage set around `next()` reaches its body. For that, a hook's `await next()` gets a wrapper around the stream, not the object the handler returned (`instanceof` checks on it fail).
+- **Scope.** Hooks run once per handler: an event two handlers listen to runs them twice, each time with that handler's context. A message no handler takes runs none. Class hooks are the providers of the module that lists them (any module of the app, not only the root): one no module provides, or a request-scoped one, fails at start. `handle` may be a method or an arrow property.
+
+HTTP routes have [middleware](#middleware) for this: it runs before guards. WebSocket upgrades run no middleware: use guards on the gateway, and interceptors (with `inheritAppConfig` for global ones) on its messages.
 
 ### In-process transport
 
@@ -3200,7 +3308,7 @@ To write your own reusable indicator, implement `HealthIndicator`: `{ name, time
 | Package                  | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bunavel`                | Umbrella: `import { Bunavel, Controller, inject } from 'bunavel'`, plus `bunavel/ws`, `bunavel/sql`, `bunavel/redis`, `bunavel/storage`, `bunavel/config`, `bunavel/schedule`, `bunavel/auth`, `bunavel/openapi`, `bunavel/throttler`, `bunavel/events`, `bunavel/cqrs`, `bunavel/inngest`, `bunavel/inngest/testing`, `bunavel/queue`, `bunavel/mail`, `bunavel/testing`, `bunavel/resilience`, `bunavel/locks`, `bunavel/health`, `bunavel/outbox`, `bunavel/workflows`, `bunavel/idempotency`, `bunavel/session`, `bunavel/i18n`, `bunavel/microservices`, `bunavel/cli` (`defineConfig`), and the `bunavel` bin |
-| `@bunavel/core`          | DI container, modules, metadata (zero dependencies)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `@bunavel/core`          | DI container, modules, metadata, `DiscoveryService`, `LazyModuleLoader` (zero dependencies)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `@bunavel/http`          | Controllers, the `Bun.serve({ routes })` compiler, application lifecycle; `@bunavel/http/ws` for gateways                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `@bunavel/cli`           | The `bunavel` CLI: `new`, `generate` (modules, controllers, services, resources, guards, interceptors, filters, pipes, middleware, decorators, gateways, apps and libraries, plus queue, events, schedule, health and mail ones, with module auto-registration), `start` (`bun --watch`/`--hot`), `build` (`Bun.build`, `--compile`, `--bytecode`), `info`; monorepos with bun workspace libraries                                                                                                                                                                                                                  |
 | `@bunavel/sql`           | `SqlModule` on `Bun.sql` (Postgres, MySQL, SQLite)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |

@@ -1,9 +1,12 @@
 import type { FrameworkLoggerFactory } from '../interfaces/call-observer.interface';
+import type { HookRunOptions } from '../interfaces/hook-run-options.interface';
 
 /** Lifecycle hooks (onModuleInit, onApplicationShutdown...) over every tracked instance. */
 export class LifecycleHooks {
   /** Per hook, the instances it already ran on. */
   private readonly hooksRun = new Map<string, Set<unknown>>();
+  /** Hooks run over the whole app (not just a lazily loaded module's instances). */
+  private readonly appRuns = new Set<string>();
 
   /** `instantiated`: the container's tracked instances (read on each run). */
   constructor(
@@ -18,18 +21,18 @@ export class LifecycleHooks {
    * guards built during route compilation) can be caught up by a second call.
    * With `isolate`, a throwing hook is logged and the rest still run. With `after`, an
    * instance that has that hook but hasn't completed it (it never ran, or threw) is skipped:
-   * a failed boot tears down only what initialized.
+   * a failed boot tears down only what initialized. With `only`, just those instances (a
+   * lazily loaded module's) are visited.
    */
-  async run(
-    hook: string,
-    arg?: unknown,
-    options: { reverse?: boolean; isolate?: boolean; concurrent?: boolean; after?: string } = {},
-  ): Promise<void> {
+  async run(hook: string, arg?: unknown, options: HookRunOptions = {}): Promise<void> {
     let done = this.hooksRun.get(hook);
     if (!done) this.hooksRun.set(hook, (done = new Set()));
+    if (!options.only) this.appRuns.add(hook);
     const after = options.after;
     const completed = after === undefined ? undefined : this.hooksRun.get(after);
-    const list = options.reverse ? [...this.instantiated].reverse() : [...this.instantiated];
+    const only = options.only;
+    const all = only ? this.instantiated.filter((i) => only.has(i)) : [...this.instantiated];
+    const list = options.reverse ? all.reverse() : all;
     const run = async (instance: unknown): Promise<void> => {
       if (done.has(instance)) return;
       const fn = (instance as Record<string, unknown>)[hook];
@@ -55,5 +58,15 @@ export class LifecycleHooks {
     // Concurrent: every hook starts at once, so none waits on another's order.
     if (options.concurrent) await Promise.all(list.map(run));
     else for (const instance of list) await run(instance);
+  }
+
+  /** Whether `hook` has started running on the app (shutdown began once onModuleDestroy did). */
+  started(hook: string): boolean {
+    return this.appRuns.has(hook);
+  }
+
+  /** Forgets instances a failed lazy load built: they are dropped. */
+  forget(instances: ReadonlySet<unknown>): void {
+    for (const done of this.hooksRun.values()) for (const i of instances) done.delete(i);
   }
 }

@@ -32,7 +32,7 @@ export function runEvent(
   headers?: unknown,
 ): void {
   const done = env.inflight.start();
-  const ctx = handlerContext(handler, route, data, context, undefined);
+  const ctx = handlerContext(handler, route, data, context, undefined, undefined, headers);
   const call = beginMessage(env.instrumentation, env.transport, ctx, headers);
   let verdict: Verdict = { internalError: false, rejected: false, failed: false };
   const drain = (outcome: Outcome) => {

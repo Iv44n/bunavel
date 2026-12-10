@@ -1,6 +1,7 @@
 import type { RequestScope } from '@bunavel/core';
 import { abortFor, CallAbort } from '@bunavel/core/internal';
 import type { RouteInfo, User } from '@bunavel/http';
+import { messageHeader } from '../utils/message-headers';
 
 declare module '@bunavel/http' {
   interface EnhancerContexts {
@@ -43,6 +44,8 @@ export class RpcContext<T = unknown, C = object> {
   declare _handlerSelf: object | undefined;
   /** @internal */
   declare _handlerKey: string | symbol | undefined;
+  /** @internal The packet's `headers` field, if it had one. */
+  declare _headers: unknown;
 
   constructor(
     /** The pattern, as a route string (`'sum'`, `'{"cmd":"sum"}'`). */
@@ -98,6 +101,18 @@ export class RpcContext<T = unknown, C = object> {
   /** `'message'` (request–response) or `'event'`. */
   get kind(): 'message' | 'event' {
     return this.route.method === 'EVENT' ? 'event' : 'message';
+  }
+
+  /**
+   * A header of the message, whatever the transport, its name's case ignored: the
+   * transport's own (Kafka, NATS, AMQP and MQTT 5 headers, gRPC metadata) first, so a sender
+   * can't mask one a broker or proxy set, else one a bunavel client sent (`send(...,
+   * { headers })`, trace context, the request id). Numbers and bytes come back as text.
+   *
+   *   app.registerPreRequestHook((ctx, next) => tenants.run(ctx.header('x-tenant'), next));
+   */
+  header(name: string): string | undefined {
+    return messageHeader(this._headers, this.transport as object, name);
   }
 
   /** Per-message bag for guards and interceptors to pass data along. */

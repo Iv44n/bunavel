@@ -201,6 +201,22 @@ export class ModuleRef {
     return record;
   }
 
+  /**
+   * @internal The record this module holds for `token`: a provider of its own, or a class it
+   * instantiated (a controller, an enhancer). Nothing is created.
+   */
+  recordOf(token: Token): ProviderRecord | undefined {
+    return this.records.get(token) ?? this.adHoc.get(token as Class);
+  }
+
+  /**
+   * @internal Records of classes this module instantiated without registering them: its
+   * controllers, its module class, and enhancers (guards, interceptors, filters...).
+   */
+  instantiatedRecords(): IterableIterator<ProviderRecord> {
+    return this.adHoc.values();
+  }
+
   instances(): unknown[] {
     const out: unknown[] = [];
     for (const r of this.records.values()) if (r.state === 'done') out.push(r.instance);

@@ -1,5 +1,5 @@
 import { instrumentationHere } from '@bunavel/core/internal';
-import type { SendOptions } from '../interfaces/client-options.interface';
+import type { EmitOptions, SendOptions } from '../interfaces/client-options.interface';
 import type { Pattern } from '../interfaces/packet.interface';
 import type { ClientTransport } from '../interfaces/transport.interface';
 import { DEFAULT_REQUEST_TIMEOUT, DEFAULT_STREAM_CREDIT } from '../microservices.constants';
@@ -7,6 +7,7 @@ import { patternToRoute } from '../utils/transform-pattern';
 import { ReplyStream } from './reply-stream';
 import { startRequest } from './start-request';
 import { beginClientCall, endingSink } from './observe-client';
+import { checkHeaders } from '../utils/check-headers';
 
 /**
  * A client of a microservice. `send()` is request–response and
@@ -56,6 +57,7 @@ export class ClientProxy {
     const timeout = options?.timeout ?? this.timeout;
     const signal = options?.signal;
     const credit = options?.credit ?? DEFAULT_STREAM_CREDIT;
+    const own = checkHeaders(options?.headers, 'send');
     return new ReplyStream<R>((sink, iterating) => {
       const observed = beginClientCall(this.instrumentation(), this.transport, route, false);
       if (!observed)
@@ -63,23 +65,35 @@ export class ClientProxy {
           timeout,
           signal,
           credit,
+          headers: own,
         });
       const { call, headers } = observed;
       return startRequest(this.transport, route, data, endingSink(sink, call), iterating, {
         timeout,
         signal,
         credit,
-        headers,
+        headers: own ? { ...own, ...headers } : headers,
       });
     });
   }
 
   /** Send an event (no reply). Resolves once it is handed to the connection. */
-  emit<D = unknown>(pattern: Pattern, data: D): Promise<void> {
+  emit<D = unknown>(pattern: Pattern, data: D, options?: EmitOptions): Promise<void> {
     const route = patternToRoute(pattern);
+    let own: Record<string, string> | undefined;
+    try {
+      own = checkHeaders(options?.headers, 'emit');
+    } catch (error) {
+      // emit() reports failures through its promise, as a transport's are.
+      return Promise.reject(error);
+    }
     const observed = beginClientCall(this.instrumentation(), this.transport, route, true);
-    if (!observed) return this.transport.emit({ pattern: route, data });
-    const { call, headers } = observed;
+    if (!observed)
+      return this.transport.emit(
+        own ? { pattern: route, data, headers: own } : { pattern: route, data },
+      );
+    const { call } = observed;
+    const headers = own ? { ...own, ...observed.headers } : observed.headers;
     return this.transport.emit({ pattern: route, data, headers }).then(
       () => call.end(),
       (error: unknown) => {

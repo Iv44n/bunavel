@@ -7,7 +7,7 @@ import type { ModuleRef, ProviderRecord } from './module-ref';
 
 /** The container as the loader uses it. */
 type LoaderHost = Pick<ModuleRef['container'], 'modules' | 'mock' | 'resolve'> & {
-  track(instance: unknown): void;
+  track(instance: unknown, host?: ModuleRef): void;
 };
 
 /** Boot: resolves every provider, awaiting async factories along the way. */
@@ -17,11 +17,12 @@ export class InstanceLoader {
   /**
    * Resolve every provider. Async factories are awaited first (they declare
    * their deps explicitly), so class providers can then `inject()` their
-   * results synchronously.
+   * results synchronously. `modules`: the ones to resolve (a lazily loaded group), by default
+   * every module.
    */
-  async load(): Promise<void> {
+  async load(modules: readonly ModuleRef[] = this.container.modules): Promise<void> {
     // Missing factory dependencies fail boot, even for factories only built per request.
-    for (const m of this.container.modules) {
+    for (const m of modules) {
       for (const r of m.records.values()) {
         const p = r.provider;
         if (typeof p !== 'object' || !('useFactory' in p)) continue;
@@ -38,7 +39,7 @@ export class InstanceLoader {
     // any factory, so having them ready avoids constructing a class twice (once
     // to discover the missing factory, once for real). The retry in resolveAsync
     // remains as a fallback for factory → class → factory chains.
-    const factories = this.container.modules.flatMap((m) =>
+    const factories = modules.flatMap((m) =>
       [...m.records.values()].filter(
         (r) => typeof r.provider === 'object' && 'useFactory' in r.provider,
       ),
@@ -52,7 +53,7 @@ export class InstanceLoader {
     };
     for (const r of factories) if (!needsClass(r)) await this.resolveAtBoot(r);
     for (const r of factories) await this.resolveAtBoot(r);
-    for (const m of this.container.modules) {
+    for (const m of modules) {
       for (const r of m.records.values()) await this.resolveAtBoot(r);
     }
   }
@@ -109,7 +110,7 @@ export class InstanceLoader {
         // anything reading the current module work in the factory's synchronous part.
         r.instance = await runInContext(r.host, () => factory(...deps));
         r.state = 'done';
-        this.container.track(r.instance);
+        this.container.track(r.instance, r.host);
         return r.instance;
       } catch (error) {
         r.state = 'pending';

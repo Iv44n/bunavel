@@ -2,6 +2,7 @@ import type { Scope } from '../core.constants';
 import type { Token } from '../core.types';
 import type { RequestScope } from '../di/request-scope';
 import type { Instrumentation } from '../observe/instrumentation';
+import type { HookRunOptions } from './hook-run-options.interface';
 import type { Provider } from './provider.interface';
 
 /**
@@ -30,11 +31,7 @@ export interface ModuleContainer<TModule, TRecord> {
   /** The provider and scope to register for `token`, after testing overrides. */
   registration(token: Token, original: Provider): { provider: Provider; scope: Scope };
   /** Track an instance created outside DI, so it gets lifecycle hooks. */
-  track(instance: unknown): void;
+  track(instance: unknown, host?: TModule): void;
   /** Run a lifecycle hook on every tracked instance. */
-  runHook(
-    hook: string,
-    arg?: unknown,
-    options?: { reverse?: boolean; isolate?: boolean; concurrent?: boolean; after?: string },
-  ): Promise<void>;
+  runHook(hook: string, arg?: unknown, options?: HookRunOptions): Promise<void>;
 }

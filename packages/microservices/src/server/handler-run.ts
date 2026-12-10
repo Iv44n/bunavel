@@ -14,9 +14,12 @@ export function handlerContext(
   data: unknown,
   context: (pattern: string) => object,
   id: string | number | undefined,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  /** The packet's `headers` field, if any (see RpcContext.header()). */
+  headers: unknown,
 ): RpcContext {
   const ctx = new RpcContext(route, data, context(route), handler.info, id, signal);
+  if (headers !== undefined) ctx._headers = headers;
   if (handler.scoped) ctx._scope = new RequestScope(ctx);
   return ctx;
 }

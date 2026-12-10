@@ -6,6 +6,7 @@ import { RpcException, RpcValidationException } from '../exceptions/rpc.exceptio
 import { FORBIDDEN_MESSAGE } from '../microservices.constants';
 import { isThenable } from '../utils/is-async-iterable';
 import { createErrorHandler } from './error-handler';
+import { withPreRequestHooks } from './pre-request-hooks';
 import type {
   CompiledHandler,
   CompileHandlerInput,
@@ -62,8 +63,9 @@ const ok = (value: unknown): Outcome => ({ ok: true, value });
 const markRejected = (outcome: Outcome): Outcome => ({ ...outcome, rejected: true });
 
 /**
- * Builds one function per handler at startup, in the order HTTP routes use: guards →
- * interceptors → payload validation → handler. Stages a handler doesn't use are absent.
+ * Builds one function per handler at startup: the server's pre-request hooks, then the order
+ * HTTP routes use: guards → interceptors → payload validation → handler. Stages a handler
+ * doesn't use are absent.
  */
 export function compileHandler(input: CompileHandlerInput): CompiledHandler {
   const { guards, interceptors } = input;
@@ -93,6 +95,8 @@ export function compileHandler(input: CompileHandlerInput): CompiledHandler {
     const inner = run;
     run = (ctx) => runGuards(guards, 0, ctx, inner);
   }
+  // The server's pre-request hooks, outermost: before guards.
+  if (input.preRequestHooks) run = withPreRequestHooks(input.preRequestHooks, run);
   const handleError = createErrorHandler(input.filters, input.onUnhandled, input.kind, input.warn);
   // An error before the handler method ran is a rejection (see Outcome's `rejected`).
   const fail = (error: unknown, ctx: RpcContext): Outcome | Promise<Outcome> => {

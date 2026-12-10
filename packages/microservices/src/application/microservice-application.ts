@@ -4,6 +4,7 @@ import type { AnyExceptionFilter, AnyGuard, AnyInterceptor } from '@bunavel/http
 import { ApplicationContext } from '@bunavel/http/internal';
 import type { RpcContext } from '../context/rpc.context';
 import type { MicroserviceOptions } from '../interfaces/microservice-options.interface';
+import type { PreRequestHook } from '../interfaces/pre-request-hook.interface';
 import type { ServerTransport } from '../interfaces/transport.interface';
 import type { ServerLogger } from '../server/microservice-server';
 import { Microservice } from './microservice';
@@ -64,6 +65,12 @@ export class MicroserviceApplication extends ApplicationContext {
 
   useGlobalFilters(...filters: Enhancer<AnyExceptionFilter>[]): this {
     this.microservice.useGlobalFilters(...filters);
+    return this;
+  }
+
+  /** Run `hooks` before guards on every message and event (see Microservice.registerPreRequestHook). */
+  registerPreRequestHook(...hooks: PreRequestHook[]): this {
+    this.microservice.registerPreRequestHook(...hooks);
     return this;
   }
 

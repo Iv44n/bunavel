@@ -2,6 +2,8 @@ import { REQUEST, Scope } from '../core.constants';
 import type { Class, Token } from '../core.types';
 import { RequestScopeRequiredError } from '../errors/request-scope-required.error';
 import type { ContainerOverrides } from '../interfaces/container-overrides.interface';
+import type { HookRunOptions } from '../interfaces/hook-run-options.interface';
+import type { LazyModuleHost } from '../interfaces/lazy-module.interface';
 import type { DynamicModule, ModuleImport } from '../interfaces/module-options.interface';
 import type { ModuleContainer } from '../interfaces/module-container.interface';
 import type { Provider } from '../interfaces/provider.interface';
@@ -11,6 +13,7 @@ import { tokenName } from '../utils/token-name';
 import { DependenciesScanner } from './dependencies-scanner';
 import { bubble, circular, PendingFactoryError, resolving, runInContext } from './injector';
 import { InstanceLoader } from './instance-loader';
+import { buildBuiltin, isBuiltin } from './builtins';
 import { Instrumentation } from '../observe/instrumentation';
 import { LifecycleHooks } from './lifecycle';
 import { createRecord, type ModuleRef, type ProviderRecord } from './module-ref';
@@ -28,7 +31,7 @@ const constructing = new Set<ProviderRecord>();
  * the cold work is delegated: DependenciesScanner reads modules, InstanceLoader resolves
  * every provider at boot, LifecycleHooks runs hooks, TestingOverrides applies overrides.
  */
-export class Container implements ModuleContainer<ModuleRef, ProviderRecord> {
+export class Container implements ModuleContainer<ModuleRef, ProviderRecord>, LazyModuleHost {
   /** Modules in dependency order (imports before importers). */
   readonly modules: ModuleRef[] = [];
   /**
@@ -48,6 +51,7 @@ export class Container implements ModuleContainer<ModuleRef, ProviderRecord> {
   readonly instrumentation = new Instrumentation();
   private readonly seen = new Set<unknown>();
   private request: ProviderRecord | undefined;
+  private builtins: Map<Token, ProviderRecord> | undefined;
   private readonly testing = new TestingOverrides();
   private readonly scanner = new DependenciesScanner(this, this.testing);
   private readonly loader = new InstanceLoader(this);
@@ -69,13 +73,22 @@ export class Container implements ModuleContainer<ModuleRef, ProviderRecord> {
     return this.testing.usedOverrides;
   }
 
-  /** @internal */
-  track(instance: unknown): void {
+  /** @internal `host`: the module that built it, when the container did. */
+  track(instance: unknown, host?: ModuleRef, transient = false): void {
     if ((typeof instance === 'object' && instance !== null) || typeof instance === 'function') {
       if (this.seen.has(instance)) return;
       this.seen.add(instance);
       this.instantiated.push(instance);
+      // Tracked first while a lazy load runs, in its async context: the load decides.
+      if (host) this.loadSink?.()?.(instance, host, transient);
     }
+  }
+
+  /** @internal A warning from the framework: to the app's logger, else the console. */
+  warn(message: string): void {
+    const logger = this.instrumentation.logger;
+    if (logger) logger.forContext('bunavel').warn(message);
+    else console.warn(`[bunavel] ${message}`);
   }
 
   /** Scan `root` and everything it imports into `modules`. */
@@ -83,8 +96,18 @@ export class Container implements ModuleContainer<ModuleRef, ProviderRecord> {
     return this.scanner.scan(root);
   }
 
+  /** A global module's export, else one of the built-ins every module can inject. */
   findGlobal(token: Token, from: ModuleRef): ProviderRecord | undefined {
-    return this.scanner.findGlobal(token, from);
+    return this.scanner.findGlobal(token, from) ?? this.builtin(token, from);
+  }
+
+  /** DiscoveryService and LazyModuleLoader: one per app, built on first use. */
+  private builtin(token: Token, host: ModuleRef): ProviderRecord | undefined {
+    if (!isBuiltin(token)) return undefined;
+    let record = this.builtins?.get(token);
+    if (!record)
+      (this.builtins ??= new Map()).set(token, (record = buildBuiltin(this, token, host)));
+    return record;
   }
 
   /** Resolve every provider (see InstanceLoader). */
@@ -93,12 +116,43 @@ export class Container implements ModuleContainer<ModuleRef, ProviderRecord> {
   }
 
   /** See LifecycleHooks.run(). */
-  runHook(
-    hook: string,
-    arg?: unknown,
-    options?: { reverse?: boolean; isolate?: boolean; concurrent?: boolean; after?: string },
-  ): Promise<void> {
+  runHook(hook: string, arg?: unknown, options?: HookRunOptions): Promise<void> {
     return this.hooks.run(hook, arg, options);
+  }
+
+  /** @internal Scan a lazily loaded module (see LazyModuleLoader). */
+  scanLazy(entry: ModuleImport, created: ModuleRef[]): Promise<ModuleRef> {
+    return this.scanner.scan(entry, created);
+  }
+
+  /** @internal Resolve the providers of a lazily loaded group of modules. */
+  initModules(modules: readonly ModuleRef[]): Promise<void> {
+    return this.loader.load(modules);
+  }
+
+  /**
+   * @internal The lazy load running in the current async context, as a function that claims
+   * the instances tracked there first (transients built there are tracked too).
+   */
+  loadSink:
+    | (() => ((instance: unknown, host: ModuleRef, transient: boolean) => void) | undefined)
+    | undefined;
+
+  /** @internal Whether a lifecycle hook has started running on the app. */
+  hookStarted(hook: string): boolean {
+    return this.hooks.started(hook);
+  }
+
+  /** @internal Drops what a failed lazy load scanned and built. */
+  forget(modules: ReadonlySet<ModuleRef>, instances: ReadonlySet<unknown>): void {
+    this.scanner.forget(modules);
+    this.hooks.forget(instances);
+    for (let i = this.instantiated.length - 1; i >= 0; i--) {
+      const instance = this.instantiated[i];
+      if (!instances.has(instance)) continue;
+      this.instantiated.splice(i, 1);
+      this.seen.delete(instance);
+    }
   }
 
   /** The module scanned for `entry` (a module class or the DynamicModule object imported). */
@@ -146,7 +200,7 @@ export class Container implements ModuleContainer<ModuleRef, ProviderRecord> {
     try {
       r.instance = this.create(r);
       r.state = 'done';
-      this.track(r.instance);
+      this.track(r.instance, r.host);
       return r.instance;
     } catch (err) {
       r.state = 'pending';
@@ -198,7 +252,9 @@ export class Container implements ModuleContainer<ModuleRef, ProviderRecord> {
     try {
       const instance = this.create(r);
       if (!scope) {
-        if (this.trackTransients) this.track(instance);
+        // One built in a lazy load's async context is that load's (whoever its host or
+        // consumer: it's built for the load); else, tracked while booting.
+        if (this.trackTransients || this.loadSink?.()) this.track(instance, r.host, true);
       } else if (ownsInstance(r.provider) && hasDestroyHook(instance)) {
         (scope.destroyable ??= []).push(instance);
       }

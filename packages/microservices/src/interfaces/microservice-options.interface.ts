@@ -5,6 +5,7 @@ import type { RmqTransportOptions } from './rmq-options.interface';
 import type { KafkaTransportOptions } from './kafka-options.interface';
 import type { MqttTransportOptions } from './mqtt-options.interface';
 import type { GrpcTransportOptions } from './grpc-options.interface';
+import type { PreRequestHook } from './pre-request-hook.interface';
 import type { ServerTransport } from './transport.interface';
 import type { TextCodec } from './codec.interface';
 import type { NoWireOptions, WireOptions } from './wire-options.interface';
@@ -152,6 +153,12 @@ export interface MicroserviceCommonOptions {
    * once. Default false.
    */
   cancelOnDisconnect?: boolean;
+  /**
+   * Run before guards on every message and event this server handles, in order, ahead of
+   * those `registerPreRequestHook()` adds: functions `(ctx, next)`, or classes (or objects)
+   * with `handle(ctx, next)`, classes being the providers of the modules that list them.
+   */
+  preRequestHooks?: PreRequestHook[];
 }
 
 export interface TcpMicroserviceOptions extends MicroserviceCommonOptions, WireOptions {

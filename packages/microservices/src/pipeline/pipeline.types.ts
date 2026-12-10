@@ -1,6 +1,7 @@
 import type { StandardSchemaV1 } from '@bunavel/core';
 import type { CanActivate, ExceptionFilter, Interceptor, RouteInfo } from '@bunavel/http';
 import type { RpcContext } from '../context/rpc.context';
+import type { PreRequestHookFn } from '../interfaces/pre-request-hook.interface';
 
 export type RpcStep = (ctx: RpcContext) => unknown;
 export type RpcGuard = CanActivate<RpcContext>;
@@ -37,6 +38,8 @@ export interface CompileHandlerInput {
   scoped: boolean;
   /** @CancelOnDisconnect(): the outermost interceptor's next() rejects when the call is cancelled. */
   cancelOnDisconnect?: boolean;
+  /** The server's pre-request hooks, run before guards, in order. */
+  preRequestHooks?: readonly PreRequestHookFn[];
 }
 
 /** One handler, compiled once at startup. */

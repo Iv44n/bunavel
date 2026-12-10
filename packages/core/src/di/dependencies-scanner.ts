@@ -21,11 +21,26 @@ export class DependenciesScanner {
     private readonly testing: TestingOverrides,
   ) {}
 
-  async scan(root: ModuleImport): Promise<ModuleRef> {
-    return this.scanModule(await this.testing.substitute(root), []);
+  /** `created`, if given, gets every module this scan reads for the first time. */
+  async scan(root: ModuleImport, created?: ModuleRef[]): Promise<ModuleRef> {
+    return this.scanModule(await this.testing.substitute(root), [], created);
   }
 
-  private async scanModule(entry: Class | DynamicModule, path: string[]): Promise<ModuleRef> {
+  /** Drops modules a failed lazy load scanned, so a retry reads them afresh. */
+  forget(refs: ReadonlySet<ModuleRef>): void {
+    for (const [key, ref] of this.byKey) if (refs.has(ref)) this.byKey.delete(key);
+    const drop = <T>(list: T[], has: (item: T) => boolean) => {
+      for (let i = list.length - 1; i >= 0; i--) if (has(list[i]!)) list.splice(i, 1);
+    };
+    drop(this.globals, (g) => refs.has(g));
+    drop(this.container.modules, (m) => refs.has(m));
+  }
+
+  private async scanModule(
+    entry: Class | DynamicModule,
+    path: string[],
+    created: ModuleRef[] | undefined,
+  ): Promise<ModuleRef> {
     const existing = this.byKey.get(entry);
     if (existing) return existing;
 
@@ -47,6 +62,7 @@ export class DependenciesScanner {
 
     const ref = new ModuleRef(type, this.container, opts.global);
     this.byKey.set(entry, ref);
+    created?.push(ref);
     if (ref.global) this.globals.push(ref);
 
     // Imports an override swapped, with the type they replaced: `exports: [Original]` then
@@ -55,7 +71,7 @@ export class DependenciesScanner {
     for (const imp of opts.imports) {
       const original = await imp;
       const resolved = await this.testing.substitute(imp);
-      const imported = await this.scanModule(resolved, [...path, type.name]);
+      const imported = await this.scanModule(resolved, [...path, type.name], created);
       ref.imports.push(imported);
       if (resolved !== original) {
         swappedFrom.set(imported, isDynamicModule(original) ? original.module : original);

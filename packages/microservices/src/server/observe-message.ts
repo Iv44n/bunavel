@@ -1,5 +1,6 @@
-import type { CallEnd, Carrier, Instrumentation, ObservedCall } from '@bunavel/core/internal';
+import type { CallEnd, Instrumentation, ObservedCall } from '@bunavel/core/internal';
 import type { RpcContext } from '../context/rpc.context';
+import { messageCarrier } from '../utils/message-headers';
 import type { Verdict } from './dispatch-verdict';
 
 /** OpenTelemetry's `messaging.system` for each transport. */
@@ -49,54 +50,4 @@ export function messageEnd(verdict: Verdict): CallEnd {
   return verdict.internalError
     ? { error: verdict.error ?? new Error('Internal server error'), failed: true }
     : { failed: verdict.failed };
-}
-
-/** A header from a transport's native headers: NATS headers, AMQP and MQTT 5 properties, Kafka headers, gRPC metadata. */
-function nativeHeader(transport: object, key: string): string | undefined {
-  const t = transport as {
-    getHeaders?(): { get?(k: string): string } | undefined;
-    getMetadata?(): unknown;
-    getMessage?(): { headers?: Record<string, unknown> } | undefined;
-  };
-  try {
-    if (typeof t.getHeaders === 'function') return t.getHeaders()?.get?.(key) || undefined;
-    if (typeof t.getMetadata === 'function') {
-      const m = t.getMetadata() as
-        | { get?(k: string): unknown }
-        | Record<string, unknown>
-        | undefined;
-      if (m && typeof m.get === 'function') {
-        const v = (m.get as (k: string) => unknown)(key);
-        const first = Array.isArray(v) ? v[0] : v;
-        return first === undefined || first === null ? undefined : String(first);
-      }
-      const v = (m as Record<string, unknown> | undefined)?.[key];
-      return typeof v === 'string' ? v : undefined;
-    }
-    if (typeof t.getMessage === 'function') {
-      const v = t.getMessage()?.headers?.[key];
-      const first = Array.isArray(v) ? v[0] : v;
-      if (typeof first === 'string') return first;
-      return first instanceof Uint8Array ? Buffer.from(first).toString() : undefined;
-    }
-  } catch {}
-  return undefined;
-}
-
-/**
- * Where a message's incoming context is read: the packet's `headers` field (what bunavel
- * clients send on transports that carry the packet whole), else the transport's native
- * headers (Kafka, NATS, AMQP, MQTT 5, gRPC metadata), read only when asked.
- */
-export function messageCarrier(headers: unknown, transport: object): Carrier {
-  const own =
-    typeof headers === 'object' && headers !== null
-      ? (headers as Record<string, unknown>)
-      : undefined;
-  return {
-    get(key) {
-      const v = own?.[key];
-      return typeof v === 'string' ? v : nativeHeader(transport, key);
-    },
-  };
 }
