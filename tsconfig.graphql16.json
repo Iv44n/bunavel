@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": { "graphql": ["./node_modules/graphql16"] }
+  },
+  "include": ["packages/graphql/src"],
+  "exclude": []
+}

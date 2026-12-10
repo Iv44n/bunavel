@@ -113,6 +113,9 @@ export function createWsUpgrade(
           return;
         }
         deliver?.(typeof data === 'string' ? data : data.toString()).catch((error: unknown) => {
+          // The connection closed mid-operation (graphql 17 rejects the aborted execution):
+          // nobody is waiting, and nothing went wrong.
+          if (abort.signal.aborted) return;
           // Never leave the client waiting on an operation that will not answer.
           report(error);
           ws.close(4500, 'Internal server error');

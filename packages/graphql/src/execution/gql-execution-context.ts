@@ -102,7 +102,7 @@ export class GqlExecutionContext<
    * This resolver call's one signal: aborts when the request's client goes away (for
    * WebSocket operations, when the connection closes), when an interceptor's
    * `next({ signal })` signal aborts, or when a `@Timeout` on the resolver gives up.
-   * graphql-js' own execution signal is `info.getAbortSignal()`.
+   * graphql-js' own execution signal is `info.getAbortSignal()` (graphql 17 only).
    */
   get signal(): AbortSignal {
     return abortFor(this, this._callAbort()).signal;

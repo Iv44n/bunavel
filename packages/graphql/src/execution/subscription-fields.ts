@@ -2,6 +2,7 @@ import { iterateInCall, type CallScope } from '@bunavel/core/internal';
 import type { GraphQLFieldResolver } from 'graphql';
 import type { GraphQLContext } from '../interfaces/graphql-context.interface';
 import type { SubscriptionOptions } from '../interfaces/resolver-options.interface';
+import { executionSignal } from '../utils/graphql-compat';
 import { RESET_LOADERS } from './create-context';
 
 const isAsyncIterable = (value: unknown): value is AsyncIterable<unknown> =>
@@ -64,10 +65,12 @@ export function subscriptionConfig(
     const wrap = (value: unknown) => {
       const source = check(value);
       // The client left while guards or interceptors ran: nothing will ever return it.
-      const signal = info.getAbortSignal();
-      if (signal?.aborted) {
+      // graphql 17 aborts its own signal (a WebSocket operation's); 16 has only the call's.
+      const signal = executionSignal(info);
+      if (signal ? signal.aborted : call.aborted) {
         void Promise.resolve(source[Symbol.asyncIterator]().return?.()).catch(() => {});
-        throw signal.reason instanceof Error
+        if (!signal) call.throwIfAborted();
+        throw signal?.reason instanceof Error
           ? signal.reason
           : new Error('The operation was aborted');
       }

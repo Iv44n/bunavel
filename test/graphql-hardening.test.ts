@@ -114,7 +114,8 @@ describe('limits on hostile documents', () => {
     const tokensApp = await create([TreeResolver], { maxTokens: 50 });
     const many = `{ ${Array.from({ length: 30 }, (_, i) => `a${i}: node { id }`).join(' ')} }`;
     const tokens = await gql(tokensApp, many);
-    expect(tokens.body.errors![0].message).toContain('more than 50 tokens');
+    // graphql 16 words it 'more that 50 tokens'.
+    expect(tokens.body.errors![0].message).toMatch(/more tha[nt] 50 tokens/);
     const app = await create([TreeResolver], { maxBodySize: '1kb' });
     const big = JSON.stringify({ query: `{ node { id } } # ${'x'.repeat(2000)}` });
     const declared = await app.handle('/graphql', {
@@ -279,11 +280,15 @@ describe('failure paths', () => {
 
   test('a client that disconnects mid-query is not reported, and the abort reaches execution', async () => {
     let signal: AbortSignal | undefined;
+    let execution: AbortSignal | undefined;
     @Resolver()
     class Slow {
       @Query(() => String)
       async slow(ctx: GqlExecutionContext): Promise<string> {
-        signal = ctx.info.getAbortSignal();
+        signal = ctx.signal;
+        // graphql 17 aborts its own execution signal too; graphql 16 has none.
+        const info = ctx.info as { getAbortSignal?: () => AbortSignal | undefined };
+        execution = info.getAbortSignal?.();
         await new Promise((r) => signal!.addEventListener('abort', r));
         return 'late';
       }
@@ -304,6 +309,7 @@ describe('failure paths', () => {
     abort.abort();
     const res = await pending;
     expect(signal!.aborted).toBe(true);
+    if (execution) expect(execution.aborted).toBe(true);
     expect(res.status).toBe(499);
     expect(reported).not.toHaveBeenCalled();
   });

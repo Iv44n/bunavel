@@ -92,14 +92,18 @@ export class GraphQLEngine {
       return { ok: false, errors: [new GraphQLError(message)] };
     }
     const document = prepared.document;
-    const args = (context: GraphQLContext, signal: AbortSignal): ExecutionArgs => ({
-      schema: this.schema,
-      document,
-      contextValue: context,
-      variableValues: params.variables ?? undefined,
-      operationName: params.operationName ?? undefined,
-      abortSignal: signal,
-    });
+    // graphql 17 takes the signal (resolvers read it as info.getAbortSignal()); 16 ignores it.
+    const args = (context: GraphQLContext, signal: AbortSignal): ExecutionArgs => {
+      const execArgs: ExecutionArgs & { abortSignal?: AbortSignal } = {
+        schema: this.schema,
+        document,
+        contextValue: context,
+        variableValues: params.variables ?? undefined,
+        operationName: params.operationName ?? undefined,
+        abortSignal: signal,
+      };
+      return execArgs;
+    };
     return {
       ok: true,
       operation,
@@ -121,13 +125,18 @@ export class GraphQLEngine {
           }),
           async (): Promise<Outcome> => {
             const context = await this.context(http, runOptions.connectionParams);
-            const execArgs = args(context, runOptions.signal ?? http.req.signal);
+            const signal = runOptions.signal ?? http.req.signal;
+            const execArgs = args(context, signal);
             if (operation.operation === 'subscription') {
               const out = await subscribe(execArgs);
               if (Symbol.asyncIterator in out) return { kind: 'stream', stream: out, context };
               return { kind: 'result', result: out, context };
             }
-            return { kind: 'result', result: await execute(execArgs), context };
+            const result = await execute(execArgs);
+            // graphql 17 rejects once the signal aborts; 16 ignores it and runs to the end
+            // (resolvers stop at bunavel's checkpoints). Either way nobody reads the result.
+            signal.throwIfAborted();
+            return { kind: 'result', result, context };
           },
           (out) => ({ failed: out.kind === 'result' && (out.result.errors?.length ?? 0) > 0 }),
         ),

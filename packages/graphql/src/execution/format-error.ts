@@ -1,6 +1,7 @@
 import { HttpException, ValidationException, type Context } from '@bunavel/http';
 import type { ErrorMapper } from '@bunavel/http';
 import { GraphQLError, type GraphQLFormattedError } from 'graphql';
+import { withoutEchoedValue } from '../utils/graphql-compat';
 
 const CODES: Record<number, string> = {
   400: 'BAD_REQUEST',
@@ -50,39 +51,64 @@ const INTERNAL = 'Internal server error';
  */
 export function formatError(error: GraphQLError, options: FormatOptions): GraphQLFormattedError {
   const original = error.originalError;
+  // graphql-js' own request errors point into the document; bunavel's (a `context` option
+  // or a stream that threw, see toGraphQLError) don't, and are handled as a field's.
+  if (!error.path && error.locations) return formatRequestError(error, options);
   if (!original || original instanceof GraphQLError) return error.toJSON();
-  let mapped: unknown = original;
-  if (!(original instanceof HttpException)) {
-    for (const mapper of options.mappers) {
-      let out: unknown;
-      try {
-        out = mapper(original, options.http);
-      } catch (mapperError) {
-        options.report(mapperError);
-        continue;
-      }
-      if (out instanceof HttpException) {
-        mapped = out;
-        break;
-      }
-    }
-  }
-  if (mapped instanceof HttpException) {
-    const extra = typeof mapped.body === 'object' ? { ...mapped.body } : {};
-    delete extra.message;
-    delete extra.statusCode;
-    return withExtensions(error, mapped.message, {
-      ...error.extensions,
-      ...extra,
-      code: errorCode(mapped),
-      status: mapped.status,
-    });
-  }
+  const mapped = toHttpException(original, options);
+  if (mapped) return withHttpException(error, mapped);
   if (typeof error.extensions?.code === 'string') return error.toJSON();
   options.report(original);
   return withExtensions(error, options.mask ? INTERNAL : error.message, {
     ...error.extensions,
     code: 'INTERNAL_SERVER_ERROR',
+  });
+}
+
+/**
+ * A request error (no path: a variable that doesn't fit, a literal a scalar refused): what a
+ * scalar's coercion threw is wrapped one or two levels down. An HttpException there (or an
+ * error the app's mappers turn into one) answers as on a field; anything else is bad input,
+ * sent with graphql-js' message (the value it quotes removed), neither reported nor masked.
+ */
+function formatRequestError(error: GraphQLError, options: FormatOptions): GraphQLFormattedError {
+  for (let cause = error.originalError; cause;) {
+    if (!(cause instanceof GraphQLError)) {
+      const mapped = toHttpException(cause, options);
+      if (mapped) return withHttpException(error, mapped);
+      break;
+    }
+    cause = cause.originalError;
+  }
+  const message = withoutEchoedValue(error.message, error.originalError?.message);
+  return message === undefined ? error.toJSON() : { ...error.toJSON(), message };
+}
+
+/** The HttpException `error` is, or the first one the app's mappers turn it into. */
+function toHttpException(error: Error, options: FormatOptions): HttpException | undefined {
+  if (error instanceof HttpException) return error;
+  for (const mapper of options.mappers) {
+    let out: unknown;
+    try {
+      out = mapper(error, options.http);
+    } catch (mapperError) {
+      options.report(mapperError);
+      continue;
+    }
+    if (out instanceof HttpException) return out;
+  }
+  return undefined;
+}
+
+function withHttpException(error: GraphQLError, mapped: HttpException): GraphQLFormattedError {
+  const extra = typeof mapped.body === 'object' ? { ...mapped.body } : {};
+  delete extra.message;
+  delete extra.statusCode;
+  return withExtensions(error, mapped.message, {
+    ...error.extensions,
+    ...extra,
+    code: errorCode(mapped),
+    status: mapped.status,
   });
 }
 

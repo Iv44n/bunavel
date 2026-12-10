@@ -13,6 +13,7 @@ import { GRAPHQL_OPTIONS } from './graphql.constants';
 import { GraphQLExplorer } from './graphql.explorer';
 import { buildCodeFirstSchema } from './schema/code-first';
 import { buildSchemaFirst, loadTypeDefs } from './schema/schema-first';
+import { checkGraphQLVersion } from './utils/graphql-compat';
 import { complexityLimit, depthLimit } from './utils/limits.rule';
 
 const production = () => process.env.NODE_ENV === 'production';
@@ -57,6 +58,7 @@ export class GraphQLSchemaHost {
 
   async onApplicationBootstrap(): Promise<void> {
     if (this.built) return;
+    checkGraphQLVersion();
     const container = this.moduleRef.container;
     const before = container.instantiated.length;
     const explored = this.explorer.explore();

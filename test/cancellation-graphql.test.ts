@@ -11,7 +11,15 @@ import {
   type Interceptor,
   type InterceptorNext,
 } from 'bunavel';
-import { Args, GqlExecutionContext, GraphQLModule, Query, Resolver } from 'bunavel/graphql';
+import {
+  Args,
+  GqlExecutionContext,
+  GraphQLModule,
+  Int,
+  Query,
+  Resolver,
+  Subscription,
+} from 'bunavel/graphql';
 import { ResilienceModule, Timeout } from 'bunavel/resilience';
 import { gql } from './fixtures/graphql';
 
@@ -82,10 +90,38 @@ class Writes {
   }
 }
 
+// Holds a subscription's source after the method returned it, until `release` is called.
+const held = { closed: false, entered: false, release: () => {} };
+class AfterNext implements Interceptor<GqlExecutionContext> {
+  async intercept(_ctx: GqlExecutionContext, next: InterceptorNext) {
+    const source = await next();
+    held.entered = true;
+    await new Promise<void>((resolve) => (held.release = resolve));
+    return source;
+  }
+}
+
+@Resolver()
+class Ticks {
+  @Subscription(() => Int)
+  @UseInterceptors(AfterNext)
+  ticks(): AsyncIterable<number> {
+    return {
+      [Symbol.asyncIterator]: () => ({
+        next: () => new Promise<IteratorResult<number>>(() => {}),
+        return: async () => {
+          held.closed = true;
+          return { done: true, value: undefined };
+        },
+      }),
+    };
+  }
+}
+
 async function create() {
   @Module({
     imports: [GraphQLModule.forRoot(), ResilienceModule.forRoot({ logger: false })],
-    providers: [Writes, Store],
+    providers: [Writes, Ticks, Store],
   })
   class M {}
   const app = await Bunavel.create(M);
@@ -152,5 +188,25 @@ describe('resolvers', () => {
     expect(seen.signal!.aborted).toBe(true);
     await Bun.sleep(60);
     expect(app.get(Store).written).toEqual(['a']);
+  });
+
+  // graphql 17 aborts its execution signal (info.getAbortSignal()); 16 has only the call's.
+  test("a client that leaves while a subscription's interceptor runs closes the source", async () => {
+    const { app } = await create();
+    const client = new AbortController();
+    const pending = app
+      .handle('/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify({ query: 'subscription { ticks }' }),
+        signal: client.signal,
+      })
+      .catch(() => undefined);
+    while (!held.entered) await Bun.sleep(1);
+    client.abort();
+    held.release();
+    await pending;
+    while (!held.closed) await Bun.sleep(1);
+    expect(held.closed).toBe(true);
   });
 });

@@ -1,6 +1,12 @@
 import { inject, ModuleRef } from '@bunavel/core';
 import { type Binding, isScoped, runInCall, type Class } from '@bunavel/core/internal';
-import { getEnhancers, HttpException, type EnhancerDef, type RouteInfo } from '@bunavel/http';
+import {
+  getEnhancers,
+  HttpException,
+  ServiceUnavailableException,
+  type EnhancerDef,
+  type RouteInfo,
+} from '@bunavel/http';
 import { cancelsOnDisconnect, GlobalEnhancers } from '@bunavel/http/internal';
 import type { GraphQLFieldResolver } from 'graphql';
 import { getParams } from './decorators/param.decorators';
@@ -139,11 +145,13 @@ export class GraphQLExplorer {
         cancelOnDisconnect: cancelsOnDisconnect(route.metadata, this.globals.cancelOnDisconnect),
       });
       // Each call runs as the current call: services it reaches see its signal.
-      const run: GraphQLFieldResolver<unknown, unknown> = (parent, args, context, info) =>
-        runInCall(
-          new GqlExecutionContext(args, parent, context as GraphQLContext, info, route),
-          step,
-        );
+      // A checkpoint on every call: graphql 16 keeps resolving after the client left (17
+      // stops itself), and a later mutation field must not run. A boolean read until then.
+      const run: GraphQLFieldResolver<unknown, unknown> = (parent, args, context, info) => {
+        const ctx = new GqlExecutionContext(args, parent, context as GraphQLContext, info, route);
+        if (ctx.aborted) throw new ServiceUnavailableException('The operation was aborted');
+        return runInCall(ctx, step);
+      };
       const field: ResolvedField = {
         name,
         type: def.type,

@@ -61,7 +61,8 @@ const parseInput = (value: unknown): Date => {
 export const DateTime = new GraphQLScalarType<Date, string>({
   name: 'DateTime',
   description: 'A date-time string in ISO 8601 format (UTC), like 2026-01-31T12:00:00.000Z.',
-  coerceOutputValue: (value) => toDate(value).toISOString(),
-  coerceInputValue: parseInput,
-  coerceInputLiteral: (ast) => parseInput(ast.kind === Kind.STRING ? ast.value : undefined),
+  // The names graphql 16 reads; 17 reads them too (and prefers coerceOutputValue and co.).
+  serialize: (value) => toDate(value).toISOString(),
+  parseValue: parseInput,
+  parseLiteral: (ast) => parseInput(ast.kind === Kind.STRING ? ast.value : undefined),
 });

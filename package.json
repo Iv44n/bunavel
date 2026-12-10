@@ -9,7 +9,8 @@
     "prisma:generate": "prisma generate --schema test/fixtures/prisma/schema.prisma",
     "dev": "bun --watch examples/basic/main.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json && tsc -p test/types/enhancers",
+    "test:graphql16": "bun test --preload ./test/fixtures/graphql16.preload.ts test/graphql test/cancellation-graphql test/cancellation-close test/cancellation-held test/cancellation-retry test/cancellation-shared test/telemetry-app",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json && tsc --noEmit -p tsconfig.graphql16.json && tsc -p test/types/enhancers",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "lint": "oxlint --deny-warnings"
@@ -36,6 +37,7 @@
     "drizzle-orm": "^0.45.4",
     "graphql": "^17.1.0",
     "graphql-ws": "^6.5.0",
+    "graphql16": "npm:graphql@^16.8.1",
     "mongoose": "^9.13.2",
     "mqtt": "^5.17.0",
     "oxfmt": "^0.81.0",

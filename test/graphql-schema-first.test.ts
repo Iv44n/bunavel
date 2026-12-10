@@ -58,11 +58,12 @@ const posts = [
   { id: 'p2', title: 'Two', authorId: 'a1' },
 ];
 
+// The function names graphql 16 and 17 both read (17 also has coerceOutputValue and co.).
 const Upper = new GraphQLScalarType({
   name: 'Upper',
-  coerceOutputValue: (v) => String(v).toUpperCase(),
-  coerceInputValue: (v) => String(v),
-  coerceInputLiteral: (ast) => (ast.kind === Kind.STRING ? ast.value : undefined),
+  serialize: (v) => String(v).toUpperCase(),
+  parseValue: (v) => String(v),
+  parseLiteral: (ast) => (ast.kind === Kind.STRING ? ast.value : undefined),
 });
 
 const ROLE = Symbol('role');
