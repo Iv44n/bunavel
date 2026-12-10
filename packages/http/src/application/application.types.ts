@@ -31,6 +31,10 @@ export type ResolvedGroup = MiddlewareGroup & {
   module: string;
   /** Include targets that matched at least one route (the rest get a boot warning). */
   hits: Set<RouteTarget>;
+  /** The include targets as written in forRoutes(). */
+  written: readonly RouteTarget[];
+  /** For each entry of `include`, the index in `written` it was expanded from. */
+  includeSource: readonly number[];
 };
 
 /** What Application plugs into ApplicationContext's init() and close(). */

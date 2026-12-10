@@ -46,6 +46,27 @@ export class FallbackCompiler {
     );
     return this.observedFallback(req, server);
   };
+  /**
+   * Answers an error thrown outside any route (a custom version extractor's) as a route's
+   * would be: through app.use() and path-matched module middleware, the global filters
+   * (unhandled ones are logged and answered 500), observed like the 404.
+   */
+  readonly observedFailure = (
+    req: Request,
+    server: Server<unknown>,
+    error: unknown,
+  ): Response | Promise<Response> => {
+    this.failures.set(req, error);
+    this.failureRoute ??= observeHandler(
+      (r, s) => this.compileFailure(r.method)(r, s),
+      this.config.instrumentation,
+      '*',
+    );
+    return this.failureRoute(req as BunRequest, server) as Response | Promise<Response>;
+  };
+  private readonly failures = new WeakMap<Request, unknown>();
+  private failureRoute: BunHandler | undefined;
+  private readonly failurePlans = new Map<string, BunHandler>();
   private fallbackErrors: ReturnType<typeof createErrorHandler> | undefined;
   /** Resolved at compile time from mapErrors() and the defaults. */
   private mappers: ErrorMapper[] = [];
@@ -62,6 +83,29 @@ export class FallbackCompiler {
   /** Start a compile: the global filters are bound again, on first use. */
   reset(): void {
     this.fallbackErrors = undefined;
+    this.failurePlans.clear();
+  }
+
+  /** observedFailure's chain for one method, built on first use. */
+  private compileFailure(method: string): BunHandler {
+    let plan = this.failurePlans.get(method);
+    if (plan) return plan;
+    const info: RouteInfo = {
+      controller: notFound,
+      handler: 'version',
+      method,
+      path: '*',
+      metadata: appMetadata(this.config),
+    };
+    const handleError = this.fallbackErrorHandler();
+    // The error becomes a response where a handler's would: inside the middleware.
+    const last = (ctx: Context) => handleError(this.failures.get(ctx.req), ctx);
+    const shape: RouteShape = { methods: [method], template: undefined, controller: undefined };
+    plan =
+      this.withMiddleware(shape, info, last, false) ??
+      ((req, server) => last(contextWithId(req, server, info)));
+    this.failurePlans.set(method, plan);
+    return plan;
   }
 
   /** Compiles the 404 handler with this compile's error mappers. */

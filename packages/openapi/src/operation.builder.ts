@@ -46,8 +46,8 @@ export class OperationBuilder {
     const op: OperationObject = { responses: {} };
     let operationId =
       declared.operationId ??
-      this.options.operationIdFactory?.(controller, route.handler, route.method) ??
-      `${controller}_${route.handler}`;
+      this.options.operationIdFactory?.(controller, route.handler, route.method, route.version) ??
+      `${controller}_${route.handler}${route.version === undefined ? '' : `_v${route.version.replaceAll(/\W/g, '_')}`}`;
     if (this.operationIds.has(operationId)) {
       if (declared.operationId) warn(`duplicate operationId '${operationId}' (${label})`);
       let n = 2;

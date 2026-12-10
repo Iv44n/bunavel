@@ -2,10 +2,9 @@ import type { ModuleRef } from '@bunavel/core';
 import type { Container } from '@bunavel/core/internal';
 import type { HTMLBundle, Server } from 'bun';
 import { ApplicationConfig } from './application/application-config';
-import { ApplicationContext } from './application/application-context';
+import { ConfigurableApplication } from './application/configurable-application';
 import {
   addHtml,
-  checkMappers,
   dispatchInProcess,
   htmlDefsOf,
   logUnhandled,
@@ -25,12 +24,7 @@ import { ServerHost } from './application/server-host';
 import * as web from './application/web-middleware';
 import type { Context } from './http/context';
 import type { Mountable } from './http/decorators/mount.decorator';
-import type { ErrorMapper } from './http/error-mapping/error-mapper.interface';
 import type { HtmlOptions } from './http/html/html.interface';
-import type { CanActivate } from './http/interfaces/can-activate.interface';
-import type { Enhancer } from './http/interfaces/enhancer.interface';
-import type { ExceptionFilter } from './http/interfaces/exception-filter.interface';
-import type { Interceptor } from './http/interfaces/interceptor.interface';
 import { checkItem } from './http/middleware/middleware-consumer';
 import type { MiddlewareItem } from './http/middleware/middleware.interface';
 import type { Routes } from './http/router/router';
@@ -41,13 +35,14 @@ import type { WsAdapter } from './ws/interfaces/ws-adapter.interface';
 import { WsServer } from './ws/server';
 
 /**
- * The HTTP application. Provider lookup, init() and close() come from ApplicationContext;
+ * The HTTP application. Provider lookup, init() and close() come from ApplicationContext,
+ * route settings (enhancers, error mapping, versioning, the prefix) from ConfigurableApplication;
  * the work is done by collaborators: ApplicationConfig holds what the app was configured
  * with, RoutesResolver compiles it into the route table, ServerHost runs Bun.serve.
  */
-export class Application extends ApplicationContext {
-  private readonly config: ApplicationConfig;
-  private readonly resolver: RoutesResolver;
+export class Application extends ConfigurableApplication {
+  protected readonly config: ApplicationConfig;
+  protected readonly resolver: RoutesResolver;
   private readonly server: ServerHost;
   private readonly hybrid: HybridMicroservices;
   /**
@@ -90,57 +85,6 @@ export class Application extends ApplicationContext {
     return this;
   }
 
-  useGlobalGuards(...guards: Enhancer<CanActivate>[]): this {
-    this.config.globalGuards.push(...guards);
-    return this;
-  }
-  useGlobalInterceptors(...interceptors: Enhancer<Interceptor>[]): this {
-    this.config.globalInterceptors.push(...interceptors);
-    return this;
-  }
-  useGlobalFilters(...filters: Enhancer<ExceptionFilter>[]): this {
-    this.config.globalFilters.push(...filters);
-    return this;
-  }
-
-  /**
-   * App-wide @CancelOnDisconnect(): when the client goes away, the outermost interceptor's
-   * next() rejects at once (routes and resolvers; a route's own setting wins). Off by default,
-   * which keeps a listener off every request's signal. Call before listen(), init() or handle().
-   */
-  cancelOnDisconnect(enabled = true): this {
-    if (this.resolver.compiled)
-      throw new Error('cancelOnDisconnect() must be called before listen(), init() or handle()');
-    this.config.cancelOnDisconnect = enabled;
-    return this;
-  }
-
-  /**
-   * Turn known non-HTTP errors into HTTP responses instead of 500s. Each mapper returns an
-   * HttpException or undefined; the first hit wins, and exception filters then see the
-   * mapped exception (a filter whose @Catch() names the original type still gets the original).
-   * Database constraint errors are mapped by default (`sqlErrors()`); passing your own
-   * `sqlErrors({...})` replaces that default. Call before listen(), init() or handle().
-   *
-   *   app.mapErrors(validationErrors(), (e) => e instanceof OutOfStock ? new ConflictException('Out of stock') : undefined);
-   */
-  mapErrors(...mappers: ErrorMapper[]): this {
-    if (this.resolver.compiled)
-      throw new Error('mapErrors() must be called before listen(), init() or handle()');
-    this.config.errorMappers.push(...checkMappers(mappers));
-    return this;
-  }
-
-  /** Drop the built-in mappings (`sqlErrors()`), keeping only those passed to mapErrors(). */
-  disableDefaultErrorMappings(): this {
-    if (this.resolver.compiled)
-      throw new Error(
-        'disableDefaultErrorMappings() must be called before listen(), init() or handle()',
-      );
-    this.config.defaultErrorMappings = false;
-    return this;
-  }
-
   /**
    * Global middleware: runs first on every request, including mounts and 404s (not
    * WebSocket upgrades). Classes resolve through DI in the root module. Call before
@@ -148,8 +92,7 @@ export class Application extends ApplicationContext {
    * `configure(consumer)` on a module.
    */
   use(...middleware: MiddlewareItem[]): this {
-    if (this.resolver.compiled)
-      throw new Error('use() must be called before listen(), init() or handle()');
+    this.beforeCompile('use()');
     for (const m of middleware) checkItem(m, 'app.use');
     this.config.globalMiddleware.push(...middleware);
     return this;
@@ -188,8 +131,7 @@ export class Application extends ApplicationContext {
    * (other routes, static files, the 404).
    */
   mount(path: string, fetch: Mountable['fetch'], options?: { exact?: boolean }): this {
-    if (this.resolver.compiled)
-      throw new Error(`mount('${path}') must be called before listen(), init() or handle()`);
+    this.beforeCompile(`mount('${path}')`);
     this.config.mounts.push({ path, fetch, owner: 'mount', exact: options?.exact === true });
     return this;
   }

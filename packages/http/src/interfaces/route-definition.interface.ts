@@ -26,4 +26,6 @@ export interface RouteDefinition {
   guards: readonly CanActivate[];
   /** SetMetadata() values, class then method (what guards read from ctx.route.metadata). */
   metadata: ReadonlyMap<unknown, unknown>;
+  /** The API version a controller route answers; undefined when unversioned or VERSION_NEUTRAL. */
+  version?: string;
 }

@@ -65,6 +65,7 @@ export const shapeOf = (d: RouteDefinition): RouteShape => ({
     d.method === '*' ? ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] : [d.method],
   template: d.path,
   controller: d.controller,
+  version: d.version,
 });
 
 /**

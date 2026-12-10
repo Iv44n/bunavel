@@ -35,8 +35,24 @@ export interface OpenApiDocumentOptions {
   schemaConverter?: SchemaConverter;
   /** Passed to `~standard.jsonSchema.input/output()` as `libraryOptions`. */
   libraryOptions?: Record<string, unknown>;
-  /** Default: `${controller}_${handler}`. Must be unique. */
-  operationIdFactory?: (controller: string, handler: string, method: string) => string;
+  /**
+   * Document one API version (app.enableVersioning()): routes of other versions are left
+   * out; unversioned and VERSION_NEUTRAL routes stay. Without it every version is listed:
+   * URI versions at their own paths, while header, media-type and custom versions, which
+   * share a path, keep the first route per method and path.
+   */
+  version?: string;
+  /**
+   * Default: `${controller}_${handler}`, plus `_v${version}` on versioned routes with every
+   * character but letters, digits and `_` turned into `_` (`find_v1_1`), so SDK generators
+   * can use it as a name. `version` is undefined for unversioned routes. Must be unique.
+   */
+  operationIdFactory?: (
+    controller: string,
+    handler: string,
+    method: string,
+    version: string | undefined,
+  ) => string;
   /**
    * Default true: document the errors bunavel itself produces: 400 for routes that validate,
    * 403 for routes behind guards, 401 for routes with a security requirement.

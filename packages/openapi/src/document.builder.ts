@@ -15,6 +15,7 @@ import { RouteExplorer } from './route.explorer';
 import { SchemaObjectFactory } from './schema-object.factory';
 import { SchemaRegistry } from './schema.registry';
 import { SecurityBuilder } from './security.builder';
+import { selectVersions } from './utils/select-versions.util';
 
 /**
  * Build an OpenAPI 3.1 document from the app's compiled routes: controller routes only
@@ -55,7 +56,7 @@ class DocumentBuilder {
     const explorer = new RouteExplorer();
     // Requests first, for every route: a named schema's input shape claims the plain name, and
     // an output that differs (zod closes objects and requires defaulted fields) gets 'Output'.
-    for (const route of routes) {
+    for (const route of selectVersions(routes, this.options.version)) {
       const explored = explorer.explore(route, paths);
       if (!explored) continue;
       const { meta, path, method, params } = explored;

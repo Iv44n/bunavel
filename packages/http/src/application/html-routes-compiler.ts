@@ -1,13 +1,10 @@
-import type { Container } from '@bunavel/core/internal';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BunHandler } from '../http/compiler/compiler.types';
-import { getControllerPrefix } from '../http/decorators/controller.decorator';
 import { htmlInProcess } from '../http/html/html';
 import type { HtmlDef } from '../http/html/html.interface';
 import type { HttpMethod } from '../http/interfaces/http-method.interface';
 import { Router, type Routes } from '../http/router/router';
-import { joinPath } from '../utils/join-path';
 import { pathnameOf } from '../utils/pathname-of';
 import type { HtmlRoute } from './application.types';
 import type { ApplicationConfig } from './application-config';
@@ -20,7 +17,6 @@ export class HtmlRoutesCompiler {
   private htmlRoutes = new Map<string, HtmlRoute>();
 
   constructor(
-    private readonly container: Container,
     private readonly config: ApplicationConfig,
     private readonly registry: RouteRegistry,
     private readonly fallback: FallbackCompiler,
@@ -100,14 +96,13 @@ export class HtmlRoutesCompiler {
       if (def.base && !pages.has(def.base) && !claimed(def.base)) add(def.base, def);
     }
     const controllerPrefixes = new Set<string>();
-    for (const mod of this.container.modules) {
-      for (const c of mod.controllers) {
-        // The literal part before any ':param': '/orgs/:id/members' reserves '/orgs'.
-        const segs = joinPath(getControllerPrefix(c) ?? '').split('/');
-        const at = segs.findIndex((s) => s.startsWith(':'));
-        const literal = (at === -1 ? segs : segs.slice(0, at)).join('/');
-        if (literal !== '' && literal !== '/') controllerPrefixes.add(literal);
-      }
+    // Controllers' prefixes as served: global prefix, version segment, module path included.
+    for (const base of this.registry.bases) {
+      // The literal part before any ':param': '/orgs/:id/members' reserves '/orgs'.
+      const segs = base.split('/');
+      const at = segs.findIndex((s) => s.startsWith(':'));
+      const literal = (at === -1 ? segs : segs.slice(0, at)).join('/');
+      if (literal !== '' && literal !== '/') controllerPrefixes.add(literal);
     }
     // A reserved route is literal, so Bun ranks it above ':param' routes that matched these
     // paths before ('/settings' under GET '/:username'). It dispatches to whatever would have

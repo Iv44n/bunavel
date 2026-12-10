@@ -17,6 +17,11 @@ import { FallbackCompiler } from './fallback-compiler';
 import { HtmlRoutesCompiler } from './html-routes-compiler';
 import { MiddlewareResolver } from './middleware-resolver';
 import { NativeStaticRoutes } from './native-static-routes';
+import { defaultRequestVersions } from '../http/routing/utils/route-versions';
+import { versionExtractor } from '../http/routing/utils/version-extractors';
+import { VersionedRoutes } from '../http/routing/utils/versioned-routes';
+import { WsServer } from '../ws/server';
+import { RoutePaths } from './route-paths';
 import { RouteRegistry } from './route-registry';
 import { GatewayExplorer } from './gateway-explorer';
 import { RouterExplorer } from './router-explorer';
@@ -38,6 +43,8 @@ export class RoutesResolver {
   private readonly gatewayExplorer: GatewayExplorer;
   private readonly statics: StaticHandlers;
   private readonly native: NativeStaticRoutes;
+  private readonly paths: RoutePaths;
+  private readonly versioned = new VersionedRoutes();
   private table: Routes | undefined;
   /** handle()'s router over the compiled table (built on first use). */
   private router: Router | undefined;
@@ -51,10 +58,19 @@ export class RoutesResolver {
     this.native = new NativeStaticRoutes(config, this.middleware);
     this.statics = new StaticHandlers();
     this.fallback = new FallbackCompiler(root, config, this.middleware, this.statics);
-    this.html = new HtmlRoutesCompiler(container, config, this.registry, this.fallback);
+    this.html = new HtmlRoutesCompiler(config, this.registry, this.fallback);
     this.assets = new StaticAndMountCompiler(config, this.registry, this.fallback, this.statics);
-    this.explorer = new RouterExplorer(config, this.registry, this.middleware, this.fallback);
-    this.gatewayExplorer = new GatewayExplorer(config, this.registry);
+    this.paths = new RoutePaths(container, config);
+    this.middleware.variants = (t, module) => this.paths.targetVariants(t, module);
+    this.explorer = new RouterExplorer(
+      config,
+      this.registry,
+      this.middleware,
+      this.fallback,
+      this.paths,
+      this.versioned,
+    );
+    this.gatewayExplorer = new GatewayExplorer(config, this.registry, this.paths);
   }
 
   /**
@@ -149,9 +165,12 @@ export class RoutesResolver {
 
   private compileRoutes(): Routes {
     this.registry.clear();
+    this.versioned.clear();
     const routes: Routes = {};
     this.fallback.reset();
     const mappers = this.mappers();
+    // Module paths and versions first: middleware patterns expand with them.
+    this.paths.prepare();
     this.middleware.collect();
     // Which directories Bun may serve natively (the files are scanned at listen()).
     this.native.compile();
@@ -185,6 +204,7 @@ export class RoutesResolver {
         }
       }
     }
+    this.controllersCompiled(routes);
     // Fail at boot (also for init()/handle()), not first at listen(), on conflicting options.
     serverWideOptions(this.registry.gateways);
     for (const m of mounts) this.assets.compileMount(m, routes);
@@ -193,9 +213,13 @@ export class RoutesResolver {
     // Middleware with per-route settings checks them now, failing the boot rather than requests.
     this.middleware.routesCompiled(this.registry.definitions);
     for (const g of this.middleware.groups) {
-      for (const t of g.include) {
+      // A written target matches when any of its forms (prefixed, versioned) did.
+      const matched = new Set(
+        g.include.flatMap((t, i) => (g.hits.has(t) ? [g.includeSource[i]] : [])),
+      );
+      for (const [k, t] of g.written.entries()) {
         // A config-disabled mount (path null) legitimately has no routes.
-        if (!g.hits.has(t) && !(typeof t === 'function' && disabledMounts.has(t))) {
+        if (!matched.has(k) && !(typeof t === 'function' && disabledMounts.has(t))) {
           console.warn(
             `[bunavel] ${g.module}: middleware forRoutes(${describeTarget(t)}) matches no routes`,
           );
@@ -203,5 +227,27 @@ export class RoutesResolver {
       }
     }
     return routes;
+  }
+
+  /**
+   * After every controller and gateway: routes under header, media-type or custom
+   * versioning go into the table (a dispatcher where a path has versions), and the global
+   * prefix joins the controller bases an SPA page keeps for the JSON 404.
+   */
+  private controllersCompiled(routes: Routes): void {
+    const versioning = this.config.versioning;
+    const extract = versioning && versionExtractor(versioning);
+    if (versioning && extract) {
+      // A version nothing answers gets the 404 an unmatched path gets, observed.
+      this.versioned.place(routes, extract, defaultRequestVersions(versioning), {
+        notFound: this.fallback.observedNotFound,
+        failed: this.fallback.observedFailure,
+      });
+    }
+    // WsServer.of() resolves a gateway by its served path or its path as written.
+    (this.root.get(WsServer) as WsServer).setGateways(this.registry.gatewayPaths);
+    const prefix = this.paths.globalPrefix;
+    if (prefix && this.registry.entries.some((e) => e.path.startsWith(`${prefix}/`)))
+      this.registry.bases.add(prefix);
   }
 }

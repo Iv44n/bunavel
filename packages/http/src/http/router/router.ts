@@ -44,10 +44,21 @@ export class Router {
     }));
   }
 
-  match(method: string, pathname: string): Match | undefined {
+  /**
+   * The route Bun would pick. `skip`: route paths to pass over, giving the route Bun would
+   * pick without them (a versioned path's miss going on to the next one).
+   */
+  match(
+    method: string,
+    pathname: string,
+    skip?: ReadonlySet<string>,
+  ): (Match & { path: string }) | undefined {
     const parts = pathname.split('/').slice(1);
-    let best: { handler: BunHandler; params: Record<string, string>; rank: number[] } | undefined;
+    let best:
+      | { handler: BunHandler; params: Record<string, string>; rank: number[]; path: string }
+      | undefined;
     for (const route of this.paths) {
+      if (skip?.has(route.path)) continue;
       // Bun routes per method: a more specific path without this method must not
       // shadow a less specific one that has it (GET /users/me vs DELETE /users/:id).
       const handler =
@@ -55,9 +66,10 @@ export class Router {
       if (!handler) continue;
       const result = matchPath(route.segments, parts);
       if (!result) continue;
-      if (!best || outranks(result.rank, best.rank)) best = { handler, ...result };
+      if (!best || outranks(result.rank, best.rank))
+        best = { handler, ...result, path: route.path };
     }
-    return best && { handler: best.handler, params: best.params };
+    return best && { handler: best.handler, params: best.params, path: best.path };
   }
 }
 

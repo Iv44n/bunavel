@@ -252,6 +252,78 @@ const emailIndex = this.encryption.hash(email.trim().toLowerCase(), { context: '
 - **Outside DI.** `encrypt`, `decrypt`, `decryptBytes`, `encryptJson`, `decryptJson`, `needsReencrypt` and `blindIndex` are plain functions taking a key, `{ id, key }` or a keyring (current first). Keys given as text are checked once and cached. `needsReencrypt` reads only the token's header. `safeEqual(a, b)` compares strings (as UTF-8) or bytes in constant time. A string with a lone surrogate never compares equal; it returns false rather than throwing. Only a value of the wrong type throws.
 - **Speed** (Apple M-series, Bun 1.4): 64-byte strings about 670k encrypts/s and 670k decrypts/s, 1 KB about 430k/s, 64 KB about 35k/s, and `hash()` about 3M/s. `forRootAsync({ inject, useFactory })` reads keys from config.
 
+## Routing
+
+Versions, the global prefix and module paths are resolved once, while routes compile: every route still ends up as a path in `Bun.serve({ routes })`, and an app that uses none of them compiles exactly as before.
+
+### Versioning
+
+```ts
+app.enableVersioning({ type: 'uri' }); // /v2/users ({ prefix: 'version-' } or { prefix: false } for /2/users)
+app.enableVersioning({ type: 'header', header: 'X-API-Version' });
+app.enableVersioning({ type: 'media-type', key: 'v=' }); // Accept: application/json;v=2
+app.enableVersioning({ type: 'custom', extractor: (req) => ['3', '2'] }); // preferred first
+
+@Controller({ path: 'users', version: '1' }) // or @Version('1') on the class
+class UsersController {
+  @Get(':id')
+  find(ctx: Ctx<':id'>) {} // version 1
+
+  @Get(':id')
+  @Version(['2', '3']) // a method's version overrides the class's
+  findV2(ctx: Ctx<':id'>) {}
+
+  @Get('health')
+  @Version(VERSION_NEUTRAL) // every version
+  health() {}
+}
+```
+
+- **URI versions** become paths of their own (`/v1/users/:id`, `/v2/users/:id`), plain static routes Bun matches natively: no cost per request. `VERSION_NEUTRAL` and unversioned routes have no version segment. A version nobody serves (`/v9/users/1`) is an unmatched path, so it gets the app's 404.
+- **Header, media-type and custom versions** share one path. Where a path and method have only unversioned or neutral handlers, the handler goes into the table as is and the request is never read. Where they have versioned handlers, a small dispatcher reads the version once (one `headers.get()`, or one extractor call) and picks the handler from a map. A version no handler claims goes to the path's neutral handler if there is one, else on to the next route Bun would pick (below), and to the app's 404 only when none is left (observed like any unmatched request: access log line, span, metrics). The version is compared as sent, after trimming spaces: `X-API-Version: 1, 2` and `X-API-Version: v1` name no version that exists, so no versioned handler takes them (a neutral route or a mount further on still may; otherwise they get the 404) (use a custom extractor to accept lists or a `v`). A custom extractor may return a list, preferred first: the first version with a handler wins. Numbers it returns are read as text; a throw, or any other value, is answered like an error thrown in a route: through `app.use()` middleware and the global filters, logged and observed (500 when no filter handles it).
+- **A version miss goes on to broader routes.** Bun picks the most specific path, so with `/users/me` in version 2, `/users/:id` in version 1 and `/users/*` in version 3, a version-1 request for `/users/me` that misses there is passed on to the route Bun would have picked without it (`/users/:id`, with `id: 'me'`), a version-3 one on again to `/users/*`. Any route can be next: a neutral or unversioned route, a mount, a static prefix. Each route is tried at most once per request, and the 404 comes only when nothing is left. `useHtml()` pages aren't among them: a miss on a versioned route never falls through to a page, so keep versioned param and wildcard routes under a base the client-side router doesn't use. Only misses pay for the lookup (a match over the route table).
+- **CORS:** versions of one path and method must share their `@Cors()` settings (a preflight carries no version); different settings fail the boot.
+- **`defaultVersion`** is the version of routes that declare none. Under header, media-type and custom versioning it also serves requests that name no version; without it, those requests reach only neutral handlers. Unversioned routes (no `@Version()`, no `defaultVersion`) behave as `VERSION_NEUTRAL`.
+- `ctx.route.version` is the version the running handler serves (undefined for neutral ones), for guards, interceptors and logs; `app.routeDefinitions()` carries it too.
+- **Errors at boot:** the same method, path and version twice (or two neutral handlers on one path), a `@Version()` while versioning is off, and versions (`defaultVersion` included) that aren't URL-safe text: `'2'`, `'1.1'` and `'beta'` are fine; numbers (write `'2'`), empty lists, `'a/b'`, spaces, `'?'`, `'#'`, `'%'`, `'.'` and `'..'` are refused.
+- `@Sse()` routes are versioned like any other route. WebSocket gateways aren't versioned.
+
+### Global prefix
+
+```ts
+app.setGlobalPrefix('api', { exclude: ['health', { path: 'webhooks/*', method: 'POST' }] });
+// GET /api/v2/users/1, GET /health, POST /webhooks/stripe, GET /api/webhooks/stripe
+```
+
+- **Applies to** controller routes (`@Sse()` and upload routes included) and gateways' upgrade paths. It comes before the version segment and the module path: `/api/v2/admin/users`.
+- **Excludes** are path patterns (`'health'`, `'users/:id'`, `'webhooks/*'` for the path and everything under it) or `{ path, method }`, matched against the route's path without the prefix and the version segment (with its RouterModule path). An excluded route keeps its version segment. A pattern covers every route it matches as a template: `'users/:id'` also excludes a literal `@Get('users/me')`. The prefix itself must be URL-safe text (`'api'`, `'api/v1'`; no spaces, `'?'`, `'#'`, `'%'`, `'.'` or `'..'` segments).
+- **Not prefixed:** `useStaticAssets()` (it has its own `prefix`), `useHtml()` pages, mounts (`app.mount()`, `@Mount()`), and so the health (`/health/live`, `/health/ready`), metrics (`/metrics`) and OpenAPI (`/openapi.json`, `/docs`) endpoints. Those keep the paths they were given, where probes, scrapers and browsers expect them; give them a prefixed path yourself if you want one.
+- **Single-page apps:** a wildcard page keeps the JSON 404 under the global prefix (`/api/anything`, unknown versions such as `/api/v9/users` included) and under every URI version a route is served at (`/v1/nothing`), as under its `exclude` prefixes and controller prefixes. Without a global prefix, an unknown version (`/v9/users/1`) can't be told apart from a client-side route, so it gets the page.
+- **WebSockets:** `inject(WsServer).of('/live')` and `.of('/api/live')` name the same gateway. A namespace taken before routes compile finds its gateway on first use.
+- **Middleware patterns** match with and without the prefix and the URI version segment: `forRoutes('cats')` covers `/api/cats`, `/api/v2/cats` and an unprefixed `/cats` (a mount or an excluded route there). `{ path, version: '2' }` limits a target to one version, under any versioning type (decided at boot). In a module listed in `RouterModule.register()`, the module's own `configure()` patterns also cover its tree path: `forRoutes('admin')` in a module at `'internal'` covers `/api/internal/admin`. The no-match warning names the pattern as written.
+- **OpenAPI** lists the paths as served: prefixed and versioned. Under URI versioning each version is its own path, and operationIds get a `_v2` suffix (`_v1_1` for `'1.1'`: only letters, digits and `_`, so SDK generators can use them; `operationIdFactory` receives the version as a fourth argument). Header, media-type and custom versions share a path, which a document can hold once per method: pass `version: '2'` to `createDocument()`/`setup()` to document one version (unversioned and neutral routes stay); without it the first route per path and method is kept, with a warning.
+
+### Route tree
+
+```ts
+@Module({
+  imports: [
+    AdminModule,
+    UsersModule,
+    RouterModule.register([
+      { path: 'admin', module: AdminModule, children: [{ path: 'users', module: UsersModule }] },
+    ]),
+  ],
+})
+class AppModule {}
+// UsersModule's @Controller('list') @Get(':id') → GET /admin/users/list/:id
+```
+
+- Every controller of a module in the tree is served under its path, children under their parent's path joined with their own. A bare module class as a child means `{ path: '', module }`. Modules are still imported where they belong; the tree only says where their routes live.
+- `imports: [RouterModule]` without `register()` fails the boot with a message saying so.
+- `@Mount()` providers keep their own `path` (a mount names its full path already, and `app.mount()` takes one), and gateways get only the global prefix.
+- **Errors at boot:** a module in the tree that the app doesn't import, one module at two paths (across `register()` calls too), a wildcard in a module path, and the duplicate routes a tree creates.
+
 ## Middleware
 
 A `MiddlewareConsumer` with Bun-native signatures: middleware get the request `Context` and a `next()` that returns the final `Response`.
@@ -281,7 +353,7 @@ class AppModule implements ConfiguresMiddleware {
 app.use(cors); // global: every route, mount and 404
 ```
 
-- **Targets** are path patterns (`'/cats'`, `'/cats/:id'`, `'/admin/*'` for the path and everything under it, `'*'`), controller or `@Mount()` classes, or `{ path, method }` (a `GET` target also covers `HEAD`). Patterns describe request paths, as in Express: where a pattern covers a whole route it's decided at boot (zero cost per request); where it covers only some of a route's paths (`'/files/private/*'` on `'/files/:bucket/:key'`, or anything under a mount) it's checked per request. Matching can't be dodged with `..` segments, backslashes or percent-encoded characters (an encoded slash is the exception, below). Other spellings (`'/admin*'`, regex groups) are rejected at boot, and a target that matches no route logs a warning.
+- **Targets** are path patterns (`'/cats'`, `'/cats/:id'`, `'/admin/*'` for the path and everything under it, `'*'`), controller or `@Mount()` classes, or `{ path, method, version }` (a `GET` target also covers `HEAD`; see [Routing](#global-prefix) for the global prefix and versions). Patterns describe request paths, as in Express: where a pattern covers a whole route it's decided at boot (zero cost per request); where it covers only some of a route's paths (`'/files/private/*'` on `'/files/:bucket/:key'`, or anything under a mount) it's checked per request. Matching can't be dodged with `..` segments, backslashes or percent-encoded characters (an encoded slash is the exception, below). Other spellings (`'/admin*'`, regex groups) are rejected at boot, and a target that matches no route logs a warning.
 - **Order:** `app.use()` middleware, then module middleware (global modules, then the root module, then imported modules by depth; within a module, `configure()` order), then guards, interceptors and the handler.
 - **Answer early** by returning a `Response` (or throwing an `HttpException`), or call `next()`. Express-style `next(); return;` also works.
 - **404s** run `app.use()` middleware and module middleware whose path targets match the request (`'*'`, or `{ path: '*', method: 'OPTIONS' }` for CORS preflights). On mounts, a body read with `ctx.readBody()` is still there for the mounted handler (reading `ctx.req` directly consumes it).
@@ -326,7 +398,7 @@ await Bun.write('openapi.json', JSON.stringify(OpenApiModule.createDocument(app,
 
 - **Schemas to JSON Schema** through [Standard JSON Schema](https://standardschema.dev/json-schema) (`~standard.jsonSchema`, target `draft-2020-12`, OpenAPI 3.1's dialect): zod 4.2+ works without configuration, as should other implementers (ArkType 2.1.28+, Valibot's `toStandardJsonSchema()`), and nothing depends on zod. For other libraries pass `schemaConverter: (schema, { io }) => jsonSchema | undefined`. Requests use a schema's input type and responses its output type. Named schemas (zod's `.meta({ id })`) and recursive ones become `components.schemas` refs; when the output shape differs from the input (zod closes objects and requires defaulted fields) it is named `UserOutput`. A schema that can't be converted (a transform's output, `z.date()`) is documented as any value with a warning; `libraryOptions` is passed through (`{ unrepresentable: 'any' }` for zod).
 - **Paths and parameters.** `:id` becomes `{id}`; a final `*` or `*name` becomes a path parameter (`{wildcard}` / `{name}`) described as the rest of the path. Templates OpenAPI considers equal (`GET /p/:id`, `POST /p/:pid`) share one path with the first route's names. `params`, `query` and `headers` object schemas are listed property by property (`Authorization`, `Accept` and `Content-Type` are left to security and content types, as the spec says; header names match case-insensitively). `@ApiParam`, `@ApiQuery`, `@ApiHeader` and `@ApiBody` describe or add what a schema doesn't (a multipart upload, an unvalidated header).
-- **Operations.** operationIds default to `Controller_method` (`operationIdFactory` to change it; duplicates get `_2`). `@ApiExcludeEndpoint()` and `@ApiExcludeController()` hide routes. A route with no success response declared gets a plain `200`; routes that validate get a `400` with the validation issues shape, routes behind guards a `403`, and routes with a security requirement a `401` (`errorResponses: false` turns these off).
+- **Operations.** operationIds default to `Controller_method`, plus `_v2` on versioned routes (`operationIdFactory` to change it; duplicates get `_2`). Paths carry the global prefix and URI versions; `version: '2'` documents one version of header, media-type or custom versioning (see [Routing](#global-prefix)). `@ApiExcludeEndpoint()` and `@ApiExcludeController()` hide routes. A route with no success response declared gets a plain `200`; routes that validate get a `400` with the validation issues shape, routes behind guards a `403`, and routes with a security requirement a `401` (`errorResponses: false` turns these off).
 - **Security.** The `security` option applies to routes with any guard (global, controller or route) unless they're `@Public()` (which also drops controller-level requirements and the automatic 401/403); open routes stay open, so there is no document-level requirement. `@ApiBearerAuth()`, `@ApiCookieAuth()` and `@ApiSecurity(name, scopes)` declare a route's requirements explicitly (several are alternatives); `@ApiBearerAuth()` defines its `http` bearer scheme if you didn't.
 - **Not documented:** mounts, static files and WebSocket gateways, whose requests bunavel doesn't see the shape of. Add them by hand with `paths: { ... }` (merged over the generated ones), along with `components`, `servers` and `tags`. The served document and docs page are exact mounts (the path and `path/`; anything under them is still the app's): they never appear in it, `app.use()` middleware (CORS) runs on them, and guards don't. Behind a proxy that adds a prefix, set `docs.specUrl`.
 - The document is built on the first request and cached; `transform(doc)` can edit it first. `app.routeDefinitions()` (from `bunavel`) gives the same compiled-route details (schemas, guards, metadata, kind) to other tools.

@@ -10,9 +10,19 @@ export class RouteRegistry {
   readonly entries: RouteEntry[] = [];
   readonly definitions: RouteDefinition[] = [];
   readonly gateways: CompiledGateway[] = [];
+  /**
+   * The paths controllers' routes hang from, as served (global prefix, version segment,
+   * module path and controller prefix), plus the global prefix itself: an SPA page keeps
+   * the JSON 404 under them.
+   */
+  readonly bases = new Set<string>();
+  /** Each gateway's served path and its path as written (without the global prefix). */
+  readonly gatewayPaths: Array<{ path: string; written: string }> = [];
 
   /** Start clean, so a retry after a failed compile can't duplicate anything. */
   clear(): void {
+    this.bases.clear();
+    this.gatewayPaths.length = 0;
     this.entries.length = 0;
     this.definitions.length = 0;
     this.gateways.length = 0;

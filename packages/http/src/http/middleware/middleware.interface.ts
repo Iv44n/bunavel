@@ -35,12 +35,14 @@ export type MiddlewareItem = Class<Middleware> | Middleware | MiddlewareFunction
  * - a path pattern: `'/cats'`, `'/cats/:id'` (`:x` matches any segment), `'/admin/*'`
  *   (the path itself and everything under it), `'*'` (every route)
  * - a controller class: all of its routes
- * - `{ path, method }`: a pattern limited to one method
+ * - `{ path, method, version }`: a pattern limited to one method and/or one API version
  *
  * Patterns describe request paths, as in Express: `'/files/private/*'` applies to those
  * requests even on a route defined as `'/files/:bucket/:key'` (checked per request there).
+ * A pattern also matches under the global prefix and the URI version segment: `'/cats'`
+ * covers `/api/cats` and `/api/v2/cats` as well as an unprefixed `/cats`.
  */
-export type RouteTarget = string | Class | { path: string; method?: HttpMethod };
+export type RouteTarget = string | Class | { path: string; method?: HttpMethod; version?: string };
 
 /** @internal One apply(...).forRoutes(...) call. */
 export interface MiddlewareGroup {

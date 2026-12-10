@@ -17,10 +17,24 @@ export interface WsBroadcast {
  *   inject(WsServer).of('/chat').to('lobby').emit('notice', { text: 'hi' });
  */
 export class WsNamespace {
+  private resolved: string | undefined;
+
   constructor(
-    readonly path: string,
+    private readonly name: string,
     private readonly host: WsServer,
-  ) {}
+    /** Made before routes compiled: the served path is looked up on first use. */
+    lazy = false,
+  ) {
+    if (!lazy) this.resolved = name;
+  }
+
+  /** The gateway's served path (with the global prefix), also the Bun topic of its clients. */
+  get path(): string {
+    if (this.resolved !== undefined) return this.resolved;
+    const served = this.host._resolve(this.name);
+    if (served !== undefined) this.resolved = served;
+    return served ?? this.name;
+  }
 
   /** @internal The Bun topic of a room of this namespace. */
   topic(room: string): string {

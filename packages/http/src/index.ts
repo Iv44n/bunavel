@@ -28,7 +28,31 @@ export { Context } from './http/context';
 export { REQUEST } from './http/scope';
 export type { RouteInfo, Register, User } from './http/context';
 export { Mount, isMount, type Mountable } from './http/decorators/mount.decorator';
-export { Controller, getControllerPrefix } from './http/decorators/controller.decorator';
+export {
+  Controller,
+  getControllerPrefix,
+  type ControllerOptions,
+} from './http/decorators/controller.decorator';
+export {
+  Version,
+  getControllerVersion,
+  getRouteVersion,
+} from './http/routing/decorators/version.decorator';
+export { VERSION_NEUTRAL } from './http/routing/routing.constants';
+export { RouterModule } from './http/routing/router.module';
+export type { RouteTree } from './http/routing/interfaces/route-tree.interface';
+export type {
+  VersionValue,
+  VersioningOptions,
+  UriVersioningOptions,
+  HeaderVersioningOptions,
+  MediaTypeVersioningOptions,
+  CustomVersioningOptions,
+} from './http/routing/interfaces/versioning-options.interface';
+export type {
+  GlobalPrefixOptions,
+  GlobalPrefixExclude,
+} from './http/routing/interfaces/global-prefix-options.interface';
 export { Sse } from './http/decorators/sse.decorator';
 export { Catch, getCatchTypes } from '@bunavel/core/internal';
 export {

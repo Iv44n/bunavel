@@ -13,8 +13,10 @@ export interface ConfiguresMiddleware {
 }
 
 export interface MiddlewareConfigProxy {
-  /** Skip these routes (path patterns or `{ path, method }`). */
-  exclude(...routes: Array<string | { path: string; method?: HttpMethod }>): MiddlewareConfigProxy;
+  /** Skip these routes (path patterns or `{ path, method, version }`). */
+  exclude(
+    ...routes: Array<string | { path: string; method?: HttpMethod; version?: string }>
+  ): MiddlewareConfigProxy;
   /** Apply to these routes; returns the consumer for the next apply(). */
   forRoutes(...routes: RouteTarget[]): MiddlewareConsumer;
 }
@@ -57,6 +59,11 @@ function checkTarget(target: unknown, where: string): void {
         : undefined;
   if (path === undefined) {
     throw new Error(`${where}(): expected a path, a controller class or { path, method }`);
+  }
+  const version =
+    typeof target === 'object' ? (target as { version?: unknown }).version : undefined;
+  if (version !== undefined && (typeof version !== 'string' || version === '')) {
+    throw new Error(`${where}('${path}'): version must be a version string such as '2'`);
   }
   const segs = segments(path);
   segs.forEach((seg, k) => {

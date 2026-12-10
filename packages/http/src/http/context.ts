@@ -219,6 +219,8 @@ export interface RouteInfo {
   method: string;
   path: string;
   metadata: ReadonlyMap<unknown, unknown>;
+  /** The API version the route answers (app.enableVersioning()); undefined when unversioned or VERSION_NEUTRAL. */
+  version?: string;
   /** Largest body the route reads, in bytes (`maxBodySize`, or derived from `files`). */
   maxBodySize?: number;
 }

@@ -11,7 +11,6 @@ import type { Enhancer } from '../http/interfaces/enhancer.interface';
 import type { ExceptionFilter } from '../http/interfaces/exception-filter.interface';
 import type { Routes } from '../http/router/router';
 import { bindFilter, bindGuard } from '../http/scope';
-import { joinPath } from '../utils/join-path';
 import type { SocketData, WsClient } from '../ws/client';
 import type { WsContext } from '../ws/context/ws-context';
 import { getMessages } from '../ws/decorators/subscribe-message.decorator';
@@ -28,6 +27,8 @@ import type {
   WsStep,
 } from '../ws/pipeline/pipeline.types';
 import type { ApplicationConfig } from './application-config';
+import { joinPath } from '../utils/join-path';
+import type { RoutePaths } from './route-paths';
 import type { RouteRegistry } from './route-registry';
 
 const KIND_NAMES: Record<string, string> = {
@@ -68,11 +69,14 @@ export class GatewayExplorer {
   constructor(
     private readonly config: ApplicationConfig,
     private readonly registry: RouteRegistry,
+    private readonly paths: RoutePaths,
   ) {}
 
   compile(mod: ModuleRef, gatewayClass: Class, routes: Routes, mappers: ErrorMapper[]): void {
     const def = getGateway(gatewayClass)!;
-    const path = joinPath(def.path);
+    // The global prefix applies to the upgrade path (unless excluded); versions don't.
+    const path = this.paths.gatewayPath(def.path);
+    this.registry.gatewayPaths.push({ path, written: joinPath(def.path) });
     const enhancers = getEnhancers(gatewayClass);
     const classDefs = enhancers.filter((e) => e.key === undefined);
     const pick = (defs: EnhancerDef[], kind: EnhancerDef['kind']) =>

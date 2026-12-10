@@ -12,12 +12,13 @@ import type { Enhancer } from '../http/interfaces/enhancer.interface';
 import type { ExceptionFilter } from '../http/interfaces/exception-filter.interface';
 import type { Interceptor } from '../http/interfaces/interceptor.interface';
 import type { Routes } from '../http/router/router';
+import type { VersionedRoutes } from '../http/routing/utils/versioned-routes';
 import { bindFilter, bindGuard, bindInterceptor, isScoped, scopeGetter } from '../http/scope';
 import { routeBodyLimit } from '../http/upload/body-limit';
-import { joinPath } from '../utils/join-path';
 import type { ApplicationConfig } from './application-config';
 import type { FallbackCompiler } from './fallback-compiler';
 import type { MiddlewareResolver } from './middleware-resolver';
+import type { RoutePaths } from './route-paths';
 import type { RouteRegistry } from './route-registry';
 
 /** Compiles a controller's routes with their guards, interceptors, filters and middleware. */
@@ -27,6 +28,9 @@ export class RouterExplorer {
     private readonly registry: RouteRegistry,
     private readonly middleware: MiddlewareResolver,
     private readonly fallback: FallbackCompiler,
+    private readonly paths: RoutePaths,
+    /** Routes under header, media-type or custom versioning, placed once every controller compiled. */
+    private readonly versioned: VersionedRoutes,
   ) {}
 
   compileController(
@@ -35,8 +39,7 @@ export class RouterExplorer {
     routes: Routes,
     mappers: ErrorMapper[],
   ): void {
-    const prefix = getControllerPrefix(controllerClass);
-    if (prefix === undefined)
+    if (getControllerPrefix(controllerClass) === undefined)
       throw new Error(`${controllerClass.name} is listed in controllers but has no @Controller()`);
 
     // A controller that injects anything request-scoped is request-scoped itself: one
@@ -62,6 +65,7 @@ export class RouterExplorer {
     const onUnhandled = this.config.onUnhandled;
     const held = this.config.held;
     const cancelDefault = this.config.cancelOnDisconnect;
+    const byRequest = this.config.versioning !== undefined && this.config.versioning.type !== 'uri';
 
     for (const def of getRoutes(controllerClass)) {
       const method = binding.scoped
@@ -92,18 +96,16 @@ export class RouterExplorer {
       }
 
       const methodDefs = enhancers.filter((e) => e.key === def.key);
-      const path = joinPath(prefix, def.path);
-      const segs = path.split('/');
-      const badStar = segs.findIndex(
-        (seg, k) => seg.includes('*') && !(k === segs.length - 1 && /^\*\w*$/.test(seg)),
+      const where = `${controllerClass.name}.${String(def.key)}`;
+      // One path per URI version (else one), resolved now: Bun routes each as a static path.
+      const targets = this.paths.controllerRoute(
+        mod,
+        controllerClass,
+        def.key,
+        def.method,
+        def.path,
       );
-      if (badStar !== -1) {
-        throw new Error(
-          `${controllerClass.name}.${String(def.key)}: '${path}': a wildcard must be the whole final ` +
-            "segment, '*' (or '*name'). Bun would treat '*.png' or '**' as a plain wildcard matching " +
-            "every path, and never match a '*' mid-path; filter inside the handler instead",
-        );
-      }
+      for (const t of targets) checkWildcards(t.path, where);
       const metadata = new Map([
         ...pick(classDefs, 'metadata'),
         ...pick(methodDefs, 'metadata'),
@@ -124,59 +126,85 @@ export class RouterExplorer {
         ...filtersOf(pick(classDefs, 'filter')),
         ...globalFilters,
       ];
-      // Bun serves HEAD with the GET handler, so a GET route's middleware sees HEAD requests too.
-      const middleware = resolver.resolve({
-        methods: def.method === 'GET' ? ['GET', 'HEAD'] : [def.method],
-        template: path,
-        controller: controllerClass,
-      });
+      const enhancersScoped =
+        guards.some(isScoped) || interceptors.some(isScoped) || filters.some(isScoped);
 
-      const compiled = compileRoute({
-        info: {
+      for (const { path, base, version, versionBase } of targets) {
+        this.registry.bases.add(base);
+        // A wildcard page keeps the JSON 404 under every served version, too (`/v1/nothing`).
+        if (versionBase) this.registry.bases.add(versionBase);
+        // Bun serves HEAD with the GET handler, so a GET route's middleware sees HEAD requests too.
+        const middleware = resolver.resolve({
+          methods: def.method === 'GET' ? ['GET', 'HEAD'] : [def.method],
+          template: path,
           controller: controllerClass,
-          handler: String(def.key),
-          method: def.method,
-          path,
-          metadata,
-          maxBodySize: def.schemas ? routeBodyLimit(def.schemas) : undefined,
-        },
-        handler,
-        schemas: def.schemas,
-        guards,
-        sse: def.sse,
-        interceptors,
-        filters,
-        onUnhandled,
-        instrumentation: this.config.instrumentation,
-        held,
-        cancelOnDisconnect: cancelsOnDisconnect(metadata, cancelDefault),
-        mappers,
-        // A request the selector refuses goes through the normal 404 handling, observed.
-        onMismatch: fallback.observedNotFound,
-        middleware: middleware.plan,
-        scoped:
-          binding.scoped ||
-          middleware.scoped ||
-          guards.some(isScoped) ||
-          interceptors.some(isScoped) ||
-          filters.some(isScoped),
-      });
+          version,
+        });
 
-      const slot = (routes[path] ??= {});
-      if (slot[def.method])
-        throw new Error(
-          `Duplicate route ${def.method} ${path} (in ${controllerClass.name}.${String(def.key)})`,
+        const compiled = compileRoute({
+          info: {
+            controller: controllerClass,
+            handler: String(def.key),
+            method: def.method,
+            path,
+            version,
+            metadata,
+            maxBodySize: def.schemas ? routeBodyLimit(def.schemas) : undefined,
+          },
+          handler,
+          schemas: def.schemas,
+          guards,
+          sse: def.sse,
+          interceptors,
+          filters,
+          onUnhandled,
+          instrumentation: this.config.instrumentation,
+          held,
+          cancelOnDisconnect: cancelsOnDisconnect(metadata, cancelDefault),
+          mappers,
+          // A request the selector refuses goes through the normal 404 handling, observed.
+          onMismatch: fallback.observedNotFound,
+          middleware: middleware.plan,
+          scoped: binding.scoped || middleware.scoped || enhancersScoped,
+        });
+
+        if (byRequest) {
+          this.versioned.add(path, def.method, version, compiled, where, metadata);
+        } else {
+          const slot = (routes[path] ??= {});
+          if (slot[def.method])
+            throw new Error(
+              `Duplicate route ${def.method} ${path}${version === undefined ? '' : ` version '${version}'`} (in ${where})`,
+            );
+          slot[def.method] = compiled;
+        }
+        this.registry.record(
+          { method: def.method, path, controller: controllerClass.name, handler: String(def.key) },
+          {
+            kind: 'controller',
+            controller: controllerClass,
+            schemas: def.schemas,
+            guards,
+            metadata,
+            version,
+          },
         );
-      slot[def.method] = compiled;
-      this.registry.record(
-        {
-          method: def.method,
-          path,
-          controller: controllerClass.name,
-          handler: String(def.key),
-        },
-        { kind: 'controller', controller: controllerClass, schemas: def.schemas, guards, metadata },
-      );
+      }
     }
+  }
+}
+
+/** A wildcard must be the whole final segment, which is how Bun reads one. */
+function checkWildcards(path: string, where: string): void {
+  const segs = path.split('/');
+  const badStar = segs.findIndex(
+    (seg, k) => seg.includes('*') && !(k === segs.length - 1 && /^\*\w*$/.test(seg)),
+  );
+  if (badStar !== -1) {
+    throw new Error(
+      `${where}: '${path}': a wildcard must be the whole final segment, '*' (or '*name'). ` +
+        "Bun would treat '*.png' or '**' as a plain wildcard matching every path, and never " +
+        "match a '*' mid-path; filter inside the handler instead",
+    );
   }
 }

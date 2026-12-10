@@ -8,12 +8,14 @@ import type { Enhancer } from '../http/interfaces/enhancer.interface';
 import type { ExceptionFilter } from '../http/interfaces/exception-filter.interface';
 import type { Interceptor } from '../http/interfaces/interceptor.interface';
 import type { MiddlewareItem } from '../http/middleware/middleware.interface';
+import type { VersioningOptions } from '../http/routing/interfaces/versioning-options.interface';
+import type { GlobalPrefix } from '../http/routing/utils/global-prefix';
 import type { StaticDef } from '../http/static/static.interface';
 import type { MountDef } from './application.types';
 
 /**
  * What the app was configured with before routes compile: global enhancers and middleware,
- * error mappers, mounts, static directories and HTML pages.
+ * error mappers, mounts, static directories, HTML pages, versioning and the global prefix.
  */
 export class ApplicationConfig {
   readonly globalGuards: Enhancer<CanActivate>[] = [];
@@ -29,6 +31,10 @@ export class ApplicationConfig {
   readonly mounts: MountDef[] = [];
   readonly statics: StaticDef[] = [];
   readonly htmlPages: HtmlDef[] = [];
+  /** app.enableVersioning(): undefined leaves routes unversioned (and costs nothing). */
+  versioning: VersioningOptions | undefined;
+  /** app.setGlobalPrefix(), normalized. */
+  globalPrefix: GlobalPrefix | undefined;
   /** The app's observability hooks (set by Application): routes observe requests through it. */
   instrumentation: Instrumentation | undefined;
 

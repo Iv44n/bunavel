@@ -16,6 +16,7 @@ import {
   pathOf,
   requestMatches,
   type RouteShape,
+  versionOf,
 } from '../http/middleware/route-matching';
 import { groupCoverage, headerPassGuard, shapeOf } from '../http/middleware/header-passes';
 import {
@@ -41,6 +42,8 @@ export class MiddlewareResolver {
   private globalOnFiles: MiddlewareFunction[] = [];
   /** The headers app.use() middleware adds to natively served files instead of running. */
   nativeHeaders: Readonly<Record<string, string>> = {};
+  /** A path target and its forms under the global prefix and URI versions (see RoutePaths). */
+  variants: (target: RouteTarget, module: Class) => RouteTarget[] = (t) => [t];
 
   constructor(
     private readonly container: Container,
@@ -103,8 +106,23 @@ export class MiddlewareResolver {
             );
           }
         }
+        // Path patterns also cover the global prefix, URI versions and this module's
+        // RouterModule path (see targetVariants). Each expanded include remembers which
+        // written target it came from, by position, for the no-match warning.
+        const include: RouteTarget[] = [];
+        const includeSource: number[] = [];
+        g.include.forEach((t, k) => {
+          for (const v of this.variants(t, mod.type)) {
+            include.push(v);
+            includeSource.push(k);
+          }
+        });
         groups.push({
-          ...g,
+          items: g.items,
+          include,
+          exclude: g.exclude.flatMap((t) => this.variants(t, mod.type)),
+          written: g.include,
+          includeSource,
           fns: g.items.map((m) => toMiddlewareFunction(m, mod)),
           module: mod.name,
           hits: new Set(),
@@ -185,9 +203,17 @@ export class MiddlewareResolver {
         g.include.some(
           (t) =>
             typeof t !== 'function' &&
+            // A version-limited target never covers a request without a route (no version).
+            versionOf(t) === undefined &&
             (all || !isCatchAll(pathOf(t))) &&
             requestMatches(t, method, path, 'include'),
-        ) && !g.exclude.some((t) => requestMatches(t, method, path, 'exclude')),
+        ) &&
+        !g.exclude.some(
+          (t) =>
+            typeof t !== 'function' &&
+            versionOf(t) === undefined &&
+            requestMatches(t, method, path, 'exclude'),
+        ),
     );
   }
 

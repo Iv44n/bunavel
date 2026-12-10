@@ -16,6 +16,32 @@ export class WsServer {
   private paths: readonly string[] = [];
   private adapter: WsAdapter | undefined;
   private relaying = false;
+  /** Every gateway's served path, once routes have compiled. */
+  private served: ReadonlySet<string> | undefined;
+  /** A gateway's path as written (without the global prefix) → its served path. */
+  private readonly aliases = new Map<string, string>();
+
+  /** @internal Set when routes compile: each gateway's served path and its path as written. */
+  setGateways(gateways: ReadonlyArray<{ path: string; written: string }>): void {
+    this.served = new Set(gateways.map((g) => g.path));
+    this.aliases.clear();
+    this.namespaces.clear();
+    for (const g of gateways) if (!this.served.has(g.written)) this.aliases.set(g.written, g.path);
+  }
+
+  /**
+   * @internal The served path a name stands for: itself, or the gateway written as it.
+   * undefined before routes compile; throws for a name no gateway answers to after.
+   */
+  _resolve(name: string, asked = name): string | undefined {
+    if (!this.served) return undefined;
+    if (this.served.has(name)) return name;
+    const alias = this.aliases.get(name);
+    if (alias) return alias;
+    throw new Error(
+      `WsServer.of('${asked}'): no gateway serves ${name} (gateways: ${[...this.served].join(', ') || 'none'})`,
+    );
+  }
 
   /** @internal set by the application on listen() */
   attach(server: Server<unknown> | undefined, paths: readonly string[] = []): void {
@@ -52,19 +78,20 @@ export class WsServer {
 
   /**
    * One gateway's clients and rooms, by its path (`'/chat'`; `'chat'` and `'/chat/'` name it
-   * too). Once listening, a path no gateway serves throws.
+   * too). With a global prefix, the path as written on the gateway (`'/live'`) and the served
+   * one (`'/api/live'`) both work. Before routes compile the namespace resolves its path on
+   * first use; after, a path no gateway serves throws.
    */
   of(path: string): WsNamespace {
     const normal = joinPath(path);
     const known = this.namespaces.get(normal);
     if (known) return known;
-    const ns = new WsNamespace(normal, this);
+    const served = this._resolve(normal, path);
+    if (served === undefined) return new WsNamespace(normal, this, true);
+    const ns = this.namespaces.get(served) ?? new WsNamespace(served, this);
     // Only the gateways' own namespaces are kept: an unknown path would stay cached forever.
-    if (this.paths.includes(normal)) this.namespaces.set(normal, ns);
-    else if (this.server)
-      throw new Error(
-        `WsServer.of('${path}'): no gateway serves ${normal} (gateways: ${this.paths.join(', ') || 'none'})`,
-      );
+    this.namespaces.set(normal, ns);
+    this.namespaces.set(served, ns);
     return ns;
   }
 

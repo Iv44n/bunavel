@@ -25,6 +25,11 @@ export function pathOf(target: string | { path: string }): string {
   return typeof target === 'string' ? target : target.path;
 }
 
+/** The version a `{ path, version }` target is limited to. */
+export function versionOf(target: string | { path: string; version?: string }): string | undefined {
+  return typeof target === 'string' ? undefined : target.version;
+}
+
 /** '*' (or '/*', '{*x}', ...): matches every path. */
 export function isCatchAll(pattern: string): boolean {
   const segs = segments(pattern);
@@ -81,6 +86,8 @@ export interface RouteShape {
   /** Route definition ('/cats/:id', '/up/*'), or undefined when any path can arrive (404). */
   template: string | undefined;
   controller: Function | undefined;
+  /** The API version a controller route answers (undefined: unversioned, neutral, or not a controller route). */
+  version?: string;
 }
 
 /**
@@ -91,6 +98,9 @@ export interface RouteShape {
  */
 export function decide(target: RouteTarget, route: RouteShape): Decision {
   if (typeof target === 'function') return route.controller === target ? 'always' : 'never';
+  // A version-limited target applies to routes of that version only.
+  const version = versionOf(target);
+  if (version !== undefined && version !== route.version) return 'never';
   const methods = route.methods.filter((m) => methodMatches(target, m));
   if (methods.length === 0) return 'never';
   const byMethod: Decision = methods.length === route.methods.length ? 'always' : 'maybe';
