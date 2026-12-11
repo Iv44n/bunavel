@@ -3079,7 +3079,7 @@ expect(logs.find('GET /users/7 200')?.fields.route).toBe('/users/:id');
 const { logger, logs: unit } = createTestLogger(); // a logger of its own, for unit tests
 ```
 
-`bun bench/logger.ts` compares JSON throughput to /dev/null (`PINO=/path/to/pino` adds pino). On an Apple M2 Max with Bun 1.4.5: about 2.8M lines/s with redaction on and 3.4M with it off (2.5M with child bindings, 2M with a nested object field), against 0.9M for pino 10.4 and 4.9M for a bare `JSON.stringify` into a FileSink; a disabled call costs no more than allocating its fields object (about 3 to 4 ns, as pino's no-op methods). Short messages and string values remember their redaction, and a logger's bindings are written as JSON prepared once. For what a request pays with access logs on, see [Tracing](#tracing)'s overhead table.
+`bun bench/logger.ts` compares JSON throughput to /dev/null (`PINO=/path/to/pino` adds pino). On an Apple M2 Max with Bun 1.4.5 (medians of three runs in `bench/all.ts`): about 2.0M lines/s with redaction on and 2.6M with it off (1.9M with child bindings, 1.6M with a nested object field), against 0.76M for pino 10.4 and 4.1M for a bare `JSON.stringify` into a FileSink. A disabled call costs about 2 ns more than allocating its fields object (6.8 ns against 4.9 ns); pino's no-op methods cost 4.2 ns. Short messages and string values remember their redaction, and a logger's bindings are written as JSON prepared once. For what a request pays with access logs on, see [Tracing](#tracing)'s overhead table.
 
 ## Tracing
 
@@ -3352,7 +3352,15 @@ bun run lint        # oxlint (CI denies warnings)
 bun run fmt         # oxfmt; CI runs bun run fmt:check
 bun run dev         # examples/basic
 bun install && cd bench && bun install && bun run.ts   # raw Bun / bunavel / elysia / hono / nest (node, fastify, express)
+SUITE=features bun run.ts                              # HTTP features: compression, CORS, security headers, CSRF, signed cookies, sessions, versions, prefix, idempotency, SSE, uploads, access logs, tracing, everything on
+bun graphql.ts && bun ws.ts                            # GraphQL (Yoga, Apollo, Mercurius) and WebSocket echo
+caffeinate -i bun all.ts                               # every phase above, plus logger and microservices (brokers in Docker), unattended
+bun report.ts results-features.json                    # a results file as a Markdown table
 ```
+
+## Benchmarks
+
+`bench/all.ts` waits for an idle machine before each phase (1-minute load under 2), checks that other processes use less than one core before every server process, and measures again when the machine slept during a run. Within each group of scenarios it measures every server in turn, each in a fresh process, and each pass starts with a different server, so a slowdown partway through a run lands on all of them about equally rather than on whichever ran last. The original seven routes form one group: a server runs all seven before the next server starts. Results go to `bench/results*.json` and logs to `bench/logs/`.
 
 The bench uses `oha` if it's on PATH, and falls back to a built-in Bun client otherwise. Each server is a single process (Bun, or Node for the `@node` rows), which is single-threaded. At around 100k req/s the server's core is saturated and `oha` is not. Runs vary by about ±10%, so read small differences as ties.
 
@@ -3363,25 +3371,126 @@ Every server must give the same response (status, body, and the scenario's heade
 - **`/limited`**: request ids plus a rate limit of 10⁹ per minute, so no request gets a 429. bunavel uses `requestId()` and `ThrottlerGuard`, Nest uses `@nestjs/throttler` with a hand-written id middleware, Hono uses `hono/request-id` and `hono-rate-limiter`, and Elysia uses `elysia-rate-limit` with an `onRequest` id.
 - **`/scoped`**: a controller injecting a `Scope.REQUEST` provider that reads a header. This one runs on bunavel and Nest only, since the others have no DI container.
 
-Thousands of req/s on an Apple M2 Max (12 cores, 32 GB), macOS 26.5, Bun 1.4.5, Node 24.22, oha 1.17. Settings were the defaults: 5 s per scenario after a 1 s warm-up (`SECONDS=5`), with 128 connections (`CLIENTS=4` × `CONNS=32`). `RUNS=n` repeats the whole matrix, writes the median req/s per row, and lists cells whose runs differ by more than 10%. The table is the median of three full runs (`RUNS=3`); no cell's runs differed by more than 10%:
+Thousands of req/s on an Apple M2 Max (12 cores, 32 GB), macOS 26.5, Bun 1.4.5, Node 24.22, oha 1.17, run with `bench/all.ts` on 11 December 2026 (`@nestjs/core` 12.6, Fastify 5.12, Express 5.3, Hono 4.13, Elysia 1.4). Settings were the defaults: 5 s per scenario after a 1 s warm-up (`SECONDS=5`), with 128 connections (`CLIENTS=4` × `CONNS=32`). `RUNS=n` repeats the whole matrix, writes the median req/s per row, and lists cells whose runs differ by more than 10%. Each table is the median of three full runs (`RUNS=3`). In this one, 30 of 117 cells had runs more than 10% apart. Almost all of them are on the first seven routes: raw `Bun.serve` and bunavel were slower in the first pass than in the other two, and Elysia was faster in the third. The median is the middle run, so a single outlying pass doesn't move it.
 
 | Scenario                       | raw | bunavel | elysia | hono | nest node @bun | nest node @node | nest fastify @bun | nest fastify @node | nest express @bun | nest express @node |
 | ------------------------------ | --: | ------: | -----: | ---: | -------------: | --------------: | ----------------: | -----------------: | ----------------: | -----------------: |
-| GET /health (text)             | 105 |     104 |    105 |   98 |             66 |              63 |                62 |                 60 |                54 |                 41 |
-| GET /users/:id (json)          |  99 |      99 |     98 |   89 |             64 |              59 |                60 |                 56 |                50 |                 37 |
-| POST /users (zod)              |  77 |      72 |     71 |   71 |             52 |              46 |                48 |                 44 |                38 |                 30 |
-| GET /me (guard+intercept)      |  88 |      84 |     82 |   77 |             53 |              48 |                51 |                 49 |                43 |                 34 |
-| GET /projects/:id (policy)     |  88 |      82 |     80 |   73 |             53 |              48 |                49 |                 48 |                41 |                 32 |
-| POST /orders (full stack)      |  66 |      60 |     59 |   60 |             43 |              37 |                40 |                 38 |                33 |                 26 |
-| GET /boom (filter → 422)       |  92 |      89 |     88 |   83 |             56 |              44 |                52 |                 44 |                42 |                 30 |
-| GET /mw (2 middleware)         |  95 |      92 |     91 |   82 |             62 |              54 |                55 |                 50 |                48 |                 36 |
-| GET static 1 KB                |  28 |      35 |     28 |   16 |             30 |              23 |                24 |                 18 |                29 |                 21 |
-| GET static 100 KB              |  20 |      22 |     20 |   12 |             14 |              14 |                12 |                 12 |                14 |                 13 |
-| GET /limited (req-id+throttle) |  77 |      72 |     67 |   65 |           4.6¹ |            5.7¹ |              4.6¹ |               5.7¹ |              4.6¹ |               5.6¹ |
-| GET /scoped (Scope.REQUEST)    |   – |      86 |      – |    – |             39 |              31 |                37 |                 31 |                33 |                 24 |
+| GET /health (text)             | 120 |     117 |    120 |  116 |             75 |              72 |                70 |                 68 |                61 |                 48 |
+| GET /users/:id (json)          | 114 |     110 |    112 |  114 |             73 |              67 |                67 |                 63 |                57 |                 42 |
+| POST /users (zod)              |  85 |      80 |     80 |   93 |             59 |              53 |                55 |                 51 |                45 |                 35 |
+| GET /me (guard+intercept)      | 100 |      93 |     92 |  101 |             60 |              56 |                57 |                 55 |                48 |                 38 |
+| GET /projects/:id (policy)     |  99 |      91 |     89 |   97 |             63 |              55 |                56 |                 54 |                48 |                 37 |
+| POST /orders (full stack)      |  74 |      68 |     68 |   79 |             52 |              43 |                47 |                 44 |                38 |                 30 |
+| GET /boom (filter → 422)       | 105 |      99 |    100 |  107 |             68 |              51 |                62 |                 51 |                48 |                 36 |
+| GET /mw (2 middleware)         | 110 |     104 |    102 |   91 |             71 |              62 |                63 |                 58 |                53 |                 41 |
+| GET static 1 KB                |  31 |      39 |     31 |   19 |             31 |              27 |                27 |                 21 |                31 |                 24 |
+| GET static 100 KB              |  23 |      25 |     23 |   15 |             15 |              15 |                13 |                 13 |                15 |                 15 |
+| GET /limited (req-id+throttle) |  86 |      79 |     75 |   73 |           5.0¹ |            6.2¹ |              5.0¹ |               6.3¹ |              5.0¹ |               6.1¹ |
+| GET /scoped (Scope.REQUEST)    |   – |      96 |      – |    – |             46 |              37 |                44 |                 37 |                39 |                 28 |
 
 ¹ `@nestjs/throttler` 6.8 keeps one timestamp per hit and filters the whole list on every request. Within the 60 s window no hit expires, so each request costs more than the last: in consecutive 2 s slices it fell from 9.2k to 4.5k, 3.5k and 3.0k req/s. These cells are averages over the 5 s run that follows a 1 s warm-up (which already fills the list), so with a longer `SECONDS` they come out lower, and the gap to the other servers depends on it. Every request comes from one IP into one key, which is this store's worst case, not the typical cost of a rate limit in Nest.
 
-On routing, guards, validation and middleware, bunavel is within about 10% of hand-written `Bun.serve`, level with or slightly ahead of Elysia, and ahead of Hono except on `POST /users` and `/orders`, where they tie (it leads by 10% on `/me`, 12% on `/projects/:id` and 11% on `/users/:id`). Against Nest it is 1.4 to 3.0 times faster, depending on the adapter and route. Middleware compiled into the route costs nothing measurable. The `Scope.REQUEST` route, which builds its instances on every request, runs at 86k req/s. That is close to bunavel's own singleton routes (99k on `/users/:id`, 84k on `/me`) and 2.2 to 3.6 times Nest's request scope.
+On routing, guards, validation and middleware, bunavel is within 9% of hand-written `Bun.serve` (0.92× to 0.97×) and level with Elysia (0.97× to 1.03×). Hono is faster on most of these routes. bunavel serves 0.86× Hono's rate on `POST /users`, 0.87× on `/orders`, 0.92× to 0.94× on `/me`, `/projects/:id` and `/boom`, and 0.96× on `/users/:id`. It is level on `/health` (1.01×) and ahead on `/mw` (1.14×). On `POST /users` and `/orders` Hono is also ahead of the raw server (93k against 85k, 79k against 74k). Against Nest, bunavel is 1.3 to 2.7 times faster, depending on the adapter and route, and 1.56 to 1.93 times faster than Nest on Fastify under Node. Middleware compiled into the route costs nothing measurable. The `Scope.REQUEST` route, which builds its instances on every request, runs at 96k req/s. That is level with bunavel's own singleton routes (110k on `/users/:id`, 93k on `/me`) and 2.1 to 3.5 times Nest's request scope.
 
-Static files are served by Bun itself (`useStaticAssets()`'s default `native: true`): 35k req/s for 1 KB and 22k for 100 KB, ahead of raw `Bun.file()` (28k and 20k), Elysia (28k and 20k) and Hono (16k and 12k). An app with global middleware gets the same speed by opting a directory out of middleware with `{ middleware: false }`, and a root directory next to module middleware on `/api/*` (a single-page app with API auth) is served natively without any option; in interleaved runs both came within 3% of the plain native numbers. Otherwise, and with `native: false`, files come from the JavaScript handler, which checks each cached file with a `stat()` so that a deleted file is a 404. It runs about 5% behind Elysia (25.9k and 18.7k against 27.1k and 19.6k in an interleaved run), because Elysia caches each file's stat for good and doesn't see changes on disk. That `stat()` stays: skipping it while the watcher is quiet would bring back 500s for files deleted during a deploy, before the event arrives. Native serving and `{ middleware: false }` are the fast paths, and the JavaScript handler stays exact. On `/limited`, bunavel's request id and in-memory throttler run at 72k req/s, against 77k for raw, 67k for Elysia and 65k for Hono.
+Static files are served by Bun itself (`useStaticAssets()`'s default `native: true`): 39k req/s for 1 KB and 25k for 100 KB. That is ahead of raw `Bun.file()` and Elysia (31k and 23k each) and Hono (19k and 15k). An app with global middleware gets the same speed by opting a directory out of middleware with `{ middleware: false }`. A root directory next to module middleware on `/api/*` (a single-page app with API auth) is served natively without any option. In interleaved runs both came within 3% of the plain native numbers.
+
+Otherwise, and with `native: false`, files come from the JavaScript handler, which checks each cached file with a `stat()` so that a deleted file is a 404. It runs about 5% behind Elysia (25.9k and 18.7k against 27.1k and 19.6k in an interleaved run), because Elysia caches each file's stat for good and doesn't see changes on disk. That `stat()` stays: skipping it while the watcher is quiet would bring back 500s for files deleted during a deploy, before the event arrives. Native serving and `{ middleware: false }` are the fast paths, and the JavaScript handler stays exact.
+
+On `/limited`, bunavel's request id and in-memory throttler run at 79k req/s, against 86k for raw, 75k for Elysia and 73k for Hono.
+
+### HTTP features
+
+`SUITE=features bun run.ts`: each scenario turns on one feature in a fresh server process, with the framework's first-party or official module for it. A server with no such module gets `n/a` rather than a hand-written stand-in:
+
+- Elysia has no official compression plugin, and `elysia-compress` caches each compressed body, so a fixed body would never be compressed again.
+- Hono's `hono/compress` has gzip and deflate only, and `hono/csrf` checks the origin, not a token.
+
+The `@bun` Nest rows have no tracing cells, because OpenTelemetry's auto-instrumentation makes no spans under Bun. Same machine, date and settings as above. 3 of 147 cells had runs more than 10% apart.
+
+| Scenario                           | bunavel | elysia | hono | nest node @bun | nest node @node | nest fastify @bun | nest fastify @node | nest express @bun | nest express @node |
+| ---------------------------------- | ------: | -----: | ---: | -------------: | --------------: | ----------------: | -----------------: | ----------------: | -----------------: |
+| GET 10 KB JSON (gzip)              |      27 |    n/a |   17 |             22 |              16 |                16 |                 12 |                18 |                 14 |
+| GET 10 KB JSON (br)                |      27 |    n/a |  n/a |             25 |              19 |                17 |                 14 |                20 |                 16 |
+| OPTIONS /cors (preflight)          |      80 |     77 |   81 |             72 |              63 |                67 |                 63 |                68 |                 55 |
+| GET /cors (simple, Origin)         |     109 |     83 |   75 |             66 |              59 |                60 |                 55 |                54 |                 41 |
+| GET /users/:id (security headers)  |      84 |     67 |   80 |             62 |              54 |                51 |                 45 |                49 |                 38 |
+| POST /csrf (valid token)           |      70 |    n/a |  n/a |             54 |              45 |                52 |                 46 |                41 |                 30 |
+| GET /signed (read + set)           |      79 |     40 |   39 |             56 |              44 |                54 |                 46 |                46 |                 31 |
+| GET /session (read)                |      72 |    n/a |  n/a |             41 |              32 |                45 |                 39 |                35 |                 26 |
+| POST /session (write)              |      67 |    n/a |  n/a |             41 |              33 |                44 |                 37 |                34 |                 26 |
+| GET /v2/users/:id (URI version)    |     110 |    n/a |  n/a |             72 |              67 |                68 |                 64 |                58 |                 44 |
+| GET /users/:id (header version)    |     101 |    n/a |  n/a |             70 |              66 |                67 |                 63 |                54 |                 42 |
+| GET /api/users/:id (global prefix) |     110 |    107 |  100 |             72 |              67 |                68 |                 63 |                57 |                 44 |
+| POST /payments (no key)¹           |      79 |    n/a |  n/a |             55 |              50 |                52 |                 47 |                43 |                 33 |
+| POST /payments (fresh key)¹        |      29 |    n/a |  n/a |             33 |              28 |                31 |                 27 |                27 |                 22 |
+| GET /sse (10 events)               |      51 |     60 |   45 |             31 |              12 |                30 |                 12 |                29 |                 11 |
+| POST /upload (multipart 100 KB)    |      33 |     27 |   25 |            9.1 |             8.7 |                18 |                 14 |               8.7 |                7.8 |
+| GET /users/:id (access log)        |      94 |     73 |   78 |             52 |              46 |                48 |                 42 |                41 |                 31 |
+| GET /users/:id (tracing)           |      92 |     39 |   69 |            n/a |              43 |               n/a |                 28 |               n/a |                 21 |
+| GET 10 KB JSON (everything on)     |      23 |    n/a |   13 |            n/a |              10 |               n/a |                6.1 |               n/a |                7.3 |
+
+¹ Measured with the built-in client rather than oha, since every request needs a new `Idempotency-Key`; a fresh key claims the key, clones and hashes the body, and stores the response, with the memory store. The same key sent twice must come back as a replay before the row is timed.
+
+bunavel leads every row but three:
+
+- Elysia streams the 10 SSE events faster (60k against 51k).
+- Hono ties on CORS preflights (81k against 80k).
+- With a fresh idempotency key, where the store's work dominates, every server lands between 22k and 33k. bunavel is at 29k, behind Nest's node adapter on Bun (33k) and on Fastify under Bun (31k).
+
+Against Nest on Fastify under Node, bunavel is:
+
+- 1.3 times faster on CORS preflights;
+- 1.5 to 2.4 times faster on the other single features, uploads at the top;
+- 3.3 times faster with tracing and 4.3 times faster on SSE;
+- level with a fresh idempotency key (1.07×);
+- 3.8 times faster with everything on: compression, CORS, security headers, request ids, access logs and tracing together (23k against 6.1k).
+
+With every request traced (`alwaysOn` sampler, an in-process exporter), bunavel serves 92k req/s. On OpenTelemetry's SDK, Hono serves 69k, Elysia 39k and Nest on Fastify under Node 28k.
+
+### GraphQL
+
+`bun graphql.ts` runs `{ hello }` and a query with a nested field resolver, POSTed as JSON.
+
+- bunavel ran graphql-js 17.1, the only version its package resolved in the bench. On graphql-js 16 it serves about 15 to 20% more (see [graphql-js 16 or 17](#graphql)).
+- Hono and Elysia ran GraphQL Yoga 6.2. Elysia mounts Yoga directly, because the official `@elysiajs/graphql-yoga` plugin pins Yoga 3.
+- Nest ran `@nestjs/graphql` 14.2 code-first, with Apollo Server 5.5 or Mercurius 16.14.
+
+Every server other than bunavel was on graphql-js 16.15. The results file records the versions each server loaded (`serverVersions`). Same machine, date and settings as above. No cell's runs differed by more than 10%.
+
+| Scenario                      | bunavel | elysia (yoga) | hono (yoga) | nest apollo-express @bun | nest apollo-express @node | nest apollo-fastify @bun | nest apollo-fastify @node | nest mercurius @bun | nest mercurius @node |
+| ----------------------------- | ------: | ------------: | ----------: | -----------------------: | ------------------------: | -----------------------: | ------------------------: | ------------------: | -------------------: |
+| query { hello }               |      63 |            27 |          26 |                       26 |                        23 |                       35 |                        28 |                  54 |                   43 |
+| query user { posts } (nested) |      54 |            26 |          25 |                       22 |                        20 |                       28 |                        23 |                  44 |                   33 |
+
+bunavel serves 63k and 54k req/s. That is 1.17 to 1.23 times Mercurius on Bun (54k and 44k), 2.1 to 2.5 times Yoga on Elysia and Hono, and 2.2 to 2.4 times Apollo on Fastify under Node.
+
+### WebSockets
+
+`bun ws.ts` runs an echo: each connection sends a message, waits for its reply, then sends the next. The table counts round trips a second, in thousands, with 4 client processes of 16 connections each, then with a single connection. bunavel, Elysia and Hono all sit on Bun's own WebSocket server. Nest uses its `ws` and socket.io adapters. Same machine, date and settings as above. No cell's runs differed by more than 10%.
+
+| Scenario             | bunavel | elysia | hono | nest ws @bun | nest ws @node | nest socket.io @bun | nest socket.io @node |
+| -------------------- | ------: | -----: | ---: | -----------: | ------------: | ------------------: | -------------------: |
+| echo, 64 connections |     137 |    136 |  144 |          105 |            76 |                  84 |                   65 |
+| echo, 1 connection   |      47 |     45 |   44 |           38 |            32 |                  29 |                   26 |
+
+With 64 connections, Bun's server is the limit, and the three are within the ±10% noise of each other: Hono at 144k round trips a second, bunavel at 137k (0.96×) and Elysia at 136k. bunavel is 1.8 times Nest's `ws` adapter under Node (76k) and 2.1 times socket.io under Node (65k). On one connection they are level too: bunavel at 47k, Elysia at 45k and Hono at 44k.
+
+### Microservices
+
+`bun microservices.ts` and `bun microservices-nest.ts` measure request–reply with a 71-byte payload. Client and server run in one process. The brokers come from `bun brokers.ts up`: Redis 8, NATS 2, RabbitMQ 4, Mosquitto 2 and Kafka 4.3 in Docker Desktop. Each cell is the median of three 3 s rounds, after one warm-up round that is discarded. bunavel ran its own wire. Nest ran its `@nestjs/microservices` server and client, under Node and under Bun. bunavel's two wires, and Redis pub/sub against streams, alternate round by round. 7 of 52 cells had rounds more than 10% apart, six of them bunavel's. In the pub/sub-against-streams pair, the first counted round was 11 to 15% slower for both. Thousands of requests a second:
+
+| Transport        | bunavel, 1 in flight | Nest @node, 1 | Nest @bun, 1 | bunavel, 64 in flight | Nest @node, 64 | Nest @bun, 64 |
+| ---------------- | -------------------: | ------------: | -----------: | --------------------: | -------------: | ------------: |
+| TCP              |                 33.8 |          29.6 |         38.7 |                   307 |            136 |           111 |
+| NATS             |                  6.1 |           5.4 |          5.6 |                   100 |             57 |            62 |
+| Redis (pub/sub)  |                  4.9 |           3.6 |          3.9 |                    60 |             49 |            55 |
+| Redis (streams)¹ |                  4.4 |             – |            – |                    53 |              – |             – |
+| MQTT             |                  7.0 |           3.6 |          3.8 |                    99 |             74 |            96 |
+| RabbitMQ         |                  3.9 |           3.7 |          3.8 |                    48 |             48 |            43 |
+| Kafka            |                  2.2 |           2.3 |          2.2 |                  11.1 |           11.9 |          10.6 |
+
+¹ Measured in its own pair, alternating with pub/sub, where pub/sub served 5.7k and 66k; the pub/sub row above comes from the pair of bunavel's two wires.
+
+At 64 in flight, bunavel is ahead of Nest under Node on TCP (2.3 times), NATS (1.8 times), MQTT (1.3 times) and Redis (1.2 times). It ties on RabbitMQ. On Kafka, Nest's `kafkajs` client under Node serves 7% more (11.9k against 11.1k). Nest under Bun is level with bunavel on MQTT (96k against 99k) and slower on the rest. With one request in flight, Nest under Bun is ahead on TCP (38.7k against 33.8k), and bunavel is about 1.9 times Nest on MQTT.
+
+With `wire: 'nest'`, bunavel's numbers come within 5% of its own wire on every transport. Redis streams, alternating with pub/sub, serve about 0.8 times pub/sub's rate (53k against 66k at 64 in flight, 4.4k against 5.7k at 1). Docker Desktop's port forwarder on macOS can cost up to half the rate at some message sizes, so the broker rows compare the frameworks on one machine, not the brokers' own limits.
