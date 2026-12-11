@@ -31,6 +31,7 @@ const body = () => `${BOM}${JSON.stringify({ pattern: P('seen'), data: 7 })}`;
 const send: Record<Name, (port: number) => Promise<void>> = {
   TCP: async (port) => {
     const socket = await Bun.connect({ hostname: '127.0.0.1', port, socket: { data() {} } });
+
     // The mark first on the connection, then a frame.
     socket.write(`${BOM}${encodeFrame({ pattern: P('seen'), data: 7 })}`);
     await Bun.sleep(200);
@@ -38,11 +39,13 @@ const send: Record<Name, (port: number) => Promise<void>> = {
   },
   REDIS: async () => {
     const client = new RedisClient(REDIS_URL);
+
     await client.publish(P('seen'), body());
     client.close();
   },
   NATS: async () => {
     const nc = await natsConnect({ servers: NATS_URL });
+
     nc.publish(P('seen'), new TextEncoder().encode(body()));
     await nc.flush();
     await nc.close();
@@ -50,12 +53,14 @@ const send: Record<Name, (port: number) => Promise<void>> = {
   RMQ: async () => {
     const connection = await amqp.connect(RMQ_URL!);
     const channel = await connection.createChannel();
+
     channel.sendToQueue(transportOptions('RMQ', 0).queue as string, Buffer.from(body()));
     await channel.close();
     await connection.close();
   },
   MQTT: async () => {
     const client = await mqtt.connectAsync(MQTT_URL!);
+
     await client.publishAsync(P('seen'), Buffer.from(body()));
     await client.endAsync();
   },
@@ -83,6 +88,7 @@ describe("a byte order mark on the 'nest' wire", () => {
   for (const name of Object.keys(send) as Name[])
     test.skipIf(!enabled[name])(name, async () => {
       const app = await start(name, { wire: 'nest' });
+
       events.length = 0;
       await send[name](app.port ?? 0);
       await Bun.sleep(300);

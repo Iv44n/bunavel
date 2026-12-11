@@ -18,6 +18,7 @@ import { markRmq, replyMarkOf, rmqReading } from './rmq-marker';
 import { readEnvelope } from '../../wire/wire-marker';
 
 const NEST: Readable = { kind: 'nest', codec: jsonCodec };
+
 import type { AmqpChannel, AmqpMessage, PublishOptions } from './rmq-package';
 import { assertPublishOptions, RmqOptionTypeError } from './rmq-publish-options';
 import { unwrapRecord } from './rmq-record';
@@ -78,48 +79,68 @@ export class RmqDeliveryHandler {
     // answer "shutting down"; with noAck the broker has dropped it already, so dispatch.
     if (!this.noAck && this.draining()) {
       this.settlements.settle(channel, message, { requeue: true });
+
       return;
     }
+
     const { content, properties, fields } = message;
+
     if (content.length > maxMessageSizeOf(this.options))
       return this.skipOversized(message, channel);
+
     const found = rmqReading(this.wire, properties);
+
     if (found.kind === 'refused') return this.refuse(message, channel, found.reason);
+
     let raw: unknown;
+
     try {
       raw = decodeOrText(found.codec, content);
     } catch {
       this.logger.warn(`RMQ: dropped a message that is not ${codecLabel(found.codec)}`);
+
       if (!this.noAck) this.nack(message, channel);
+
       return;
     }
+
     const reading = readEnvelope(this.wire, found, raw);
     const wirePattern = (raw as { pattern?: unknown } | null)?.pattern;
     const pattern = typeof wirePattern === 'string' ? wirePattern : JSON.stringify(wirePattern);
     // As the server routes it (a string with a handler of its own, '1e3', is that route).
     const direct = resolveRoute(wirePattern, (r) => this.exact.has(r));
     let route = direct;
+
     if (!this.exact.has(route)) route = this.wildcards.match(route) ?? route;
+
     const known = this.exact.has(route);
+
     if (!this.isPatternOfRoutingKey(known ? route : undefined, fields)) {
       this.logger.warn(
         `RMQ: message dropped: its pattern does not name the handler of its routing key "${fields.routingKey}"`,
       );
+
       if (!this.noAck) this.nack(message, channel);
+
       return;
     }
+
     const isEvent =
       typeof raw !== 'object' || raw === null || (raw as { id?: unknown }).id === undefined;
+
     if (!known && !this.noAck && typeof raw === 'object' && raw !== null && 'pattern' in raw) {
       this.logger.warn(isEvent ? rmqNoEventHandler(pattern) : rmqNoMessageHandler(pattern));
       this.nack(message, channel);
+
       // A request is still answered (NO_MESSAGE_HANDLER), by the dispatcher.
       if (isEvent) return;
     }
+
     const packet = known && route !== direct ? { ...(raw as object), pattern: route } : raw;
     const { replyTo, correlationId } = properties;
     const reply = (out: WritePacket) => this.reply(out, replyTo, correlationId, reading);
     const context = () => new RmqContext([message, channel, pattern], this.settlements, this.noAck);
+
     this.dispatcher.dispatch(
       packet,
       context,
@@ -132,7 +153,9 @@ export class RmqDeliveryHandler {
 
   private settler(message: AmqpMessage, channel: AmqpChannel): SettleFn | undefined {
     if (this.noAck) return undefined;
+
     const nackInternal = this.options.nackOnInternalError === true;
+
     return ({ handled, internalError, rejected }) => {
       // Dropped or refused by the dispatcher: requeued if the server is draining (another
       // consumer takes it), else dead-lettered, so it doesn't hold a prefetch slot forever.
@@ -155,13 +178,16 @@ export class RmqDeliveryHandler {
     reading: Readable = NEST,
   ): Promise<unknown> | void {
     if (typeof replyTo !== 'string' || replyTo === '') return;
+
     // Both come from the request: amqplib can't encode a longer one.
     if (isTooLong(replyTo) || isTooLong(correlationId)) {
       this.logger.error(
         'RMQ: dropped a reply whose "replyTo" or "correlationId" is longer than 255 bytes',
       );
+
       return;
     }
+
     const { packet, options } = unwrapRecord(out, 'response');
     // Serialized synchronously: a reply JSON can't hold throws before anything is sent.
     const content = toBuffer(serializeReply(packet, reading.codec));
@@ -170,14 +196,17 @@ export class RmqDeliveryHandler {
       { ...options, correlationId: correlationId as string | undefined },
       marked,
     );
+
     try {
       assertPublishOptions(publishOptions, undefined);
     } catch (error) {
       // An RmqRecord option amqplib can't encode: answered with an internal error instead.
       throw new ReplySerializationError(error);
     }
+
     return this.publish(replyTo, content, publishOptions).catch((error: unknown) => {
       if (error instanceof RmqOptionTypeError) throw new ReplySerializationError(error);
+
       throw this.draining() ? new ReplyClosedError() : error;
     });
   }
@@ -188,27 +217,34 @@ export class RmqDeliveryHandler {
    */
   private refuse(message: AmqpMessage, channel: AmqpChannel, reason: string): void {
     this.logger.warn(`${reason}: dropped a message`);
+
     if (!this.noAck) this.nack(message, channel);
+
     const { replyTo, correlationId } = message.properties;
     const sent = this.reply(
       { id: correlationId, err: reason, status: 'error' } as WritePacket,
       replyTo,
       correlationId,
     );
+
     sent?.catch((e: unknown) => this.logger.error('RMQ: could not reply', e));
   }
 
   /** An oversized message is never parsed (JSON.parse of a huge body can exhaust the heap). */
   private skipOversized(message: AmqpMessage, channel: AmqpChannel): void {
     const error = packetTooLong(message.content.length);
+
     this.logger.error(`RMQ: message skipped (queue "${queueOf(this.options)}"): ${error}`);
+
     if (!this.noAck) this.nack(message, channel);
+
     const { replyTo, correlationId } = message.properties;
     const sent = this.reply(
       { id: correlationId, err: error, status: 'error' } as WritePacket,
       replyTo,
       correlationId,
     );
+
     sent?.catch((e: unknown) => this.logger.error('RMQ: could not reply', e));
   }
 
@@ -224,16 +260,22 @@ export class RmqDeliveryHandler {
    */
   private isPatternOfRoutingKey(route: string | undefined, fields: AmqpMessage['fields']): boolean {
     const o = this.options;
+
     if (!o.wildcards || !fields.exchange || typeof fields.routingKey !== 'string') return true;
+
     const type = o.exchangeType ?? 'topic';
+
     if (fields.exchange !== exchangeOf(o) || (type !== 'topic' && type !== 'direct')) return true;
+
     if (this.bindingKey.match(fields.routingKey) !== undefined) return true;
+
     return route === this.routeOfKey(fields.routingKey);
   }
 
   /** The handler route a routing key names, read as the broker routed it (not as JSON). */
   private routeOfKey(routingKey: string): string | undefined {
     if (this.exact.has(routingKey)) return routingKey;
+
     return this.wildcards.match(routingKey);
   }
 }

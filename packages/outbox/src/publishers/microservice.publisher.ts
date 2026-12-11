@@ -27,26 +27,33 @@ export function microservicePublisher(
 ): OutboxPublisherFactory {
   if (typeof options !== 'object' || options === null)
     throw new TypeError('microservicePublisher: options { client } are required');
+
   const { client, mode = 'emit', pattern, data } = options;
+
   if (typeof client !== 'string' || client === '')
     throw new TypeError('microservicePublisher: client must be a ClientsModule client name');
+
   if (mode !== 'emit' && mode !== 'send')
     throw new TypeError(
       `microservicePublisher: mode must be 'emit' or 'send', got ${String(mode)}`,
     );
+
   return {
     kind: 'microservice',
     async create(resolve) {
       const { ClientsModule } = await loadMicroservices();
       const proxy = resolve(ClientsModule.token(client));
+
       if (!proxy)
         throw new Error(
           `microservicePublisher: ClientsModule client "${client}" is not registered`,
         );
+
       return {
         async publish(message) {
           const p = pattern ? pattern(message) : message.topic;
           const d = data ? data(message) : message.payload;
+
           if (mode === 'send') await proxy.send(p, d);
           else await proxy.emit(p, d);
         },

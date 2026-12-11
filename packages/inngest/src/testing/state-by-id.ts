@@ -8,12 +8,17 @@ export function stateById(
   calls: InngestStepCall[],
 ): InngestTestEngine.MockState {
   const byHash = new Map<string, string>();
+
   for (const { id } of calls) byHash.set(new Bun.CryptoHasher('sha1').update(id).digest('hex'), id);
+
   const out: InngestTestEngine.MockState = {};
+
   for (const [hash, promise] of Object.entries(state)) {
     const id = byHash.get(hash) ?? hash;
+
     out[id] = promise.then((v) => unwrap(id, v));
     out[id].catch(() => {}); // only rejects for whoever awaits it
   }
+
   return out;
 }

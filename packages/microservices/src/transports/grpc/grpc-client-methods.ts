@@ -54,7 +54,9 @@ function beginGrpcCall(
   metadata: GrpcMetadata | undefined,
 ): { call: ObservedCall; metadata: GrpcMetadata } | undefined {
   const instrumentation = host.instrumentation?.();
+
   if (!instrumentation?.active || !host.metadata) return undefined;
+
   const service = host.service ?? '';
   const call = instrumentation.begin({
     kind: 'client',
@@ -62,9 +64,13 @@ function beginGrpcCall(
     name: `${service}/${key}`,
     attributes: { 'rpc.system': 'grpc', 'rpc.service': service, 'rpc.method': key },
   });
+
   if (!call) return undefined;
+
   const md = metadata ? metadata.clone() : host.metadata();
+
   instrumentation.inject((k, v) => md.set(k, v), call);
+
   return { call, metadata: md };
 }
 
@@ -75,6 +81,7 @@ const given = (...args: unknown[]) => args.filter((a) => a !== undefined && a !=
 async function pump(call: ClientCall, requests: Requests, aborted: () => boolean): Promise<void> {
   for await (const request of requests as AsyncIterable<unknown>) {
     if (aborted()) return;
+
     if (!call.write!(request))
       await new Promise<void>((resolve) => {
         const done = () => {
@@ -82,16 +89,19 @@ async function pump(call: ClientCall, requests: Requests, aborted: () => boolean
           call.off('status', done);
           resolve();
         };
+
         call.once('drain', done);
         call.once('status', done);
       });
   }
+
   if (!aborted()) call.end!();
 }
 
 /** Feeds a streamed response to the reader, pausing the call while the reader lags behind. */
 function readResponses(call: ClientCall, sink: ReplySink<unknown>, done: () => boolean): void {
   let paused = false;
+
   sink.onRead?.(() => {
     if (paused && (sink.buffered?.() ?? 0) <= HIGH_WATER / 2) {
       paused = false;
@@ -100,7 +110,9 @@ function readResponses(call: ClientCall, sink: ReplySink<unknown>, done: () => b
   });
   call.on('data', (value: never) => {
     if (done()) return;
+
     sink.next(value);
+
     if (!paused && (sink.buffered?.() ?? 0) >= HIGH_WATER) {
       paused = true;
       call.pause?.();
@@ -125,53 +137,69 @@ export function clientMethod(
       const sink = observed ? endingSink(reader, observed.call) : reader;
       const metadata = observed ? observed.metadata : callerMetadata;
       let done = false;
+
       const fail = (error: unknown) => {
         if (done) return;
+
         done = true;
         sink.error(isGrpcError(error) ? fromServiceError(error) : error);
       };
+
       let client: GrpcServiceClient;
+
       try {
         client = host.client();
       } catch (error) {
         fail(error);
+
         return () => {};
       }
+
       const invoke = (client[key] as Invoke).bind(client);
       const opts =
         options?.deadline === undefined && host.deadline !== undefined
           ? { ...options, deadline: Date.now() + host.deadline }
           : options;
+
       const callback = (error: unknown, response: unknown) => {
         if (error) return fail(error);
+
         if (done) return;
+
         done = true;
         sink.next(response);
         sink.complete();
       };
+
       // A request left out is the empty message, so the metadata stays in its own place.
       const head = method.requestStream ? [] : [input ?? {}];
       const call = method.responseStream
         ? invoke(...head, ...given(metadata, opts))
         : invoke(...head, ...given(metadata, opts), callback);
+
       if (method.responseStream) {
         readResponses(call, sink, () => done);
         call.on('error', (error: never) => fail(error));
         call.on('end', () => {
           if (done) return;
+
           done = true;
           sink.complete();
         });
       }
+
       if (method.requestStream)
         pump(call, input as Requests, () => done).catch((error: unknown) => {
           fail(error);
           call.cancel();
         });
+
       return () => {
         if (done) return;
+
         done = true;
         call.cancel();
+
         // The consumer stopped early: not a failure.
         if (observed) {
           observed.call.setAttribute('bunavel.reply.abandoned', true);

@@ -52,9 +52,11 @@ class AppModule {}
 let app: Application;
 let port: number;
 let base: URL;
+
 beforeAll(async () => {
   app = await Bunavel.create(AppModule);
   const server = await listenLocal(app);
+
   port = server.port!;
   base = server.url;
 });
@@ -70,6 +72,7 @@ function deadPeer(path: string): Promise<{ closed: Promise<number> }> {
     let buffer = '';
     let closedAt: (t: number) => void;
     const closed = new Promise<number>((r) => (closedAt = r));
+
     void Bun.connect({
       hostname: LOOPBACK,
       port,
@@ -83,9 +86,13 @@ function deadPeer(path: string): Promise<{ closed: Promise<number> }> {
         },
         data(_socket, data) {
           if (opened) return; // pings: ignored
+
           buffer += data.toString('latin1');
+
           if (!buffer.includes('\r\n\r\n')) return;
+
           opened = true;
+
           if (!buffer.startsWith('HTTP/1.1 101')) reject(new Error(buffer));
           else resolve({ closed });
         },
@@ -106,6 +113,7 @@ describe('heartbeat', () => {
     const started = Date.now();
     const peer = await deadPeer('/hb');
     const closedAt = await peer.closed;
+
     // Within a ping interval plus the pong timeout (and some slack for timers).
     expect(closedAt - started).toBeLessThan(400);
     expect(disconnects).toEqual([{ path: '/hb', code: 1006, reason: '' }]);
@@ -116,6 +124,7 @@ describe('heartbeat', () => {
     const started = Date.now();
     const peer = await deadPeer('/hb-long');
     const closedAt = await peer.closed;
+
     expect(closedAt - started).toBeGreaterThanOrEqual(80);
     expect(closedAt - started).toBeLessThan(600);
     expect(disconnects).toEqual([{ path: '/hb-long', code: 1006, reason: '' }]);
@@ -123,6 +132,7 @@ describe('heartbeat', () => {
 
   test('with a timeout longer than the interval, a live client stays connected', async () => {
     const ws = await connectWs(new URL('/hb-long', base));
+
     await Bun.sleep(300);
     expect(ws.raw.readyState).toBe(WebSocket.OPEN);
     await ws.close();
@@ -130,6 +140,7 @@ describe('heartbeat', () => {
 
   test('a client that answers pings stays connected', async () => {
     const ws = await connectWs(new URL('/hb', base));
+
     await Bun.sleep(250); // several rounds
     expect(ws.raw.readyState).toBe(WebSocket.OPEN);
     expect(await ws.request('ping')).toBe('pong');
@@ -144,6 +155,7 @@ describe('idle timeout', () => {
     const started = Date.now();
     const closed = await ws.closed;
     const elapsed = Date.now() - started;
+
     expect(closed).toEqual({ code: IDLE_CLOSE_CODE, reason: 'Idle timeout' });
     expect(elapsed).toBeGreaterThanOrEqual(110);
     expect(elapsed).toBeLessThan(600);
@@ -152,10 +164,12 @@ describe('idle timeout', () => {
 
   test('messages keep a connection open (pongs alone do not)', async () => {
     const ws = await connectWs(new URL('/idle', base));
+
     for (let i = 0; i < 8; i++) {
       await Bun.sleep(40);
       expect(await ws.request('ping')).toBe('pong');
     }
+
     expect(ws.raw.readyState).toBe(WebSocket.OPEN);
     await ws.close();
   });

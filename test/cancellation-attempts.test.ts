@@ -26,6 +26,7 @@ import {
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -34,9 +35,12 @@ async function boot(controllers: Class[], providers: Class[] = []) {
   @Module({ controllers, providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   const errors: unknown[] = [];
+
   app.onUnhandledError = (error) => errors.push(error);
+
   return { app, errors };
 }
 
@@ -49,30 +53,37 @@ class Deadline implements Interceptor {
 describe('an aborted next({ signal }) aborts its attempt, not the call', () => {
   test('a retrying interceptor: the second next() runs, the first attempt saw its abort', async () => {
     const seen: Array<{ attempt: number; aborted: boolean; service: boolean }> = [];
+
     class RetryOnce implements Interceptor {
       async intercept(ctx: Context, next: InterceptorNext) {
         try {
           return await next({ signal: AbortSignal.timeout(15) });
         } catch {
           ctx.throwIfAborted(); // code after the catch isn't refused
+
           return await next({ signal: AbortSignal.timeout(1_000) });
         }
       }
     }
     let attempts = 0;
+
     @Controller('/retry')
     @UseInterceptors(RetryOnce)
     class Retry {
       @Get('/')
       async handler(ctx: Ctx<'/'>) {
         const attempt = ++attempts;
+
         if (attempt === 1) await Bun.sleep(40);
+
         seen.push({ attempt, aborted: ctx.signal.aborted, service: callSignal()!.aborted });
+
         return `attempt ${attempt}`;
       }
     }
     const { app, errors } = await boot([Retry]);
     const res = await app.handle('/retry');
+
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('attempt 2');
     await Bun.sleep(40);
@@ -87,21 +98,25 @@ describe('an aborted next({ signal }) aborts its attempt, not the call', () => {
     class Skip implements Interceptor {
       async intercept(_ctx: Context, next: InterceptorNext) {
         await next({ signal: AbortSignal.abort() }).catch(() => undefined);
+
         return next();
       }
     }
     let runs = 0;
+
     @Controller('/skip')
     @UseInterceptors(Skip)
     class SkipRoute {
       @Get('/')
       handler(ctx: Ctx<'/'>) {
         runs++;
+
         return ctx.signal.aborted ? 'aborted' : 'fine';
       }
     }
     const { app, errors } = await boot([SkipRoute]);
     const res = await app.handle('/skip');
+
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('fine');
     expect(runs).toBe(1);
@@ -123,12 +138,14 @@ describe('an aborted next({ signal }) aborts its attempt, not the call', () => {
       }
     }
     const { app, errors } = await boot([AbortedRoute]);
+
     expect((await app.handle('/aborted')).status).toBe(503);
     expect(errors).toEqual([]);
   });
 
   test('nested attempts: the inner one follows the outer one', async () => {
     let inner: AbortSignal | undefined;
+
     class Outer implements Interceptor {
       intercept(_ctx: Context, next: InterceptorNext) {
         return next({ signal: AbortSignal.timeout(15) });
@@ -146,10 +163,12 @@ describe('an aborted next({ signal }) aborts its attempt, not the call', () => {
       async handler(ctx: Ctx<'/'>) {
         inner = ctx.signal;
         await Bun.sleep(40);
+
         return 'late';
       }
     }
     const { app, errors } = await boot([Nested]);
+
     expect((await app.handle('/nested')).status).toBe(503);
     expect(inner!.aborted).toBe(true);
     await Bun.sleep(40);
@@ -159,6 +178,7 @@ describe('an aborted next({ signal }) aborts its attempt, not the call', () => {
 
 test('a client that goes away still aborts the attempt: the whole call is over', async () => {
   let signal: AbortSignal | undefined;
+
   class Long implements Interceptor {
     intercept(_ctx: Context, next: InterceptorNext) {
       return next({ signal: AbortSignal.timeout(5_000) });
@@ -171,6 +191,7 @@ test('a client that goes away still aborts the attempt: the whole call is over',
     async handler(ctx: Ctx<'/'>) {
       signal = ctx.signal;
       await Bun.sleep(60);
+
       return 'late';
     }
   }
@@ -178,6 +199,7 @@ test('a client that goes away still aborts the attempt: the whole call is over',
   const server = await listenLocal(app);
   const client = new AbortController();
   const pending = fetch(`${server.url}leave`, { signal: client.signal }).catch(() => 'gone');
+
   await Bun.sleep(20);
   client.abort();
   expect(await pending).toBe('gone');
@@ -189,6 +211,7 @@ test('a client that goes away still aborts the attempt: the whole call is over',
 describe('what an aborted next() leaves running', () => {
   test('the RequestScope ends once the abandoned handler settles, not with the response', async () => {
     const log: string[] = [];
+
     @Injectable({ scope: Scope.REQUEST })
     class PerRequest implements OnRequestDestroy {
       destroyed = false;
@@ -205,10 +228,12 @@ describe('what an aborted next() leaves running', () => {
       async handler() {
         await Bun.sleep(40);
         log.push(this.per.destroyed ? 'handler ran on a dead scope' : 'handler done');
+
         return 'late';
       }
     }
     const { app, errors } = await boot([Scoped], [PerRequest]);
+
     expect((await app.handle('/scoped')).status).toBe(503);
     expect(log).toEqual([]); // the response didn't wait for the handler
 
@@ -229,6 +254,7 @@ describe('what an aborted next() leaves running', () => {
       @Get('/caused')
       async caused(ctx: Ctx<'/caused'>) {
         const signal = ctx.signal;
+
         await new Promise((_, reject) =>
           signal.addEventListener('abort', () =>
             reject(new Error('upstream failed', { cause: signal.reason })),
@@ -242,6 +268,7 @@ describe('what an aborted next() leaves running', () => {
       }
     }
     const { app, errors } = await boot([Late]);
+
     expect((await app.handle('/late/http')).status).toBe(503);
     expect((await app.handle('/late/caused')).status).toBe(503);
     await Bun.sleep(40);

@@ -44,6 +44,7 @@ class CatchAll implements ExceptionFilter {
 class Timing implements Interceptor {
   async intercept(ctx: Context, next: () => Promise<unknown>) {
     void ctx.req;
+
     return next();
   }
 }
@@ -61,6 +62,7 @@ export class Inline {
   @UseInterceptors({
     intercept: (ctx, next) => {
       void ctx.req;
+
       return next();
     },
   })
@@ -75,6 +77,7 @@ export class Inline {
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 app.useGlobalGuards(Guard, { canActivate: (ctx) => ctx.req !== undefined });
 
 class NotAGuard {

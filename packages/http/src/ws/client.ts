@@ -85,8 +85,10 @@ export class WsClient {
   get signal(): AbortSignal {
     if (!this.abort) {
       this.abort = new AbortController();
+
       if (this._closeReason) this.abort.abort(this._closeReason);
     }
+
     return this.abort.signal;
   }
 
@@ -155,7 +157,9 @@ export class WsClient {
   broadcast(room: string, event: string, data?: unknown, compress = false): number {
     const topic = this.namespace.topic(room);
     const payload = frame(event, data, undefined);
+
     this.namespace.relay(topic, payload, compress);
+
     return this.socket.publish(topic, payload, compress);
   }
 
@@ -167,20 +171,25 @@ export class WsClient {
   drained(): Promise<void> {
     // Nothing queued: nothing to wait for (no drain event would come).
     if (this._closed || this.socket.getBufferedAmount() === 0) return Promise.resolve();
+
     return new Promise((resolve) => (this.drainWaiters ??= []).push(resolve));
   }
 
   /** @internal The socket drained: wake what waits for it. */
   _drain(): void {
     const waiters = this.drainWaiters;
+
     if (!waiters) return;
+
     this.drainWaiters = undefined;
+
     for (const wake of waiters) wake();
   }
 
   /** @internal A message's call holds work: kept until that work settles. */
   _hold(ctx: WsContext): void {
     const held = (this._held ??= new Set());
+
     held.add(ctx);
     void ctx._call?.settled()?.then(() => held.delete(ctx));
   }
@@ -188,8 +197,10 @@ export class WsClient {
   /** @internal A scoped message is running `work`: its close holds it on the message's call. */
   _track(ctx: WsContext, work: Promise<unknown>): void {
     const running = (this.running ??= new Map());
+
     running.set(ctx, work);
     const done = () => void running.delete(ctx);
+
     work.then(done, done);
   }
 
@@ -201,7 +212,9 @@ export class WsClient {
     this._closed = true;
     this._closeReason = new DOMException(`The WebSocket connection closed (${code})`, 'AbortError');
     this.abort?.abort(this._closeReason);
+
     if (this.running) for (const [ctx, work] of this.running) ctx._callAbort().hold(work);
+
     this._drain();
   }
 }

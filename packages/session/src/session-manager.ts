@@ -35,10 +35,13 @@ export class SessionManager {
 
   constructor() {
     const built = this.build();
+
     if (isCookieStore(built))
       this.cookieStore = { codec: new CookieCodec(this.options.secrets), maxSize: built.maxSize };
     else this.store = built;
+
     const c = this.options.cookie;
+
     this.jar = new SignedCookies({
       keys: this.options.secrets,
       defaults: {
@@ -54,10 +57,14 @@ export class SessionManager {
 
   private build(): SessionStore | CookieStoreMarker {
     const s = this.options.store;
+
     if (s === undefined) return new MemorySessionStore();
+
     if (isCookieStore(s)) return s;
+
     if ('create' in s && typeof s.create === 'function' && !('get' in s))
       return s.create((token) => inject(token, { optional: true }) ?? undefined);
+
     return s as SessionStore;
   }
 
@@ -72,15 +79,21 @@ export class SessionManager {
   /** The request's session cookie, if one verifies (no store hit). */
   readCookie(source: Cookies): SessionCookie | undefined {
     const v = this.jar.read(source, this.options.cookie.name);
+
     if (v === null) return undefined;
+
     let id = v.value;
     let sealed: string | undefined;
+
     if (this.cookieStore) {
       const dot = id.indexOf('.');
+
       if (dot === -1) return undefined;
+
       sealed = id.slice(dot + 1);
       id = id.slice(0, dot);
     }
+
     return isSessionId(id) ? { id, sealed, stale: v.stale } : undefined;
   }
 
@@ -89,16 +102,23 @@ export class SessionManager {
     const record = this.cookieStore
       ? await this.cookieStore.codec.decrypt(cookie.id, cookie.sealed ?? '')
       : await this.store!.get(cookie.id);
+
     if (record === undefined) return undefined;
+
     const now = Date.now();
     let fresh = this.ttlLeft(record, now) > 0;
+
     if (fresh && this.options.schema) {
       const checked = await validate(this.options.schema, record.data);
+
       if (checked.ok) record.data = checked.value;
       else fresh = false;
     }
+
     if (fresh) return record;
+
     await this.store?.destroy(cookie.id);
+
     return undefined;
   }
 
@@ -106,9 +126,12 @@ export class SessionManager {
   ttlLeft(record: SessionRecord, now: number): number {
     const o = this.options;
     let left = o.ttl - (now - record.lastSeen);
+
     if (o.idleTimeout !== undefined) left = Math.min(left, o.idleTimeout - (now - record.lastSeen));
+
     if (o.absoluteTimeout !== undefined)
       left = Math.min(left, o.absoluteTimeout - (now - record.createdAt));
+
     return left;
   }
 
@@ -126,38 +149,53 @@ export class SessionManager {
     setCookie: boolean,
   ): Promise<boolean> {
     const now = Date.now();
+
     record.lastSeen = now;
+
     if (mode !== 'touch' && this.options.schema) {
       const checked = await validate(this.options.schema, record.data);
+
       if (!checked.ok)
         throw new TypeError(`session data does not fit the schema: ${checked.message}`);
+
       record.data = checked.value;
     }
+
     const ttl = Math.max(1, this.ttlLeft(record, now));
+
     if (this.cookieStore) {
       const sealed = await this.cookieStore.codec.encrypt(id, record);
       const value = this.jar.sign(this.options.cookie.name, `${id}.${sealed}`);
+
       if (value.length > this.cookieStore.maxSize)
         throw new RangeError(
           `session: the session is ${value.length} bytes in its cookie, over the cookie store's maxSize (${this.cookieStore.maxSize}); keep less in it or use a server-side store`,
         );
+
       this.setCookie(ctx, `${id}.${sealed}`, ttl);
+
       return true;
     }
+
     const store = this.store!;
+
     if (mode === 'create') await store.create(id, record, ttl);
     else if (
       !(await (mode === 'update' ? store.update(id, record, ttl) : store.touch(id, now, ttl)))
     )
       return false;
+
     if (setCookie) this.setCookie(ctx, id, ttl);
+
     return true;
   }
 
   /** Destroys a stored session (nothing to do for the cookie store). @internal */
   async destroy(id: string): Promise<void> {
     this.dead.add(id);
+
     if (this.dead.size > 10_000) this.dead.delete(this.dead.values().next().value as string);
+
     await this.store?.destroy(id);
   }
 
@@ -165,6 +203,7 @@ export class SessionManager {
   resign(ctx: Cookies, cookie: SessionCookie, record: SessionRecord | undefined): void {
     const value = cookie.sealed === undefined ? cookie.id : `${cookie.id}.${cookie.sealed}`;
     const ttl = record ? this.ttlLeft(record, Date.now()) : this.options.ttl;
+
     this.setCookie(ctx, value, ttl);
   }
 
@@ -174,6 +213,7 @@ export class SessionManager {
    */
   clearCookie(ctx: Cookies): void {
     const c = this.options.cookie;
+
     ctx.cookies.set(c.name, '', {
       path: c.path,
       domain: c.domain,
@@ -189,6 +229,7 @@ export class SessionManager {
   private setCookie(ctx: Cookies, value: string, ttlMs: number): void {
     const max = this.options.cookie.maxAge;
     const maxAge = max === null ? undefined : Math.max(1, Math.min(max, Math.ceil(ttlMs / 1000)));
+
     this.jar.set(ctx, this.options.cookie.name, value, maxAge === undefined ? {} : { maxAge });
   }
 
@@ -205,6 +246,7 @@ export class SessionManager {
   readonly csrfSessionId = (ctx: RequestContext): string | undefined => {
     const live = liveIds.get(ctx);
     const id = live !== undefined ? (live() ?? undefined) : this.readCookie(ctx)?.id;
+
     return id === undefined || this.dead.has(id) ? undefined : id;
   };
 
@@ -216,7 +258,9 @@ export class SessionManager {
   async read<T = Record<string, unknown>>(req: Request): Promise<Readonly<T> | undefined> {
     const cookies = new Bun.CookieMap(req.headers.get('cookie') ?? '');
     const cookie = this.readCookie({ cookies });
+
     if (cookie === undefined) return undefined;
+
     return (await this.load(cookie))?.data as Readonly<T> | undefined;
   }
 }

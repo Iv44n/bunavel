@@ -39,6 +39,7 @@ const { HandlersModule, T, seenEvent } = kafkaHandlers('client');
 
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
+
   await closeKafka();
 });
 afterAll(dropTopics);
@@ -48,11 +49,13 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
     await createTopics([T.slow, T.ev]);
     await startKafka(HandlersModule);
     const client = kafkaClient({}, 500);
+
     await client.connect();
     const timedOut = await client
       .send(T.slow, 3000)
       .toPromise()
       .catch((e: unknown) => e);
+
     expect(timedOut).toBeInstanceOf(RpcTimeoutError);
 
     const producerOnly = kafkaClient({ producerOnlyMode: true });
@@ -60,10 +63,12 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
       .send(T.slow, 1)
       .toPromise()
       .catch((e: unknown) => e);
+
     expect(String((refused as Error).message)).toContain(
       `did not subscribe to the corresponding reply topic (${T.slow}.reply)`,
     );
     const marker = crypto.randomUUID();
+
     await producerOnly.emit(T.ev, { marker });
     await until(() => seenEvent({ marker }), 10000);
 
@@ -76,6 +81,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
     });
     const started = Date.now();
     const error = await gone.connect().catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(RpcConnectionError);
     expect(Date.now() - started).toBeLessThan(5000);
   }, 60000);
@@ -84,6 +90,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
     await createTopics([T.sum]);
     await startKafka(HandlersModule);
     const options = kafkaOptions({ producerOnlyMode: true });
+
     @Module({
       imports: [
         ClientsModule.register([{ name: 'MATH', transport: Transport.KAFKA, options }]),
@@ -92,6 +99,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
     })
     class AppModule {}
     const app: Application = await Bunavel.create(AppModule);
+
     opened.push(app);
     await app.init();
     const result = await app.get(HealthCheckService).check([
@@ -108,6 +116,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
         },
       }),
     ]);
+
     expect(Object.keys(result.info ?? {}).sort()).toEqual(['microservice', 'microservice:MATH']);
     expect(Object.keys(result.error ?? {})).toEqual(['gone']);
   }, 60000);
@@ -116,6 +125,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
     await createTopics([T.ev]);
     await startKafka(HandlersModule);
     const sql = new SQL(':memory:');
+
     opened.push(sql);
     @Module({
       imports: [
@@ -136,10 +146,12 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
     })
     class AppModule {}
     const app: Application = await Bunavel.create(AppModule);
+
     opened.push(app);
     await app.init();
     const outbox = app.get(Outbox);
     const id = crypto.randomUUID();
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: T.ev, payload: { id } }));
     expect((await app.get(OutboxRelay).runOnce()).published).toBe(1);
     await until(() => seenEvent({ id }), 10000);
@@ -147,6 +159,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
 
   test('two clients in one group each get their replies on a partition of their own', async () => {
     const t = topic('rpc2');
+
     await createTopics([t], 2);
     @Controller()
     class Echo {
@@ -164,6 +177,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
     };
     const a = kafkaClient(group);
     const b = kafkaClient(group);
+
     await a.connect();
     await b.connect();
     // A request sent just before the rebalance reaches this member may lose its partition and
@@ -174,20 +188,24 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
         .toPromise()
         .catch((e: unknown) => {
           if (!(e instanceof RpcConnectionError)) throw e;
+
           return c.send(t, data).toPromise();
         });
     const results = await Promise.all([send(a, 'from-a'), send(b, 'from-b')]);
+
     expect(results).toEqual(['from-a', 'from-b']);
   }, 60000);
 
   test("a client joining the group doesn't fail the requests another member is waiting on", async () => {
     const t = topic('join');
+
     await createTopics([t], 4);
     @Controller()
     class Slow {
       @MessagePattern(t)
       async slow(i: number) {
         await Bun.sleep(1500);
+
         return i;
       }
     }
@@ -198,18 +216,22 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka client', () => {
       consumer: { groupId: `${t}-clients` },
       subscribeToResponseOf: [t],
     };
+
     for (let round = 0; round < 3; round++) {
       const first = kafkaClient({
         ...group,
         consumer: { groupId: `${t}-c${round}` },
       });
+
       await first.connect();
       const pending = Array.from({ length: 4 }, (_, i) => first.send<number>(t, i).toPromise());
+
       await Bun.sleep(300);
       const second = kafkaClient({
         ...group,
         consumer: { groupId: `${t}-c${round}` },
       });
+
       await second.connect();
       // The native wire: numbers come back as numbers.
       expect(await Promise.all(pending)).toEqual([0, 1, 2, 3]);
@@ -234,6 +256,7 @@ describe('Kafka reply partitions', () => {
       metadata({ 'x.reply': 3, 'y.reply': 4 }) as never,
     );
     const byMember = new Map(plan.map((p) => [p.memberId, [...p.assignments.values()]]));
+
     expect(lowestPartitions(byMember.get('m1')!)).toEqual(
       new Map([
         ['x.reply', 0],
@@ -277,9 +300,11 @@ describe('Kafka reply partitions', () => {
       lowestPartitions([...plan.find((p) => p.memberId === id)!.assignments.values()]).get(
         'x.reply',
       );
+
     expect([lowest('m3'), lowest('m9'), lowest('m1')]).toEqual([0, 2, 1]);
     // Partition 3 goes to a member whose reply partition is lower, never changing a lowest.
     const all = plan.flatMap((p) => [...p.assignments.values()].flatMap((a) => a.partitions));
+
     expect(all.sort()).toEqual([0, 1, 2, 3]);
   });
 
@@ -291,6 +316,7 @@ describe('Kafka reply partitions', () => {
       metadata({ 'x.reply': 1 }) as never,
     );
     const b = plan.find((p) => p.memberId === 'b')!;
+
     expect(lowestPartitions([...b.assignments.values()]).has('x.reply')).toBe(false);
   });
 });

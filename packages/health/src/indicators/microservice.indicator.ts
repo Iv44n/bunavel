@@ -26,6 +26,7 @@ function checkTransport(transport: unknown): void {
     Symbol.for('bunavel.microservices.transportProblem')
   ] as TransportProblem | undefined;
   const message = problem?.(transport, 'client');
+
   if (message) throw new Error(`microserviceCheck(): ${message}`);
 }
 
@@ -35,24 +36,34 @@ function checkTransport(transport: unknown): void {
  */
 export function microserviceCheck(options: MicroserviceCheckOptions): HealthIndicator {
   const { client: clientName, transport } = options;
+
   if (clientName === undefined && transport === undefined)
     throw new Error('microserviceCheck(): pass `client` (a ClientsModule name) or `transport`');
+
   if (clientName === undefined) checkTransport(transport);
+
   const name = clientName ? `microservice:${clientName}` : 'microservice';
+
   return defineIndicator('microserviceCheck()', name, options, async (ctx) => {
     const { ClientsModule, createClient } = await loadMicroservices();
+
     if (clientName !== undefined) {
       const client = required(
         ctx.resolve(ClientsModule.token(clientName)),
         `ClientsModule client "${clientName}"`,
       );
+
       await client.connect();
+
       return;
     }
+
     const client = createClient({ transport, options: options.options });
     // A connect still pending at the timeout is closed, so it doesn't leak.
     const onAbort = () => void client.close().catch(() => {});
+
     ctx.signal.addEventListener('abort', onAbort, { once: true });
+
     try {
       await client.connect();
     } finally {

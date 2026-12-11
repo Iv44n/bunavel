@@ -51,16 +51,21 @@ export abstract class AggregateRoot<E extends IEvent = IEvent> {
    */
   commit(): Promise<void> {
     if (this.#events.length === 0) return RESOLVED;
+
     const events = this.#events;
+
     this.#events = [];
     let published: unknown;
+
     try {
       published = this.publishAll(events);
     } catch (error) {
       // Nothing was published: put the batch back (before anything applied since).
       this.#events = [...events, ...this.#events];
+
       return Promise.reject(error);
     }
+
     return Promise.resolve(published).then(() => undefined);
   }
 
@@ -87,25 +92,32 @@ export abstract class AggregateRoot<E extends IEvent = IEvent> {
   apply<T extends E>(event: T, options?: boolean | ApplyOptions): void {
     const { fromHistory = false, skipHandler = false } =
       typeof options === 'boolean' ? { fromHistory: options } : (options ?? {});
+
     messageClassOf(event, 'event'); // a bad event fails here, not later in commit()
+
     if (!fromHistory) {
       if (this.#autoCommit) void this.publish(event);
       else this.#events.push(event);
     }
+
     if (skipHandler) return;
+
     const handler = this.getEventHandler(event);
+
     if (handler) handler.call(this, event);
   }
 
   /** The method `apply()` calls for an event: `on<EventClassName>`, if it is a function. */
   protected getEventHandler(event: E): ((event: E) => unknown) | undefined {
     const handler = (this as Record<string, unknown>)[`on${this.getEventName(event)}`];
+
     return typeof handler === 'function' ? (handler as (event: E) => unknown) : undefined;
   }
 
   /** The event's class name. */
   protected getEventName(event: E): string {
     const ctor: unknown = Object.getPrototypeOf(event)?.constructor;
+
     return typeof ctor === 'function' ? ctor.name : '';
   }
 }

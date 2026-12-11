@@ -56,4 +56,5 @@ class Health {
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 await app.listen(PORT);

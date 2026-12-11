@@ -3,14 +3,18 @@ const isInt = (v: unknown, min: number): v is number =>
 
 export function intOption(value: unknown, fallback: number, min: number, what: string): number {
   const v = value ?? fallback;
+
   if (!isInt(v, min))
     throw new RangeError(`${what} must be an integer >= ${min}, got ${String(v)}`);
+
   return v;
 }
 
 export function fnOption<F>(value: unknown, what: string): F | undefined {
   if (value === undefined) return undefined;
+
   if (typeof value !== 'function') throw new TypeError(`${what} must be a function`);
+
   return value as F;
 }
 

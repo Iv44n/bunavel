@@ -20,6 +20,7 @@ import {
 } from './shared';
 
 const app = new Hono();
+
 app.get('/health', (c) => c.text('ok'));
 
 // Middleware first: Hono runs handlers in registration order.
@@ -29,17 +30,24 @@ if (needs('tracing', 'all')) {
   const tracerProvider = new BasicTracerProvider({
     spanProcessors: [new BatchSpanProcessor(countingExporter)],
   });
+
   app.use(httpInstrumentationMiddleware({ tracerProvider, serviceName: 'bench' }));
 }
+
 if (needs('logger', 'all')) {
   const sink = Bun.file('/dev/null').writer();
+
   app.use(logger((line) => void sink.write(`${line}\n`)));
 }
+
 if (needs('compress', 'all')) app.use(compress());
+
 if (needs('cors', 'all')) app.use(cors({ origin: [ORIGIN], credentials: true }));
+
 if (needs('helmet', 'all')) app.use(secureHeaders({ contentSecurityPolicy: HELMET_CSP }));
 
 const api = GROUP === 'prefix' ? app.basePath('/api') : app;
+
 api
   .get('/data', (c) => c.json(BIG))
   .get('/users/:id', (c) => c.json(user(c.req.param('id'))))
@@ -54,11 +62,14 @@ if (needs('signed')) {
       httpOnly: true,
       sameSite: 'Lax',
     });
+
     return c.json({});
   });
   app.get('/signed', async (c) => {
     const sid = await getSignedCookie(c, SECRET, 'sid');
+
     await setSignedCookie(c, 'seen', '1', SECRET, { path: '/', httpOnly: true, sameSite: 'Lax' });
+
     return c.json({ sid: sid || null });
   });
 }
@@ -74,8 +85,10 @@ if (needs('upload'))
   app.post('/upload', async (c) => {
     const body = await c.req.parseBody();
     const file = body.file;
+
     if (!(file instanceof File) || typeof body.name !== 'string')
       return c.json({ message: 'file and name are required' }, 400);
+
     return c.json({ name: body.name, size: file.size }, 201);
   });
 

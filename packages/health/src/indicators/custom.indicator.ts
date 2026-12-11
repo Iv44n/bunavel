@@ -20,7 +20,9 @@ export function custom(
 ): HealthIndicator {
   return defineIndicator('custom()', name, { ...options, name }, async (ctx) => {
     const result = await fn(ctx.signal);
+
     if (result === false) throw new HealthCheckError('check returned false');
+
     return typeof result === 'object' && result !== null ? result : undefined;
   });
 }

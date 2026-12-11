@@ -14,6 +14,7 @@ afterEach(closeWorkflowApps);
 describe('workflows: compensation', () => {
   test('compensations run newest first, only after the last commit, then it fails', async () => {
     const log: string[] = [];
+
     @Workflow('trip')
     class Trip implements WorkflowRunner<{ failAt: string }, void> {
       async run(ctx: WorkflowContext, input: { failAt: string }) {
@@ -22,11 +23,14 @@ describe('workflows: compensation', () => {
             name,
             () => {
               if (input.failAt === name) throw new Error(`${name} unavailable`);
+
               log.push(`do ${name}`);
+
               return name;
             },
             { retry: false, compensate: (r) => void log.push(`undo ${r}`) },
           );
+
         await step('flight');
         await ctx.commit('paid');
         await step('hotel');
@@ -36,9 +40,11 @@ describe('workflows: compensation', () => {
     }
     const { client, worker } = await bootWorkflows([Trip]);
     const { id } = await client.start(Trip, { failAt: 'tour' });
+
     await worker.drain();
     expect(log).toEqual(['do flight', 'do hotel', 'do car', 'undo car', 'undo hotel']);
     const s = await client.getStatus(id, { journal: true });
+
     expect(s.status).toBe('failed');
     expect(s.error?.name).toBe('StepFailedError');
     expect(s.journal!.filter((e) => e.kind === 'compensation').map((e) => e.name)).toEqual([
@@ -50,6 +56,7 @@ describe('workflows: compensation', () => {
   test('a compensation that gives up ends compensation_failed; retry() resumes it', async () => {
     let undoFails = true;
     const log: string[] = [];
+
     @Workflow('undo-fails')
     class UndoFails implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
@@ -58,6 +65,7 @@ describe('workflows: compensation', () => {
           retry: 2,
           compensate: () => {
             if (undoFails) throw new Error('undo b broke');
+
             log.push('undo b');
           },
         });
@@ -68,8 +76,10 @@ describe('workflows: compensation', () => {
       retry: { backoff: { delay: 5, jitter: 'none' } },
     });
     const { id } = await client.start(UndoFails, undefined);
+
     await worker.drain({ advanceTimers: true });
     let s = await client.getStatus(id);
+
     expect(s.status).toBe('compensation_failed');
     expect(s.error?.name).toBe('CompensationFailedError');
     expect(log).toEqual([]);
@@ -84,6 +94,7 @@ describe('workflows: compensation', () => {
 
   test('cancel runs compensations of a suspended instance; terminate skips them', async () => {
     const log: string[] = [];
+
     @Workflow('wait-then')
     class WaitThen implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
@@ -94,12 +105,14 @@ describe('workflows: compensation', () => {
     const { client, worker } = await bootWorkflows([WaitThen]);
     const a = await client.start(WaitThen, undefined);
     const b = await client.start(WaitThen, undefined);
+
     await worker.drain();
     expect(await client.cancel(a.id, 'user asked')).toEqual({ accepted: true });
     expect(await client.terminate(b.id)).toEqual({ accepted: true });
     await worker.drain();
     expect(log).toEqual(['release']);
     const sa = await client.getStatus(a.id);
+
     expect([sa.status, sa.error?.name, sa.error?.message]).toEqual([
       'cancelled',
       'WorkflowCancelledError',
@@ -112,6 +125,7 @@ describe('workflows: compensation', () => {
 
   test('a pending instance is cancelled at once; retry() runs a failed one again from scratch', async () => {
     let fail = true;
+
     @Workflow('once')
     class Once implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
@@ -119,6 +133,7 @@ describe('workflows: compensation', () => {
           'x',
           () => {
             if (fail) throw new Error('x');
+
             return 'ok';
           },
           { retry: false },
@@ -127,9 +142,11 @@ describe('workflows: compensation', () => {
     }
     const { client, worker } = await bootWorkflows([Once]);
     const p = await client.start(Once, undefined);
+
     await client.cancel(p.id);
     expect((await client.getStatus(p.id)).status).toBe('cancelled');
     const f = await client.start(Once, undefined);
+
     await worker.drain();
     expect((await client.getStatus(f.id)).status).toBe('failed');
     expect(client.retry(p.id + 'nope')).rejects.toThrow();
@@ -142,6 +159,7 @@ describe('workflows: compensation', () => {
 
   test('a workflow timeout fails it after compensations', async () => {
     const log: string[] = [];
+
     @Workflow('slow', { timeout: '1h' })
     class Slow implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
@@ -151,11 +169,13 @@ describe('workflows: compensation', () => {
     }
     const { client, worker, clock } = await bootWorkflows([Slow]);
     const { id } = await client.start(Slow, undefined);
+
     await worker.drain();
     expect((await client.getStatus(id)).availableAt!.getTime()).toBe(clock.now() + 3_600_000);
     clock.advance('1h');
     await worker.drain();
     const s = await client.getStatus(id);
+
     expect([s.status, s.error?.name]).toEqual(['failed', 'WorkflowTimeoutError']);
     expect(log).toEqual(['undo a']);
   });
@@ -166,7 +186,9 @@ describe('workflows: children', () => {
   class Child implements WorkflowRunner<{ n: number; fail?: boolean }, number> {
     async run(ctx: WorkflowContext, input: { n: number; fail?: boolean }) {
       await ctx.sleep('think', '1m');
+
       if (input.fail) ctx.fail('child failed');
+
       return input.n * 2;
     }
   }
@@ -177,21 +199,26 @@ describe('workflows: children', () => {
       async run(ctx: WorkflowContext) {
         const one = await ctx.executeChild(Child, { n: 1 });
         const many = await Promise.all([2, 3, 4].map((n) => ctx.executeChild(Child, { n })));
+
         return [one, ...many];
       }
     }
     const { client, worker } = await bootWorkflows([Child, Parent]);
     const { id } = await client.start(Parent, undefined);
+
     await worker.drain({ advanceTimers: true });
     expect(await client.result(id)).toEqual([2, 4, 6, 8]);
     const s = await client.getStatus(id, { children: true });
+
     // Implicit ids: `<parent>:<workflow>:<hash of the input>`, whatever order they start in.
     expect(s.children).toHaveLength(4);
+
     for (const c of s.children!) expect(c.id).toMatch(new RegExp(`^${id}:child:[0-9a-f]+$`));
   });
 
   test('a failed child rejects with ChildWorkflowFailedError', async () => {
     let caught: unknown;
+
     @Workflow('parent-catch')
     class ParentCatch implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
@@ -199,13 +226,16 @@ describe('workflows: children', () => {
           await ctx.executeChild(Child, { n: 1, fail: true });
         } catch (error) {
           caught = error;
+
           return 'handled';
         }
+
         return 'no';
       }
     }
     const { client, worker } = await bootWorkflows([Child, ParentCatch]);
     const { id } = await client.start(ParentCatch, undefined);
+
     await worker.drain({ advanceTimers: true });
     expect(await client.result(id)).toBe('handled');
     expect(caught).toBeInstanceOf(ChildWorkflowFailedError);
@@ -226,11 +256,13 @@ describe('workflows: children', () => {
           { n: 3 },
           { id: 'c-abandon', parentClose: 'abandon' },
         );
+
         return [a.id, b.id, c.id];
       }
     }
     const { client, worker } = await bootWorkflows([Child, Spawner]);
     const { id } = await client.start(Spawner, undefined);
+
     await worker.drain();
     expect(await client.result(id)).toEqual(['c-cancel', 'c-terminate', 'c-abandon']);
     await worker.drain();
@@ -244,11 +276,13 @@ describe('workflows: children', () => {
     class AnyChild implements WorkflowRunner<void, unknown> {
       async run(ctx: WorkflowContext) {
         const child = await ctx.startChild(Child, { n: 5 });
+
         return ctx.waitForAny('first', { child, timeout: ctx.timer('1h') });
       }
     }
     const { client, worker } = await bootWorkflows([Child, AnyChild]);
     const { id } = await client.start(AnyChild, undefined);
+
     await worker.drain({ advanceTimers: true });
     expect(await client.result(id)).toEqual({ key: 'child', value: 10 });
   });
@@ -258,6 +292,7 @@ describe('workflows: determinism and versions', () => {
   test('a renamed step fails the instance with WorkflowNonDeterminismError once run() returns', async () => {
     let rename = false;
     const ran: string[] = [];
+
     @Workflow('evolving')
     class Evolving implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
@@ -268,11 +303,13 @@ describe('workflows: determinism and versions', () => {
     }
     const { client, worker, clock } = await bootWorkflows([Evolving]);
     const { id } = await client.start(Evolving, undefined);
+
     await worker.drain();
     rename = true;
     clock.advance('1m');
     await worker.drain();
     const s = await client.getStatus(id);
+
     expect([s.status, s.error?.name]).toEqual(['failed', 'WorkflowNonDeterminismError']);
     // The journal is keyed by name: the renamed step is new and runs; the leftover entry
     // ("first", never asked for) fails the instance when run() returns.
@@ -289,6 +326,7 @@ describe('workflows: determinism and versions', () => {
     }
     const { client, worker } = await bootWorkflows([Dupes]);
     const { id } = await client.start(Dupes, undefined);
+
     await worker.drain();
     expect((await client.getStatus(id)).error?.name).toBe('WorkflowDefinitionError');
   });
@@ -302,23 +340,28 @@ describe('workflows: determinism and versions', () => {
     }
     const { client, worker } = await bootWorkflows([Nested]);
     const { id } = await client.start(Nested, undefined);
+
     await worker.drain();
     const s = await client.getStatus(id);
+
     expect(s.error?.cause?.name).toBe('WorkflowDefinitionError');
   });
 
   test('now(), random() and uuid() are the same on every replay', async () => {
     const seen: unknown[] = [];
+
     @Workflow('stable')
     class Stable implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
         const values = [ctx.now().getTime(), ctx.random(), ctx.uuid()];
+
         await ctx.step('record', () => void seen.push(values));
         await ctx.sleep('s', '1m');
         seen.push([ctx.now().getTime(), ctx.random(), ctx.uuid()].slice(0, 0).concat(values));
       }
     }
     const { client, worker } = await bootWorkflows([Stable]);
+
     await client.start(Stable, undefined);
     await worker.drain({ advanceTimers: true });
     expect(seen).toHaveLength(2);
@@ -330,6 +373,7 @@ describe('workflows: determinism and versions', () => {
     class V1 implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
         await ctx.sleep('s', '1m');
+
         return 'v1';
       }
     }
@@ -342,6 +386,7 @@ describe('workflows: determinism and versions', () => {
     const both = await bootWorkflows([V1, V2]);
     const old = await both.client.start('versioned', undefined, { version: 1 });
     const latest = await both.client.start('versioned', undefined);
+
     await both.worker.drain();
     expect(await both.client.result(latest.id)).toBe('v2');
     expect((await both.client.getStatus(old.id)).version).toBe(1);

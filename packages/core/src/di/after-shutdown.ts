@@ -14,6 +14,7 @@ export async function runAfterShutdown(container: Container, signal?: string): P
     timer = setTimeout(resolve, AFTER_SHUTDOWN_BUDGET_MS);
     timer.unref?.();
   });
+
   try {
     await Promise.race([
       container

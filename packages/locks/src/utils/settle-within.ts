@@ -11,6 +11,8 @@ export async function settleWithin(promise: Promise<unknown>, ms: number): Promi
     () => true,
   );
   const result = await Promise.race([settled, timedOut]);
+
   cancel?.();
+
   return result;
 }

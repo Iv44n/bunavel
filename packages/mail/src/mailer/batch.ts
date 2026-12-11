@@ -23,20 +23,27 @@ export async function sendBatch(
   options: SendOptions = {},
 ): Promise<SendResult[]> {
   options.signal?.throwIfAborted();
+
   if (!Array.isArray(messages)) throw new TypeError('sendBatch(): expected an array of messages');
+
   if (messages.length === 0) return [];
+
   const key = idempotencyKeyOf(options);
   const issues: string[] = [];
   const prepared = await Promise.all(
     messages.map((m, i) =>
       prepare(m).catch((error: unknown) => {
         if (!(error instanceof MailValidationError)) throw error;
+
         issues.push(...error.issues.map((issue) => `messages[${i}]: ${issue}`));
+
         return undefined;
       }),
     ),
   );
+
   if (issues.length > 0) throw new MailValidationError(issues);
+
   const ready = prepared as PreparedMessage[];
   const results: Array<SendResult | MailError | undefined> = Array.from({ length: ready.length });
   const { transports } = config;
@@ -46,6 +53,7 @@ export async function sendBatch(
     sendError(config, [...(prior.get(i) ?? []), ...failures]);
 
   let pending = ready.map((_, i) => i);
+
   for (let ti = 0; ti < transports.length && pending.length > 0; ti++) {
     const t = transports[ti]!;
     const last = ti === transports.length - 1;
@@ -58,6 +66,7 @@ export async function sendBatch(
     const refused: number[] = [];
 
     const limit = Math.max(1, t.batchLimit ?? batchable.length);
+
     for (let start = 0; start < batchable.length; start += limit) {
       const chunk = batchable.slice(start, start + limit);
       const chunkKey = `${key}:${chunk[0]}-${chunk.at(-1)}`;
@@ -74,6 +83,7 @@ export async function sendBatch(
         options,
         failures,
       );
+
       if (out === undefined) {
         for (const i of chunk) {
           if (!last && canFallback(config, failures)) {
@@ -83,16 +93,20 @@ export async function sendBatch(
             results[i] = failed(i, failures);
           }
         }
+
         continue;
       }
+
       chunk.forEach((i, j) => {
         const r = out.value[j];
+
         if (r instanceof MailTransportError || r === undefined) {
           const refusal =
             r ??
             new MailTransportError(t.name, 'no result for this message in the batch', {
               delivery: 'unknown',
             });
+
           if (!last && canFallback(config, [...(prior.get(i) ?? []), refusal])) {
             prior.set(i, [...(prior.get(i) ?? []), refusal]);
             refused.push(i);
@@ -111,9 +125,11 @@ export async function sendBatch(
         results[i] = await deliver(config, ready[i]!, `${key}:${i}`, options, from, prior.get(i));
       } catch (error) {
         if (!(error instanceof MailSendError)) throw error;
+
         results[i] = error;
       }
     };
+
     await pool(
       [...singles.map((i) => one(i, ti)), ...refused.map((i) => one(i, ti + 1))],
       5,
@@ -123,6 +139,8 @@ export async function sendBatch(
   }
 
   const final = results as Array<SendResult | MailError>;
+
   if (final.some((r) => r instanceof MailError)) throw new MailBatchError(final);
+
   return final as SendResult[];
 }

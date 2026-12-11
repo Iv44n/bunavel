@@ -20,11 +20,16 @@ export function sessionAuthenticator<Id = string>(
   options: SessionAuthOptions<Id>,
 ): (ctx: RequestContext) => Promise<User | null> {
   const key = options.key ?? 'userId';
+
   return async (ctx) => {
     const s = session<Record<string, unknown>>(ctx);
+
     if (s.id === undefined) return null; // no session cookie: nothing to look up
+
     const id = await s.get(key);
+
     if (id === undefined || id === null) return null;
+
     return (await options.load(id as Id, ctx)) ?? null;
   };
 }
@@ -34,6 +39,7 @@ export function sessionAuthenticator<Id = string>(
  */
 export async function login(ctx: RequestContext, userId: unknown, key = 'userId'): Promise<void> {
   const s = session<Record<string, unknown>>(ctx);
+
   await s.regenerate();
   await s.set(key, userId);
 }

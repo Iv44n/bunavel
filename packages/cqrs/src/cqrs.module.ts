@@ -17,6 +17,7 @@ class CqrsSetupCheck {
   constructor() {
     // A plain import next to a forRoot() elsewhere in the app is fine: forRoot() is global.
     const configured = inject(ModuleRef).container.modules.some((m) => m.records.has(CQRS_OPTIONS));
+
     if (!configured)
       throw new Error(
         'CqrsModule was imported without forRoot(): use imports: [CqrsModule.forRoot()] ' +

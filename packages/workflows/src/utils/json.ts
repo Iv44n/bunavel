@@ -6,6 +6,7 @@ import type { SerializedError } from '../workflows.types';
  */
 export function toJson(value: unknown, what: string): string | null {
   if (value === undefined) return null;
+
   try {
     return JSON.stringify(value) ?? null;
   } catch (error) {
@@ -17,7 +18,9 @@ export function toJson(value: unknown, what: string): string | null {
 
 export function fromJson(text: unknown): unknown {
   if (text === null || text === undefined) return undefined;
+
   if (typeof text !== 'string') return text;
+
   return JSON.parse(text);
 }
 
@@ -27,17 +30,23 @@ export function fromJson(text: unknown): unknown {
  */
 export function roundTrip<T>(value: T, what: string): T {
   const text = toJson(value, what);
+
   return (text === null ? undefined : JSON.parse(text)) as T;
 }
 
 export function serializeError(error: unknown, depth = 0): SerializedError {
   if (error instanceof Error) {
     const out: SerializedError = { name: error.name, message: error.message };
+
     if (error.stack) out.stack = error.stack;
+
     if (error.cause !== undefined && depth < 3) out.cause = serializeError(error.cause, depth + 1);
+
     return out;
   }
+
   if (isSerializedError(error)) return error;
+
   return { name: 'Error', message: typeof error === 'string' ? error : safeString(error) };
 }
 

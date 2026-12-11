@@ -37,21 +37,28 @@ export class JournalBatcher extends Batcher<PendingWrite> {
   /** Up to `MAX_BATCH_ROWS` rows, never the same journal row twice; one lease on a server. */
   protected fits(batch: PendingWrite[], next: PendingWrite): boolean {
     if (!this.shared && next.token !== batch[0]!.token) return false;
+
     let rows = next.entries.length;
     const keys = new Set<string>();
+
     for (const p of batch) {
       rows += p.entries.length;
+
       for (const e of p.entries) keys.add(keyOf(p.id, e));
     }
+
     return rows <= MAX_BATCH_ROWS && !next.entries.some((e) => keys.has(keyOf(next.id, e)));
   }
 
   protected async flush(batch: PendingWrite[]): Promise<void> {
     const results = await this.store.statement((sql) => writeBatch(this.store, sql, batch));
+
     await Promise.all(
       batch.map(async (p, i) => {
         const r = results[i];
+
         if (r !== null) return p.resolve(r);
+
         try {
           p.resolve(
             await this.store.statement((sql) =>

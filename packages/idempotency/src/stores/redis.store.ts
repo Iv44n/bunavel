@@ -53,6 +53,7 @@ export class RedisIdempotencyStore implements IdempotencyStore {
     options: RedisIdempotencyStoreOptions = {},
   ) {
     this.prefix = options.prefix ?? 'bunavel:idempotency:';
+
     if (typeof this.prefix !== 'string')
       throw new TypeError(`redisStore: prefix must be a string, got ${String(options.prefix)}`);
   }
@@ -60,11 +61,13 @@ export class RedisIdempotencyStore implements IdempotencyStore {
   /** Boot check: PING, so a bad URL fails the boot rather than the first request. */
   async init(): Promise<void> {
     const reply = await this.client.send('PING', []);
+
     if (reply !== 'PONG') throw new Error(`redisStore: PING answered ${JSON.stringify(reply)}`);
   }
 
   async claim(key: string, fingerprint: string, lockMs: number): Promise<ClaimResult> {
     const k = this.prefix + key;
+
     for (let attempt = 0; attempt < 5; attempt++) {
       const token = crypto.randomUUID();
       const set = await this.client.send('SET', [
@@ -74,11 +77,15 @@ export class RedisIdempotencyStore implements IdempotencyStore {
         'PX',
         String(Math.max(1, Math.ceil(lockMs))),
       ]);
+
       if (set === 'OK') return { claimed: true, token };
+
       const record = parse(await this.client.get(k));
+
       // Gone between the two calls (expired, released): try again.
       if (record) return { claimed: false, record };
     }
+
     throw new Error('redisStore: the key kept changing while it was claimed');
   }
 
@@ -96,7 +103,9 @@ export class RedisIdempotencyStore implements IdempotencyStore {
     const fingerprint = pending?.startsWith(`p\n${token}\n`)
       ? pending.slice(token.length + 3)
       : undefined;
+
     if (fingerprint === undefined) return false;
+
     const done = `d${JSON.stringify({
       f: fingerprint,
       s: response.status,
@@ -109,28 +118,36 @@ export class RedisIdempotencyStore implements IdempotencyStore {
       [this.prefix + key],
       [pending!, done, String(Math.max(1, Math.ceil(ttl)))],
     );
+
     return Number(reply) === 1;
   }
 
   async release(key: string, token: string): Promise<boolean> {
     const pending = await this.client.get(this.prefix + key);
+
     if (!pending?.startsWith(`p\n${token}\n`)) return false;
+
     return Number(await this.run(SCRIPTS.release, [this.prefix + key], [pending])) === 1;
   }
 
   async renew(key: string, token: string, lockMs: number): Promise<boolean> {
     const pending = await this.client.get(this.prefix + key);
+
     if (!pending?.startsWith(`p\n${token}\n`)) return false;
+
     const ms = String(Math.max(1, Math.ceil(lockMs)));
+
     return Number(await this.run(SCRIPTS.renew, [this.prefix + key], [pending, ms])) === 1;
   }
 
   private async run(s: Script, keys: string[], args: string[]): Promise<unknown> {
     const params = [String(keys.length), ...keys, ...args];
+
     try {
       return await this.client.send('EVALSHA', [s.sha, ...params]);
     } catch (error) {
       if (!String((error as Error)?.message).startsWith('NOSCRIPT')) throw error;
+
       return this.client.send('EVAL', [s.source, ...params]);
     }
   }
@@ -140,10 +157,13 @@ const pendingValue = (token: string, fingerprint: string): string => `p\n${token
 
 function parse(value: string | null): IdempotencyRecord | undefined {
   if (value === null) return undefined;
+
   if (value.startsWith('p\n')) {
     const nl = value.indexOf('\n', 2);
+
     return { state: 'pending', fingerprint: value.slice(nl + 1) };
   }
+
   if (value.startsWith('d')) {
     const o = JSON.parse(value.slice(1)) as {
       f: string;
@@ -152,6 +172,7 @@ function parse(value: string | null): IdempotencyRecord | undefined {
       h: Array<[string, string]>;
       b: string;
     };
+
     return {
       state: 'done',
       fingerprint: o.f,
@@ -163,6 +184,7 @@ function parse(value: string | null): IdempotencyRecord | undefined {
       },
     };
   }
+
   throw new Error('redisStore: unexpected value under an idempotency key');
 }
 
@@ -174,14 +196,17 @@ export function redisStore(
   options: RedisIdempotencyStoreFactoryOptions = {},
 ): IdempotencyStoreFactory {
   const { client, connection, ...storeOptions } = options;
+
   return {
     kind: 'redis',
     create(resolve) {
       const c = client ?? resolve(RedisModule.token(connection));
+
       if (!c && connection !== undefined)
         throw new Error(
           `redisStore: no RedisModule connection named "${connection}"; register it with RedisModule.forRoot({ name: '${connection}', ... })`,
         );
+
       return new RedisIdempotencyStore(c ?? defaultRedis, storeOptions);
     },
   };

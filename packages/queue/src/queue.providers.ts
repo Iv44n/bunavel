@@ -13,6 +13,7 @@ export function createQueueProviders(queues: Array<RegisterQueueOptions | QueueD
   return queues.map((q) => {
     checkQueueName(q.name, 'QueueModule.registerQueue()');
     const options = q as RegisterQueueOptions;
+
     return {
       provide: queueToken(q.name),
       inject: [configToken(options.configKey), QueueRegistry],
@@ -27,6 +28,7 @@ export function createFlowProducerProviders(producers: RegisterFlowProducerOptio
   return producers.map((p) => {
     if (typeof p.name !== 'string' || p.name === '')
       throw new TypeError('QueueModule.registerFlowProducer(): name must be a non-empty string');
+
     return {
       provide: flowProducerToken(p.name),
       inject: [configToken(p.configKey), QueueRegistry],

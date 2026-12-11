@@ -8,18 +8,25 @@ import { clientKind } from './client-kind';
  */
 export async function pingClient(client: unknown, signal?: AbortSignal): Promise<void> {
   const kind = clientKind(client);
+
   if (kind === 'bun-sqlite') {
     (client as Database).query('select 1').get();
+
     return;
   }
+
   if (kind === 'other') throw new Error("can't ping this client: it is not a Bun SQL client");
+
   const query = (client as SQL)`select 1`;
+
   // A block body: cancel() returns the query, and a rejected promise returned from an event
   // listener is reported as unhandled by Bun.
   const onAbort = () => {
     query.cancel();
   };
+
   signal?.addEventListener('abort', onAbort, { once: true });
+
   try {
     await query;
   } finally {

@@ -12,6 +12,7 @@ import { expect } from 'bun:test';
 import { captureLogs } from './microservices-helpers';
 
 const protoDir = join(import.meta.dir, 'grpc');
+
 export const heroProto = join(protoDir, 'hero.proto');
 export const nestedProto = join(protoDir, 'nested.proto');
 export const lifeProto = join(protoDir, 'life.proto');
@@ -25,6 +26,7 @@ export async function closeOpened(): Promise<void> {
 
 export function track<T extends { close(): Promise<void> }>(value: T): T {
   opened.push(value);
+
   return value;
 }
 
@@ -40,7 +42,9 @@ export async function grpcServer(
     drainTimeout,
   });
   const logs = captureLogs();
+
   app.logger = logs.logger;
+
   return { app: track(app), logs };
 }
 
@@ -51,7 +55,9 @@ export async function startGrpc(
   drainTimeout?: number,
 ) {
   const started = await grpcServer(root, options, drainTimeout);
+
   await started.app.listen();
+
   return { ...started, url: `127.0.0.1:${started.app.port}` };
 }
 
@@ -68,7 +74,9 @@ export const errorOf = (p: PromiseLike<unknown>) =>
 /** What an RpcException the call rejected with holds. */
 export async function grpcError(p: PromiseLike<unknown>) {
   const error = await errorOf(p);
+
   expect(error).toBeInstanceOf(RpcException);
+
   return (error as RpcException).getError() as { code: number; message: string };
 }
 

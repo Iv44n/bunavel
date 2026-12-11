@@ -48,6 +48,7 @@ type Hooked = MiddlewareFunction & {
  */
 export function markHeaderPass<T extends MiddlewareFunction>(fn: T, pass: HeaderPass): T {
   (fn as Hooked)[HEADER_PASS] = pass;
+
   return fn;
 }
 
@@ -67,6 +68,7 @@ export function onRoutesCompiled<T extends MiddlewareFunction>(
   hook: (routes: readonly CoveredRoute[], app: object) => void,
 ): T {
   (fn as Hooked)[ROUTES_COMPILED] = hook;
+
   return fn;
 }
 

@@ -14,14 +14,18 @@ export class RedisPubSubExplorer {
 
   async onApplicationBootstrap(): Promise<void> {
     const container = this.moduleRef.container;
+
     if (explored.has(container)) return;
+
     const seen = new Set<object>();
     const plan: Array<{ pubsub: RedisPubSub; def: ListenerDef; fn: RedisMessageHandler }> = [];
+
     // Resolve every connection first, so a bad name fails boot before anything subscribes.
     for (const mod of container.modules) {
       // A listener needs one long-lived instance: fail boot rather than silently never subscribe.
       for (const { cls, reason } of mod.nonSingletons()) {
         const def = getListeners(cls)[0];
+
         if (def) {
           throw new Error(
             `@OnRedisMessage on ${cls.name}.${String(def.key)}, but ${cls.name} is ${reason}. ` +
@@ -29,17 +33,24 @@ export class RedisPubSubExplorer {
           );
         }
       }
+
       for (const instance of mod.instances()) {
         if (typeof instance !== 'object' || instance === null || seen.has(instance)) continue;
+
         seen.add(instance);
         const ctor: unknown = instance.constructor;
+
         // A useValue object may have no constructor (Object.create(null)).
         if (typeof ctor !== 'function') continue;
+
         for (const def of getListeners(ctor)) {
           const method = (instance as Record<string | symbol, unknown>)[def.key];
+
           if (typeof method !== 'function') continue;
+
           const name = def.options.connection;
           const pubsub = this.moduleRef.get(pubsubTokenFor(name), { optional: true });
+
           if (!pubsub)
             throw new Error(
               `@OnRedisMessage on ${ctor.name}.${String(def.key)}: ` +
@@ -47,12 +58,15 @@ export class RedisPubSubExplorer {
                   ? `no Redis connection named "${name}". Register it with RedisModule.forRoot({ name }).`
                   : 'no default Redis connection. Register it with RedisModule.forRoot().'),
             );
+
           const fn = (value: unknown, channel: string): unknown =>
             Reflect.apply(method, instance, [value, channel]);
+
           plan.push({ pubsub, def, fn });
         }
       }
     }
+
     const results = await Promise.allSettled(
       plan.map(({ pubsub, def, fn }) =>
         def.options.json
@@ -61,6 +75,7 @@ export class RedisPubSubExplorer {
       ),
     );
     const failed = results.find((r) => r.status === 'rejected');
+
     if (failed) {
       // Undo the ones that worked, so a retried init() starts clean.
       await Promise.allSettled(
@@ -68,6 +83,7 @@ export class RedisPubSubExplorer {
       );
       throw failed.reason;
     }
+
     // Only after success, so a retried init() after a failure subscribes again.
     explored.add(container);
   }

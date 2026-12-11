@@ -4,8 +4,10 @@ import { IdempotencyModule, Idempotent } from 'bunavel/idempotency';
 
 let runs = 0;
 const apps: Application[] = [];
+
 afterEach(async () => {
   runs = 0;
+
   while (apps.length) await apps.pop()!.close();
 });
 
@@ -29,8 +31,10 @@ async function make(setup: (app: Application) => void): Promise<Application> {
   @Module({ imports: [IdempotencyModule.forRoot()], controllers: [Orders] })
   class M {}
   const app = await Bunavel.create(M);
+
   setup(app);
   apps.push(app);
+
   return app;
 }
 
@@ -43,9 +47,11 @@ describe('idempotency keys and the served route', () => {
       a.setGlobalPrefix('api');
       a.enableVersioning({ type: 'uri' });
     });
+
     expect(await (await post(app, '/api/v1/orders')).json()).toEqual({ v: 1, run: 1 });
     expect(await (await post(app, '/api/v2/orders')).json()).toEqual({ v: 2, run: 2 });
     const again = await post(app, '/api/v1/orders');
+
     expect(again.headers.get('idempotent-replayed')).toBe('true');
     expect(await again.json()).toEqual({ v: 1, run: 1 });
   });
@@ -55,8 +61,10 @@ describe('idempotency keys and the served route', () => {
       a.enableVersioning({ type: 'header', header: 'X-API-Version' });
     });
     const v1 = await post(app, '/orders', { 'x-api-version': '1' });
+
     expect(await v1.json()).toEqual({ v: 1, run: 1 });
     const v2 = await post(app, '/orders', { 'x-api-version': '2' });
+
     expect(await v2.json()).toEqual({ v: 2, run: 2 });
   });
 });

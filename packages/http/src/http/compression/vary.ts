@@ -4,12 +4,17 @@ export type Body = ConstructorParameters<typeof Response>[0];
 /** Adds `Accept-Encoding` to a Vary header, unless it's there already or Vary is `*`. @internal */
 export function addVary(headers: Headers, field = 'Accept-Encoding'): void {
   const vary = headers.get('vary');
+
   if (vary === null || vary.trim() === '') return headers.set('vary', field);
+
   const lower = field.toLowerCase();
+
   for (const part of vary.split(',')) {
     const name = part.trim().toLowerCase();
+
     if (name === '*' || name === lower) return;
   }
+
   headers.set('vary', `${vary}, ${field}`);
 }
 
@@ -26,12 +31,16 @@ export function withHeaders(
   if (body === undefined) {
     try {
       edit(res.headers);
+
       return res;
     } catch {
       body = res.body ?? undefined;
     }
   }
+
   const headers = new Headers(res.headers);
+
   edit(headers);
+
   return new Response(body ?? null, { status: res.status, statusText: res.statusText, headers });
 }

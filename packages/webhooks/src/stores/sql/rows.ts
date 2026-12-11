@@ -15,6 +15,7 @@ const str = (v: unknown): string | null => (v === null || v === undefined ? null
 
 function json<T>(v: unknown, fallback: T): T {
   if (typeof v !== 'string') return fallback;
+
   try {
     return JSON.parse(v) as T;
   } catch {
@@ -72,13 +73,17 @@ const COLUMNS: Record<keyof EndpointPatch, string> = {
 /** The columns a patch sets (undefined fields are left alone). */
 export function patchColumns(patch: EndpointPatch): Raw {
   const out: Raw = {};
+
   for (const [key, column] of Object.entries(COLUMNS) as Array<[keyof EndpointPatch, string]>) {
     const value = patch[key];
+
     if (value === undefined) continue;
+
     if (key === 'eventTypes' || key === 'metadata') out[column] = JSON.stringify(value);
     else if (key === 'enabled') out[column] = value ? 1 : 0;
     else out[column] = value;
   }
+
   return out;
 }
 

@@ -16,8 +16,7 @@ export type IdempotencyRecord =
 
 /** What `claim()` answers: the key is now this caller's, or what someone else left there. */
 export type ClaimResult =
-  | { claimed: true; token: string }
-  | { claimed: false; record: IdempotencyRecord };
+  { claimed: true; token: string } | { claimed: false; record: IdempotencyRecord };
 
 /**
  * Where keys live, shared by every instance. Times are in ms. Each method must be atomic:

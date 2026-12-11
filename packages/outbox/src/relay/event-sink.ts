@@ -4,9 +4,12 @@ import type { OutboxLogger } from '../interfaces/outbox-logger.interface';
 import { CHANNEL_PREFIX } from '../outbox.constants';
 
 const channels = new Map<string, Channel>();
+
 const channelFor = (type: string): Channel => {
   let c = channels.get(type);
+
   if (!c) channels.set(type, (c = channel(`${CHANNEL_PREFIX}${type}`)));
+
   return c;
 };
 
@@ -25,6 +28,7 @@ export class EventSink {
 
   on(listener: (event: OutboxEvent) => void): () => void {
     this.listeners.add(listener);
+
     return () => this.listeners.delete(listener);
   }
 
@@ -36,9 +40,13 @@ export class EventSink {
         this.logger.error(`an outbox ${event.type} subscriber threw`, error);
       }
     };
+
     if (this.onEvent) call(this.onEvent);
+
     for (const listener of this.listeners) call(listener);
+
     const c = channelFor(event.type);
+
     if (c.hasSubscribers) call((e) => c.publish(e));
   }
 }

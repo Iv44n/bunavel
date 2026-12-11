@@ -78,12 +78,14 @@ export class RpcContext<T = unknown, C = object> {
   /** Whether the message's call was aborted (see `signal`), without building the signal. */
   get aborted(): boolean {
     const call = this._call;
+
     return call ? abortFor(this, call).aborted : this.cancel?.aborted === true;
   }
 
   /** A checkpoint: throws the abort's reason if the call was aborted. */
   throwIfAborted(): void {
     const call = this._call;
+
     if (call) abortFor(this, call).throwIfAborted();
     else if (this.cancel?.aborted) throw this.cancel.reason;
   }

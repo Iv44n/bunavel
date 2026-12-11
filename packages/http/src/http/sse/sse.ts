@@ -32,8 +32,10 @@ export function sse(
   if (!isAsyncIterable(source) && (!isIterable(source) || typeof source === 'string')) {
     throw new TypeError('SSE handlers must return an async iterable, such as an async generator');
   }
+
   const keepAlive = checkSseOptions(options);
   const first = options.retry === undefined ? ':\n\n' : `retry: ${options.retry}\n\n`;
+
   // The stream outlives Bun's idle timeout (10 s by default) between events.
   ctx.server.timeout(ctx.req, 0);
   const headers = new Headers({
@@ -42,15 +44,20 @@ export function sse(
     // nginx buffers proxied responses unless told not to.
     'x-accel-buffering': 'no',
   });
+
   if (ctx._headers) for (const [k, v] of ctx._headers) headers.set(k, v);
+
   if (ctx.req.method === 'HEAD') {
     // Nobody will read the body: close the source now (an events.on() iterator holds listeners).
     closeSource(source, onError);
+
     return new Response(null, { status: ctx._status || 200, headers });
   }
+
   // Bun pulls the body outside the request's call: the source's steps run in it again.
   const call = currentCall();
   const signal = ctx.signal ?? ctx.req.signal;
+
   return new Response(frames(source, signal, first, keepAlive, onError, call), {
     status: ctx._status || 200,
     headers,
@@ -60,10 +67,13 @@ export function sse(
 /** Throws on invalid options (so @Sse() fails at boot); returns the keep-alive interval. */
 export function checkSseOptions(options: SseOptions): number | false {
   const keepAlive = options.keepAlive ?? DEFAULT_KEEP_ALIVE;
+
   // setTimeout clamps delays above 2^31-1 ms to ~1 ms, which would flood the stream.
   if (keepAlive !== false && !(keepAlive > 0 && keepAlive <= MAX_TIMER))
     throw new TypeError(`SSE: keepAlive must be between 1 and ${MAX_TIMER} milliseconds, or false`);
+
   if (options.retry !== undefined) retryValue(options.retry);
+
   return keepAlive;
 }
 
@@ -106,48 +116,65 @@ async function* frames(
   // per-event reactions (and the results they hold) don't pile up on it.
   let waiter: ((wake: Wake) => void) | undefined;
   let ready: Wake | undefined;
+
   const deliver = (wake: Wake) => {
     const resolve = waiter;
+
     if (resolve) {
       waiter = undefined;
       resolve(wake);
     } else if (wake !== TICK && wake !== ABORT) ready = wake;
   };
+
   const onAbort = () => {
     aborted = true;
     deliver(ABORT);
   };
+
   if (signal.aborted) aborted = true;
   else signal.addEventListener('abort', onAbort, { once: true });
+
   // One timer for the whole stream, re-armed at every wait.
   const timer = keepAlive === false ? undefined : setTimeout(() => deliver(TICK), keepAlive);
+
   const waitFor = (resolve: (wake: Wake) => void) => {
     waiter = resolve;
     timer?.refresh();
   };
+
   try {
     yield first;
+
     for (;;) {
       if (aborted) return; // set by the abort listener
+
       ready = undefined;
       Promise.resolve(call ? runInCall(call, () => iterator.next()) : iterator.next()).then(
         (result) => deliver({ result }),
         (error: unknown) => deliver({ error }),
       );
       let result: IteratorResult<unknown> | undefined;
+
       while (result === undefined) {
         const wake = ready ?? (await new Promise<Wake>(waitFor));
+
         ready = undefined;
+
         if (wake === ABORT || aborted) return;
+
         if (wake === TICK) yield ': keep-alive\n\n';
         else if ('error' in wake) throw wake.error;
         else result = wake.result;
       }
+
       if (result.done) {
         finished = true;
+
         return;
       }
+
       const frame = formatSse(result.value);
+
       if (frame !== '') yield frame;
     }
   } catch (error) {
@@ -158,10 +185,12 @@ async function* frames(
     clearTimeout(timer);
     waiter = undefined;
     signal.removeEventListener('abort', onAbort);
+
     // On disconnect (Bun calls our return(), or the signal fired) stop the source so its
     // finally runs. A source parked in an await stops once that settles: pass ctx.signal to it.
     if (!finished) {
       const stop = () => iterator.return?.();
+
       void Promise.resolve(call ? runInCall(call, stop) : stop()).catch(onError);
     }
   }

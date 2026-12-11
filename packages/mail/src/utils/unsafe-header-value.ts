@@ -8,6 +8,8 @@ const LINE_BREAK = /[\r\n\u0085\u2028\u2029]/;
 /** Why a header value is unsafe, or undefined. */
 export function unsafeHeaderValue(value: string): string | undefined {
   if (LINE_BREAK.test(value)) return 'contains a line break (CR/LF), which could inject headers';
+
   if (CONTROL.test(value)) return 'contains a control character';
+
   return undefined;
 }

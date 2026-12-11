@@ -22,18 +22,25 @@ const adaptedColumn = adapt(typeorm.Column);
  */
 export const Column: typeof adaptedColumn = (...args: Parameters<typeof adaptedColumn>) => {
   const [first, ...rest] = args;
+
   if (typeof first !== 'function') return adaptedColumn(...args);
+
   const type = first as (...a: unknown[]) => unknown;
+
   const embedded = (...a: unknown[]) => {
     const cls = type(...a);
+
     applyMembers(cls);
+
     return cls;
   };
+
   return (adaptedColumn as (...a: unknown[]) => ReturnType<typeof adaptedColumn>)(
     embedded,
     ...rest,
   );
 };
+
 export const PrimaryColumn = adapt(typeorm.PrimaryColumn);
 export const PrimaryGeneratedColumn = adapt(typeorm.PrimaryGeneratedColumn);
 export const CreateDateColumn = adapt(typeorm.CreateDateColumn);

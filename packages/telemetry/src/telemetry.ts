@@ -21,6 +21,7 @@ export function registerTelemetry(
   telemetry: Telemetry,
 ): () => void {
   byInstrumentation.set(instrumentation, telemetry);
+
   return () => {
     if (byInstrumentation.get(instrumentation) === telemetry)
       byInstrumentation.delete(instrumentation);
@@ -46,8 +47,10 @@ export class Telemetry {
     readonly bridge?: OtelApiBridge,
   ) {
     const m = options.metrics;
+
     if (m) {
       const metrics = (this.metrics = new Metrics(m.cardinalityLimit));
+
       if (m.exporter)
         this.reader = new PeriodicMetricReader(
           () => metrics.collect(),
@@ -62,9 +65,13 @@ export class Telemetry {
           },
         );
     }
+
     const t = options.tracing;
+
     if (!t) return;
+
     const exporter = bridge ? undefined : t.exporter;
+
     this.processor = exporter
       ? new BatchSpanProcessor(exporter, t.batch, (error, n) => {
           console.warn(
@@ -74,6 +81,7 @@ export class Telemetry {
         })
       : undefined;
     const processor = this.processor;
+
     this.tracer = new Tracer(
       t.sampler,
       DEFAULT_SPAN_LIMITS,

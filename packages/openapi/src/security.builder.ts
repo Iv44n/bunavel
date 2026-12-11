@@ -26,6 +26,7 @@ export class SecurityBuilder {
   defineUsedSchemes(): void {
     for (const name of this.usedSchemes) {
       if (this.securitySchemes[name]) continue;
+
       if (this.bearerNames.has(name))
         this.securitySchemes[name] = { type: 'http', scheme: 'bearer' };
       else warn(`security scheme '${name}' is used but not defined in securitySchemes`);
@@ -45,17 +46,22 @@ export class SecurityBuilder {
     const seen = new Set<string>();
     const unique = declared.filter((m) => {
       const key = JSON.stringify(m.value);
+
       return seen.has(key) ? false : (seen.add(key), true);
     });
     let result: SecurityRequirementObject[] | undefined;
+
     if (unique.length) result = unique.map((m) => m.value);
     else if (this.options.security?.length && route.guards.length > 0 && !open) {
       result = this.options.security;
     }
+
     for (const req of result ?? []) for (const name of Object.keys(req)) this.usedSchemes.add(name);
+
     // @ApiBearerAuth() names can be defined automatically.
     for (const m of unique)
       if (m.bearer) for (const n of Object.keys(m.value)) this.bearerNames.add(n);
+
     return result;
   }
 }

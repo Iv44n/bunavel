@@ -29,8 +29,10 @@ const processWide: ValidationMessageFormatter[] = [];
  */
 export function setValidationMessageFormatter(fn: ValidationMessageFormatter): () => void {
   processWide.push(fn);
+
   return () => {
     const at = processWide.lastIndexOf(fn);
+
     if (at !== -1) processWide.splice(at, 1);
   };
 }
@@ -44,6 +46,7 @@ export function setAppValidationMessageFormatter(
   fn: ValidationMessageFormatter,
 ): () => void {
   byApp.set(app, fn);
+
   return () => {
     if (byApp.get(app) === fn) byApp.delete(app);
   };
@@ -52,7 +55,9 @@ export function setAppValidationMessageFormatter(
 /** @internal The app (its container) of the call `call` (default: the current one), if known. */
 export function appOfCall(call: unknown = currentCall()): object | undefined {
   if (call === undefined || call === null) return undefined;
+
   const owner = ownerOf(call as AbortableCall) as { route?: { app?: object } };
+
   return owner.route?.app;
 }
 
@@ -60,6 +65,8 @@ export function appOfCall(call: unknown = currentCall()): object | undefined {
 export function validationMessage(issue: StandardSchemaV1.Issue, source: ValidationSource): string {
   const app = appOfCall();
   const fn = (app && byApp.get(app)) || processWide.at(-1);
+
   if (fn === undefined) return issue.message;
+
   return fn(issue, source) ?? issue.message;
 }

@@ -17,12 +17,14 @@ import {
 
 function own<T>(target: Function, key: symbol): T | undefined {
   const meta = target[Symbol.metadata];
+
   // Class-level marks are not inherited: a subclass of a processor is not a second processor.
   return meta && Object.hasOwn(meta, key) ? (meta[key] as T) : undefined;
 }
 
 function list<T>(target: Function, key: symbol): T[] {
   const meta = target[Symbol.metadata];
+
   return (meta?.[key] as T[] | undefined) ?? [];
 }
 

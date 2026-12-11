@@ -17,7 +17,9 @@ import { RecordWrapper } from './instance-wrapper';
 /** Whether `metatype` carries metadata under `key`, on the class or on one of its methods. */
 function hasMetadata(metatype: Class | undefined, key: symbol | string): boolean {
   const meta = metatype?.[Symbol.metadata];
+
   if (!meta) return false;
+
   // `in`: a decorator given no value still marks the class (inherited metadata counts too).
   return key in meta || (decoratedMethods(metatype, key)?.size ?? 0) > 0;
 }
@@ -65,31 +67,45 @@ export class DiscoveryService {
     const out: InstanceWrapper[] = [];
     const seen = new Set<unknown>();
     const key = options.metadataKey;
+
     const add = (mod: ModuleRef, record: ProviderRecord) => {
       const wrapper = new RecordWrapper(record.token, mod, record, false);
       const instance = wrapper.instance;
+
       // Only objects are one thing in several places (3000 and 3000 are two providers).
       if ((typeof instance === 'object' && instance !== null) || typeof instance === 'function') {
         if (seen.has(instance)) return;
+
         seen.add(instance);
       }
+
       if (key !== undefined && !hasMetadata(wrapper.metatype, key)) return;
+
       out.push(wrapper);
     };
+
     for (const mod of this.modulesOf(options)) {
       for (const record of mod.records.values()) {
         const p = record.provider;
+
         if (typeof p === 'object' && 'useExisting' in p) continue;
+
         add(mod, record);
       }
+
       if (!options.includeModuleClasses && !options.includeEnhancers) continue;
+
       const controllers = new Set<unknown>(mod.controllers);
+
       for (const record of mod.instantiatedRecords()) {
         if (controllers.has(record.token) || mod.records.has(record.token)) continue;
+
         const isModule = record.token === mod.type;
+
         if (isModule ? options.includeModuleClasses : options.includeEnhancers) add(mod, record);
       }
     }
+
     return out;
   }
 
@@ -97,12 +113,15 @@ export class DiscoveryService {
   getControllers(options: DiscoveryOptions = {}): InstanceWrapper[] {
     const out: InstanceWrapper[] = [];
     const key = options.metadataKey;
+
     for (const mod of this.modulesOf(options)) {
       for (const cls of mod.controllers) {
         if (key !== undefined && !hasMetadata(cls, key)) continue;
+
         out.push(new RecordWrapper(cls, mod, mod.recordOf(cls), true));
       }
     }
+
     return out;
   }
 
@@ -116,8 +135,10 @@ export class DiscoveryService {
     methodName?: string | symbol,
   ): T | undefined {
     const metatype = wrapper.metatype;
+
     if (methodName !== undefined)
       return decoratedMethods(metatype, decorator.KEY)?.get(methodName) as T | undefined;
+
     return metatype?.[Symbol.metadata]?.[decorator.KEY] as T | undefined;
   }
 
@@ -131,19 +152,26 @@ export class DiscoveryService {
   ): DecoratedMethod<T>[] {
     const out: DecoratedMethod<T>[] = [];
     const scoped = { ...options, metadataKey: decorator.KEY };
+
     for (const wrapper of [...this.getProviders(scoped), ...this.getControllers(scoped)]) {
       const methods = decoratedMethods(wrapper.metatype, decorator.KEY);
+
       if (!methods) continue;
+
       for (const [methodName, metadata] of methods)
         out.push({ wrapper, methodName, metadata: metadata as T });
     }
+
     return out;
   }
 
   private modulesOf(options: DiscoveryOptions): readonly ModuleRef[] {
     const include = options.include;
+
     if (!include) return this.container.modules;
+
     const types = new Set(include.map((m) => (isDynamicModule(m) ? m.module : m)));
+
     return this.container.modules.filter((m) => types.has(m.type));
   }
 }

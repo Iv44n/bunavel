@@ -68,17 +68,22 @@ export class StreamFlow {
   /** Resolves when the stream is stopped (never, if it isn't). */
   stopped(): Promise<StreamEnd> {
     if (this.end) return Promise.resolve(this.end);
+
     return new Promise((resolve) => this.onEnd.push(resolve));
   }
 
   /** True once an item may go out (counting it), false if the stream was stopped. */
   take(): boolean | Promise<boolean> {
     if (this.end) return false;
+
     if (this.sent === 0) this.firstAt = performance.now();
+
     if (this.unpaced || this.sent < this.allowed) {
       this.sent++;
+
       return true;
     }
+
     return this.waitForCredit();
   }
 
@@ -86,18 +91,26 @@ export class StreamFlow {
     while (!this.end && !this.unpaced && this.sent >= this.allowed) {
       const handshake = !this.handshaken;
       let ms = handshake ? this.timeouts.handshake : this.timeouts.credit;
+
       if (handshake && this.known)
         ms = Math.max(0, this.firstAt + this.timeouts.handshake - performance.now());
+
       const waited = await this.sleep(ms);
+
       if (waited || this.end) continue;
+
       // The client never answered: its way back doesn't work. Go on as an unpaced stream.
       if (handshake && !this.handshaken) {
         this.unpaced = true;
+
         if (this.known) this.onFallback?.();
       } else this.stop('timeout');
     }
+
     if (this.end) return false;
+
     this.sent++;
+
     return true;
   }
 
@@ -108,7 +121,9 @@ export class StreamFlow {
         this.wake = undefined;
         resolve(false);
       }, ms);
+
       timer.unref?.();
+
       this.wake = () => {
         clearTimeout(timer);
         this.wake = undefined;
@@ -120,9 +135,12 @@ export class StreamFlow {
   /** A ControlPacket's credit: the total number of items the client allows. */
   grant(total: number): void {
     this.handshaken = true;
+
     // A handshake late past the fallback paces the stream again: grants are totals.
     if (this.credit !== undefined) this.unpaced = false;
+
     if (total > this.allowed) this.allowed = total;
+
     this.wake?.();
   }
 
@@ -133,8 +151,10 @@ export class StreamFlow {
 
   stop(end: StreamEnd): void {
     if (this.end) return;
+
     this.end = end;
     this.wake?.();
+
     for (const resolve of this.onEnd.splice(0)) resolve(end);
   }
 }
@@ -145,7 +165,9 @@ const isCount = (n: unknown): n is number =>
 /** A packet with an id and credit or a cancel, and no pattern: a ControlPacket. */
 export function isControlPacket(raw: unknown): raw is ControlPacket {
   if (typeof raw !== 'object' || raw === null || 'pattern' in raw) return false;
+
   const p = raw as Partial<ControlPacket>;
+
   return (
     (typeof p.id === 'string' || typeof p.id === 'number') &&
     (isCount(p.credit) || p.isDisposed === true)
@@ -155,6 +177,7 @@ export function isControlPacket(raw: unknown): raw is ControlPacket {
 /** The credit a request asks for, if it asks for pacing. */
 export function creditOf(raw: unknown): number | undefined {
   const credit = (raw as { credit?: unknown }).credit;
+
   return isCount(credit) ? credit : undefined;
 }
 
@@ -175,6 +198,7 @@ export class StreamFlows {
 
   private readonly onNativeFallback = (): void => {
     if (this.warned) return;
+
     this.warned = true;
     this.warn?.(
       `a native client's stream got no credit within ${this.timeouts.handshake}ms of its first item and goes on unpaced; its control channel may be refused (logged once)`,
@@ -184,14 +208,18 @@ export class StreamFlows {
   /** Streams in flight. */
   get size(): number {
     let n = 0;
+
     for (const flows of this.byPeer.values()) n += flows.size;
+
     return n;
   }
 
   /** `credit` paces it; the peer's `controlAddress`, if any, is told to the client. */
   open(peer: StreamPeer, id: string | number, credit: number | undefined): StreamFlow {
     let flows = this.byPeer.get(peer);
+
     if (!flows) this.byPeer.set(peer, (flows = new Map()));
+
     const address = (peer as { controlAddress?: unknown }).controlAddress;
     // A paced stream needs a way back: a connection, or an address to send ControlPackets to.
     const paceable = typeof address === 'string' ? address !== '' : true;
@@ -202,8 +230,10 @@ export class StreamFlows {
       (peer as { native?: unknown }).native === true,
       this.onNativeFallback,
     );
+
     // A repeated id replaces the earlier flow: its stream keeps its own object.
     flows.set(id, flow);
+
     return flow;
   }
 
@@ -211,15 +241,20 @@ export class StreamFlows {
   close(peer: StreamPeer, id: string | number, flow: StreamFlow): void {
     flow.finished();
     const flows = this.byPeer.get(peer);
+
     if (flows?.get(id) !== flow) return;
+
     flows.delete(id);
+
     if (flows.size === 0) this.byPeer.delete(peer);
   }
 
   /** A ControlPacket from `peer`; one for a stream that ended (or never was) is ignored. */
   control(peer: StreamPeer, packet: ControlPacket): void {
     const flow = this.byPeer.get(peer)?.get(packet.id);
+
     if (!flow) return;
+
     if (packet.isDisposed) flow.stop('cancelled');
     else if (packet.credit) flow.grant(packet.credit);
   }
@@ -227,8 +262,11 @@ export class StreamFlows {
   /** The peer is gone: stop its streams. */
   release(peer: StreamPeer): void {
     const flows = this.byPeer.get(peer);
+
     if (!flows) return;
+
     this.byPeer.delete(peer);
+
     for (const flow of flows.values()) flow.stop('gone');
   }
 
@@ -238,14 +276,17 @@ export class StreamFlows {
    */
   closeAll(): Promise<void> {
     const stopped: Array<Promise<void>> = [];
+
     // Deleting the current key while iterating a Map is safe.
     for (const [peer, flows] of this.byPeer) {
       this.byPeer.delete(peer);
+
       for (const flow of flows.values()) {
         flow.stop('closing');
         stopped.push(flow.done);
       }
     }
+
     return Promise.all(stopped).then(() => {});
   }
 }

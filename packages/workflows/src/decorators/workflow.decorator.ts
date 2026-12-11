@@ -30,14 +30,18 @@ export interface WorkflowMeta {
  */
 export function Workflow<I = any>(name: string, options: WorkflowOptions<I> = {}) {
   checkId(name, '@Workflow name');
+
   if (typeof options !== 'object' || options === null)
     throw new TypeError(`@Workflow("${name}"): options must be an object`);
+
   return (target: Class<WorkflowRunner<I>>, ctx: ClassDecoratorContext): void => {
     if (typeof target.prototype?.run !== 'function')
       throw new TypeError(
         `@Workflow("${name}") on ${target.name}: the class needs a run(ctx, input) method`,
       );
+
     const meta: WorkflowMeta = { name, options };
+
     ctx.metadata[WORKFLOW_META] = meta;
   };
 }
@@ -45,6 +49,8 @@ export function Workflow<I = any>(name: string, options: WorkflowOptions<I> = {}
 /** The `@Workflow` of exactly this class (not one inherited from a parent class). */
 export function getWorkflowMeta(target: Function): WorkflowMeta | undefined {
   const meta = (target as { [Symbol.metadata]?: Record<symbol, unknown> | null })[Symbol.metadata];
+
   if (!meta || !Object.hasOwn(meta, WORKFLOW_META)) return undefined;
+
   return meta[WORKFLOW_META] as WorkflowMeta;
 }

@@ -41,6 +41,7 @@ export class I18nModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => I18nModuleOptions | Promise<I18nModuleOptions>;
+
     return {
       module: I18nModule,
       global: true,

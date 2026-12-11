@@ -65,8 +65,11 @@ export class GrpcContext {
   sendMetadata(metadata: GrpcMetadata | Record<string, string>): void {
     if (typeof (metadata as GrpcMetadata).getMap === 'function' || !this.makeMetadata)
       return this.call.sendMetadata(metadata as GrpcMetadata);
+
     const out = this.makeMetadata();
+
     for (const [key, value] of Object.entries(metadata)) out.set(key, value);
+
     this.call.sendMetadata(out);
   }
 
@@ -78,8 +81,10 @@ export class GrpcContext {
   /** The text metadata entries with one value each. */
   getMetadataMap(): Record<string, string> {
     const out: Record<string, string> = {};
+
     for (const [key, values] of Object.entries(this.call.metadata.toJSON()))
       if (values.length === 1 && typeof values[0] === 'string') out[key] = values[0];
+
     return out;
   }
 }

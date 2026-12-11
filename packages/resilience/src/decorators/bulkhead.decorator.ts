@@ -6,5 +6,6 @@ import { decorator } from './resilience.wrapper';
 /** Cap concurrent calls; the rest queue or fail with BulkheadFullError (503). */
 export function Bulkhead(options: BulkheadOptions | false = {}): ResilienceDecorator {
   if (options !== false) resolveBulkhead(options, {}, 'x', '@Bulkhead');
+
   return decorator('bulkhead', options);
 }

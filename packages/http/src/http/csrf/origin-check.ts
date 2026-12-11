@@ -19,28 +19,39 @@ export function originFailure(
 ): CsrfFailure | undefined {
   const origin = req.headers.get('origin');
   const site = req.headers.get('sec-fetch-site');
+
   if (origin !== null && trusted.has(origin)) return undefined;
+
   if (site !== null) {
     if (site === 'same-origin' || site === 'none') return undefined;
+
     if (site === 'same-site') return allowSameSite ? undefined : 'same-site';
+
     return 'cross-origin';
   }
+
   if (origin === null) return undefined;
+
   if (origin === 'null') return 'null-origin';
+
   let host: string;
+
   try {
     host = new URL(origin).host;
   } catch {
     return 'cross-origin';
   }
+
   return host === (req.headers.get('host') ?? new URL(req.url).host) ? undefined : 'cross-origin';
 }
 
 /** Trusted origins in the form browsers send (`https://a.example.com`, no path or slash). @internal */
 export function trustedOrigins(list: string[] | undefined): Set<string> {
   const out = new Set<string>();
+
   for (const raw of list ?? []) {
     let origin: string;
+
     try {
       origin = new URL(raw).origin;
     } catch {
@@ -48,8 +59,11 @@ export function trustedOrigins(list: string[] | undefined): Set<string> {
         `csrf(): trustedOrigins: '${raw}' isn't an origin like 'https://example.com'`,
       );
     }
+
     if (origin === 'null') throw new Error(`csrf(): trustedOrigins: '${raw}' has no origin`);
+
     out.add(origin);
   }
+
   return out;
 }

@@ -25,6 +25,7 @@ const caught = async (p: PromiseLike<unknown>): Promise<unknown> => {
   } catch (error) {
     return error;
   }
+
   throw new Error('expected a rejection');
 };
 
@@ -41,6 +42,7 @@ class Echo {
   async slow(ms: number) {
     slowStarted++;
     await Bun.sleep(ms);
+
     return `slept ${ms}`;
   }
   @MessagePattern('stream')
@@ -64,8 +66,10 @@ describe('framing', () => {
     const out: unknown[] = [];
     const decoder = new FrameDecoder(max);
     const enc = new TextEncoder();
+
     for (const c of chunks)
       decoder.push(typeof c === 'string' ? enc.encode(c) : c, (m) => void out.push(m));
+
     return out;
   };
 
@@ -76,6 +80,7 @@ describe('framing', () => {
 
   test('split, coalesced and byte-by-byte input', () => {
     const two = encodeFrame({ n: 1 }) + encodeFrame({ n: 2 });
+
     expect(decode([two])).toEqual([{ n: 1 }, { n: 2 }]);
     expect(decode([two.slice(0, 3), two.slice(3, 11), two.slice(11)])).toEqual([
       { n: 1 },
@@ -87,6 +92,7 @@ describe('framing', () => {
   test('a multi-byte character split across reads', () => {
     const bytes = new TextEncoder().encode(encodeFrame({ s: '日本🚀é' }));
     const chunks = Array.from(bytes, (b) => new Uint8Array([b]));
+
     expect(decode(chunks)).toEqual([{ s: '日本🚀é' }]);
   });
 
@@ -103,6 +109,7 @@ describe('wire format (packets)', () => {
   test('a reply is { response, isDisposed: true, id }', async () => {
     const { port } = await startTcp(EchoModule);
     const conn = await rawConnection(port);
+
     conn.write(encodeFrame({ pattern: 'echo', data: { x: 1 }, id: 'abc' }));
     await until(() => conn.frames.length === 1);
     expect(conn.frames[0]).toStrictEqual({ response: { x: 1 }, isDisposed: true, id: 'abc' });
@@ -115,6 +122,7 @@ describe('wire format (packets)', () => {
   test('an error, a missing handler, a stream, and a numeric id', async () => {
     const { port } = await startTcp(EchoModule);
     const conn = await rawConnection(port);
+
     conn.write(encodeFrame({ pattern: 'fail', data: null, id: 1 }));
     await until(() => conn.frames.length === 1);
     expect(conn.frames[0]).toStrictEqual({
@@ -151,6 +159,7 @@ describe('wire format (packets)', () => {
     class M {}
     const { port } = await startTcp(M);
     const conn = await rawConnection(port);
+
     // Clients send the route string; keys in another order still route.
     conn.write(encodeFrame({ pattern: '{"v":2,"cmd":"sum"}', data: [1, 2], id: 'a' }));
     conn.write(encodeFrame({ pattern: { cmd: 'sum', v: 2 }, data: [3, 4], id: 'b' }));
@@ -165,6 +174,7 @@ describe('wire format (packets)', () => {
   test('frames coalesced in one write, and one frame split over many writes', async () => {
     const { port } = await startTcp(EchoModule);
     const conn = await rawConnection(port);
+
     conn.write(
       encodeFrame({ pattern: 'echo', data: 1, id: 'a' }) +
         encodeFrame({ pattern: 'echo', data: 2, id: 'b' }),
@@ -172,10 +182,12 @@ describe('wire format (packets)', () => {
     const bytes = new TextEncoder().encode(
       encodeFrame({ pattern: 'echo', data: 'ünï🚀', id: 'c' }),
     );
+
     for (let i = 0; i < bytes.length; i += 3) {
       conn.write(bytes.subarray(i, i + 3));
       await Bun.sleep(1);
     }
+
     await until(() => conn.frames.length === 3);
     expect(conn.frames.map((f) => (f as { response: unknown }).response)).toEqual([1, 2, 'ünï🚀']);
     conn.end();
@@ -183,11 +195,14 @@ describe('wire format (packets)', () => {
 
   test('a malformed frame closes that connection only; the server keeps serving', async () => {
     const { port, logs } = await startTcp(EchoModule);
+
     for (const bad of ['xx#{}', '5#{nope', `${'9'.repeat(12)}#`]) {
       const conn = await rawConnection(port);
+
       conn.write(bad);
       await until(() => conn.closed);
     }
+
     expect(logs.warnings.length).toBe(3);
     expect(await tcpClient(port).send('echo', 'still up')).toBe('still up');
   });
@@ -195,6 +210,7 @@ describe('wire format (packets)', () => {
   test('packets without a pattern or with a bad id are dropped', async () => {
     const { port, logs } = await startTcp(EchoModule);
     const conn = await rawConnection(port);
+
     conn.write(encodeFrame({ data: 1, id: 'a' }));
     conn.write(encodeFrame({ pattern: 'echo', data: 1, id: 'x'.repeat(300) }));
     conn.write(encodeFrame({ pattern: 'echo', data: 1, id: 'ok' }));
@@ -212,6 +228,7 @@ describe('client', () => {
     const replies = await Promise.all(
       Array.from({ length: 1000 }, (_, i) => client.send<number>('echo', i).toPromise()),
     );
+
     expect(replies).toEqual(Array.from({ length: 1000 }, (_, i) => i));
   });
 
@@ -222,8 +239,10 @@ describe('client', () => {
       text: 'x'.repeat(5 * 1024 * 1024),
       list: Array.from({ length: 10_000 }, (_, i) => i),
     };
+
     expect(await client.send('echo', big)).toEqual(big);
     const unicode = { s: 'héllo ✓ 日本語 🚀 \u0000 "quoted" \\ back', emoji: '👩‍👩‍👧' };
+
     expect(await client.send('echo', unicode)).toEqual(unicode);
   });
 
@@ -231,17 +250,20 @@ describe('client', () => {
     const { port } = await startTcp(EchoModule);
     const client = tcpClient(port, 50);
     const error = await caught(client.send('slow', 500));
+
     expect(error).toBeInstanceOf(RpcTimeoutError);
     expect((error as RpcTimeoutError).message).toBe('No reply to "slow" within 50ms');
     expect(await client.send('slow', 80, { timeout: 1000 })).toBe('slept 80');
     const controller = new AbortController();
     const pending = client.send('slow', 500, { signal: controller.signal, timeout: 0 }).toPromise();
+
     controller.abort(new Error('cancelled'));
     expect(((await caught(pending)) as Error).message).toBe('cancelled');
   });
 
   test('connecting to nothing fails with RpcConnectionError', async () => {
     const client = tcpClient(1);
+
     expect(await caught(client.send('echo', 1))).toBeInstanceOf(RpcConnectionError);
     expect(await caught(client.connect())).toBeInstanceOf(RpcConnectionError);
     expect(await caught(client.emit('event', 1))).toBeInstanceOf(RpcConnectionError);
@@ -250,14 +272,17 @@ describe('client', () => {
   test('a dropped connection fails requests in flight; the next send reconnects', async () => {
     const first = await startTcp(EchoModule);
     const client = tcpClient(first.port);
+
     expect(await client.send('echo', 1)).toBe(1);
     expect(client.connected).toBe(true);
     slowStarted = 0;
     const inflight = client.send('slow', 2000).toPromise();
+
     await until(() => slowStarted === 1);
     // Kill the server's connections without waiting.
     first.app.transport.close();
     const error = await caught(inflight);
+
     expect(error).toBeInstanceOf(RpcConnectionError);
     await until(() => !client.connected);
     // A new server on the same port: the client reconnects on demand.
@@ -270,6 +295,7 @@ describe('client', () => {
     events.length = 0;
     const { port } = await startTcp(EchoModule);
     const client = tcpClient(port);
+
     await client.emit('event', { n: 1 });
     await until(() => events.length === 1);
     expect(events).toEqual([{ n: 1 }]);
@@ -280,16 +306,20 @@ describe('graceful shutdown', () => {
   test('close() lets handlers in flight finish and reply, refuses new connections', async () => {
     const { app, port } = await startTcp(EchoModule);
     const client = tcpClient(port);
+
     expect(await client.send('echo', 'warm')).toBe('warm');
     slowStarted = 0;
     const slow = client.send('slow', 150).toPromise();
+
     await until(() => slowStarted === 1);
     const closing = app.close();
+
     await Bun.sleep(20);
     // No new connections while draining.
     expect(await caught(tcpClient(port).send('echo', 1))).toBeInstanceOf(RpcConnectionError);
     // A request on the open connection is told the server is going away.
     const late = (await caught(client.send('echo', 'late'))) as { getError(): unknown };
+
     expect(late.getError()).toEqual({
       status: 'error',
       message: 'The remote service is shutting down',
@@ -307,16 +337,21 @@ describe('graceful shutdown', () => {
       drainTimeout: 300,
     });
     const warnings: string[] = [];
+
     app.logger = { error: () => {}, warn: (m) => warnings.push(m) };
     await app.listen();
     const client = tcpClient(app.port!);
+
     slowStarted = 0;
     const slow = client.send('slow', 3000).toPromise();
+
     await until(() => slowStarted === 1);
     const started = Date.now();
+
     await app.close();
     // Once: the transport and the shutdown hooks share one drain.
     const took = Date.now() - started;
+
     expect(took).toBeGreaterThanOrEqual(280);
     expect(took).toBeLessThan(550);
     expect(warnings.filter((w) => w.includes('still running after 300ms'))).toHaveLength(1);
@@ -325,12 +360,14 @@ describe('graceful shutdown', () => {
 
   test('beforeApplicationShutdown hooks still see the server draining before providers close', async () => {
     const order: string[] = [];
+
     @Controller()
     class Work {
       @MessagePattern('work')
       async work() {
         await Bun.sleep(50);
         order.push('handler done');
+
         return 'done';
       }
       onApplicationShutdown() {
@@ -341,6 +378,7 @@ describe('graceful shutdown', () => {
     class M {}
     const { app, port } = await startTcp(M);
     const pending = tcpClient(port).send('work', null).toPromise();
+
     await Bun.sleep(10);
     await app.close();
     expect(await pending).toBe('done');

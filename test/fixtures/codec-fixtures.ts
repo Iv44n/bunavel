@@ -21,6 +21,7 @@ export const RMQ_URL = process.env.TEST_RMQ_URL;
 export const MQTT_URL = process.env.TEST_MQTT_URL;
 
 export const opened: Array<{ close(): Promise<void> }> = [];
+
 /** Closes what the test opened: each suite registers it, `afterEach(closeOpened)`. */
 export async function closeOpened(): Promise<void> {
   for (const item of opened.splice(0).reverse()) await item.close().catch(() => {});
@@ -40,6 +41,7 @@ export const tilde: TextCodec = {
   encode: (value) => `~${JSON.stringify(value)}`,
   decode: (data) => {
     if (!data.startsWith('~')) throw new Error('not tilde');
+
     return JSON.parse(data.slice(1));
   },
 };
@@ -57,14 +59,18 @@ export const tagged: BinaryCodec = {
   binary: true,
   encode: (value) => {
     const json = new TextEncoder().encode(JSON.stringify(value));
+
     if (scratch.length < json.length + 10) scratch = new Uint8Array(json.length * 2 + 10);
+
     scratch.fill(0xaa);
     scratch[4] = 0xb1;
     scratch.set(json, 5);
+
     return scratch.subarray(4, 5 + json.length);
   },
   decode: (data) => {
     if (data[0] !== 0xb1) throw new Error('not tagged');
+
     return JSON.parse(new TextDecoder().decode(data.subarray(1)));
   },
 };
@@ -88,12 +94,16 @@ class Codecs {
     if (ctx instanceof NatsContext) {
       const headers = ctx.getHeaders();
       const get = (key: string) => (headers?.has(key) ? headers.get(key) : null);
+
       return { wire: get('bv-wire'), type: get('content-type') };
     }
+
     if (ctx instanceof RmqContext) {
       const { headers, contentType } = ctx.getMessage().properties;
+
       return { wire: headers?.['bv-wire'] ?? null, type: contentType ?? null };
     }
+
     return null;
   }
   @MessagePattern(P('poison'))
@@ -114,9 +124,13 @@ export type Name = 'TCP' | 'REDIS' | 'NATS' | 'RMQ' | 'MQTT';
 /** The transport options of a server and its clients (TCP: the server's port). */
 export function transportOptions(name: Name, port: number): Record<string, unknown> {
   if (name === 'TCP') return { host: '127.0.0.1', port };
+
   if (name === 'REDIS') return { url: REDIS_URL };
+
   if (name === 'NATS') return { servers: NATS_URL };
+
   if (name === 'MQTT') return { url: MQTT_URL };
+
   return { urls: [RMQ_URL], queue: ns, queueOptions: { autoDelete: true } };
 }
 
@@ -127,9 +141,11 @@ export async function start(name: Name, wire: Partial<MicroserviceOptions>) {
     ...wire,
   } as MicroserviceOptions);
   const logs = captureLogs();
+
   app.logger = logs.logger;
   opened.push(app);
   await app.listen();
+
   return Object.assign(app, { logs });
 }
 

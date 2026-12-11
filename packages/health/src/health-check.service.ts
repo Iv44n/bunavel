@@ -47,9 +47,11 @@ export class HealthCheckService implements BeforeShutdown {
   constructor() {
     // Metrics (TelemetryModule) read the readiness checks' status when they are collected.
     instrumentationOf(this.moduleRef)?.metricSources.add(this.metricSource);
+
     // Readiness flips the moment shutdown starts (app.close() or the signal), before any
     // hook. Block body: a value returned from an event listener is not wanted here.
     if (this.shutdownSignal?.aborted) this.flip();
+
     this.shutdownSignal?.addEventListener(
       'abort',
       () => {
@@ -72,6 +74,7 @@ export class HealthCheckService implements BeforeShutdown {
         description: 'Readiness: 1 when every check is up.',
       },
     ];
+
     for (const [name, entry] of Object.entries(result.details))
       points.push({
         name: 'health.check.status',
@@ -79,6 +82,7 @@ export class HealthCheckService implements BeforeShutdown {
         attributes: { 'health.check.name': name },
         description: 'A readiness check: 1 up, 0 down.',
       });
+
     return points;
   };
 
@@ -89,10 +93,12 @@ export class HealthCheckService implements BeforeShutdown {
 
   async check(checks: HealthCheck[], options: HealthCheckOptions = {}): Promise<HealthCheckResult> {
     if (this.shuttingDown && !options.ignoreShutdown) return empty('shutting_down');
+
     const timeout =
       options.timeout === undefined
         ? (this.options.timeout ?? DEFAULT_TIMEOUT)
         : checkTimeout('HealthCheckService.check()', options.timeout);
+
     uniqueNames(checks);
     const resolve = <T>(token: Token<T>): T | undefined => this.resolve(token);
     const outcomes = (
@@ -102,18 +108,23 @@ export class HealthCheckService implements BeforeShutdown {
         ),
       )
     ).flat();
+
     renameDuplicates(outcomes);
     this.logChanges(outcomes);
 
     const details =
       options.details ?? this.options.details ?? process.env.NODE_ENV !== 'production';
     const result = empty('ok');
+
     for (const { name, details: entry } of outcomes) {
       const shown = details ? entry : { status: entry.status };
+
       result.details[name] = shown;
       (entry.status === 'up' ? result.info : result.error)[name] = shown;
     }
+
     if (Object.keys(result.error).length > 0) result.status = 'error';
+
     return result;
   }
 
@@ -125,12 +136,16 @@ export class HealthCheckService implements BeforeShutdown {
   /** What `<path>/ready` answers: the module's `checks`, reused for `cacheTtl` ms. */
   readiness(): Promise<HealthCheckResult> {
     if (this.shuttingDown) return Promise.resolve(empty('shutting_down'));
+
     const ttl = this.options.cacheTtl ?? DEFAULT_CACHE_TTL;
+
     if (this.cached && performance.now() - this.cached.at < ttl)
       return Promise.resolve(this.cached.result);
+
     return (this.pendingReadiness ??= this.check(this.options.checks ?? [])
       .then((result) => {
         if (ttl > 0 && !this.shuttingDown) this.cached = { result, at: performance.now() };
+
         return result;
       })
       .finally(() => {
@@ -151,6 +166,7 @@ export class HealthCheckService implements BeforeShutdown {
   async beforeShutdown(): Promise<void> {
     this.flip();
     const delay = this.options.shutdownDelay ?? 0;
+
     if (delay > 0) await Bun.sleep(delay);
   }
 
@@ -165,9 +181,12 @@ export class HealthCheckService implements BeforeShutdown {
    */
   private resolve<T>(token: Token<T>): T | undefined {
     const own = this.moduleRef.get(token, { optional: true });
+
     if (own !== undefined) return own;
+
     for (const mod of this.moduleRef.container.modules)
       if (mod.records.has(token)) return mod.get(token, { optional: true });
+
     return undefined;
   }
 
@@ -176,13 +195,18 @@ export class HealthCheckService implements BeforeShutdown {
     const own = this.options.logger;
     const logger = own === undefined ? this.appLogger : own;
     const prefix = own === undefined ? '' : '[bunavel] ';
+
     for (const { name, details } of outcomes) {
       const previous = this.lastStatus.get(name);
+
       this.lastStatus.set(name, details.status);
+
       if (!logger || previous === details.status) continue;
+
       if (details.status === 'down') {
         const code = typeof details.code === 'string' ? ` (${details.code})` : '';
         const message = typeof details.message === 'string' ? `: ${details.message}` : '';
+
         logger.warn(`${prefix}health check "${name}" is down${message}${code}`);
       } else if (previous === 'down') {
         logger.log(`${prefix}health check "${name}" is up again`);
@@ -198,13 +222,17 @@ export class HealthCheckService implements BeforeShutdown {
  */
 function renameDuplicates(outcomes: IndicatorOutcome[]): void {
   const seen = new Set<string>();
+
   for (const outcome of outcomes) {
     if (seen.has(outcome.name)) {
       let n = 2;
+
       while (seen.has(`${outcome.name}#${n}`)) n++;
+
       outcome.details = { status: 'down', message: `duplicate check name "${outcome.name}"` };
       outcome.name = `${outcome.name}#${n}`;
     }
+
     seen.add(outcome.name);
   }
 }

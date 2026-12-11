@@ -9,6 +9,7 @@ export const num = (value: number | string | bigint | null | undefined): number 
 
 function parse(text: string | null, what: string, id: string): unknown {
   if (text === null) return undefined;
+
   try {
     return JSON.parse(text);
   } catch (error) {
@@ -42,5 +43,6 @@ export function toDeadLetter(row: OutboxRow): OutboxDeadLetter {
 export function errorText(error: unknown): string {
   const text =
     error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? 'unknown error');
+
   return text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
 }

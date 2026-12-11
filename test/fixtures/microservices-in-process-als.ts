@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 const als = new AsyncLocalStorage<string>();
 let ms: typeof import('bunavel/microservices') | undefined;
+
 als.run('import-ctx', () => {
   ms = require('bunavel/microservices');
 });
@@ -22,8 +23,10 @@ class Store {
 class AppModule {}
 
 const app = await Bunavel.createMicroservice(AppModule, { transport: Transport.IN_PROCESS });
+
 await app.listen();
 const client = createClient({ transport: Transport.IN_PROCESS });
+
 console.log(JSON.stringify(await client.send('store', null)));
 await client.close();
 await app.close();

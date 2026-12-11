@@ -35,6 +35,7 @@ registerMicroserviceHost({
     wireOf(options as MicroserviceOptions, 'server');
     const container = new Container();
     const ref = await bootstrap(root, container);
+
     try {
       return new MicroserviceApplication(container, ref, options as MicroserviceOptions);
     } catch (error) {
@@ -61,8 +62,10 @@ export function createMicroservice(
  */
 async function tearDown(container: Container, root: ModuleRef): Promise<void> {
   (root.get(SHUTDOWN_CONTROLLER) as AbortController).abort('close');
+
   for (const hook of ['onModuleDestroy', 'beforeApplicationShutdown', 'onApplicationShutdown'])
     await container.runHook(hook, undefined, { reverse: true, isolate: true }).catch(() => {});
+
   // The framework's last phase too: the logger flushes and closes its output.
   await runAfterShutdown(container);
 }

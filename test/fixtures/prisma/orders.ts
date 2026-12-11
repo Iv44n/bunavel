@@ -19,6 +19,7 @@ export class Orders {
   async place(id: number, fail = false) {
     await this.add(id);
     await this.reserve(id); // another method: joins through host.tx
+
     if (fail) throw new Error('payment declined');
   }
 

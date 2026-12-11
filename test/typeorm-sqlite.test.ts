@@ -19,6 +19,7 @@ import { typeormSuite } from './fixtures/typeorm/suite';
 
 // TypeORM's better-sqlite3 driver on bun:sqlite (BunSqliteDriver), with no database server.
 const dir = mkdtempSync(join(tmpdir(), 'bunavel-typeorm-'));
+
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 let files = 0;
 
@@ -50,12 +51,15 @@ class Files {
 }
 
 const apps: Application[] = [];
+
 async function boot(imports: unknown[], providers: Class[] = []) {
   @Module({ imports: imports as Class[], providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
@@ -78,10 +82,13 @@ describe('TypeOrmModule: bun:sqlite specifics and registration', () => {
       [Files],
     );
     const ds = app.get(getDataSourceToken('files'));
+
     expect(ds.driver.options).toMatchObject({ driver: BunSqliteDriver });
     const { files: stored, users } = app.get(Files);
+
     await stored.save({ name: 'a.bin', body: Buffer.from([0, 1, 255]), size: '9007199254740993' });
     const read = await stored.findOneByOrFail({ name: 'a.bin' });
+
     expect(Buffer.isBuffer(read.body)).toBe(true);
     expect([...read.body]).toEqual([0, 1, 255]);
     expect(ds.entityMetadatas.map((m) => m.tableName)).toEqual(['to_files']);
@@ -95,6 +102,7 @@ describe('TypeOrmModule: bun:sqlite specifics and registration', () => {
       driver: BunSqliteDriver,
       entities: [StoredFile],
     });
+
     await reopened.initialize();
     expect(await reopened.getRepository(StoredFile).count()).toBe(1);
     await reopened.destroy();
@@ -145,11 +153,13 @@ describe('TypeOrmModule: bun:sqlite specifics and registration', () => {
         inject: [Config],
         dataSourceFactory: (options) => {
           built++;
+
           return new DataSource(options);
         },
       }),
       TypeOrmModule.forRootAsync({ name: 'b', useClass: AsyncOptions }),
     ]);
+
     expect(built).toBe(1);
     expect(app.get(DataSource).isInitialized).toBe(true);
     expect(app.get(getDataSourceToken('b')).options.logging).toBe(false);
@@ -157,6 +167,7 @@ describe('TypeOrmModule: bun:sqlite specifics and registration', () => {
 
   test('manualInitialization leaves initialize() to you', async () => {
     const app = await boot([TypeOrmModule.forRoot({ ...sqlite(), manualInitialization: true })]);
+
     expect(app.get(DataSource).isInitialized).toBe(false);
   });
 

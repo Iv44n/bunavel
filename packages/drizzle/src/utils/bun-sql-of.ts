@@ -18,7 +18,9 @@ import { unwrapSql } from '@bunavel/sql';
  */
 export function bunSqlOf(dbOrTx: unknown): SQL {
   const sql = unwrapSql(dbOrTx);
+
   if (sql) return sql;
+
   throw new TypeError(
     "bunSqlOf(): not a Drizzle database or transaction on Bun.sql (drizzle-orm/bun-sql's drivers)",
   );

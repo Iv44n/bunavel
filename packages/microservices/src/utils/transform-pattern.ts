@@ -28,27 +28,35 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 function sortKeys(keys: string[]): string[] {
   const ascii: string[] = [];
   const other: string[] = [];
+
   for (const key of keys) (NON_ASCII.test(key) ? other : ascii).push(key);
+
   return [...ascii.sort((a, b) => a.localeCompare(b)), ...other.sort()];
 }
 
 /** One object of a pattern against the per-object limits: its keys, or its marker. */
 function inspect(value: object, depth: number, seen: Inspections): Inspection {
   const cached = seen.get(value);
+
   if (cached?.depth === depth) return cached.inspection;
+
   let inspection: Inspection;
+
   if (depth > MAX_DEPTH) inspection = { marker: '[MAX_DEPTH_REACHED]' };
   // Object.keys() would make a string per item of a long array.
   else if (Array.isArray(value) && value.length > MAX_KEYS)
     inspection = { marker: '[TOO_MANY_KEYS]' };
   else {
     const keys = Object.keys(value);
+
     if (keys.length > MAX_KEYS) inspection = { marker: '[TOO_MANY_KEYS]' };
     else if (keys.some((key) => key.length > MAX_KEY_LENGTH))
       inspection = { marker: '[KEY_TOO_LONG]' };
     else inspection = { keys };
   }
+
   seen.set(value, { depth, inspection });
+
   return inspection;
 }
 
@@ -65,11 +73,17 @@ function walk(
 ): boolean {
   if (typeof value === 'string')
     return stopAtMarker && depth > 0 && value.length > MAX_VALUE_LENGTH;
+
   if (!isObject(value)) return false;
+
   const inspection = inspect(value, depth, seen);
+
   if ('marker' in inspection) return stopAtMarker;
+
   left.keys -= inspection.keys.length;
+
   if (left.keys < 0) return true;
+
   return inspection.keys.some((key) => walk(value[key], depth + 1, left, stopAtMarker, seen));
 }
 
@@ -80,16 +94,23 @@ export function exceedsPatternLimits(pattern: unknown): boolean {
 
 function build(value: unknown, depth: number, seen: Inspections): string {
   if (typeof value === 'string' || typeof value === 'number') return `${value}`;
+
   if (!isObject(value)) return String(value);
+
   const inspection = inspect(value, depth, seen);
+
   if ('marker' in inspection) return inspection.marker;
+
   const parts = sortKeys(inspection.keys).map((key) => {
     const item = value[key];
     const head = `"${escape(key)}":`;
+
     if (typeof item !== 'string') return head + build(item, depth + 1, seen);
+
     // Unquoted, so no string value can produce the marker.
     return head + (item.length > MAX_VALUE_LENGTH ? '[VALUE_TOO_LONG]' : `"${escape(item)}"`);
   });
+
   return `{${parts.join(',')}}`;
 }
 
@@ -103,8 +124,10 @@ function build(value: unknown, depth: number, seen: Inspections): string {
  */
 export function patternToRoute(pattern: unknown): string {
   const seen: Inspections = new WeakMap();
+
   if (isObject(pattern) && walk(pattern, 0, { keys: MAX_TOTAL_KEYS }, false, seen))
     return '[TOO_MANY_KEYS]';
+
   return build(pattern, 0, seen);
 }
 
@@ -124,5 +147,6 @@ export function routeFromWire(pattern: unknown): string {
       return pattern;
     }
   }
+
   return patternToRoute(pattern);
 }

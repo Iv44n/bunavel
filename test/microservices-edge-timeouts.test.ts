@@ -27,11 +27,13 @@ class Timed {
   async held(data: unknown) {
     calls++;
     await hold.promise;
+
     return data;
   }
   @MessagePattern(p('echo'))
   echo(data: unknown) {
     calls++;
+
     return data;
   }
   @MessagePattern(p('stream'))
@@ -50,9 +52,11 @@ describe.each(TRANSPORTS)('%s', (transport) => {
     const c = client();
     // Past 2^31-1, setTimeout would fire after 1ms: such a timeout must not become one.
     const timeouts = [0, -1, Number.NaN, Infinity, 2 ** 31];
+
     hold = gate();
     calls = 0;
     const replies = timeouts.map((timeout, i) => c.send(p('held'), i, { timeout }).toPromise());
+
     await waitFor(() => calls === timeouts.length);
     // Every handler is running and none of the requests has failed: let them reply.
     await Bun.sleep(20);
@@ -63,11 +67,13 @@ describe.each(TRANSPORTS)('%s', (transport) => {
   test('a 1ms timeout rejects with RpcTimeoutError naming the pattern; a late reply is dropped', async () => {
     const { client } = await startOver(transport, TimedModule);
     const c = client();
+
     hold = gate();
     const error = await c.send(p('held'), 'late', { timeout: 1 }).then(
       () => undefined,
       (e: unknown) => e,
     );
+
     expect(error).toBeInstanceOf(RpcTimeoutError);
     expect((error as RpcTimeoutError).pattern).toBe(p('held'));
     hold.open();
@@ -78,8 +84,10 @@ describe.each(TRANSPORTS)('%s', (transport) => {
   test('an already aborted signal rejects with its reason and sends nothing', async () => {
     const { client } = await startOver(transport, TimedModule);
     const c = client(1000);
+
     calls = 0;
     const reason = new Error('caller gave up');
+
     expect(
       await outcome(() => c.send(p('echo'), 1, { signal: AbortSignal.abort(reason) })),
     ).toEqual({
@@ -99,6 +107,7 @@ describe.each(TRANSPORTS)('%s', (transport) => {
     const c = client(3000);
     const done = new AbortController();
     const reply = c.send(p('echo'), 'kept', { signal: done.signal });
+
     expect(await reply).toBe('kept');
     done.abort();
     expect(await reply).toBe('kept');
@@ -107,6 +116,7 @@ describe.each(TRANSPORTS)('%s', (transport) => {
     const mid = new AbortController();
     const seen: unknown[] = [];
     let ended: unknown;
+
     try {
       for await (const v of c.send(p('stream'), null, { signal: mid.signal })) {
         seen.push(v);
@@ -115,6 +125,7 @@ describe.each(TRANSPORTS)('%s', (transport) => {
     } catch (error) {
       ended = (error as Error).message;
     }
+
     hold.open();
     expect({ seen, ended }).toEqual({ seen: [1], ended: 'stop' });
   });
@@ -122,6 +133,7 @@ describe.each(TRANSPORTS)('%s', (transport) => {
 
 describe('no timer or socket left behind', () => {
   const fixture = join(import.meta.dir, 'fixtures', 'microservices-edge-exit.ts');
+
   test.each(CORE_TRANSPORTS)(
     '%s: the process exits once the app and client are closed',
     async (transport) => {
@@ -136,6 +148,7 @@ describe('no timer or socket left behind', () => {
         new Response(child.stderr).text(),
         child.exited,
       ]);
+
       expect(err).toBe('');
       expect(code).toBe(0);
       expect(out.trim()).toBe(

@@ -22,8 +22,11 @@ export abstract class WebhookFanout {
     const endpoints = (await this.store.enabledEndpoints(payload.tenant)).filter((e) =>
       subscribes(e, payload.type),
     );
+
     if (endpoints.length === 0) return;
+
     const now = Date.now();
+
     try {
       await this.store.createDeliveries(
         {
@@ -42,8 +45,10 @@ export abstract class WebhookFanout {
         this.options.logger.error(error.message, error);
         throw new NonRetryableMessageError(error.message, { cause: error });
       }
+
       throw error;
     }
+
     this.worker.notify();
   }
 }
@@ -57,5 +62,6 @@ export function fanoutFor(topic: string): Class<WebhookFanout> {
     }
   }
   Object.defineProperty(Fanout, 'name', { value: 'WebhookFanout' });
+
   return Fanout;
 }

@@ -20,6 +20,7 @@ export class Jobs {
   @Cron('0 3 * * *')
   async nightly(lock?: LockContext): Promise<void> {
     const token: number | undefined = lock?.fencingToken;
+
     void token;
   }
 
@@ -131,6 +132,7 @@ export async function callers(jobs: Jobs) {
   // Normal callers don't pass the context.
   await jobs.nightly();
   const n: number | undefined = await jobs.reindex('users');
+
   void n;
   await jobs.plain('x');
   // @ts-expect-error the method's own parameters still apply
@@ -170,12 +172,16 @@ export class UsesLocks {
   private readonly locks = inject(Locks);
   async run() {
     const lock = await this.locks.acquire('k', { wait: '2s', ttl: 10_000 });
+
     if (lock) {
       const t: number = lock.fencingToken;
+
       void t;
       await lock.release();
     }
+
     const out: string = await this.locks.withLock('k', (l) => String(l.fencingToken));
+
     void out;
     // @ts-expect-error wait takes a Duration
     await this.locks.acquire('k', { wait: 'soon' });

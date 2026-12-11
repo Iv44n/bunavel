@@ -16,6 +16,7 @@ const fixtures = join(import.meta.dir, 'fixtures', 'nest-microservices');
 const nodeEnv = { ...process.env, NODE_PATH: NEST_DIR ? join(NEST_DIR, 'node_modules') : '' };
 
 const cleanup: Array<() => unknown> = [];
+
 // A Kafka reference server takes a few seconds to leave its group.
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
@@ -26,6 +27,7 @@ async function tracing(): Promise<void> {
   @Module({ imports: [TelemetryModule.forRoot({ tracing: { exporter: false } })] })
   class Traced {}
   const app = await Bunavel.create(Traced);
+
   await app.init();
   cleanup.push(() => app.close());
 }
@@ -36,33 +38,44 @@ async function startNestServer(kind: string, target: string, queue = '') {
     stdout: 'pipe',
     stderr: 'pipe',
   });
+
   cleanup.push(async () => {
     child.kill('SIGTERM');
     await child.exited;
   });
   const reader = child.stdout.getReader();
   let out = '';
+
   while (!out.includes('READY')) {
     const { value, done } = await reader.read();
+
     if (done)
       throw new Error(`Reference server exited: ${await new Response(child.stderr).text()}`);
+
     out += new TextDecoder().decode(value);
   }
+
   const lines: string[] = [];
+
   void (async () => {
     for (;;) {
       const { value, done } = await reader.read();
+
       if (done) return;
+
       lines.push(...new TextDecoder().decode(value).split('\n'));
     }
   })();
+
   return lines;
 }
 
 const freePort = () => {
   const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
   const port = s.port;
+
   s.stop(true);
+
   return port;
 };
 
@@ -139,8 +152,10 @@ const cases: Array<{
       }) as ClientOptions,
   },
 ];
+
 afterAll(dropTopics);
 const NEST_TOPICS = ['sum', 'obj', 'stream', 'fail', 'failString', 'crash', 'unicode'];
+
 NEST_TOPICS.push('headers', 'props', 'trace', 'ev');
 
 for (const c of cases) {
@@ -149,14 +164,18 @@ for (const c of cases) {
     () => {
       test('requests and events still work with the headers field', async () => {
         const ns = `obs${crypto.randomUUID().slice(0, 8)}`;
+
         // The reference server reads every topic it has a handler for.
         if (c.kind === 'kafka') await createTopics(NEST_TOPICS.map((n) => `${ns}.${n}`));
+
         const target = c.target();
         const lines = await startNestServer(c.kind, target, ns);
         const client = createClient(c.options(target, ns) as never);
+
         cleanup.push(() => client.close());
         const P = (name: string) =>
           c.kind === 'mqtt' ? `${ns}/${name}` : c.kind === 'kafka' ? `${ns}.${name}` : name;
+
         await tracing();
         await trace.startActiveSpan('interop', async (span) => {
           expect(span?.isRecording()).toBe(true);
@@ -164,11 +183,14 @@ for (const c of cases) {
             c.kind === 'kafka' ? P('sum') : { cmd: P('sum') },
             [1, 2, 3],
           );
+
           // Kafka values travel as text.
           expect(String(sum)).toBe('6');
           const seen = await client.send<string | null>(P('trace'), null);
+
           if (seen !== 'n/a')
             expect(seen).toMatch(new RegExp(`^00-${span!.traceId}-[0-9a-f]{16}-01$`));
+
           await client.emit(P('ev'), { hello: 'world' });
         });
         await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'), 10_000);

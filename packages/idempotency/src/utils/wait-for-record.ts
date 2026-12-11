@@ -16,28 +16,36 @@ export async function waitForRecord(
   const deadline = Date.now() + policy.wait;
   const base = policy.interval ?? 25;
   let delay = base;
+
   for (;;) {
     const left = deadline - Date.now();
+
     if (left <= 0) return undefined;
+
     await sleep(Math.min(delay, left), signal);
     delay = Math.min(delay * 2, base * 8);
     const record = await store.get(key);
+
     if (record === undefined) return null;
+
     if (record.state === 'done') return record;
   }
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
+
   return new Promise((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer);
       reject(signal.reason);
     };
+
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
+
     signal.addEventListener('abort', onAbort, { once: true });
   });
 }

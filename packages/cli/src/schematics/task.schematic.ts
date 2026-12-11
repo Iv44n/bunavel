@@ -25,6 +25,7 @@ export class ${className} {
 `,
       providerSpec(className, `${kebab}.task`),
     );
+
     return {
       register: [register(className, path, 'providers')],
       notes: [

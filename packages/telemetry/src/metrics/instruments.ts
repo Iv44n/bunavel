@@ -59,37 +59,51 @@ abstract class Instrument<V> {
     // Keyed in sorted key order, so { a, b } and { b, a } are one series; the sorted order
     // of each attribute shape is worked out once.
     let key = '';
+
     if (attributes) {
       for (const k of sortedKeys(attributes)) {
         const v = metricValue(attributes[k]);
+
         if (v !== undefined)
           key += `${JSON.stringify(k)}:${typeof v === 'string' ? JSON.stringify(v) : String(v)},`;
       }
     }
+
     let s = this.series.get(key);
+
     if (s) return s;
+
     if (this.series.size >= this.limit) {
       this.overflowed++;
       key = OVERFLOW;
       s = this.series.get(key);
+
       if (s) return s;
+
       attributes = { [OVERFLOW]: true };
     }
+
     const clean: Record<string, string | number | boolean> = {};
+
     if (attributes)
       for (const k of sortedKeys(attributes)) {
         // What a metric attribute can't be (null, an object) is left out, as in the key.
         const v = metricValue(attributes[k]);
+
         if (v !== undefined) clean[k] = v;
       }
+
     const startNs = Bun.nanoseconds();
+
     s = { attributes: clean, startNs, startUnixNano: toUnixNano(startNs), value: this.initial() };
     this.series.set(key, s);
+
     return s;
   }
 
   protected points(read: (v: V) => MetricPointData['value']): MetricPointData[] {
     const now = Bun.nanoseconds();
+
     return [...this.series.values()].map((s) => ({
       attributes: s.attributes,
       startNs: s.startNs,
@@ -109,6 +123,7 @@ export class Counter extends Instrument<{ n: number }> {
   }
   add(value: number, attributes?: MetricAttributes): void {
     if (!(value >= 0)) return; // negative or NaN: not a counter's
+
     this.at(attributes).value.n += value;
   }
   collect(): MetricData {
@@ -194,14 +209,20 @@ export class Histogram extends Instrument<HistogramValue> {
   /** record() into a bound series. */
   recordTo(series: Series<HistogramValue>, value: number): void {
     const h = series.value;
+
     h.count++;
     h.sum += value;
+
     if (value < h.min) h.min = value;
+
     if (value > h.max) h.max = value;
+
     // Buckets are (bound[i-1], bound[i]]: a linear scan, as there are ~15 of them.
     const b = this.bounds;
     let i = 0;
+
     while (i < b.length && value > b[i]!) i++;
+
     h.buckets[i]!++;
   }
   collect(): MetricData {
@@ -223,12 +244,17 @@ const shapes = new Map<string, string[]>();
 
 function sortedKeys(attributes: MetricAttributes): string[] {
   let shape = '';
+
   for (const k in attributes) shape += `${JSON.stringify(k)},`;
+
   let keys = shapes.get(shape);
+
   if (!keys) {
     keys = Object.keys(attributes).sort();
+
     if (shapes.size < 10_000) shapes.set(shape, keys);
   }
+
   return keys;
 }
 

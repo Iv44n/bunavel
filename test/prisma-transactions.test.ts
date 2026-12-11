@@ -11,6 +11,7 @@ import { Orders } from './fixtures/prisma/orders';
  *   TEST_PG_URL=postgres://postgres@127.0.0.1:5432/test
  */
 const PG_URL = process.env.TEST_PG_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !PG_URL)
   throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -20,8 +21,10 @@ async function boot(imports: unknown[], providers: Class[] = []): Promise<Applic
   @Module({ imports: imports as Class[], providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
@@ -38,19 +41,23 @@ const adapters = {
 describe.skipIf(!PG_URL)('PrismaModule transactions on Postgres (TEST_PG_URL)', () => {
   beforeAll(async () => {
     const admin = new SQL(PG_URL!);
+
     await createPrismaTables(admin);
     await admin.close();
   });
 
   afterEach(async () => {
     while (apps.length) await apps.pop()!.close();
+
     const admin = new SQL(PG_URL!);
+
     await admin`truncate prisma_orders cascade`;
     await admin.close();
   });
 
   afterAll(async () => {
     const admin = new SQL(PG_URL!);
+
     await dropPrismaTables(admin);
     await admin.close();
   });
@@ -60,6 +67,7 @@ describe.skipIf(!PG_URL)('PrismaModule transactions on Postgres (TEST_PG_URL)', 
       test('@Transactional propagates through calls and rolls back together', async () => {
         const app = await boot([module()], [Orders]);
         const svc = app.get(Orders);
+
         await svc.place(1);
         await expect(svc.place(2, true)).rejects.toThrow('payment declined');
         expect(await svc.prisma.order.findMany({ select: { id: true, item: true } })).toEqual([
@@ -70,6 +78,7 @@ describe.skipIf(!PG_URL)('PrismaModule transactions on Postgres (TEST_PG_URL)', 
       test('requiresNew commits on its own; nested savepoints roll back alone', async () => {
         const app = await boot([module()], [Orders]);
         const svc = app.get(Orders);
+
         await expect(svc.placeWithAudit(5)).rejects.toThrow('rolled back');
         expect(await svc.ids()).toEqual([1005]);
         await svc.host.withTransaction(async () => {
@@ -89,6 +98,7 @@ describe.skipIf(!PG_URL)('PrismaModule transactions on Postgres (TEST_PG_URL)', 
         const app = await boot([module()], [Orders]);
         const svc = app.get(Orders);
         const results = await Promise.allSettled([svc.place(1), svc.place(2, true), svc.place(3)]);
+
         expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
         expect(await svc.ids()).toEqual([1, 3]);
       });
@@ -101,15 +111,18 @@ describe.skipIf(!PG_URL)('PrismaModule transactions on Postgres (TEST_PG_URL)', 
           async () => {
             const rows = await host.tx.$queryRaw<{ level: string }[]>`
               select current_setting('transaction_isolation') as level`;
+
             return rows[0]!.level;
           },
         );
+
         expect(level).toBe('serializable');
       });
 
       test('a unique violation is P2002', async () => {
         const app = await boot([module()], [Orders]);
         const svc = app.get(Orders);
+
         await svc.add(1, 'same');
         await expect(Promise.resolve(svc.add(2, 'same'))).rejects.toMatchObject({ code: 'P2002' });
       });
@@ -125,6 +138,7 @@ describe.skipIf(!PG_URL)('PrismaModule transactions on Postgres (TEST_PG_URL)', 
     const host = svc.host;
     let late!: Promise<unknown[]>;
     const fired: string[] = [];
+
     await host.withTransaction(async () => {
       await svc.add(1);
       await host
@@ -146,6 +160,7 @@ describe.skipIf(!PG_URL)('PrismaModule transactions on Postgres (TEST_PG_URL)', 
     });
     expect(fired).toEqual(['outer']);
     const [active, hook] = await late;
+
     expect(active).toBe(false);
     expect(hook).toBeInstanceOf(TransactionFinishedError);
     await host.withTransaction(async () => {

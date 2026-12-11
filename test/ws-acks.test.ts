@@ -35,7 +35,9 @@ class Slow {
   /** Waits on the current call's signal without being handed a context. */
   wait(): Promise<string> {
     const signal = callSignal()!;
+
     seen.serviceSignal = signal;
+
     return new Promise((resolve, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       setTimeout(() => resolve('finished'), 2000);
@@ -77,6 +79,7 @@ class AckGateway {
   @SubscribeMessage('later')
   async later(ctx: WsCtx) {
     await Bun.sleep(5);
+
     return { later: ctx.data };
   }
 
@@ -119,6 +122,7 @@ class AckGateway {
   async ignoreAbort() {
     await Bun.sleep(60);
     seen.lateFinished = true;
+
     return 'late';
   }
 
@@ -127,6 +131,7 @@ class AckGateway {
   async deadline(ctx: WsCtx) {
     // The attempt's signal (next({ signal }) runs the handler in one): read it here.
     const signal = ctx.signal;
+
     await new Promise((_, reject) =>
       signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
     );
@@ -146,6 +151,7 @@ class AppModule {}
 let app: Application;
 let base: URL;
 const originalError = console.error;
+
 beforeAll(async () => {
   console.error = (...args: unknown[]) => seen.errors.push(args);
   app = await Bunavel.create(AppModule);
@@ -159,6 +165,7 @@ afterAll(async () => {
 describe('acknowledgements', () => {
   test('a reply carries the id the client sent; without one it is the old { event, data }', async () => {
     const ws = await connectWs(new URL('/acks', base));
+
     ws.send('echo', { a: 1 }, 42);
     expect(await ws.next()).toEqual({ event: 'echo', data: { a: 1 }, id: 42 });
     ws.send('echo', 'plain');
@@ -170,6 +177,7 @@ describe('acknowledgements', () => {
 
   test('a handler returning nothing acks only when asked (an id)', async () => {
     const ws = await connectWs(new URL('/acks', base));
+
     ws.send('nothing');
     ws.send('nothing', undefined, 1);
     expect(await ws.next()).toEqual({ event: 'nothing', id: 1 });
@@ -184,12 +192,14 @@ describe('acknowledgements', () => {
       ws.request('echo', 'b'),
       ws.request('later', 'c'),
     ]);
+
     expect(replies).toEqual([{ later: 'a' }, 'b', { later: 'c' }]);
     await ws.close();
   });
 
   test('ids must be strings or finite numbers', async () => {
     const ws = await connectWs(new URL('/acks', base));
+
     ws.raw.send(JSON.stringify({ event: 'echo', id: { no: 1 } }));
     expect(await ws.next()).toMatchObject({ event: 'exception', data: { status: 'error' } });
     ws.send('missing', undefined, 9);
@@ -203,6 +213,7 @@ describe('acknowledgements', () => {
 
   test('validation errors carry the id', async () => {
     const ws = await connectWs(new URL('/acks', base));
+
     ws.send('count', { n: -1 }, 3);
     expect(await ws.next()).toMatchObject({
       event: 'exception',
@@ -217,7 +228,9 @@ describe('streamed replies', () => {
   test('an async iterable sends one message per item, then an end marker', async () => {
     const ws = await connectWs(new URL('/acks', base));
     const items: number[] = [];
+
     for await (const n of ws.stream<number>('count', { n: 3 })) items.push(n);
+
     expect(items).toEqual([1, 2, 3]);
     expect(ws.messages).toEqual([
       { event: 'count', data: 1, id: 't0' },
@@ -234,6 +247,7 @@ describe('streamed replies', () => {
     const error = await (async () => {
       for await (const item of ws.stream('broken-stream')) items.push(item);
     })().catch((e: unknown) => e);
+
     expect(items).toEqual(['first']);
     expect((error as Error).message).toBe('Internal server error');
     await ws.close();
@@ -241,6 +255,7 @@ describe('streamed replies', () => {
 
   test('closing the connection stops a stream (its finally runs)', async () => {
     const ws = await connectWs(new URL('/acks', base));
+
     ws.send('endless', undefined, 1);
     await ws.next('endless');
     await ws.close();
@@ -251,11 +266,13 @@ describe('streamed replies', () => {
 describe('cancellation', () => {
   test('closing the socket aborts a running handler, reaching services through callSignal()', async () => {
     const ws = await connectWs(new URL('/acks', base));
+
     ws.send('wait', undefined, 1);
     await until(() => seen.serviceSignal !== undefined);
     await ws.close();
     await until(() => seen.aborted.length === 1);
     const reason = seen.aborted[0] as DOMException;
+
     expect(reason.name).toBe('AbortError');
     expect(reason.message).toMatch(/WebSocket connection closed/);
     expect(seen.serviceSignal!.aborted).toBe(true);
@@ -264,6 +281,7 @@ describe('cancellation', () => {
   test('a late result after the close is dropped, and nothing is logged', async () => {
     const errors = seen.errors.length;
     const ws = await connectWs(new URL('/acks', base));
+
     ws.send('ignore-abort', undefined, 1);
     await Bun.sleep(5);
     await ws.close();
@@ -275,6 +293,7 @@ describe('cancellation', () => {
 
   test("an interceptor's next({ signal }) aborts the handler and answers 'aborted'", async () => {
     const ws = await connectWs(new URL('/acks', base));
+
     ws.send('deadline', undefined, 5);
     expect(await ws.next()).toEqual({
       event: 'exception',
@@ -287,6 +306,7 @@ describe('cancellation', () => {
   test('@CancelOnDisconnect() makes the outermost next() reject when the socket closes', async () => {
     const errors = seen.errors.length;
     const ws = await connectWs(new URL('/acks', base));
+
     ws.send('cancel-on-close', undefined, 1);
     await Bun.sleep(10);
     await ws.close();

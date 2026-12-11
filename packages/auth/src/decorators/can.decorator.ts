@@ -25,6 +25,8 @@ export function Can<A extends Ability>(ability: A, ...resolver: ResolverParam<A>
     readonly ability = ability;
     readonly resolveArgs = resolveArgs;
   };
+
   Object.defineProperty(guard, 'name', { value: `Can(${ability})` });
+
   return UseGuards(guard);
 }

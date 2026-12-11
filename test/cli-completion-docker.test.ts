@@ -19,8 +19,10 @@ function image(name: keyof typeof DOCKERFILES): string {
     const build = Bun.spawnSync(['docker', 'build', '-q', '-t', name, '-'], {
       stdin: new TextEncoder().encode(DOCKERFILES[name]),
     });
+
     if (build.exitCode !== 0) throw new Error(`docker build ${name}: ${build.stderr}`);
   }
+
   return name;
 }
 
@@ -52,7 +54,9 @@ function run(name: keyof typeof DOCKERFILES, command: string): string {
     { timeout: 240_000 },
   );
   const out = proc.stdout.toString() + proc.stderr.toString();
+
   if (proc.exitCode !== 0) throw new Error(`exit ${proc.exitCode}: ${out}`);
+
   return out;
 }
 
@@ -73,6 +77,7 @@ echo "[end]"'
 ls /tmp/files | grep -x pwned || true`,
     );
     const section = (name: string) => `\n${out.split(`[${name}]\n`)[1]!}`.split('\n[')[0]!.trim();
+
     expect(section('gen')).toStartWith('generate\t');
     expect(section('eq')).toContain('--sourcemap=linked');
     expect(section('file')).toContain('prod.env');
@@ -127,9 +132,11 @@ describe.skipIf(!enabled)('bash 5', () => {
     const out = run('bunavel-cli-sh', `bunavel completion bash > /tmp/b.bash\n${script}\nls`);
     // pty-run prints one JSON line per case: the plain runs first, then bash-completion's.
     const runs = out.split('\n').filter((l) => l.startsWith('['));
+
     expect(runs).toHaveLength(cases.length * 2);
     const plain = runs.slice(0, cases.length).join('\n');
     const withPackage = runs.slice(cases.length).join('\n');
+
     for (const text of [
       '\\\\$\\\\(touch\\\\ pwned\\\\).env',
       '--env-file=prod.env',
@@ -145,6 +152,7 @@ describe.skipIf(!enabled)('bash 5', () => {
       expect(plain).toContain(text);
       expect(withPackage).toContain(text);
     }
+
     expect(out).not.toContain('event not found');
     expect(out).not.toMatch(/^pwned\d?$/m);
   }, 300_000);
@@ -187,6 +195,7 @@ t 'bunavel ge'
         .split('\n')
         .filter((l) => l.startsWith('  <'))
         .map((l) => l.slice(3, -1));
+
     expect(out).toContain('parse errors: 0');
     expect(matches('bunavel gen')).toEqual(['generate']);
     expect(matches('bunavel start --env-file sem')).toEqual(["'./semi;touch pwned3;.env'"]);

@@ -8,6 +8,8 @@ const NEEDS_QUOTES = /[()<>[\]:;@\\,."]/;
  */
 export function formatAddress(a: Address): string {
   if (!a.name) return a.address;
+
   const name = NEEDS_QUOTES.test(a.name) ? `"${a.name.replace(/(["\\])/g, '\\$1')}"` : a.name;
+
   return `${name} <${a.address}>`;
 }

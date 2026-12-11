@@ -14,6 +14,7 @@ import {
 
 /** Apps made by make(); closed by closeApps() in afterEach. */
 export const apps: Application[] = [];
+
 export async function closeApps(): Promise<void> {
   for (const app of apps.splice(0)) await app.close();
 }
@@ -74,8 +75,11 @@ export async function make(versioning: VersioningOptions | undefined, controller
   @Module({ controllers: controllers as never })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   if (versioning) app.enableVersioning(versioning);
+
   apps.push(app);
+
   return app;
 }
 

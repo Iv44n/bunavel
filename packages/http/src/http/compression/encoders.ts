@@ -30,19 +30,28 @@ export function levelsOf(
   where: string,
 ): Record<Encoding, number> {
   if (quality === undefined) return PRESETS[fallback];
+
   if (typeof quality === 'string') {
     const preset = PRESETS[quality];
+
     if (!preset) throw new Error(`${where}: unknown quality '${quality}'`);
+
     return preset;
   }
+
   const out = { ...PRESETS[fallback] };
+
   for (const [enc, level] of Object.entries(quality) as Array<[Encoding, number]>) {
     const range = RANGES[enc];
+
     if (!range) throw new Error(`${where}: unknown encoding '${enc}'`);
+
     if (!Number.isInteger(level) || level < range[0] || level > range[1])
       throw new Error(`${where}: ${enc} level must be an integer from ${range[0]} to ${range[1]}`);
+
     out[enc] = level;
   }
+
   return out;
 }
 

@@ -18,8 +18,10 @@ export async function runCli(
   const out: string[] = [];
   const err: string[] = [];
   const restore = setSink({ out: (t) => out.push(t), err: (t) => err.push(t), color, columns });
+
   try {
     const code = await main(argv, cwd);
+
     return { code, out: out.join('\n'), err: err.join('\n') };
   } finally {
     restore();
@@ -29,6 +31,7 @@ export async function runCli(
 /** A temp folder (realpath: macOS tmpdir is a symlink), removed by the returned cleanup. */
 export function tempDir(prefix: string): { dir: string; cleanup: () => void } {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -43,14 +46,20 @@ export async function linkDependencies(dir: string, extra: string[] = []): Promi
     name === 'bunavel'
       ? `link:${join(REPO, 'packages', 'bunavel')}`
       : `link:${join(REPO, 'node_modules', name)}`;
+
   for (const field of ['dependencies', 'devDependencies'] as const) {
     const deps = pkg[field];
+
     if (!deps) continue;
+
     for (const name of Object.keys(deps))
       if (!deps[name]!.startsWith('workspace:')) deps[name] = link(name);
   }
+
   pkg.dependencies ??= {};
+
   for (const name of extra) pkg.dependencies[name] = link(name);
+
   await Bun.write(file, JSON.stringify(pkg, null, 2) + '\n');
 }
 
@@ -67,7 +76,9 @@ export async function sh(cmd: string[], cwd: string, env: Record<string, string>
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
+
   if (code !== 0) throw new Error(`${cmd.join(' ')} exited ${code}\n${stdout}\n${stderr}`);
+
   return stdout + stderr;
 }
 
@@ -75,8 +86,10 @@ export const bunInstall = (dir: string) => sh([process.execPath, 'install', '--n
 
 /** Every child started, so none outlives the run whatever fails. */
 const children = new Set<Bun.Subprocess>();
+
 export function killAll(): void {
   for (const child of children) child.kill('SIGTERM'); // a CLI forwards it to the app it started
+
   children.clear();
 }
 
@@ -93,20 +106,26 @@ export async function launch(
     stdout: 'pipe',
     stderr: 'pipe',
   });
+
   children.add(proc);
   const reader = proc.stdout.getReader();
   const decoder = new TextDecoder();
   let text = '';
   const deadline = Date.now() + 20_000;
+
   try {
     while (!pattern.test(text)) {
       if (Date.now() > deadline) throw new Error(`no match for ${pattern} in 20 s: ${text}`);
+
       const timer = Bun.sleep(deadline - Date.now()).then(() => ({ done: true, value: undefined }));
       const { value, done } = await Promise.race([reader.read(), timer]);
+
       if (done) {
         const stderr = await new Response(proc.stderr).text();
+
         throw new Error(`exited before listening: ${text}${stderr}`);
       }
+
       text += decoder.decode(value);
     }
   } catch (error) {
@@ -115,7 +134,9 @@ export async function launch(
   } finally {
     reader.releaseLock();
   }
+
   const url = pattern.exec(text)![1]!;
+
   return {
     url: url.endsWith('/') ? url.slice(0, -1) : url,
     output: () => text,
@@ -134,7 +155,9 @@ export async function launch(
 export function freePort(): number {
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() });
   const port = server.port!;
+
   server.stop(true);
+
   return port;
 }
 
@@ -148,6 +171,7 @@ export async function launchOnFreePort(
 ): Promise<Awaited<ReturnType<typeof launch>> & { port: number }> {
   for (let attempt = 1; ; attempt++) {
     const port = freePort();
+
     try {
       return { ...(await start(port)), port };
     } catch (error) {

@@ -14,12 +14,16 @@ import {
 } from 'bunavel/cqrs';
 
 const apps: Application[] = [];
+
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -27,6 +31,7 @@ afterEach(async () => {
 function captureLogger() {
   const errors: Array<{ message: string; error: unknown }> = [];
   const logger: CqrsLogger = { error: (message, error) => errors.push({ message, error }) };
+
   return { logger, errors };
 }
 
@@ -78,6 +83,7 @@ describe('@Saga failures', () => {
     class M {}
     const app = await start(M);
     const infos: UnhandledExceptionInfo[] = [];
+
     app.get(UnhandledExceptionBus).subscribe((i) => void infos.push(i));
     await app.get(EventBus).publishAll([new OrderPaid(1), new OrderPaid(2), new OrderPaid(3)]);
     await settle(app);
@@ -90,12 +96,15 @@ describe('@Saga failures', () => {
 
   test('a saga whose stream throws is reported and restarted with the events behind', async () => {
     let runs = 0;
+
     class Flaky {
       @Saga()
       paid = (events: EventStream<IEvent>) => {
         runs++;
+
         return events.ofType(OrderPaid).map((e) => {
           if (e.id === 2) throw new Error('bad event');
+
           return new Ship(e.id);
         });
       };
@@ -104,6 +113,7 @@ describe('@Saga failures', () => {
     class M {}
     const app = await start(M);
     const infos: UnhandledExceptionInfo[] = [];
+
     app.get(UnhandledExceptionBus).subscribe((i) => void infos.push(i));
     // Published together: 3 and 4 wait in the queue while 2 fails.
     await app.get(EventBus).publishAll([1, 2, 3, 4].map((n) => new OrderPaid(n)));
@@ -117,19 +127,24 @@ describe('@Saga failures', () => {
 
   test('a saga that fails before taking any event is stopped, not restarted in a loop', async () => {
     let runs = 0;
+
     class Broken {
       @Saga()
       async *paid(_events: EventStream<IEvent>): AsyncGenerator<Ship> {
         runs++;
+
         if (runs > 0) throw new Error('broken at start');
+
         yield new Ship(0);
       }
     }
     // It fails during boot, before anyone could subscribe: the logger gets it.
     const { logger, errors } = captureLogger();
+
     @Module({ imports: [CqrsModule.forRoot({ logger })], providers: [Broken] })
     class M {}
     const app = await start(M);
+
     await settle(app);
     expect(runs).toBe(1);
     expect(errors.map((e) => e.message)).toEqual([
@@ -144,17 +159,21 @@ describe('@Saga failures', () => {
 
   test('an observable error restarts the saga too', async () => {
     let subscriptions = 0;
+
     class Obs {
       @Saga()
       s = (events: EventStream<IEvent>): Subscribable<Ship> => ({
         subscribe(observer) {
           subscriptions++;
+
           void (async () => {
             for await (const e of events.ofType(OrderPaid)) {
               if (e.id === 1) return observer.error(new Error('obs fail'));
+
               observer.next(new Ship(e.id));
             }
           })();
+
           return { unsubscribe() {} };
         },
       });
@@ -163,6 +182,7 @@ describe('@Saga failures', () => {
     class M {}
     const app = await start(M);
     const infos: UnhandledExceptionInfo[] = [];
+
     app.get(UnhandledExceptionBus).subscribe((i) => void infos.push(i));
     await app.get(EventBus).publishAll([new OrderPaid(1), new OrderPaid(2)]);
     await settle(app);
@@ -174,17 +194,21 @@ describe('@Saga failures', () => {
   test("a failed run's observer is ignored once the saga has restarted", async () => {
     type Observer = Parameters<Subscribable<Ship>['subscribe']>[0];
     const observers: Observer[] = [];
+
     class Obs {
       @Saga()
       s = (events: EventStream<IEvent>): Subscribable<Ship> => ({
         subscribe(observer) {
           observers.push(observer);
+
           void (async () => {
             for await (const e of events.ofType(OrderPaid)) {
               if (e.id === 1) return observer.error(new Error('first run fails'));
+
               observer.next(new Ship(e.id));
             }
           })();
+
           return { unsubscribe() {} };
         },
       });
@@ -193,6 +217,7 @@ describe('@Saga failures', () => {
     class M {}
     const app = await start(M);
     const infos: UnhandledExceptionInfo[] = [];
+
     app.get(UnhandledExceptionBus).subscribe((i) => void infos.push(i));
     await app.get(EventBus).publish(new OrderPaid(1));
     await settle(app);
@@ -211,20 +236,24 @@ describe('@Saga failures', () => {
 
   test('an observable that fails inside subscribe() is reported once and stopped', async () => {
     let subscriptions = 0;
+
     class Instant {
       @Saga()
       s = (): Subscribable<Ship> => ({
         subscribe(observer) {
           subscriptions++;
           observer.error(new Error('instant'));
+
           return { unsubscribe() {} };
         },
       });
     }
     const { logger, errors } = captureLogger();
+
     @Module({ imports: [CqrsModule.forRoot({ logger })], providers: [Instant] })
     class M {}
     const app = await start(M);
+
     await app.get(EventBus).publish(new OrderPaid(1));
     await settle(app);
     expect(subscriptions).toBe(1);
@@ -239,14 +268,18 @@ describe('@Saga failures', () => {
       @Saga()
       s = (events: EventStream<IEvent>) => {
         const first = events[Symbol.asyncIterator]();
+
         void first;
+
         return events;
       };
     }
     const { logger, errors } = captureLogger();
+
     @Module({ imports: [CqrsModule.forRoot({ logger })], providers: [Twice] })
     class M {}
     const app = await start(M);
+
     await settle(app);
     expect((errors[0]!.error as Error).message).toContain('iterated only once at a time');
   });

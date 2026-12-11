@@ -26,6 +26,7 @@ export class WsServer {
     this.served = new Set(gateways.map((g) => g.path));
     this.aliases.clear();
     this.namespaces.clear();
+
     for (const g of gateways) if (!this.served.has(g.written)) this.aliases.set(g.written, g.path);
   }
 
@@ -35,9 +36,13 @@ export class WsServer {
    */
   _resolve(name: string, asked = name): string | undefined {
     if (!this.served) return undefined;
+
     if (this.served.has(name)) return name;
+
     const alias = this.aliases.get(name);
+
     if (alias) return alias;
+
     throw new Error(
       `WsServer.of('${asked}'): no gateway serves ${name} (gateways: ${[...this.served].join(', ') || 'none'})`,
     );
@@ -56,13 +61,16 @@ export class WsServer {
   useAdapter(adapter: WsAdapter): void {
     if (this.relaying || this.server)
       throw new Error('useWebSocketAdapter() must be called before listen()');
+
     this.adapter = adapter;
   }
 
   /** @internal Starts the adapter, before the server accepts connections. */
   async openAdapter(): Promise<void> {
     const adapter = this.adapter;
+
     if (!adapter || this.relaying) return;
+
     await adapter.open((topic, payload, compress) => {
       this.server?.publish(topic, payload, compress);
     });
@@ -72,6 +80,7 @@ export class WsServer {
   /** @internal Stops the adapter, on close. */
   async closeAdapter(): Promise<void> {
     if (!this.relaying) return;
+
     this.relaying = false;
     await this.adapter!.close();
   }
@@ -85,13 +94,19 @@ export class WsServer {
   of(path: string): WsNamespace {
     const normal = joinPath(path);
     const known = this.namespaces.get(normal);
+
     if (known) return known;
+
     const served = this._resolve(normal, path);
+
     if (served === undefined) return new WsNamespace(normal, this, true);
+
     const ns = this.namespaces.get(served) ?? new WsNamespace(served, this);
+
     // Only the gateways' own namespaces are kept: an unknown path would stay cached forever.
     this.namespaces.set(normal, ns);
     this.namespaces.set(served, ns);
+
     return ns;
   }
 
@@ -113,6 +128,7 @@ export class WsServer {
   to(room: string, event: string, data?: unknown, compress?: boolean): number;
   to(room: string, event?: string, data?: unknown, compress = false): WsBroadcast | number {
     if (event === undefined) return { emit: (e, d, c = false) => this.toAll(room, e, d, c) };
+
     return this.toAll(room, event, data, compress);
   }
 
@@ -124,14 +140,18 @@ export class WsServer {
   /** Members of a room, on every gateway, on this instance. */
   subscriberCount(room: string): number {
     let n = 0;
+
     for (const path of this.paths) n += this.of(path).subscriberCount(room);
+
     return n;
   }
 
   private toAll(room: string, event: string, data: unknown, compress: boolean): number {
     const payload = frame(event, data, undefined);
+
     if (this.paths.length === 1)
       return this._publish(`${this.paths[0]}#${room}`, payload, compress);
+
     return this.each((path) => `${path}#${room}`, payload, compress);
   }
 
@@ -140,21 +160,26 @@ export class WsServer {
     let out = 0;
     let dropped = false;
     let queued = false;
+
     for (const path of this.paths) {
       const topic = topicOf(path);
       const status = this._publish(topic, payload, compress);
+
       if (status === -1) queued = true;
       // 0 from an empty namespace isn't a drop.
       else if (status === 0) dropped ||= this._subscribers(topic) > 0;
       else out = status;
     }
+
     return dropped ? 0 : queued ? -1 : out;
   }
 
   /** @internal Publishes on this instance, and through the adapter to the others. */
   _publish(topic: string, payload: string, compress: boolean): number {
     if (!this.server) return 0;
+
     if (this.relaying) this.adapter!.publish(topic, payload, compress);
+
     return this.server.publish(topic, payload, compress);
   }
 

@@ -17,13 +17,19 @@ export function routeBodyLimit(options: {
   maxBodySize?: Size;
 }): number | undefined {
   if (options.maxBodySize !== undefined) return parseSize(options.maxBodySize, 'maxBodySize');
+
   const rules = options.files ? Object.values(options.files) : [];
+
   if (rules.length === 0) return undefined;
+
   let total = FIELDS_ALLOWANCE;
+
   for (const rule of rules) {
     if (rule.maxSize === undefined || rule.maxCount === undefined) return undefined;
+
     total += (rule.maxSize + PART_OVERHEAD) * rule.maxCount;
   }
+
   return total;
 }
 
@@ -33,6 +39,7 @@ export type BodySource = Pick<Request, 'json' | 'text' | 'formData'>;
 /** Throws 413 when the declared Content-Length is over `limit`. */
 export function checkContentLength(req: Request, limit: number): void {
   const length = req.headers.get('content-length');
+
   if (length !== null && Number(length) > limit) throw tooLarge(limit);
 }
 
@@ -44,11 +51,15 @@ export function checkContentLength(req: Request, limit: number): void {
 export function limitBody(req: Request, limit: number): BodySource | Promise<BodySource> {
   if (req.headers.has('content-length')) {
     checkContentLength(req, limit);
+
     return req;
   }
+
   if (req.body === null) return req;
+
   // A Response, not a Request: req.url may be relative (Bun keeps an empty or invalid Host).
   const type = req.headers.get('content-type');
+
   return readCapped(req.body, limit).then(
     (body) => new Response(body, type === null ? undefined : { headers: { 'content-type': type } }),
   );
@@ -58,14 +69,19 @@ async function readCapped(stream: ReadableStream<Uint8Array>, limit: number): Pr
   const chunks: Uint8Array[] = [];
   let size = 0;
   const reader = stream.getReader();
+
   for (;;) {
     const { done, value } = await reader.read();
+
     if (done) return new Blob(chunks);
+
     size += value.byteLength;
+
     if (size > limit) {
       void reader.cancel().catch(() => {});
       throw tooLarge(limit);
     }
+
     chunks.push(value);
   }
 }

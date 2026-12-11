@@ -18,6 +18,7 @@ import { Orders } from './fixtures/prisma/orders';
  *   TEST_PG_URL=postgres://postgres@127.0.0.1:5432/test
  */
 const PG_URL = process.env.TEST_PG_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !PG_URL)
   throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -28,27 +29,33 @@ async function boot(imports: unknown[], providers: Class[] = []): Promise<Applic
   @Module({ imports: imports as Class[], providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
 describe.skipIf(!PG_URL)('PrismaModule on Postgres (TEST_PG_URL)', () => {
   beforeAll(async () => {
     const admin = new SQL(PG_URL!);
+
     await createPrismaTables(admin);
     await admin.close();
   });
 
   afterEach(async () => {
     while (apps.length) await apps.pop()!.close();
+
     const admin = new SQL(PG_URL!);
+
     await admin`truncate prisma_orders cascade`;
     await admin.close();
   });
 
   afterAll(async () => {
     const admin = new SQL(PG_URL!);
+
     await dropPrismaTables(admin);
     await admin.close();
   });
@@ -56,6 +63,7 @@ describe.skipIf(!PG_URL)('PrismaModule on Postgres (TEST_PG_URL)', () => {
   test('connection: the module builds the client, owns it and disconnects on close', async () => {
     const app = await boot([PrismaModule.forRoot({ client: PrismaClient, connection: PG_URL! })]);
     const prisma = app.get(getPrismaToken<PrismaClient>());
+
     await prisma.order.create({ data: { id: 1, item: 'book' } });
     expect(app.get(getConnectionManagerToken()).owned).toBe(true);
     await app.close();
@@ -86,8 +94,10 @@ describe.skipIf(!PG_URL)('PrismaModule on Postgres (TEST_PG_URL)', () => {
       [Orders],
     );
     const svc = app.get(Orders);
+
     await svc.place(1);
     const sql = app.get(Sql);
+
     expect(await sql`select item from prisma_orders`).toEqual([{ item: 'reserved 1' }]);
     // host.sql is the Bun.sql transaction under Prisma's: both write in one transaction.
     await svc.host
@@ -107,6 +117,7 @@ describe.skipIf(!PG_URL)('PrismaModule on Postgres (TEST_PG_URL)', () => {
   test('a client you built stays connected after close, unless autoDisconnect', async () => {
     const client = new PrismaClient({ adapter: new PrismaBunSql(PG_URL!) });
     const app = await boot([PrismaModule.forRoot({ client })]);
+
     expect(app.get(getPrismaToken())).toBe(client);
     expect(app.get(getConnectionManagerToken()).owned).toBe(false);
     await app.close();
@@ -124,6 +135,7 @@ describe.skipIf(!PG_URL)('PrismaModule on Postgres (TEST_PG_URL)', () => {
           : Reflect.get(target, key),
     });
     const other = await boot([PrismaModule.forRoot({ client: tracked, autoDisconnect: true })]);
+
     await other.close();
     apps.length = 0;
     expect(disconnected).toBe(1);
@@ -134,6 +146,7 @@ describe.skipIf(!PG_URL)('PrismaModule on Postgres (TEST_PG_URL)', () => {
     class AuditOptions implements PrismaOptionsFactory {
       createPrismaOptions(name?: string) {
         expect(name).toBe('audit');
+
         return { client: PrismaClient, connection: PG_URL! };
       }
     }
@@ -144,6 +157,7 @@ describe.skipIf(!PG_URL)('PrismaModule on Postgres (TEST_PG_URL)', () => {
     ]);
     const main = app.get(getPrismaToken<PrismaClient>());
     const audit = app.get(getPrismaToken<PrismaClient>('audit'));
+
     expect(main).not.toBe(audit);
     await main.order.create({ data: { id: 1, item: 'a' } });
     expect(await audit.order.count()).toBe(1);
@@ -162,8 +176,10 @@ describe.skipIf(!PG_URL)('PrismaModule on Postgres (TEST_PG_URL)', () => {
       HealthModule.forRoot({ cacheTtl: 0, details: true, logger: quiet }),
     ]);
     const health = app.get(HealthCheckService);
+
     expect((await health.check([prismaCheck()])).status).toBe('ok');
     const down = await health.check([prismaCheck({ connection: 'gone', timeout: 2000 })]);
+
     expect(down.status).toBe('error');
     expect(Object.keys(down.error ?? {})).toEqual(['prisma:gone']);
   });

@@ -12,6 +12,7 @@ export async function assertPortFree(url: string) {
     () => true,
     () => false,
   );
+
   if (answered)
     throw new Error(
       `something already answers ${url} (a server left over from a killed run?): stop it first`,
@@ -34,12 +35,14 @@ export function resultsFile(
   run: { filtered: boolean; rows: number; failed: number },
 ) {
   const partial = run.filtered || run.rows === 0 || run.failed > 0;
+
   return partial ? target.replace(/(\.json)?$/, '.partial.json') : target;
 }
 
 /** Exits 1 when a filter matched no server, rather than writing an empty results file. */
 export function requireLineup(lineup: unknown[], filter: string[] | undefined) {
   if (lineup.length > 0) return;
+
   console.error(`no server matches ${filter?.join(',') ?? '(no filter)'}`);
   process.exit(1);
 }

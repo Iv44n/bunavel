@@ -46,28 +46,38 @@ const decoded = (text: string): string => {
 export function connectionTarget(url: string, tls: unknown): RedisTarget {
   const full = url.includes('://') ? url : `redis://${url}`;
   let parsed: URL;
+
   try {
     parsed = new URL(full);
   } catch {
     throw new Error('Not a Redis URL (expected redis://host:port, or host:port)');
   }
+
   const scheme = SCHEMES[parsed.protocol];
+
   if (!scheme)
     throw new Error(
       `A Redis URL starts with one of ${Object.keys(SCHEMES)
         .map((s) => `${s}//`)
         .join(', ')}, not ${parsed.protocol}//`,
     );
+
   const label = `${parsed.protocol}//${parsed.host}${scheme.unix ? parsed.pathname : ''}`;
   let db = 0;
+
   if (!scheme.unix) {
     const path = parsed.pathname.replace(/^\//, '');
+
     db = path === '' ? 0 : Number(path);
+
     if (!Number.isInteger(db) || db < 0)
       throw new Error(`Not a Redis database number in ${label}: ${path}`);
   }
+
   const unix = scheme.unix ? decoded(parsed.pathname) : undefined;
+
   if (scheme.unix && !unix) throw new Error(`A socket path is missing in ${label}`);
+
   return {
     // `[::1]` is a hostname for URL, not for connect().
     hostname: parsed.hostname.replace(/^\[(.*)\]$/, '$1') || 'localhost',

@@ -15,6 +15,7 @@ const NEST: Reading = { kind: 'nest', codec: jsonCodec };
 /** A raw header's (first) value as text. */
 const text = (value: RawHeaderValue | undefined): string | undefined => {
   const first = Array.isArray(value) ? value[0] : value;
+
   return first === null || first === undefined ? undefined : first.toString();
 };
 
@@ -26,8 +27,10 @@ const text = (value: RawHeaderValue | undefined): string | undefined => {
  */
 export function kafkaReading(wire: ResolvedWire, raw: Record<string, RawHeaderValue>): Reading {
   if (wire.wire === 'nest') return NEST;
+
   // Raw bytes: the content type is the sender's own, not a codec's.
   const contentType = isBytesRecord(raw) ? undefined : text(raw[CONTENT_TYPE_HEADER]);
+
   return readMarker(text(raw[WIRE_HEADER]), contentType, wire.codec, 'KAFKA');
 }
 
@@ -73,6 +76,8 @@ export const markerHeaders = (codec: Codec): Record<string, Buffer> => ({
  */
 export function encodeValue(codec: Codec, value: unknown): Buffer | null {
   if (value === undefined || value === null) return null;
+
   const encoded = codec.encode(value);
+
   return typeof encoded === 'string' ? Buffer.from(encoded) : Buffer.from(encoded);
 }

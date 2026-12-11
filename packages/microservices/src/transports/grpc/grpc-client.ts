@@ -73,6 +73,7 @@ export class GrpcClientTransport implements ClientTransport {
   /** Whether a channel to `url` is ready now (grpc-js reconnects by itself). */
   get connected(): boolean {
     if (this.closed) return false;
+
     return [this.probe, ...this.clients.values()].some(
       (client) => client !== undefined && channelReady(client),
     );
@@ -84,10 +85,13 @@ export class GrpcClientTransport implements ClientTransport {
    */
   async connect(): Promise<void> {
     this.closed = false;
+
     if (this.probe && channelReady(this.probe)) return;
+
     const grpc = loadGrpc() as unknown as {
       Client: new (url: string, credentials: unknown, options?: object) => GrpcServiceClient;
     };
+
     this.probe?.close();
     const probe = (this.probe = new grpc.Client(
       this.url,
@@ -95,6 +99,7 @@ export class GrpcClientTransport implements ClientTransport {
       channelOptions(this.options),
     ));
     const wait = this.deadline ?? DEFAULT_CONNECT_TIMEOUT;
+
     try {
       await new Promise<void>((resolve, reject) => {
         // close() gives the wait up: grpc-js doesn't call back for a closed channel.
@@ -103,6 +108,7 @@ export class GrpcClientTransport implements ClientTransport {
       });
     } catch (error) {
       if (this.probe === probe) this.probe = undefined;
+
       probe.close();
       throw new RpcConnectionError(
         `Could not connect to gRPC at ${this.url}: ${(error as Error).message}`,
@@ -126,7 +132,9 @@ export class GrpcClientTransport implements ClientTransport {
   /** Closes every channel; calls made after it reject with RpcConnectionError (until connect()). */
   async close(): Promise<void> {
     this.closed = true;
+
     for (const client of this.clients.values()) client.close();
+
     this.clients.clear();
     this.probe?.close();
     this.probe = undefined;
@@ -143,6 +151,7 @@ export class GrpcClientTransport implements ClientTransport {
     const host: MethodHost = {
       client: () => {
         if (this.closed) throw clientClosed();
+
         return this.getClientByServiceName(name);
       },
       deadline: this.deadline,
@@ -151,23 +160,30 @@ export class GrpcClientTransport implements ClientTransport {
       metadata: () => new (loadGrpc().Metadata)(),
     };
     const methods: Record<string, unknown> = {};
+
     for (const [key, method] of Object.entries(ctor.service)) {
       const fn = clientMethod(host, key, method);
+
       methods[key] = fn;
+
       // grpc-js' camelCase name (`findOne` for `FindOne`).
       if (method.originalName) methods[method.originalName] = fn;
     }
+
     return methods as T;
   }
 
   /** grpc-js' own client of the service (made once, closed by close()). */
   getClientByServiceName<T = GrpcServiceClient>(name: string): T {
     let client = this.clients.get(name);
+
     if (!client) {
       const Ctor = this.lookup(name);
+
       client = new Ctor(this.url, this.credentials(), channelOptions(this.options));
       this.clients.set(name, client);
     }
+
     return client as T;
   }
 
@@ -182,18 +198,24 @@ export class GrpcClientTransport implements ClientTransport {
   private lookup(name: string): GrpcServiceClientConstructor {
     if (!this.services) {
       const services = new Map<string, GrpcServiceClientConstructor>();
+
       for (const [pkgName, pkg] of loadPackages(loadGrpc(), this.options).packages)
         for (const [service, ctor] of collectServices(pkg)) {
           if (!services.has(service)) services.set(service, ctor);
+
           services.set(pkgName ? `${pkgName}.${service}` : service, ctor);
         }
+
       this.services = services;
     }
+
     const ctor = this.services.get(name);
+
     if (!ctor)
       throw new Error(
         `gRPC: no service "${name}" in ${[this.options.package].flat().join(', ')} (it has ${[...this.services.keys()].join(', ')})`,
       );
+
     return ctor;
   }
 }

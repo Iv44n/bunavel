@@ -11,6 +11,7 @@ export function sendError(
   const retrySafe =
     config.retryUnknown ||
     failures.every((f) => f.delivery === 'not_sent' || byName.get(f.transport)?.idempotent);
+
   return new MailSendError(failures, { retrySafe });
 }
 

@@ -81,4 +81,5 @@ const app =
     : await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter(), {
         logger: false,
       });
+
 await app.listen(PORT, '127.0.0.1');

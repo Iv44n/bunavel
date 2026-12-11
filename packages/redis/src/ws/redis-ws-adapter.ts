@@ -37,8 +37,10 @@ export class RedisWsAdapter implements WsAdapter {
 
   constructor(client: Redis | RedisClient, options: RedisWsAdapterOptions = {}) {
     this.channel = options.channel ?? 'bunavel:ws';
+
     if (typeof this.channel !== 'string' || this.channel === '')
       throw new TypeError('RedisWsAdapter: channel must be a non-empty string');
+
     this.logger = options.logger ?? consoleLogger;
     this.client = client as Redis;
   }
@@ -47,6 +49,7 @@ export class RedisWsAdapter implements WsAdapter {
     // A RedisModule client's subscriber comes from its factory: a duplicate() would copy its
     // idleTimeout, and a quiet channel would drop.
     const pubsub = new RedisPubSub('ws', this.client, subscriberFactories.get(this.client));
+
     pubsub.logger = this.logger;
     this.pubsub = pubsub;
     // A subscribe that fails (NOPERM on the channel...) closes what it opened: listen() rejects
@@ -56,18 +59,24 @@ export class RedisWsAdapter implements WsAdapter {
         // `["<instance>","<topic>",0|1]\n<frame>`: the frame isn't re-encoded.
         const nl = message.indexOf('\n');
         let header: unknown;
+
         try {
           header = nl === -1 ? undefined : JSON.parse(message.slice(0, nl));
         } catch {}
+
         if (!Array.isArray(header) || typeof header[1] !== 'string') {
           this.logger.warn(`RedisWsAdapter: ignored a malformed message on "${this.channel}"`);
+
           return;
         }
+
         if (header[0] === this.instanceId) return;
+
         deliver(header[1], message.slice(nl + 1), header[2] === 1);
       })
       .catch(async (error: unknown) => {
         if (this.pubsub === pubsub) this.pubsub = undefined;
+
         await pubsub.close().catch(() => {});
         throw error;
       });
@@ -76,7 +85,9 @@ export class RedisWsAdapter implements WsAdapter {
   publish(topic: string, payload: string, compress: boolean): void {
     const header = JSON.stringify([this.instanceId, topic, compress ? 1 : 0]);
     const pubsub = this.pubsub;
+
     if (!pubsub) return;
+
     pubsub.publish(this.channel, `${header}\n${payload}`).catch((error: unknown) => {
       this.logger.error(`RedisWsAdapter: publishing on "${this.channel}" failed`, error);
     });
@@ -84,6 +95,7 @@ export class RedisWsAdapter implements WsAdapter {
 
   async close(): Promise<void> {
     const pubsub = this.pubsub;
+
     this.pubsub = undefined;
     await pubsub?.close();
   }

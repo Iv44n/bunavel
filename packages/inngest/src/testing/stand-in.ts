@@ -26,19 +26,25 @@ export function standIn(
   tools: StepTools,
 ): Promise<unknown> | undefined {
   if (SLEEPING.has(tool)) return tools.run(args[0], () => null);
+
   const why = UNMOCKED[tool];
+
   if (why)
     return tools.run(args[0], () => {
       throw new Error(
         `step.${tool}('${sid}') would ${why}: mock it with steps: { '${sid}': () => ... }`,
       );
     });
+
   if (tool === 'sendEvent') {
     const count = Array.isArray(args[1]) ? args[1].length : 1;
+
     return tools.run(args[0], () => ({
       ids: Array.from({ length: count }, (_, i) => `test-event-${sid}-${i}`),
     }));
   }
+
   if (tool === 'sendSignal') return tools.run(args[0], () => ({}));
+
   return undefined;
 }

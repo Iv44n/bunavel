@@ -21,6 +21,7 @@ export const postgresDialect: OutboxDialect = {
     const t = n.quote(n.messages);
     const i = n.quote(n.inbox);
     const idx = (s: string) => n.quote(`${n.messagesBase}_${s}`);
+
     return [
       `create table if not exists ${t} (
   seq bigint generated always as identity primary key,
@@ -57,6 +58,7 @@ export const postgresDialect: OutboxDialect = {
   async claim(sql, n, batch, leaseMs, token): Promise<OutboxRow[]> {
     const t = sql(n.messages);
     const now = () => sql.unsafe(NOW);
+
     return sql<OutboxRow[]>`
       with picked as (
         select m.seq from ${t} m
@@ -92,6 +94,7 @@ export const postgresDialect: OutboxDialect = {
       values (${consumer}, ${messageId}, ${at})
       on conflict (consumer, message_id) do nothing
       returning 1 as ok`;
+
     return rows.length > 0;
   },
 
@@ -101,6 +104,7 @@ export const postgresDialect: OutboxDialect = {
     const result = await sql`
       delete from ${t} where (${cols}) in (
         select ${cols} from ${t} where ${where} limit ${limit})`;
+
     return result.affectedRows ?? result.count;
   },
 };

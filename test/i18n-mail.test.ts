@@ -10,6 +10,7 @@ afterEach(closeI18n);
 function Welcome({ tr, name }: { tr: Translator; name: string }) {
   return createElement('p', null, tr.t('greeting', { args: { name } }));
 }
+
 function Items({ count }: { count: number }) {
   return createElement('p', null, t('items', { args: { count } }));
 }
@@ -20,6 +21,7 @@ describe('i18n in mail templates', () => {
     const outbox = testTransport();
     const mailer = new Mailer({ from: 'a@acme.dev', transport: outbox });
     const fr = i18n.translator('fr');
+
     await mailer.send({
       to: 'ada@example.com',
       subject: fr.t('greeting', { args: { name: 'Ada' } }),

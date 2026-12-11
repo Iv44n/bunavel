@@ -29,6 +29,7 @@ export class RawStatements {
     const cols = Object.keys(row);
     const { head, tail } = this.dialect.insertIgnore(cols.join(', '));
     const values = cols.map((_, i) => this.dialect.placeholder(i + 1)).join(', ');
+
     return {
       text: `${head} ${this.names.quote(table)} (${cols.join(', ')}) values (${values}) ${tail}`,
       params: Object.values(row),
@@ -64,6 +65,7 @@ export class RawStatements {
       created_at: row.createdAt,
       updated_at: row.createdAt,
     });
+
     await ex.run(text, params);
     const p = this.dialect.placeholder(1);
     const [found] = await ex.run(
@@ -71,9 +73,13 @@ export class RawStatements {
       [row.id],
       true,
     );
+
     if (!found) throw new Error(`workflow instance "${row.id}" vanished right after its insert`);
+
     const created = found.start_token === token;
+
     if (created) await this.notify(ex);
+
     return { created, name: String(found.name), inputHash: String(found.input_hash) };
   }
 
@@ -85,8 +91,10 @@ export class RawStatements {
   async insertSignal(ex: RawExecutor, s: NewSignal, token: string, now: number): Promise<boolean> {
     const q = this.names.quote;
     const ph = (n: number) => this.dialect.placeholder(n);
+
     if (s.key !== null && this.dialect.name !== 'sqlite')
       await this.lockRow(ex, `sig:${s.name}:${s.key}`);
+
     const { text, params } = this.insert(this.names.signals, {
       target: s.target,
       id: s.id,
@@ -97,15 +105,19 @@ export class RawStatements {
       token,
       created_at: s.createdAt,
     });
+
     await ex.run(text, params);
     const [found] = await ex.run(
       `select token from ${q(this.names.signals)} where target = ${ph(1)} and id = ${ph(2)}${this.lockingRead}`,
       [s.target, s.id],
       true,
     );
+
     if (found?.token !== token) return false;
+
     const wake = `update ${q(this.names.instances)} set wakes = wakes + 1, updated_at = ${ph(1)},
       available_at = case when status = 'suspended' then ${ph(2)} else available_at end`;
+
     if (s.instanceId !== null)
       await ex.run(`${wake} where id = ${ph(3)}`, [now, now, s.instanceId]);
     else
@@ -113,13 +125,16 @@ export class RawStatements {
         `${wake} where id in (select instance_id from ${q(this.names.waits)} where name = ${ph(3)} and wait_key = ${ph(4)})`,
         [now, now, s.name, s.key],
       );
+
     await this.notify(ex);
+
     return true;
   }
 
   private async lockRow(ex: RawExecutor, key: string): Promise<void> {
     const t = this.names.quote(this.names.locks);
     const p = this.dialect.placeholder(1);
+
     await ex.run(
       this.dialect.name === 'mysql'
         ? `insert into ${t} (lock_key) values (${p}) on duplicate key update lock_key = lock_key`
@@ -131,6 +146,7 @@ export class RawStatements {
   /** Postgres: NOTIFY in the transaction (delivered on commit, dropped on rollback). */
   private async notify(ex: RawExecutor): Promise<void> {
     if (!this.channel) return;
+
     await ex.run(`select pg_notify(${this.dialect.placeholder(1)}, '')`, [this.channel]);
   }
 }

@@ -19,8 +19,11 @@ export function handlerContext(
   headers: unknown,
 ): RpcContext {
   const ctx = new RpcContext(route, data, context(route), handler.info, id, signal);
+
   if (headers !== undefined) ctx._headers = headers;
+
   if (handler.scoped) ctx._scope = new RequestScope(ctx);
+
   return ctx;
 }
 
@@ -46,7 +49,9 @@ export function finishRun(
   abandon: Abandon,
 ): void {
   const held = waitHeld(ctx._call, abandon.timeout);
+
   if (!held) return endRun(ctx, done, settled);
+
   try {
     settled?.();
   } finally {
@@ -56,6 +61,7 @@ export function finishRun(
           `${ctx.route.method} ${ctx.pattern}: work an abort left running is still going after ` +
             `${heldWorkCap(abandon.timeout)}ms; ending its scope and releasing it from the in-flight count`,
         );
+
       endRun(ctx, done);
     });
   }
@@ -72,6 +78,7 @@ function endRun(ctx: RpcContext, done: () => void, settled?: () => void): void {
         }
       }
     : done;
+
   if (ended) void ended.then(finished);
   else finished();
 }
@@ -87,6 +94,7 @@ export function linkFlow(
   signal: AbortSignal | undefined,
 ): StreamFlow {
   if (signal?.aborted) flow.stop('gone');
+
   void flow
     .stopped()
     .then((end) =>
@@ -94,6 +102,7 @@ export function linkFlow(
         ._callAbort()
         .abort(new DOMException(`The streamed reply was stopped (${end})`, 'AbortError')),
     );
+
   return flow;
 }
 

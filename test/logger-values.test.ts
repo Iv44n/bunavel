@@ -18,6 +18,7 @@ function lines(options: Parameters<typeof Logger.create>[0] = {}) {
       .split('\n')
       .filter(Boolean)
       .map((l) => JSON.parse(l));
+
   return { logger, out, json };
 }
 
@@ -25,6 +26,7 @@ describe('values that break naive loggers', () => {
   test('circular references, BigInt, binary, Maps, Sets, Dates, functions, symbols', () => {
     const { logger, json } = lines();
     const loop: Record<string, unknown> = { name: 'loop' };
+
     loop.self = loop;
     logger.info('values', {
       loop,
@@ -39,6 +41,7 @@ describe('values that break naive loggers', () => {
       nan: Number.NaN,
     });
     const [l] = json();
+
     expect(l.loop).toEqual({ name: 'loop', self: '[Circular]' });
     expect(l.big).toBe('1180591620717411303424');
     expect(l.buf).toBe('[Buffer 5 bytes: 68656c6c6f]');
@@ -55,12 +58,15 @@ describe('values that break naive loggers', () => {
     const { logger, json } = lines();
     const root = Object.assign(new Error('root'), { code: 'E_ROOT' });
     const agg = new AggregateError([new RangeError('one'), 'two'], 'many', { cause: root });
+
     logger.error('agg', agg);
     const cyclic = new Error('cyclic');
+
     (cyclic as { cause?: unknown }).cause = cyclic;
     logger.error('cycle', cyclic);
     logger.error({ err: 'just a string' }, 'string thrown');
     const [a, b] = json();
+
     expect(a.err.type).toBe('AggregateError');
     expect(a.err.errors[0]).toMatchObject({ type: 'RangeError', message: 'one' });
     expect(a.err.errors[1]).toEqual({ type: 'string', message: 'two' });
@@ -73,6 +79,7 @@ describe('values that break naive loggers', () => {
       limits: { maxStringLength: 10, maxArrayLength: 3, maxKeys: 2, maxDepth: 2 },
     });
     const wide: Record<string, number> = { a: 1, b: 2, c: 3, d: 4 };
+
     logger.info('x'.repeat(50), {
       s: 'y'.repeat(50),
       arr: [1, 2, 3, 4, 5],
@@ -80,6 +87,7 @@ describe('values that break naive loggers', () => {
     });
     logger.info('wide', { wide });
     const [a, b] = json();
+
     expect(a.msg).toBe('xxxxxxxxxx…[+40 chars]');
     expect(a.s).toBe('yyyyyyyyyy…[+40 chars]');
     expect(a.arr).toEqual([1, 2, 3, '… 2 more']);
@@ -101,6 +109,7 @@ describe('values that break naive loggers', () => {
         throw new Error('getter');
       },
     };
+
     logger.info('evil', {
       evil,
       user: { id: 1, password: 'p' },
@@ -108,6 +117,7 @@ describe('values that break naive loggers', () => {
       when: { toJSON: () => 'json!' },
     });
     const [l] = json();
+
     expect(l.evil).toEqual({ bad: '[Unreadable: getter]' });
     expect(l.user).toEqual({ id: 1 });
     expect(l.broken).toBe('[Serializer failed: nope]');
@@ -119,11 +129,13 @@ describe('values that break naive loggers', () => {
     const req = new Request('http://x/p?q=1', {
       headers: { authorization: 'Bearer t', accept: '*/*' },
     });
+
     logger.info('req', {
       req,
       res: new Response('ok', { status: 201, headers: { 'set-cookie': 'a=b' } }),
     });
     const [l] = json();
+
     expect(l.req).toEqual({
       method: 'GET',
       url: '/p?q=1',

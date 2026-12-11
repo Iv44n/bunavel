@@ -5,17 +5,20 @@ export function runDestroy(list: OnRequestDestroy[], from: number): void | Promi
   for (let i = from; i >= 0; i--) {
     const instance = list[i]!;
     let out: unknown;
+
     try {
       out = instance.onRequestDestroy();
     } catch (error) {
       logDestroyError(instance, error);
       continue;
     }
+
     if (out instanceof Promise) {
       return out.then(
         () => runDestroy(list, i - 1),
         (error: unknown) => {
           logDestroyError(instance, error);
+
           return runDestroy(list, i - 1);
         },
       );

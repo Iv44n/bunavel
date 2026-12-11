@@ -138,27 +138,40 @@ const NOT_SECRET = new Set([
  */
 export function isSecretKey(key: string): boolean {
   const lower = key.toLowerCase();
+
   if (NOT_SECRET.has(lower.replace(/[_.-]/g, ''))) return false;
+
   if (SECRET_KEYS.has(lower)) return true;
+
   if (SECRET_ENDINGS.some((word) => lower.endsWith(word))) return true;
+
   // `session_id`, `session-id`, `session.id`: a session id with a separator before `id`.
   if (/session[_.-]+id$/.test(lower)) return true;
+
   for (const word of SECRET_SUFFIXES) {
     if (!lower.endsWith(word)) continue;
+
     const start = key.length - word.length;
+
     if (start === 0) return true;
+
     const before = key[start - 1]!;
+
     // A separator, or a camelCase hump (`accessToken`, `AWSAccessKeyId`).
     if (before === '_' || before === '-' || before === '.') return true;
+
     const first = key[start]!;
+
     if (first >= 'A' && first <= 'Z') return true;
   }
+
   return false;
 }
 
 /** Keys whose whole value is a credential, spaces and `;`-separated pairs included. */
 function isWholeValueKey(key: string): boolean {
   const lower = key.toLowerCase();
+
   return lower.endsWith('authorization') || lower.endsWith('cookie');
 }
 
@@ -168,9 +181,13 @@ function isWholeValueKey(key: string): boolean {
  */
 function looksLikeCredential(value: string, minLength: number): boolean {
   if (value.length < minLength) return false;
+
   const letter = /[A-Za-z]/.test(value);
+
   if (letter && /\d/.test(value)) return true;
+
   if (/[a-z]/.test(value) && /[A-Z]/.test(value)) return true;
+
   return /[^\w]/.test(value);
 }
 
@@ -191,9 +208,11 @@ export function redactText(
   urls: 'whole' | 'credentials' = 'whole',
 ): string {
   const input = message.length > maxInput ? message.slice(0, maxInput) : message;
+
   if (!MAYBE_SECRET.test(input)) {
     return input.length > maxOutput ? `${input.slice(0, maxOutput)}…` : input;
   }
+
   const cleaned = input
     .replace(
       urls === 'whole' ? URL_RE : URL_USERINFO_RE,
@@ -215,6 +234,7 @@ export function redactText(
     .replace(PEM_RE, '[redacted private key]')
     .replace(CREDENTIAL_VALUE_RE, '[redacted]');
   const paired = redactPairs(cleaned);
+
   return paired.length > maxOutput ? `${paired.slice(0, maxOutput)}…` : paired;
 }
 
@@ -226,16 +246,22 @@ function redactPairs(text: string): string {
   KEY_RE.lastIndex = 0;
   let out = '';
   let last = 0;
+
   for (let m = KEY_RE.exec(text); m !== null; m = KEY_RE.exec(text)) {
     const [match, , key = ''] = m;
     const start = m.index + match.length;
+
     if (!isSecretKey(key)) continue;
+
     const end = valueEnd(text, start, isWholeValueKey(key));
+
     if (end === start) continue;
+
     out += `${text.slice(last, start)}[redacted]`;
     last = end;
     KEY_RE.lastIndex = end;
   }
+
   return out + text.slice(last);
 }
 
@@ -247,26 +273,37 @@ function redactPairs(text: string): string {
  */
 function valueEnd(text: string, start: number, whole: boolean): number {
   const quote = text[start];
+
   if (quote === '"' || quote === "'") {
     const limit = Math.min(text.length, start + MAX_VALUE);
+
     for (let i = start + 1; i < limit; i++) {
       if (text[i] === '\\') i++;
       else if (text[i] === quote) return i + 1;
     }
+
     return limit;
   }
+
   const limit = whole ? text.length : Math.min(text.length, start + MAX_VALUE);
   let end = start;
+
   for (; end < limit; end++) {
     const c = text[end];
+
     if (c === '\n' || c === '\r') break;
+
     if (!whole && (c === ',' || c === ';' || c === '&' || c === '}' || c === '"' || c === "'"))
       break;
   }
+
   if (!whole) {
     const next = NEXT_PAIR_RE.exec(text.slice(start, end));
+
     if (next) end = start + next.index;
   }
+
   while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) end--;
+
   return end;
 }

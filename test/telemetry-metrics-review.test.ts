@@ -31,8 +31,10 @@ describe('metric export', () => {
       30_000,
       (e) => void errors.push(e),
     );
+
     void reader.flush(); // an export in flight
     const started = performance.now();
+
     await reader.shutdown(150);
     expect(performance.now() - started).toBeLessThan(400);
     // The export in flight and the last one: neither got out.
@@ -48,6 +50,7 @@ describe('metric export', () => {
       30_000,
     );
     const started = performance.now();
+
     await reader.shutdown(100);
     expect(performance.now() - started).toBeLessThan(350);
     expect(reader.stats.failed).toBe(1);
@@ -57,6 +60,7 @@ describe('metric export', () => {
     const point = (m: MetricData) =>
       JSON.parse(encodeMetricsJson([m], [])).resourceMetrics[0].scopeMetrics[0].metrics[0].gauge
         .dataPoints[0];
+
     expect(point(metric(1e21))).toMatchObject({ asDouble: 1e21 });
     expect(point(metric(Number.MAX_SAFE_INTEGER))).toMatchObject({
       asInt: String(Number.MAX_SAFE_INTEGER),

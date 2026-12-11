@@ -30,15 +30,20 @@ export class SignedCookies {
 
   constructor(options: SignedCookiesOptions) {
     const keys = typeof options.keys === 'string' ? [options.keys] : options.keys;
+
     if (!Array.isArray(keys) || keys.length === 0)
       throw new Error('SignedCookies: keys must name at least one key');
+
     for (const key of keys) {
       if (typeof key !== 'string' || key.length < 32)
         throw new Error('SignedCookies: each key must be a string of at least 32 characters');
     }
+
     const algorithm = options.algorithm ?? 'sha256';
+
     if (!['sha256', 'sha384', 'sha512'].includes(algorithm))
       throw new Error('SignedCookies: algorithm must be sha256, sha384 or sha512');
+
     // One keyed hasher per key, copied for each signature (HMAC hashers can't be reused).
     this.hashers = keys.map((key) => new Bun.CryptoHasher(algorithm, key));
     this.defaults = {
@@ -78,6 +83,7 @@ export class SignedCookies {
   /** Deletes the cookie (with the defaults' path and domain, which a browser must match). */
   delete(ctx: Pick<RequestContext, 'cookies'>, name: string, options?: SignedCookieInit): void {
     const o = { ...this.defaults, ...options };
+
     ctx.cookies.delete({ name, path: o.path, domain: o.domain });
   }
 
@@ -93,15 +99,21 @@ export class SignedCookies {
 
   private verify(name: string, signed: string | null): VerifiedCookie | null {
     if (signed === null) return null;
+
     const dot = signed.lastIndexOf('.');
+
     if (dot === -1) return null;
+
     const value = signed.slice(0, dot);
     const given = Buffer.from(signed.slice(dot + 1));
+
     for (let i = 0; i < this.hashers.length; i++) {
       const expected = Buffer.from(this.mac(i, name, value));
+
       if (given.length === expected.length && timingSafeEqual(given, expected))
         return { value, stale: i > 0 };
     }
+
     return null;
   }
 

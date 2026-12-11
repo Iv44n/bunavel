@@ -30,9 +30,13 @@ export function createReplier(
    */
   const reply = (ctx: WsContext, value: unknown, fromFilter = false): Promise<void> | undefined => {
     if (ctx.client._closed) return;
+
     if (value === undefined && ctx.id === undefined) return;
+
     if (isAsyncIterable(value)) return stream(ctx, value);
+
     let text: string;
+
     try {
       text = frame(ctx.event, value, ctx.id);
     } catch (error) {
@@ -40,10 +44,13 @@ export function createReplier(
       if (fromFilter) {
         report(error, ctx);
         sendException(ctx, { status: 'error', message: INTERNAL_MESSAGE });
+
         return;
       }
+
       return settle(ctx, handleError(error, ctx));
     }
+
     ctx.client.socket.send(text);
   };
 
@@ -54,13 +61,16 @@ export function createReplier(
    */
   const sendException = (ctx: WsContext, payload: WsErrorPayload): void => {
     if (ctx.client._closed) return;
+
     let text: string;
+
     try {
       text = exceptionFrame(payload, ctx.id);
     } catch (error) {
       report(error, ctx);
       text = exceptionFrame({ status: 'error', message: INTERNAL_MESSAGE }, ctx.id);
     }
+
     ctx.client.socket.send(text);
   };
 
@@ -69,7 +79,9 @@ export function createReplier(
     outcome: WsOutcome | Promise<WsOutcome>,
   ): Promise<void> | undefined => {
     if (outcome instanceof Promise) return outcome.then((o) => settle(ctx, o));
+
     if (outcome.ok) return reply(ctx, outcome.value, true);
+
     if (outcome.payload) sendException(ctx, outcome.payload);
   };
 
@@ -79,20 +91,28 @@ export function createReplier(
    */
   const endStream = async (ctx: WsContext, error: unknown): Promise<void> => {
     const outcome = await handleError(error, ctx);
+
     if (ctx.client._closed) return;
+
     if (!outcome.ok) {
       if (outcome.payload) sendException(ctx, outcome.payload);
+
       return;
     }
+
     let text: string | undefined;
+
     try {
       text = outcome.value === undefined ? undefined : frame(ctx.event, outcome.value, ctx.id);
     } catch (e) {
       report(e, ctx);
       sendException(ctx, { status: 'error', message: INTERNAL_MESSAGE });
+
       return;
     }
+
     if (text !== undefined) ctx.client.socket.send(text);
+
     ctx.client.socket.send(endFrame(ctx.event, ctx.id));
   };
 
@@ -108,33 +128,44 @@ export function createReplier(
     const it = source[Symbol.asyncIterator]();
     let done = false;
     let dropped = false;
+
     try {
       for (;;) {
         const step = await it.next();
+
         if (step.done) {
           done = true;
           break;
         }
+
         if (client._closed) break;
+
         const text = frame(ctx.event, step.value, ctx.id);
         let status = client.socket.send(text);
+
         // Dropped (over backpressureLimit, other sends filled the queue): wait for the queue
         // to empty and send it again, rather than lose an item silently.
         if (status === 0 && !client._closed && client.bufferedAmount > 0) {
           await client.drained();
+
           if (client._closed) break;
+
           status = client.socket.send(text);
         }
+
         if (status === 0) {
           sendException(ctx, { status: 'error', message: DROPPED_MESSAGE });
           dropped = true;
           break;
         }
+
         if (status === -1) await client.drained();
+
         if (client._closed) break;
       }
     } catch (error) {
       await endStream(ctx, error);
+
       return;
     } finally {
       if (!done) {
@@ -145,6 +176,7 @@ export function createReplier(
         }
       }
     }
+
     if (!client._closed && !dropped) client.socket.send(endFrame(ctx.event, ctx.id));
   };
 

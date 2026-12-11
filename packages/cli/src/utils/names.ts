@@ -33,8 +33,10 @@ export const pascal = (input: string) =>
   words(input)
     .map((w) => w[0]!.toUpperCase() + w.slice(1))
     .join('');
+
 export const camel = (input: string) => {
   const p = pascal(input);
+
   return p ? p[0]!.toLowerCase() + p.slice(1) : p;
 };
 
@@ -42,11 +44,15 @@ export const camel = (input: string) => {
 export function singular(input: string): string {
   const ws = words(input);
   const last = ws.at(-1);
+
   if (!last) return input;
+
   let s = last;
+
   if (/[^aeiou]ies$/.test(last)) s = last.slice(0, -3) + 'y';
   else if (/(s|x|z|ch|sh)es$/.test(last)) s = last.slice(0, -2);
   else if (/[^s]s$/.test(last)) s = last.slice(0, -1);
+
   return [...ws.slice(0, -1), s].join('-');
 }
 
@@ -56,17 +62,23 @@ const RESERVED = new Set(['module', 'class', 'function', 'default', 'new', 'impo
 export function parseName(raw: string, { allowReserved = false } = {}): Names {
   const parts = raw.split(/[\\/]+/).filter(Boolean);
   const last = parts.pop();
+
   if (!last || !/^[a-zA-Z][a-zA-Z0-9_.\- ]*$/.test(last)) {
     throw new CliError(
       `Invalid name "${raw}": use letters, digits and dashes, starting with a letter.`,
     );
   }
+
   if (parts.some((p) => p === '..' || p === '.')) {
     throw new CliError(`Invalid name "${raw}": "." and ".." segments aren't allowed.`);
   }
+
   const k = kebab(last);
+
   if (!allowReserved && RESERVED.has(k)) throw new CliError(`"${raw}" is a reserved name.`);
+
   const sk = singular(k);
+
   return {
     kebab: k,
     pascal: pascal(k),

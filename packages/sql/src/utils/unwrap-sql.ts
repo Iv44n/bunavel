@@ -25,11 +25,16 @@ export function bindSqlHandle(wrapper: object, sql: SQL): void {
  */
 export function unwrapSql(value: unknown): SQL | undefined {
   if (value instanceof SQL) return value;
+
   if (value === null || (typeof value !== 'object' && typeof value !== 'function'))
     return undefined;
+
   const handle = bound.get(value);
+
   if (handle) return handle;
+
   const session = (value as { session?: { client?: unknown } }).session;
   const client = session?.client ?? (value as { $client?: unknown }).$client;
+
   return client instanceof SQL ? client : undefined;
 }

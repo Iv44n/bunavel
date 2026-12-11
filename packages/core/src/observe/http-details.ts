@@ -3,8 +3,11 @@ import type { ObservedCall } from './observed-call';
 /** The path of a request URL, without the query. */
 function pathOf(url: string): string {
   const start = url.indexOf('/', url.indexOf('://') + 3);
+
   if (start === -1) return '/';
+
   const q = url.indexOf('?', start);
+
   return q === -1 ? url.slice(start) : url.slice(start, q);
 }
 
@@ -18,20 +21,27 @@ const MAX_TEMPLATES = 10_000;
 
 function compile(route: string): Template {
   if (route.includes('*')) return null;
+
   if (!route.includes(':')) return route;
+
   const literals: string[] = [];
   const params: string[] = [];
   let text = '';
+
   for (const segment of route.split('/')) {
     if (segment === '' && text === '' && literals.length === 0) continue;
+
     text += '/';
+
     if (segment.charCodeAt(0) === 58 /* : */) {
       literals.push(text);
       params.push(segment.slice(1));
       text = '';
     } else text += segment;
   }
+
   literals.push(text);
+
   return { literals, params };
 }
 
@@ -42,20 +52,31 @@ function compile(route: string): Template {
  */
 function fromRoute(route: string, req: Request): string | undefined {
   let t = templates.get(route);
+
   if (t === undefined) {
     t = compile(route);
+
     if (templates.size < MAX_TEMPLATES) templates.set(route, t);
   }
+
   if (t === null) return undefined;
+
   if (typeof t === 'string') return t;
+
   const params = (req as { params?: Record<string, string> }).params;
+
   if (!params) return undefined;
+
   let out = t.literals[0]!;
+
   for (let i = 0; i < t.params.length; i++) {
     const value = params[t.params[i]!];
+
     if (value === undefined) return undefined;
+
     out += (PCHAR.test(value) ? value : encodeURIComponent(value)) + t.literals[i + 1]!;
   }
+
   return out;
 }
 
@@ -75,6 +96,7 @@ export class HttpDetails {
   /** The User-Agent header (reading it materializes the request's headers). */
   get userAgent(): string | undefined {
     if (this.ua === undefined) this.ua = this.req.headers.get('user-agent');
+
     return this.ua ?? undefined;
   }
 }
@@ -87,6 +109,8 @@ export class HttpDetails {
  */
 export function httpDetails(call: ObservedCall): HttpDetails | undefined {
   const req = call.request;
+
   if (!req) return undefined;
+
   return (call.http ??= new HttpDetails(req, call.attributes['http.route']));
 }

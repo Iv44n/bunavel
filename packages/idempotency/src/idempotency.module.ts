@@ -32,6 +32,7 @@ const exports = [IDEMPOTENCY_OPTIONS, ...providers];
 export class IdempotencyModule implements ConfiguresMiddleware {
   static forRoot(options: IdempotencyModuleOptions = {}): DynamicModule {
     const resolved = resolveOptions(options);
+
     return {
       module: IdempotencyModule,
       global: true,
@@ -45,6 +46,7 @@ export class IdempotencyModule implements ConfiguresMiddleware {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => IdempotencyModuleOptions | Promise<IdempotencyModuleOptions>;
+
     return {
       module: IdempotencyModule,
       global: true,

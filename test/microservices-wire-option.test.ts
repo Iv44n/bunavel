@@ -36,12 +36,14 @@ describe('the wire option', () => {
   for (const wire of [undefined, 'nest', 'native'] as const)
     test(`a server and a client with wire ${String(wire)} talk to each other`, async () => {
       const app = await server({ wire });
+
       await app.listen();
       const proxy = createClient({
         transport: Transport.TCP,
         options: { host: '127.0.0.1', port: app.port! },
         wire,
       });
+
       opened.push(proxy);
       expect(await proxy.send('echo', [1, 'a'])).toEqual({ echoed: [1, 'a'] });
     });
@@ -51,6 +53,7 @@ describe('the wire option', () => {
       await server({ wire: 'native', codec: c });
       client({ wire: 'native', codec: c });
     }
+
     for (const transport of ['TCP', 'NATS', 'RMQ', 'MQTT'] as const)
       client({ transport, wire: 'native', codec: binaryCodec } as ClientOptions);
   });
@@ -58,6 +61,7 @@ describe('the wire option', () => {
   test('Redis refuses a binary codec', async () => {
     for (const transport of ['REDIS'] as const) {
       const message = `${transport}: the codec "test-bytes" is binary, and ${transport} carries text`;
+
       expect(() => client({ transport, wire: 'native', codec: binaryCodec } as never)).toThrow(
         message,
       );
@@ -65,6 +69,7 @@ describe('the wire option', () => {
         server({ transport, wire: 'native', codec: binaryCodec } as never),
       ).rejects.toThrow(message);
     }
+
     // Kafka encodes record values with any codec.
     client({ transport: Transport.KAFKA, wire: 'native', codec: binaryCodec });
   });
@@ -73,6 +78,7 @@ describe('the wire option', () => {
     const logger = { error() {}, warn() {} };
     const binary = { wire: 'native', codec: binaryCodec } as never;
     const text = 'is binary, and';
+
     // TCP's native framing carries bytes.
     expect(() => new TcpClientTransport({}, binary)).not.toThrow();
     expect(() => new TcpServerTransport({}, logger, binary)).not.toThrow();
@@ -95,8 +101,10 @@ describe('the wire option', () => {
       [['native'], '(object)'],
     ] as const) {
       const options = { wire } as unknown as Partial<ClientOptions>;
+
       expect(() => client(options)).toThrow(`TCP: unknown wire ${shown}; use 'native' or 'nest'`);
     }
+
     hooks.init = 0;
     await expect(server({ transport: Transport.REDIS, wire: 'x' } as never)).rejects.toThrow(
       `REDIS: unknown wire "x"`,
@@ -115,6 +123,7 @@ describe('the wire option', () => {
 
   test('a codec is refused with wire nest; the default, native, takes one', async () => {
     const message = "a codec needs wire: 'native'";
+
     expect(() => client({ wire: 'nest', codec })).toThrow(`TCP: ${message}`);
     await expect(server({ wire: 'nest', codec })).rejects.toThrow(message);
     client({ codec });
@@ -126,6 +135,7 @@ describe('the wire option', () => {
 
   test('a codec needs a name, a content type, a binary flag, encode() and decode()', () => {
     const { binary: _, ...noBinary } = codec;
+
     for (const bad of [
       {},
       'json',
@@ -141,6 +151,7 @@ describe('the wire option', () => {
 
   test('gRPC, in-process and custom transports refuse wire and codec', async () => {
     const grpc = { package: 'x', protoPath: 'x.proto' };
+
     expect(() =>
       // @ts-expect-error gRPC has no wire option.
       createClient({ transport: Transport.GRPC, options: grpc, wire: 'nest' }),
@@ -152,6 +163,7 @@ describe('the wire option', () => {
     const customClass = () => ({}) as ClientTransport;
     // Not an object literal either: the type still refuses it.
     const custom = { customClass, wire: 'native' as const };
+
     // @ts-expect-error a custom transport has no wire option.
     expect(() => createClient(custom)).toThrow('`wire` has no effect on a custom transport');
     await expect(
@@ -163,6 +175,7 @@ describe('the wire option', () => {
       }),
     ).rejects.toThrow('`wire` has no effect on GRPC');
     const strategy = {} as ServerTransport;
+
     await expect(
       // @ts-expect-error a custom transport has no wire option.
       Bunavel.createMicroservice(EchoModule, { strategy, wire: 'nest' }),
@@ -173,6 +186,7 @@ describe('the wire option', () => {
     for (const transport of ['TCP', 'REDIS', 'NATS', 'RMQ', 'KAFKA', 'MQTT'] as const)
       for (const wire of ['native', 'nest'] as const) {
         const options = { transport, wire } as ClientOptions;
+
         expect(() => client(options)).not.toThrow();
       }
   });

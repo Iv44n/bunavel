@@ -32,15 +32,19 @@ export class ChannelListeners {
     const listener: Listener = (message, channel) => {
       if (this.current.get(channel) === listener) this.deliver(message, channel);
     };
+
     for (const c of channels) {
       let set = this.registered.get(c);
+
       if (!set) this.registered.set(c, (set = new Set()));
+
       set.add(listener);
       await this.inflight.untilClosed(sub.subscribe(c, listener));
       // Switch only once it is registered: until then the previous listener keeps delivering.
       this.current.set(c, listener);
       subscribed(c);
     }
+
     await this.prune(sub, channels);
   }
 
@@ -53,17 +57,23 @@ export class ChannelListeners {
   async prune(sub: RedisClient, channels: Iterable<string>): Promise<void> {
     for (const c of channels) {
       const set = this.registered.get(c);
+
       if (!set) continue;
+
       const current = this.current.get(c);
+
       for (const l of set) {
         if (l === current) continue;
+
         try {
           await this.inflight.untilClosed(sub.unsubscribe(c, l));
         } catch {
           return;
         }
+
         set.delete(l);
       }
+
       if (set.size === 0) this.registered.delete(c);
     }
   }

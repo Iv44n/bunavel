@@ -24,8 +24,11 @@ export class IdempotencyKeeper {
   /** Why a response with this status can't be stored, or undefined when it can. */
   refusal(status: number): string | undefined {
     if (status >= 500 || status === 499) return 'failed';
+
     if (this.options.retryableStatuses.has(status)) return 'retryable status';
+
     if (status >= 400 && !this.options.storeClientErrors) return 'client error';
+
     return undefined;
   }
 
@@ -54,7 +57,9 @@ export class IdempotencyKeeper {
    */
   renew(ctx: Context, claim: HeldClaim): void {
     this.held.set(claim, ctx);
+
     if (this.timer !== undefined) return;
+
     this.timer = setInterval(() => this.renewAll(), this.options.lockTimeout / 3);
     this.timer.unref?.();
   }
@@ -62,16 +67,19 @@ export class IdempotencyKeeper {
   /** Stops renewing the claim (it is being stored or released). */
   settle(claim: HeldClaim): void {
     if (!this.held.delete(claim) || this.held.size > 0) return;
+
     clearInterval(this.timer);
     this.timer = undefined;
   }
 
   private renewAll(): void {
     const lockMs = this.options.lockTimeout;
+
     for (const [claim, ctx] of this.held) {
       this.store.renew(claim.key, claim.token, lockMs).then(
         (ok) => {
           if (ok || !this.held.has(claim)) return;
+
           this.settle(claim);
           this.event('lost', ctx, claim, {
             reason: 'the claim expired or was taken over while its handler ran',
@@ -96,32 +104,43 @@ export class IdempotencyKeeper {
   async keep(ctx: Context, claim: HeldClaim, res: Response): Promise<Response> {
     this.settle(claim);
     const refused = this.refusal(res.status);
+
     if (refused) return this.release(ctx, claim, res.status, refused, res);
+
     if ((res.headers.get('content-type') ?? '').startsWith('text/event-stream'))
       return this.release(ctx, claim, res.status, 'stream', res);
+
     let read: Awaited<ReturnType<typeof readWhole>>;
+
     try {
       read = await readWhole(res, this.options.maxBodySize);
     } catch (error) {
       await this.release(ctx, claim, res.status, 'reading the body failed', res);
       throw error;
     }
+
     if (!read.whole)
       return this.release(ctx, claim, res.status, 'stream or over maxBodySize', read.response);
+
     const headers: Array<[string, string]> = [];
+
     for (const [name, value] of res.headers) {
       // A body the handler encoded itself (a proxied response) keeps its encoding.
       const encoded = name === 'content-encoding' && value !== 'identity';
+
       if (encoded || this.options.headers.has(name)) headers.push([name, value]);
     }
+
     const stored: StoredResponse = {
       status: res.status,
       statusText: res.statusText,
       headers,
       body: read.bytes,
     };
+
     try {
       const ok = await this.store.complete(claim.key, claim.token, stored, claim.ttl);
+
       if (ok) this.event('stored', ctx, claim, { status: res.status });
       else
         this.event('lost', ctx, claim, {
@@ -136,6 +155,7 @@ export class IdempotencyKeeper {
       });
       await this.store.release(claim.key, claim.token).catch(() => {});
     }
+
     return new Response(read.bytes.byteLength === 0 && res.body === null ? null : read.bytes, {
       status: res.status,
       statusText: res.statusText,
@@ -155,6 +175,7 @@ export class IdempotencyKeeper {
     // that doesn't answer can't hold the response (the claim expires after lockTimeout).
     let timer: ReturnType<typeof setTimeout> | undefined;
     const limit = Math.min(this.options.lockTimeout, RELEASE_WAIT);
+
     try {
       await Promise.race([
         this.store.release(claim.key, claim.token),
@@ -170,7 +191,9 @@ export class IdempotencyKeeper {
       // The claim expires after lockTimeout anyway.
       this.event('store-failed', ctx, claim, { status, reason: 'releasing failed', error });
     }
+
     clearTimeout(timer);
+
     return res;
   }
 

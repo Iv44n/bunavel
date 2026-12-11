@@ -13,6 +13,7 @@ type ProcessMethod<This> = ProcessMethodShape<This>['method'];
 export function Process(name: string) {
   if (typeof name !== 'string' || name === '')
     throw new TypeError(`@Process: job name must be a non-empty string, got ${String(name)}`);
+
   return <This>(_value: ProcessMethod<This>, ctx: ClassMethodDecoratorContext<This>) => {
     addDef<ProcessDef>('@Process', ctx, PROCESS, { key: ctx.name, owner: ctx.metadata, name });
   };

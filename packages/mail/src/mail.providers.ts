@@ -5,6 +5,8 @@ import { Mailer } from './mailer/mailer';
 
 export function createMailer(options: MailerOptions, link?: MailQueueLink): Mailer {
   const mailer = new Mailer(options);
+
   mailer[QUEUE] = link;
+
   return mailer;
 }

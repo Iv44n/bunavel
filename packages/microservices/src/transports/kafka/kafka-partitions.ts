@@ -84,19 +84,27 @@ export class PartitionQueues {
   /** Records held: queued plus in flight. */
   get size(): number {
     let size = 0;
+
     for (const p of this.partitions.values()) size += p.queue.length;
+
     return size;
   }
 
   push(message: PlatformaticMessage): void {
     if (this.stopped) return;
+
     const key = keyOf(message.topic, message.partition);
+
     if (this.stale > 0) {
       this.stale--;
+
       if (!this.staleOwned.has(key)) return;
     }
+
     if (this.assigned && !this.assigned.has(key)) return;
+
     let p = this.partitions.get(key);
+
     if (!p) {
       p = {
         key,
@@ -110,12 +118,16 @@ export class PartitionQueues {
       };
       this.partitions.set(key, p);
     }
+
     if (message.offset <= p.seen || p.dropping) return;
+
     if (p.backoff && p.queue.length >= this.options.maxBuffered) {
       // A stuck partition can't grow without bound: drop, and read these again later.
       p.dropping = true;
+
       return;
     }
+
     p.seen = message.offset;
     p.queue.push(message);
     this.balance();
@@ -129,11 +141,14 @@ export class PartitionQueues {
    */
   retain(assigned: Set<string>): void {
     const kept = new Set([...assigned].filter((k) => !this.assigned || this.assigned.has(k)));
+
     this.staleOwned =
       this.stale > 0 ? new Set([...kept].filter((k) => this.staleOwned.has(k))) : kept;
     this.stale = this.options.sourceBuffered();
     this.assigned = assigned;
+
     for (const p of this.partitions.values()) if (!assigned.has(p.key)) this.revoke(p);
+
     this.balance();
   }
 
@@ -143,12 +158,16 @@ export class PartitionQueues {
    */
   positions(): Map<string, bigint> {
     const out = new Map<string, bigint>();
+
     for (const p of this.partitions.values()) {
       if (this.assigned && !this.assigned.has(p.key)) continue;
+
       const head = p.queue[0];
+
       if (head) out.set(p.key, head.offset);
       else if (p.seen >= 0n) out.set(p.key, p.seen + 1n);
     }
+
     return out;
   }
 
@@ -156,6 +175,7 @@ export class PartitionQueues {
   restarted(): void {
     this.refetching = false;
     this.stale = 0;
+
     // A partition that dropped records takes them again: `seen` is still the last one it took.
     for (const p of this.partitions.values()) p.dropping = false;
   }
@@ -167,13 +187,16 @@ export class PartitionQueues {
    */
   stop(): void {
     this.stopped = true;
+
     for (const p of this.partitions.values()) {
       if (p.backoff) {
         clearTimeout(p.backoff);
         p.backoff = undefined;
       }
+
       p.queue.splice(p.running ? 1 : 0);
     }
+
     this.ready.length = 0;
   }
 
@@ -182,20 +205,26 @@ export class PartitionQueues {
     p.seen = -1n;
     p.dropping = false;
     p.attempt = 1;
+
     if (p.backoff) {
       clearTimeout(p.backoff);
       p.backoff = undefined;
     }
+
     // The head stays while it runs (it is released when it ends); the rest goes now.
     p.queue.splice(p.running ? 1 : 0);
+
     if (!p.running) this.partitions.delete(p.key);
   }
 
   /** Pause or resume the source by the records of partitions that can make progress. */
   private balance(): void {
     if (this.stopped) return;
+
     let load = 0;
+
     for (const p of this.partitions.values()) if (!p.backoff) load += p.queue.length;
+
     if (!this.paused && load >= this.options.maxBuffered) {
       this.paused = true;
       this.options.pause();
@@ -207,6 +236,7 @@ export class PartitionQueues {
 
   private schedule(p: Partition): void {
     if (p.running || p.backoff || p.queue.length === 0 || this.ready.includes(p)) return;
+
     this.ready.push(p);
     this.drainReady();
   }
@@ -214,7 +244,9 @@ export class PartitionQueues {
   private drainReady(): void {
     while (!this.stopped && this.active < this.options.concurrency && this.ready.length > 0) {
       const p = this.ready.shift()!;
+
       if (p.running || p.backoff || p.queue.length === 0) continue;
+
       this.run(p);
     }
   }
@@ -222,10 +254,12 @@ export class PartitionQueues {
   private run(p: Partition): void {
     const message = p.queue[0]!;
     const epoch = p.epoch;
+
     p.running = true;
     this.active++;
     const delivery: Delivery = { message, attempt: p.attempt, owned: () => p.epoch === epoch };
     let outcome: RecordOutcome = 'done';
+
     this.options
       .handle(delivery)
       .then(
@@ -235,8 +269,10 @@ export class PartitionQueues {
       .finally(() => {
         this.active--;
         p.running = false;
+
         if (outcome === 'retry' && delivery.owned() && !this.stopped) {
           const wait = retryDelay(p.attempt, this.options.retryInitial, this.options.retryMax);
+
           p.attempt++;
           p.backoff = setTimeout(() => {
             p.backoff = undefined;
@@ -244,6 +280,7 @@ export class PartitionQueues {
             this.schedule(p);
           }, wait);
         } else this.finished(p);
+
         this.balance();
         this.drainReady();
       });
@@ -253,16 +290,21 @@ export class PartitionQueues {
   private finished(p: Partition): void {
     p.queue.shift();
     p.attempt = 1;
+
     if (this.partitions.get(p.key) !== p) return;
+
     if (p.queue.length === 0 && p.seen === -1n) {
       // Revoked while it ran, and nothing taken in since.
       this.partitions.delete(p.key);
+
       return;
     }
+
     if (p.dropping && p.queue.length === 0 && !this.refetching && !this.stopped) {
       this.refetching = true;
       this.options.refetch();
     }
+
     this.schedule(p);
   }
 }

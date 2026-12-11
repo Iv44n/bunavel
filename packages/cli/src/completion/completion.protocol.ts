@@ -33,9 +33,12 @@ export interface Completion {
 /** Candidates whose value starts with `prefix`, without duplicates. */
 export function filterPrefix(candidates: Candidate[], prefix: string): Candidate[] {
   const seen = new Set<string>();
+
   return candidates.filter((c) => {
     if (!c.value.startsWith(prefix) || seen.has(c.value)) return false;
+
     seen.add(c.value);
+
     return true;
   });
 }
@@ -50,8 +53,10 @@ export function formatCompletion({ candidates, directive }: Completion): string 
     .map(({ value, description }) => {
       const text = description === undefined ? '' : clean(description.split('\n')[0]!);
       const name = clean(value);
+
       return text && name ? `${name}\t${text}` : name;
     })
     .filter(Boolean);
+
   return [...lines, `:${directive}`].join('\n');
 }

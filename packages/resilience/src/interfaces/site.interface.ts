@@ -13,8 +13,7 @@ export interface ResolvedSite {
   retryFromDecorator: boolean;
   idempotent: boolean;
   fallback:
-    | { target: string | symbol | FallbackFn; handleIf: FallbackOptions['handleIf'] }
-    | undefined;
+    { target: string | symbol | FallbackFn; handleIf: FallbackOptions['handleIf'] } | undefined;
   /** Nothing to do: call the method as is. */
   empty: boolean;
   /** The class chain has a class-level layer (calls are tracked to spot nested super calls). */

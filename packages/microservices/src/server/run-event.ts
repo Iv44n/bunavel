@@ -35,20 +35,26 @@ export function runEvent(
   const ctx = handlerContext(handler, route, data, context, undefined, undefined, headers);
   const call = beginMessage(env.instrumentation, env.transport, ctx, headers);
   let verdict: Verdict = { internalError: false, rejected: false, failed: false };
+
   const drain = (outcome: Outcome) => {
     verdict = verdictOf(outcome);
+
     return drainEvent(outcome, handler.handleError, ctx, failedLater(verdict), env.warn);
   };
+
   const go = () => {
     const out = runHandler(handler, ctx);
+
     (out instanceof Promise ? out.then(drain) : drain(out))
       .then((internal) => void (verdict.internalError ||= internal))
       .catch((error: unknown) => {
         verdict.internalError = true;
+
         if (!verdict.failed) {
           verdict.failed = true;
           verdict.error = error;
         }
+
         env.logger.error(`Event handler for "${route}" failed`, error);
       })
       .finally(() => {
@@ -56,6 +62,7 @@ export function runEvent(
         finishRun(ctx, done, settled && (() => settled(verdict)), env.abandon);
       });
   };
+
   if (call) call.runOn(ctx, go);
   else go();
 }

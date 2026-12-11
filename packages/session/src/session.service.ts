@@ -36,7 +36,9 @@ export class SessionService {
 /** The session of the HTTP request this code runs in; throws outside one. */
 export function currentSession<T extends object = SessionData>(): SessionHandle<T> {
   const call = currentCall();
+
   if (!(call instanceof Context))
     throw new Error('currentSession(): not inside an HTTP request; pass the request context');
+
   return session<T>(call);
 }

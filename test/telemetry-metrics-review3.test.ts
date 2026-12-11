@@ -6,6 +6,7 @@ import { Metrics, TelemetryModule, type MetricData } from 'bunavel/telemetry';
 import { encodeMetricsJson } from '../packages/telemetry/src/export/otlp-metrics';
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
 });
@@ -22,17 +23,23 @@ describe('cumulative series', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     opened.push(app);
     await app.init();
     const metrics = app.get(Metrics);
+
     metrics.counter('jobs_total').add(1);
+
     const startOf = async () => {
       const data: MetricData[] = (await metrics.collect()).filter((m) => m.name === 'jobs_total');
+
       return JSON.parse(encodeMetricsJson(data, [])).resourceMetrics[0].scopeMetrics[0].metrics[0]
         .sum.dataPoints[0].startTimeUnixNano as string;
     };
+
     const first = await startOf();
     const real = Date.now;
+
     try {
       Date.now = () => real() + 3_600_000;
       await Bun.sleep(1100);
@@ -59,6 +66,7 @@ describe('the in-app Prometheus endpoint', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     opened.push(app);
     await expect(app.init()).rejects.toThrow(/Duplicate route GET \/metrics.*Metrics/);
   });

@@ -25,6 +25,7 @@ function unwrap(result: StandardSchemaV1.Result<unknown>): unknown {
       })),
     );
   }
+
   return result.value;
 }
 
@@ -33,13 +34,17 @@ function withValidation(schema: StandardSchemaV1, next: WsStep, client: boolean)
   return (ctx) => {
     ctx._checkpoint(client);
     const result = schema['~standard'].validate(ctx.data);
+
     if (result instanceof Promise) {
       return result.then((r) => {
         ctx.data = unwrap(r);
+
         return next(ctx);
       });
     }
+
     ctx.data = unwrap(result);
+
     return next(ctx);
   };
 }
@@ -55,14 +60,18 @@ function runGuards(
   for (let i = start; i < guards.length; i++) {
     ctx._checkpoint(client);
     const result = guards[i]!.canActivate(ctx);
+
     if (result instanceof Promise) {
       return result.then((ok) => {
         if (!ok) throw new WsException(FORBIDDEN_MESSAGE);
+
         return runGuards(guards, i + 1, ctx, next, client);
       });
     }
+
     if (!result) throw new WsException(FORBIDDEN_MESSAGE);
   }
+
   return next(ctx);
 }
 
@@ -77,32 +86,42 @@ export function compileMessage(input: CompileMessageInput): CompiledMessage {
   // The connection closing stops a message at these checkpoints only under @CancelOnDisconnect().
   const client = input.cancelOnDisconnect === true;
   let run: WsStep = input.handler;
+
   // Checkpoints before each stage and the handler: an aborted message stops there.
   if (guards.length > 0 || interceptors.length > 0 || schema) {
     const handler = run;
+
     run = (ctx) => {
       ctx._checkpoint(client);
+
       return handler(ctx);
     };
   }
+
   if (schema) run = withValidation(schema, run, client);
+
   for (let i = interceptors.length - 1; i >= 0; i--) {
     const interceptor = interceptors[i]!;
     const inner = run;
     const watchClose = i === 0 && client;
+
     run = (ctx) => {
       ctx._checkpoint(client);
+
       return interceptor.intercept(ctx, nextOf(ctx, inner, watchClose, report));
     };
   }
+
   if (guards.length > 0) {
     const inner = run;
+
     run = (ctx) => runGuards(guards, 0, ctx, inner, client);
   }
 
   const handleError = createWsErrorHandler(input.filters, report);
   const { reply, settle } = createReplier(handleError, report);
   const pipeline = run;
+
   return {
     info: input.info,
     scoped: input.scoped,
@@ -110,10 +129,14 @@ export function compileMessage(input: CompileMessageInput): CompiledMessage {
       // A scoped message counts as running before it starts: one that closes its own
       // connection before its first await still holds the connection's scope.
       let done: (() => void) | undefined;
+
       if (ctx._scope) ctx.client._track(ctx, new Promise<void>((resolve) => (done = resolve)));
+
       let work: Promise<unknown> | undefined;
+
       try {
         const out = pipeline(ctx);
+
         work = isThenable(out)
           ? Promise.resolve(out).then(
               (value) => reply(ctx, value),
@@ -123,6 +146,7 @@ export function compileMessage(input: CompileMessageInput): CompiledMessage {
       } catch (error) {
         work = settle(ctx, handleError(error, ctx));
       }
+
       // The connection's scope outlives its close until the message's work settles.
       if (done) {
         if (work === undefined) done();

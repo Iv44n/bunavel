@@ -37,14 +37,18 @@ export interface TransactionHostOptions {
 
 function rootEnded(frame: TransactionFrame): boolean {
   let f = frame;
+
   while (f.parent) f = f.parent;
+
   return f.done;
 }
 
 /** The innermost open frame inside open frames only; none once the outermost ended. */
 function liveFrame(frame: TransactionFrame): TransactionFrame | undefined {
   let live: TransactionFrame | undefined = frame;
+
   for (let f: TransactionFrame | undefined = frame; f; f = f.parent) if (f.done) live = f.parent;
+
   return live;
 }
 
@@ -100,6 +104,7 @@ export class TypeOrmTransactionHost {
     b?: () => R | Promise<R>,
   ): Promise<R> {
     const [options, fn] = typeof a === 'function' ? [{}, a] : [a, b!];
+
     return this.run(options, fn);
   }
 
@@ -110,7 +115,9 @@ export class TypeOrmTransactionHost {
    */
   withoutTransaction<R>(fn: () => R): R {
     const frame = this.live();
+
     if (!frame || !this.turns) return this.als.exit(fn);
+
     return this.als.run(
       { manager: undefined, hooks: [], done: false, suspended: true, parent: frame },
       fn,
@@ -124,16 +131,21 @@ export class TypeOrmTransactionHost {
    */
   async afterCommit(fn: () => unknown): Promise<void> {
     const frame = this.als.getStore();
+
     if (!frame || frame.suspended) return void (await fn());
+
     const live = liveFrame(frame);
+
     if (!live)
       throw new TransactionFinishedError(this.name, 'afterCommit() was called after it ended');
+
     live.hooks.push(fn);
   }
 
   /** The frame of the transaction in progress, if any (not ended, not suspended). */
   private live(): TransactionFrame | undefined {
     const frame = this.als.getStore();
+
     return frame && !frame.suspended ? liveFrame(frame) : undefined;
   }
 
@@ -142,35 +154,49 @@ export class TypeOrmTransactionHost {
     // answer to the call. Joined to a transaction already open, it still ends with that one.
     if (options.cancellable === false && currentCall() !== undefined)
       return runOutsideCallKeepingMark(() => this.run(options, fn));
+
     const store = this.als.getStore();
+
     if (store && rootEnded(store)) return this.als.exit(() => this.run(options, fn));
+
     if (store?.suspended) throw this.sqliteNested('a transaction inside withoutTransaction()');
+
     const current = this.live();
     const propagation = options.propagation ?? 'required';
+
     if (current && propagation !== 'requiresNew' && options.isolationLevel !== undefined)
       throw new TypeError(
         `TypeOrmTransactionHost(${this.name}): isolationLevel applies only when a transaction` +
           ` starts; this one ${propagation === 'nested' ? 'is a savepoint in' : 'joins'} the one in progress`,
       );
+
     // The call it runs in: checked before the work starts and before the commit.
     const call = currentCall();
+
     call?.throwIfAborted();
+
     if (current && propagation === 'required') return fn();
+
     if (current && propagation === 'nested') return this.savepoint(current, fn, call);
+
     if (current && this.turns) throw this.sqliteNested('requiresNew inside a transaction');
+
     const frame: TransactionFrame = { manager: undefined, hooks: [], done: false };
     const work = (manager: EntityManager) => this.enter(frame, manager, fn, call);
     const level = options.isolationLevel;
     const begin = () =>
       level ? this.dataSource.transaction(level, work) : this.dataSource.transaction(work);
     let result: R;
+
     try {
       result = await (this.turns ? this.turns.run(begin) : begin());
     } finally {
       frame.done = true;
     }
+
     // After the commit, whatever the call does now: they run outside it.
     await runOutsideCall(() => runHooks(frame.hooks));
+
     return result;
   }
 
@@ -181,11 +207,14 @@ export class TypeOrmTransactionHost {
     call: CallScope | undefined,
   ): Promise<R> {
     const frame: TransactionFrame = { manager: undefined, hooks: [], done: false, parent };
+
     try {
       const result = await parent.manager!.transaction((manager) =>
         this.enter(frame, manager, fn, call),
       );
+
       parent.hooks.push(...frame.hooks); // released: its callbacks wait for the outer commit
+
       return result;
     } finally {
       frame.done = true;
@@ -206,6 +235,7 @@ export class TypeOrmTransactionHost {
     call: CallScope | undefined,
   ): Promise<R> {
     frame.manager = manager;
+
     return this.als.run(frame, () => guardTransaction(call, fn));
   }
 }

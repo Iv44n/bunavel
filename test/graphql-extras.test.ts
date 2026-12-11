@@ -25,6 +25,7 @@ import {
 import { gql } from './fixtures/graphql';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -33,7 +34,9 @@ async function create(providers: Function[], options: GraphQLModuleOptions = {})
   @Module({ imports: [GraphQLModule.forRoot(options)], providers: providers as never[] })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
+
   return app;
 }
 
@@ -59,11 +62,13 @@ class Users {
   ]);
   readonly byId = defineLoader(async (ids: string[]) => {
     batches.push([...ids]);
+
     return ids.map((id) => this.rows.get(id) ?? new Error(`no user ${id}`));
   });
   readonly byIdMap = defineLoader(
     async (ids: string[]) => {
       batches.push(['map', ...ids]);
+
       return new Map(ids.map((id) => [id, this.rows.get(id)!]));
     },
     { maxBatchSize: 2 },
@@ -106,8 +111,11 @@ describe('loaders', () => {
   test('loads of one level batch into one call, deduplicated, once per request', async () => {
     batches.length = 0;
     const app = await create([Users, PostResolver]);
+
     app.onUnhandledError = () => {};
+
     const { body } = await gql(app, '{ posts { id author { name } } }');
+
     expect(
       body.data.posts.map((p: { author: { name: string } | null }) => p.author?.name ?? null),
     ).toEqual(['Ada', 'Grace', 'Ada', null]);
@@ -127,8 +135,11 @@ describe('loaders', () => {
   test('a Map result and maxBatchSize', async () => {
     batches.length = 0;
     const app = await create([Users, PostResolver]);
+
     app.onUnhandledError = () => {};
+
     const { body } = await gql(app, '{ posts { authorViaMap { name } } }');
+
     expect(body.data.posts.map((p: { authorViaMap: unknown }) => p.authorViaMap)).toEqual([
       { name: 'Ada' },
       { name: 'Grace' },
@@ -145,15 +156,18 @@ describe('loaders', () => {
     const calls: number[][] = [];
     const def = defineLoader(async (keys: number[]) => {
       calls.push(keys);
+
       return keys.map((k) => (k < 0 ? new Error('negative') : k * 2));
     });
     const { Loader } = await import('bunavel/graphql');
     const loader = new Loader(def, {} as GraphQLContext);
+
     expect(await Promise.all([loader.load(1), loader.load(2), loader.load(1)])).toEqual([2, 4, 2]);
     expect(calls).toEqual([[1, 2]]);
     loader.prime(5, 99);
     expect(await loader.load(5)).toBe(99);
     const many = await loader.loadMany([3, -1]);
+
     expect(many[0]).toBe(6);
     expect(many[1]).toBeInstanceOf(Error);
     loader.clear(1);
@@ -163,6 +177,7 @@ describe('loaders', () => {
       defineLoader(async () => [1]),
       {} as GraphQLContext,
     );
+
     await expect(Promise.all([wrong.load('a'), wrong.load('b')])).rejects.toThrow(
       'one value per key (2)',
     );
@@ -186,10 +201,12 @@ describe('depth and complexity limits', () => {
 
   test('maxDepth rejects deeper operations, following fragments, ignoring introspection', async () => {
     const app = await create([TreeResolver], { maxDepth: 3 });
+
     expect((await gql(app, '{ tree { child { name } } }')).body.data).toEqual({
       tree: { child: { name: 'a' } },
     });
     const deep = await gql(app, '{ tree { child { child { name } } } }');
+
     expect(deep.body.errors).toEqual([
       expect.objectContaining({
         message: 'Operation depth exceeds the limit of 3',
@@ -200,19 +217,23 @@ describe('depth and complexity limits', () => {
       app,
       '{ tree { ...F } } fragment F on Tree { child { child { name } } }',
     );
+
     expect(viaFragment.body.errors![0].extensions.code).toBe('QUERY_TOO_DEEP');
     const introspection = await gql(
       app,
       '{ __schema { types { fields { type { ofType { name } } } } } }',
     );
+
     expect(introspection.body.errors).toBeUndefined();
   });
 
   test('maxComplexity counts fields, with per-field complexity', async () => {
     const app = await create([Users, PostResolver], { maxComplexity: 9 });
+
     // posts (1) + id (1) + body (5) = 7
     expect((await gql(app, '{ posts { id body } }')).body.errors).toBeUndefined();
     const heavy = await gql(app, '{ posts { id body author { id name } } }');
+
     expect(heavy.body.errors![0]).toMatchObject({
       message: 'Operation complexity exceeds the limit of 9',
       extensions: { code: 'QUERY_TOO_COMPLEX' },
@@ -230,6 +251,7 @@ describe('depth and complexity limits', () => {
         }),
       ],
     });
+
     expect((await gql(app, '{ tree { child { name } } }')).body.errors![0].message).toBe(
       'no children',
     );
@@ -237,6 +259,7 @@ describe('depth and complexity limits', () => {
 
   test('bad limits fail', async () => {
     const { depthLimit, complexityLimit } = await import('bunavel/graphql');
+
     expect(() => depthLimit(0)).toThrow('maxDepth');
     expect(() => complexityLimit(1.5)).toThrow('maxComplexity');
   });
@@ -246,6 +269,7 @@ describe('PubSub', () => {
   test('publish, multiple triggers, buffering and return()', async () => {
     const pubSub = new PubSub<{ a: number; b: number }>({ bufferSize: 2 });
     const it = pubSub.subscribe(['a', 'b']);
+
     expect(pubSub.publish('a', 1)).toBe(1);
     pubSub.publish('b', 2);
     pubSub.publish('a', 3);
@@ -253,9 +277,11 @@ describe('PubSub', () => {
     expect((await it.next()).value).toBe(2);
     expect((await it.next()).value).toBe(3);
     const pending = it.next();
+
     pubSub.publish('b', 4);
     expect((await pending).value).toBe(4);
     const waiting = it.next();
+
     await it.return!();
     expect(await waiting).toEqual({ done: true, value: undefined });
     expect(pubSub.subscriberCount('a')).toBe(0);
@@ -307,6 +333,7 @@ describe('scalars, enums and abstract types', () => {
     @Args('level', () => Level)
     level(level: Level) {
       expect(level).toBe(Level.High);
+
       return level;
     }
     @Query(() => DateTime)
@@ -322,6 +349,7 @@ describe('scalars, enums and abstract types', () => {
       app,
       '{ animals { __typename name ... on Dog { barks } } pet { __typename } }',
     );
+
     expect(body.data).toEqual({
       animals: [
         { __typename: 'Dog', name: 'Rex', barks: true },
@@ -333,21 +361,25 @@ describe('scalars, enums and abstract types', () => {
 
   test('numeric enums use their keys', async () => {
     const app = await create([R]);
+
     expect((await gql(app, '{ level(level: High) }')).body.data).toEqual({ level: 'High' });
   });
 
   test('DateTime parses and serializes ISO strings', async () => {
     const app = await create([R]);
+
     expect((await gql(app, '{ later(at: "2026-01-01T00:00:00.000Z") }')).body.data).toEqual({
       later: '2026-01-01T00:00:01.000Z',
     });
     const bad = await gql(app, 'query ($at: DateTime!) { later(at: $at) }', { at: 'nope' });
+
     expect(bad.body.errors![0].message).toContain('DateTime must be an ISO 8601 date-time');
   });
 
   test('nested lists', async () => {
     const app = await create([Users, PostResolver]);
     const sdl = (await import('bunavel/graphql')).GraphQLSchemaHost;
+
     await app.init();
     expect(app.get(sdl).printSchema()).toContain('nested(depth: [[Int!]!]): [Post!]!');
   });

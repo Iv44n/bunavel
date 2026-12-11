@@ -57,18 +57,25 @@ export class Router {
     let best:
       | { handler: BunHandler; params: Record<string, string>; rank: number[]; path: string }
       | undefined;
+
     for (const route of this.paths) {
       if (skip?.has(route.path)) continue;
+
       // Bun routes per method: a more specific path without this method must not
       // shadow a less specific one that has it (GET /users/me vs DELETE /users/:id).
       const handler =
         route.methods[method as HttpMethod] ?? (method === 'HEAD' ? route.methods.GET : undefined);
+
       if (!handler) continue;
+
       const result = matchPath(route.segments, parts);
+
       if (!result) continue;
+
       if (!best || outranks(result.rank, best.rank))
         best = { handler, ...result, path: route.path };
     }
+
     return best && { handler: best.handler, params: best.params, path: best.path };
   }
 }
@@ -94,24 +101,34 @@ function matchPath(
 ): { params: Record<string, string>; rank: number[] } | undefined {
   const params: Record<string, string> = {};
   const rank: number[] = [];
+
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i]!;
+
     if (seg.kind === WILDCARD) {
       // `*` must be last and consumes the rest, which needs at least one (possibly empty) segment.
       if (i !== segments.length - 1 || parts.length <= i) return undefined;
+
       rank.push(WILDCARD);
+
       return { params, rank };
     }
+
     const part = parts[i];
+
     if (part === undefined) return undefined;
+
     if (seg.kind === STATIC) {
       if (part !== seg.value) return undefined;
     } else {
       if (part === '') return undefined;
+
       params[seg.value] = decodeParam(part);
     }
+
     rank.push(seg.kind);
   }
+
   return parts.length === segments.length ? { params, rank } : undefined;
 }
 
@@ -120,5 +137,6 @@ function outranks(a: number[], b: number[]): boolean {
   for (let i = 0; i < Math.min(a.length, b.length); i++) {
     if (a[i] !== b[i]) return a[i]! < b[i]!;
   }
+
   return a.length > b.length;
 }

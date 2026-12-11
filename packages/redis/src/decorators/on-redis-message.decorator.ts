@@ -20,6 +20,7 @@ export function OnRedisMessage(
   options: OnRedisMessageOptions = {},
 ) {
   const channels = normalize(channel);
+
   return <This>(
     _value: MessageMethod<This>,
     ctx: ClassMethodDecoratorContext<This, MessageMethod<This>>,

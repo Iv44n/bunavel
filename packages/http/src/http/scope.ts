@@ -57,12 +57,16 @@ export function scopedMiddleware(
 ): MiddlewareFunction {
   const fn: MiddlewareFunction = (ctx, next) => {
     const instance = get(ctx);
+
     if (typeof instance.use !== 'function') {
       throw new Error(`Middleware ${name} needs a use(ctx, next) method`);
     }
+
     return instance.use(ctx, next);
   };
+
   markScoped(fn);
+
   return fn;
 }
 

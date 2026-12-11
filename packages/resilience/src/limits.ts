@@ -43,39 +43,52 @@ export class BulkheadState {
   acquire(signal: AbortSignal | undefined, source: string | undefined): Promise<void> | undefined {
     if (this.active < this.config.maxConcurrent) {
       this.active++;
+
       return undefined;
     }
+
     if (this.queue.length >= this.config.maxQueue) {
       throw this.reject('full', source);
     }
+
     if (signal?.aborted) return Promise.reject(signal.reason);
+
     return new Promise<void>((resolve, reject) => {
       const waiter: Waiter = { resolve, reject, timer: undefined, signal, onAbort: undefined };
+
       const leave = () => {
         const i = this.queue.indexOf(waiter);
+
         if (i !== -1) this.queue.splice(i, 1);
+
         this.cleanup(waiter);
       };
+
       const timeout = this.config.queueTimeoutMs;
+
       if (timeout !== undefined) {
         waiter.timer = setTimeout(() => {
           leave();
           reject(this.reject('queue-timeout', source));
         }, timeout);
       }
+
       if (signal) {
         waiter.onAbort = () => {
           leave();
           reject(signal.reason);
         };
+
         signal.addEventListener('abort', waiter.onAbort, { once: true });
       }
+
       this.queue.push(waiter);
     });
   }
 
   release(): void {
     const next = this.queue.shift();
+
     if (next) {
       // The slot passes straight to the next waiter: `active` stays the same.
       this.cleanup(next);
@@ -87,12 +100,15 @@ export class BulkheadState {
 
   private cleanup(w: Waiter): void {
     if (w.timer !== undefined) clearTimeout(w.timer);
+
     if (w.onAbort) w.signal!.removeEventListener('abort', w.onAbort);
   }
 
   private reject(reason: 'full' | 'queue-timeout', source: string | undefined): BulkheadFullError {
     const error = new BulkheadFullError(this.name, reason, this.active, this.queue.length, source);
+
     this.onReject(error);
+
     return error;
   }
 }
@@ -120,6 +136,7 @@ export class RateLimiterState {
 
   private refill(): void {
     const now = this.now();
+
     this.tokens = Math.min(this.config.limit, this.tokens + (now - this.updated) * this.perMs);
     this.updated = now;
   }
@@ -127,6 +144,7 @@ export class RateLimiterState {
   /** Calls available right now (may be fractional while refilling, negative while reserved). */
   available(): number {
     this.refill();
+
     return this.tokens;
   }
 
@@ -139,28 +157,38 @@ export class RateLimiterState {
   /** Takes a call: synchronously when one is available, else after waiting its turn. */
   acquire(signal: AbortSignal | undefined, source: string | undefined): Promise<void> | undefined {
     this.refill();
+
     if (this.tokens >= 1) {
       this.tokens -= 1;
+
       return undefined;
     }
+
     const waitMs = Math.ceil((1 - this.tokens) / this.perMs);
+
     if (waitMs > this.config.maxWaitMs) {
       const error = new RateLimitedError(this.name, waitMs, source);
+
       this.onReject(error);
       throw error;
     }
+
     if (signal?.aborted) return Promise.reject(signal.reason);
+
     this.tokens -= 1; // reserved: later callers wait behind this one
+
     return new Promise<void>((resolve, reject) => {
       const onAbort = () => {
         clearTimeout(timer);
         this.tokens += 1; // give the reservation back
         reject(signal!.reason);
       };
+
       const timer = setTimeout(() => {
         signal?.removeEventListener('abort', onAbort);
         resolve();
       }, waitMs);
+
       signal?.addEventListener('abort', onAbort, { once: true });
     });
   }

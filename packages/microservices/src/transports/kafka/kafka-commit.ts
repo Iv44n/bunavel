@@ -6,7 +6,9 @@ const COMMIT_FLUSH_TIMEOUT = 5000;
 /** Waits for `commits` to settle, for COMMIT_FLUSH_TIMEOUT ms at most. */
 export async function flushCommits(commits: ReadonlySet<Promise<unknown>>): Promise<void> {
   if (commits.size === 0) return;
+
   let timer: ReturnType<typeof setTimeout> | undefined;
+
   await Promise.race([
     Promise.allSettled(commits),
     new Promise((resolve) => (timer = setTimeout(resolve, COMMIT_FLUSH_TIMEOUT))),
@@ -31,28 +33,37 @@ export function commitRecord(
   warn: (message: string) => void,
 ): Promise<void> {
   const { message } = delivery;
+
   return new Promise<void>((resolve) => {
     let settled = false;
+
     const finish = () => {
       if (settled) return;
+
       settled = true;
       clearInterval(nudge);
       resolve();
     };
+
     const attempt = () => {
       if (settled) return;
+
       if (!delivery.owned() || !live()) return finish();
+
       Promise.resolve()
         .then(() => message.commit())
         .then(finish, (error: unknown) => {
           if (settled) return;
+
           warn(
             `KAFKA: could not commit offset ${message.offset} of ${message.topic}[${message.partition}]: ${(error as Error)?.message ?? error}`,
           );
           finish();
         });
     };
+
     const nudge = setInterval(attempt, COMMIT_NUDGE_INTERVAL);
+
     attempt();
   });
 }
@@ -64,7 +75,9 @@ export function commitRecord(
  */
 const supersedes = (delivery: Delivery, next: Delivery): boolean => {
   const owned = delivery.owned();
+
   if (owned !== next.owned()) return owned;
+
   return next.message.offset < delivery.message.offset;
 };
 
@@ -89,30 +102,42 @@ export class CommitQueue {
     const { topic, partition } = delivery.message;
     const key = `${topic}\u0000${partition}`;
     let state = this.partitions.get(key);
+
     if (!state) {
       state = { running: false, next: undefined, waiting: [] };
       this.partitions.set(key, state);
     }
+
     const queued = state;
+
     if (!queued.next || supersedes(delivery, queued.next)) queued.next = delivery;
+
     const settled = new Promise<void>((resolve) => queued.waiting.push(resolve));
+
     if (!queued.running) this.drain(key, queued);
+
     return settled;
   }
 
   private drain(key: string, state: PartitionCommits): void {
     const delivery = state.next;
+
     if (!delivery) {
       state.running = false;
+
       if (state.waiting.length === 0) this.partitions.delete(key);
+
       return;
     }
+
     const waiting = state.waiting;
+
     state.next = undefined;
     state.waiting = [];
     state.running = true;
     void this.run(delivery).then(() => {
       for (const resolve of waiting) resolve();
+
       this.drain(key, state);
     });
   }

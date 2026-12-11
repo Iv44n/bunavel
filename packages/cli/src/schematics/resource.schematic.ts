@@ -12,16 +12,19 @@ export const resourceSchematic: Schematic = {
     const files = resourceFiles(ctx.names);
     const at = (...parts: string[]) => join(ctx.dir, ...parts);
     const modulePath = at(`${kebab}.module.ts`);
+
     ctx.tree.create(modulePath, files.module);
     ctx.tree.create(at(`${kebab}.controller.ts`), files.controller);
     ctx.tree.create(at(`${kebab}.service.ts`), files.service);
     ctx.tree.create(at('dto', `create-${s}.dto.ts`), files.createDto);
     ctx.tree.create(at('dto', `update-${s}.dto.ts`), files.updateDto);
     ctx.tree.create(at('entities', `${s}.entity.ts`), files.entity);
+
     if (ctx.spec) {
       ctx.tree.create(at(`${kebab}.controller.spec.ts`), files.controllerSpec);
       ctx.tree.create(at(`${kebab}.service.spec.ts`), files.serviceSpec);
     }
+
     return { register: [register(`${pascal}Module`, modulePath, 'imports')] };
   },
 };

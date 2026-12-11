@@ -28,13 +28,17 @@ export class LoadPromise<T = ModuleRef> extends Promise<T> {
   ): Promise<A | B> {
     if (isNative(onFulfilled)) {
       this.onWait?.();
+
       return super.then(onFulfilled, onRejected);
     }
+
     const out = super.then(onFulfilled, onRejected);
     const derived = new LoadPromise<A | B>((resolve, reject) => {
       Promise.prototype.then.call(out, resolve, reject);
     });
+
     derived.onWait = this.onWait;
+
     return derived;
   }
 }

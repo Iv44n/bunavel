@@ -45,9 +45,11 @@ const left = new AsyncLocalStorage<AbortableCall>();
  */
 export function runOutsideCallKeepingMark<R>(fn: () => R): R {
   const current = currentCall() as AbortableCall | undefined;
+
   // The call as it is here (an interceptor's attempt included), so an abort stays as narrow.
   if (current === undefined || ownerOf(current)._handlerSelf === undefined)
     return runOutsideCall(fn);
+
   return runOutsideCall(() => left.run(current, fn));
 }
 
@@ -57,10 +59,15 @@ export function runOutsideCallKeepingMark<R>(fn: () => R): R {
  */
 export function takeHandlerMark(self: object, key: string | symbol): AbortableCall | undefined {
   const call = (currentCall() as AbortableCall | undefined) ?? left.getStore();
+
   if (call === undefined) return undefined;
+
   const ctx = ownerOf(call);
+
   if (ctx._handlerSelf !== self || ctx._handlerKey !== key) return undefined;
+
   ctx._handlerSelf = undefined;
   ctx._handlerKey = undefined;
+
   return call;
 }

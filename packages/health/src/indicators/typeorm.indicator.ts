@@ -20,12 +20,14 @@ export interface TypeOrmCheckOptions extends IndicatorOptions {
 export function typeormCheck(options: TypeOrmCheckOptions = {}): HealthIndicator {
   const { dataSource, query } = options;
   const name = dataSource ? `typeorm:${dataSource}` : 'typeorm';
+
   return defineIndicator('typeormCheck()', name, options, async (ctx) => {
     const { getConnectionManagerToken } = await loadTypeOrm();
     const manager = required(
       ctx.resolve(getConnectionManagerToken(dataSource)),
       `TypeOrmModule data source "${dataSource ?? 'default'}"`,
     );
+
     await manager.ping(ctx.signal, query);
   });
 }

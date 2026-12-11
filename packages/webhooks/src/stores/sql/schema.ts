@@ -19,6 +19,7 @@ export function webhookTables(dialect: WebhookDialectName, prefix = 'webhook_'):
   const parts = typeof prefix === 'string' ? prefix.split('.') : [];
   const schema = parts.length === 2 ? parts[0]! : undefined;
   const base = parts.at(-1) ?? '';
+
   if (
     parts.length < 1 ||
     parts.length > (dialect === 'postgres' ? 2 : 1) ||
@@ -29,8 +30,10 @@ export function webhookTables(dialect: WebhookDialectName, prefix = 'webhook_'):
     throw new TypeError(
       `webhook store: prefix must be letters, digits and _${dialect === 'postgres' ? ', optionally after "schema."' : ''}, got ${String(prefix)}`,
     );
+
   const name = (t: string) => (schema ? `${schema}.${base}${t}` : `${base}${t}`);
   const q = dialect === 'mysql' ? '`' : '"';
+
   return {
     endpoints: name('endpoints'),
     messages: name('messages'),
@@ -67,6 +70,7 @@ export function migrations(dialect: WebhookDialectName, t: WebhookTables): strin
       : list.map(
           ([n, table, cols]) => `create index if not exists ${idx(n)} on ${q(table)} (${cols})`,
         );
+
   return [
     [
       `create table if not exists ${q(t.migrations)} (
@@ -156,17 +160,21 @@ export function migrationSql(
     throw new TypeError(
       `migrationSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
     );
+
   const t = webhookTables(dialect, options.prefix);
   const out: string[] = [];
+
   migrations(dialect, t).forEach((statements, i) => {
     out.push(...statements.map((s) => `${s};`));
     const version = i + 1;
     const insert = `insert into ${t.quote(t.migrations)} (version, applied_at) values (${version}, 0)`;
+
     out.push(
       dialect === 'mysql'
         ? `insert ignore into ${t.quote(t.migrations)} (version, applied_at) values (${version}, 0);`
         : `${insert} on conflict (version) do nothing;`,
     );
   });
+
   return out.join('\n');
 }

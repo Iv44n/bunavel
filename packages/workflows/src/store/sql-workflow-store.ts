@@ -76,19 +76,23 @@ export class SqlWorkflowStore {
       throw new TypeError(
         `migrationSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
       );
+
     const n = tableNames(dialect, options.tablePrefix, options.schema);
     const from = options.from ?? 0;
     const out = from === 0 ? [migrationsTable(dialect, n)] : [];
     // A migration's row is recorded idempotently: re-applying a script doesn't fail on it.
     const [head, tail] =
       dialect === 'mysql' ? ['insert ignore into', ''] : ['insert into', ' on conflict do nothing'];
+
     for (const m of migrations(dialect, n)) {
       if (m.version <= from) continue;
+
       out.push(...m.statements);
       out.push(
         `${head} ${n.quote(n.migrations)} (version, applied_at) values (${m.version}, 0)${tail}`,
       );
     }
+
     return out.map((s) => `${s};`).join('\n');
   }
 
@@ -98,6 +102,7 @@ export class SqlWorkflowStore {
    */
   exec<T>(fn: (sql: SQL) => Promise<T>): Promise<T> {
     if (this.dialect.name !== 'sqlite') return fn(this.sql);
+
     return this.dialect.transaction(this.sql, fn);
   }
 
@@ -120,12 +125,15 @@ export class SqlWorkflowStore {
   /** Retries transient failures, up to 5 attempts within about 10s (a lock wait timeout ends it). */
   private async retrying<T>(run: () => Promise<T>): Promise<T> {
     const started = performance.now();
+
     for (let attempt = 1; ; attempt++) {
       try {
         return await run();
       } catch (error) {
         if (attempt >= 5 || !this.dialect.isTransient(error)) throw error;
+
         if (performance.now() - started > RETRY_BUDGET_MS) throw error;
+
         await Bun.sleep(5 * attempt + Math.random() * 10);
       }
     }
@@ -149,6 +157,7 @@ export class SqlWorkflowStore {
 
   private async setUp(): Promise<void> {
     await this.dialect.prepare?.(this.sql);
+
     if (this.memory || (this.config.migrate ?? process.env.NODE_ENV !== 'production'))
       await migrate(this.sql, this.dialect, this.names);
     else await checkSchema(this.sql, this.dialect, this.names);
@@ -160,7 +169,9 @@ export class SqlWorkflowStore {
     ex?: RawExecutor,
   ): Promise<{ created: boolean; name: string; inputHash: string }> {
     const token = Bun.randomUUIDv7();
+
     if (ex) return this.raw.createInstance(ex, row, token);
+
     return this.exec((sql) => this.raw.createInstance(bunExecutor(sql), row, token));
   }
 
@@ -169,7 +180,9 @@ export class SqlWorkflowStore {
     const [row] = await this.statement(
       (sql) => sql`select * from ${sql(this.names.instances)} where id = ${id}`,
     );
+
     if (!row) return undefined;
+
     return decodeInstance({ ...row, input: null, output: null, error: null, custom_status: null });
   }
 
@@ -177,16 +190,19 @@ export class SqlWorkflowStore {
     const rows = await this.exec(
       (sql) => sql`select * from ${sql(this.names.instances)} where id = ${id}`,
     );
+
     return rows[0] ? decodeInstance(rows[0]) : undefined;
   }
 
   /** Lease due instances. One whose row can't be read is handed back for a lease's time. */
   async claim(request: ClaimRequest): Promise<InstanceRecord[]> {
     const out: InstanceRecord[] = [];
+
     for (const c of await claimInstances(this, { ...request, journals: false })) {
       if ('record' in c) out.push(c.record);
       else await this.release(c.token, c.id, request.now + request.leaseMs, request.now);
     }
+
     return out;
   }
 
@@ -201,11 +217,14 @@ export class SqlWorkflowStore {
    */
   async renew(tokens: string[], until: number): Promise<Array<{ token: string; cancel: boolean }>> {
     if (tokens.length === 0) return [];
+
     return this.statement(async (sql) => {
       const t = sql(this.names.instances);
+
       await sql`update ${t} set locked_until = ${until} where locked_by in ${sql(tokens)}`;
       const rows =
         await sql`select locked_by, cancel_requested from ${t} where locked_by in ${sql(tokens)}`;
+
       return [...rows].map((r: Record<string, unknown>) => ({
         token: String(r.locked_by),
         cancel: r.cancel_requested === 'cancel',
@@ -219,6 +238,7 @@ export class SqlWorkflowStore {
       const result = await sql`update ${sql(this.names.instances)}
           set locked_by = null, locked_until = null, available_at = ${availableAt}, updated_at = ${now}
         where id = ${id} and locked_by = ${token}`;
+
       return changed(result) > 0;
     });
   }
@@ -244,15 +264,19 @@ export class SqlWorkflowStore {
       const held = where.token !== undefined ? sql`and locked_by = ${where.token}` : sql``;
       const result = await sql`update ${sql(this.names.instances)} set ${sql(set)}
          where id = ${id} ${statuses} ${unlocked} ${held}`;
+
       return changed(result) > 0;
     };
+
     return tx ? run(tx) : this.exec(run);
   }
 
   /** Wake an instance (a child ended, it was cancelled): runnable now if it was suspended. */
   async wake(id: string, now: number, tx?: SQL): Promise<void> {
     if (!tx) return this.exec((sql) => this.wake(id, now, sql));
+
     const sql = tx;
+
     await sql`update ${sql(this.names.instances)} set wakes = wakes + 1, updated_at = ${now},
         available_at = case when status = 'suspended' then ${now} else available_at end
       where id = ${id}`;
@@ -260,7 +284,9 @@ export class SqlWorkflowStore {
 
   insertSignal(s: NewSignal, now: number, ex?: RawExecutor): Promise<boolean> {
     const token = Bun.randomUUIDv7();
+
     if (ex) return this.raw.insertSignal(ex, s, token, now);
+
     // Its own transaction: the lock row (keyed signals) holds until the wake is written.
     return this.transaction((tx) => this.raw.insertSignal(bunExecutor(tx), s, token, now));
   }

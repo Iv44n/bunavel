@@ -71,6 +71,7 @@ class Patterns {
   @MessagePattern(p('both'))
   bothMessage(data: unknown) {
     messages.push(data);
+
     return { message: data };
   }
   @EventPattern(p('both'))
@@ -110,13 +111,17 @@ describe.each(TRANSPORTS)('%s', (transport) => {
       { v: 1, role: 'math', cmd: p('order') },
       { role: 'math', v: 1, cmd: p('order') },
     ];
+
     for (const pattern of orders) expect(await c.send(pattern, 1)).toEqual({ ordered: 1 });
+
     expect(await c.send({ a: p('nested'), z: { x: [2, { a: 0, b: 1 }], y: 1 } }, 0)).toBe('nested');
     // Non-ASCII keys sort after ASCII ones, in UTF-16 code unit order.
     expect(await c.send({ 日: 5, Z: 3, é: 1, a: p('unicode-keys'), b: 2 }, 0)).toBe('unicode-keys');
     expect(await c.send({ id: p('array'), list: [1, 2] }, 0)).toBe('array');
+
     // Over Redis and NATS nobody listens on the other channel: no handler's reply comes.
     if (isBroker(transport)) return;
+
     expect(await outcome(() => c.send({ id: p('array'), list: [2, 1] }, 0))).toEqual({
       rpc: 'There is no matching message handler defined in the remote service.',
     });
@@ -125,6 +130,7 @@ describe.each(TRANSPORTS)('%s', (transport) => {
   test('channel and frame metacharacters, unicode and an 8 KiB pattern route as they are', async () => {
     const { client } = await startOver(transport, root);
     const c = client(3000);
+
     for (const pattern of special) expect(await c.send(pattern, null)).toBe(pattern);
   });
 
@@ -132,7 +138,9 @@ describe.each(TRANSPORTS)('%s', (transport) => {
     const { client, logs } = await startOver(transport, root);
     const c = client(3000);
     const got: Record<string, unknown> = {};
+
     for (const pattern of jsonish) got[pattern] = await outcome(() => c.send(pattern, null));
+
     expect(got).toEqual(Object.fromEntries(jsonish.map((s) => [s, { ok: s }])));
     // Matched, not answered by luck: no transport took them for messages without a handler.
     expect([...logs.warnings, ...logs.errors.map((e) => e.message)]).toEqual([]);
@@ -141,6 +149,7 @@ describe.each(TRANSPORTS)('%s', (transport) => {
   test('a pattern with a message and an event handler: send runs one, emit the other', async () => {
     const { client } = await startOver(transport, root);
     const c = client(3000);
+
     events.length = 0;
     messages.length = 0;
     expect(await c.send(p('both'), 'request')).toEqual({ message: 'request' });
@@ -159,6 +168,7 @@ describe.skipIf(!RMQ_URL)('RMQ with acks', () => {
       options: { urls: [RMQ_URL!], queue, noAck: false },
     });
     const logs = captureLogs();
+
     app.logger = logs.logger;
     track(app);
     await app.listen();
@@ -169,7 +179,9 @@ describe.skipIf(!RMQ_URL)('RMQ with acks', () => {
         timeout: 3000,
       }),
     );
+
     for (const pattern of JSONISH) expect(await c.send(pattern, null)).toBe(pattern);
+
     expect(logs.warnings).toEqual([]);
   });
 });

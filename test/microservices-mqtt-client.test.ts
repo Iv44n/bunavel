@@ -9,6 +9,7 @@ import { BunavelMqttClient } from '../packages/microservices/src/transports/mqtt
 import { scriptedBroker, sent, type ScriptedBroker } from './fixtures/mqtt-scripted-broker';
 
 const cleanup: Array<() => unknown> = [];
+
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
@@ -22,6 +23,7 @@ function setup(version: 4 | 5, options: Record<string, unknown> = {}) {
   });
   const messages: Array<{ topic: string; payload: string; dup: boolean; qos: number }> = [];
   const errors: Array<Error & { code?: unknown }> = [];
+
   client.on('message', (topic, payload, p) =>
     messages.push({ topic, payload: payload.toString(), dup: p.dup, qos: p.qos }),
   );
@@ -30,13 +32,16 @@ function setup(version: 4 | 5, options: Record<string, unknown> = {}) {
     () => broker.stop(),
     () => client.endAsync(true),
   );
+
   return { broker, client, messages, errors };
 }
 
 async function until(check: () => boolean, ms = 3000) {
   const end = Date.now() + ms;
+
   while (!check()) {
     if (Date.now() > end) throw new Error('timed out');
+
     await Bun.sleep(5);
   }
 }
@@ -53,6 +58,7 @@ for (const version of [4, 5] as const)
   describe(`bunavel MQTT client, MQTT ${version === 5 ? '5' : '3.1.1'}`, () => {
     test('a QoS 2 message received again before its PUBREL is handed over once', async () => {
       const { broker, client, messages } = setup(version);
+
       await connectedTo(broker, client);
       const conn = broker.current!;
       const pub = {
@@ -63,6 +69,7 @@ for (const version of [4, 5] as const)
         messageId: 5,
         retain: false,
       };
+
       conn.send({ ...pub, dup: false });
       conn.send({ ...pub, dup: true });
       await until(() => sent(broker, 'pubrec').length === 2);
@@ -102,6 +109,7 @@ for (const version of [4, 5] as const)
 
     test('QoS 1 and 2 in flight go again after a reconnect: PUBLISH with DUP, then the PUBREL', async () => {
       const { broker, client } = setup(version, { clean: false, clientId: 'resend' });
+
       broker.connack = (n) => ({
         cmd: 'connack',
         returnCode: 0,
@@ -110,10 +118,12 @@ for (const version of [4, 5] as const)
       });
       await connectedTo(broker, client);
       const done: string[] = [];
+
       void publish(client, 'a', '1', 1).then(() => done.push('q1'));
       void publish(client, 'b', '2', 2).then(() => done.push('q2'));
       await until(() => sent(broker, 'publish').length === 2);
       const first = sent(broker, 'publish').map((r) => r.packet);
+
       expect(first.map((p) => [p.messageId, p.dup])).toEqual([
         [1, false],
         [2, false],
@@ -123,6 +133,7 @@ for (const version of [4, 5] as const)
       const again = sent(broker, 'publish')
         .slice(2)
         .map((r) => r.packet);
+
       expect(again.map((p) => [p.topic, p.messageId, p.dup, p.qos])).toEqual([
         ['a', 1, true, 1],
         ['b', 2, true, 2],
@@ -141,16 +152,21 @@ for (const version of [4, 5] as const)
 
     test('packet ids skip those in flight, and wrap after 65535', async () => {
       const { broker, client } = setup(version);
+
       broker.onPacket = (conn, p) => {
         // Id 1 stays in flight; the rest are acknowledged at once.
         if (p.cmd === 'publish' && p.messageId !== 1)
           conn.send({ cmd: 'puback', messageId: p.messageId });
       };
+
       await connectedTo(broker, client);
       const all: Promise<void>[] = [];
+
       for (let i = 0; i < 65_540; i++) all.push(publish(client, 't', '', 1));
+
       await until(() => sent(broker, 'publish').length === 65_540, 20_000);
       const ids = sent(broker, 'publish').map((r) => r.packet.messageId as number);
+
       expect(ids.slice(65_533, 65_538)).toEqual([65_534, 65_535, 2, 3, 4]);
       expect(ids.includes(0)).toBe(false);
       broker.current!.send({ cmd: 'puback', messageId: 1 });
@@ -159,6 +175,7 @@ for (const version of [4, 5] as const)
 
     test('the client stops on CONNACK timeout, and reconnects', async () => {
       const { broker, client, errors } = setup(version, { connectTimeout: 150 });
+
       broker.connack = (n) =>
         n === 1 ? null : { cmd: 'connack', returnCode: 0, reasonCode: 0, sessionPresent: false };
       await until(() => client.connected);
@@ -167,8 +184,10 @@ for (const version of [4, 5] as const)
 
     test('keep-alive: a PINGREQ once nothing was sent for the interval', async () => {
       const { broker, client } = setup(version, { keepalive: 1 });
+
       await connectedTo(broker, client);
       const started = Date.now();
+
       await until(() => sent(broker, 'pingreq').length === 1, 2500);
       expect(Date.now() - started).toBeGreaterThan(800);
     });
@@ -177,6 +196,7 @@ for (const version of [4, 5] as const)
 describe('bunavel MQTT client, MQTT 5 only', () => {
   test("the broker's receive maximum bounds what is in flight; what comes after waits in order", async () => {
     const { broker, client } = setup(5);
+
     broker.connack = () => ({
       cmd: 'connack',
       reasonCode: 0,
@@ -184,13 +204,17 @@ describe('bunavel MQTT client, MQTT 5 only', () => {
       properties: { receiveMaximum: 2 },
     });
     await connectedTo(broker, client);
+
     for (let i = 0; i < 5; i++) void publish(client, 't', String(i), 1);
+
     void publish(client, 't', 'qos0', 0);
     await Bun.sleep(50);
     expect(sent(broker, 'publish').map((r) => String(r.packet.payload))).toEqual(['0', '1']);
     broker.current!.send({ cmd: 'puback', messageId: 1 });
     await until(() => sent(broker, 'publish').length === 3);
+
     for (const id of [2, 3, 4, 5]) broker.current!.send({ cmd: 'puback', messageId: id });
+
     await until(() => sent(broker, 'publish').length === 6);
     expect(sent(broker, 'publish').map((r) => String(r.packet.payload))).toEqual([
       '0',
@@ -204,6 +228,7 @@ describe('bunavel MQTT client, MQTT 5 only', () => {
 
   test("a broker's DISCONNECT is reported with its reason code, and the client reconnects", async () => {
     const { broker, client, errors } = setup(5);
+
     await connectedTo(broker, client);
     broker.current!.send({ cmd: 'disconnect', reasonCode: 0x89 });
     await until(() => broker.connections === 2 && client.connected);
@@ -214,12 +239,15 @@ describe('bunavel MQTT client, MQTT 5 only', () => {
 
   test('a PUBACK reason code of 0x80 or more fails the publish', async () => {
     const { broker, client } = setup(5);
+
     broker.onPacket = (conn, p) => {
       if (p.cmd === 'publish')
         conn.send({ cmd: 'puback', messageId: p.messageId, reasonCode: 0x97 });
     };
+
     await connectedTo(broker, client);
     const error = await publish(client, 't', 'x', 1).catch((e: Error & { code?: number }) => e);
+
     expect(error).toMatchObject({ message: 'Publish error: Quota exceeded', code: 0x97 });
   });
 });

@@ -14,12 +14,16 @@ export const validId = (id: unknown): id is string | number =>
  */
 export function resolveRoute(pattern: unknown, has: (route: string) => boolean): string {
   if (typeof pattern === 'string') return has(pattern) ? pattern : routeFromWire(pattern);
+
   if (pattern !== null && typeof pattern === 'object' && !exceedsPatternLimits(pattern)) {
     let json: string | undefined;
+
     try {
       json = JSON.stringify(pattern);
     } catch {}
+
     if (json !== undefined && has(json)) return json;
   }
+
   return routeFromWire(pattern);
 }

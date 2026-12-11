@@ -41,12 +41,18 @@ const ours = async () =>
     .filter((line) => line.includes(`name=${prefix}`)).length;
 
 const app = await Bunavel.create(M);
+
 await app.init();
 await app.get(queueToken('cut')).add('x', {});
+
 while (!log.includes('start')) await Bun.sleep(10);
+
 const running = await ours();
+
 await app.close();
+
 while (!log.includes('end')) await Bun.sleep(10);
+
 await Bun.sleep(500);
 console.log(JSON.stringify({ running, after: await ours(), log }));
 admin.close();

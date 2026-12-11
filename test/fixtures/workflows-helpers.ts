@@ -36,6 +36,7 @@ export async function bootWorkflows(
 ): Promise<WorkflowTestApp> {
   const clock = (options.clock as ManualWorkflowClock | undefined) ?? new ManualWorkflowClock();
   const events: WorkflowEvent[] = [];
+
   @Module({
     imports: [
       ...(imports as never[]),
@@ -51,7 +52,9 @@ export async function bootWorkflows(
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return { app, client: app.get(WorkflowClient), worker: app.get(WorkflowWorker), clock, events };
 }

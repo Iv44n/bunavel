@@ -14,8 +14,10 @@ export class KafkaRetriableException extends RpcException {
   override getError(): string | object {
     const error = super.getError();
     const body = typeof error === 'object' ? { ...error } : { status: 'error', message: error };
+
     // Not enumerable: invisible to JSON, and so to the wire.
     Object.defineProperty(body, KAFKA_RETRIABLE, { value: true });
+
     return body;
   }
 }

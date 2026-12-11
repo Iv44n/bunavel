@@ -106,7 +106,9 @@ export function resilienceErrors(): ErrorMapper {
 
 export function toHttpException(error: unknown): HttpException | undefined {
   if (!(error instanceof ResilienceError)) return undefined;
+
   const options = { cause: error };
+
   switch (error.code) {
     case 'TIMEOUT':
       return new GatewayTimeoutException({ message: 'Gateway Timeout', code: error.code }, options);

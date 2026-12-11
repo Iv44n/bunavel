@@ -39,22 +39,30 @@ export class PrettyFormatter implements LineFormatter {
     const d = new Date(rec.time);
     const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
     let line = `${this.paint(DIM, time)} ${this.paint(LEVEL_STYLE[rec.level], LABEL[rec.level])}`;
+
     if (rec.context !== undefined) line += ` ${this.paint(CONTEXT, `[${rec.context}]`)}`;
+
     if (rec.msg) line += ` ${rec.levelValue >= 50 ? this.paint(BOLD, rec.msg) : rec.msg}`;
+
     for (const key in rec.fields)
       line += ` ${this.paint(DIM, `${key}=`)}${this.value(rec.fields[key])}`;
+
     if (rec.err !== undefined) line += `\n${this.error(rec.err, '  ')}`;
+
     return `${line}\n`;
   }
 
   private value(value: unknown): string {
     if (typeof value === 'string') return SIMPLE.test(value) ? value : JSON.stringify(value);
+
     if (value === null || typeof value !== 'object') return String(value);
+
     return Bun.inspect(value, { colors: this.colors, depth: 6, compact: true });
   }
 
   private error(err: unknown, indent: string): string {
     if (err === null || typeof err !== 'object') return `${indent}${String(err)}`;
+
     const e = err as Record<string, unknown>;
     const head =
       typeof e.stack === 'string' && e.stack.length > 0
@@ -70,6 +78,7 @@ export class PrettyFormatter implements LineFormatter {
       .join('\n');
     const extra: Record<string, unknown> = {};
     let hasExtra = false;
+
     for (const key in e) {
       if (
         key === 'type' ||
@@ -79,17 +88,22 @@ export class PrettyFormatter implements LineFormatter {
         key === 'errors'
       )
         continue;
+
       extra[key] = e[key];
       hasExtra = true;
     }
+
     if (hasExtra)
       out += `\n${indent}  ${Bun.inspect(extra, { colors: this.colors, compact: true })}`;
+
     if (Array.isArray(e.errors))
       e.errors.forEach((inner, i) => {
         out += `\n${indent}  [${i}]\n${this.error(inner, `${indent}    `)}`;
       });
+
     if (e.cause !== undefined)
       out += `\n${indent}Caused by:\n${this.error(e.cause, `${indent}  `)}`;
+
     return out;
   }
 }

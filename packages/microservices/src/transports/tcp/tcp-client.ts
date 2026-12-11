@@ -71,11 +71,15 @@ export class TcpClientTransport implements ClientTransport {
   send(packet: OutgoingRequest, handler: ReplyHandler): void {
     // Encoded first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
     const frame = encodeOutgoing(this.wire, packet);
+
     this.routes.set(packet.id, handler);
+
     if (this.conn) {
       writeOutgoing(this.conn.writer, this.wire, frame);
+
       return;
     }
+
     this.connection().then(
       (conn) => {
         // Not timed out or cancelled while connecting.
@@ -103,8 +107,10 @@ export class TcpClientTransport implements ClientTransport {
   async emit(packet: OutgoingEvent): Promise<void> {
     const frame = encodeOutgoing(this.wire, packet);
     const conn = await this.connection();
+
     if (!writeOutgoing(conn.writer, this.wire, frame))
       throw new RpcConnectionError('Connection closed before the event was sent');
+
     try {
       await conn.writer.flushed();
     } catch (error) {
@@ -120,11 +126,14 @@ export class TcpClientTransport implements ClientTransport {
    */
   async close(): Promise<void> {
     const pending = this.connecting;
+
     this.connecting = undefined;
     // A connection still opening (or waiting for the native hello) is given up at once.
     this.abortOpen?.(new RpcConnectionError('Client closed'));
     const conn = this.conn ?? (await pending?.catch(() => undefined));
+
     if (!conn) return;
+
     const flushed = await withTimeout(
       conn.writer.flushed().then(
         () => true,
@@ -133,13 +142,16 @@ export class TcpClientTransport implements ClientTransport {
       CLOSE_FLUSH_TIMEOUT,
       false,
     );
+
     this.lost(conn, new RpcConnectionError('Client closed'));
+
     if (flushed) conn.socket.end();
     else conn.socket.terminate();
   }
 
   private connection(): Promise<Connection> {
     if (this.conn) return Promise.resolve(this.conn);
+
     return (this.connecting ??= this.open().finally(() => {
       this.connecting = undefined;
     }));
@@ -147,8 +159,10 @@ export class TcpClientTransport implements ClientTransport {
 
   private async open(): Promise<Connection> {
     const aborted = Promise.withResolvers<never>();
+
     aborted.promise.catch(() => {});
     this.abortOpen = aborted.reject;
+
     try {
       return await this.openUntil(aborted.promise);
     } finally {
@@ -181,9 +195,12 @@ export class TcpClientTransport implements ClientTransport {
             framing.push(chunk as Uint8Array, (message) => this.onReply(message));
           } catch (error) {
             if (!(error instanceof FrameError)) throw error;
+
             // The server's stream can't be trusted past a bad frame.
             const bad = new RpcConnectionError(`Bad reply: ${error.message}`);
+
             if (conn) this.lost(conn, bad);
+
             hello.settle(bad);
             s.end();
           }
@@ -192,6 +209,7 @@ export class TcpClientTransport implements ClientTransport {
         close: (_s, error) => {
           dead = true;
           hello.settle(hello.unanswered());
+
           if (conn) this.lost(conn, new RpcConnectionError('Connection closed', { cause: error }));
         },
         error: () => {},
@@ -199,6 +217,7 @@ export class TcpClientTransport implements ClientTransport {
     });
     const timeout = this.options.connectTimeout ?? DEFAULT_CONNECT_TIMEOUT;
     let socket: Socket<undefined> | undefined;
+
     try {
       socket = await Promise.race([withTimeout(connecting, timeout, undefined), aborted]);
     } catch (error) {
@@ -206,11 +225,14 @@ export class TcpClientTransport implements ClientTransport {
         (late) => late.end(),
         () => {},
       );
+
       if (error instanceof RpcConnectionError) throw error;
+
       throw new RpcConnectionError(`Could not connect to ${where}: ${(error as Error).message}`, {
         cause: error,
       });
     }
+
     if (!socket) {
       // Timed out: a connection that opens later is closed at once.
       void connecting.then(
@@ -219,7 +241,9 @@ export class TcpClientTransport implements ClientTransport {
       );
       throw new RpcConnectionError(`Could not connect to ${where} within ${timeout}ms`);
     }
+
     if (dead) throw new RpcConnectionError(`Connection to ${where} closed`);
+
     socket.setNoDelay(true);
     const writer = (writing = new SocketWriter(socket, {
       maxSendBuffer: this.options.maxSendBuffer,
@@ -229,10 +253,12 @@ export class TcpClientTransport implements ClientTransport {
             conn,
             new RpcConnectionError(`${bytes} bytes queued for ${where} exceed maxSendBuffer`),
           );
+
         socket.terminate();
       },
     }));
     const first = framing.opening;
+
     if (first) {
       writer.write(first);
       await Promise.race([hello.wait(timeout), aborted]).catch((error: unknown) => {
@@ -240,29 +266,40 @@ export class TcpClientTransport implements ClientTransport {
         throw error;
       });
     }
+
     conn = { socket, writer };
     this.conn = conn;
+
     return conn;
   }
 
   private onReply(message: unknown): void {
     if (typeof message !== 'object' || message === null) return;
+
     const packet = message as WritePacket;
     const id = packet.id;
+
     if (typeof id !== 'string') return;
+
     const handler = this.routes.get(id);
+
     if (!handler) return;
+
     if (packet.isDisposed || packet.err) this.routes.delete(id);
+
     handler.packet(packet);
   }
 
   /** The connection is gone: fail every request waiting on it. */
   private lost(conn: Connection, error: Error): void {
     if (this.conn !== conn) return;
+
     this.conn = undefined;
     conn.writer.close();
     const handlers = [...this.routes.values()];
+
     this.routes.clear();
+
     for (const handler of handlers) handler.fail(error);
   }
 }

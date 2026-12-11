@@ -43,6 +43,7 @@ export class SagaRunner {
     const deliveredAtStart = this.channel.delivered;
     const stream = new EventStream(() => this.channel.read());
     const result = this.saga(stream) as unknown;
+
     if (isSubscribable(result)) {
       const subscription = result.subscribe({
         next: (value) => {
@@ -55,6 +56,7 @@ export class SagaRunner {
           if (run === this.run) this.end();
         },
       });
+
       // An observable may complete or fail inside subscribe(): then this run is over (the
       // saga ended, or a newer run owns the slot), so its subscription is torn down now.
       if (run === this.run && !this.stopped) this.subscription = subscription;
@@ -95,10 +97,13 @@ export class SagaRunner {
 
   stop(): void {
     if (this.stopped) return;
+
     this.stopped = true;
     this.channel.close();
     const subscription = this.subscription;
+
     this.subscription = undefined;
+
     if (subscription) this.unsubscribe(subscription);
   }
 
@@ -118,41 +123,51 @@ export class SagaRunner {
     try {
       for await (const value of result as AsyncIterable<SagaOutput>) {
         if (this.stopped) return;
+
         this.emit(value);
       }
     } catch (error) {
       this.crashed(error, deliveredAtStart);
+
       return;
     }
+
     this.end();
   }
 
   private emit(value: SagaOutput): void {
     if (value === null || value === undefined || this.stopped) return;
+
     this.hooks.dispatch(value);
   }
 
   /** The saga is over: drop its queue and let the bus forget it. */
   private end(): void {
     if (this.stopped) return;
+
     this.stop();
     this.hooks.ended();
   }
 
   private crashed(error: unknown, deliveredAtStart: number): void {
     if (this.stopped) return;
+
     this.hooks.failed(error);
     this.subscription = undefined;
+
     if (this.channel.delivered === deliveredAtStart) {
       this.hooks.failed(
         new Error(`@Saga ${this.label} stopped: it failed before taking any event`),
       );
       this.end();
+
       return;
     }
+
     // The queue survives (held while no reader): the new run picks up where this one failed.
     this.channel.detach();
     this.channel.rearm();
+
     try {
       this.start();
     } catch (restartError) {

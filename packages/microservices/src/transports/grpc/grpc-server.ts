@@ -45,6 +45,7 @@ export class GrpcServerTransport implements ServerTransport {
   /** grpc-js' Server, once listening. */
   unwrap(): GrpcServer {
     if (!this.server) throw new Error('gRPC: not listening yet (call listen() first)');
+
     return this.server;
   }
 
@@ -52,31 +53,41 @@ export class GrpcServerTransport implements ServerTransport {
     const grpc = loadGrpc();
     const { definition, packages } = loadPackages(grpc, this.options);
     const server = (this.server = new grpc.Server(channelOptions(this.options)));
+
     this.options.onLoadPackageDefinition?.(definition, server);
     const env: CallEnv = { grpc, dispatcher, nextId: () => String(++this.seq) };
     const known = new Set(routes);
     const served = new Set<string>();
+
     for (const [, pkg] of packages)
       for (const [name, ctor] of collectServices(pkg)) {
         const implementation: Record<string, unknown> = {};
+
         for (const [key, method] of Object.entries(ctor.service)) {
           const found = this.routeOf(known, name, method, key);
+
           if (!found) continue;
+
           implementation[key] = implementMethod(env, method, found.route, found.streaming);
           served.add(found.route);
         }
+
         server.addService(ctor.service, implementation);
       }
+
     // A gRPC handler no method of the protos has: its service or method name is wrong.
     for (const route of routes) {
       const pattern = grpcPatternOf(route);
+
       if (pattern && !served.has(route))
         this.logger.warn(
           `gRPC: no method of the proto packages matches the handler of ${pattern.service}.${pattern.rpc} (${pattern.streaming}); check its service and method names`,
         );
     }
+
     const url = this.options.url ?? GRPC_DEFAULT_URL;
     const credentials = this.options.credentials ?? grpc.ServerCredentials.createInsecure();
+
     try {
       this.bound = await new Promise<number>((resolve, reject) =>
         server.bindAsync(url, credentials, (error, port) =>
@@ -96,7 +107,9 @@ export class GrpcServerTransport implements ServerTransport {
    */
   async stopAccepting(): Promise<void> {
     const server = this.server;
+
     if (!server || this.shutdown) return;
+
     this.shutdown = new Promise<void>((resolve) => server.tryShutdown(() => resolve()));
   }
 
@@ -106,10 +119,13 @@ export class GrpcServerTransport implements ServerTransport {
    */
   async close(): Promise<void> {
     const server = this.server;
+
     if (!server) return;
+
     await this.stopAccepting();
     this.server = undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+
     await Promise.race([
       this.shutdown,
       new Promise<void>((resolve) => (timer = setTimeout(resolve, CLOSE_FLUSH_TIMEOUT))),
@@ -134,13 +150,17 @@ export class GrpcServerTransport implements ServerTransport {
     const kinds = method.requestStream
       ? [GrpcMethodStreamingType.RX_STREAMING, GrpcMethodStreamingType.PT_STREAMING]
       : [GrpcMethodStreamingType.NO_STREAMING];
+
     for (const streaming of kinds)
       for (const name of [service, full])
         for (const r of new Set([key, method.originalName ?? key])) {
           if (name === undefined) continue;
+
           const route = grpcRoute(name, r, streaming);
+
           if (known.has(route)) return { route, streaming };
         }
+
     return undefined;
   }
 }

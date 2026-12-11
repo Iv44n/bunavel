@@ -35,14 +35,18 @@ export class EventEmitter {
   constructor(options: EventEmitterOptions = {}) {
     this.wildcard = options.wildcard ?? true;
     this.delimiter = options.delimiter ?? '.';
+
     if (this.delimiter === '') throw new TypeError('EventEmitter: delimiter must not be empty');
+
     this.table = new ListenerTable(this.wildcard, this.delimiter);
     this.logger = options.logger ?? appLogger('bunavel:events', consoleLogger);
     const timeout = options.shutdownTimeout ?? 10_000;
+
     if (typeof timeout !== 'number' || !(timeout >= 0) || !Number.isFinite(timeout))
       throw new TypeError(
         `EventEmitter: shutdownTimeout must be a finite number >= 0, got ${String(timeout)}`,
       );
+
     this.shutdownTimeout = timeout;
   }
 
@@ -54,20 +58,26 @@ export class EventEmitter {
   emit<const K extends EventName>(event: K, ...args: EmitArgs<K>): boolean;
   emit(event: Key, payload?: unknown): boolean {
     this[BEFORE_EMIT]?.();
+
     // Fire and forget: listeners run outside the call (a request, a message) that emits, so
     // its abort doesn't refuse their work. A listener's transaction that joins one still
     // open around the emit commits or rolls back with that one.
     if (currentCall() === undefined) return this.notify(event, payload);
+
     return runOutsideCall(() => this.notify(event, payload));
   }
 
   private notify(event: Key, payload: unknown): boolean {
     const list = this.table.match(event);
     let called = false;
+
     for (let i = 0; i < list.length; i++) {
       const e = list[i]!;
+
       if (!this.table.claim(e)) continue;
+
       called = true;
+
       if (e.async) {
         this.track(
           new Promise<void>((resolve) => setImmediate(resolve)).then(() => e.fn(payload, event)),
@@ -76,13 +86,16 @@ export class EventEmitter {
         );
         continue;
       }
+
       try {
         const result = e.fn(payload, event);
+
         if (isThenable(result)) this.track(Promise.resolve(result), e, event);
       } catch (error) {
         this.failed(e, event, error);
       }
     }
+
     return called;
   }
 
@@ -99,15 +112,22 @@ export class EventEmitter {
     } catch (error) {
       return Promise.reject(error);
     }
+
     const list = this.table.match(event);
+
     if (list.length === 0) return Promise.resolve([]);
+
     const runs: Promise<unknown>[] = [];
     const called: Entry[] = [];
+
     for (let i = 0; i < list.length; i++) {
       const e = list[i]!;
+
       if (!this.table.claim(e)) continue;
+
       called.push(e);
       let run: Promise<unknown>;
+
       if (e.async) {
         run = new Promise<void>((resolve) => setImmediate(resolve)).then(() =>
           e.fn(payload, event),
@@ -119,18 +139,25 @@ export class EventEmitter {
           run = Promise.reject(error);
         }
       }
+
       runs.push(this.watch(run));
     }
+
     return Promise.allSettled(runs).then((settled) => {
       let first: { error: unknown } | undefined;
       const values = settled.map((s, i) => {
         if (s.status === 'fulfilled') return s.value;
+
         const e = called[i]!;
+
         if (e.suppressErrors || first) this.failed(e, event, s.reason);
         else first = { error: s.reason };
+
         return undefined;
       });
+
       if (first) throw first.error;
+
       return values;
     });
   }
@@ -165,23 +192,28 @@ export class EventEmitter {
   /** Remove `listener` from `event` (the name or pattern it was registered with). */
   off(event: EventName, listener: Function): boolean {
     let removed = false;
+
     for (const e of this.table.registered(event)) {
       if (e.reg.fn !== listener) continue;
+
       this.table.remove([e]);
       removed = true;
     }
+
     return removed;
   }
 
   /** Remove every listener registered under `event`, or every listener. */
   removeAllListeners(event?: EventName): void {
     if (event === undefined) return this.table.clear();
+
     this.table.remove(this.table.registered(event));
   }
 
   /** How many listeners an emit of `event` would call (wildcards included). */
   listenerCount(event: EventName): number {
     this[BEFORE_EMIT]?.();
+
     return this.table.match(event).length;
   }
 
@@ -198,6 +230,7 @@ export class EventEmitter {
   /** Let running listeners finish (up to `shutdownTimeout`) while connections are still open. */
   async beforeApplicationShutdown(): Promise<void> {
     if (this.pending.size === 0) return;
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<'timeout'>((resolve) => {
       // setTimeout clamps delays above 2^31-1 ms to ~1 ms: treat those as "wait forever".
@@ -205,7 +238,9 @@ export class EventEmitter {
         timer = setTimeout(() => resolve('timeout'), this.shutdownTimeout);
     });
     const result = await Promise.race([this.idle().then(() => 'done' as const), timedOut]);
+
     clearTimeout(timer);
+
     if (result === 'timeout')
       this.logger.error(
         `shutdown timed out after ${this.shutdownTimeout}ms with ${this.pending.size} listener(s) still running ` +
@@ -230,8 +265,11 @@ export class EventEmitter {
   ): Unsubscribe {
     if (typeof listener !== 'function')
       throw new TypeError('EventEmitter: listener must be a function');
+
     if (this.closed) throw new Error('EventEmitter: closed (the app has shut down)');
+
     const reg = this.table.register(normalize(event), listener, options, once);
+
     return () => this.table.remove(reg.entries);
   }
 
@@ -244,7 +282,9 @@ export class EventEmitter {
   private watch<T>(run: Promise<T>): Promise<T> {
     this.pending.add(run);
     const done = () => this.pending.delete(run);
+
     run.then(done, done);
+
     return run;
   }
 

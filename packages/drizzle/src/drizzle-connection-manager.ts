@@ -18,6 +18,7 @@ export class DrizzleConnectionManager {
     readonly db: DrizzleDatabase,
   ) {
     const { owned, closeTimeout } = ownershipOf(db);
+
     this.owned = owned;
     this.closeTimeout = closeTimeout;
   }
@@ -31,6 +32,7 @@ export class DrizzleConnectionManager {
   get clients(): unknown[] {
     const replicas = (this.db as { $replicas?: Array<{ $client?: unknown }> }).$replicas ?? [];
     const all = [this.db.$client, ...replicas.map((r) => r.$client)];
+
     return [...new Set(all.filter((c) => c !== undefined))];
   }
 
@@ -41,6 +43,7 @@ export class DrizzleConnectionManager {
 
   async onApplicationShutdown(): Promise<void> {
     if (!this.owned) return;
+
     await Promise.all(this.clients.map((c) => closeClient(c, this.closeTimeout)));
   }
 }

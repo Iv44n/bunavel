@@ -22,12 +22,18 @@ export function parseTraceparent(
   state?: string | null,
 ): SpanContext | undefined {
   if (!value) return undefined;
+
   const m = TRACEPARENT.exec(value.trim().toLowerCase());
+
   if (!m) return undefined;
+
   const [, version, traceId, spanId, flags] = m;
+
   if (version === 'ff' || traceId === ZERO_TRACE || spanId === ZERO_SPAN) return undefined;
+
   // Version 00 has exactly four fields.
   if (version === '00' && value.trim().length !== 55) return undefined;
+
   return {
     traceId: traceId!,
     spanId: spanId!,
@@ -45,17 +51,25 @@ export function formatTraceparent(ctx: SpanContext): string {
 /** A tracestate header kept as received when valid (members checked, size capped), else dropped. */
 export function parseTracestate(value: string | null | undefined): string | undefined {
   if (!value) return undefined;
+
   const members = value
     .split(',')
     .map((m) => m.trim())
     .filter(Boolean);
+
   if (members.length === 0 || members.length > MAX_STATE_MEMBERS) return undefined;
+
   if (!members.every((m) => STATE_MEMBER.test(m))) return undefined;
+
   let out = '';
+
   for (const m of members) {
     const next = out ? `${out},${m}` : m;
+
     if (next.length > MAX_STATE_LENGTH) break;
+
     out = next;
   }
+
   return out || undefined;
 }

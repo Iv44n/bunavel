@@ -90,6 +90,7 @@ export class RoutesResolver {
   /** The route registry, compiling the routes first if needed. */
   compiledRegistry(): RouteRegistry {
     this.routes();
+
     return this.registry;
   }
 
@@ -97,6 +98,7 @@ export class RoutesResolver {
   matchInProcess(request: Request): Match {
     const url = new URL(request.url);
     const router = (this.router ??= new Router(this.withHtml(this.routes(), (p) => p.inProcess)));
+
     return (
       router.match(request.method, url.pathname) ?? {
         // The 404, observed (an access line, a span) like the server's.
@@ -148,14 +150,17 @@ export class RoutesResolver {
       ...this.config.errorMappers,
       ...(this.root.get(ErrorMappers) as ErrorMappers).all(),
     ];
+
     if (this.config.defaultErrorMappings && !mappers.some(isSqlErrorsMapper))
       mappers.push(sqlErrors());
+
     return mappers;
   }
 
   private compile(): Routes {
     // Transients built for routes (guards, interceptors) live as long as the app.
     this.container.trackTransients = true;
+
     try {
       return this.compileRoutes();
     } finally {
@@ -167,8 +172,10 @@ export class RoutesResolver {
     this.registry.clear();
     this.versioned.clear();
     const routes: Routes = {};
+
     this.fallback.reset();
     const mappers = this.mappers();
+
     // Module paths and versions first: middleware patterns expand with them.
     this.paths.prepare();
     this.middleware.collect();
@@ -177,17 +184,22 @@ export class RoutesResolver {
     this.fallback.compile(mappers);
     const mounts = [...this.config.mounts];
     const disabledMounts = new Set<Function>();
+
     for (const mod of this.container.modules) {
       for (const controllerClass of mod.controllers) {
         this.explorer.compileController(mod, controllerClass, routes, mappers);
       }
+
       for (const record of mod.records.values()) {
         if (typeof record.token !== 'function') continue;
+
         if (getGateway(record.token))
           this.gatewayExplorer.compile(mod, record.token as Class, routes, mappers);
         else if (isMount(record.token)) {
           const instance = singleton(mod, record.token as Class<Mountable>, 'Mount');
+
           if (!instance) throw new Error(`Mount ${record.token.name} could not be resolved`);
+
           if (instance.path === null) disabledMounts.add(record.token);
           else
             mounts.push({
@@ -204,19 +216,25 @@ export class RoutesResolver {
         }
       }
     }
+
     this.controllersCompiled(routes);
     // Fail at boot (also for init()/handle()), not first at listen(), on conflicting options.
     serverWideOptions(this.registry.gateways);
+
     for (const m of mounts) this.assets.compileMount(m, routes);
+
     for (const d of this.config.statics) this.assets.compileStatic(d, routes);
+
     this.html.compile(routes);
     // Middleware with per-route settings checks them now, failing the boot rather than requests.
     this.middleware.routesCompiled(this.registry.definitions);
+
     for (const g of this.middleware.groups) {
       // A written target matches when any of its forms (prefixed, versioned) did.
       const matched = new Set(
         g.include.flatMap((t, i) => (g.hits.has(t) ? [g.includeSource[i]] : [])),
       );
+
       for (const [k, t] of g.written.entries()) {
         // A config-disabled mount (path null) legitimately has no routes.
         if (!matched.has(k) && !(typeof t === 'function' && disabledMounts.has(t))) {
@@ -226,6 +244,7 @@ export class RoutesResolver {
         }
       }
     }
+
     return routes;
   }
 
@@ -237,6 +256,7 @@ export class RoutesResolver {
   private controllersCompiled(routes: Routes): void {
     const versioning = this.config.versioning;
     const extract = versioning && versionExtractor(versioning);
+
     if (versioning && extract) {
       // A version nothing answers gets the 404 an unmatched path gets, observed.
       this.versioned.place(routes, extract, defaultRequestVersions(versioning), {
@@ -244,9 +264,11 @@ export class RoutesResolver {
         failed: this.fallback.observedFailure,
       });
     }
+
     // WsServer.of() resolves a gateway by its served path or its path as written.
     (this.root.get(WsServer) as WsServer).setGateways(this.registry.gatewayPaths);
     const prefix = this.paths.globalPrefix;
+
     if (prefix && this.registry.entries.some((e) => e.path.startsWith(`${prefix}/`)))
       this.registry.bases.add(prefix);
   }

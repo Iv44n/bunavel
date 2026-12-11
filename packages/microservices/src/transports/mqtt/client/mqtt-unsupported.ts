@@ -47,11 +47,15 @@ export const refuse = (what: string): never => {
 export function refuseUnsupported(options: Record<string, unknown>): void {
   for (const [key, what] of Object.entries(UNSUPPORTED))
     if (options[key] !== undefined) refuse(what);
+
   // mqtt.js reads a SOCKS proxy from the environment when the option isn't given.
   if (options.socksProxy === undefined && process.env.MQTTJS_SOCKS_PROXY)
     refuse('SOCKS proxies (MQTTJS_SOCKS_PROXY is set)');
+
   if (options.reschedulePings === false) refuse('reschedulePings: false');
+
   const props = options.properties as Record<string, unknown> | undefined;
+
   if (props?.authenticationMethod !== undefined || props?.authenticationData !== undefined)
     refuse('MQTT 5 enhanced authentication (AUTH)');
 }

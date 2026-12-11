@@ -17,14 +17,18 @@ import {
 const quiet = { debug() {}, warn() {}, error() {} };
 const apps: Application[] = [];
 const clients: SQL[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
+
   while (clients.length) await clients.pop()!.close();
 });
 
 function memory(): SQL {
   const sql = new SQL(':memory:');
+
   clients.push(sql);
+
   return sql;
 }
 
@@ -34,8 +38,10 @@ async function boot(options: OutboxModuleOptions): Promise<Application> {
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
@@ -60,6 +66,7 @@ describe('SQLite: the relay never joins an app transaction', () => {
       publishers: { fn: (m: OutboxMessage) => void seen.push(m.payload) },
     });
     const outbox = app.get(Outbox);
+
     for (let i = 0; i < 10; i++)
       await sql
         .begin(async (tx) => {
@@ -68,6 +75,7 @@ describe('SQLite: the relay never joins an app transaction', () => {
           throw new Error('provider said no');
         })
         .catch(() => {});
+
     await Bun.sleep(60);
     expect(seen).toEqual([]);
     expect(await rows(sql)).toHaveLength(0);
@@ -87,8 +95,10 @@ describe('SQLite: the relay never joins an app transaction', () => {
       },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
     const round = app.get(OutboxRelay).runOnce();
+
     await inPublish.promise;
     await sql
       .begin(async (tx) => {
@@ -107,6 +117,7 @@ describe('SQLite: the relay never joins an app transaction', () => {
     const app = await boot({ sql });
     const inbox = app.get(OutboxInbox);
     let recorded: Promise<boolean> | undefined;
+
     await sql
       .begin(async (tx) => {
         await tx`select 1`;
@@ -120,8 +131,10 @@ describe('SQLite: the relay never joins an app transaction', () => {
     // Inside a transaction, the forms that take it don't wait for themselves.
     const seen = await sql.begin(async (tx) => {
       await inbox.record('mailer', 'm-2', tx);
+
       return inbox.has('mailer', 'm-2', tx);
     });
+
     expect(seen).toBe(true);
   });
 });
@@ -138,6 +151,7 @@ describe('relay rounds that cannot start a publish', () => {
       publishers: { fn: () => void published++ },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(
         tx,
@@ -147,14 +161,19 @@ describe('relay rounds that cannot start a publish', () => {
     const store = app.get(OutboxStore);
     const claim = store.claim.bind(store);
     let claims = 0;
+
     // A 30 ms claim round-trip; the budget to start a publish is 200 - 160 - 20 = 20 ms.
     store.claim = async (...args) => {
       claims++;
       const claimed = await claim(...args);
+
       await Bun.sleep(30);
+
       return claimed;
     };
+
     const relay = app.get(OutboxRelay);
+
     await relay.start();
     await Bun.sleep(500);
     await relay.stop();
@@ -185,6 +204,7 @@ describe('leases, crash loops and shutdown', () => {
       },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(
         tx,
@@ -193,6 +213,7 @@ describe('leases, crash loops and shutdown', () => {
     );
     const t0 = performance.now();
     const first = await app.get(OutboxRelay).runOnce();
+
     // Starts stop ~600ms in (lease 1000 - publishTimeout 300 - headroom 100); the last ends by ~700ms.
     expect(performance.now() - t0).toBeLessThan(1000);
     expect(first.claimed).toBe(40);
@@ -200,10 +221,13 @@ describe('leases, crash loops and shutdown', () => {
     expect(first.published + first.released).toBe(40);
     expect(first.released).toBeGreaterThan(0);
     const left = (await rows(sql)).filter((r) => r.status === 'pending');
+
     expect(left).toHaveLength(first.released);
     expect(left.every((r) => r.attempts === 0 && r.locked_by === null)).toBe(true);
+
     for (let idle = 0; idle < 2;)
       idle = (await app.get(OutboxRelay).runOnce()).claimed ? 0 : idle + 1;
+
     expect(calls.size).toBe(40);
     expect([...calls.values()].every((n) => n === 1)).toBe(true);
     expect(events).not.toContain('lease-lost');
@@ -219,14 +243,18 @@ describe('leases, crash loops and shutdown', () => {
       publishers: { fn: (m: OutboxMessage) => void seen.push(m.id) },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
     const store = app.get(OutboxStore);
+
     // Three deliveries that took the process down: claimed, never acked.
     for (let i = 0; i < 3; i++) {
       expect(await store.claim(10, 20, `crashed-${i}`)).toHaveLength(1);
       await Bun.sleep(25);
     }
+
     const result = await app.get(OutboxRelay).runOnce();
+
     expect(result).toMatchObject({ claimed: 1, published: 0, deadLettered: 1 });
     expect(seen).toEqual([]);
     expect((await rows(sql))[0]).toMatchObject({ status: 'dead', dead_reason: 'exhausted' });
@@ -247,6 +275,7 @@ describe('leases, crash loops and shutdown', () => {
       },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(
         tx,
@@ -255,10 +284,12 @@ describe('leases, crash loops and shutdown', () => {
     );
     await started.promise;
     const closing = app.close();
+
     apps.length = 0;
     await Bun.sleep(50);
     // The publish in flight is still running; the two behind it are already free.
     const during = await rows(sql);
+
     expect(during.slice(1).every((r) => r.locked_by === null && r.attempts === 0)).toBe(true);
     release.resolve();
     await closing;
@@ -269,11 +300,13 @@ describe('leases, crash loops and shutdown', () => {
     const sql = memory();
     const app = await boot({ sql, publishers: { fn: () => {} } });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1, delay: '1h' }));
     expect(await outbox.stats()).toMatchObject({ pending: 1, ready: 0, oldestPendingAgeMs: null });
     await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 2 }));
     await Bun.sleep(20);
     const stats = await outbox.stats();
+
     expect(stats.pending).toBe(2);
     expect(stats.oldestPendingAgeMs).toBeGreaterThanOrEqual(15);
     expect(stats.oldestPendingAgeMs).toBeLessThan(1000);
@@ -288,6 +321,7 @@ describe('leases, crash loops and shutdown', () => {
         backoff: { delay: 1, jitter: 'none' },
         retryIf: (error, attempt, message) => {
           calls.push([(error as Error).message, attempt, message.topic]);
+
           return attempt < 2;
         },
       },
@@ -298,8 +332,10 @@ describe('leases, crash loops and shutdown', () => {
       },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 'x.y', payload: 1 }));
     const relay = app.get(OutboxRelay);
+
     expect((await relay.runOnce()).retried).toBe(1);
     await Bun.sleep(5);
     expect((await relay.runOnce()).deadLettered).toBe(1);
@@ -321,10 +357,12 @@ describe('process lifetime', () => {
   test('a relay-only worker stays up on its poll timer and keeps publishing', async () => {
     const child = spawn('stay');
     const exited = await Promise.race([child.exited, Bun.sleep(1000).then(() => 'running')]);
+
     child.kill();
     await child.exited;
     expect(exited).toBe('running');
     const out = await new Response(child.stdout).text();
+
     expect(out).toContain('booted');
     expect(out).toContain('published');
   }, 10_000);
@@ -332,7 +370,9 @@ describe('process lifetime', () => {
   test('the worker exits by itself after app.close()', async () => {
     const child = spawn('close');
     const exited = await Promise.race([child.exited, Bun.sleep(5000).then(() => 'hung')]);
+
     if (exited === 'hung') child.kill();
+
     expect(exited).toBe(0);
     expect(await new Response(child.stdout).text()).toContain('closed');
   }, 10_000);

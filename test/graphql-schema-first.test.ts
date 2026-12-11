@@ -32,6 +32,7 @@ import { z } from 'zod';
 import { gql } from './fixtures/graphql';
 
 let dir: string;
+
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'bunavel-gql-sdl-'));
   await Bun.write(
@@ -67,9 +68,11 @@ const Upper = new GraphQLScalarType({
 });
 
 const ROLE = Symbol('role');
+
 class RoleGuard implements CanActivate<GqlExecutionContext> {
   canActivate(ctx: GqlExecutionContext) {
     const role = ctx.route.metadata.get(ROLE);
+
     return role === undefined || ctx.headers.get('x-role') === role;
   }
 }
@@ -139,7 +142,9 @@ class PostResolver {
       title: `${input.title} (${tenant})`,
       authorId: input.authorId,
     };
+
     this.store.posts.push(post);
+
     return post;
   }
 }
@@ -157,6 +162,7 @@ const options = (): GraphQLModuleOptions => ({
 });
 
 let app: Application;
+
 beforeAll(async () => {
   @Module({
     imports: [GraphQLModule.forRoot(options())],
@@ -171,6 +177,7 @@ afterAll(() => app.close());
 describe('schema-first', () => {
   test('the schema is the SDL of every typePaths file, extensions merged', () => {
     const sdl = app.get(GraphQLSchemaHost).printSchema();
+
     expect(sdl).toContain(
       'type Query {\n  author(id: ID!): Author\n  node(id: ID!): Node\n  posts: [Post!]!',
     );
@@ -182,6 +189,7 @@ describe('schema-first', () => {
       app,
       '{ author(id: "a1") { name shout posts(first: 1) { title author { name } } } posts { id } version }',
     );
+
     expect(body.errors).toBeUndefined();
     expect(body.data).toEqual({
       author: { name: 'Ada', shout: 'ADA', posts: [{ title: 'One', author: { name: 'Ada' } }] },
@@ -195,6 +203,7 @@ describe('schema-first', () => {
       app,
       '{ a: node(id: "a1") { __typename id } p: node(id: "p2") { __typename ... on Post { title } } }',
     );
+
     expect(body.data).toEqual({
       a: { __typename: 'Author', id: 'a1' },
       p: { __typename: 'Post', title: 'Two' },
@@ -215,8 +224,10 @@ describe('schema-first', () => {
       undefined,
       { 'x-tenant': 'acme' },
     );
+
     expect(ok.body.data).toEqual({ addPost: { title: 'Three (acme)' } });
     const bad = await gql(app, 'mutation { addPost(title: "x", authorId: "a1") { title } }');
+
     expect(bad.body.errors![0].extensions).toMatchObject({
       code: 'BAD_USER_INPUT',
       issues: [{ in: 'args', path: 'title' }],
@@ -240,6 +251,7 @@ describe('schema-first', () => {
     })
     class M {}
     const a = await Bunavel.create(M);
+
     try {
       expect((await gql(a, '{ hello(name: "Ada") }')).body.data).toEqual({ hello: 'hello Ada' });
     } finally {
@@ -253,6 +265,7 @@ describe('schema-first boot errors', () => {
     @Module({ imports: [GraphQLModule.forRoot(opts)], providers: providers as never[] })
     class M {}
     const a = await Bunavel.create(M);
+
     try {
       await a.init();
     } finally {

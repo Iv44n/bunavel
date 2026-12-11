@@ -22,6 +22,7 @@ export function InngestFunction<const T extends InngestTriggers = undefined>(
 ) {
   if (typeof config?.id !== 'string' || config.id === '')
     throw new TypeError('@InngestFunction: `id` must be a non-empty string');
+
   return <This>(
     _value: (this: This, ctx: InngestContext<T>) => unknown,
     ctx: ClassMethodDecoratorContext<This, (this: This, ctx: InngestContext<T>) => unknown>,
@@ -30,13 +31,17 @@ export function InngestFunction<const T extends InngestTriggers = undefined>(
       throw new TypeError(
         `@InngestFunction('${config.id}') must decorate a public instance method, not ${String(ctx.name)}`,
       );
+
     const defs = ownList<InngestFunctionDef>(ctx.metadata, FUNCTIONS);
+
     // Re-decorating an overridden method replaces what it inherited for that method;
     // decorators stacked on the same class's method all stay.
     for (let i = defs.length - 1; i >= 0; i--) {
       const d = defs[i]!;
+
       if (d.key === ctx.name && d.owner !== ctx.metadata) defs.splice(i, 1);
     }
+
     defs.push({ key: ctx.name, config: config as InngestFunctionConfig, owner: ctx.metadata });
   };
 }

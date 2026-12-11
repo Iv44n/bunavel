@@ -43,11 +43,15 @@ export class BatchSpanProcessor {
 
   onEnd(span: SpanData): void {
     if (this.closed) return;
+
     if (this.queue.length >= this.options.maxQueueSize) {
       this.stats.dropped++;
+
       return;
     }
+
     this.queue.push(span);
+
     if (this.queue.length >= this.options.maxExportBatchSize) void this.drain();
     else if (this.timer === undefined && this.running === undefined) {
       this.timer = setTimeout(() => {
@@ -64,10 +68,12 @@ export class BatchSpanProcessor {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
+
     return (this.running ??= (async () => {
       try {
         while (this.queue.length > 0) {
           const batch = this.queue.splice(0, this.options.maxExportBatchSize);
+
           await this.exportBatch(batch);
         }
       } finally {
@@ -80,6 +86,7 @@ export class BatchSpanProcessor {
   private async exportBatch(batch: SpanData[]): Promise<void> {
     const own = Bun.nanoseconds() + this.options.exportTimeoutMillis * 1e6;
     let result;
+
     try {
       result = await withRetry(
         (signal) => this.exporter.export(batch, signal),
@@ -92,9 +99,11 @@ export class BatchSpanProcessor {
     } catch (error) {
       result = { ok: false as const, retryable: false, error };
     }
+
     if (result.ok) this.stats.exported += batch.length;
     else {
       this.stats.failed += batch.length;
+
       try {
         this.onError(result.error, batch.length);
       } catch {}
@@ -108,25 +117,34 @@ export class BatchSpanProcessor {
    */
   async forceFlush(timeoutMs = this.options.exportTimeoutMillis): Promise<void> {
     if (!this.running && this.queue.length === 0) return;
+
     const deadline = Bun.nanoseconds() + timeoutMs * 1e6;
+
     this.deadline = Math.min(this.deadline ?? deadline, deadline);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<'late'>((resolve) => {
       timer = setTimeout(() => resolve('late'), Math.max(0, timeoutMs));
     });
+
     try {
       if ((await Promise.race([this.drain(), late])) !== 'late') return;
     } finally {
       clearTimeout(timer);
     }
+
     this.stop.abort(new Error('flush timed out'));
     this.stop = new AbortController();
     // A moment for the aborted export to settle, so its spans are counted as failed now.
     const running = this.running;
+
     if (running) await Promise.race([running, Bun.sleep(ABORT_GRACE_MS)]);
+
     const left = this.queue.splice(0);
+
     if (left.length === 0) return;
+
     this.stats.failed += left.length;
+
     try {
       this.onError(new Error(`flush timed out after ${timeoutMs}ms`), left.length);
     } catch {}
@@ -135,6 +153,7 @@ export class BatchSpanProcessor {
   /** Flushes, then stops taking spans and shuts the exporter down. */
   async shutdown(timeoutMs = this.options.exportTimeoutMillis): Promise<void> {
     if (this.closed) return;
+
     await this.forceFlush(timeoutMs);
     this.closed = true;
     await this.exporter.shutdown?.().catch(() => {});

@@ -42,6 +42,7 @@ class Pages {
   @Post('/write')
   async write(ctx: Ctx<'/write'>) {
     await session<{ n: number }>(ctx).set('n', Math.random());
+
     return { ok: true };
   }
 }
@@ -49,13 +50,17 @@ class Pages {
 async function app(imports: unknown[], orders: Function = Orders): Promise<Application> {
   @Module({ imports: imports as never[], controllers: [orders as never, Pages] })
   class M {}
+
   return Bunavel.create(M);
 }
 
 async function measure(fn: (i: number) => Promise<Response>): Promise<number> {
   for (let i = 0; i < 2000; i++) await (await fn(-i - 1)).arrayBuffer();
+
   const start = Bun.nanoseconds();
+
   for (let i = 0; i < N; i++) await (await fn(i)).arrayBuffer();
+
   return (Bun.nanoseconds() - start) / N;
 }
 
@@ -80,8 +85,10 @@ const base = {
   get: await measure(() => bare.handle('/s/plain')),
   read: await measure(() => bare.handle('/s/plain', { headers: { cookie } })),
 };
+
 rows.push(['idempotency: no key', await measure(() => postI(idem)), base.post]);
 const run = Bun.randomUUIDv7();
+
 rows.push([
   'idempotency: miss (new key)',
   await measure((i) => postI(idem, `${run}-${i}`)),
@@ -110,10 +117,12 @@ rows.push([
 console.log(`\n${N} requests each, mean per request (app.handle(), memory stores)\n`);
 console.log('| case | per request | overhead |');
 console.log('| --- | ---: | ---: |');
+
 for (const [name, ns, against] of rows)
   console.log(
     `| ${name} | ${(ns / 1000).toFixed(2)} µs | ${((ns - against) / 1000).toFixed(2)} µs |`,
   );
+
 console.log(
   `\nbaselines without the modules: POST ${(base.post / 1000).toFixed(2)} µs, GET ${(base.get / 1000).toFixed(2)} µs, GET with a cookie ${(base.read / 1000).toFixed(2)} µs`,
 );

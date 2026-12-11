@@ -15,8 +15,10 @@ export const codeOf = (fn: () => unknown): string | undefined => {
     fn();
   } catch (error) {
     if (error instanceof EncryptionError) return error.code;
+
     throw error;
   }
+
   return undefined;
 };
 

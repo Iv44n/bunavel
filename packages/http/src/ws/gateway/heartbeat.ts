@@ -27,13 +27,17 @@ export class ConnectionTimers {
 
   start(): void {
     const { heartbeat, idleTimeout } = this.gw;
+
     if (heartbeat) {
       const t = setInterval(() => this.ping(heartbeat.timeout), heartbeat.interval);
+
       t.unref();
       this.timers.push(t);
     }
+
     if (idleTimeout !== undefined) {
       const t = setInterval(() => this.idleTick(), Math.max(1, idleTimeout / IDLE_TICKS));
+
       t.unref();
       this.timers.push(t);
     }
@@ -41,7 +45,9 @@ export class ConnectionTimers {
 
   stop(): void {
     for (const t of this.timers) clearInterval(t);
+
     for (const t of this.checks) clearTimeout(t);
+
     this.timers.length = 0;
     this.checks.clear();
     this.clients.clear();
@@ -62,27 +68,33 @@ export class ConnectionTimers {
    */
   private ping(timeout: number): void {
     const now = performance.now();
+
     for (const client of this.clients) {
       // A paused socket isn't read, so its pongs would never arrive.
       if (client.isPaused) {
         client._pingSince = undefined;
         continue;
       }
+
       client._pingSince ??= now;
       client.socket.ping();
     }
+
     const check = setTimeout(() => {
       this.checks.delete(check);
       this.reap(timeout);
     }, timeout);
+
     check.unref();
     this.checks.add(check);
   }
 
   private reap(timeout: number): void {
     const now = performance.now();
+
     for (const client of this.clients) {
       const since = client._pingSince;
+
       // A timer may fire a hair early: 1 ms of slack.
       if (since !== undefined && !client.isPaused && now - since >= timeout - 1) {
         // No close handshake with a dead peer: Bun runs close (1006) at once.
@@ -94,6 +106,7 @@ export class ConnectionTimers {
   private idleTick(): void {
     for (const client of this.clients) {
       if (client.isPaused) continue;
+
       // The first tick may come right after a message, so the limit is one tick more than a
       // period's: closed between idleTimeout and 1.25 × idleTimeout after the last message.
       if (++client._idle > IDLE_TICKS) {

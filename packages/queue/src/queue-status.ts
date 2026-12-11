@@ -23,6 +23,7 @@ export class QueueStatus {
     const failed = options.failed ?? 10;
     const all = this.registry.queues();
     const picked = options.queues ? all.filter((q) => options.queues!.includes(q.name)) : all;
+
     return Promise.all(picked.map((q) => summarize(q, failed)));
   }
 
@@ -33,23 +34,30 @@ export class QueueStatus {
         { error: 'Method Not Allowed' },
         { status: 405, headers: { allow: 'GET, HEAD' } },
       );
+
     const url = new URL(req.url);
     const failedParam = url.searchParams.get('failed');
     const failed = failedParam === null ? 10 : Number(failedParam);
+
     if (!Number.isInteger(failed) || failed < 0 || failed > 100)
       return Response.json({ error: 'failed must be an integer from 0 to 100' }, { status: 400 });
+
     const queueParam = url.searchParams.get('queue');
     const names = queueParam
       ?.split(',')
       .map((n) => n.trim())
       .filter(Boolean);
+
     if (names) {
       const known = new Set(this.registry.queues().map((q) => q.name));
       const missing = names.filter((n) => !known.has(n));
+
       if (missing.length > 0)
         return Response.json({ error: `Unknown queue: ${missing.join(', ')}` }, { status: 404 });
     }
+
     const queues = await this.summary({ queues: names, failed });
+
     return Response.json({ queues }, { headers: { 'cache-control': 'no-store' } });
   };
 }
@@ -64,6 +72,7 @@ async function summarize(queue: Queue, failed: number): Promise<QueueSummary> {
     JobState,
     number
   >;
+
   return {
     name: queue.name,
     prefix: queue.opts.prefix ?? 'bull',

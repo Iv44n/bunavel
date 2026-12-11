@@ -45,6 +45,7 @@ export class WebhookVerifier {
 
   onModuleInit(): void {
     const needsInbox = [...this.options.receivers.values()].filter((r) => r.dedupe);
+
     if (needsInbox.length > 0 && !this.inbox)
       throw new WebhooksConfigError(
         `WebhooksModule: receivers ${needsInbox.map((r) => `"${r.name}"`).join(', ')} deduplicate through the outbox inbox table (the database OutboxModule uses, not the webhook store): ` +
@@ -54,10 +55,12 @@ export class WebhookVerifier {
 
   private receiver(name: string): ResolvedReceiver {
     const r = this.options.receivers.get(name);
+
     if (!r)
       throw new WebhooksConfigError(
         `no webhook receiver named "${name}" in WebhooksModule receivers`,
       );
+
     return r;
   }
 
@@ -65,12 +68,15 @@ export class WebhookVerifier {
   async verifyRequest<P = unknown>(name: string, req: Request): Promise<VerifiedWebhook<P>> {
     const receiver = this.receiver(name);
     let body: Uint8Array;
+
     try {
       body = await readRawBody(req, receiver.maxBodySize);
     } catch (error) {
       if (error instanceof WebhookVerificationError) this.report(name, error);
+
       throw error;
     }
+
     return this.verify<P>(name, { headers: req.headers, body });
   }
 
@@ -83,6 +89,7 @@ export class WebhookVerifier {
     request: IncomingWebhookRequest,
   ): Promise<VerifiedWebhook<P>> {
     const receiver = this.receiver(name);
+
     try {
       const verified = await receiver.scheme.verify(request, receiver.keys, {
         tolerance: receiver.tolerance,
@@ -90,24 +97,30 @@ export class WebhookVerifier {
         header: receiver.header,
       });
       let payload: P;
+
       try {
         payload = JSON.parse(fromUtf8(request.body)) as P;
       } catch {
         throw new WebhookVerificationError('invalid-payload', 'the body is not JSON');
       }
+
       const raw =
         receiver.id?.(payload, request) ??
         verified.id ??
         receiver.scheme.idFromPayload?.(payload, request);
+
       if (receiver.dedupe && (typeof raw !== 'string' || raw === ''))
         throw new WebhookVerificationError(
           'missing-id',
           'no id to deduplicate by (set the receiver id option)',
         );
+
       const id = typeof raw === 'string' ? inboxId(raw) : '';
+
       return this.webhook(receiver, request, id, verified.timestamp, payload);
     } catch (error) {
       if (error instanceof WebhookVerificationError) this.report(name, error);
+
       throw error;
     }
   }
@@ -134,13 +147,16 @@ export class WebhookVerifier {
     const warn = (m: string, e?: unknown) => this.options.logger.warn(m, e);
     let recorded = false;
     let held: HeldClaim | undefined;
+
     const needInbox = (): OutboxInbox => {
       if (!inbox)
         throw new WebhooksConfigError(
           'processInTransaction needs OutboxModule from @bunavel/outbox',
         );
+
       return inbox;
     };
+
     return {
       receiver: receiver.name,
       id,
@@ -155,8 +171,11 @@ export class WebhookVerifier {
       ): Promise<InboxResult<T>> {
         if (id === '')
           throw new WebhooksConfigError(`receiver "${receiver.name}" gave no id to record`);
+
         const result = await needInbox().processInTransaction(tx, receiver.consumer, id, work);
+
         recorded = true;
+
         return result;
       },
       async seen(): Promise<boolean> {
@@ -164,8 +183,10 @@ export class WebhookVerifier {
       },
       async claim(): Promise<'claimed' | 'busy' | 'done'> {
         if (!active || !claims) return 'claimed';
+
         const { consumer, claimTimeout } = receiver;
         const found = await claims.claim(consumer, id, claimTimeout);
+
         if (found.state === 'claimed')
           held = new HeldClaim(
             claims,
@@ -176,6 +197,7 @@ export class WebhookVerifier {
             receiver.maxProcessing,
             warn,
           );
+
         return found.state;
       },
       async release(): Promise<void> {
@@ -183,8 +205,10 @@ export class WebhookVerifier {
       },
       async markProcessed(): Promise<void> {
         if (!active) return;
+
         try {
           if (!recorded) await needInbox().record(receiver.consumer, id);
+
           recorded = true;
         } finally {
           await held?.release();

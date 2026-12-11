@@ -44,8 +44,11 @@ export function encodeOutgoing(
   replyTo?: string,
 ): { body: string | Buffer; options: MqttPublishOptions } {
   const { codec } = wire;
+
   if (wire.wire !== 'native')
     return encodeRecord({ ...packet }, 'data', options.userProperties, codec);
+
   const v5 = protocolVersionOf(options, wire) === 5;
+
   return encodeNative(packet, replyTo, codec, options.userProperties, v5);
 }

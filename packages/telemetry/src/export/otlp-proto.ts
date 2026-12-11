@@ -47,13 +47,16 @@ function writeSpan(w: ProtoWriter, s: SpanData): void {
   w.fixed64(8, BigInt(toUnixNano(s.endNs, s.originMs)));
   writeKeyValues(w, 9, keyValues(s.attributes));
   w.uint(10, s.droppedAttributes);
+
   for (const e of s.events)
     w.message(11, (m) => {
       m.fixed64(1, BigInt(toUnixNano(e.timeNs, s.originMs)));
       m.string(2, e.name);
       writeKeyValues(m, 3, keyValues(e.attributes));
     });
+
   w.uint(12, s.droppedEvents);
+
   for (const l of s.links)
     w.message(13, (m) => {
       m.hex(1, l.traceId);
@@ -61,6 +64,7 @@ function writeSpan(w: ProtoWriter, s: SpanData): void {
       m.string(3, l.traceState);
       writeKeyValues(m, 4, keyValues(l.attributes));
     });
+
   w.message(15, (st) => {
     st.string(2, s.status.message);
     st.uint(3, s.status.code);
@@ -71,12 +75,15 @@ function writeSpan(w: ProtoWriter, s: SpanData): void {
 /** The OTLP/HTTP protobuf body for a batch of spans (`ExportTraceServiceRequest`). */
 export function encodeSpansProto(spans: readonly SpanData[], resource: KeyValue[]): Uint8Array {
   const w = new ProtoWriter();
+
   w.message(1, (rs) => {
     writeResource(rs, resource);
     rs.message(2, (ss) => {
       writeScope(ss);
+
       for (const s of spans) ss.message(2, (m) => writeSpan(m, s));
     });
   });
+
   return w.finish();
 }

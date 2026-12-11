@@ -29,6 +29,7 @@ const log: string[] = [];
 class DenyGuard implements CanActivate {
   canActivate(ctx: Context) {
     if (ctx.headers.get('x-allow') !== 'yes') throw new ForbiddenException('nope');
+
     return true;
   }
 }
@@ -38,6 +39,7 @@ class DenyGuard implements CanActivate {
 class Upper implements Interceptor {
   async intercept(_ctx: Context, next: () => Promise<unknown>) {
     const source = (await next()) as AsyncIterable<string>;
+
     return (async function* () {
       for await (const s of source) yield s.toUpperCase();
     })();
@@ -72,6 +74,7 @@ class EventsController {
   async asyncHandler(ctx: Ctx<'/async-handler'>) {
     await Bun.sleep(1);
     ctx.status(201).header('x-extra', '1');
+
     return (async function* () {
       yield 'later';
     })();
@@ -154,6 +157,7 @@ class EventsController {
   @Sse('/head')
   head() {
     log.push('head handler ran');
+
     return ['x'];
   }
 
@@ -164,9 +168,11 @@ class EventsController {
       next: () => new Promise(() => {}),
       return: async () => {
         log.push('closable returned');
+
         return { done: true, value: undefined };
       },
     };
+
     return sse(ctx, { [Symbol.asyncIterator]: () => iterator });
   }
 
@@ -191,7 +197,9 @@ class AppModule implements ConfiguresMiddleware {
     consumer
       .apply(async (_ctx: Context, next: Next) => {
         const res = await next();
+
         res.headers.set('x-mw', 'seen');
+
         return res;
       })
       .forRoutes(EventsController);
@@ -206,14 +214,17 @@ beforeAll(async () => {
   app = await Bunavel.create(AppModule);
   app.onUnhandledError = (error) => unhandled.push(error);
   const server = await listenLocal(app);
+
   base = server.url.href.replace(/\/$/, '');
 });
 afterAll(() => app.close());
 
 async function until(check: () => boolean, ms = 2000) {
   const end = Date.now() + ms;
+
   while (!check()) {
     if (Date.now() > end) throw new Error('timed out waiting');
+
     await Bun.sleep(5);
   }
 }
@@ -226,6 +237,7 @@ const transports = [
 describe.each(transports)('@Sse (%s)', (_, get) => {
   test('frames strings, multi-line data, JSON and full messages', async () => {
     const res = await get('/sse/basic');
+
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('text/event-stream');
     expect(res.headers.get('cache-control')).toBe('no-cache');
@@ -243,8 +255,10 @@ describe.each(transports)('@Sse (%s)', (_, get) => {
 
   test('route schemas validate before streaming; retry is sent first', async () => {
     const res = await get('/sse/count?n=2');
+
     expect(await res.text()).toBe('retry: 2000\n\nid: 1\ndata: 1\n\nid: 2\ndata: 2\n\n');
     const bad = await get('/sse/count?n=9');
+
     expect(bad.status).toBe(400);
     expect(bad.headers.get('content-type')).toStartWith('application/json');
   });
@@ -252,6 +266,7 @@ describe.each(transports)('@Sse (%s)', (_, get) => {
   test('sync iterables and async handlers work; ctx status and headers apply', async () => {
     expect(await (await get('/sse/sync')).text()).toBe(':\n\ndata: a\n\ndata: b\n\n');
     const res = await get('/sse/async-handler');
+
     expect(res.status).toBe(201);
     expect(res.headers.get('x-extra')).toBe('1');
     expect(res.headers.get('content-type')).toBe('text/event-stream');
@@ -260,6 +275,7 @@ describe.each(transports)('@Sse (%s)', (_, get) => {
 
   test('keep-alive comments fill silences', async () => {
     const text = await (await get('/sse/quiet')).text();
+
     expect(text.startsWith(':\n\n: keep-alive\n\n: keep-alive\n\n')).toBe(true);
     expect(text.endsWith('data: finally\n\n')).toBe(true);
   });
@@ -267,10 +283,12 @@ describe.each(transports)('@Sse (%s)', (_, get) => {
   test('guards reject with a normal error response; the source never starts', async () => {
     log.length = 0;
     const res = await get('/sse/guarded');
+
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ statusCode: 403, message: 'nope' });
     expect(log).toEqual([]);
     const ok = await get('/sse/guarded', { headers: { 'x-allow': 'yes' } });
+
     expect(await ok.text()).toBe(':\n\ndata: secret\n\n');
   });
 
@@ -280,10 +298,12 @@ describe.each(transports)('@Sse (%s)', (_, get) => {
 
   test('errors before the stream go through filters; mid-stream errors end it and are reported', async () => {
     const early = await get('/sse/throws-early');
+
     expect(early.status).toBe(403);
 
     unhandled = [];
     const late = await get('/sse/throws-late');
+
     expect(late.status).toBe(200);
     expect(await late.text()).toBe(':\n\ndata: one\n\n');
     expect(unhandled).toHaveLength(1);
@@ -291,17 +311,20 @@ describe.each(transports)('@Sse (%s)', (_, get) => {
 
     unhandled = [];
     const bad = await get('/sse/not-iterable');
+
     expect(bad.status).toBe(500);
     expect((unhandled[0] as Error).message).toContain('async iterable');
   });
 
   test('Last-Event-ID reaches the handler', async () => {
     const res = await get('/sse/resume', { headers: { 'last-event-id': '41' } });
+
     expect(await res.text()).toBe(':\n\nid: 42\ndata: resumed\n\n');
   });
 
   test('sse() streams from a plain route', async () => {
     const res = await get('/sse/helper');
+
     expect(res.headers.get('content-type')).toBe('text/event-stream');
     expect(await res.text()).toBe(':\n\nevent: hi\ndata: from a plain route\n\n');
   });
@@ -312,7 +335,9 @@ describe.each(transports)('@Sse (%s)', (_, get) => {
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
     let seen = '';
+
     while (!seen.includes('data: 2')) seen += decoder.decode((await reader.read()).value);
+
     await reader.cancel();
     await until(() => log.length > 0);
     expect(log[0]).toStartWith('forever closed');
@@ -325,7 +350,9 @@ describe.each(transports)('@Sse (%s)', (_, get) => {
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
     let seen = '';
+
     while (!seen.includes('ready')) seen += decoder.decode((await reader.read()).value);
+
     controller.abort();
     await reader.cancel().catch(() => {});
     await until(() => log.includes('parked closed'));
@@ -340,6 +367,7 @@ describe('sse()', () => {
       timeout: (...args: unknown[]) => calls.push(args),
     } as unknown as Server<unknown>;
     const res = sse({ req, server, _status: 0, _headers: undefined }, ['x']);
+
     expect(calls).toEqual([[req, 0]]);
     expect(res.headers.get('content-type')).toBe('text/event-stream');
   });
@@ -358,6 +386,7 @@ describe('sse()', () => {
     class M {}
     const a = await Bunavel.create(M);
     const server = await listenLocal(a, { idleTimeout: 1 });
+
     try {
       expect(await (await fetch(`${server.url.href}slow`)).text()).toBe(
         ':\n\ndata: still here\n\n',
@@ -374,6 +403,7 @@ describe('sse()', () => {
       _status: 0,
       _headers: undefined,
     };
+
     expect(() => sse(ctx, 'abc' as unknown as Iterable<unknown>)).toThrow('async iterable');
     expect(() => sse(ctx, {} as unknown as Iterable<unknown>)).toThrow('async iterable');
   });
@@ -404,6 +434,7 @@ describe('formatSse()', () => {
           return [];
         }
       }
+
       return C;
     }).toThrow('keepAlive');
     // setTimeout would clamp this to ~1 ms and flood the stream with keep-alives.
@@ -414,6 +445,7 @@ describe('formatSse()', () => {
           return [];
         }
       }
+
       return C;
     }).toThrow('keepAlive');
   });
@@ -423,6 +455,7 @@ describe.each(transports)('@Sse review fixes (%s)', (_, get) => {
   test('HEAD answers headers only, without running the handler', async () => {
     log.length = 0;
     const res = await get('/sse/head', { method: 'HEAD' });
+
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('text/event-stream');
     expect(await res.text()).toBe('');
@@ -432,6 +465,7 @@ describe.each(transports)('@Sse review fixes (%s)', (_, get) => {
   test('HEAD on a plain route returning sse() closes a non-generator source', async () => {
     log.length = 0;
     const res = await get('/sse/closable', { method: 'HEAD' });
+
     expect(res.status).toBe(200);
     await until(() => log.includes('closable returned'));
   });
@@ -454,13 +488,16 @@ describe('SSE memory', () => {
   test('heap stays flat over many events (no per-event reactions on a long-lived promise)', async () => {
     const EVENTS = 60_000;
     const samples: number[] = [];
+
     @Controller()
     class Flood {
       @Sse('/flood', { keepAlive: 60_000 })
       async *flood() {
         const payload = 'y'.repeat(1000);
+
         for (let i = 1; i <= EVENTS; i++) {
           yield payload + i; // a fresh 1 KB string per event
+
           if (i % 20_000 === 0) {
             Bun.gc(true);
             samples.push(process.memoryUsage().heapUsed);
@@ -472,10 +509,13 @@ describe('SSE memory', () => {
     class M {}
     const a = await Bunavel.create(M);
     const server = await listenLocal(a);
+
     try {
       const res = await fetch(`${server.url.href}flood`);
       let bytes = 0;
+
       for await (const chunk of res.body!) bytes += chunk.byteLength;
+
       expect(bytes).toBeGreaterThan(EVENTS * 1000);
       // Retaining every event would add ~40 MB between the first and last sample.
       expect(samples).toHaveLength(3);
@@ -496,6 +536,7 @@ export class SseTypeChecks {
   @Sse('/q', { query: Query })
   q(ctx: Ctx<'/q', { query: typeof Query }>) {
     const n: number = ctx.query.n;
+
     return [n];
   }
 }

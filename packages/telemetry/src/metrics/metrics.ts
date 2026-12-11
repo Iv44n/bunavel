@@ -16,8 +16,7 @@ import {
 
 /** What an observable gauge reports: one value, or one per attribute set. */
 type Callback = () =>
-  | number
-  | Array<{ value: number; attributes?: Record<string, string | number | boolean> }>;
+  number | Array<{ value: number; attributes?: Record<string, string | number | boolean> }>;
 
 /**
  * An app's metric instruments. Injectable (`inject(Metrics)`) when TelemetryModule has
@@ -47,13 +46,18 @@ export class Metrics {
     make: () => T,
   ): T {
     const existing = this.instruments.get(name);
+
     if (existing) {
       if (!(existing instanceof kind))
         throw new Error(`Metric "${name}" already exists as a ${existing.constructor.name}`);
+
       return existing;
     }
+
     const created = make();
+
     this.instruments.set(name, created);
+
     return created;
   }
 
@@ -84,6 +88,7 @@ export class Metrics {
   histogram(name: string, options: HistogramOptions = {}): Histogram {
     const bounds =
       options.boundaries ?? (options.unit === 's' ? SECONDS_BOUNDARIES : DEFAULT_BOUNDARIES);
+
     return this.get(
       name,
       Histogram,
@@ -99,20 +104,27 @@ export class Metrics {
   /** Every instrument's current state, observable gauges and package sources read now. */
   async collect(): Promise<MetricData[]> {
     const out: MetricData[] = [];
+
     for (const i of this.instruments.values()) {
       const data = i.collect();
+
       if (data.points.length > 0) out.push(data);
     }
+
     const now = Bun.nanoseconds();
+
     for (const [name, { options, callback }] of this.observables) {
       let values: ReturnType<Callback>;
+
       try {
         values = callback();
       } catch {
         continue;
       }
+
       const list: unknown[] = Array.isArray(values) ? values : [{ value: values }];
       const points = gaugePoints(list, now);
+
       if (points.length > 0)
         out.push({
           name,
@@ -122,7 +134,9 @@ export class Metrics {
           points,
         });
     }
+
     if (this.sources) out.push(...(await readSources(this.sources.metricSources, now)));
+
     return out;
   }
 }
@@ -130,18 +144,23 @@ export class Metrics {
 /** Package gauges (MetricSource), merged by name; a failing source is skipped. */
 async function readSources(sources: ReadonlySet<MetricSource>, now: number): Promise<MetricData[]> {
   const byName = new Map<string, MetricData>();
+
   for (const source of sources) {
     let points;
+
     try {
       points = await source();
     } catch {
       continue;
     }
+
     for (const p of Array.isArray(points) ? points : []) {
       // A point without a name or a finite number is skipped: one bad source can't break
       // every export and scrape.
       if (!p || typeof p.name !== 'string' || !isFiniteNumber(p.value)) continue;
+
       let m = byName.get(p.name);
+
       if (!m)
         byName.set(
           p.name,
@@ -153,6 +172,7 @@ async function readSources(sources: ReadonlySet<MetricSource>, now: number): Pro
             points: [],
           }),
         );
+
       m.points.push({
         attributes: validAttributes(p.attributes),
         startNs: now,
@@ -161,6 +181,7 @@ async function readSources(sources: ReadonlySet<MetricSource>, now: number): Pro
       });
     }
   }
+
   return [...byName.values()];
 }
 
@@ -174,22 +195,30 @@ const isFiniteNumber = (value: unknown): value is number =>
  */
 function gaugePoints(list: readonly unknown[], now: number): MetricData['points'] {
   const points: MetricData['points'] = [];
+
   for (const entry of list) {
     if (typeof entry !== 'object' || entry === null) continue;
+
     const { value, attributes } = entry as { value?: unknown; attributes?: unknown };
+
     if (!isFiniteNumber(value)) continue;
+
     points.push({ attributes: validAttributes(attributes), startNs: now, timeNs: now, value });
   }
+
   return points;
 }
 
 /** Attributes kept to strings, numbers and booleans (a BigInt as text); the rest left out. */
 function validAttributes(input: unknown): Record<string, string | number | boolean> {
   const out: Record<string, string | number | boolean> = {};
+
   if (typeof input !== 'object' || input === null) return out;
+
   for (const [k, v] of Object.entries(input)) {
     if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = v;
     else if (typeof v === 'bigint') out[k] = v.toString();
   }
+
   return out;
 }

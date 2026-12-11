@@ -21,7 +21,9 @@ const mod: RegisterRequest = {
 
 function edit(src: string, req: RegisterRequest = ctrl): string {
   const result = addToModule(src, req);
+
   if (!result.ok) throw new Error(result.reason);
+
   return result.content;
 }
 
@@ -32,6 +34,7 @@ describe('addToModule', () => {
     const out = edit(
       `${header}\n@Module({ controllers: [AppController] })\nexport class AppModule {}\n`,
     );
+
     expect(out).toContain('@Module({ controllers: [AppController, CatsController] })');
     expect(out).toContain("import { CatsController } from './cats/cats.controller';");
   });
@@ -58,6 +61,7 @@ describe('addToModule', () => {
 })
 export class AppModule {}
 `;
+
     expect(edit(src)).toContain(`  controllers: [
     AppController,
     OtherController,
@@ -74,6 +78,7 @@ export class AppModule {}
 })
 class M {}
 `;
+
     expect(edit(src, svc)).toContain(`  providers: [
     A,
     B,
@@ -83,6 +88,7 @@ class M {}
 
   test('a list closed on the line of its last element', () => {
     const src = `${header}@Module({ providers: [\n  A, B] })\nclass M {}\n`;
+
     expect(edit(src, svc)).toContain('providers: [\n  A, B, CatsService] })');
   });
 
@@ -96,6 +102,7 @@ class M {}
 class M {}
 `;
     const out = edit(src, mod);
+
     expect(out).toContain('    /* billing */ BillingModule, // keep me\n    CatsModule,\n  ],');
     expect(out).toContain('UsersModule, // users');
   });
@@ -108,6 +115,7 @@ class M {}
 })
 class M {}
 `;
+
     expect(edit(src, mod)).toContain('    UsersModule, // the last one\n    CatsModule\n  ],');
   });
 
@@ -121,6 +129,7 @@ class M {}
 class M {}
 `;
     const out = edit(src, mod);
+
     expect(out).toContain("    QueueModule.registerQueue({ name: 'x,y' }),\n    CatsModule,\n  ],");
   });
 
@@ -131,6 +140,7 @@ const t = \`\${'['}\`;
 class M {}
 `;
     const out = edit(src, svc);
+
     expect(out).toContain('providers: [Foo /* ] */, Bar, CatsService]');
   });
 
@@ -147,6 +157,7 @@ class M {}
 })
 export class AppModule {}
 `;
+
     expect(edit(src)).toContain(`  providers: [AppService],
   controllers: [CatsController],
 })`);
@@ -164,6 +175,7 @@ export class AppModule {}
   test('is idempotent: already registered and imported means no change', () => {
     const once = edit(`${header}@Module({ controllers: [AppController] })\nclass M {}\n`);
     const result = addToModule(once, ctrl);
+
     expect(result).toEqual({ ok: true, content: once, changed: false });
   });
 
@@ -175,15 +187,19 @@ class Helper {}
 @Module({ providers: [Helper] })
 export class AppModule {}
 `;
+
     expect(edit(src, svc)).toContain('@Module({ providers: [Helper, CatsService] })');
   });
 
   describe('refuses what it cannot edit safely', () => {
     const refuse = (src: string, req = ctrl) => {
       const result = addToModule(src, req);
+
       expect(result.ok).toBe(false);
+
       return result.ok ? '' : result.reason;
     };
+
     test('array held in a variable', () => {
       expect(
         refuse(`${header}const controllers = [A];\n@Module({ controllers })\nclass M {}\n`),
@@ -226,6 +242,7 @@ describe('addImport', () => {
 
   test('adds after the last import, matching quotes and semicolons', () => {
     const src = 'import { a } from "a"\nimport b from "b"\n\nconst x = 1;\n';
+
     expect(addImport(src, 'C', './c')).toBe(
       'import { a } from "a"\nimport b from "b"\nimport { C } from "./c"\n\nconst x = 1;\n',
     );
@@ -237,6 +254,7 @@ describe('addImport', () => {
   });
   test('handles multi-line imports and files without imports', () => {
     const src = "import {\n  A,\n  B,\n} from './ab';\n\nfoo();\n";
+
     expect(addImport(src, 'C', './c')).toBe(
       "import {\n  A,\n  B,\n} from './ab';\nimport { C } from './c';\n\nfoo();\n",
     );
@@ -244,6 +262,7 @@ describe('addImport', () => {
   });
   test('skips names already imported; ignores dynamic import()', () => {
     const src = "import { C } from './elsewhere';\nconst m = import('./lazy');\n";
+
     expect(addImport(src, 'C', './c')).toBe(src);
   });
 });

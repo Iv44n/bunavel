@@ -19,5 +19,6 @@ export function cancelsOnDisconnect(
   appDefault: boolean | undefined,
 ): boolean {
   const own = metadata.get(CANCEL_ON_DISCONNECT);
+
   return typeof own === 'boolean' ? own : appDefault === true;
 }

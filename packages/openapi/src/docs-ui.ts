@@ -6,9 +6,11 @@ import { scriptValue } from './utils/script-value.util';
 /** The docs page HTML for a document served at `specUrl`. */
 export function docsHtml(specUrl: string, options: DocsUiOptions & { title: string }): string {
   const title = escapeHtml(options.title);
+
   if (options.ui === 'swagger-ui') {
     const css = escapeHtml(options.cssUrl ?? `${SWAGGER_UI}/swagger-ui.css`);
     const js = escapeHtml(options.scriptUrl ?? `${SWAGGER_UI}/swagger-ui-bundle.js`);
+
     return `<!doctype html>
 <html lang="en">
 <head>
@@ -27,7 +29,9 @@ window.ui = SwaggerUIBundle({ url: ${scriptValue(specUrl)}, dom_id: '#swagger-ui
 </html>
 `;
   }
+
   const js = escapeHtml(options.scriptUrl ?? SCALAR);
+
   return `<!doctype html>
 <html lang="en">
 <head>

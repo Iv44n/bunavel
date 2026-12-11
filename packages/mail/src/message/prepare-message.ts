@@ -9,13 +9,16 @@ import { checkMessage } from './check-message';
 async function prepareAttachment(a: Attachment): Promise<PreparedAttachment> {
   const c = a.content;
   let content: Uint8Array;
+
   if (typeof c === 'string')
     content = a.encoding === 'base64' ? Buffer.from(c, 'base64') : new TextEncoder().encode(c);
   else if (c instanceof Uint8Array) content = c;
   else if (c instanceof ArrayBuffer) content = new Uint8Array(c);
   else content = await c.bytes();
+
   const blobType = c instanceof Blob && c.type ? c.type : undefined;
   const contentType = a.contentType ?? blobType ?? 'application/octet-stream';
+
   return {
     filename: a.filename ?? blobName(c)!,
     content,
@@ -37,12 +40,16 @@ export async function prepareMessage(
   const checked = checkMessage(message, defaultFrom);
   let html = message.html;
   let text = message.text;
+
   if (message.react !== undefined) {
     const rendered = await renderReact(message.react, render);
+
     html = rendered.html;
     text ??= rendered.text;
   }
+
   const attachments = await Promise.all((message.attachments ?? []).map(prepareAttachment));
+
   return {
     from: checked.from!,
     to: checked.to,

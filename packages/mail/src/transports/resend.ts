@@ -42,6 +42,7 @@ const UNKNOWN_409 = new Set(['concurrent_idempotent_requests', 'invalid_idempote
 export function resend(options: ResendOptions): MailTransport {
   if (typeof options?.apiKey !== 'string' || options.apiKey === '')
     throw new Error('resend(): apiKey is required');
+
   const name = options.name ?? 'resend';
   const baseUrl = (options.baseUrl ?? 'https://api.resend.com').replace(/\/+$/, '');
   const doFetch = options.fetch ?? fetch;
@@ -52,12 +53,19 @@ export function resend(options: ResendOptions): MailTransport {
       to: m.to.map(formatAddress),
       subject: m.subject,
     };
+
     if (m.cc.length) body.cc = m.cc.map(formatAddress);
+
     if (m.bcc.length) body.bcc = m.bcc.map(formatAddress);
+
     if (m.replyTo.length) body.reply_to = m.replyTo.map(formatAddress);
+
     if (m.html !== undefined) body.html = m.html;
+
     if (m.text !== undefined) body.text = m.text;
+
     if (Object.keys(m.headers).length) body.headers = m.headers;
+
     if (m.attachments.length)
       body.attachments = m.attachments.map((a) => ({
         filename: a.filename,
@@ -65,8 +73,11 @@ export function resend(options: ResendOptions): MailTransport {
         content_type: a.contentType,
         ...(a.contentId === undefined ? {} : { content_id: a.contentId }),
       }));
+
     const tags = Object.entries(m.tags);
+
     if (tags.length) body.tags = tags.map(([tag, value]) => ({ name: tag, value }));
+
     return { ...body, ...providerOptions(m, name) };
   };
 
@@ -84,7 +95,9 @@ export function resend(options: ResendOptions): MailTransport {
       signal: ctx.signal,
     });
     const data = await readBody(res);
+
     if (!res.ok) throw toError(res, data);
+
     return data;
   };
 
@@ -95,11 +108,15 @@ export function resend(options: ResendOptions): MailTransport {
     const providerMessage = typeof err.message === 'string' ? err.message : undefined;
     let retryable: boolean | undefined;
     let delivery: 'unknown' | undefined;
+
     if (res.status === 429 && code && QUOTA.has(code)) retryable = false;
+
     if (res.status === 409) {
       retryable = code !== undefined && RETRYABLE_409.has(code);
+
       if (code !== undefined && UNKNOWN_409.has(code)) delivery = 'unknown';
     }
+
     return httpError(name, res, data, { code, providerMessage, retryable, delivery });
   };
 
@@ -112,15 +129,20 @@ export function resend(options: ResendOptions): MailTransport {
     batchLimit: 100,
     validate(m) {
       const issues: string[] = [];
+
       if (m.to.length > MAX_TO) issues.push(`${name}: at most ${MAX_TO} \`to\` recipients`);
+
       for (const [tag, value] of Object.entries(m.tags))
         if (!TAG.test(tag) || !TAG.test(value))
           issues.push(
             `${name}: tag ${JSON.stringify(tag)}: names and values may only contain ASCII letters, digits, _ and - (max 256)`,
           );
+
       const size = m.attachments.reduce((n, a) => n + Math.ceil(a.content.byteLength / 3) * 4, 0);
+
       if (size > MAX_ATTACHMENTS_BYTES)
         issues.push(`${name}: attachments exceed 40 MB (after base64 encoding)`);
+
       return issues;
     },
     // "The attachments field isn't supported yet" on /emails/batch, nor scheduling.
@@ -128,15 +150,17 @@ export function resend(options: ResendOptions): MailTransport {
       m.attachments.length === 0 && providerOptions(m, name).scheduled_at === undefined,
     async send(message, ctx): Promise<TransportResult> {
       const data = (await post('/emails', payload(message), ctx)) as { id?: unknown } | undefined;
+
       return { id: typeof data?.id === 'string' ? data.id : undefined, response: data };
     },
     async sendBatch(messages, ctx) {
       const data = (await post('/emails/batch', messages.map(payload), ctx)) as
-        | { data?: Array<{ id?: unknown }> }
-        | undefined;
+        { data?: Array<{ id?: unknown }> } | undefined;
       const ids = data?.data ?? [];
+
       return messages.map((_, i) => {
         const id = ids[i]?.id;
+
         return { id: typeof id === 'string' ? id : undefined, response: ids[i] };
       });
     },

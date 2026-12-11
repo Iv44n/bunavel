@@ -11,8 +11,12 @@ export function content(
   examples: MediaTypeObject['examples'],
 ): Record<string, MediaTypeObject> {
   const media: MediaTypeObject = {};
+
   if (schema) media.schema = isArray ? { type: 'array', items: schema } : schema;
+
   if (example !== undefined) media.example = example;
+
   if (examples) media.examples = examples;
+
   return Object.fromEntries(contentTypes(types).map((t) => [t, { ...media }]));
 }

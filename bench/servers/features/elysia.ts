@@ -18,12 +18,14 @@ import {
 const app = new Elysia({
   ...(needs('signed') && { cookie: { secrets: SECRET, sign: ['sid', 'seen'] } }),
 });
+
 app.get('/health', () => 'ok');
 
 // Plugins first: Elysia hooks apply to the routes registered after them.
 if (needs('tracing', 'all')) {
   const { opentelemetry } = await import('@elysiajs/opentelemetry');
   const { BatchSpanProcessor } = await import('@opentelemetry/sdk-trace-base');
+
   app.use(
     opentelemetry({
       serviceName: 'bench',
@@ -31,17 +33,23 @@ if (needs('tracing', 'all')) {
     }),
   );
 }
+
 if (needs('logger', 'all')) {
   const { logger } = await import('@bogeychan/elysia-logger');
   const pino = (await import('pino')).default;
+
   app.use(logger({ stream: pino.destination(pinoDevNull) }));
 }
+
 if (needs('cors', 'all')) {
   const { cors } = await import('@elysiajs/cors');
+
   app.use(cors({ origin: [ORIGIN], credentials: true }));
 }
+
 if (needs('helmet', 'all')) {
   const { helmet } = await import('elysia-helmet');
+
   app.use(helmet());
 }
 
@@ -51,16 +59,19 @@ const routes = new Elysia({ prefix: GROUP === 'prefix' ? '/api' : '' })
   .get('/cors', () => ({ ok: true }))
   .post('/cors', () => ({ ok: true }))
   .get('/debug/spans', () => String(exported.spans));
+
 app.use(routes);
 
 if (needs('signed'))
   app
     .get('/signed/issue', ({ cookie: { sid } }) => {
       sid!.set({ value: 'abc123', path: '/', httpOnly: true, sameSite: 'lax' });
+
       return {};
     })
     .get('/signed', ({ cookie: { sid, seen } }) => {
       seen!.set({ value: '1', path: '/', httpOnly: true, sameSite: 'lax' });
+
       return { sid: sid!.value ?? null };
     });
 
@@ -74,6 +85,7 @@ if (needs('upload'))
     '/upload',
     ({ body, set }) => {
       set.status = 201;
+
       return { name: body.name, size: body.file.size };
     },
     { body: t.Object({ name: t.String(), file: t.File() }) },

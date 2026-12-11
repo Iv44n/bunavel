@@ -8,6 +8,7 @@ import { Bunavel, Module } from 'bunavel';
 import { Logger, LoggerModule } from 'bunavel/logger';
 
 const dir = mkdtempSync(join(tmpdir(), 'bunavel-logger-'));
+
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('batching', () => {
@@ -18,6 +19,7 @@ describe('batching', () => {
       buffer: { flushInterval: 20, size: 10_000 },
       destination: { write: (c: string) => void writes.push(c) },
     });
+
     logger.info('a');
     logger.info('b');
     expect(writes).toHaveLength(0);
@@ -40,19 +42,25 @@ describe('a slow destination', () => {
       destination: {
         write: (c: string) => {
           writes.push(c);
+
           return slow ? new Promise<number>((r) => (release = () => r(c.length))) : c.length;
         },
       },
     });
+
     logger.info('first'); // pending from here on
+
     for (let i = 0; i < 200; i++) logger.info(`line ${i}`, { pad: 'p'.repeat(50) });
+
     expect(writes).toHaveLength(1);
     const dropped = logger.stats.dropped;
+
     expect(dropped).toBeGreaterThan(150);
     slow = false;
     release();
     await logger.flush();
     const text = writes.join('');
+
     expect(text).toContain(
       `"msg":"logger dropped ${dropped} line(s): the destination was too slow or failed"`,
     );
@@ -68,6 +76,7 @@ describe('a slow destination', () => {
         },
       },
     });
+
     expect(() => logger.error('boom')).not.toThrow();
     await logger.flush();
     expect(logger.stats.dropped).toBe(1);
@@ -77,6 +86,7 @@ describe('a slow destination', () => {
 describe('files', () => {
   test('{ path } appends; the app closing flushes everything', async () => {
     const path = join(dir, 'app.log');
+
     @Module({
       imports: [
         LoggerModule.forRoot({
@@ -89,9 +99,12 @@ describe('files', () => {
     class AppModule {}
     const app = await Bunavel.create(AppModule);
     const logger = app.get(Logger);
+
     for (let i = 0; i < 1000; i++) logger.info(`line ${i}`);
+
     await app.close();
     const lines = readFileSync(path, 'utf8').trim().split('\n');
+
     expect(lines).toHaveLength(1000);
     expect(JSON.parse(lines[999]!).msg).toBe('line 999');
   });
@@ -105,11 +118,15 @@ describe('process exit', () => {
 
   async function run(body: string) {
     const file = join(import.meta.dir, `.exit-${Bun.randomUUIDv7()}.ts`);
+
     await Bun.write(file, script(body));
+
     try {
       const proc = Bun.spawn(['bun', file], { stdout: 'pipe', stderr: 'pipe' });
       const out = await new Response(proc.stdout).text();
+
       await proc.exited;
+
       return out.trim().split('\n').filter(Boolean);
     } finally {
       rmSync(file, { force: true });
@@ -118,11 +135,13 @@ describe('process exit', () => {
 
   test('process.exit() writes what was buffered', async () => {
     const lines = await run(`for (let i = 0; i < 500; i++) logger.info('l' + i); process.exit(0);`);
+
     expect(lines).toHaveLength(500);
   });
 
   test('fatal() flushes synchronously before a crash', async () => {
     const lines = await run(`logger.info('before'); logger.fatal('dying'); process.abort();`);
+
     expect(lines.map((l) => JSON.parse(l).msg)).toEqual(['before', 'dying']);
   });
 });

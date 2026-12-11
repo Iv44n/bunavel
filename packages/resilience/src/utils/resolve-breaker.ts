@@ -15,23 +15,30 @@ export function resolveBreaker(
 ): ResolvedBreaker {
   checkObject(input, what);
   const threshold = input.failureRateThreshold ?? defaults.failureRateThreshold ?? 50;
+
   if (typeof threshold !== 'number' || !(threshold > 0 && threshold <= 100))
     throw new RangeError(`${what}.failureRateThreshold must be in (0, 100], got ${threshold}`);
+
   const w = input.slidingWindow ?? defaults.slidingWindow ?? { type: 'count', size: 20 };
   let window: BreakerConfig['window'];
+
   if (w.type === 'count')
     window = { type: 'count', size: intOption(w.size, 20, 1, `${what}.slidingWindow.size`) };
   else if (w.type === 'time') {
     const sizeMs = toMs(w.size, `${what}.slidingWindow.size`);
+
     if (sizeMs <= 0) throw new RangeError(`${what}.slidingWindow.size must be > 0`);
+
     window = { type: 'time', sizeMs };
   } else throw new TypeError(`${what}.slidingWindow.type must be 'count' or 'time'`);
+
   const minimumCalls = intOption(
     input.minimumCalls ?? defaults.minimumCalls,
     10,
     1,
     `${what}.minimumCalls`,
   );
+
   // A count window holds at most `size` calls: with fewer than minimumCalls it could never open.
   if (
     window.type === 'count' &&
@@ -43,6 +50,7 @@ export function resolveBreaker(
         'so the breaker could never open; make slidingWindow.size >= minimumCalls',
     );
   }
+
   return {
     name: input.name ?? name,
     config: {

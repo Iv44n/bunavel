@@ -64,6 +64,7 @@ export class ApplicationContext {
    */
   init(): Promise<void> {
     if (this.closing) return Promise.reject(new Error('Application is closing'));
+
     // A failed init is not cached, so it can be retried (hooks that already succeeded don't run again).
     return (this.initializing ??= this.runInit().catch((error: unknown) => {
       this.initializing = undefined;
@@ -79,21 +80,25 @@ export class ApplicationContext {
 
   enableShutdownHooks(signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT']): this {
     let first: number | undefined;
+
     for (const s of signals) {
       process.on(s, () => {
         const now = Date.now();
+
         // A repeat within the window (the terminal's Ctrl-C plus a forwarded one) waits for the
         // same shutdown: close() is idempotent. A later one means the user gave up waiting.
         if (first !== undefined && now - first > REPEAT_SIGNAL_WINDOW_MS) {
           console.error('[bunavel] forced exit: shutdown still running');
           process.exit(128 + (constants.signals[s] ?? 0));
         }
+
         first ??= now;
         this.close(s)
           .catch((error: unknown) => console.error('[bunavel] Error during shutdown:', error))
           .finally(() => process.exit(0));
       });
     }
+
     return this;
   }
 
@@ -109,12 +114,15 @@ export class ApplicationContext {
       concurrent: true,
     });
     const ms = this.beforeShutdownTimeout;
+
     // setTimeout clamps delays above 2^31-1 ms (and Infinity) to ~1 ms: those mean no limit.
     if (!(Number.isFinite(ms) && ms >= 0 && ms <= 2 ** 31 - 1)) return hooks;
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(true), ms);
     });
+
     try {
       if (await Promise.race([hooks.then(() => false), timedOut]))
         console.error(
@@ -144,7 +152,9 @@ export class ApplicationContext {
       isolate: true,
     });
     const stopping = this.host.stop(this.shutdownTimeout);
+
     if (stopping) await stopping;
+
     await this.container.runHook('onApplicationShutdown', signal, { reverse: true, isolate: true });
     // Last, after every app hook: what they log is still written (the logger closes here).
     await runAfterShutdown(this.container, signal);

@@ -66,9 +66,11 @@ export class Lock implements LockContext {
    */
   release(): Promise<boolean> {
     if (this.#state !== 'held') return Promise.resolve(false);
+
     this.#state = 'released';
     this.#stop();
     this.#host.forget(this);
+
     return this.#host.call('release', this.key, () =>
       this.#host.store.release(this.key, this.owner),
     );
@@ -81,7 +83,9 @@ export class Lock implements LockContext {
   /** @internal Shutdown: abort the signal (work must stop), then release. */
   async releaseForShutdown(): Promise<void> {
     if (this.#state !== 'held') return;
+
     this.abortSignal('shutdown');
+
     try {
       await this.release();
     } catch (e) {
@@ -96,6 +100,7 @@ export class Lock implements LockContext {
    */
   abortSignal(cause: 'shutdown' | 'error'): void {
     if (this.#state !== 'held' || this.signal.aborted) return;
+
     this.#controller.abort(new LockLostError(this.key, this.fencingToken, cause));
   }
 
@@ -107,11 +112,14 @@ export class Lock implements LockContext {
 
   #lose(cause: LockLossCause): void {
     if (this.#state !== 'held') return;
+
     this.#state = 'lost';
     this.#stop();
     const error = new LockLostError(this.key, this.fencingToken, cause);
+
     this.#host.forget(this, error);
     this.#controller.abort(error);
+
     // On a deadline the store may still hold the lease (a slow renewal that did land, or
     // one still in flight): free it, so the next holder needn't wait out the ttl. The
     // release is owner-checked, so it can't touch someone else's lease.
@@ -140,8 +148,10 @@ export class Lock implements LockContext {
 
   async #renew(): Promise<void> {
     if (this.#state !== 'held') return;
+
     const sentAt = performance.now();
     let renewed: boolean | undefined;
+
     try {
       renewed = await this.#host.call('renew', this.key, () =>
         this.#host.store.renew(this.key, this.owner, this.#ttl),
@@ -150,13 +160,18 @@ export class Lock implements LockContext {
       // Retried at the next beat; the deadline aborts the signal if none gets through.
       this.#host.logger.warn(`renewing "${this.key}" failed; retrying`, error);
     }
+
     if (this.#state !== 'held') {
       // A renewal that landed after we gave the lock up (deadline): hand it back.
       if (renewed === true && this.#state === 'lost') this.#releaseQuietly();
+
       return;
     }
+
     if (renewed === false) return this.#lose('renewal');
+
     if (renewed === true) this.#armDeadline(sentAt);
+
     this.#scheduleBeat(this.#ttl / 3 - (performance.now() - sentAt));
   }
 }

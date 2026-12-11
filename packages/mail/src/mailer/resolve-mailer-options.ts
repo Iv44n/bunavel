@@ -18,36 +18,50 @@ export interface Resolved {
 export function resolveMailerOptions(options: MailerOptions, where = 'Mailer'): Resolved {
   if (typeof options !== 'object' || options === null)
     throw new TypeError(`${where}: options are required`);
+
   if (options.transport && options.transports)
     throw new TypeError(`${where}: give either \`transport\` or \`transports\`, not both`);
+
   const transports = options.transports ?? (options.transport ? [options.transport] : []);
+
   if (!Array.isArray(transports) || transports.length === 0)
     throw new TypeError(
       `${where}: a transport is required, e.g. { transport: resend({ apiKey }) } or { transport: logTransport() } in development`,
     );
+
   const names = new Set<string>();
+
   transports.forEach((t: MailTransport, i: number) => {
     if (typeof t !== 'object' || t === null || typeof t.send !== 'function')
       throw new TypeError(`${where}: transports[${i}] is not a transport (no send())`);
+
     if (typeof t.name !== 'string' || t.name === '')
       throw new TypeError(`${where}: transports[${i}] needs a name`);
+
     if (names.has(t.name))
       throw new TypeError(
         `${where}: two transports are named "${t.name}"; give one another name ({ name })`,
       );
+
     names.add(t.name);
   });
   let from: Address | undefined;
+
   if (options.from !== undefined) {
     const parsed = parseAddress(options.from, 'from');
+
     if ('issue' in parsed) throw new TypeError(`${where}: ${parsed.issue}`);
+
     from = parsed;
   }
+
   const r: RetryOptions =
     typeof options.retries === 'number' ? { retries: options.retries } : (options.retries ?? {});
   const retries = r.retries ?? 2;
+
   if (!Number.isInteger(retries) || retries < 0)
     throw new TypeError(`${where}: retries must be an integer >= 0, got ${String(retries)}`);
+
   return {
     from,
     transports: [...transports],

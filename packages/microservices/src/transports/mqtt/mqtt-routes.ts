@@ -34,6 +34,7 @@ export class MqttRoutes {
     this.exact = new Set(routes);
     routes.forEach((route, i) => this.ids.set(route, i + 1));
     const topics = routes.map(stripShared);
+
     this.overlap = new Set(topics).size < topics.length || topics.some((t) => /[+#]/.test(t));
   }
 
@@ -54,12 +55,16 @@ export class MqttRoutes {
   routeOf(topic: string, request: boolean): string {
     const own = topic.startsWith('{') ? routeFromWire(topic) : topic;
     const candidates = this.exact.has(own) ? [own] : [];
+
     for (const route of this.routes)
       if (route !== own && matchTopic(stripShared(route), topic)) candidates.push(route);
+
     if (request) {
       const answering = candidates.find((r) => this.dispatcher.hasMessageHandler?.(r) ?? true);
+
       if (answering) return answering;
     }
+
     return candidates[0] ?? topic;
   }
 
@@ -67,28 +72,43 @@ export class MqttRoutes {
   isChosenCopy(packet: MqttPacket, route: string, id: unknown): boolean {
     const raw = packet.properties?.subscriptionIdentifier;
     const want = this.ids.get(route);
+
     if (raw !== undefined && want !== undefined) {
       const ids = Array.isArray(raw) ? raw : [raw];
+
       if (matchTopic(stripShared(route), packet.topic)) return ids.includes(want);
+
       // The route's own filter doesn't match the topic as written (an object pattern's JSON
       // written another way): no copy carries its identifier, so the copy of the first route
       // whose filter matches is handled instead.
       const first = this.routes.find((r) => matchTopic(stripShared(r), packet.topic));
+
       return first !== undefined && ids.includes(this.ids.get(first)!);
     }
+
     if (id === undefined || !this.overlap) return true;
+
     // Copies only come for a topic more than one of the subscriptions matches.
     let matching = 0;
+
     for (const r of this.routes) if (matchTopic(stripShared(r), packet.topic)) matching++;
+
     if (matching < 2) return true;
+
     const now = Date.now();
+
     for (const [key, at] of this.seen) {
       if (now - at < COPY_WINDOW && this.seen.size < SEEN_IDS) break;
+
       this.seen.delete(key);
     }
+
     const key = `${packet.dup ? 'd' : 'f'}\u0000${packet.topic}\u0000${typeof id}:${String(id)}`;
+
     if (this.seen.has(key)) return false;
+
     this.seen.set(key, now);
+
     return true;
   }
 

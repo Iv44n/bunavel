@@ -32,9 +32,7 @@ export type SagaOutput = ICommand | null | undefined;
 
 /** A saga returns an async iterable (or an iterable, or a subscribable) of commands. */
 export type SagaResult =
-  | AsyncIterable<SagaOutput>
-  | Iterable<SagaOutput>
-  | Subscribable<SagaOutput>;
+  AsyncIterable<SagaOutput> | Iterable<SagaOutput> | Subscribable<SagaOutput>;
 
 /** A `@Saga()` method or property: events in, commands out. */
 export type SagaFn = (events: EventStream<IEvent>) => SagaResult;

@@ -25,6 +25,7 @@ export class Resubscriptions {
   /** A SUBSCRIBE goes out: the clock now, to pass to settled(). */
   started(): number {
     this.waiting++;
+
     return this.clock;
   }
 
@@ -42,8 +43,10 @@ export class Resubscriptions {
 
   remove(topics: readonly string[]): void {
     this.clock++;
+
     for (const topic of topics) {
       this.topics.delete(topic);
+
       if (this.waiting > 0) this.removedAt.set(topic, this.clock);
     }
   }
@@ -56,11 +59,14 @@ export class Resubscriptions {
   /** The SUBSCRIBEs to send, none waited on. */
   ops(): Op[] {
     const groups = new Map<MqttProperties | undefined, SubscriptionFields[]>();
+
     for (const { sub, properties } of this.topics.values()) {
       const group = groups.get(properties);
+
       if (group) group.push(sub);
       else groups.set(properties, [sub]);
     }
+
     return [...groups].map(([properties, subs]) => ({
       kind: 'subscribe' as const,
       subs,

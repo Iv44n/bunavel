@@ -78,8 +78,10 @@ export class Logger {
    */
   child(bindings: string | Record<string, unknown>): Logger {
     if (typeof bindings === 'string') return loggerOf(this.core, bindings, this.bindings);
+
     const { context, ...rest } = bindings;
     const merged = Object.keys(rest).length ? { ...this.bindings, ...rest } : this.bindings;
+
     return loggerOf(this.core, typeof context === 'string' ? context : this.context, merged);
   }
 
@@ -89,10 +91,13 @@ export class Logger {
    */
   assign(fields: Record<string, unknown>): boolean {
     const call = currentObservedCall();
+
     if (!call) return false;
+
     // Up to the request's (or message's, job's) root call: the fields show on every line of
     // it from now on, its access line included, not only inside the nested call (a span).
     for (let c: typeof call | undefined = call; c; c = c.parent) c.assign(fields);
+
     return true;
   }
 
@@ -109,6 +114,7 @@ export class Logger {
   /** @internal Writes already-parsed parts (framework loggers, access logs). */
   write(levelValue: number, parts: LogParts, call?: Parameters<LoggerCore['emit']>[4]): void {
     if (this.core.levelValue > levelValue) return;
+
     try {
       this.core.emit(levelValue, parts, this.context, this.fields(), call);
     } catch (error) {
@@ -139,8 +145,10 @@ export class Logger {
  */
 function method(logger: Logger, levelValue: number): LogFn {
   const core = logger.core;
+
   return function () {
     if (core.levelValue > levelValue) return;
+
     try {
       core.emit(
         levelValue,

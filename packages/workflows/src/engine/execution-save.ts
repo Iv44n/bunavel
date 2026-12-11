@@ -41,13 +41,19 @@ export async function saveExecution(
     waitsRows: s.waitsRows,
   };
   const saved = await store.save(s.token, r, outcome, now);
+
   if (saved) s.released = true;
+
   if (!saved) {
     events.emit({ type: 'lease-lost', id: r.id, workflow: r.name });
+
     return false;
   }
+
   if (def.concurrency) host.notify();
+
   if (!final) return true;
+
   // Children first: a listener of the final event may retry() the instance right away.
   await host
     .closeChildren(r.id)
@@ -55,6 +61,7 @@ export async function saveExecution(
       host.options.logger.warn(`applying parentClose to children of "${r.id}" failed`, e),
     );
   reportFinal(host, r, o.status, outcome.error ?? undefined, now);
+
   return true;
 }
 
@@ -67,6 +74,7 @@ function reportFinal(
 ): void {
   const { events } = host;
   const base = { id: r.id, workflow: r.name };
+
   if (status === 'completed')
     events.emit({ type: 'workflow.completed', ...base, durationMs: now - r.createdAt });
   else if (status === 'cancelled')
@@ -74,7 +82,9 @@ function reportFinal(
   else if (status === 'compensation_failed' && error)
     events.emit({ type: 'workflow.compensation-failed', ...base, error });
   else if (error) events.emit({ type: 'workflow.failed', ...base, error });
+
   if (r.parentId !== undefined) host.notify();
+
   host.finished(r.id);
 }
 
@@ -90,6 +100,7 @@ export async function releaseExecution(
 ): Promise<void> {
   const now = host.clock.now();
   const released = await host.store.release(s.token, s.id, at, now);
+
   if (released && def.concurrency) {
     await host.store.exec((sql) => freeGroup(sql, host.store, s.record, now));
     host.notify();

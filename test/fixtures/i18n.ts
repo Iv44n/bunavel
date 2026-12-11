@@ -34,6 +34,7 @@ export const enGB = { colour: 'colour' };
 /** Captures warnings instead of printing them. */
 export function warnings(): { logger: { warn(m: string): void }; seen: string[] } {
   const seen: string[] = [];
+
   return { logger: { warn: (m: string) => seen.push(m) }, seen };
 }
 
@@ -53,7 +54,9 @@ export async function i18nContext(options: Partial<I18nModuleOptions> = {}) {
   })
   class Root {}
   const app = await Bunavel.createApplicationContext(Root);
+
   opened.push(app);
+
   return { app, i18n: app.get(I18nService) };
 }
 

@@ -26,8 +26,10 @@ import { SqlModule } from 'bunavel/sql';
 
 const PG_URL = process.env.TEST_PG_URL;
 const REDIS_URL = process.env.TEST_REDIS_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !PG_URL)
   throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
+
 if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
   throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -36,12 +38,14 @@ const quiet = { debug() {}, warn() {}, error() {} };
 const run = Bun.randomUUIDv7().replaceAll('-', '').slice(-12);
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
 
 describe('lockStoreContract: memory store', () => {
   const store = memoryLockStore();
+
   for (const c of lockStoreContract(() => store)) test(c.name, c.run);
 });
 
@@ -54,13 +58,16 @@ describe('lockStoreContract itself', () => {
     };
     const cases = lockStoreContract(() => broken);
     const held = cases.find((c) => c.name.startsWith('refuses a held key'))!;
+
     await expect(held.run()).rejects.toThrow(/granted to another owner/);
     const race = cases.find((c) => c.name.includes('concurrent acquirers on a free key'))!;
+
     await expect(race.run()).rejects.toThrow(/16 of 16 concurrent acquirers won/);
   });
 
   test('concurrent: false leaves out the race cases', () => {
     const cases = lockStoreContract(() => memoryLockStore(), { concurrent: false });
+
     expect(cases.some((c) => c.name.includes('concurrent'))).toBe(false);
     expect(() => lockStoreContract(() => memoryLockStore(), { callers: 1 })).toThrow(RangeError);
   });
@@ -84,13 +91,16 @@ function crossInstanceSuite(
       })
       class AppModule {}
       const app = await Bunavel.create(AppModule);
+
       apps.push(app);
       await app.init();
+
       return app;
     }
 
     test('@Interval + @OnOneInstance + @WithoutOverlapping: ticks run on one instance, never overlapping', async () => {
       const key = `${name}:tick:${run}`;
+
       class Ticker {
         runs = 0;
         active = 0;
@@ -101,6 +111,7 @@ function crossInstanceSuite(
         @WithoutOverlapping({ context: true })
         async tick(lock?: LockContext) {
           if (this.active++ > 0) this.overlap = true;
+
           this.runs++;
           this.tokens.add(lock!.fencingToken);
           await sleep(5);
@@ -109,18 +120,22 @@ function crossInstanceSuite(
       }
       const a = await boot([Ticker]);
       const b = await boot([Ticker]);
+
       await sleep(300);
       const ra = a.get(Ticker).runs;
       const rb = b.get(Ticker).runs;
+
       expect(ra + rb).toBeGreaterThanOrEqual(3);
       expect(Math.min(ra, rb)).toBe(0);
       const owner = ra > 0 ? a : b;
+
       expect(owner.get(Ticker).overlap).toBe(false);
       // A run lock per tick: each run has a new, greater token.
       expect(owner.get(Ticker).tokens.size).toBe(owner.get(Ticker).runs);
 
       // Close the owner: the other instance takes over on its next tick.
       const other = owner === a ? b : a;
+
       apps.splice(apps.indexOf(owner), 1);
       await owner.close();
       await sleep(150);
@@ -130,6 +145,7 @@ function crossInstanceSuite(
     test('@LeaderElection: one leader, handover when it closes', async () => {
       const key = `${name}:leader:${run}`;
       const events: string[] = [];
+
       const make = (who: string) => {
         @LeaderElection(key, { ttl: 300 })
         class Leader {
@@ -140,11 +156,15 @@ function crossInstanceSuite(
             events.push(`${who}:lost:${reason}`);
           }
         }
+
         return Leader;
       };
+
       const a = await boot([make('a')]);
+
       await sleep(50);
       const b = await boot([make('b')]);
+
       await sleep(100);
       expect(events).toHaveLength(1);
       expect(events[0]).toStartWith('a:acquired:');
@@ -163,6 +183,7 @@ crossInstanceSuite(
   'memory',
   (() => {
     const shared = memoryLockStore();
+
     return () => shared;
   })(),
 );
@@ -170,6 +191,7 @@ crossInstanceSuite(
 describe.skipIf(!PG_URL)('Postgres store (TEST_PG_URL)', () => {
   const table = `locks_test_${run}`;
   let sql: SQL;
+
   beforeAll(() => {
     sql = new SQL(PG_URL!, { max: 20 });
   });
@@ -189,10 +211,12 @@ describe.skipIf(!PG_URL)('Postgres store (TEST_PG_URL)', () => {
   test('expiry is measured on the database clock', async () => {
     const store = new PostgresLockStore(sql, { table });
     const key = `db-clock:${run}`;
+
     await store.acquire(key, 'a', 5000);
     const [row] = await sql<Array<{ ms: number }>>`
       select extract(epoch from (expires_at - clock_timestamp())) * 1000 as ms
         from ${sql(table)} where key = ${key}`;
+
     expect(Number(row!.ms)).toBeGreaterThan(4500);
     expect(Number(row!.ms)).toBeLessThanOrEqual(5000);
     // Move the lease into the past on the DB clock: it is free, whatever this process's clock says.
@@ -205,14 +229,17 @@ describe.skipIf(!PG_URL)('Postgres store (TEST_PG_URL)', () => {
     const store = new PostgresLockStore(sql, { table });
     const key = `row-kept:${run}`;
     const first = await store.acquire(key, 'a', 5000);
+
     await store.release(key, 'a');
     const [row] = await sql<
       Array<{ owner: string | null }>
     >`select owner from ${sql(table)} where key = ${key}`;
+
     expect(row).toEqual({ owner: null });
     // Even if the sequence were reset, greatest(nextval, previous + 1) keeps the order.
     await sql.unsafe(`alter sequence "${table}_fencing_token_seq" restart with 1`);
     const second = await store.acquire(key, 'b', 5000);
+
     expect(second.acquired && first.acquired && second.fencingToken > first.fencingToken).toBe(
       true,
     );
@@ -220,11 +247,13 @@ describe.skipIf(!PG_URL)('Postgres store (TEST_PG_URL)', () => {
 
   test('creating the table from many instances at once is safe; schemas and migrations work', async () => {
     const schema = `locks_schema_${run}`;
+
     await sql.unsafe(`create schema "${schema}"`);
     const stores = Array.from(
       { length: 8 },
       () => new PostgresLockStore(sql, { table: `${schema}.locks` }),
     );
+
     await Promise.all(stores.map((s) => s.init()));
     expect((await stores[0]!.acquire('k', 'a', 5000)).acquired).toBe(true);
     expect((await stores[1]!.acquire('k', 'b', 5000)).acquired).toBe(false);
@@ -232,6 +261,7 @@ describe.skipIf(!PG_URL)('Postgres store (TEST_PG_URL)', () => {
     expect(lockTableSql(`${table}_mig`)).toContain(`create table if not exists "${table}_mig"`);
     await createLockTable(sql, { table: `${table}_mig` });
     const migrated = new PostgresLockStore(sql, { table: `${table}_mig`, createTable: false });
+
     expect((await migrated.acquire('m', 'a', 5000)).acquired).toBe(true);
     expect(() => new PostgresLockStore(sql, { table: 'bad name; drop' })).toThrow(/table must be/);
     expect(() => postgresLockStore({ table: 'a.b.c' })).toThrow(/table must be/);
@@ -240,20 +270,25 @@ describe.skipIf(!PG_URL)('Postgres store (TEST_PG_URL)', () => {
   test('under REPEATABLE READ / SERIALIZABLE defaults, losers get "not acquired", not 40001', async () => {
     for (const iso of ['repeatable\\ read', 'serializable']) {
       const url = new URL(PG_URL!);
+
       url.searchParams.set('options', `-c default_transaction_isolation=${iso}`);
       const strict = new SQL(url.toString(), { max: 16 });
+
       try {
         const [row] = await strict<
           Array<{ level: string }>
         >`select current_setting('transaction_isolation') as level`;
+
         expect(row!.level).toBe(iso.replace('\\', ''));
         const store = new PostgresLockStore(strict, { table });
+
         for (let round = 0; round < 5; round++) {
           const results = await Promise.all(
             Array.from({ length: 16 }, (_, i) =>
               store.acquire(`iso:${iso}:${round}:${run}`, `o${i}`, 5000),
             ),
           );
+
           expect(results.filter((r) => r.acquired)).toHaveLength(1);
         }
       } finally {
@@ -288,11 +323,13 @@ describe.skipIf(!PG_URL)('Postgres store (TEST_PG_URL)', () => {
     })
     class Migrated {}
     const app = await Bunavel.create(Migrated);
+
     apps.push(app);
   });
 
   test('refuses a non-Postgres connection', () => {
     const sqlite = new SQL({ adapter: 'sqlite', filename: ':memory:' });
+
     expect(() => new PostgresLockStore(sqlite)).toThrow(
       /needs a PostgreSQL connection, got a sqlite one/,
     );
@@ -300,6 +337,7 @@ describe.skipIf(!PG_URL)('Postgres store (TEST_PG_URL)', () => {
 
   test('postgresLockStore() uses SqlModule (named connections too) and creates its table at boot', async () => {
     const named = `${table}_named`;
+
     @Module({
       imports: [
         SqlModule.forRoot({ name: 'locks', url: PG_URL! }),
@@ -311,8 +349,10 @@ describe.skipIf(!PG_URL)('Postgres store (TEST_PG_URL)', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     const [row] = await sql<Array<{ ok: boolean }>>`select to_regclass(${named}) is not null as ok`;
+
     expect(row!.ok).toBe(true);
     expect(await app.get(Locks).withLock('via-module', (l) => l.fencingToken > 0)).toBe(true);
     await sql.unsafe(`drop table "${named}"; drop sequence "${named}_fencing_token_seq"`);
@@ -338,12 +378,15 @@ describe.skipIf(!PG_URL)('Postgres store (TEST_PG_URL)', () => {
 describe.skipIf(!REDIS_URL)('Redis store (TEST_REDIS_URL)', () => {
   const prefix = `bunavel-test:${run}:`;
   let client: RedisClient;
+
   beforeAll(() => {
     client = new RedisClient(REDIS_URL!);
   });
   afterAll(async () => {
     const keys = (await client.send('KEYS', [`${prefix}*`])) as string[];
+
     if (keys.length) await client.send('DEL', keys);
+
     client.close();
   });
 
@@ -355,9 +398,11 @@ describe.skipIf(!REDIS_URL)('Redis store (TEST_REDIS_URL)', () => {
   test('keys and expiry live in Redis (PX on the server clock)', async () => {
     const store = new RedisLockStore(client, { prefix });
     const r = await store.acquire('px', 'owner-1', 5000);
+
     expect(r.acquired).toBe(true);
     expect(await client.get(`${prefix}lock:px`)).toBe('owner-1');
     const pttl = Number(await client.send('PTTL', [`${prefix}lock:px`]));
+
     expect(pttl).toBeGreaterThan(4500);
     expect(Number(await client.get(`${prefix}fencing-token`))).toBe(
       r.acquired ? r.fencingToken : -1,
@@ -369,6 +414,7 @@ describe.skipIf(!REDIS_URL)('Redis store (TEST_REDIS_URL)', () => {
       connectionTimeout: 200,
       autoReconnect: false,
     });
+
     @Module({
       imports: [
         LocksModule.forRoot({
@@ -386,6 +432,7 @@ describe.skipIf(!REDIS_URL)('Redis store (TEST_REDIS_URL)', () => {
 
   test('reloads its scripts after SCRIPT FLUSH (NOSCRIPT → EVAL)', async () => {
     const store = new RedisLockStore(client, { prefix });
+
     expect((await store.acquire('flush', 'a', 5000)).acquired).toBe(true);
     await client.send('SCRIPT', ['FLUSH']);
     expect(await store.renew('flush', 'a', 5000)).toBe(true);

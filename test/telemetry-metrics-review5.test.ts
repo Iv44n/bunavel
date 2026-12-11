@@ -11,6 +11,7 @@ import {
 import { renderPrometheus } from '../packages/telemetry/src/metrics/prometheus';
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
 });
@@ -23,14 +24,17 @@ async function metrics() {
   })
   class M {}
   const app = await Bunavel.create(M);
+
   opened.push(app);
   await app.init();
+
   return app.get(Metrics);
 }
 
 describe('observable gauge values', () => {
   test('undefined, null, BigInt, NaN and null entries are dropped; exports and the scrape work', async () => {
     const m = await metrics();
+
     m.observableGauge('g_undefined', (() => undefined) as never);
     m.observableGauge('g_null', (() => null) as never);
     m.observableGauge('g_bigint', (() => 5n) as never);
@@ -41,6 +45,7 @@ describe('observable gauge values', () => {
       { value: 2, attributes: { a: 'b' } },
     ]) as never);
     const data = (await m.collect()).filter((d) => d.name.startsWith('g_'));
+
     expect(data.map((d) => d.name)).toEqual(['g_list']);
     expect(data[0]!.points).toEqual([
       expect.objectContaining({ value: 2, attributes: { a: 'b' } }),
@@ -64,6 +69,7 @@ describe('observable gauge values', () => {
         points: [{ attributes: {}, startNs: 1, timeNs: 2, value: 3 as never }],
       },
     ];
+
     expect(() => encodeMetricsJson(bad, [])).not.toThrow();
     expect(() => encodeMetricsProto(bad, [])).not.toThrow();
     expect(renderPrometheus(bad)).not.toContain('null');
@@ -74,11 +80,13 @@ describe('series keys', () => {
   test("{ a: '1' } and { a: 1 } are two series; tricky names can't collide", async () => {
     const m = await metrics();
     const c = m.counter('typed_total');
+
     c.add(1, { a: '1' });
     c.add(1, { a: 1 });
     c.add(1, { 'x\u0000y': 'z' });
     c.add(1, { x: 'y\u0000z' });
     const d = (await m.collect()).find((x) => x.name === 'typed_total')!;
+
     expect(d.points).toHaveLength(4);
   });
 });
@@ -94,6 +102,7 @@ describe('Prometheus labels', () => {
         ],
       },
     ]);
+
     expect(text).toContain('p{a_b="1"} 1');
   });
 });

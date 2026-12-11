@@ -31,14 +31,20 @@ function keyring(keys: Keys, hashKey?: KeyMaterial): Encryption {
   const text =
     entries.every((e) => typeof e?.key === 'string') &&
     (hashKey === undefined || typeof hashKey === 'string');
+
   if (!text) return new Encryption({ keys: entries, hashKey });
+
   const cacheKey = JSON.stringify([entries.map((e) => [e.id ?? null, e.key]), hashKey ?? null]);
   let enc = cache.get(cacheKey);
+
   if (!enc) {
     enc = new Encryption({ keys: entries, hashKey });
+
     if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+
     cache.set(cacheKey, enc);
   }
+
   return enc;
 }
 
@@ -75,8 +81,11 @@ export function decryptJson<T = unknown>(
 export function needsReencrypt(token: string, keys: Keys): boolean {
   // Only the token's header and the current key's id: nothing is decrypted.
   const first = entriesOf(keys)[0];
+
   if (!first) throw new TypeError('Encryption: keys must list at least one key');
+
   const id = first.id ?? keyFingerprint(parseKeyMaterial(first.key, 'keys[0]'));
+
   return parseToken(token).keyId !== id;
 }
 
@@ -100,13 +109,16 @@ export function blindIndex(
 export function keysFromEnv(value: string | undefined, name = 'value'): EncryptionKey[] {
   if (typeof value !== 'string' || value.trim() === '')
     throw new TypeError(`Encryption: ${name} is empty; expected id:key pairs separated by commas`);
+
   return value.split(',').map((part) => {
     const text = part.trim();
     const colon = text.indexOf(':');
     const prefix = colon === -1 ? '' : text.slice(0, colon);
+
     // 'base64:…' and 'hex:…' are key prefixes, not ids; a 64-hex key has no colon.
     if (colon === -1 || prefix === 'base64' || prefix === 'hex' || HEX_KEY.test(text))
       return { key: text };
+
     return { id: prefix, key: text.slice(colon + 1) };
   });
 }

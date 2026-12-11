@@ -19,6 +19,7 @@ export function SkipThrottle(skip: boolean | Record<string, boolean> = true): De
       typeof skip === 'boolean'
         ? [[skipAllKey(level), skip]]
         : Object.entries(skip).map(([name, value]) => [skipKey(name, level), value]);
+
     many(pairs)(target, ctx);
   };
 }

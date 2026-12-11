@@ -8,6 +8,7 @@ export const middlewareSchematic: Schematic = {
   run(ctx) {
     const { kebab, pascal } = ctx.names;
     const className = `${pascal}Middleware`;
+
     writeWithSpec(
       ctx,
       'middleware',
@@ -25,6 +26,7 @@ export class ${className} implements Middleware {
 `,
       definedSpec(className, `${kebab}.middleware`),
     );
+
     return {
       notes: [
         `Apply it in a module that implements ConfiguresMiddleware:\n` +

@@ -11,11 +11,14 @@ describe('native routes follow the disk', () => {
   test('a changed file gets a new ETag, a new file becomes native, a deleted one a 404', async () => {
     const pub = fixture();
     const { app, at } = await live(pub);
+
     try {
       const etag = (await at('/static/app.js')).headers.get('etag');
+
       writeFileSync(join(pub, 'app.js'), 'console.log("a longer body")');
       await eventually(async () => {
         const res = await at('/static/app.js');
+
         expect(res.headers.get('etag')).not.toBe(etag);
         expect(await res.text()).toBe('console.log("a longer body")');
       });
@@ -33,12 +36,14 @@ describe('native routes follow the disk', () => {
   test('a file replaced by a symlink out of the directory stops being served', async () => {
     const pub = fixture();
     const { app, at } = await live(pub);
+
     try {
       expect(await (await at('/static/app.js')).text()).toBe('console.log(1)');
       unlinkSync(join(pub, 'app.js'));
       symlinkSync(join(dirname(pub), 'secret.txt'), join(pub, 'app.js'));
       await eventually(async () => {
         const res = await at('/static/app.js');
+
         expect(res.status).toBe(404);
         expect(await res.text()).not.toContain('secret');
       });
@@ -49,6 +54,7 @@ describe('native routes follow the disk', () => {
 
   test('a directory symlink re-pointed by a deploy serves the new release', async () => {
     const root = dirname(fixture());
+
     for (const [name, body] of <Array<[string, string]>>[
       ['rel1', 'v1'],
       ['rel2', 'v2'],
@@ -56,13 +62,17 @@ describe('native routes follow the disk', () => {
       mkdirSync(join(root, name));
       writeFileSync(join(root, name, 'v.txt'), body!);
     }
+
     writeFileSync(join(root, 'rel2', 'only2.txt'), 'only2');
     symlinkSync(join(root, 'rel1'), join(root, 'current'));
+
     for (const native of [true, false]) {
       const app = await Bunavel.create(Empty);
+
       app.useStaticAssets(join(root, 'current'), { prefix: '/static', native });
       const server = await listenLocal(app);
       const text = async (p: string) => (await fetch(new URL(p, server.url))).text();
+
       try {
         expect(await text('/static/v.txt')).toBe('v1');
         unlinkSync(join(root, 'current'));
@@ -84,6 +94,7 @@ test('a directory deleted and recreated (rm -rf, then copy) serves its new files
   for (const native of [true, false]) {
     const pub = fixture();
     const { app, at } = await live(pub, native);
+
     try {
       expect((await at('/static/new.txt')).status).toBe(404); // a cached miss
       rmSync(pub, { recursive: true });
@@ -102,18 +113,24 @@ test('a directory deleted and recreated (rm -rf, then copy) serves its new files
 
 test('a directory past the native limit warns once; the rest is served from JavaScript', async () => {
   const pub = fixture();
+
   mkdirSync(join(pub, 'many'));
+
   for (let i = 0; i < 1100; i++)
     writeFileSync(join(pub, 'many', `f${String(i).padStart(4, '0')}.txt`), 'x');
+
   const warnings: string[] = [];
   const warn = console.warn;
+
   console.warn = (m: string) => void warnings.push(m);
   let handle: Awaited<ReturnType<typeof live>> | undefined;
+
   try {
     handle = await live(pub);
   } finally {
     console.warn = warn;
   }
+
   try {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('served natively');
@@ -129,12 +146,15 @@ describe('both paths answer alike', () => {
     const pub = fixture();
     const native = await live(pub);
     const js = await live(pub, false);
+
     try {
       const first = await native.at('/static/app.js');
       const etag = first.headers.get('etag')!;
       const modified = first.headers.get('last-modified')!;
+
       expect((await js.at('/static/app.js')).headers.get('etag')).toBe(etag);
       const old = 'Tue, 14 Nov 2000 22:13:20 GMT';
+
       for (const headers of [
         {},
         { 'if-none-match': etag },
@@ -160,6 +180,7 @@ describe('both paths answer alike', () => {
           (await js.at('/static/app.js', { headers })).status,
           (await js.app.handle('/static/app.js', { headers })).status,
         ];
+
         expect({ headers, statuses }).toEqual({ headers, statuses: Array(3).fill(statuses[0]) });
       }
     } finally {
@@ -174,12 +195,14 @@ describe('both paths answer alike', () => {
       @Head('/app.js')
       head(ctx: Ctx<'/app.js'>) {
         ctx.header('x-ctrl', '1');
+
         return '';
       }
     }
     @Module({ controllers: [C] })
     class Root {}
     const { app, at } = await live(fixture(), undefined, Root);
+
     try {
       expect((await at('/static/app.js', { method: 'HEAD' })).headers.get('x-ctrl')).toBe('1');
       expect(await (await at('/static/app.js')).text()).toBe('console.log(1)');
@@ -193,6 +216,7 @@ describe('the JavaScript path', () => {
   test('a cached file deleted before the watcher reports it is a 404, never a 500', async () => {
     const pub = fixture();
     const { app, at } = await live(pub, false);
+
     try {
       for (let i = 0; i < 50; i++) {
         writeFileSync(join(pub, `f${i}.txt`), 'x');
@@ -209,14 +233,18 @@ describe('the JavaScript path', () => {
     const pub = fixture();
     const watcher = new DirWatcher(pub);
     const lookup = new StaticLookup(pub, false, watcher);
+
     try {
       const long = `a${'x'.repeat(300)}`;
+
       await lookup.lookup(long, [long.slice(1)], false);
       expect(lookup.cached(long)).toBeUndefined();
       // A stray watcher event (the fixture was just written) clears the cache: retry then.
       await eventually(async () => {
         await lookup.lookup('a/app.js', ['app.js'], false);
+
         for (let i = 0; i <= 1000; i++) await lookup.lookup(`a/miss${i}`, [`miss${i}`], false);
+
         expect(lookup.cached('a/miss0')).toBeUndefined();
         expect(lookup.cached('a/miss1000')).toBeNull();
         expect(lookup.cached('a/app.js')).toMatchObject({ kind: 'file', size: 14 }); // hits kept apart
@@ -231,25 +259,31 @@ describe('the JavaScript path', () => {
 describe('{ middleware: false }', () => {
   test('serves the directory natively even with app.use() middleware, which skips it', async () => {
     const pub = fixture();
+
     for (const prefix of ['/static', '/']) {
       const app = await Bunavel.create(Empty);
+
       app.use(requestId());
       app.useStaticAssets(pub, { prefix, middleware: false });
       const server = await listenLocal(app);
       const base = prefix === '/' ? '' : prefix;
+
       try {
         let res: Response | undefined;
         const calls = await jsCalls(async () => {
           res = await fetch(new URL(`${base}/app.js`, server.url));
         });
+
         expect({ prefix, calls }).toEqual({ prefix, calls: 0 });
         expect(res!.headers.get('x-request-id')).toBeNull();
         // Served from JavaScript (a symlink), still without the middleware.
         const linked = await fetch(new URL(`${base}/data.json`, server.url));
+
         expect(linked.status).toBe(200);
         expect(linked.headers.get('x-request-id')).toBeNull();
         // Everything else still runs it.
         const miss = await fetch(new URL(`${base}/nope.txt`, server.url));
+
         expect(miss.status).toBe(404);
         expect(miss.headers.get('x-request-id')).not.toBeNull();
       } finally {

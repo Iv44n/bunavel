@@ -29,6 +29,7 @@ function route(method: HttpMethod) {
         key: ctx.name,
         schemas,
       });
+
       return undefined as CtxCheck<C, Ctx<P, S>>;
     };
 }

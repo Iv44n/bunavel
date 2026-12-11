@@ -80,17 +80,22 @@ function isSqliteError(error: unknown): error is Error & { code: string } {
 export function classifySqlError(error: unknown): SqlErrorKind | undefined {
   if (error instanceof SQL.PostgresError) {
     const kind = error.errno === undefined ? undefined : PG[error.errno];
+
     // Postgres reports both foreign-key directions as 23503; the detail tells them apart
     // (in English: a server with another lc_messages falls back to 'foreignKey').
     if (kind === 'foreignKey' && error.detail?.includes('is not present in table')) {
       return 'missingReference';
     }
+
     return kind;
   }
+
   if (error instanceof SQL.MySQLError) {
     return error.errno === undefined ? undefined : MYSQL[error.errno];
   }
+
   if (isSqliteError(error)) return SQLITE[error.code];
+
   return undefined;
 }
 
@@ -143,9 +148,11 @@ function warnLikelyBug(
   kind: SqlErrorKind,
 ): void {
   if (!LIKELY_BUGS.has(kind)) return;
+
   // ctx may be a bare object when the mapper is called directly.
   const route = ctx?.route ? ` in ${ctx.route.method} ${ctx.route.path}` : '';
   const id = ctx?.requestId === undefined ? '' : ` [${ctx.requestId}]`;
+
   console.warn(
     `[bunavel] Database rejected a value (${kind})${route}${id}, answered ${mapped.status}; ` +
       'this usually means missing validation:',
@@ -164,33 +171,49 @@ const SQL_ERRORS: unique symbol = Symbol.for('bunavel:sql-errors');
  */
 export function sqlErrors(options: SqlErrorsOptions = {}): ErrorMapper {
   const responses = { ...DEFAULTS };
+
   for (const [kind, r] of Object.entries(options.responses ?? {}) as Array<
     [SqlErrorKind, { status?: number; message?: string }]
   >) {
     responses[kind] = { ...DEFAULTS[kind], ...r };
   }
+
   const onMapped = options.onMappedError ?? warnLikelyBug;
+
   const mapper: ErrorMapper = (error, ctx) => {
     const kind = classifySqlError(error);
+
     if (kind === undefined) return undefined;
+
     const { status, message } = responses[kind];
     const body: Record<string, unknown> = { message };
+
     if (options.expose) {
       const e = error as Error & Record<string, unknown>;
+
       body.detail = e.message;
+
       if (e.code !== undefined) body.code = e.code;
+
       if (e.errno !== undefined) body.errno = e.errno;
+
       // Postgres names them; on SQLite errors `column` is a source position, so strings only.
       for (const field of ['constraint', 'table', 'column'] as const) {
         if (typeof e[field] === 'string') body[field] = e[field];
       }
+
       if (typeof e.detail === 'string') body.dbDetail = e.detail;
     }
+
     const mapped = new HttpException(status, body, { cause: error });
+
     onMapped(error, mapped, ctx, kind);
+
     return mapped;
   };
+
   Object.defineProperty(mapper, SQL_ERRORS, { value: true });
+
   return mapper;
 }
 

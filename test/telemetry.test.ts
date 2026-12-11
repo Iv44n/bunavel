@@ -18,12 +18,16 @@ import {
 import { attr, OtlpCollector } from './fixtures/otlp-collector';
 
 const collectors: OtlpCollector[] = [];
+
 afterEach(async () => {
   for (const c of collectors.splice(0)) await c.stop();
 });
+
 function collector(): OtlpCollector {
   const c = new OtlpCollector().start();
+
   collectors.push(c);
+
   return c;
 }
 
@@ -31,6 +35,7 @@ const TP = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
 
 function span(name: string, extra: Partial<SpanData> = {}): SpanData {
   const now = Bun.nanoseconds();
+
   return {
     name,
     kind: SpanKind.SERVER,
@@ -54,6 +59,7 @@ function span(name: string, extra: Partial<SpanData> = {}): SpanData {
 describe('W3C trace context', () => {
   test('traceparent round trip; invalid values rejected', () => {
     const ctx = parseTraceparent(TP)!;
+
     expect(ctx).toMatchObject({
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
       spanId: '00f067aa0ba902b7',
@@ -61,6 +67,7 @@ describe('W3C trace context', () => {
       isRemote: true,
     });
     expect(formatTraceparent(ctx)).toBe(TP);
+
     for (const bad of [
       '',
       'garbage',
@@ -71,6 +78,7 @@ describe('W3C trace context', () => {
       '00-4BF92F3577B34DA6A3CE929D0E0E473-00f067aa0ba902b7-01',
     ])
       expect(parseTraceparent(bad)).toBeUndefined();
+
     // A future version: its first four fields are read.
     expect(
       parseTraceparent('01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-future')
@@ -92,9 +100,11 @@ describe('W3C trace context', () => {
 describe('samplers', () => {
   test('always, never, ratio (decided by the trace id), parent-based', () => {
     const id = (n: number) => n.toString(16).padStart(32, '0');
+
     expect(alwaysOn.shouldSample(id(1), undefined, 'x', SpanKind.SERVER)).toBe(true);
     expect(alwaysOff.shouldSample(id(1), undefined, 'x', SpanKind.SERVER)).toBe(false);
     const half = traceIdRatio(0.5);
+
     expect(
       half.shouldSample('0'.repeat(18) + '00000000000001', undefined, 'x', SpanKind.SERVER),
     ).toBe(true);
@@ -102,6 +112,7 @@ describe('samplers', () => {
       half.shouldSample('0'.repeat(18) + 'ffffffffffffff', undefined, 'x', SpanKind.SERVER),
     ).toBe(false);
     let hits = 0;
+
     for (let i = 0; i < 2000; i++)
       if (
         traceIdRatio(0.25).shouldSample(
@@ -112,9 +123,11 @@ describe('samplers', () => {
         )
       )
         hits++;
+
     expect(hits).toBeGreaterThan(350);
     expect(hits).toBeLessThan(650);
     const pb = parentBased(alwaysOff);
+
     expect(
       pb.shouldSample(
         id(1),
@@ -166,17 +179,21 @@ describe('OTLP export', () => {
       ],
       status: { code: SpanStatusCode.ERROR, message: 'boom' },
     });
+
     expect(await exporter.export([s], AbortSignal.timeout(1000))).toEqual({ ok: true });
     const [req] = c.received;
+
     expect(req!.path).toBe('/v1/traces');
     expect(req!.headers.get('x-api-key')).toBe('k');
     expect(req!.contentType).toBe('application/json');
     const rs = (req!.json!.resourceSpans as Array<Record<string, any>>)[0]!;
+
     expect(rs.resource.attributes).toEqual([
       { key: 'service.name', value: { stringValue: 'svc' } },
     ]);
     expect(rs.scopeSpans[0].scope.name).toBe('bunavel');
     const out = c.spans()[0]!;
+
     expect(out).toMatchObject({
       traceId: s.traceId,
       spanId: s.spanId,
@@ -198,15 +215,19 @@ describe('OTLP export', () => {
       { url: `${c.url}/v1/traces`, headers: {}, protocol: 'http/protobuf', timeoutMs: 1000 },
       [{ key: 'service.name', value: { stringValue: 'svc' } }],
     );
+
     await exporter.export([span('GET /x')], AbortSignal.timeout(1000));
     const req = c.received[0]!;
+
     expect(req.contentType).toBe('application/x-protobuf');
     const root = decode(req.body);
     const resourceSpans = decode(root.get(1)![0] as Uint8Array);
     const scopeSpans = decode(resourceSpans.get(2)![0] as Uint8Array);
     const scope = decode(scopeSpans.get(1)![0] as Uint8Array);
+
     expect(new TextDecoder().decode(scope.get(1)![0] as Uint8Array)).toBe('bunavel');
     const s = decode(scopeSpans.get(2)![0] as Uint8Array);
+
     expect(Buffer.from(s.get(1)![0] as Uint8Array).toString('hex')).toBe(
       '4bf92f3577b34da6a3ce929d0e0e4736',
     );
@@ -221,21 +242,28 @@ describe('OTLP export', () => {
 function decode(buf: Uint8Array): Map<number, unknown[]> {
   const out = new Map<number, unknown[]>();
   let i = 0;
+
   const varint = () => {
     let v = 0n;
     let shift = 0n;
+
     for (;;) {
       const b = buf[i++]!;
+
       v |= BigInt(b & 0x7f) << shift;
+
       if (!(b & 0x80)) return v;
+
       shift += 7n;
     }
   };
+
   while (i < buf.length) {
     const key = Number(varint());
     const field = key >> 3;
     const wire = key & 7;
     let value: unknown;
+
     if (wire === 0) value = varint();
     else if (wire === 1) {
       value = buf.slice(i, i + 8);
@@ -245,10 +273,13 @@ function decode(buf: Uint8Array): Map<number, unknown[]> {
       i += 4;
     } else {
       const len = Number(varint());
+
       value = buf.slice(i, i + len);
       i += len;
     }
+
     (out.get(field) ?? out.set(field, []).get(field)!).push(value);
   }
+
   return out;
 }

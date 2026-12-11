@@ -11,7 +11,9 @@ import type { StaticDef } from './static.interface';
 export function fileState(f: NativeFile): 'ok' | 'changed' | 'unsafe' {
   try {
     const st = lstatSync(f.file, { throwIfNoEntry: false });
+
     if (st === undefined || !st.isFile()) return 'unsafe';
+
     return st.size === f.size && st.mtimeMs === f.mtimeMs ? 'ok' : 'changed';
   } catch {
     return 'unsafe'; // ENOTDIR: a file where a folder was
@@ -27,6 +29,7 @@ export function fileState(f: NativeFile): 'ok' | 'changed' | 'unsafe' {
 export function dirSafe(d: ScannedDir, root: boolean): boolean {
   try {
     if (root) return realpathSync(d.path) === d.real;
+
     return lstatSync(d.path, { throwIfNoEntry: false })?.isDirectory() === true;
   } catch {
     return false;
@@ -52,11 +55,15 @@ export function existsIn(def: StaticDef, rel: string): boolean {
 export function runSliced(tasks: Array<() => void>, slice: number, done: () => void): () => void {
   let i = 0;
   let handle: ReturnType<typeof setImmediate> | undefined;
+
   const step = () => {
     for (const end = Math.min(i + slice, tasks.length); i < end; i++) tasks[i]!();
+
     if (i < tasks.length) handle = setImmediate(step);
     else done();
   };
+
   handle = setImmediate(step);
+
   return () => clearImmediate(handle);
 }

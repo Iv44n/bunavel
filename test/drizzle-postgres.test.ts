@@ -25,6 +25,7 @@ import { byId, relational } from './fixtures/drizzle-version';
  *   TEST_PG_URL=postgres://postgres@127.0.0.1:5432/test
  */
 const PG_URL = process.env.TEST_PG_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !PG_URL)
   throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -37,6 +38,7 @@ const orders = pgTable(TABLE, {
   item: text('item').notNull(),
 });
 const schema = { orders };
+
 type Db = BunSQLDatabase<typeof schema>;
 const rel = await relational(schema);
 
@@ -48,14 +50,18 @@ async function boot(imports: unknown[], providers: Class[] = []): Promise<Applic
   @Module({ imports: imports as Class[], providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
 function pg(): SQL {
   const sql = new SQL({ url: PG_URL!, max: 5 });
+
   clients.push(sql);
+
   return sql;
 }
 
@@ -78,6 +84,7 @@ class Orders {
   async place(id: number, fail = false) {
     await this.add(id);
     await this.reserve(id); // another method: joins through host.tx
+
     if (fail) throw new Error('payment declined');
   }
 
@@ -108,31 +115,41 @@ class Orders {
 describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
   beforeAll(async () => {
     const admin = new SQL(PG_URL!);
+
     await admin.unsafe(`create table "${TABLE}" (id integer primary key, item text not null)`);
     await admin.close();
   });
 
   afterEach(async () => {
     while (apps.length) await apps.pop()!.close();
+
     while (clients.length) await clients.pop()!.close();
+
     const admin = new SQL(PG_URL!);
+
     await admin.unsafe(`truncate "${TABLE}"`);
+
     for (const t of [OUTBOX, INBOX]) await admin.unsafe(`drop table if exists "${t}"`);
+
     await admin.close();
   });
 
   afterAll(async () => {
     const admin = new SQL(PG_URL!);
+
     for (const t of [TABLE, OUTBOX, INBOX]) await admin.unsafe(`drop table if exists "${t}"`);
+
     await admin.close();
   });
 
   test('connection: picks the bun-sql driver, types queries and closes the pool it opened', async () => {
     const app = await boot([DrizzleModule.forRoot({ connection: PG_URL!, ...rel })]);
     const db = app.get(getDrizzleToken<Db>());
+
     await db.insert(orders).values({ id: 1, item: 'book' });
     expect(await byId(db.query.orders, orders.id, 1)).toEqual({ id: 1, item: 'book' });
     const manager = app.get(getConnectionManagerToken());
+
     expect(manager.owned).toBe(true);
     await app.close();
     apps.length = 0;
@@ -152,6 +169,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
       DrizzleModule.forRoot({ sql: 'default', ...rel }),
       DrizzleModule.forRoot({ name: 'other', sql: 'other', drizzle, ...rel }),
     ]);
+
     expect(app.get(getConnectionManagerToken()).client).toBe(app.get(Sql));
     expect(app.get(getConnectionManagerToken('other')).client).toBe(
       app.get(SqlModule.token('other')),
@@ -162,6 +180,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
   test('a borrowed client stays open after close', async () => {
     const client = pg();
     const app = await boot([DrizzleModule.forRoot({ client, drizzle, ...rel })]);
+
     await app.get(getDrizzleToken<Db>()).insert(orders).values({ id: 1, item: 'x' });
     await app.close();
     apps.length = 0;
@@ -171,6 +190,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
   test('@Transactional propagates through calls and rolls back together', async () => {
     const app = await boot([DrizzleModule.forRoot({ client: pg(), ...rel })], [Orders]);
     const svc = app.get(Orders);
+
     await svc.place(1);
     await expect(svc.place(2, true)).rejects.toThrow('payment declined');
     expect(await svc.rows()).toEqual([{ id: 1, item: 'reserved 1' }]);
@@ -179,6 +199,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
   test('requiresNew commits on its own; nested savepoints roll back alone', async () => {
     const app = await boot([DrizzleModule.forRoot({ client: pg(), ...rel })], [Orders]);
     const svc = app.get(Orders);
+
     await expect(svc.placeWithAudit(5)).rejects.toThrow('rolled back');
     expect(await svc.rows()).toEqual([{ id: 1005, item: 'audit' }]);
     await svc.host.withTransaction(async () => {
@@ -197,6 +218,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
     const app = await boot([DrizzleModule.forRoot({ client: pg(), ...rel })], [Orders]);
     const svc = app.get(Orders);
     const results = await Promise.allSettled([svc.place(1), svc.place(2, true), svc.place(3)]);
+
     expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
     expect((await svc.rows()).map((r) => r.id)).toEqual([1, 3]);
   });
@@ -208,6 +230,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
       { config: { isolationLevel: 'serializable' } },
       async () => (await bunSqlOf(host.tx)`show transaction_isolation`)[0].transaction_isolation,
     );
+
     expect(level).toBe('serializable');
   });
 
@@ -259,6 +282,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
 
     const sql = app.get(Sql);
     const keys = await sql`select message_key as key from ${sql(OUTBOX)} order by message_key`;
+
     expect(keys.map((r: { key: string }) => r.key)).toEqual(['1', '3', '5']);
     expect((await svc.rows()).map((r) => r.id)).toEqual([1, 3]);
     expect((await outbox.stats()).pending).toBe(3);
@@ -318,6 +342,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
 
     const sql = app.get(Sql);
     const keys = await sql`select message_key as key from ${sql(OUTBOX)} order by message_key`;
+
     expect(keys.map((r: { key: string }) => r.key)).toEqual(['a', 'c', 'e']);
     expect((await svc.rows()).map((r) => r.id)).toEqual([1, 3]);
 
@@ -348,13 +373,16 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
       inbox.processInTransaction(tx, 'billing', 'm1', async (same) => {
         expect(same).toBe(tx); // work gets back what was passed
         await same.insert(orders).values({ id: 1, item: 'billed' });
+
         return 'done';
       }),
     );
+
     expect(first).toEqual({ duplicate: false, result: 'done' });
     const again = await db.transaction((tx) =>
       inbox.processInTransaction(tx, 'billing', 'm1', async () => 'twice'),
     );
+
     expect(again).toEqual({ duplicate: true });
     await db
       .transaction((tx) =>
@@ -375,6 +403,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
     const host = svc.host;
     let late!: Promise<unknown[]>;
     const fired: string[] = [];
+
     await host.withTransaction(async () => {
       await svc.add(1);
       await host
@@ -396,6 +425,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
     });
     expect(fired).toEqual(['outer']);
     const [active, sql, hook] = await late;
+
     expect(active).toBe(false);
     expect(sql as () => unknown).toThrow(/needs a transaction/);
     expect(hook).toBeInstanceOf(TransactionFinishedError);
@@ -413,6 +443,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
       HealthModule.forRoot({ cacheTtl: 0, details: true, logger: quiet }),
     ]);
     const health = app.get(HealthCheckService);
+
     expect((await health.check([drizzleCheck()])).status).toBe('ok');
     await client.close();
     expect((await health.check([drizzleCheck({ timeout: 2000 })])).status).toBe('error');

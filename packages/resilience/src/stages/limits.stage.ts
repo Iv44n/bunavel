@@ -12,6 +12,7 @@ export function limited<T>(
   source: string | undefined,
 ): Out<T> {
   if (!s.rateLimiter && !s.bulkhead) return timed(s, hooks, fn, attempt, parent, source);
+
   return limitedAsync(s, hooks, fn, attempt, parent, source);
 }
 
@@ -25,16 +26,23 @@ async function limitedAsync<T>(
 ): Promise<T> {
   const bulkhead = s.bulkhead;
   const limiter = s.rateLimiter;
+
   if (limiter) {
     // A bulkhead that would refuse the call right away does so before a token is spent.
     if (bulkhead?.isFull()) bulkhead.acquire(parent, source);
+
     const wait = limiter.acquire(parent, source);
+
     if (wait) await wait;
   }
+
   if (!bulkhead) return timed(s, hooks, fn, attempt, parent, source);
+
   let wait: Promise<void> | undefined;
+
   try {
     wait = bulkhead.acquire(parent, source);
+
     if (wait) await wait;
   } catch (error) {
     // Refused (it filled up while this call waited for its token, or the wait timed out or was
@@ -42,6 +50,7 @@ async function limitedAsync<T>(
     limiter?.refund();
     throw error;
   }
+
   try {
     return await timed(s, hooks, fn, attempt, parent, source);
   } finally {

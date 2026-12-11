@@ -32,13 +32,16 @@ async function server() {
       console.log('EVENT ' + JSON.stringify({ data, channel: ctx.getChannel() }));
     }
   }
+
   const d = (dec, key, args) => {
     dec(Wild.prototype, key, Object.getOwnPropertyDescriptor(Wild.prototype, key));
+
     if (args) {
       Payload()(Wild.prototype, key, 0);
       Ctx()(Wild.prototype, key, 1);
     }
   };
+
   d(MessagePattern(P('users.*')), 'users', true);
   d(MessagePattern(P('users.admin')), 'admin');
   d(MessagePattern(P('count.*')), 'count');
@@ -51,6 +54,7 @@ async function server() {
     options: { ...options, wildcards: true },
     logger: ['error'],
   });
+
   await app.listen();
   console.log('READY');
   process.on('SIGTERM', async () => {
@@ -61,8 +65,10 @@ async function server() {
 
 async function client() {
   const c = ClientProxyFactory.create({ transport: Transport.REDIS, options });
+
   await c.connect();
   const out = {};
+
   const settle = async (name, fn) => {
     try {
       out[name] = { ok: await fn() };
@@ -70,7 +76,9 @@ async function client() {
       out[name] = { err: e instanceof Error ? { message: e.message, name: e.name } : e };
     }
   };
+
   const ask = (pattern, data) => firstValueFrom(c.send(pattern, data).pipe(timeout(3000)));
+
   await settle('created', () => ask(P('users.created'), { id: 1 }));
   await settle('deep', () => ask(P('users.a.b'), 2));
   await settle('admin', () => ask(P('users.admin'), {}));

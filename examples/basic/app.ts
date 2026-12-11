@@ -62,7 +62,9 @@ export class UsersService implements OnModuleInit {
 
   create(input: z.output<typeof CreateUser>): User {
     const user = { id: this.nextId++, ...input };
+
     this.users.set(user.id, user);
+
     return user;
   }
   find(id: number): User | undefined {
@@ -86,7 +88,9 @@ class ApiKeyGuard implements CanActivate {
   private readonly config = inject(CONFIG);
   canActivate(ctx: Context): boolean {
     if (ctx.route.metadata.get(IS_PUBLIC)) return true;
+
     if (ctx.headers.get('x-api-key') !== this.config.apiKey) throw new UnauthorizedException();
+
     return true;
   }
 }
@@ -95,7 +99,9 @@ class TimingInterceptor implements Interceptor {
   async intercept(ctx: Context, next: () => Promise<unknown>) {
     const start = performance.now();
     const result = await next();
+
     ctx.header('x-response-time', `${(performance.now() - start).toFixed(2)}ms`);
+
     return result;
   }
 }
@@ -106,6 +112,7 @@ class UserGoneError extends Error {}
 class UserGoneFilter implements ExceptionFilter<UserGoneError> {
   catch(error: UserGoneError, ctx: Context) {
     ctx.status(410);
+
     return { statusCode: 410, message: error.message };
   }
 }
@@ -126,7 +133,9 @@ export class UsersController {
   @Get('/:id', { params: IdParams })
   get(ctx: Ctx<'/:id', { params: typeof IdParams }>) {
     const user = this.users.find(ctx.params.id);
+
     if (!user) throw new NotFoundException(`User ${ctx.params.id} not found`);
+
     return user;
   }
 
@@ -134,6 +143,7 @@ export class UsersController {
   @UseInterceptors(TimingInterceptor)
   create(ctx: Ctx<'/', { body: typeof CreateUser }>) {
     ctx.status(201);
+
     return this.users.create(ctx.body);
   }
 

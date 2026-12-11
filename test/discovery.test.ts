@@ -48,6 +48,7 @@ describe('DiscoveryService', () => {
     await using ctx = await Bunavel.createApplicationContext(Root, { logger: false });
     const discovery = ctx.get(DiscoveryService);
     const names = (list: { name: string }[]) => list.map((w) => w.name);
+
     expect(names(discovery.getProviders())).toEqual(
       expect.arrayContaining(['MarkedService', 'PlainService', 'OwnService']),
     );
@@ -63,11 +64,13 @@ describe('DiscoveryService', () => {
       'PlainService',
     ]);
     const [wrapper] = discovery.getProviders({ metadataKey: Marked.KEY });
+
     expect(wrapper!.instance).toBe(ctx.get(MarkedService));
     expect(wrapper!.host.type).toBe(Inner);
     expect(wrapper!.scope).toBe(Scope.DEFAULT);
     expect(wrapper!.isController).toBe(false);
     const [controller] = discovery.getControllers({ metadataKey: Marked.KEY });
+
     expect(controller!.instance).toBeInstanceOf(MarkedController);
     expect(controller!.isController).toBe(true);
   });
@@ -87,12 +90,14 @@ describe('DiscoveryService', () => {
     await using ctx = await Bunavel.createApplicationContext(Root, { logger: false });
     const discovery = ctx.get(DiscoveryService);
     const [wrapper] = discovery.getProviders({ metadataKey: Job.KEY });
+
     expect(wrapper!.name).toBe('Cleanup');
     const every: number | undefined = discovery.getMetadataByDecorator(
       Job,
       wrapper!,
       'sweep',
     )?.every;
+
     expect(every).toBe(1000);
     expect(discovery.getMetadataByDecorator(Job, wrapper!, 'untouched')).toBeUndefined();
     // Not on the class itself: only on methods.
@@ -129,6 +134,7 @@ describe('DiscoveryService', () => {
 
     await using ctx = await Bunavel.createApplicationContext(Root, { logger: false });
     const found = ctx.get(DiscoveryService).getDecoratedMethods(Job);
+
     expect(
       found.map(({ wrapper, methodName, metadata }) => [wrapper.name, methodName, metadata.every]),
     ).toEqual([
@@ -139,9 +145,11 @@ describe('DiscoveryService', () => {
     // The method runs on the instance.
     const { wrapper, methodName } = found[1]!;
     const instance = wrapper.instance as Record<string | symbol, () => string>;
+
     expect(instance[methodName]!()).toBe('child');
     // The parent's own metadata isn't touched by the child's.
     const discovery = ctx.get(DiscoveryService);
+
     expect(discovery.getDecoratedMethods(Job).length).toBe(3);
   });
 
@@ -151,6 +159,7 @@ describe('DiscoveryService', () => {
     const shared = new Client();
     const TOKEN = new InjectionToken<Client>('CLIENT');
     const ALIAS = new InjectionToken<Client>('ALIAS');
+
     @Module({
       providers: [
         { provide: TOKEN, useValue: shared },
@@ -168,6 +177,7 @@ describe('DiscoveryService', () => {
 
     await using ctx = await Bunavel.createApplicationContext(Root, { logger: false });
     const found = ctx.get(DiscoveryService).getProviders({ metadataKey: Marked.KEY });
+
     expect(found.map((w) => w.name)).toEqual(['InjectionToken(CLIENT)']);
     expect(found[0]!.metatype).toBe(Client);
   });

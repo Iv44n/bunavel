@@ -25,22 +25,30 @@ export class TestingOverrides {
    */
   registration(token: Token, original: Provider): { provider: Provider; scope: Scope } {
     const override = this.overrides?.providers.get(token);
+
     if (override) this.usedOverrides.add(token);
+
     const scope =
       (override && declaredScope(override)) ??
       (override && 'useValue' in override ? undefined : declaredScope(original)) ??
       Scope.DEFAULT;
+
     return { provider: override ?? original, scope };
   }
 
   /** The module to scan in place of `entry` (overrides.modules), itself if not replaced. */
   async substitute(entry: ModuleImport): Promise<Class | DynamicModule> {
     const modules = this.overrides?.modules;
+
     if (!modules?.size) return entry;
+
     const original = await entry;
     const key = modules.has(entry) ? entry : modules.has(original) ? original : undefined;
+
     if (key === undefined) return original;
+
     this.usedOverrides.add(key);
+
     return await modules.get(key)!;
   }
 
@@ -58,15 +66,22 @@ export class TestingOverrides {
    */
   mock(token: Token, from: ModuleRef): ProviderRecord | undefined {
     const mocker = this.overrides?.mocker;
+
     if (!mocker || token === REQUEST || token === ModuleRef) return undefined;
+
     let record = this.mocks.get(token);
+
     if (record) return record;
+
     const value = mocker(token);
+
     if (value === undefined) return undefined;
+
     record = createRecord(token, { provide: token, useValue: value }, from, Scope.DEFAULT);
     record.state = 'done';
     record.instance = value;
     this.mocks.set(token, record);
+
     return record;
   }
 }

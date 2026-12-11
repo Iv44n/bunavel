@@ -22,8 +22,10 @@ export class TypeOrmConnectionManager {
    */
   async ping(signal?: AbortSignal, query?: string): Promise<void> {
     signal?.throwIfAborted();
+
     if (!this.dataSource.isInitialized)
       throw new Error(`data source "${this.name}" is not initialized`);
+
     await this.dataSource.query(query ?? PING[this.dataSource.options.type] ?? 'SELECT 1');
   }
 

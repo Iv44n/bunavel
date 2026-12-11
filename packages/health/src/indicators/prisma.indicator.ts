@@ -15,12 +15,14 @@ export interface PrismaCheckOptions extends IndicatorOptions {
 export function prismaCheck(options: PrismaCheckOptions = {}): HealthIndicator {
   const { connection } = options;
   const name = connection ? `prisma:${connection}` : 'prisma';
+
   return defineIndicator('prismaCheck()', name, options, async (ctx) => {
     const { getConnectionManagerToken } = await loadPrisma();
     const manager = required(
       ctx.resolve(getConnectionManagerToken(connection)),
       `PrismaModule client "${connection ?? 'default'}"`,
     );
+
     await manager.ping(ctx.signal);
   });
 }

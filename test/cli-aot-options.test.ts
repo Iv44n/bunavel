@@ -19,6 +19,7 @@ import { log, progressToStderr, setSink } from '../packages/cli/src/utils/logger
 import { runCli, tempDir } from './fixtures/cli-harness';
 
 const { dir: root, cleanup } = tempDir('bunavel-cli-aot-options-');
+
 afterAll(cleanup);
 mkdirSync(join(root, 'src'), { recursive: true });
 writeFileSync(join(root, 'package.json'), '{}');
@@ -47,6 +48,7 @@ describe('--no-aot over a config that turns AOT on', () => {
 
   test("drops the config's AOT-only options (and trim without an executable)", () => {
     const { options } = buildPlan(loaded, project(config), entry, { aot: false });
+
     expect(options.compile).toBeUndefined();
     expect(options.outdir).toBe(join(root, 'dist'));
   });
@@ -54,6 +56,7 @@ describe('--no-aot over a config that turns AOT on', () => {
   test('keeps trim when the config still builds an executable', () => {
     const build: ResolvedProject['build'] = { ...config, compile: true };
     const { options } = buildPlan(loaded, project(build), entry, { aot: false });
+
     expect(options.compile as AotCompileOptions).toEqual({
       outfile: join(root, 'dist', 'demo'),
       trim: true,
@@ -76,12 +79,14 @@ describe('AOT off, with AOT-only options in the config', () => {
 
   test('a monorepo project with aot: false under a root that sets them builds', () => {
     const { options } = buildPlan(loaded, project({ ...root_, aot: false }), entry, {});
+
     expect(options.compile).toBeUndefined();
   });
 
   test('without aot at all they wait for a run with --aot, which takes them', () => {
     expect(buildPlan(loaded, project(root_), entry, {}).options.compile).toBeUndefined();
     const { options } = buildPlan(loaded, project(root_), entry, { aot: true });
+
     expect(options.compile as AotCompileOptions).toMatchObject({
       aot: true,
       aotHarden: ['proof-checks'],
@@ -111,6 +116,7 @@ describe('--aot and compile turned off', () => {
 test('hostIsMusl() asks the running Bun (its process report), not files on disk', () => {
   const report = process.report.getReport() as { header?: { glibcVersionRuntime?: string } };
   const expected = process.platform === 'linux' && report.header?.glibcVersionRuntime === undefined;
+
   expect(hostIsMusl()).toBe(expected);
 });
 
@@ -125,6 +131,7 @@ test('--all with a JSON report: each line names its app', () => {
 
 describe('this machine as a target', () => {
   const host = hostTarget();
+
   test('CPU variants of this machine are this machine', () => {
     expect(isHostTarget('bun')).toBe(true);
     expect(isHostTarget(host)).toBe(true);
@@ -145,9 +152,12 @@ describe('this machine as a target', () => {
 
 test('on Windows, the executable for the default target ends in .exe', () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+
   Object.defineProperty(process, 'platform', { value: 'win32' });
+
   try {
     const { output } = buildPlan(loaded, project(), entry, { compile: true });
+
     expect(output).toBe(join(root, 'dist', 'demo.exe'));
   } finally {
     Object.defineProperty(process, 'platform', platform);
@@ -156,8 +166,11 @@ test('on Windows, the executable for the default target ends in .exe', () => {
 
 test('--no-aot, --no-bytecode and --no-trim show in help and completion', async () => {
   const help = await runCli(['build', '--help'], root, { columns: 200 });
+
   for (const name of ['aot', 'bytecode', 'trim']) expect(help.out).toContain(`--[no-]${name}`);
+
   const complete = await runCli(['__complete', 'build', '--no-'], root);
+
   for (const name of ['aot', 'bytecode', 'trim']) expect(complete.out).toContain(`--no-${name}`);
 });
 
@@ -165,8 +178,10 @@ test('progressToStderr() keeps stdout for log.data() alone', () => {
   const out: string[] = [];
   const err: string[] = [];
   const restore = setSink({ out: (t) => out.push(t), err: (t) => err.push(t), color: false });
+
   try {
     const undo = progressToStderr();
+
     log.info('Built demo');
     log.success('done');
     log.data('{"rank":1}');
@@ -175,6 +190,7 @@ test('progressToStderr() keeps stdout for log.data() alone', () => {
   } finally {
     restore();
   }
+
   expect(out).toEqual(['{"rank":1}', 'after']);
   expect(err).toEqual(['Built demo', 'done']);
 });

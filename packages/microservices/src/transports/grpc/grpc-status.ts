@@ -23,17 +23,22 @@ export function toGrpcStatus(err: unknown): {
 } {
   if (typeof err !== 'object' || err === null)
     return { code: UNKNOWN, details: wellFormed(String(err)) };
+
   const e = err as { code?: unknown; details?: unknown; message?: unknown; metadata?: unknown };
   const code = Number.isInteger(e.code) ? (e.code as number) : UNKNOWN;
   let details: string;
+
   if (typeof e.details === 'string') details = e.details;
   else if (typeof e.message === 'string') details = e.message;
   else details = e.message === undefined ? 'Unknown Error' : safeString(e.message);
+
   const status: { code: number; details: string; metadata?: unknown } = {
     code,
     details: wellFormed(details),
   };
+
   if (isMetadata(e.metadata)) status.metadata = e.metadata;
+
   return status;
 }
 
@@ -55,8 +60,10 @@ export function fromServiceError(error: unknown): RpcException {
     code: typeof e.code === 'number' ? e.code : UNKNOWN,
     message: typeof e.details === 'string' ? e.details : String(e.message ?? 'Unknown Error'),
   };
+
   // Not enumerable: the trailers (grpc-js' Metadata) don't belong in a comparison or a log.
   if (isMetadata(e.metadata))
     Object.defineProperty(out, 'metadata', { value: e.metadata, enumerable: false });
+
   return new RpcException(out);
 }

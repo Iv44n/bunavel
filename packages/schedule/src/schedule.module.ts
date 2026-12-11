@@ -14,9 +14,12 @@ export class ScheduleModule {
           provide: SchedulerRegistry,
           useFactory: () => {
             const registry = new SchedulerRegistry();
+
             if (options.logger) registry.logger = options.logger;
+
             if (options.shutdownTimeout !== undefined)
               registry.shutdownTimeout = options.shutdownTimeout;
+
             return registry;
           },
         },

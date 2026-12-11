@@ -57,16 +57,20 @@ class C {
   empty(ctx: Ctx<'/empty'>) {
     ctx.status(204);
     ctx.header('content-type', 'application/json');
+
     return null;
   }
   @Get('/stream')
   stream() {
     const enc = new TextEncoder();
+
     return new Response(
       new ReadableStream({
         async pull(c) {
           await Bun.sleep(1);
+
           for (let i = 0; i < 50; i++) c.enqueue(enc.encode(`line ${i}\n`));
+
           c.close();
         },
       }),
@@ -76,11 +80,13 @@ class C {
   @Get('/secret')
   secret(ctx: Ctx<'/secret'>) {
     skipCompression(ctx);
+
     return big;
   }
   @Get('/forever')
   forever() {
     let i = 0;
+
     return new Response(
       new ReadableStream({
         async pull(c) {
@@ -98,6 +104,7 @@ class C {
   async fetched() {
     // Immutable headers, as on a Response from fetch().
     const res = new Response(bigText, { headers: { 'content-type': 'application/json' } });
+
     return Response.json(await res.json(), { headers: res.headers });
   }
 }
@@ -106,6 +113,7 @@ async function app(options?: CompressionOptions): Promise<Application> {
   @Module({ controllers: [C] })
   class M {}
   const a = await Bunavel.create(M);
+
   return a.useCompression(options);
 }
 
@@ -115,6 +123,7 @@ const get = (a: Application, path: string, encoding: string | null = 'gzip, br, 
 describe('compression()', () => {
   test('compresses JSON with the preferred encoding: zstd, then br, then gzip', async () => {
     const a = await app();
+
     for (const [accept, expected] of [
       ['gzip, deflate, br, zstd', 'zstd'],
       ['gzip, deflate, br', 'br'],
@@ -122,6 +131,7 @@ describe('compression()', () => {
       ['x-gzip', 'gzip'],
     ] as const) {
       const res = await get(a, '/c/json', accept);
+
       expect(res.headers.get('content-encoding')).toBe(expected);
       expect(res.headers.get('vary')).toBe('Accept-Encoding');
       expect(res.headers.get('content-length')).toBeNull();
@@ -131,6 +141,7 @@ describe('compression()', () => {
 
   test('q-values decide before the server order; q=0 refuses; * covers the rest', async () => {
     const a = await app();
+
     expect((await get(a, '/c/json', 'zstd;q=0.5, gzip;q=1')).headers.get('content-encoding')).toBe(
       'gzip',
     );
@@ -146,10 +157,12 @@ describe('compression()', () => {
 
   test('the encodings option sets the order and what is offered', async () => {
     const a = await app({ encodings: ['gzip', 'deflate'] });
+
     expect((await get(a, '/c/json', 'zstd, br, gzip')).headers.get('content-encoding')).toBe(
       'gzip',
     );
     const res = await get(a, '/c/json', 'deflate');
+
     expect(res.headers.get('content-encoding')).toBe('deflate');
     expect(JSON.parse(await decode(res))).toEqual(big);
     expect((await get(a, '/c/json', 'zstd, br')).headers.get('content-encoding')).toBeNull();
@@ -158,40 +171,48 @@ describe('compression()', () => {
   test('skips bodies under the threshold, incompressible types and untyped bodies', async () => {
     const a = await app();
     const small = await get(a, '/c/small');
+
     expect(small.headers.get('content-encoding')).toBeNull();
     expect(small.headers.get('vary')).toBe('Accept-Encoding');
     expect(await small.json()).toEqual({ ok: true });
     const png = await get(a, '/c/png');
+
     expect(png.headers.get('content-encoding')).toBeNull();
     expect(png.headers.get('vary')).toBeNull();
     expect((await png.arrayBuffer()).byteLength).toBe(5000);
     expect((await get(a, '/c/plain')).headers.get('content-encoding')).toBeNull();
     const low = await app({ threshold: 0 });
+
     expect((await get(low, '/c/small')).headers.get('content-encoding')).toBe('zstd');
   });
 
   test('respects Content-Encoding, no-transform, HEAD, 204, 304 and Range requests', async () => {
     const a = await app();
+
     expect((await get(a, '/c/encoded')).headers.get('content-encoding')).toBe('br');
     const nt = await get(a, '/c/no-transform');
+
     expect(nt.headers.get('content-encoding')).toBeNull();
     expect(await nt.text()).toBe(bigText);
     const head = await a.handle('/c/json', {
       method: 'HEAD',
       headers: { 'accept-encoding': 'gzip' },
     });
+
     expect(head.headers.get('content-encoding')).toBeNull();
     expect((await get(a, '/c/empty')).status).toBe(204);
     expect((await get(a, '/c/empty')).headers.get('content-encoding')).toBeNull();
     const ranged = await a.handle('/c/json', {
       headers: { 'accept-encoding': 'gzip', range: 'bytes=0-10' },
     });
+
     expect(ranged.headers.get('content-encoding')).toBeNull();
   });
 
   test('weakens a strong ETag and appends to an existing Vary', async () => {
     const a = await app();
     const res = await get(a, '/c/etag');
+
     expect(res.headers.get('etag')).toBe('W/"abc"');
     expect(res.headers.get('vary')).toBe('Origin, Accept-Encoding');
   });
@@ -199,8 +220,10 @@ describe('compression()', () => {
   test('compresses streams as they arrive', async () => {
     const a = await app();
     const res = await get(a, '/c/stream', 'gzip');
+
     expect(res.headers.get('content-encoding')).toBe('gzip');
     const text = await decode(res);
+
     expect(text.split('\n').length).toBe(51);
   });
 
@@ -208,6 +231,7 @@ describe('compression()', () => {
     const a = await app();
     const res = await get(a, '/c/forever', 'gzip');
     const reader = res.body!.getReader();
+
     expect((await reader.read()).done).toBe(false);
     await reader.cancel();
     expect(cancelled).toBe(true);
@@ -216,6 +240,7 @@ describe('compression()', () => {
   test('skipCompression(ctx) sends the response as it is', async () => {
     const a = await app();
     const res = await get(a, '/c/secret');
+
     expect(res.headers.get('content-encoding')).toBeNull();
     expect(await res.json()).toEqual(big);
   });
@@ -223,6 +248,7 @@ describe('compression()', () => {
   test('copies a response whose headers are immutable', async () => {
     const a = await app();
     const res = await get(a, '/c/fetched', 'br');
+
     expect(res.headers.get('content-encoding')).toBe('br');
     expect(JSON.parse(await decode(res))).toEqual(big);
   });
@@ -238,19 +264,23 @@ describe('compression()', () => {
     expect(() => compression({ encodings: [] })).toThrow('encodings must be some of');
     expect(() => compression({ threshold: -1 })).toThrow('threshold must be a number');
     const a = await app({ quality: { zstd: 19 } });
+
     expect(JSON.parse(await decode(await get(a, '/c/json')))).toEqual(big);
   });
 
   test('a custom filter decides by Content-Type', async () => {
     const a = await app({ filter: (type) => type.startsWith('image/') });
+
     expect((await get(a, '/c/png')).headers.get('content-encoding')).toBe('zstd');
     expect((await get(a, '/c/json')).headers.get('content-encoding')).toBeNull();
   });
 
   test('large bodies go through the async path', async () => {
     const a = await app({ syncLimit: 100 });
+
     for (const enc of ['zstd', 'br', 'gzip']) {
       const res = await get(a, '/c/json', enc);
+
       expect(res.headers.get('content-encoding')).toBe(enc);
       expect(JSON.parse(await decode(res))).toEqual(big);
     }

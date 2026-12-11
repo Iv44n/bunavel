@@ -16,12 +16,14 @@ export class MetricsMount implements Mountable {
 
   get path(): string | null {
     const prometheus = this.telemetry.options.metrics?.prometheus;
+
     return prometheus && prometheus.port === undefined ? prometheus.path : null;
   }
 
   async fetch(req: Request): Promise<Response> {
     if (req.method !== 'GET' && req.method !== 'HEAD')
       return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+
     return metricsResponse(this.telemetry);
   }
 }
@@ -29,7 +31,9 @@ export class MetricsMount implements Mountable {
 /** The current metrics as a Prometheus scrape answer. */
 export async function metricsResponse(telemetry: Telemetry): Promise<Response> {
   const metrics = telemetry.metrics;
+
   if (!metrics) return new Response('metrics are off', { status: 404 });
+
   return new Response(renderPrometheus(await metrics.collect()), {
     headers: { 'content-type': PROMETHEUS_CONTENT_TYPE },
   });

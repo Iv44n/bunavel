@@ -13,12 +13,14 @@ export class FrameworkLoggers implements FrameworkLoggerFactory {
 
   forContext(context: string): FrameworkLogger {
     let logger = this.cache.get(context);
+
     if (!logger) {
       const child = this.root.child(context);
       const at =
         (level: number) =>
         (message: string, error?: unknown): void =>
           child.write(level, { msg: message, err: error === '' ? undefined : error });
+
       logger = {
         debug: at(LEVELS.debug),
         log: at(LEVELS.info),
@@ -27,6 +29,7 @@ export class FrameworkLoggers implements FrameworkLoggerFactory {
       };
       this.cache.set(context, logger);
     }
+
     return logger;
   }
 }

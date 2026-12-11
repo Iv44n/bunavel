@@ -12,8 +12,10 @@ import { ClientProxy } from './client-proxy';
  */
 export function createClient(options: GrpcClientOptions, resolve?: Resolve): ClientGrpc;
 export function createClient(options: ClientOptions, resolve?: Resolve): ClientProxy;
+
 export function createClient(options: ClientOptions, resolve?: Resolve): ClientProxy {
   const transport = createClientTransport(options, resolve);
+
   // A gRPC client calls the methods of its services instead (getService()): its entry module
   // registers the ClientGrpc wrapper.
   return proxyFor(transport, options) ?? new ClientProxy(transport, { timeout: options.timeout });

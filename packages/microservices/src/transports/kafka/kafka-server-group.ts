@@ -29,8 +29,10 @@ export function serverStreamOptions(o: KafkaTransportOptions, routes: readonly s
 /** The partitions of `assignments`, as PartitionQueues keys. */
 export function assignedKeys(assignments: GroupAssignment[]): Set<string> {
   const keys = new Set<string>();
+
   for (const { topic, partitions } of assignments)
     for (const partition of partitions) keys.add(PartitionQueues.key(topic, partition));
+
   return keys;
 }
 

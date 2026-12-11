@@ -19,6 +19,7 @@ import { captureLogs, until } from './fixtures/microservices-helpers';
 import { tcpProxy } from './fixtures/tcp-proxy';
 
 const MQTT_URL = process.env.TEST_MQTT_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !MQTT_URL)
   throw new Error('TEST_MQTT_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -35,6 +36,7 @@ class Svc {
   @MessagePattern(t('slow'))
   async slow(ms: number) {
     await Bun.sleep(ms);
+
     return ms;
   }
   @EventPattern(t('ev'))
@@ -46,6 +48,7 @@ class Svc {
 class SvcModule {}
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
 });
@@ -53,7 +56,9 @@ afterEach(async () => {
 async function proxy() {
   const { hostname, port } = new URL(MQTT_URL!);
   const p = await tcpProxy(hostname, Number(port || 1883));
+
   opened.push({ close: async () => p.stop() });
+
   return p;
 }
 
@@ -65,15 +70,19 @@ function server(url: string, options: MqttTransportOptions = {}) {
   }).then((app) => {
     app.logger = logs.logger;
     opened.push(app);
+
     return app;
   });
+
   return { ready, logs };
 }
 
 async function startServer(url: string, options: MqttTransportOptions = {}) {
   const { ready, logs } = server(url, options);
   const app: MicroserviceApplication = await ready;
+
   await app.listen();
+
   return { app, logs };
 }
 
@@ -83,7 +92,9 @@ function client(url: string, options: MqttTransportOptions = {}, timeout?: numbe
     options: { url, reconnectPeriod: 100, ...options },
     timeout,
   });
+
   opened.push(c);
+
   return c;
 }
 
@@ -98,9 +109,11 @@ describe.skipIf(!MQTT_URL)('MQTT transport resilience', () => {
     const p = await proxy();
     const { logs } = await startServer(p.url('mqtt'));
     const c = client(p.url('mqtt'));
+
     expect(await c.send(t('echo'), 1)).toBe(1);
     // A request already published when the connection drops may have lost its reply.
     const inFlight = errorOf(c.send(t('slow'), 300).toPromise());
+
     await Bun.sleep(50);
     p.drop();
     expect(await inFlight).toBeInstanceOf(RpcConnectionError);
@@ -111,11 +124,13 @@ describe.skipIf(!MQTT_URL)('MQTT transport resilience', () => {
     // again: a request published in between is lost (nobody listens yet). Retried until
     // the subscriptions are back.
     let answer: unknown;
+
     for (let i = 0; i < 20 && answer === undefined; i++)
       answer = await c.send(t('echo'), 2, { timeout: 250 }).then(
         (v) => v,
         () => undefined,
       );
+
     expect(answer).toBe(2);
     events.length = 0;
     await c.emit(t('ev'), 'after');
@@ -125,15 +140,18 @@ describe.skipIf(!MQTT_URL)('MQTT transport resilience', () => {
 
   test('what a client sends while disconnected goes out after the reconnect, in order', async () => {
     const direct = await startServer(MQTT_URL!);
+
     expect(direct.app).toBeDefined();
     const p = await proxy();
     const c = client(p.url('mqtt'));
+
     await c.connect();
     p.stop();
     await until(() => !c.connected, 5000);
     events.length = 0;
     const reply = c.send(t('echo'), 'held').toPromise();
     const emitted = c.emit(t('ev'), 'held-event');
+
     await Bun.sleep(150);
     expect(await errorOf(c.connect())).toBeInstanceOf(RpcConnectionError);
     p.start();
@@ -145,29 +163,35 @@ describe.skipIf(!MQTT_URL)('MQTT transport resilience', () => {
 
   test('a server keeps trying a broker that is down at startup, unless told to give up', async () => {
     const p = await proxy();
+
     p.stop();
     const limited = server(p.url('mqtt'), { maxConnectionAttempts: 2 });
     const error = await errorOf((await limited.ready).listen());
+
     expect(String(error)).toContain('MQTT: could not listen');
     const { ready, logs } = server(p.url('mqtt'));
     const app = await ready;
     let up = false;
     const listening = app.listen().then(() => (up = true));
+
     await Bun.sleep(300);
     expect(up).toBe(false);
     expect(logs.warnings.some((w) => w.includes('ECONNREFUSED'))).toBe(true);
     p.start();
     await listening;
     const c = client(MQTT_URL!);
+
     expect(await c.send(t('echo'), 'late')).toBe('late');
   });
 
   test('a client whose first connection fails rejects, and connects on the next use', async () => {
     const p = await proxy();
+
     p.stop();
     await startServer(MQTT_URL!);
     const c = client(p.url('mqtt'));
     const error = await errorOf(c.send(t('echo'), 1).toPromise());
+
     expect(error).toBeInstanceOf(RpcConnectionError);
     expect(String(error)).toContain('Could not connect to MQTT');
     expect(error).toBeInstanceOf(RpcConnectionError);
@@ -177,10 +201,13 @@ describe.skipIf(!MQTT_URL)('MQTT transport resilience', () => {
 
   test('a client that does not reconnect starts over on its next use', async () => {
     const p = await proxy();
+
     await startServer(MQTT_URL!);
     const c = client(p.url('mqtt'), { reconnectPeriod: 0 });
+
     expect(await c.send(t('echo'), 1)).toBe(1);
     const inFlight = errorOf(c.send(t('slow'), 300).toPromise());
+
     await Bun.sleep(50);
     p.drop();
     expect(await inFlight).toBeInstanceOf(RpcConnectionError);
@@ -190,10 +217,12 @@ describe.skipIf(!MQTT_URL)('MQTT transport resilience', () => {
 
   test('closing a server that never connected stops it trying', async () => {
     const p = await proxy();
+
     p.stop();
     const { ready } = server(p.url('mqtt'));
     const app = await ready;
     const listening = errorOf(app.listen());
+
     await Bun.sleep(150);
     await app.close();
     expect(String(await listening)).toContain('MQTT: could not listen');

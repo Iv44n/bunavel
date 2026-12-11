@@ -15,8 +15,10 @@ describe('errors at boot', () => {
       find() {}
     }
     const uri = await make({ type: 'uri' }, [UsersV1, Again]);
+
     await expect(uri.init()).rejects.toThrow(/Duplicate route GET \/v2\/users\/:id version '2'/);
     const byHeader = await make({ type: 'header', header: 'x-v' }, [UsersV1, Again]);
+
     await expect(byHeader.init()).rejects.toThrow(
       /Duplicate route GET \/users\/:id version '2' \(in Again.find, already served by UsersV1.findV2\)/,
     );
@@ -35,6 +37,7 @@ describe('errors at boot', () => {
       two() {}
     }
     const app = await make({ type: 'header', header: 'x-v' }, [A, B]);
+
     await expect(app.init()).rejects.toThrow(
       /Duplicate route GET \/a \(unversioned or VERSION_NEUTRAL\)/,
     );
@@ -42,6 +45,7 @@ describe('errors at boot', () => {
 
   test('a version without versioning enabled', async () => {
     const app = await make(undefined, [UsersV1]);
+
     await expect(app.init()).rejects.toThrow(
       /UsersV1.find declares a version, but versioning is off/,
     );
@@ -49,6 +53,7 @@ describe('errors at boot', () => {
 
   test('bad options and bad versions', async () => {
     const app = await make(undefined, [Status]);
+
     expect(() => app.enableVersioning({ type: 'header' } as never)).toThrow(
       /header must be a header name/,
     );
@@ -70,6 +75,7 @@ describe('unversioned apps', () => {
   test('routes are compiled exactly as before (no dispatcher, no extra paths)', async () => {
     const app = await make(undefined, [Status]);
     const table = app.routes();
+
     expect(Object.keys(table)).toEqual(['/status']);
     expect(app.routeDefinitions()[0]!.version).toBeUndefined();
   });

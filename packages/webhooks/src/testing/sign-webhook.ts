@@ -35,9 +35,11 @@ export function signWebhook(options: SignWebhookOptions): SignedWebhook {
   const at = options.timestamp ?? Date.now();
   const seconds = Math.floor((at instanceof Date ? at.getTime() : at) / 1000);
   const json = { 'content-type': 'application/json' };
+
   switch (options.scheme) {
     case 'standard': {
       const id = options.id ?? `msg_${Bun.randomUUIDv7().replaceAll('-', '')}`;
+
       return {
         body,
         headers: {
@@ -48,15 +50,19 @@ export function signWebhook(options: SignWebhookOptions): SignedWebhook {
         },
       };
     }
+
     case 'stripe': {
       const sig = hex(hmac('sha256', utf8(options.secret), `${seconds}.`, body));
+
       return {
         body,
         headers: { ...json, [options.header ?? 'stripe-signature']: `t=${seconds},v1=${sig}` },
       };
     }
+
     case 'github': {
       const sig = hex(hmac('sha256', utf8(options.secret), body));
+
       return {
         body,
         headers: {
@@ -66,6 +72,7 @@ export function signWebhook(options: SignWebhookOptions): SignedWebhook {
         },
       };
     }
+
     default:
       throw new TypeError(
         `signWebhook: unknown scheme ${String((options as { scheme: unknown }).scheme)}`,

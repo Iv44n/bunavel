@@ -18,6 +18,7 @@ export class ResilienceModule {
    */
   static forRoot(options: ResilienceModuleOptions = {}): DynamicModule {
     const resolved = resolveModuleOptions(options);
+
     return {
       module: ResilienceModule,
       global: options.isGlobal ?? true,
@@ -40,6 +41,7 @@ export class ResilienceModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => ResilienceModuleOptions | Promise<ResilienceModuleOptions>;
+
     return {
       module: ResilienceModule,
       global: options.isGlobal ?? true,

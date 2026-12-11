@@ -66,22 +66,30 @@ export class Channel<T> {
 
   push(value: T): void {
     if (this.closed) return;
+
     const waiter = this.waiters.shift();
+
     if (waiter) {
       this.delivered++;
       this.outstanding = true;
       waiter({ value, done: false });
+
       return;
     }
+
     const size = this.buffer.length - this.head;
+
     if (!this.reader && size >= this.warnAt) {
       if (!this.droppedOnce) {
         this.droppedOnce = true;
         this.hooks.dropped(size);
       }
+
       return;
     }
+
     this.buffer.push(value);
+
     if (size + 1 >= this.warnAt && !this.warned && this.reader) {
       this.warned = true;
       this.hooks.highWater(size + 1);
@@ -106,14 +114,18 @@ export class Channel<T> {
     this.reader = undefined;
     this.outstanding = false;
     const waiters = this.waiters;
+
     this.waiters = [];
+
     for (const waiter of waiters) waiter(DONE);
+
     this.settleIdle();
   }
 
   /** Resolves when nothing is pending (see `pending`), or the channel closes. */
   whenIdle(): Promise<void> {
     if (this.pending === 0) return Promise.resolve();
+
     return new Promise((resolve) => this.idleWaiters.push(resolve));
   }
 
@@ -125,21 +137,30 @@ export class Channel<T> {
           '(ofType() takes several classes) instead of iterating it twice',
       );
     }
+
     const token = {};
+
     this.reader = token;
     this.everRead = true;
     this.left = false;
+
     return {
       next: (): Promise<IteratorResult<T>> => {
         if (this.reader !== token || this.closed) return Promise.resolve(DONE);
+
         this.outstanding = false;
+
         if (this.head < this.buffer.length) {
           const value = this.take();
+
           this.delivered++;
           this.outstanding = true;
+
           return Promise.resolve({ value, done: false });
         }
+
         this.settleIdle();
+
         return new Promise((resolve) => this.waiters.push(resolve));
       },
       return: (): Promise<IteratorResult<T>> => {
@@ -151,6 +172,7 @@ export class Channel<T> {
             if (this.left && !this.reader && !this.closed) this.capHeld();
           });
         }
+
         return Promise.resolve(DONE);
       },
     };
@@ -158,6 +180,7 @@ export class Channel<T> {
 
   private take(): T {
     const value = this.buffer[this.head++]!;
+
     if (this.head === this.buffer.length) {
       this.buffer = [];
       this.head = 0;
@@ -165,7 +188,9 @@ export class Channel<T> {
       this.buffer = this.buffer.slice(this.head);
       this.head = 0;
     }
+
     if (this.warned && this.buffer.length - this.head < this.warnAt) this.warned = false;
+
     return value;
   }
 
@@ -175,9 +200,12 @@ export class Channel<T> {
    */
   private capHeld(): void {
     const size = this.buffer.length - this.head;
+
     if (size <= this.warnAt) return;
+
     this.buffer = this.buffer.slice(this.head, this.head + this.warnAt);
     this.head = 0;
+
     if (!this.droppedOnce) {
       this.droppedOnce = true;
       this.hooks.dropped(this.warnAt);
@@ -186,8 +214,11 @@ export class Channel<T> {
 
   private settleIdle(): void {
     if (this.idleWaiters.length === 0 || this.pending > 0) return;
+
     const waiters = this.idleWaiters;
+
     this.idleWaiters = [];
+
     for (const resolve of waiters) resolve();
   }
 }

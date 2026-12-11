@@ -10,13 +10,16 @@ export const mailJobSchema: StandardSchemaV1<MailJobData> = {
     vendor: 'bunavel-mail',
     validate(value) {
       const data = value as Partial<MailJobData> | null;
+
       if (typeof data !== 'object' || data === null || data.v !== 1)
         return { issues: [{ message: 'not a @bunavel/mail job (expected { v: 1, ... })' }] };
+
       if (
         (data.unknownAt !== undefined && typeof data.unknownAt !== 'number') ||
         (data.unknownTransport !== undefined && typeof data.unknownTransport !== 'string')
       )
         return { issues: [{ message: 'unknownAt / unknownTransport: wrong type' }] };
+
       if (
         typeof data.idempotencyKey !== 'string' ||
         !/^[\x21-\x7e]{1,200}$/.test(data.idempotencyKey)
@@ -29,12 +32,15 @@ export const mailJobSchema: StandardSchemaV1<MailJobData> = {
             },
           ],
         };
+
       try {
         checkMessage(data.message, undefined);
       } catch (error) {
         if (!(error instanceof MailValidationError)) throw error;
+
         return { issues: error.issues.map((message) => ({ message, path: ['message'] })) };
       }
+
       return { value: data as MailJobData };
     },
   },

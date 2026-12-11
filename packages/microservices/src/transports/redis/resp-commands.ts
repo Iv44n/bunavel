@@ -36,13 +36,16 @@ export class RespCommands {
       { length: count },
       () => new Promise<void>((resolve, reject) => this.expected.push({ kind, resolve, reject })),
     );
+
     this.unsent.push(encodeCommand(args));
     this.flush(socket);
     const timer = setTimeout(
       () => onTimeout(`no answer to ${args[0]} within ${timeout}ms`),
       timeout,
     );
+
     timer.unref?.();
+
     return Promise.all(done)
       .then(() => {})
       .finally(() => clearTimeout(timer));
@@ -52,10 +55,13 @@ export class RespCommands {
     while (this.unsent.length > 0) {
       const chunk = this.unsent[0]!;
       const written = socket.write(chunk);
+
       if (written < chunk.length) {
         this.unsent[0] = chunk.subarray(Math.max(written, 0));
+
         return;
       }
+
       this.unsent.shift();
     }
   }
@@ -63,6 +69,7 @@ export class RespCommands {
   /** A confirmation of a (P)SUBSCRIBE or (P)UNSUBSCRIBE. */
   confirmed(kind: 'psubscribe' | 'punsubscribe'): void {
     const at = this.expected.findIndex((e) => e.kind === kind);
+
     if (at !== -1) this.expected.splice(at, 1)[0]!.resolve();
   }
 
@@ -73,7 +80,9 @@ export class RespCommands {
   replied(value: RespValue): void {
     const at = value instanceof RespError ? 0 : this.expected.findIndex((e) => e.kind === 'reply');
     const next = at === -1 ? undefined : this.expected.splice(at, 1)[0];
+
     if (!next) return;
+
     if (value instanceof RespError) next.reject(new Error(value.message));
     else next.resolve();
   }
@@ -81,8 +90,10 @@ export class RespCommands {
   /** The connection is gone: every command waiting fails, nothing more is sent. */
   failAll(error: Error): void {
     const pending = this.expected;
+
     this.expected = [];
     this.unsent = [];
+
     for (const e of pending) e.reject(error);
   }
 }

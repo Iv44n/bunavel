@@ -25,12 +25,14 @@ const users = sqliteTable('users', {
   name: text('name').notNull(),
 });
 const schema = { users };
+
 type Db = BunSQLiteDatabase<typeof schema>;
 const quiet = { debug() {}, warn() {}, error() {}, log() {} };
 const rel = await relational(schema);
 const DDL = 'create table users (id integer primary key, name text not null)';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -39,15 +41,19 @@ async function boot(imports: unknown[], providers: Class[] = []): Promise<Applic
   @Module({ imports: imports as Class[], providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
 /** A bun:sqlite Database with the users table, borrowed by the module. */
 function sqlite(): Database {
   const client = new Database(':memory:');
+
   client.run(DDL);
+
   return client;
 }
 
@@ -64,12 +70,14 @@ class Users {
     await this.add(1, 'ada');
     await Bun.sleep(1); // past the first await: still in the transaction
     await this.add(2, 'grace');
+
     if (fail) throw new Error('boom');
   }
 
   @Transactional({ propagation: 'nested' })
   async addNested(id: number, fail: boolean) {
     await this.add(id, `n${id}`);
+
     if (fail) throw new Error('nested boom');
   }
 
@@ -90,8 +98,10 @@ describe('DrizzleModule (bun:sqlite)', () => {
     const client = sqlite();
     const app = await boot([DrizzleModule.forRoot({ drizzle, client, ...rel })], [Users]);
     const db = app.get(getDrizzleToken<Db>());
+
     await db.insert(users).values({ id: 1, name: 'ada' });
     const row = await byId(db.query.users, users.id, 1);
+
     expect(row).toEqual({ id: 1, name: 'ada' });
     expect(app.get(Users).db).toBe(db);
     expect(app.get(Users).host).toBe(app.get(getTransactionHostToken<Db>()));
@@ -102,6 +112,7 @@ describe('DrizzleModule (bun:sqlite)', () => {
     const client = sqlite();
     const app = await boot([DrizzleModule.forRoot({ client, ...rel })]);
     const db = app.get(getDrizzleToken<Db>());
+
     await db.insert(users).values({ id: 1, name: 'ada' });
     expect(await db.select().from(users)).toEqual([{ id: 1, name: 'ada' }]);
     client.close();
@@ -116,6 +127,7 @@ describe('DrizzleModule (bun:sqlite)', () => {
     ]);
     const main = app.get(getDrizzleToken<Db>());
     const other = app.get(getDrizzleToken<Db>('other'));
+
     expect(main).not.toBe(other);
     await other.insert(users).values({ id: 1, name: 'only in other' });
     expect(await main.select().from(users)).toEqual([]);
@@ -132,9 +144,11 @@ describe('DrizzleModule (bun:sqlite)', () => {
       DrizzleModule.forRoot({ name: 'owned', drizzle, connection: ':memory:' }),
     ]);
     const owned = app.get(getConnectionManagerToken('owned'));
+
     expect(owned.owned).toBe(true);
     expect(app.get(getConnectionManagerToken()).owned).toBe(false);
     const ownedClient = owned.client as Database;
+
     await app.close();
     apps.length = 0;
     expect(() => borrowed.query('select 1').get()).not.toThrow();
@@ -145,6 +159,7 @@ describe('DrizzleModule (bun:sqlite)', () => {
   test('autoCloseConnection closes a client it was given', async () => {
     const client = sqlite();
     const app = await boot([DrizzleModule.forRoot({ drizzle, client, autoCloseConnection: true })]);
+
     await app.close();
     apps.length = 0;
     expect(() => client.query('select 1').get()).toThrow();
@@ -173,8 +188,10 @@ describe('DrizzleModule (bun:sqlite)', () => {
       [Users],
     );
     const sql = app.get(SqlModule.token());
+
     await sql.unsafe(DDL);
     const svc = app.get(Users);
+
     await expect(svc.addTwo(true)).rejects.toThrow('boom');
     await svc.addTwo();
     expect(await svc.count()).toBe(2);
@@ -199,6 +216,7 @@ describe('DrizzleModule (bun:sqlite)', () => {
     const a = sqlite();
     const b = sqlite();
     const c = sqlite();
+
     class Options implements DrizzleOptionsFactory {
       createDrizzleOptions() {
         return { drizzle, client: b, ...rel };
@@ -222,12 +240,14 @@ describe('DrizzleModule (bun:sqlite)', () => {
         useExisting: Existing,
       }),
     ]);
+
     expect(app.get(getConnectionManagerToken()).client).toBe(a);
     expect(app.get(getConnectionManagerToken('byClass')).client).toBe(b);
     expect(app.get(getConnectionManagerToken('byExisting')).client).toBe(c);
     expect(() => DrizzleModule.forRootAsync({ useClass: Options, useExisting: Existing })).toThrow(
       /exactly one of useFactory/,
     );
+
     for (const x of [a, b, c]) x.close();
   });
 });
@@ -236,30 +256,36 @@ describe('transactions (bun:sqlite)', () => {
   async function setup() {
     const client = sqlite();
     const app = await boot([DrizzleModule.forRoot({ drizzle, client, ...rel })], [Users]);
+
     return { app, users: app.get(Users), client };
   }
 
   test('@Transactional commits across awaits', async () => {
     const { users: svc } = await setup();
+
     await svc.addTwo();
     expect(await svc.count()).toBe(2);
   });
 
   test('@Transactional rolls back a throw after an await', async () => {
     const { users: svc } = await setup();
+
     await expect(svc.addTwo(true)).rejects.toThrow('boom');
     expect(await svc.count()).toBe(0);
   });
 
   test('nested propagation rolls back only the savepoint', async () => {
     const { users: svc } = await setup();
+
     await svc.outer();
     const rows = await svc.db.select().from(users).orderBy(users.id);
+
     expect(rows.map((r) => r.id)).toEqual([10, 12]);
   });
 
   test('host.tx is the database outside a transaction and inside withoutTransaction', async () => {
     const { users: svc } = await setup();
+
     expect(svc.host.tx).toBe(svc.db);
     expect(svc.host.isTransactionActive()).toBe(false);
     await svc.host.withTransaction(async () => {
@@ -271,6 +297,7 @@ describe('transactions (bun:sqlite)', () => {
   test('concurrent transactions take turns on the one connection', async () => {
     const { users: svc } = await setup();
     const order: string[] = [];
+
     await Promise.all([
       svc.host.withTransaction(async () => {
         order.push('a:start');
@@ -291,6 +318,7 @@ describe('transactions (bun:sqlite)', () => {
   test('afterCommit runs after commit, not after a rollback', async () => {
     const { users: svc } = await setup();
     const seen: string[] = [];
+
     await svc.host.withTransaction(async () => {
       await svc.host.afterCommit(() => void seen.push('committed'));
       expect(seen).toEqual([]);
@@ -306,6 +334,7 @@ describe('transactions (bun:sqlite)', () => {
 
   test('requiresNew inside a SQLite transaction is refused', async () => {
     const { users: svc } = await setup();
+
     await expect(
       svc.host.withTransaction(() =>
         svc.host.withTransaction({ propagation: 'requiresNew' }, async () => {}),
@@ -315,6 +344,7 @@ describe('transactions (bun:sqlite)', () => {
 
   test('host.sql needs a transaction on Bun.sql', async () => {
     const { users: svc } = await setup();
+
     expect(() => svc.host.sql).toThrow(/needs a transaction/);
     await svc.host.withTransaction(async () => {
       expect(() => svc.host.sql).toThrow(/not a Drizzle database or transaction on Bun.sql/);
@@ -324,6 +354,7 @@ describe('transactions (bun:sqlite)', () => {
   test('db.transaction(async ...) on bun:sqlite throws before running; sync callbacks work', async () => {
     const { users: svc } = await setup();
     let ran = false;
+
     expect(() =>
       svc.db.transaction(async () => {
         ran = true;
@@ -362,10 +393,13 @@ describe('testing and health (bun:sqlite)', () => {
       .overrideProvider(getDrizzleToken<Db>())
       .useFactory(() => drizzleInMemory<Db>({ ...rel, setup: (c) => c.run(DDL) }))
       .compile();
+
     expect(await app.get(Repo).count()).toBe(0);
     const manager = app.get(getConnectionManagerToken());
+
     expect(manager.owned).toBe(true);
     const client = manager.client as Database;
+
     await app.close();
     expect(() => client.query('select 1').get()).toThrow();
   });
@@ -385,6 +419,7 @@ describe('testing and health (bun:sqlite)', () => {
       .overrideProvider(getDrizzleToken<Db>())
       .useValue(fake)
       .compile();
+
     expect(app.get(Both).decorated).toBe(fake);
     expect(app.get(Both).injected).toBe(fake);
     expect(app.get(getTransactionHostToken<Db>()).db).toBe(fake);
@@ -398,12 +433,15 @@ describe('testing and health (bun:sqlite)', () => {
       HealthModule.forRoot({ cacheTtl: 0, details: true, logger: quiet }),
     ]);
     const health = app.get(HealthCheckService);
+
     expect((await health.check([drizzleCheck()])).status).toBe('ok');
     client.close();
     const down = await health.check([drizzleCheck()]);
+
     expect(down.status).toBe('error');
     expect(Object.keys(down.error ?? {})).toEqual(['drizzle']);
     const missing = await health.check([drizzleCheck({ connection: 'nope' })]);
+
     expect(missing.status).toBe('error');
   });
 });

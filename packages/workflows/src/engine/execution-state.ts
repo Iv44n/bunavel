@@ -117,6 +117,7 @@ export class ExecutionState {
   /** Refuse `ctx` use inside a step function (it would journal in the step's place). */
   guard(op: string): void {
     const step = insideStep.getStore();
+
     if (step !== undefined)
       throw new WorkflowDefinitionError(
         `ctx.${op}() was called inside step "${step}": call it from run(), never from a step function`,
@@ -126,14 +127,18 @@ export class ExecutionState {
   /** A journal name for an unnamed operation: `base`, then `base#2`, `base#3`... */
   autoName(base: string): string {
     const n = (this.autoNames.get(base) ?? 0) + 1;
+
     this.autoNames.set(base, n);
+
     return n === 1 ? base : `${base}#${n}`;
   }
 
   /** The n-th use of an implicit child id base in this run (1 for the first). */
   childOccurrence(base: string): number {
     const n = (this.childIds.get(base) ?? 0) + 1;
+
     this.childIds.set(base, n);
+
     return n;
   }
 
@@ -150,28 +155,39 @@ export class ExecutionState {
   ): { seq: number; entry: JournalRecord | undefined } | undefined {
     // Stopped (aborted, store failure): quietly. Ended: run() awaited something outside ctx.
     if (this.crash !== undefined || this.signal.aborted) return undefined;
+
     if (this.closed) {
       if (!this.warnedClosed)
         this.host.options.logger.warn(outsideCtx(this.def.name, this.id, kind, name));
+
       this.warnedClosed = true;
+
       return undefined;
     }
+
     const key = journalKey(kind, name);
+
     if (unique && this.visited.has(key)) {
       this.fatal = new WorkflowDefinitionError(
         `workflow "${this.def.name}" uses the name "${name}" twice: step, wait and child names must be unique within an instance`,
       );
+
       return undefined;
     }
+
     this.visited.add(key);
     const entry = this.journal.get(key);
+
     if (entry && entry.kind !== kind) {
       this.fatal = new WorkflowNonDeterminismError(
         `workflow "${this.def.name}" v${this.def.version}, instance "${this.id}": the journal has ${entry.kind} "${name}", but the code now asks for ${kind} "${name}". Renaming, removing or reordering steps needs a new version`,
       );
+
       return undefined;
     }
+
     if ((this.draining || this.fatal) && (!entry || entry.state === 'pending')) return undefined;
+
     return { seq: this.seq++, entry };
   }
 
@@ -186,6 +202,7 @@ export class ExecutionState {
   halt<T>(): Promise<T> {
     this.halted = true;
     this.checkQuiet();
+
     return never<T>();
   }
 
@@ -194,6 +211,7 @@ export class ExecutionState {
     const current = this.suspend?.wakeAt;
     const next =
       wakeAt === undefined ? current : current === undefined ? wakeAt : Math.min(current, wakeAt);
+
     this.suspend = { wakeAt: this.suspend === undefined ? wakeAt : next };
   }
 
@@ -205,6 +223,7 @@ export class ExecutionState {
     this.inflight++;
     this.opCount++;
     let result: OpResult<T>;
+
     try {
       result = await work();
     } catch (error) {
@@ -214,13 +233,18 @@ export class ExecutionState {
             ? error
             : new WorkflowDefinitionError((error as Error).message, { cause: error });
       else this.crash ??= error;
+
       result = HALT;
     } finally {
       this.inflight--;
+
       if (this.inflight === 0) this.settleIdle();
     }
+
     if (result === HALT) return this.halt<T>();
+
     if ('error' in result) throw result.error;
+
     return result.value;
   }
 
@@ -232,10 +256,13 @@ export class ExecutionState {
   async persist(entries: JournalRecord[]): Promise<JournalRecord[] | typeof HALT> {
     const nows = this.nowValues.splice(0);
     const stored = await this.host.store.journal.write(this.id, this.token, [...nows, ...entries]);
+
     if (stored === undefined) {
       this.onLeaseLost?.();
+
       return HALT;
     }
+
     return stored.slice(nows.length);
   }
 
@@ -253,7 +280,9 @@ export class ExecutionState {
       await this.idle();
       const ops = this.opCount;
       const seq = this.seq;
+
       await new Promise<void>((resolve) => setImmediate(resolve));
+
       if (this.inflight === 0 && ops === this.opCount && seq === this.seq) return;
     }
   }
@@ -261,13 +290,17 @@ export class ExecutionState {
   /** Resolves when nothing is in flight. */
   idle(): Promise<void> {
     if (this.inflight === 0) return Promise.resolve();
+
     return new Promise((resolve) => this.idleWaiters.push(resolve));
   }
 
   private settleIdle(): void {
     const waiters = this.idleWaiters;
+
     this.idleWaiters = [];
+
     for (const w of waiters) w();
+
     this.checkQuiet();
   }
 
@@ -277,11 +310,15 @@ export class ExecutionState {
    */
   checkQuiet(): void {
     if (!this.halted || this.inflight > 0 || !this.onQuiet) return;
+
     const ops = this.opCount;
     const seq = this.seq;
+
     setImmediate(() => {
       if (this.inflight > 0 || this.opCount !== ops || this.seq !== seq) return this.checkQuiet();
+
       const done = this.onQuiet;
+
       this.onQuiet = undefined;
       done?.();
     });

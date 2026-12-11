@@ -32,6 +32,7 @@ class AppModule {}
 // A throwaway self-signed certificate for localhost, plus an encrypted copy of its key.
 const openssl = Bun.which('openssl');
 const dir = mkdtempSync(join(tmpdir(), 'bunavel-tls-'));
+
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const run = (...args: string[]) =>
   openssl !== null && Bun.spawnSync([openssl, ...args], { cwd: dir }).exitCode === 0;
@@ -58,6 +59,7 @@ const pem = (name: string) => readFileSync(join(dir, name), 'utf8');
 async function serve(tls: ListenOptions) {
   const app = await Bunavel.create(AppModule);
   const server = await listenLocal(app, tls);
+
   return { app, server };
 }
 
@@ -67,16 +69,19 @@ describe.skipIf(!haveCerts)('TLS (openssl available)', () => {
       port: 0,
       tls: { key: Bun.file(join(dir, 'key.pem')), cert: Bun.file(join(dir, 'cert.pem')) },
     });
+
     try {
       expect(server.url.protocol).toBe('https:');
       const url = new URL('/tls/hello', server.url);
       const res = await fetch(url, { tls: { ca: pem('cert.pem') } });
+
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ url: url.href });
       // Without the CA the self-signed certificate is refused...
       await expect(fetch(url)).rejects.toThrow();
       // ...unless verification is turned off.
       const insecure = await fetch(url, { tls: { rejectUnauthorized: false } });
+
       expect(insecure.status).toBe(200);
       // Plain HTTP on the TLS port gets no response.
       await expect(fetch(url.href.replace('https:', 'http:'))).rejects.toThrow();
@@ -92,10 +97,13 @@ describe.skipIf(!haveCerts)('TLS (openssl available)', () => {
       { key: Bun.file(join(dir, 'key.enc.pem')), cert: ca, passphrase: 's3cret' },
       [{ key: [pem('key.pem')], cert: [ca], serverName: 'localhost' }],
     ];
+
     for (const tls of configs) {
       const { app, server } = await serve({ port: 0, tls });
+
       try {
         const res = await fetch(new URL('/tls/hello', server.url), { tls: { ca } });
+
         expect(res.status).toBe(200);
       } finally {
         await app.close();
@@ -105,6 +113,7 @@ describe.skipIf(!haveCerts)('TLS (openssl available)', () => {
 
   test('a wrong passphrase fails listen()', async () => {
     const app = await Bunavel.create(AppModule);
+
     try {
       await expect(
         app.listen({
@@ -124,12 +133,16 @@ describe.skipIf(!haveCerts)('TLS (openssl available)', () => {
           tls: { ca: pem('cert.pem') },
           headers: origin === undefined ? {} : { origin },
         });
+
         ws.onopen = () => resolve(ws);
         ws.onerror = () => reject(new Error('connection failed'));
       });
+
     const wss = (server: { url: URL }, path: string) => {
       const url = new URL(path, server.url);
+
       url.protocol = 'wss:';
+
       return url;
     };
 
@@ -139,11 +152,14 @@ describe.skipIf(!haveCerts)('TLS (openssl available)', () => {
         tls: { key: pem('key.pem'), cert: pem('cert.pem') },
       });
       const warn = console.warn;
+
       console.warn = () => {};
+
       try {
         const own = server.url.origin; // https://127.0.0.1:<port>, the Host the client sends
         const ws = await connect(wss(server, '/ws'), own);
         const reply = new Promise((r) => (ws.onmessage = (e) => r(JSON.parse(String(e.data)))));
+
         ws.send(JSON.stringify({ event: 'ping', data: 1 }));
         expect(await reply).toEqual({ event: 'ping', data: { pong: 1 } });
         ws.close();
@@ -154,6 +170,7 @@ describe.skipIf(!haveCerts)('TLS (openssl available)', () => {
           tls: { ca: pem('cert.pem') },
           headers: { origin: 'https://evil.example' },
         });
+
         expect(refused.status).toBe(403);
       } finally {
         console.warn = warn;
@@ -166,6 +183,7 @@ describe.skipIf(!haveCerts)('TLS (openssl available)', () => {
         port: 0,
         tls: { key: pem('key.pem'), cert: pem('cert.pem') },
       });
+
       try {
         (await connect(wss(server, '/ws-same-origin'), server.url.origin)).close();
         await expect(
@@ -201,9 +219,11 @@ describe('listen({ tls }) validation', () => {
     // An explicitly undefined deprecated option is ignored, not refused.
     ['keyFile: undefined', { key: KEY, keyFile: undefined }, /tls\.cert is missing/],
   ];
+
   for (const [name, tls, error] of cases) {
     test(`rejects ${name}`, async () => {
       const app = await Bunavel.create(AppModule);
+
       try {
         await expect(app.listen({ port: 0, tls: tls as never })).rejects.toThrow(error);
       } finally {
@@ -215,8 +235,10 @@ describe('listen({ tls }) validation', () => {
   test('tls: null or false means plain HTTP, like Bun', async () => {
     for (const tls of [null, false, undefined] as const) {
       const app = await Bunavel.create(AppModule);
+
       try {
         const server = await listenLocal(app, { tls });
+
         expect(server.url.protocol).toBe('http:');
         expect((await fetch(new URL('/tls/hello', server.url))).status).toBe(200);
       } finally {
@@ -227,6 +249,7 @@ describe('listen({ tls }) validation', () => {
 
   test('a bad tls config fails before any lifecycle hook runs', async () => {
     const calls: string[] = [];
+
     class Hooks {
       onModuleInit() {
         calls.push('init');
@@ -239,6 +262,7 @@ describe('listen({ tls }) validation', () => {
     class HookedModule {}
     const app = await Bunavel.create(HookedModule);
     const before = [...calls]; // create() may already have run onModuleInit
+
     try {
       await expect(app.listen({ port: 0, tls: { key: KEY } })).rejects.toThrow(/cert is missing/);
       expect(calls).toEqual(before);
@@ -250,9 +274,11 @@ describe('listen({ tls }) validation', () => {
 
   test('the error never echoes key material', async () => {
     const app = await Bunavel.create(AppModule);
+
     try {
       const secret = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ';
       const error = await app.listen({ port: 0, tls: { key: secret, cert: CERT } }).catch((e) => e);
+
       expect(String(error)).not.toContain(secret);
     } finally {
       await app.close();

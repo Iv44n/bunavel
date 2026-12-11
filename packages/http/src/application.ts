@@ -60,6 +60,7 @@ export class Application extends ConfigurableApplication {
       },
       stop: (timeout) => {
         this.resolver.closeStatic();
+
         // Then the request scopes work an abort left running holds, within what's left.
         return stopThenIdle(this.server.stop(timeout), this.config.held, timeout);
       },
@@ -83,6 +84,7 @@ export class Application extends ConfigurableApplication {
    */
   useWebSocketAdapter(adapter: WsAdapter): this {
     (this.root.get(WsServer) as WsServer).useAdapter(adapter);
+
     return this;
   }
 
@@ -94,8 +96,11 @@ export class Application extends ConfigurableApplication {
    */
   use(...middleware: MiddlewareItem[]): this {
     this.beforeCompile('use()');
+
     for (const m of middleware) checkItem(m, 'app.use');
+
     this.config.globalMiddleware.push(...middleware);
+
     return this;
   }
 
@@ -134,6 +139,7 @@ export class Application extends ConfigurableApplication {
   mount(path: string, fetch: Mountable['fetch'], options?: { exact?: boolean }): this {
     this.beforeCompile(`mount('${path}')`);
     this.config.mounts.push({ path, fetch, owner: 'mount', exact: options?.exact === true });
+
     return this;
   }
 
@@ -152,6 +158,7 @@ export class Application extends ConfigurableApplication {
     this.config.statics.push(
       newStaticDef(this.resolver.compiled, this.config.statics, dir, options),
     );
+
     return this;
   }
 
@@ -175,7 +182,9 @@ export class Application extends ConfigurableApplication {
     maybeOptions?: HtmlOptions,
   ): this {
     const defs = htmlDefsOf(this.resolver.compiled, pathOrPages, pageOrOptions, maybeOptions);
+
     addHtml(this.config.htmlPages, defs);
+
     return this;
   }
 
@@ -191,6 +200,7 @@ export class Application extends ConfigurableApplication {
   async handle(input: Request | string, init?: RequestInit): Promise<Response> {
     await this.init();
     const request = toRequest(input, init);
+
     return dispatchInProcess(request, this.resolver.matchInProcess(request));
   }
 
@@ -220,6 +230,7 @@ export class Application extends ConfigurableApplication {
   async startAllMicroservices(): Promise<this> {
     await this.init();
     await this.hybrid.startAll();
+
     return this;
   }
 
@@ -231,6 +242,7 @@ export class Application extends ConfigurableApplication {
     const opts = typeof portOrOptions === 'number' ? { port: portOrOptions } : portOrOptions;
     // Before init(), so a bad TLS config fails before any onModuleInit/bootstrap hook runs.
     const tls = checkTls(opts.tls);
+
     // Fully initialize (routes and gateways compiled, onModuleInit and
     // onApplicationBootstrap done) before accepting a single request.
     await this.init();
@@ -245,8 +257,10 @@ export class Application extends ConfigurableApplication {
         '*',
       ) as (req: Request, server: Server<unknown>) => Response | Promise<Response>,
     });
+
     // Changes on disk rebuild the native static routes (a no-op without any).
     this.resolver.attachNativeStatic((routes) => this.server.reload(routes));
+
     return server;
   }
 }

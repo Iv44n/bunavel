@@ -60,14 +60,18 @@ export class InProcessServerTransport
   /** @internal A client of the bus connects. */
   accept(client: InProcessClientEnd): InProcessConnection {
     const conn = new InProcessConnection(this, client);
+
     this.open.add(conn);
+
     return conn;
   }
 
   /** @internal */
   receive(conn: InProcessConnection, json: string): void {
     const dispatcher = this.dispatcher;
+
     if (!dispatcher) return;
+
     if (json.length > this.maxLength) {
       // As TCP drops a connection sending an oversized frame: its requests in flight fail.
       this.logger.warn(
@@ -76,10 +80,13 @@ export class InProcessServerTransport
       this.open.delete(conn);
       conn.closeFromServer('Connection closed');
       dispatcher.release?.(conn);
+
       return;
     }
+
     try {
       const packet: unknown = JSON.parse(json);
+
       this.run(() =>
         dispatcher.dispatch(packet, conn.context, conn.reply, undefined, undefined, conn),
       );
@@ -107,7 +114,9 @@ export class InProcessServerTransport
   async close(): Promise<void> {
     unregisterListener(this.bus, this);
     const conns = [...this.open];
+
     this.open.clear();
+
     for (const conn of conns) {
       conn.closeFromServer('Connection closed');
       this.dispatcher?.release?.(conn);

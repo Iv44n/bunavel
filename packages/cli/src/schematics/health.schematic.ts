@@ -10,6 +10,7 @@ export const healthSchematic: Schematic = {
   run(ctx) {
     const { kebab, camel } = ctx.names;
     const name = `${camel}Check`;
+
     writeWithSpec(
       ctx,
       'health',
@@ -35,6 +36,7 @@ describe('${name}', () => {
 });
 `,
     );
+
     return {
       notes: [
         `Add it to the readiness checks: HealthModule.forRoot({ checks: [${name}] }) (from 'bunavel/health').`,

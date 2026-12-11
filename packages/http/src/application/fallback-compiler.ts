@@ -44,6 +44,7 @@ export class FallbackCompiler {
       this.config.instrumentation,
       '*',
     );
+
     return this.observedFallback(req, server);
   };
   /**
@@ -62,6 +63,7 @@ export class FallbackCompiler {
       this.config.instrumentation,
       '*',
     );
+
     return this.failureRoute(req as BunRequest, server) as Response | Promise<Response>;
   };
   private readonly failures = new WeakMap<Request, unknown>();
@@ -89,7 +91,9 @@ export class FallbackCompiler {
   /** observedFailure's chain for one method, built on first use. */
   private compileFailure(method: string): BunHandler {
     let plan = this.failurePlans.get(method);
+
     if (plan) return plan;
+
     const info: RouteInfo = {
       controller: notFound,
       handler: 'version',
@@ -102,10 +106,12 @@ export class FallbackCompiler {
     // The error becomes a response where a handler's would: inside the middleware.
     const last = (ctx: Context) => handleError(this.failures.get(ctx.req), ctx);
     const shape: RouteShape = { methods: [method], template: undefined, controller: undefined };
+
     plan =
       this.withMiddleware(shape, info, last, false) ??
       ((req, server) => last(contextWithId(req, server, info)));
     this.failurePlans.set(method, plan);
+
     return plan;
   }
 
@@ -123,37 +129,55 @@ export class FallbackCompiler {
     cloneBody: boolean,
   ): BunHandler | undefined {
     const { plan, scoped: middlewareScoped } = this.middleware.resolve(shape);
+
     if (Array.isArray(plan) && plan.length === 0) return undefined;
+
     const handleError = this.fallbackErrorHandler();
     const scoped = middlewareScoped || this.fallbackScoped;
+
     const context = (req: BunRequest, server: Server<unknown>) => {
       const ctx = new Context(req, server, info);
+
       ctx._cloneBody = cloneBody;
       // 404s, static files and mounts: the id the logger gave the request, as routes have it.
       ctx.requestId = currentObservedCall()?.requestId;
+
       return ctx;
     };
+
     type Responder = (ctx: Context) => Response | Promise<Response>;
+
     // Chains that may reach request-scoped middleware or filters run inside a scope.
     const compose = (fns: MiddlewareFunction[]): Responder => {
       const chain = composeMiddleware(fns, last, handleError);
+
       return scoped ? (ctx) => withScope(ctx, chain, this.config.held) : chain;
     };
+
     if (Array.isArray(plan)) {
       const chain = compose(plan);
+
       return (req, server) => chain(context(req, server));
     }
+
     const chains = new WeakMap<
       MiddlewareFunction[],
       (ctx: Context) => Response | Promise<Response>
     >();
+
     return (req, server) => {
       const fns = plan(req);
+
       if (fns === null) return this.notFoundRoute(req, server) as Response | Promise<Response>;
+
       const ctx = context(req, server);
+
       if (fns.length === 0) return last(ctx);
+
       let chain = chains.get(fns);
+
       if (!chain) chains.set(fns, (chain = compose(fns)));
+
       return chain(ctx);
     };
   }
@@ -172,7 +196,9 @@ export class FallbackCompiler {
     const full = this.middleware.hasPathTargets
       ? this.withMiddleware(shape, info, last, false)
       : undefined;
+
     if (!full) return plain;
+
     return (req, server) =>
       this.middleware.matchesPath(req.method, pathnameOf(req.url), false)
         ? full(req, server)
@@ -197,17 +223,22 @@ export class FallbackCompiler {
     const plain = rootDefs
       .slice(0, lead === -1 ? rootDefs.length : lead)
       .map((d) => this.statics.get(d));
+
     const serveFrom = async (dirs: StaticHandler[], req: Request) => {
       for (const serve of dirs) {
         const res = await serve(req);
+
         if (res) return res;
       }
+
       return undefined;
     };
+
     const last: (ctx: Context) => Response | Promise<Response> =
       roots.length === 0
         ? notFound
         : async (ctx) => (await serveFrom(roots, ctx.req)) ?? notFound();
+
     // A prefix directory's miss (inside its own middleware) tries every root directory.
     this.notFoundLast = last;
     const targeted = this.middleware.hasPathTargets;
@@ -215,8 +246,10 @@ export class FallbackCompiler {
       (req.method === 'GET' || req.method === 'HEAD') &&
       !(targeted && this.middleware.matchesPath(req.method, pathnameOf(req.url), false));
     const plans = new Map<string, BunHandler>();
+
     const planFor = (method: string): BunHandler => {
       let plan = plans.get(method);
+
       if (!plan) {
         const info: RouteInfo = {
           controller: notFound,
@@ -227,19 +260,25 @@ export class FallbackCompiler {
           app: this.config.app,
         };
         const shape: RouteShape = { methods: [method], template: undefined, controller: undefined };
+
         plan =
           this.withMiddleware(shape, info, last, false) ??
           (last === notFound ? notFound : (req, server) => last(contextWithId(req, server, info)));
         plans.set(method, plan);
       }
+
       return plan;
     };
+
     const built = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map(planFor);
+
     if (plain.length > 0) {
       return async (req, server) =>
         (servesPlain(req) && (await serveFrom(plain, req))) || planFor(req.method)(req, server);
     }
+
     if (built.every((h) => h === notFound)) return notFound;
+
     return (req, server) => planFor(req.method)(req, server);
   }
 
@@ -251,19 +290,24 @@ export class FallbackCompiler {
    */
   private fallbackErrorHandler(): ReturnType<typeof createErrorHandler> {
     if (this.fallbackErrors) return this.fallbackErrors;
+
     const filters: ExceptionFilter[] = [];
+
     for (const f of this.config.globalFilters) {
       try {
         filters.push(bindFilter(this.root, f));
       } catch (error) {
         const name = typeof f === 'function' ? f.name : (f.constructor?.name ?? 'filter');
+
         console.warn(
           `[bunavel] Global filter ${name} can't be resolved from the root module (${(error as Error).message}); ` +
             'errors from middleware on 404s and mounts skip it',
         );
       }
     }
+
     this.fallbackScoped = filters.some(isScoped);
+
     return (this.fallbackErrors = createErrorHandler(
       filters,
       this.config.onUnhandled,
@@ -277,10 +321,13 @@ export class FallbackCompiler {
    */
   notFoundFetch(): (req: Request, server: Server<unknown>) => Response | Promise<Response> {
     if (this.notFoundRoute === notFound) return notFound;
+
     const route = this.notFoundRoute;
+
     return (req, server) => {
       const cookies = withRouteFields(req, {});
       const out = route(req as BunRequest, server) as Response | Promise<Response>;
+
       return out instanceof Promise
         ? out.then((r) => withCookies(r, cookies))
         : withCookies(out, cookies);
@@ -295,6 +342,8 @@ export function contextWithId(
   info: RouteInfo,
 ): Context {
   const ctx = new Context(req as BunRequest, server as Server<unknown>, info);
+
   ctx.requestId = currentObservedCall()?.requestId;
+
   return ctx;
 }

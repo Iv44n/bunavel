@@ -25,6 +25,7 @@ export class OtlpMetricExporter implements MetricExporter {
 
   export(metrics: readonly MetricData[], signal: AbortSignal): Promise<ExportResult> {
     const proto = this.options.protocol === 'http/protobuf';
+
     return postOtlp(
       this.options.url,
       this.options.headers,
@@ -69,7 +70,9 @@ export class PeriodicMetricReader {
     return (this.running ??= (async () => {
       try {
         const metrics = await this.collect();
+
         if (metrics.length === 0) return;
+
         const deadline = Bun.nanoseconds() + this.timeoutMs * 1e6;
         const result = await withRetry(
           (signal) => this.exporter.export(metrics, signal),
@@ -77,6 +80,7 @@ export class PeriodicMetricReader {
           undefined,
           this.stop.signal,
         );
+
         if (result.ok) this.stats.exports++;
         else {
           this.stats.failed++;
@@ -98,6 +102,7 @@ export class PeriodicMetricReader {
    */
   async shutdown(timeoutMs = this.timeoutMs): Promise<void> {
     if (this.timer !== undefined) clearInterval(this.timer);
+
     this.timer = undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<'late'>((resolve) => {
@@ -105,17 +110,22 @@ export class PeriodicMetricReader {
     });
     const last = (async () => {
       if (this.running) await this.running;
+
       await this.flush();
     })();
+
     try {
       if ((await Promise.race([last, late])) !== 'late') return;
     } finally {
       clearTimeout(timer);
     }
+
     this.stop.abort(new Error('shutdown timed out'));
+
     // A moment for the aborted export to settle and be counted; one that doesn't (a hung
     // exporter or observable callback) is counted here.
     if ((await Promise.race([last.then(() => 'done'), Bun.sleep(20)])) === 'done') return;
+
     this.stats.failed++;
     this.onError(new Error(`metrics export timed out after ${timeoutMs}ms`));
   }

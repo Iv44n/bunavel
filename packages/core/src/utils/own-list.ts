@@ -10,7 +10,9 @@ import '../polyfills/symbol-metadata';
 export function ownList<T>(meta: DecoratorMetadataObject, key: symbol): T[] {
   if (!Object.hasOwn(meta, key)) {
     const inherited = meta[key] as T[] | undefined;
+
     meta[key] = inherited ? [...inherited] : [];
   }
+
   return meta[key] as T[];
 }

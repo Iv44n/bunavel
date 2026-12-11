@@ -26,6 +26,7 @@ import { createClient } from 'graphql-ws';
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -62,10 +63,12 @@ class Held {
   @Timeout(15)
   async retry() {
     void this.per;
+
     if (++attempts === 1) {
       await Bun.sleep(60);
       log.push('first attempt done');
     }
+
     return 'second';
   }
   @Get('/fallback')
@@ -75,6 +78,7 @@ class Held {
     void this.per;
     await Bun.sleep(60);
     log.push('attempt done');
+
     return 'late';
   }
   @Get('/deadline')
@@ -83,6 +87,7 @@ class Held {
     void this.per;
     await Bun.sleep(60);
     log.push('handler done');
+
     return 'late';
   }
 }
@@ -96,6 +101,7 @@ class Slow {
     void this.per;
     await Bun.sleep(60);
     log.push('resolver done');
+
     return 'late';
   }
 }
@@ -111,7 +117,9 @@ async function boot() {
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
+
   return app;
 }
 
@@ -120,6 +128,7 @@ test('a timed-out attempt under a @Retry that then succeeded holds the scope', a
   attempts = 0;
   const app = await boot();
   const res = await app.handle('/held/retry');
+
   expect(await res.text()).toBe('second');
   expect(log).toEqual([]);
   await Bun.sleep(80);
@@ -129,6 +138,7 @@ test('a timed-out attempt under a @Retry that then succeeded holds the scope', a
 test('a timed-out attempt a @Fallback answered for holds the scope', async () => {
   log.length = 0;
   const app = await boot();
+
   expect(await (await app.handle('/held/fallback')).text()).toBe('fallback');
   expect(log).toEqual([]);
   await Bun.sleep(80);
@@ -138,6 +148,7 @@ test('a timed-out attempt a @Fallback answered for holds the scope', async () =>
 test('close() waits for held scopes before the shutdown hooks', async () => {
   log.length = 0;
   const app = await boot();
+
   expect((await app.handle('/held/deadline')).status).toBe(503);
   await app.close();
   apps.length = 0;
@@ -152,6 +163,7 @@ test("GraphQL over SSE: the scope ends once the aborted resolver's work settles"
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
     body: JSON.stringify({ query: '{ slow }' }),
   });
+
   expect(await res.text()).toContain('SERVICE_UNAVAILABLE');
   expect(log).toEqual([]);
   await Bun.sleep(80);
@@ -169,6 +181,7 @@ test("GraphQL over WebSocket: the connection's scope waits for it too", async ()
     lazy: true,
   });
   const errors: unknown[] = [];
+
   await new Promise<void>((resolve) =>
     client.subscribe(
       { query: '{ slow }' },

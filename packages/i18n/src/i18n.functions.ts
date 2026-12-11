@@ -27,5 +27,6 @@ export function currentLanguage(): string {
  */
 export function i18n(ctx: I18nCallContext): Translator {
   const runtime = runtimeFor(ctx);
+
   return runtime.translator(runtime.languageOf(ctx));
 }

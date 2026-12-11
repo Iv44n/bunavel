@@ -99,10 +99,15 @@ const FIRST_USER_OID = 16384;
 /** The column type of a Postgres OID, or Prisma's `UnsupportedNativeDataType` error. */
 export function columnTypeOf(oid: number): ColumnTypeCode {
   const scalar = SCALARS[oid];
+
   if (scalar !== undefined) return scalar;
+
   const array = ARRAYS[oid];
+
   if (array) return array[0];
+
   if (oid >= FIRST_USER_OID) return ColumnType.Text;
+
   throw new DriverAdapterError({
     kind: 'UnsupportedNativeDataType',
     type: UNSUPPORTED[oid] ?? `oid ${oid}`,
@@ -116,11 +121,15 @@ export function columnTypeOf(oid: number): ColumnTypeCode {
  */
 function shortestFloat4(value: number): number {
   if (!Number.isFinite(value)) return value;
+
   const target = Math.fround(value);
+
   for (let digits = 1; digits <= 9; digits++) {
     const candidate = Number(value.toPrecision(digits));
+
     if (Math.fround(candidate) === target) return candidate;
   }
+
   return value;
 }
 
@@ -131,7 +140,9 @@ function shortestFloat4(value: number): number {
  */
 export function normalizeValue(oid: number, value: unknown): unknown {
   if (value === null || value === undefined) return null;
+
   const array = ARRAYS[oid];
+
   if (array) {
     // Over the binary protocol (a query with parameters) Bun.sql decodes int4[] and float4[]
     // as an Int32Array or Float32Array.
@@ -139,9 +150,12 @@ export function normalizeValue(oid: number, value: unknown): unknown {
       ArrayBuffer.isView(value) && !(value instanceof DataView)
         ? Array.from(value as unknown as ArrayLike<unknown>)
         : value;
+
     if (!Array.isArray(items)) return items;
+
     return items.map((v) => normalizeValue(array[1], v));
   }
+
   switch (oid) {
     case 700:
       return typeof value === 'number' ? shortestFloat4(value) : value;
@@ -176,6 +190,7 @@ function formatDate(d: Date): string {
 
 function formatTime(d: Date): string {
   const ms = d.getUTCMilliseconds();
+
   return (
     `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}` +
     (ms ? `.${pad(ms, 3)}` : '')
@@ -199,17 +214,23 @@ const parsed = (value: unknown) => (typeof value === 'string' ? JSON.parse(value
  */
 export function mapArg(arg: unknown, type: ArgType | undefined, bind: JsonBinder): unknown {
   if (arg === null || arg === undefined) return null;
+
   if (type?.scalarType === 'json') {
     if (type.arity === 'scalar') return bind.json(parsed(arg));
+
     if (Array.isArray(arg))
       return bind.array(
         arg.map((v) => bind.json(parsed(v))), // one JSON value each, arrays included
         type.dbType === 'JSON' ? 'JSON' : 'JSONB',
       );
   }
+
   if (Array.isArray(arg) && type?.arity === 'list') return arg.map((v) => mapArg(v, type, bind));
+
   let value = arg;
+
   if (typeof value === 'string' && type?.scalarType === 'datetime') value = new Date(value);
+
   if (value instanceof Date) {
     switch (type?.dbType) {
       case 'DATE':
@@ -221,9 +242,12 @@ export function mapArg(arg: unknown, type: ArgType | undefined, bind: JsonBinder
         return `${formatDate(value)} ${formatTime(value)}+00:00`;
     }
   }
+
   if (typeof value === 'string' && type?.scalarType === 'bytes')
     return Buffer.from(value, 'base64');
+
   if (ArrayBuffer.isView(value))
     return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+
   return value;
 }

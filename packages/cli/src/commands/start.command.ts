@@ -16,6 +16,7 @@ export function startArgs(
   passthrough: string[] = [],
 ): string[] {
   if (o.watch && o.hot) throw new CliError('Use --watch or --hot, not both.');
+
   return [
     ...(o.watch ? ['--watch'] : []),
     ...(o.hot ? ['--hot'] : []),
@@ -94,8 +95,10 @@ export const startCommand: Command = {
     const project = resolveProject(loaded, positionals[0]);
     const entry = requireEntry(project, loaded);
     const port = values.port as string | undefined;
+
     if (port !== undefined && !/^\d+$/.test(port))
       throw new CliError(`--port must be a number (got "${port}").`);
+
     const args = startArgs(
       relative(loaded.root, entry),
       {
@@ -107,11 +110,14 @@ export const startCommand: Command = {
       },
       passthrough,
     );
+
     log.info(c.dim(`Starting ${project.name}: bun ${args.join(' ')}`));
     // The child loads .env files itself (the defaults, or exactly the --env-files given); what
     // Bun loaded into this process from them is not passed on, or it would beat --env-file.
     const env = childEnv(cwd);
+
     if (port) env.PORT = port;
+
     return runAttached([process.execPath, ...args], { cwd: loaded.root, env });
   },
 };
@@ -125,8 +131,10 @@ function envFiles(flag: string[] | undefined, cwd: string, loaded: LoadedConfig)
     ? flag.map((f) => resolve(cwd, f))
     : loaded.config.start?.envFile?.map((f) => resolve(loaded.root, f));
   const missing = files?.filter((f) => !existsSync(f)) ?? [];
+
   if (missing.length) {
     throw new CliError(`Env file not found: ${missing.map((f) => relative(cwd, f)).join(', ')}`);
   }
+
   return files;
 }

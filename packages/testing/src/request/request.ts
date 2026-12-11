@@ -22,6 +22,7 @@ export interface RequestAgent {
  */
 export function request(app: RequestHandler): RequestAgent {
   const make = (method: string) => (path: string) => new TestRequest(app, method, path);
+
   return {
     get: make('GET'),
     post: make('POST'),

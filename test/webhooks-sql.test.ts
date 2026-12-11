@@ -27,6 +27,7 @@ const TARGETS = [
   ['Postgres', 'postgres', process.env.TEST_PG_URL],
   ['MySQL', 'mysql', process.env.TEST_MYSQL_URL],
 ] as const;
+
 for (const [label, , url] of TARGETS.slice(1))
   if (process.env.TEST_REQUIRE_SERVICES && !url)
     throw new Error(`the ${label} URL is required when TEST_REQUIRE_SERVICES is set`);
@@ -35,6 +36,7 @@ const run = Bun.randomUUIDv7().replaceAll('-', '').slice(-8);
 let seq = 0;
 const apps: Application[] = [];
 const cleanups: Array<() => Promise<void>> = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -45,33 +47,45 @@ afterAll(async () => {
 for (const [label, dialect, url] of TARGETS)
   describe.skipIf(!url)(`webhooks on ${label}`, () => {
     const shared = url === ':memory:' ? new SQL(':memory:') : undefined;
+
     const client = (): SQL => {
       if (shared) return shared;
+
       const sql = new SQL({ url: url!, max: 6 });
+
       cleanups.push(() => sql.close());
+
       return sql;
     };
+
     const names = () => {
       const n = `${run}_${++seq}`;
       const prefix = `wh${n}_`;
       const outbox = { table: `ob${n}`, inboxTable: `ib${n}` };
+
       cleanups.push(async () => {
         const admin = shared ?? new SQL({ url: url!, max: 1 });
         const q = dialect === 'mysql' ? '`' : '"';
+
         for (const t of ['attempts', 'deliveries', 'messages', 'endpoints', 'migrations'])
           await admin.unsafe(`drop table if exists ${q}${prefix}${t}${q}`);
+
         for (const t of [outbox.table, `${outbox.table}_keys`, outbox.inboxTable])
           await admin.unsafe(`drop table if exists ${q}${t}${q}`);
+
         if (!shared) await admin.close();
       });
+
       return { prefix, outbox };
     };
+
     const boot = async (
       n: ReturnType<typeof names>,
       options: WebhooksModuleOptions = {},
       sql = client(),
     ) => {
       const fake = new FakeWebhookReceiver();
+
       @Module({
         imports: [
           OutboxModule.forRoot({ sql, logger: quiet, relay: { enabled: false }, ...n.outbox }),
@@ -87,10 +101,12 @@ for (const [label, dialect, url] of TARGETS)
       })
       class AppModule {}
       const app = await Bunavel.create(AppModule);
+
       apps.push(app);
       await app.init();
       const outbox = app.get(Outbox);
       const webhooks = app.get(Webhooks);
+
       return {
         app,
         fake,
@@ -110,6 +126,7 @@ for (const [label, dialect, url] of TARGETS)
         relay: () => app.get(OutboxRelay).runOnce(),
       };
     };
+
     const scope = { tenant: 't' };
 
     test('migrates at boot (on the outbox client); rollback sends nothing, commit delivers', async () => {
@@ -118,10 +135,12 @@ for (const [label, dialect, url] of TARGETS)
         url: 'https://h.example.com/',
         eventTypes: ['*'],
       });
+
       await t.rollback();
       await t.relay();
       expect(await t.worker.runOnce()).toMatchObject({ claimed: 0 });
       const { id } = await t.dispatch('a', { n: 1 });
+
       await t.relay();
       expect(await t.worker.runOnce()).toMatchObject({ claimed: 1, delivered: 1 });
       expect(t.fake.sent.map((s) => [s.id, s.data, s.isSignedWith(secret)])).toEqual([
@@ -132,6 +151,7 @@ for (const [label, dialect, url] of TARGETS)
 
     test('retries with the attempt log, then a replay; stats and prune', async () => {
       const t = await boot(names(), { retry: { attempts: 2, backoff: { delay: 0 } } });
+
       await t.endpoints.create(scope, { url: 'https://h.example.com/', eventTypes: ['a'] });
       t.fake.respondWith({ status: 500, body: 'boom' }, 502);
       await t.dispatch('a', {});
@@ -141,6 +161,7 @@ for (const [label, dialect, url] of TARGETS)
       expect(await t.worker.runOnce()).toMatchObject({ failed: 1 });
       const [d] = await t.deliveries.list(scope);
       const detail = await t.deliveries.get(scope, d!.id);
+
       expect(detail).toMatchObject({
         status: 'failed',
         failureReason: 'exhausted',
@@ -161,6 +182,7 @@ for (const [label, dialect, url] of TARGETS)
     test('endpoints: tenant scoping, paging, update, rotation, delete', async () => {
       const t = await boot(names());
       const ids: string[] = [];
+
       for (let i = 0; i < 5; i++)
         ids.push(
           (
@@ -171,17 +193,20 @@ for (const [label, dialect, url] of TARGETS)
             })
           ).endpoint.id,
         );
+
       await t.endpoints.create(
         { tenant: 'u' },
         { url: 'https://u.example.com/', eventTypes: ['a'] },
       );
       const page1 = await t.endpoints.list(scope, { limit: 3 });
       const page2 = await t.endpoints.list(scope, { limit: 3, after: page1.at(-1)!.id });
+
       expect([...page1, ...page2].map((e) => e.id)).toEqual([...ids].reverse());
       const up = await t.endpoints.update(scope, ids[0]!, {
         eventTypes: ['a', 'b'],
         enabled: false,
       });
+
       expect(up).toMatchObject({
         eventTypes: ['a', 'b'],
         enabled: false,
@@ -189,6 +214,7 @@ for (const [label, dialect, url] of TARGETS)
         metadata: { i: '0' },
       });
       const rot = await t.endpoints.rotateSecret(scope, ids[1]!);
+
       expect(await t.endpoints.getSecret(scope, ids[1]!)).toBe(rot.secret);
       await t.endpoints.delete(scope, ids[2]!);
       expect(await t.endpoints.list(scope, { limit: 10 })).toHaveLength(4);
@@ -207,18 +233,24 @@ for (const [label, dialect, url] of TARGETS)
           boot(n, { worker: { enabled: false, batchSize: 4, concurrency: 2 } }, shared ?? client()),
         ),
       );
+
       for (let i = 0; i < 3; i++)
         await first.endpoints.create(scope, {
           url: `https://w${i}.example.com/`,
           eventTypes: ['*'],
         });
+
       for (let i = 0; i < 6; i++) await first.dispatch(i % 2 ? 'a' : 'b', { i });
+
       await first.relay();
       const workers = [first, ...others];
       let rounds = 0;
+
       while ((await first.deliveries.stats()).pending > 0 && rounds++ < 20)
         await Promise.all(workers.map((w) => w.worker.runOnce()));
+
       const sent = workers.flatMap((w) => w.fake.sent.map((s) => `${s.url}|${s.id}`));
+
       expect(sent).toHaveLength(18);
       expect(new Set(sent).size).toBe(18);
     }, 60_000);
@@ -226,8 +258,10 @@ for (const [label, dialect, url] of TARGETS)
     test('a message id reused for another tenant or body is refused; secrets swap only if unchanged', async () => {
       const n = names();
       const store = new SqlWebhookStore(client(), { prefix: n.prefix, migrate: true });
+
       await store.init();
       const msg = { id: 'msg_reuse', tenant: 'a', type: 't', body: '{"secret":1}', createdAt: 1 };
+
       expect(await store.createDeliveries(msg, ['ep_1'], 1)).toBe(1);
       expect(await store.createDeliveries(msg, ['ep_1'], 2)).toBe(0); // an exact rerun
       await expect(
@@ -245,10 +279,12 @@ for (const [label, dialect, url] of TARGETS)
       });
       const row = (await store.getEndpoint(endpoint.id))!;
       const stale = { secret: 'stale', previousSecret: null };
+
       expect(
         await store.swapSecrets(endpoint.id, stale, { secret: 'x', previousSecret: null }),
       ).toBe(false);
       const current = { secret: row.secret, previousSecret: row.previousSecret };
+
       expect(
         await store.swapSecrets(endpoint.id, current, { secret: 'y', previousSecret: 'z' }),
       ).toBe(true);
@@ -265,13 +301,16 @@ for (const [label, dialect, url] of TARGETS)
       const n = names();
       const sql = client();
       const store = new SqlWebhookStore(sql, { prefix: n.prefix, migrate: false });
+
       await expect(store.init()).rejects.toBeInstanceOf(WebhookSchemaError);
       const ddl = migrationSql(dialect, { prefix: n.prefix });
+
       for (const statement of ddl
         .split(';\n')
         .map((s) => s.replace(/;$/, ''))
         .filter(Boolean))
         await sql.unsafe(statement);
+
       await store.init();
       expect(await store.version()).toBe(1);
       // A store that migrates finds it current and runs nothing.
@@ -284,9 +323,12 @@ for (const [label, dialect, url] of TARGETS)
         receivers: { p: { scheme: 'standard', secret: 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw' } },
       });
       const table = `pay${run}${++seq}`;
+
       cleanups.push(async () => {
         const admin = shared ?? new SQL({ url: url!, max: 1 });
+
         await admin.unsafe(`drop table if exists ${table}`);
+
         if (!shared) await admin.close();
       });
       await t.sql.unsafe(`create table ${table} (id varchar(64) primary key)`);
@@ -306,6 +348,7 @@ for (const [label, dialect, url] of TARGETS)
             headers: new Headers(s.headers),
             body: new TextEncoder().encode(s.body),
           });
+
           return outbox.transaction((tx) =>
             w.processInTransaction(tx, (q) =>
               q.unsafe(`insert into ${table} (id) values ('${w.id}')`),
@@ -313,6 +356,7 @@ for (const [label, dialect, url] of TARGETS)
           );
         }),
       );
+
       expect(results.filter((r) => !r.duplicate)).toHaveLength(1);
       expect((await t.sql.unsafe(`select * from ${table}`)).length).toBe(1);
     }, 30_000);

@@ -12,7 +12,9 @@ export class MongooseConnectionManager {
   async ping(signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     const db = this.connection.readyState === 1 ? this.connection.db : undefined;
+
     if (!db) throw new Error(`connection "${this.name}" is not connected`);
+
     await db.command({ ping: 1 }, { signal });
   }
 

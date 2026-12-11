@@ -13,11 +13,15 @@ const commented = new WeakMap<Tree, Set<string>>();
 /** Reads a JSON file from the tree. tsconfig files may have comments and trailing commas: JSON5. */
 export async function readJson(tree: Tree, path: string): Promise<Json | undefined> {
   const text = await tree.read(path);
+
   if (text === undefined) return undefined;
+
   if (hasComments(text)) {
     if (!commented.has(tree)) commented.set(tree, new Set());
+
     commented.get(tree)!.add(path);
   }
+
   try {
     return Bun.JSON5.parse(text) as Json;
   } catch (error) {
@@ -27,7 +31,9 @@ export async function readJson(tree: Tree, path: string): Promise<Json | undefin
 
 export async function writeJson(tree: Tree, path: string, value: unknown): Promise<void> {
   const set = commented.get(tree);
+
   if (set?.delete(path)) log.warn(`${tree.rel(path)} has comments; rewriting it drops them.`);
+
   await tree.overwrite(path, JSON.stringify(value, null, 2) + '\n');
 }
 
@@ -46,6 +52,7 @@ export async function writeConfig(
   config: BunavelConfig,
 ): Promise<void> {
   const { file, content } = await renderConfig(loaded, config);
+
   await tree.overwrite(file, content);
 }
 
@@ -59,13 +66,17 @@ export async function addWorkspacePackage(
   const path = join(root, 'package.json');
   const pkg = (await readJson(tree, path)) ?? {};
   const workspaces = pkg.workspaces;
+
   if (workspaces !== undefined && !Array.isArray(workspaces)) {
     throw new CliError(
       `package.json "workspaces" is an object; add "${glob}" to its packages yourself.`,
     );
   }
+
   const list = (workspaces as string[] | undefined) ?? [];
+
   if (!list.includes(glob)) pkg.workspaces = [...list, glob];
+
   pkg.dependencies = { ...(pkg.dependencies as Json | undefined), [name]: 'workspace:*' };
   await writeJson(tree, path, pkg);
 }
@@ -78,8 +89,11 @@ export async function addTsconfigPaths(
 ): Promise<void> {
   const path = join(root, 'tsconfig.json');
   const tsconfig = await readJson(tree, path);
+
   if (!tsconfig) throw new CliError('No tsconfig.json at the workspace root.');
+
   const options = (tsconfig.compilerOptions as Json | undefined) ?? {};
+
   options.paths = { ...(options.paths as Json | undefined), ...entries };
   tsconfig.compilerOptions = options;
   await writeJson(tree, path, tsconfig);

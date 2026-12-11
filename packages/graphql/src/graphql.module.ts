@@ -39,6 +39,7 @@ export class GraphQLModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => GraphQLModuleOptions | Promise<GraphQLModuleOptions>;
+
     return {
       module: GraphQLModule,
       global: true,

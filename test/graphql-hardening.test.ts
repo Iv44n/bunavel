@@ -47,6 +47,7 @@ import { gql } from './fixtures/graphql';
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -55,14 +56,18 @@ async function create(providers: Function[], options: GraphQLModuleOptions = {})
   @Module({ imports: [GraphQLModule.forRoot(options)], providers: providers as never[] })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
+
   return app;
 }
 
 const until = async (check: () => boolean, ms = 2000) => {
   const end = Date.now() + ms;
+
   while (!check()) {
     if (Date.now() > end) throw new Error('timed out');
+
     await Bun.sleep(5);
   }
 };
@@ -93,6 +98,7 @@ describe('limits on hostile documents', () => {
     ).join(' ');
     const started = performance.now();
     const { body } = await gql(app, `{ node { ...F0 } } ${frags}`);
+
     expect(performance.now() - started).toBeLessThan(500);
     expect(body.errors![0].extensions.code).toMatch(/QUERY_TOO_(DEEP|COMPLEX)/);
   });
@@ -100,11 +106,13 @@ describe('limits on hostile documents', () => {
   test('inline fragments count, and a fragment cycle is refused without looping', async () => {
     const app = await create([TreeResolver], { maxDepth: 2 });
     const inline = await gql(app, '{ node { ... on Node_ { child { ... { child { id } } } } } }');
+
     expect(inline.body.errors![0].extensions.code).toBe('QUERY_TOO_DEEP');
     const cycle = await gql(
       app,
       '{ node { ...A } } fragment A on Node_ { child { ...B } } fragment B on Node_ { child { ...A } }',
     );
+
     expect(
       cycle.body.errors!.some((e) => /Cannot spread fragment "A" within itself/.test(e.message)),
     ).toBe(true);
@@ -114,6 +122,7 @@ describe('limits on hostile documents', () => {
     const tokensApp = await create([TreeResolver], { maxTokens: 50 });
     const many = `{ ${Array.from({ length: 30 }, (_, i) => `a${i}: node { id }`).join(' ')} }`;
     const tokens = await gql(tokensApp, many);
+
     // graphql 16 words it 'more that 50 tokens'.
     expect(tokens.body.errors![0].message).toMatch(/more tha[nt] 50 tokens/);
     const app = await create([TreeResolver], { maxBodySize: '1kb' });
@@ -123,6 +132,7 @@ describe('limits on hostile documents', () => {
       headers: { 'content-type': 'application/json' },
       body: big,
     });
+
     expect(declared.status).toBe(413);
     // A chunked body, with no Content-Length, is cut off at the limit too.
     const stream = new ReadableStream({
@@ -138,13 +148,16 @@ describe('limits on hostile documents', () => {
         body: stream,
       }),
     );
+
     expect(chunked.status).toBe(413);
   });
 
   test('the document cache keeps valid, small documents, evicting the oldest', async () => {
     const app = await create([TreeResolver], { documentCacheSize: 2 });
+
     await app.init();
     const cache = app.get(GraphQLSchemaHost).engine.documents;
+
     await gql(app, '{ a: node { id } }');
     await gql(app, '{ nope }');
     expect(cache.size).toBe(1);
@@ -160,6 +173,7 @@ describe('limits on hostile documents', () => {
 
   test('a WebSocket message over maxBodySize closes the socket with 1009', async () => {
     const pubSub = new PubSub<{ t: number }>();
+
     @Resolver()
     class S {
       @Query(() => String) q() {
@@ -175,8 +189,10 @@ describe('limits on hostile documents', () => {
       `ws://${server.hostname}:${server.port}/graphql`,
       'graphql-transport-ws',
     );
+
     await new Promise((r) => ws.addEventListener('open', r));
     const closed = new Promise<CloseEvent>((r) => ws.addEventListener('close', r));
+
     ws.send('x'.repeat(1000));
     expect((await closed).code).toBe(1009);
   });
@@ -187,18 +203,22 @@ describe('failure paths', () => {
     const app = await create([TreeResolver], {
       context: ({ http }) => {
         if (http.req.headers.get('x-auth') === 'no') throw new UnauthorizedException('No session');
+
         throw new Error('db down');
       },
     });
     const reported = mock(() => {});
+
     app.onUnhandledError = reported;
     const masked = await gql(app, '{ node { id } }');
+
     expect(masked.status).toBe(500);
     expect(masked.body.errors).toEqual([
       { message: 'Internal server error', extensions: { code: 'INTERNAL_SERVER_ERROR' } },
     ]);
     expect(reported).toHaveBeenCalledTimes(1);
     const unauth = await gql(app, '{ node { id } }', undefined, { 'x-auth': 'no' });
+
     expect(unauth.status).toBe(401);
     expect(unauth.body.errors![0]).toEqual({
       message: 'No session',
@@ -221,13 +241,16 @@ describe('failure paths', () => {
         throw new Error('db down');
       },
     });
+
     app.onUnhandledError = () => {};
+
     const server = await listenLocal(app);
     const client = createClient({
       url: `ws://${server.hostname}:${server.port}/graphql`,
       webSocketImpl: WebSocket,
       retryAttempts: 0,
     });
+
     try {
       await expect(client.iterate({ query: '{ q }' }).next()).rejects.toEqual([
         { message: 'Internal server error', extensions: { code: 'INTERNAL_SERVER_ERROR' } },
@@ -261,6 +284,7 @@ describe('failure paths', () => {
       .iterate({ query: '{ q }' })
       .next()
       .catch((e: unknown) => e);
+
     expect((error as CloseEvent).code).toBe(4403);
     await client.dispose();
   });
@@ -275,12 +299,14 @@ describe('failure paths', () => {
       }
     }
     const app = await create([R]);
+
     await expect(app.init()).rejects.toThrow('Type Empty must define one or more fields');
   });
 
   test('a client that disconnects mid-query is not reported, and the abort reaches execution', async () => {
     let signal: AbortSignal | undefined;
     let execution: AbortSignal | undefined;
+
     @Resolver()
     class Slow {
       @Query(() => String)
@@ -288,13 +314,16 @@ describe('failure paths', () => {
         signal = ctx.signal;
         // graphql 17 aborts its own execution signal too; graphql 16 has none.
         const info = ctx.info as { getAbortSignal?: () => AbortSignal | undefined };
+
         execution = info.getAbortSignal?.();
         await new Promise((r) => signal!.addEventListener('abort', r));
+
         return 'late';
       }
     }
     const app = await create([Slow]);
     const reported = mock(() => {});
+
     app.onUnhandledError = reported;
     const abort = new AbortController();
     const pending = app.handle(
@@ -305,11 +334,15 @@ describe('failure paths', () => {
         signal: abort.signal,
       }),
     );
+
     await until(() => signal !== undefined);
     abort.abort();
     const res = await pending;
+
     expect(signal!.aborted).toBe(true);
+
     if (execution) expect(execution.aborted).toBe(true);
+
     expect(res.status).toBe(499);
     expect(reported).not.toHaveBeenCalled();
   });
@@ -328,6 +361,7 @@ describe('failure paths', () => {
     }
     const app = await create([S]);
     const reported = mock(() => {});
+
     app.onUnhandledError = reported;
     const res = await app.handle('/graphql', {
       method: 'POST',
@@ -335,6 +369,7 @@ describe('failure paths', () => {
       body: JSON.stringify({ query: 'subscription { broken }' }),
     });
     const text = await res.text();
+
     expect(text).toContain('data: {"data":{"broken":1}}');
     expect(text).toContain('{"errors":[{"message":"Internal server error"');
     expect(text.trimEnd()).toEndWith('event: complete\ndata:');
@@ -345,6 +380,7 @@ describe('failure paths', () => {
 describe('scopes, lifecycle and subscriptions', () => {
   test("an SSE stream keeps the middleware's request scope until it ends", async () => {
     const events: string[] = [];
+
     @Injectable({ scope: Scope.REQUEST })
     class Probe {
       readonly req = inject(REQUEST);
@@ -375,6 +411,7 @@ describe('scopes, lifecycle and subscriptions', () => {
     @Module({ imports: [GraphQLModule.forRoot()], providers: [Probe, S] })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     app.use(Scoped);
     const res = await app.handle('/graphql', {
@@ -382,6 +419,7 @@ describe('scopes, lifecycle and subscriptions', () => {
       headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
       body: JSON.stringify({ query: 'subscription { count }' }),
     });
+
     expect(events).not.toContain('destroyed');
     await res.text();
     await until(() => events.includes('destroyed'));
@@ -393,10 +431,12 @@ describe('scopes, lifecycle and subscriptions', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     let entered = false;
+
     class SlowGuard implements CanActivate<GqlExecutionContext> {
       async canActivate() {
         entered = true;
         await gate;
+
         return true;
       }
     }
@@ -412,7 +452,9 @@ describe('scopes, lifecycle and subscriptions', () => {
       }
     }
     const app = await create([S]);
+
     app.onUnhandledError = () => {};
+
     const server = await listenLocal(app);
     const abort = new AbortController();
     const res = fetch(`http://${server.hostname}:${server.port}/graphql`, {
@@ -421,6 +463,7 @@ describe('scopes, lifecycle and subscriptions', () => {
       body: JSON.stringify({ query: 'subscription { t }' }),
       signal: abort.signal,
     }).catch(() => undefined);
+
     await until(() => entered);
     abort.abort();
     await res;
@@ -435,8 +478,10 @@ describe('scopes, lifecycle and subscriptions', () => {
     const batches: string[][] = [];
     const names = defineLoader(async (ids: string[]) => {
       batches.push(ids);
+
       return ids.map((id) => `name-${id}-${batches.length}`);
     });
+
     @ObjectType()
     class U {
       @Field(String) id!: string;
@@ -463,6 +508,7 @@ describe('scopes, lifecycle and subscriptions', () => {
     });
     const reader = res.body!.getReader();
     const read = async () => new TextDecoder().decode((await reader.read()).value);
+
     await read();
     await until(() => pubSub.subscriberCount('u') === 1);
     pubSub.publish('u', { id: '1' });
@@ -475,6 +521,7 @@ describe('scopes, lifecycle and subscriptions', () => {
 
   test('enhancers used only by resolvers get onModuleInit and onApplicationBootstrap', async () => {
     const hooks: string[] = [];
+
     class HookedGuard implements CanActivate<GqlExecutionContext> {
       onModuleInit() {
         hooks.push('init');
@@ -495,6 +542,7 @@ describe('scopes, lifecycle and subscriptions', () => {
       }
     }
     const app = await create([R]);
+
     expect((await gql(app, '{ q }')).body.data).toEqual({ q: 'ok' });
     expect(hooks).toEqual(['init', 'bootstrap']);
   });
@@ -505,9 +553,11 @@ describe('enhancer order', () => {
   const guard = (name: string, result: boolean | Promise<boolean>) => ({
     canActivate() {
       order.push(name);
+
       return result;
     },
   });
+
   class Boom extends Error {}
   @Catch(Boom)
   class MethodFilter implements ExceptionFilter<Boom, GqlExecutionContext> {
@@ -549,6 +599,7 @@ describe('enhancer order', () => {
 
   test('class guards run before method guards; the method filter wins', async () => {
     const app = await create([R]);
+
     order.length = 0;
     expect((await gql(app, '{ both }')).body.data).toEqual({ both: 'method' });
     expect(order).toEqual(['class', 'method']);
@@ -558,6 +609,7 @@ describe('enhancer order', () => {
   test('an async guard resolving false denies', async () => {
     const app = await create([Denied]);
     const { body } = await gql(app, '{ denied }');
+
     expect(body.data).toEqual({ denied: null });
     expect(body.errors![0].extensions.code).toBe('FORBIDDEN');
   });
@@ -665,8 +717,10 @@ describe('type helpers and overrides', () => {
         extensions: { ...formatted.extensions, custom: true },
       }),
     });
+
     expect((await gql(app, '{ echo(x: "a", y: "b") }')).body.data).toEqual({ echo: 'child a b' });
     const sdl = app.get(GraphQLSchemaHost).printSchema();
+
     expect(sdl).toContain('input UpdateUser {\n  name: String\n  email: String\n  age: Int\n}');
     expect(sdl).toContain('input NameOnly {\n  name: String!\n}');
     expect(sdl).toContain('input NoEmail {\n  name: String!\n  age: Int!\n}');
@@ -675,6 +729,7 @@ describe('type helpers and overrides', () => {
       'inputs(u: UpdateUser!, page: Int! = 1, n: NameOnly!, o: NoEmail!, b: Both!): String!',
     );
     const publicAccount = sdl.slice(sdl.indexOf('type PublicAccount {'));
+
     expect(publicAccount).toStartWith('type PublicAccount {\n');
     expect(publicAccount.slice(0, publicAccount.indexOf('}'))).toContain('display: String!');
     expect(publicAccount.slice(0, publicAccount.indexOf('}'))).toContain('id: String!');
@@ -685,6 +740,7 @@ describe('type helpers and overrides', () => {
       app,
       '{ inputs(u: { age: 3 }, n: { name: "a" }, o: { name: "a", age: 1 }, b: { name: "a", admin: true }) account { id display } named { __typename name } }',
     );
+
     expect(body.data).toEqual({
       inputs: '- 1',
       account: { id: '7', display: '#7' },
@@ -698,10 +754,12 @@ describe('type helpers and overrides', () => {
     let calls = 0;
     const def = defineLoader(async (keys: number[]) => {
       calls++;
+
       return keys.map(() => new Error('fail'));
     });
     const { Loader } = await import('bunavel/graphql');
     const loader = new Loader(def, {} as GraphQLContext);
+
     await expect(loader.load(1)).rejects.toThrow('fail');
     await expect(loader.load(1)).rejects.toThrow('fail');
     expect(calls).toBe(2);
@@ -711,10 +769,13 @@ describe('type helpers and overrides', () => {
 describe('GraphiQL', () => {
   test('off by default under NODE_ENV=production; a strict CSP otherwise', async () => {
     const previous = process.env.NODE_ENV;
+
     process.env.NODE_ENV = 'production';
+
     try {
       const prod = await create([TreeResolver]);
       const res = await prod.handle('/graphql', { headers: { accept: 'text/html' } });
+
       expect(res.headers.get('content-type')).not.toContain('text/html');
       // Introspection is off in production by default too.
       expect(
@@ -723,9 +784,11 @@ describe('GraphiQL', () => {
     } finally {
       process.env.NODE_ENV = previous;
     }
+
     const dev = await create([TreeResolver]);
     const page = await dev.handle('/graphql', { headers: { accept: 'text/html' } });
     const csp = page.headers.get('content-security-policy')!;
+
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).toMatch(/script-src https:\/\/esm\.sh 'sha256-[^']+' 'sha256-[^']+'/);
     expect(await page.text()).toContain('graphiql@6.1.0');

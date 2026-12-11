@@ -32,8 +32,11 @@ type Raw = Record<string, unknown>;
 /** The dialect of a Bun SQL client, from the adapter its URL or options chose. */
 export function dialectOf(sql: SQL): WebhookDialectName {
   const adapter = (sql as { options?: { adapter?: string } }).options?.adapter ?? 'postgres';
+
   if (adapter === 'mariadb' || adapter === 'mysql') return 'mysql';
+
   if (adapter === 'postgres' || adapter === 'sqlite') return adapter;
+
   throw new TypeError(`webhook store: unsupported Bun.sql adapter "${adapter}"`);
 }
 
@@ -71,6 +74,7 @@ export class SqlWebhookStore implements WebhookStore {
 
   private exec<T>(fn: (sql: SQL) => Promise<T>): Promise<T> {
     if (this.dialect !== 'sqlite') return fn(this.sql);
+
     return this.sql.begin('immediate', (tx) => fn(tx)) as Promise<T>;
   }
 
@@ -105,6 +109,7 @@ export class SqlWebhookStore implements WebhookStore {
       const rows = await (tenant === undefined
         ? sql<Raw[]>`select * from ${e} where id = ${id}`
         : sql<Raw[]>`select * from ${e} where id = ${id} and tenant = ${tenant}`);
+
       return rows[0] ? endpointFrom(rows[0]) : undefined;
     });
   }
@@ -119,6 +124,7 @@ export class SqlWebhookStore implements WebhookStore {
       const after = page.after === undefined ? sql`` : sql`and id < ${page.after}`;
       const rows = await sql<Raw[]>`
         select * from ${e} where ${byTenant} ${after} order by id desc limit ${page.limit}`;
+
       return rows.map(endpointFrom);
     });
   }
@@ -127,9 +133,12 @@ export class SqlWebhookStore implements WebhookStore {
     return this.exec(async (sql) => {
       const e = sql(this.tables.endpoints);
       const columns = patchColumns(patch);
+
       if (Object.keys(columns).length > 0)
         await sql`update ${e} set ${sql(columns)} where id = ${id}`;
+
       const rows = await sql<Raw[]>`select * from ${e} where id = ${id}`;
+
       return rows[0] ? endpointFrom(rows[0]) : undefined;
     });
   }
@@ -150,6 +159,7 @@ export class SqlWebhookStore implements WebhookStore {
     return this.exec(async (sql) => {
       const r =
         await sql`delete from ${sql(this.tables.endpoints)} where id = ${id} and tenant = ${tenant}`;
+
       return changed(r) > 0;
     });
   }
@@ -158,6 +168,7 @@ export class SqlWebhookStore implements WebhookStore {
     return this.exec(async (sql) => {
       const rows = await sql<Raw[]>`
         select * from ${sql(this.tables.endpoints)} where tenant = ${tenant} and enabled = 1`;
+
       return rows.map(endpointFrom);
     });
   }
@@ -177,6 +188,7 @@ export class SqlWebhookStore implements WebhookStore {
   getMessage(id: string): Promise<MessageRow | undefined> {
     return this.exec(async (sql) => {
       const rows = await sql<Raw[]>`select * from ${sql(this.tables.messages)} where id = ${id}`;
+
       return rows[0] ? messageFrom(rows[0]) : undefined;
     });
   }
@@ -190,6 +202,7 @@ export class SqlWebhookStore implements WebhookStore {
     const rows = await this.exec((sql) =>
       claimRows(this.dialect, sql, this.tables, batch, leaseMs, token, now),
     );
+
     return rows.map(deliveryFrom).sort((a, b) => (a.nextAttemptAt ?? 0) - (b.nextAttemptAt ?? 0));
   }
 
@@ -208,7 +221,9 @@ export class SqlWebhookStore implements WebhookStore {
                failure_reason = ${update.failureReason}, completed_at = ${update.completedAt},
                locked_until = null, locked_by = null, updated_at = ${now}
          where id = ${id} and locked_by = ${token} and status = 'pending'`;
+
       if (changed(r) === 0) return false;
+
       if (attempt)
         await sql`insert into ${sql(this.tables.attempts)} ${sql({
           delivery_id: attempt.deliveryId,
@@ -220,10 +235,13 @@ export class SqlWebhookStore implements WebhookStore {
           error: attempt.error,
           response: attempt.response,
         })}`;
+
       return true;
     };
+
     // One transaction, so the attempt is logged exactly when the state change lands.
     if (this.dialect === 'sqlite') return this.exec(write);
+
     return this.sql.begin((tx) => write(tx)) as Promise<boolean>;
   }
 
@@ -235,12 +253,14 @@ export class SqlWebhookStore implements WebhookStore {
     charge = false,
   ): Promise<number> {
     if (ids.length === 0) return Promise.resolve(0);
+
     return this.exec(async (sql) => {
       const r = await sql`
         update ${sql(this.tables.deliveries)}
            set locked_until = null, locked_by = null, attempts = attempts - ${charge ? 0 : 1},
                next_attempt_at = ${nextAttemptAt ?? now}, updated_at = ${now}
          where id in ${sql([...ids])} and locked_by = ${token} and status = 'pending'`;
+
       return changed(r);
     });
   }
@@ -250,13 +270,17 @@ export class SqlWebhookStore implements WebhookStore {
       const d = sql(this.tables.deliveries);
       const rows = await sql<Array<{ id: string }>>`
         select id from ${d} where endpoint_id = ${endpointId} and status = 'pending'`;
+
       if (rows.length === 0) return [];
+
       const ids = rows.map((r) => r.id);
+
       await sql`
         update ${d}
            set status = 'failed', failure_reason = ${reason}, next_attempt_at = null,
                locked_until = null, locked_by = null, completed_at = ${now}, updated_at = ${now}
          where id in ${sql(ids)} and status = 'pending'`;
+
       return ids;
     });
   }
@@ -283,8 +307,10 @@ export class SqlWebhookStore implements WebhookStore {
 
   prune(before: number, limit: number): Promise<number> {
     const run = (sql: SQL) => pruneDeliveries(sql, this.tables, before, limit);
+
     // One transaction, so the deletes see one state of the log.
     if (this.dialect === 'sqlite') return this.exec(run);
+
     return this.sql.begin((tx) => run(tx)) as Promise<number>;
   }
 }

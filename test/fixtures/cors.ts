@@ -61,8 +61,11 @@ export async function app(
   @Module({ controllers: [Api, Open] })
   class M {}
   const a = await Bunavel.create(M);
+
   a.onUnhandledError = () => {};
+
   setup?.(a);
+
   return a.enableCors(options);
 }
 

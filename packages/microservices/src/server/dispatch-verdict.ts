@@ -27,6 +27,7 @@ export const verdictOf = (outcome: Outcome): Verdict => ({
 /** Records a failure that came after the outcome (a stream that threw midway). */
 export const failedLater = (verdict: Verdict) => (failure: Outcome) => {
   if (failure.ok || verdict.failed) return;
+
   verdict.failed = true;
   verdict.error = failure.error;
 };
@@ -42,13 +43,16 @@ export function settleAfter(count: number, settle: SettleFn): (verdict: Verdict)
   let rejected = true;
   let failed = false;
   let error: unknown;
+
   return (verdict) => {
     internal ||= verdict.internalError;
     rejected &&= verdict.rejected;
+
     if (verdict.failed && !failed) {
       failed = true;
       error = verdict.error;
     }
+
     if (--left === 0)
       settle({
         handled: true,

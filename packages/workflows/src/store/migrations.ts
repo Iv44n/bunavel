@@ -21,6 +21,7 @@ interface Types {
 function typesOf(dialect: WorkflowDialectName): Types {
   if (dialect === 'mysql') {
     const bin = 'varchar(191) collate utf8mb4_bin';
+
     return {
       id: bin,
       name: 'varchar(512) collate utf8mb4_bin',
@@ -31,6 +32,7 @@ function typesOf(dialect: WorkflowDialectName): Types {
       where: () => '',
     };
   }
+
   if (dialect === 'sqlite')
     return {
       id: 'text',
@@ -41,6 +43,7 @@ function typesOf(dialect: WorkflowDialectName): Types {
       tail: '',
       where: (c) => ` where ${c}`,
     };
+
   return {
     id: 'varchar(191)',
     name: 'varchar(512)',
@@ -196,6 +199,7 @@ export function migrations(dialect: WorkflowDialectName, n: TableNames): Migrati
             'available_at is not null',
           ),
         ];
+
   return [
     { version: 1, statements: v1 },
     { version: 2, statements: v2 },
@@ -206,5 +210,6 @@ export function migrations(dialect: WorkflowDialectName, n: TableNames): Migrati
 /** The migrations table itself (created before any migration runs). */
 export function migrationsTable(dialect: WorkflowDialectName, n: TableNames): string {
   const t = typesOf(dialect);
+
   return `create table if not exists ${n.quote(n.migrations)} (\n  version ${t.int} not null primary key,\n  applied_at ${t.big} not null\n)${t.tail}`;
 }

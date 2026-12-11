@@ -24,6 +24,7 @@ const { HandlersModule, T, reqTopics, seenEvent } = kafkaHandlers('main');
 
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
+
   await closeKafka();
 });
 afterAll(dropTopics);
@@ -33,16 +34,20 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka transport', () => {
     await createTopics(Object.values(T));
     await startKafka(HandlersModule);
     const client = kafkaClient({ subscribeToResponseOf: reqTopics });
+
     await client.connect();
     expect(client.connected).toBe(true);
     expect(await client.send(T.sum, [1, 2, 3])).toEqual({ sum: 6 });
     const seen: unknown[] = [];
+
     for await (const v of client.send(T.count, 3)) seen.push(v);
+
     expect(seen).toEqual([{ i: 0 }, { i: 1 }, { i: 2 }]);
     const error = await client
       .send(T.fail, null)
       .toPromise()
       .catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(RpcException);
     expect((error as RpcException).getError()).toEqual({ code: 'NOPE' });
     // On the native wire numbers come back as numbers (the 'nest' wire sends their text).
@@ -52,8 +57,10 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka transport', () => {
     const many = await Promise.all(
       Array.from({ length: 20 }, (_, i) => client.send<{ sum: number }>(T.sum, [i, 1]).toPromise()),
     );
+
     expect(many.map((r) => r.sum)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
     const a = crypto.randomUUID();
+
     await client.emit(T.ev, { a });
     await until(() => seenEvent({ a }), 10000);
   }, 60000);
@@ -67,6 +74,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka transport', () => {
       value: { hello: 'world' },
       headers: { 'x-tenant': 'acme' },
     });
+
     expect(reply).toEqual({
       topic: T.ctx,
       partition: 0,
@@ -85,8 +93,10 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka transport', () => {
     await createTopics([T.big, T.auto]);
     await startKafka(HandlersModule);
     const client = kafkaClient();
+
     expect(await client.send(T.auto, null)).toBe('auto');
     const big = await client.send<string>(T.big, 200_000);
+
     expect(big.length).toBe(200_000);
   }, 60000);
 
@@ -102,6 +112,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka transport', () => {
         kafka_replyTopic: replyTopic,
         kafka_replyPartition: '0',
       });
+
     await request(T.wire, 'c-1', `${T.wire}.reply`);
     await producer.send(T.count, '2', {
       kafka_correlationId: 'c-2',
@@ -113,8 +124,10 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka transport', () => {
     await request(T.wire, 'c-4', T.wire);
     // The count reply topic also holds the first test's replies: only c-2's are ours.
     const ours = () => streamed.filter((r) => r.headers.kafka_correlationId === 'c-2');
+
     await until(() => replies.length === 1 && ours().length === 3, 15000);
     const c2 = ours();
+
     expect(replies[0]!.value).toBe('{"echo":{"n":1}}');
     expect(replies[0]!.headers.kafka_correlationId).toBe('c-1');
     expect(replies[0]!.headers['kafka_nest-is-disposed']).toBe('\u0000');
@@ -134,6 +147,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka transport', () => {
     const replies = await rawReader(`${T.fail}.reply`);
     const producer = await rawProducer();
     const via = crypto.randomUUID();
+
     await producer.send(T.ev, JSON.stringify({ via }), {
       kafka_correlationId: 'e-1',
       kafka_replyTopic: `${T.ev}.reply`,
@@ -144,6 +158,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka transport', () => {
       kafka_replyPartition: '0',
     });
     const f1 = () => replies.find((r) => r.headers.kafka_correlationId === 'f-1');
+
     await until(() => seenEvent({ via }) && !!f1(), 15000);
     expect(f1()!.headers['kafka_nest-err']).toBe('{"code":"NOPE"}');
     expect(f1()!.headers['kafka_nest-is-disposed']).toBe('\u0000');
@@ -152,6 +167,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka transport', () => {
   test('the transport is created from Transport.KAFKA, and closes cleanly', async () => {
     const { app } = await startKafka(HandlersModule);
     const client = track(kafkaClient({ producerOnlyMode: true }));
+
     await client.connect();
     await client.close();
     expect(client.connected).toBe(false);

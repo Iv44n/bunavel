@@ -10,11 +10,15 @@ import {
 } from 'bunavel/cqrs';
 
 const apps: Application[] = [];
+
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -26,6 +30,7 @@ function captureLogger() {
     error: (message) => void errors.push(message),
     warn: (message) => void warnings.push(message),
   };
+
   return { logger, errors, warnings };
 }
 
@@ -54,6 +59,7 @@ const slowSaga = (ms: number) =>
     s = (events: EventStream) =>
       events.ofType(Paid).map(async (e) => {
         await Bun.sleep(ms);
+
         return new Ship(e.id);
       });
   };
@@ -64,7 +70,9 @@ describe('saga queues at idle() and shutdown', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     for (let i = 1; i <= 4; i++) void bus.publish(new Paid(i));
+
     await bus.idle();
     expect(ShipHandler.shipped).toEqual([1, 2, 3, 4]);
   });
@@ -73,7 +81,9 @@ describe('saga queues at idle() and shutdown', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [slowSaga(2), ShipHandler] })
     class M {}
     const app = await start(M);
+
     for (let i = 1; i <= 5; i++) void app.get(EventBus).publish(new Paid(i));
+
     await app.close();
     apps.length = 0;
     expect(ShipHandler.shipped).toEqual([1, 2, 3, 4, 5]);
@@ -81,13 +91,16 @@ describe('saga queues at idle() and shutdown', () => {
 
   test('shutdown gives up after shutdownTimeout and logs how many saga events it dropped', async () => {
     const { logger, errors } = captureLogger();
+
     @Module({
       imports: [CqrsModule.forRoot({ logger, shutdownTimeout: 20 })],
       providers: [slowSaga(1000), ShipHandler],
     })
     class M {}
     const app = await start(M);
+
     for (let i = 1; i <= 4; i++) void app.get(EventBus).publish(new Paid(i));
+
     await app.close();
     apps.length = 0;
     expect(errors).toHaveLength(1);
@@ -97,10 +110,12 @@ describe('saga queues at idle() and shutdown', () => {
 
   test('async setup with close(): held events are taken before shutdown completes', async () => {
     const got: number[] = [];
+
     class Slow {
       @Saga()
       async *s(events: EventStream) {
         await Bun.sleep(5);
+
         for await (const e of events.ofType(Paid)) {
           got.push(e.id);
           yield undefined;
@@ -110,7 +125,9 @@ describe('saga queues at idle() and shutdown', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [Slow] })
     class M {}
     const app = await start(M);
+
     for (let i = 0; i < 3; i++) void app.get(EventBus).publish(new Paid(i));
+
     await app.get(EventBus).idle(); // held events count: idle() waits for the setup and them
     expect(got).toEqual([0, 1, 2]);
     void app.get(EventBus).publish(new Paid(3));
@@ -122,10 +139,12 @@ describe('saga queues at idle() and shutdown', () => {
   test('shutdown does not wait for a saga that has not read yet', async () => {
     const got: number[] = [];
     const { logger, errors } = captureLogger();
+
     class NotYet {
       @Saga()
       async *s(events: EventStream) {
         await Bun.sleep(50);
+
         for await (const e of events.ofType(Paid)) {
           got.push(e.id);
           yield undefined;
@@ -135,8 +154,10 @@ describe('saga queues at idle() and shutdown', () => {
     @Module({ imports: [CqrsModule.forRoot({ logger })], providers: [NotYet] })
     class M {}
     const app = await start(M);
+
     void app.get(EventBus).publish(new Paid(0));
     const t = performance.now();
+
     await app.close();
     apps.length = 0;
     expect(performance.now() - t).toBeLessThan(40);
@@ -147,6 +168,7 @@ describe('saga queues at idle() and shutdown', () => {
 
   test('a saga that left its loop and reads again counts toward idle() again', async () => {
     const got: string[] = [];
+
     class Again {
       @Saga()
       async *s(events: EventStream) {
@@ -154,7 +176,9 @@ describe('saga queues at idle() and shutdown', () => {
           got.push(`first:${e.id}`);
           break;
         }
+
         await Bun.sleep(5);
+
         for await (const e of events.ofType(Paid)) {
           await Bun.sleep(10); // slow: idle() must wait for it
           got.push(`second:${e.id}`);
@@ -166,7 +190,9 @@ describe('saga queues at idle() and shutdown', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     for (let i = 0; i < 3; i++) void bus.publish(new Paid(i));
+
     await Bun.sleep(10); // reading again by now
     await bus.idle();
     expect(got).toEqual(['first:0', 'second:1', 'second:2']);
@@ -180,20 +206,27 @@ describe('saga queues at idle() and shutdown', () => {
     const { logger, warnings } = captureLogger();
     const got: number[] = [];
     let runs = 0;
+
     class Long {
       @Saga()
       async *s(events: EventStream) {
         const run = ++runs;
+
         for await (const e of events.ofType(Paid)) {
           await Bun.sleep(1); // slow: the queue builds while it reads
+
           if (run === 1 && e.id === 0) break; // leaves...
+
           if (run === 1 && e.id === 1) throw new Error('crash'); // ...and later crashes
+
           got.push(e.id);
           yield undefined;
         }
+
         // ...and reads again at once, in the same turn.
         for await (const e of events.ofType(Paid)) {
           if (run === 1 && e.id === 1) throw new Error('crash');
+
           got.push(e.id);
           yield undefined;
         }
@@ -206,7 +239,9 @@ describe('saga queues at idle() and shutdown', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     for (let i = 0; i < 10; i++) void bus.publish(new Paid(i));
+
     await Bun.sleep(5);
     await bus.idle();
     expect(runs).toBe(2);

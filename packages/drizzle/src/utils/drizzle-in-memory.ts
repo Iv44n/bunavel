@@ -31,12 +31,15 @@ export async function drizzleInMemory<D = DrizzleDatabase>(
 ): Promise<D> {
   const { drizzle, setup, ...config } = options;
   const client = new Database(':memory:');
+
   setup?.(client);
   const factory = (drizzle ?? (await loadDriver('bun-sqlite', 'drizzleInMemory()'))) as unknown as (
     config: Record<string, unknown>,
   ) => DrizzleDatabase;
   const db = factory({ ...config, client });
+
   markOwnership(db, { owned: true, closeTimeout: 0 });
   guardSqliteTransaction(db, 'drizzleInMemory');
+
   return db as D;
 }

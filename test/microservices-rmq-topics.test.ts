@@ -9,7 +9,9 @@ function seeded(seed: number): () => number {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
@@ -17,16 +19,22 @@ function seeded(seed: number): () => number {
 /** The topic rules written as directly as possible, to check the trie against. */
 function reference(pattern: string, key: string): boolean {
   if (key.length > 255) return false;
+
   const p = pattern ? pattern.split('.') : [];
   const k = key ? key.split('.') : [];
+
   const go = (i: number, j: number): boolean => {
     if (i === p.length) return j === k.length;
+
     if (p[i] === '#') {
       for (let take = j; take <= k.length; take++) if (go(i + 1, take)) return true;
+
       return false;
     }
+
     return j < k.length && (p[i] === '*' || p[i] === k[j]) && go(i + 1, j + 1);
   };
+
   return go(0, 0);
 }
 
@@ -56,6 +64,7 @@ describe('RMQ topic patterns', () => {
     ['#', 'x'.repeat(256), false], // over 255 UTF-16 units
     ['#', 'x'.repeat(255), true],
   ];
+
   test.each(cases)('%p against %p is %p', (pattern, key, expected) => {
     expect(matchRmqPattern(pattern, key)).toBe(expected);
     expect(reference(pattern, key)).toBe(expected);
@@ -69,14 +78,17 @@ describe('RMQ topic patterns', () => {
     const pick = <T>(xs: readonly T[]): T => xs[Math.floor(random() * xs.length)]!;
     const join = (n: number, from: readonly string[]) =>
       Array.from({ length: n }, () => pick(from)).join('.');
+
     for (let round = 0; round < 3000; round++) {
       const patterns = Array.from({ length: 1 + Math.floor(random() * 5) }, () =>
         join(Math.floor(random() * 6), words),
       );
       const index = new RmqTopicIndex(patterns);
+
       for (let k = 0; k < 10; k++) {
         const key = join(Math.floor(random() * 9), words);
         const expected = patterns.find((p) => reference(p, key));
+
         expect({ seed, patterns, key, got: index.match(key) }).toEqual({
           seed,
           patterns,
@@ -89,6 +101,7 @@ describe('RMQ topic patterns', () => {
 
   test('the earliest added pattern wins when several match', () => {
     const index = new RmqTopicIndex(['a.#', 'a.*', '#', 'a.*']);
+
     expect(index.match('a.b')).toBe('a.#');
     expect(new RmqTopicIndex(['#.b', 'a.*']).match('a.b')).toBe('#.b');
     expect(new RmqTopicIndex(['a.*', '#.b']).match('a.b')).toBe('a.*');
@@ -103,9 +116,12 @@ describe('RMQ topic patterns', () => {
     const many = Array.from({ length: 250 }, (_, i) => '*.'.repeat(i) + '#.*.#.never');
     const index = new RmqTopicIndex([stacked, ...many]);
     const keys = [Array.from({ length: 127 }, () => 'a').join('.'), '.'.repeat(255)];
+
     index.match(keys[0]!); // warm up
     const started = performance.now();
+
     for (const key of keys) expect(index.match(key)).toBeUndefined();
+
     expect(performance.now() - started).toBeLessThan(50);
   });
 });

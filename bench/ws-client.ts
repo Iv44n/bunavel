@@ -33,21 +33,27 @@ type Client = {
 /** A Bun WebSocket that sends `MESSAGE` and resolves with whether the reply was the echo. */
 async function wsEcho(): Promise<Client> {
   const ws = new WebSocket(url);
+
   await new Promise<void>((resolve, reject) => {
     ws.onopen = () => resolve();
     ws.onerror = () => reject(new Error(`could not connect to ${url}`));
   });
   let pending: ((ok: boolean) => void) | undefined;
+
   ws.onmessage = (event) => {
     const resolve = pending;
+
     pending = undefined;
     resolve?.(event.data === EXPECTED);
   };
+
   ws.onclose = () => pending?.(false);
+
   return {
     echo: () =>
       new Promise<boolean>((resolve) => {
         if (ws.readyState !== WebSocket.OPEN) return resolve(false);
+
         pending = resolve;
         ws.send(MESSAGE);
       }),
@@ -55,6 +61,7 @@ async function wsEcho(): Promise<Client> {
     close: () => ws.close(),
     fail: () => {
       const resolve = pending;
+
       pending = undefined;
       ws.close();
       resolve?.(false);
@@ -72,6 +79,7 @@ async function ioEcho(): Promise<Client> {
     forceNew: true,
     reconnection: false,
   });
+
   await new Promise<void>((resolve, reject) => {
     socket.once('connect', () => resolve());
     socket.once('connect_error', reject);
@@ -81,6 +89,7 @@ async function ioEcho(): Promise<Client> {
     drop = resolve;
     socket.once('disconnect', () => resolve(undefined));
   });
+
   return {
     echo: async () =>
       JSON.stringify(await Promise.race([socket.emitWithAck('echo', DATA), disconnected])) ===
@@ -112,6 +121,7 @@ let active = clients.length; // connections whose loop hasn't ended
 const watchdog = setTimeout(
   () => {
     stalled = active;
+
     for (const c of clients) c.fail();
   },
   deadline - performance.now() + GRACE_MS,
@@ -131,21 +141,29 @@ async function loop(client: Client) {
   while (performance.now() < deadline) {
     const t = performance.now();
     const good = await client.echo();
+
     // A closed connection answers at once with nothing: one error, and this loop stops
     // rather than spinning on microtasks and starving the others.
     if (!good && !client.open()) {
       bad++;
       break;
     }
+
     if (t < timedFrom) continue;
+
     latencies.push(performance.now() - t);
+
     if (good) ok++;
     else bad++;
   }
 }
+
 clearTimeout(watchdog);
+
 for (const c of clients) c.close();
+
 const step = Math.max(1, Math.floor(latencies.length / 5000));
+
 console.log(
   JSON.stringify({ ok, bad, stalled, sample: latencies.filter((_, i) => i % step === 0) }),
 );

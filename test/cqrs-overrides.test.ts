@@ -12,6 +12,7 @@ import {
 import { Test } from 'bunavel/testing';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -45,6 +46,7 @@ describe('overridden and mocked handlers keep their registration', () => {
       .overrideProvider(PingedHandler)
       .useValue({ handle: () => void PingedHandler.seen.push('mock') })
       .compile();
+
     apps.push(app);
     expect(await app.get(CommandBus).execute(new Ping())).toBe('mock');
     PingedHandler.seen = [];
@@ -62,12 +64,14 @@ describe('overridden and mocked handlers keep their registration', () => {
       .overrideProvider(PingHandler)
       .useClass(Fake)
       .compile();
+
     apps.push(app);
     expect(await app.get(CommandBus).execute(new Ping())).toBe('fake');
   });
 
   test('a request-scoped factory for a decorated token is registered (and built per dispatch)', async () => {
     let built = 0;
+
     @Module({
       imports: [CqrsModule.forRoot()],
       providers: [
@@ -76,6 +80,7 @@ describe('overridden and mocked handlers keep their registration', () => {
           scope: Scope.REQUEST,
           useFactory: () => {
             built++;
+
             return { execute: () => `scoped ${built}` };
           },
         },
@@ -83,6 +88,7 @@ describe('overridden and mocked handlers keep their registration', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     expect(await app.get(CommandBus).execute(new Ping())).toBe('scoped 1');
     expect(await app.get(CommandBus).execute(new Ping())).toBe('scoped 2');
@@ -94,6 +100,7 @@ describe('overridden and mocked handlers keep their registration', () => {
       .useValue({ run: () => 'wrong' } as never)
       .compile()
       .catch((e: unknown) => e);
+
     expect((error as Error).message).toContain(
       'PingHandler is a handler, but the instance provided for it has no execute() method',
     );
@@ -102,6 +109,7 @@ describe('overridden and mocked handlers keep their registration', () => {
       .useValue({} as never)
       .compile()
       .catch((e: unknown) => e);
+
     expect((eventError as Error).message).toContain('has no handle() method');
   });
 
@@ -112,6 +120,7 @@ describe('overridden and mocked handlers keep their registration', () => {
         events.ofType(Pinged).map(() => new Ping());
     }
     const calls: string[] = [];
+
     @Module({ imports: [CqrsModule.forRoot()], providers: [Sagas, PingHandler] })
     class M {}
     const app = await Test.createTestingModule(M)
@@ -121,6 +130,7 @@ describe('overridden and mocked handlers keep their registration', () => {
           events.tap(() => void calls.push('mock saga')).map(() => undefined),
       })
       .compile();
+
     apps.push(app);
     await app.get(EventBus).publish(new Pinged());
     await app.get(EventBus).idle();
@@ -131,6 +141,7 @@ describe('overridden and mocked handlers keep their registration', () => {
 describe('a class registers once', () => {
   test('an event handler class listed in two modules runs once', async () => {
     let n = 0;
+
     @EventsHandler(Pinged)
     class Counter {
       handle() {
@@ -144,6 +155,7 @@ describe('a class registers once', () => {
     @Module({ imports: [CqrsModule.forRoot(), A, B] })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     await app.get(EventBus).publish(new Pinged());
     expect(n).toBe(1);
@@ -155,6 +167,7 @@ describe('a class registers once', () => {
     @Module({ imports: [CqrsModule.forRoot(), A], providers: [PingHandler] })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     expect(await app.get(CommandBus).execute(new Ping())).toBe('real');
   });
@@ -166,6 +179,7 @@ describe('a class registers once', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [PingHandler, UsesHandler] })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     expect(app.get(UsesHandler).handler).toBe(app.get(PingHandler));
   });

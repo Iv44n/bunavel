@@ -21,6 +21,7 @@ import { serveLocal } from './fixtures/listen';
 // ws://localhost:8289/v0/connect: publish it on 8289 or set TEST_INNGEST_CONNECT_GATEWAY_URL.
 const DEV_URL = process.env.TEST_INNGEST_DEV_URL;
 const GATEWAY_URL = process.env.TEST_INNGEST_CONNECT_GATEWAY_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !DEV_URL)
   throw new Error('TEST_INNGEST_DEV_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -42,8 +43,10 @@ class Workflow {
   async run({ event, step }: InngestContext<[typeof started]>) {
     const charged = await step.run('charge', () => {
       this.ledger.log.push(`charge ${event.data.orderId}`);
+
       return { amount: 10 };
     });
+
     await step.sleep('cool-off', '1s');
     await step.run('mark-waiting', () => {
       this.ledger.waiting = true;
@@ -54,23 +57,28 @@ class Workflow {
       match: 'data.orderId',
     });
     const result = { charged: charged.amount, by: approval?.data.by ?? null };
+
     await step.run('finish', () => {
       this.ledger.result = result;
     });
+
     return result;
   }
 }
 
 async function until(check: () => boolean, ms: number, what: string) {
   const deadline = Date.now() + ms;
+
   while (!check()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+
     await Bun.sleep(100);
   }
 }
 
 describe.skipIf(!DEV_URL)('InngestModule against an Inngest dev server', () => {
   let app: Application | undefined;
+
   afterAll(async () => {
     await app?.close();
   });
@@ -79,6 +87,7 @@ describe.skipIf(!DEV_URL)('InngestModule against an Inngest dev server', () => {
     // Pick a free port first: the dev server needs the app's URL at sync time.
     const probe = Bun.serve({ port: 0, fetch: () => new Response() });
     const port = probe.port;
+
     await probe.stop(true);
     const host = process.env.TEST_INNGEST_APP_HOST ?? 'localhost';
 
@@ -101,11 +110,13 @@ describe.skipIf(!DEV_URL)('InngestModule against an Inngest dev server', () => {
 
     // PUT asks the SDK to sync its functions with the dev server.
     const sync = await fetch(new URL('/api/inngest', server.url), { method: 'PUT' });
+
     expect(sync.status).toBe(200);
 
     const ledger = app.get(Ledger);
     const inngest = app.get(Inngest);
     const orderId = `o-${crypto.randomUUID()}`;
+
     // The dev server may need a moment after the sync before the trigger is live.
     await inngest.send(started.create({ orderId }));
     await until(() => ledger.waiting, 20_000, 'the function to reach waitForEvent');
@@ -144,6 +155,7 @@ class SlowJob {
 
 describe.skipIf(!DEV_URL)('InngestModule mode: connect against an Inngest dev server', () => {
   const apps: Application[] = [];
+
   afterAll(async () => {
     while (apps.length) await apps.pop()!.close();
   });
@@ -169,10 +181,13 @@ describe.skipIf(!DEV_URL)('InngestModule mode: connect against an Inngest dev se
     })
     class ConnectIt {}
     const app = await Bunavel.create(ConnectIt);
+
     apps.push(app);
     await app.init();
     const registry = app.get(InngestRegistry);
+
     await registry.connected();
+
     return { app, registry };
   }
 
@@ -182,6 +197,7 @@ describe.skipIf(!DEV_URL)('InngestModule mode: connect against an Inngest dev se
 
   test('a Connect worker runs a multi-step function: step.run, step.sleep, step.waitForEvent', async () => {
     const { app, registry } = await connectApp([Ledger, Workflow], { instanceId: 'it-worker-1' });
+
     expect(registry.connectionState).toBe('ACTIVE');
     expect(registry.connection?.connectionId).toBeString();
     // No HTTP route: the dev server reaches the functions over the worker's WebSocket.
@@ -190,6 +206,7 @@ describe.skipIf(!DEV_URL)('InngestModule mode: connect against an Inngest dev se
     const ledger = app.get(Ledger);
     const inngest = app.get(Inngest);
     const orderId = `o-${crypto.randomUUID()}`;
+
     await inngest.send(started.create({ orderId }));
     await until(() => ledger.waiting, 20_000, 'the function to reach waitForEvent');
     await Bun.sleep(500);
@@ -202,6 +219,7 @@ describe.skipIf(!DEV_URL)('InngestModule mode: connect against an Inngest dev se
   test('app.close() waits for an in-flight step before closing the connection', async () => {
     const { app, registry } = await connectApp([SlowLedger, SlowJob]);
     const ledger = app.get(SlowLedger);
+
     await app.get(Inngest).send(slowStarted.create({ ms: 1500 }));
     await until(() => ledger.stepStarted, 20_000, 'the step to start');
     expect(ledger.stepDone).toBe(false);
@@ -221,9 +239,11 @@ describe.skipIf(!DEV_URL)('InngestModule mode: connect against an Inngest dev se
     };
     const { app } = await connectApp([SlowLedger, SlowJob], { shutdownTimeout: 300 }, logger);
     const ledger = app.get(SlowLedger);
+
     await app.get(Inngest).send(slowStarted.create({ ms: 3000 }));
     await until(() => ledger.stepStarted, 20_000, 'the step to start');
     const closing = Date.now();
+
     await app.close();
     forget(app);
     expect(Date.now() - closing).toBeLessThan(2000);
@@ -240,12 +260,16 @@ describe.skipIf(!DEV_URL)('InngestModule mode: connect against an Inngest dev se
     const broken = serveLocal({
       async fetch(req) {
         if (new URL(req.url).pathname !== '/v0/connect/start') return Response.json({});
+
         await released;
+
         return new Response(new Uint8Array([0xff, 0xff, 0xff, 0xff]));
       },
     });
+
     try {
       const silent = { info() {}, warn() {}, error() {}, debug() {} };
+
       @Module({
         imports: [
           InngestModule.forRoot({
@@ -259,11 +283,13 @@ describe.skipIf(!DEV_URL)('InngestModule mode: connect against an Inngest dev se
       })
       class Broken {}
       const a = await Bunavel.create(Broken);
+
       apps.push(a);
       await a.init();
       // B connects (its SDK worker thread starts) while A is still pending.
       const { app: b, registry } = await connectApp([Ledger, Workflow]);
       const id = registry.connection?.connectionId;
+
       release();
       await expect(a.get(InngestRegistry).connected()).rejects.toThrow();
       await a.close();
@@ -274,6 +300,7 @@ describe.skipIf(!DEV_URL)('InngestModule mode: connect against an Inngest dev se
       // And it still runs steps.
       const ledger = b.get(Ledger);
       const orderId = `o-${crypto.randomUUID()}`;
+
       await b.get(Inngest).send(started.create({ orderId }));
       await until(() => ledger.waiting, 20_000, 'the function to reach waitForEvent');
     } finally {

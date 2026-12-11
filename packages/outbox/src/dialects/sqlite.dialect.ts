@@ -25,6 +25,7 @@ export const sqliteDialect: OutboxDialect = {
     const t = n.quote(n.messages);
     const i = n.quote(n.inbox);
     const idx = (s: string) => n.quote(`${n.messagesBase}_${s}`);
+
     return [
       `create table if not exists ${t} (
   seq integer primary key autoincrement,
@@ -62,12 +63,14 @@ export const sqliteDialect: OutboxDialect = {
     // A second process writing the same file makes statements fail with SQLITE_BUSY at once
     // unless a busy timeout is set. Keep one the app chose.
     const [row] = await sql<Array<{ timeout: number }>>`pragma busy_timeout`;
+
     if (!row || Number(row.timeout) === 0) await sql`pragma busy_timeout = 5000`;
   },
 
   async claim(sql, n, batch, leaseMs, token): Promise<OutboxRow[]> {
     const t = sql(n.messages);
     const now = () => sql.unsafe(NOW);
+
     return sql<OutboxRow[]>`
       update ${t}
          set locked_until = ${now()} + ${leaseMs}, locked_by = ${token}, attempts = attempts + 1
@@ -94,6 +97,7 @@ export const sqliteDialect: OutboxDialect = {
       values (${consumer}, ${messageId}, ${at})
       on conflict (consumer, message_id) do nothing
       returning 1 as ok`;
+
     return rows.length > 0;
   },
 
@@ -103,6 +107,7 @@ export const sqliteDialect: OutboxDialect = {
     const result = await sql`
       delete from ${t} where (${cols}) in (
         select ${cols} from ${t} where ${where} limit ${limit})`;
+
     return result.affectedRows ?? result.count;
   },
 };

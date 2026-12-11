@@ -16,6 +16,7 @@ export function defineConfig<S extends StandardSchemaV1>(
       throw new Error(`${new.target.name} is a config token; inject it instead of constructing it`);
     }
   }
+
   return Config as unknown as ConfigClass<Out<S>>;
 }
 

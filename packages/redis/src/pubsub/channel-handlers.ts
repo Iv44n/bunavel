@@ -25,7 +25,9 @@ export class ChannelHandlers {
   add(channels: string[], entry: HandlerEntry): void {
     for (const c of channels) {
       let set = this.byChannel.get(c);
+
       if (!set) this.byChannel.set(c, (set = new Set()));
+
       set.add(entry);
     }
   }
@@ -33,6 +35,7 @@ export class ChannelHandlers {
   remove(channels: string[], entry: HandlerEntry): void {
     for (const c of channels) {
       const set = this.byChannel.get(c);
+
       if (set?.delete(entry) && set.size === 0) this.byChannel.delete(c);
     }
   }
@@ -44,11 +47,14 @@ export class ChannelHandlers {
   /** Fans a message out to the channel's handlers; one that throws or rejects is logged. */
   dispatch(message: string, channel: string): void {
     const set = this.byChannel.get(channel);
+
     if (!set) return;
+
     // Snapshot: a handler subscribed while this message is dispatched starts with the next one.
     for (const { handler } of Array.from(set)) {
       try {
         const result = handler(message, channel);
+
         if (isThenable(result))
           Promise.resolve(result).catch((error: unknown) => this.failed(channel, error));
       } catch (error) {

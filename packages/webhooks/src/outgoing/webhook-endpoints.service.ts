@@ -22,15 +22,19 @@ import { WebhookSecrets } from './webhook-secrets';
 
 export const tenantOf = (scope: WebhookScope): string => {
   const t = scope?.tenant;
+
   if (typeof t !== 'string' || t === '' || t.length > 191)
     throw new InvalidWebhookEndpointError('scope.tenant must be a string of 1 to 191 characters');
+
   return t;
 };
 
 export const pageSize = (limit: number | undefined): number => {
   const n = limit ?? 50;
+
   if (!Number.isSafeInteger(n) || n < 1 || n > 500)
     throw new RangeError('limit must be an integer from 1 to 500');
+
   return n;
 };
 
@@ -51,8 +55,10 @@ export class WebhookEndpoints {
     input: CreateWebhookEndpointInput,
   ): Promise<CreatedWebhookEndpoint> {
     const tenant = tenantOf(scope);
+
     if (typeof input !== 'object' || input === null)
       throw new InvalidWebhookEndpointError('create() needs { url, eventTypes }');
+
     const now = Date.now();
     const id = `ep_${Bun.randomUUIDv7().replaceAll('-', '')}`;
     const secret = input.secret === undefined ? generateSecret() : this.checkSecret(input.secret);
@@ -74,7 +80,9 @@ export class WebhookEndpoints {
       createdAt: now,
       updatedAt: now,
     };
+
     await this.store.insertEndpoint(row);
+
     return { endpoint: toEndpoint(row, now), secret };
   }
 
@@ -84,6 +92,7 @@ export class WebhookEndpoints {
       after: options.after,
     });
     const now = Date.now();
+
     return rows.map((r) => toEndpoint(r, now));
   }
 
@@ -99,11 +108,16 @@ export class WebhookEndpoints {
     const row = await this.row(scope, id);
     const now = Date.now();
     const patch: EndpointPatch = { updatedAt: now };
+
     if (input.url !== undefined) patch.url = this.policy.check(input.url);
+
     if (input.eventTypes !== undefined) patch.eventTypes = this.types(input.eventTypes);
+
     if (input.description !== undefined)
       patch.description = this.description(input.description) ?? null;
+
     if (input.metadata !== undefined) patch.metadata = this.metadata(input.metadata);
+
     if (input.enabled === true && !row.enabled)
       Object.assign(patch, {
         enabled: true,
@@ -112,16 +126,21 @@ export class WebhookEndpoints {
         failingSince: null,
         pausedUntil: null,
       });
+
     const updated = (await this.store.updateEndpoint(id, patch)) ?? row;
+
     if (input.enabled === false && row.enabled)
       await disableEndpoint(this.store, this.events, updated, 'manual', now);
+
     return this.get(scope, id);
   }
 
   /** Delete it; its pending deliveries fail with `endpoint-deleted`. */
   async delete(scope: WebhookScope, id: string): Promise<void> {
     const tenant = tenantOf(scope);
+
     if (!(await this.store.deleteEndpoint(id, tenant))) throw new WebhookEndpointNotFoundError(id);
+
     await this.store.failPending(id, 'endpoint-deleted', Date.now());
   }
 
@@ -143,6 +162,7 @@ export class WebhookEndpoints {
     const secret =
       options.secret === undefined ? generateSecret() : this.checkSecret(options.secret);
     const expires = overlap > 0 ? now + overlap : null;
+
     await this.store.updateEndpoint(id, {
       secret: await this.secrets.seal(id, secret),
       // Re-sealed so it's under the current key even if the row predates a key rotation.
@@ -153,12 +173,14 @@ export class WebhookEndpoints {
       previousSecretExpiresAt: expires,
       updatedAt: now,
     });
+
     return { secret, previousSecretExpiresAt: expires === null ? undefined : new Date(expires) };
   }
 
   /** The current secret (to show it again, or for the receiver's config). */
   async getSecret(scope: WebhookScope, id: string): Promise<string> {
     const row = await this.row(scope, id);
+
     return this.secrets.open(id, row.secret);
   }
 
@@ -169,10 +191,14 @@ export class WebhookEndpoints {
   async reencryptSecrets(): Promise<number> {
     let after: string | undefined;
     let n = 0;
+
     for (;;) {
       const page = await this.store.listEndpoints(undefined, { limit: 200, after });
+
       for (const row of page) if (await this.reseal(row)) n++;
+
       if (page.length < 200) return n;
+
       after = page.at(-1)!.id;
     }
   }
@@ -184,27 +210,35 @@ export class WebhookEndpoints {
    */
   private async reseal(first: EndpointRow): Promise<boolean> {
     let row: EndpointRow | undefined = first;
+
     for (let attempt = 0; row && attempt < 5; attempt++) {
       const { id, secret, previousSecret } = row;
       const stale =
         (await this.secrets.box.stale(secret)) ||
         (previousSecret !== null && (await this.secrets.box.stale(previousSecret)));
+
       if (!stale) return false;
+
       const reseal = async (s: string) => this.secrets.seal(id, await this.secrets.open(id, s));
       const next = {
         secret: await reseal(secret),
         previousSecret: previousSecret === null ? null : await reseal(previousSecret),
       };
+
       if (await this.store.swapSecrets(id, { secret, previousSecret }, next)) return true;
+
       row = await this.store.getEndpoint(id);
     }
+
     return false;
   }
 
   private async row(scope: WebhookScope, id: string): Promise<EndpointRow> {
     const tenant = tenantOf(scope);
     const row = typeof id === 'string' ? await this.store.getEndpoint(id, tenant) : undefined;
+
     if (!row) throw new WebhookEndpointNotFoundError(String(id));
+
     return row;
   }
 
@@ -219,24 +253,30 @@ export class WebhookEndpoints {
   private types(list: readonly string[]): string[] {
     if (!Array.isArray(list) || list.length === 0)
       throw new InvalidWebhookEndpointError('eventTypes must list at least one type (or "*")');
+
     const known = this.options.eventTypes;
+
     for (const t of list)
       if (typeof t !== 'string' || (t !== '*' && known.size > 0 && !known.has(t)))
         throw new InvalidWebhookEndpointError(`unknown event type "${String(t)}"`);
+
     return [...new Set(list)];
   }
 
   private description(text: string | null | undefined): string | undefined {
     if (text === null || text === undefined) return undefined;
+
     if (typeof text !== 'string' || text.length > 1000)
       throw new InvalidWebhookEndpointError(
         'description must be a string of at most 1000 characters',
       );
+
     return text;
   }
 
   private metadata(value: Record<string, string> | undefined): Record<string, string> {
     if (value === undefined) return {};
+
     if (
       typeof value !== 'object' ||
       value === null ||
@@ -244,6 +284,7 @@ export class WebhookEndpoints {
       !Object.values(value).every((v) => typeof v === 'string')
     )
       throw new InvalidWebhookEndpointError('metadata must be an object of string values');
+
     return { ...value };
   }
 }

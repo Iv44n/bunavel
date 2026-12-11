@@ -80,6 +80,7 @@ const TOP: Record<string, Check> = {
 /** A "did you mean" hint for an unknown key, or ''. */
 function suggest(key: string, keys: string[]): string {
   const [best] = suggestSimilar(key, keys);
+
   return best ? ` (did you mean "${best}"?)` : '';
 }
 
@@ -92,14 +93,20 @@ function checkShape(
 ) {
   if (!isObject(value)) {
     issues.push(`${path || 'the config'} must be an object`);
+
     return;
   }
+
   const known = [...Object.keys(shape), ...Object.keys(nested)];
+
   for (const [key, v] of Object.entries(value)) {
     const at = path ? `${path}.${key}` : key;
+
     if (v === undefined) continue;
+
     if (shape[key]) {
       const problem = shape[key]!(v);
+
       if (problem) issues.push(`${at} ${problem} (got ${JSON.stringify(v)})`);
     } else if (nested[key]) {
       nested[key]!(v, at);
@@ -119,12 +126,16 @@ export function validateConfig(raw: unknown, file: string): BunavelConfig {
   const generate = (v: unknown, p: string) => checkShape(v, { spec: bool, flat: bool }, p, issues);
   const build = (v: unknown, p: string) => checkShape(v, BUILD, p, issues);
   const start = (v: unknown, p: string) => checkShape(v, { envFile: strings }, p, issues);
+
   const projects = (v: unknown, p: string) => {
     if (!isObject(v)) return void issues.push(`${p} must map project names to projects`);
+
     for (const [name, project] of Object.entries(v)) {
       if (!/^[a-z0-9][a-z0-9._-]*$/i.test(name))
         issues.push(`${p}.${name}: project names use letters, digits, ".", "_" and "-"`);
+
       checkShape(project, PROJECT, `${p}.${name}`, issues, { build });
+
       if (isObject(project)) {
         for (const required of ['type', 'root', 'sourceRoot']) {
           if (project[required] === undefined) issues.push(`${p}.${name}.${required} is required`);
@@ -132,23 +143,30 @@ export function validateConfig(raw: unknown, file: string): BunavelConfig {
       }
     }
   };
+
   checkShape(raw, TOP, '', issues, { generateOptions: generate, build, start, projects });
   const config = (isObject(raw) ? raw : {}) as BunavelConfig;
+
   if (config.monorepo && !config.projects)
     issues.push('monorepo is true but there is no projects map');
+
   if (config.defaultProject && config.projects && !config.projects[config.defaultProject]) {
     issues.push(
       `defaultProject "${config.defaultProject}" is not in projects (${Object.keys(config.projects).join(', ') || 'none'})`,
     );
   }
+
   if (config.defaultProject && config.projects?.[config.defaultProject]?.type === 'library') {
     issues.push(`defaultProject "${config.defaultProject}" is a library; it must be an app`);
   }
+
   if (issues.length) {
     throw new CliError(`Invalid ${file}:\n${issues.map((i) => `  - ${i}`).join('\n')}`);
   }
+
   for (const project of Object.values(config.projects ?? {})) {
     if ((project.type as string) === 'application') project.type = 'app';
   }
+
   return config;
 }

@@ -53,16 +53,21 @@ export class DirWatcher {
   /** Calls `fn` on every change; returns the unsubscribe. */
   on(fn: () => void): () => void {
     this.listeners.add(fn);
+
     return () => this.listeners.delete(fn);
   }
 
   /** Watches `root` (the directory, resolved). A different root than before restarts the watch. */
   ensure(root: string): void {
     if (this.closed || (this.tree && this.watchedRoot === root)) return;
+
     if (performance.now() - this.failedAt < WATCH_RETRY_MS) return;
+
     const moved = this.watchedRoot !== undefined && this.watchedRoot !== root;
+
     this.stop();
     this.watchedRoot = root;
+
     try {
       // A root deleted (and maybe recreated) leaves this watch deaf: drop it, so the next
       // lookup starts a new one and nothing is cached meanwhile.
@@ -71,6 +76,7 @@ export class DirWatcher {
         if (statSync(root, { throwIfNoEntry: false })?.ino !== ino) this.drop(tree);
         else this.emit();
       });
+
       tree.on('error', (error: Error) => this.drop(tree, error.message));
       tree.on('close', () => this.drop(tree, 'the watch closed'));
       tree.unref();
@@ -79,6 +85,7 @@ export class DirWatcher {
       clearTimeout(this.settle);
       this.settle = setTimeout(() => {
         this.settle = undefined;
+
         if (this.tree === tree) this.emit();
       }, WATCH_TIMING.settleMs);
       this.settle.unref();
@@ -86,17 +93,20 @@ export class DirWatcher {
       // Gone (the parent watch reports its return) or no watcher (out of inotify watches).
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.failed(error);
     }
+
     try {
       const name = basename(this.dir);
       const parent = watch(dirname(this.dir), (_event, file) => {
         if (file === null || file === name) this.emit();
       });
+
       parent.on('error', () => parent.close());
       parent.unref();
       this.parent = parent;
     } catch {
       // Best effort: uncached lookups still notice a moved root.
     }
+
     if (moved) this.emit();
   }
 
@@ -113,9 +123,12 @@ export class DirWatcher {
    */
   private drop(tree: FSWatcher, reason?: string): void {
     if (this.tree !== tree) return;
+
     this.tree = undefined;
     tree.close();
+
     if (reason !== undefined) this.failed(new Error(reason));
+
     this.emit();
   }
 
@@ -128,6 +141,7 @@ export class DirWatcher {
     clearTimeout(this.settle);
     this.settle = undefined;
     const tree = this.tree;
+
     this.tree = undefined;
     tree?.close();
     this.parent?.close();

@@ -37,8 +37,10 @@ class Rpc {
 }
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   await closeAll();
+
   while (apps.length) await apps.pop()!.close();
 });
 
@@ -58,7 +60,9 @@ async function make(options: Partial<I18nModuleOptions> = {}) {
   })
   class Root {}
   const app = await Bunavel.create(Root);
+
   apps.push(app);
+
   return app;
 }
 
@@ -70,14 +74,17 @@ async function issues(app: Application, lang?: string) {
     headers: { 'content-type': 'application/json', ...(lang ? { 'accept-language': lang } : {}) },
     body: JSON.stringify(invalid),
   });
+
   expect(res.status).toBe(400);
   const body = (await res.json()) as { issues: Array<{ path: string; message: string }> };
+
   return Object.fromEntries(body.issues.map((i) => [i.path, i.message]));
 }
 
 describe('i18n validation messages', () => {
   test('translated in the request language: message keys, then issue codes by origin, then code', async () => {
     const app = await make();
+
     expect(await issues(app, 'fr-FR')).toEqual({
       name: 'Le nom est trop court (3)',
       nick: 'nick : au moins 2 caractères',
@@ -99,6 +106,7 @@ describe('i18n validation messages', () => {
       validation: { keyPrefix: 'v' },
     });
     const got = await issues(app);
+
     expect(got.nick).toBe('Short!');
     // Not a key in this catalog, so its code answers.
     expect(got.name).toBe('Short!');
@@ -108,10 +116,12 @@ describe('i18n validation messages', () => {
 
   test('off unless asked for; removed when the app closes', async () => {
     const plain = await make({ validation: false });
+
     expect((await issues(plain, 'fr')).nick).toBe(
       'Too small: expected string to have >=2 characters',
     );
     const on = await make();
+
     expect((await issues(on, 'fr')).nick).toBe('nick : au moins 2 caractères');
     await apps.pop()!.close();
     expect((await issues(plain, 'fr')).nick).toBe(
@@ -139,6 +149,7 @@ describe('i18n validation messages', () => {
       .send('create', { nick: 'x', lang: 'fr' })
       .toPromise()
       .catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(RpcException);
     expect((error as RpcException).getError()).toMatchObject({
       issues: [{ path: 'nick', message: 'nick : au moins 2 caractères' }],
@@ -150,13 +161,16 @@ describe('i18n validation messages', () => {
     const remove = setValidationMessageFormatter((issue, source) =>
       issue.path?.[0] === 'age' ? `${source}:${(issue as { code?: string }).code}` : undefined,
     );
+
     try {
       const got = await issues(app);
+
       expect(got.age).toBe('body:too_small');
       expect(got.nick).toBe('Too small: expected string to have >=2 characters');
     } finally {
       remove();
     }
+
     expect((await issues(app)).age).toBe('Too small: expected number to be >=18');
   });
 });

@@ -20,18 +20,23 @@ const NOW: Record<Dialect, string> = {
 
 function dialectOf(sql: SQL): Dialect {
   const adapter = (sql as { options?: { adapter?: string } }).options?.adapter ?? 'postgres';
+
   if (adapter === 'mariadb' || adapter === 'mysql') return 'mysql';
+
   if (adapter === 'postgres' || adapter === 'sqlite') return adapter;
+
   throw new TypeError(`sqlStore: unsupported Bun.sql adapter "${adapter}"`);
 }
 
 function tableParts(dialect: Dialect, table: string): string[] {
   const parts = typeof table === 'string' ? table.split('.') : [];
   const max = dialect === 'postgres' ? 2 : 1;
+
   if (parts.length < 1 || parts.length > max || !parts.every((p) => IDENT.test(p)))
     throw new TypeError(
       `sqlStore: table must be ${max === 2 ? '"name" or "schema.name"' : '"name"'} (letters, digits, _), got ${String(table)}`,
     );
+
   return parts;
 }
 
@@ -42,6 +47,7 @@ function ddl(dialect: Dialect, table: string): string[] {
   const idx = `${q}${parts.at(-1)!}_expires_idx${q}`;
   const mysql = dialect === 'mysql';
   const big = dialect === 'sqlite' ? 'integer' : 'bigint';
+
   return [
     `create table if not exists ${t} (
   id ${mysql ? 'varchar(64) collate utf8mb4_bin' : 'varchar(64)'} not null primary key,
@@ -59,6 +65,7 @@ export function sessionSchemaSql(dialect: Dialect, options: { table?: string } =
     throw new TypeError(
       `sessionSchemaSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
     );
+
   return ddl(dialect, options.table ?? 'sessions')
     .map((s) => `${s};`)
     .join('\n');
@@ -107,8 +114,10 @@ export class SqlSessionStore implements SessionStore {
   async init(): Promise<void> {
     if (this.dialect === 'sqlite') {
       const [row] = await this.sql<Array<{ timeout: number }>>`pragma busy_timeout`;
+
       if (!row || Number(row.timeout) === 0) await this.sql`pragma busy_timeout = 5000`;
     }
+
     if (this.migrate) {
       for (const s of ddl(this.dialect, this.table)) await this.sql.unsafe(s);
     } else {
@@ -121,6 +130,7 @@ export class SqlSessionStore implements SessionStore {
         );
       }
     }
+
     if (this.pruneInterval > 0 && this.timer === undefined) {
       this.timer = setInterval(() => {
         this.prune().catch((error: unknown) =>
@@ -139,6 +149,7 @@ export class SqlSessionStore implements SessionStore {
   /** Deletes expired sessions (by the database's clock); returns how many. */
   async prune(): Promise<number> {
     const r = await this.sql`delete from ${this.sql(this.table)} where expires_at <= ${this.now()}`;
+
     return r.affectedRows ?? r.count;
   }
 
@@ -146,8 +157,11 @@ export class SqlSessionStore implements SessionStore {
     const [row] = await this.sql<Array<{ data: string; last_seen: unknown }>>`
       select data, last_seen from ${this.sql(this.table)}
        where id = ${hashId(id)} and expires_at > ${this.now()}`;
+
     if (!row) return undefined;
+
     const rest = JSON.parse(row.data) as Omit<SessionRecord, 'lastSeen'>;
+
     return { ...rest, lastSeen: Number(row.last_seen) };
   }
 
@@ -157,6 +171,7 @@ export class SqlSessionStore implements SessionStore {
     const data = JSON.stringify(rest);
     const key = hashId(id);
     const ms = Math.ceil(ttl);
+
     // A fresh random id; replacing a row with the same hash is a 2^-256 event, but stays safe.
     if (this.dialect === 'mysql')
       await this.sql`
@@ -184,6 +199,7 @@ export class SqlSessionStore implements SessionStore {
          set data = ${JSON.stringify(rest)}, last_seen = ${lastSeen},
              expires_at = ${this.now()} + ${Math.ceil(ttl)}
        where id = ${hashId(id)} and expires_at > ${this.now()}`;
+
     return this.changed(r, id);
   }
 
@@ -192,6 +208,7 @@ export class SqlSessionStore implements SessionStore {
       update ${this.sql(this.table)}
          set last_seen = ${lastSeen}, expires_at = ${this.now()} + ${Math.ceil(ttl)}
        where id = ${hashId(id)} and expires_at > ${this.now()}`;
+
     return this.changed(r, id);
   }
 
@@ -202,10 +219,13 @@ export class SqlSessionStore implements SessionStore {
    */
   private async changed(r: { affectedRows?: number | null; count: number }, id: string) {
     if ((r.affectedRows ?? r.count) === 1) return true;
+
     if (this.dialect !== 'mysql') return false;
+
     const rows = await this.sql`
       select 1 as ok from ${this.sql(this.table)}
        where id = ${hashId(id)} and expires_at > ${this.now()}`;
+
     return rows.length === 1;
   }
 
@@ -222,16 +242,19 @@ export class SqlSessionStore implements SessionStore {
 /** The SQL store for `SessionModule.forRoot({ store })`, on `sql`, else SqlModule's connection. */
 export function sqlStore(options: SqlSessionStoreFactoryOptions = {}): SessionStoreFactory {
   const { sql, connection, ...storeOptions } = options;
+
   return {
     kind: 'sql',
     create(resolve) {
       const client = sql ?? resolve(SqlModule.token(connection));
+
       if (!client)
         throw new Error(
           connection === undefined
             ? 'sqlStore: no Bun SQL client: pass sql, or register SqlModule'
             : `sqlStore: no SqlModule connection named "${connection}"; register it with SqlModule.forRoot({ name: '${connection}', ... })`,
         );
+
       return new SqlSessionStore(client, storeOptions);
     },
   };

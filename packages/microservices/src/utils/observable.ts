@@ -39,43 +39,54 @@ export function fromSubscribable<T>(
       let started = false;
       let stopped = false;
       let warned = false;
+
       const notify = () => {
         const w = wake;
+
         wake = undefined;
         w?.();
       };
+
       const unsubscribe = () => {
         stopped = true;
         const t = teardown;
+
         teardown = undefined;
         t?.();
       };
+
       const start = () => {
         started = true;
         const sub = source.subscribe({
           next: (value) => {
             if (ended || stopped) return;
+
             queue.push(value);
+
             if (!warned && queue.length > OBSERVABLE_HIGH_WATER) {
               warned = true;
               warn?.(
                 `An Observable ran more than ${OBSERVABLE_HIGH_WATER} emissions ahead of its reader: they are queued (an Observable can't be paused)`,
               );
             }
+
             notify();
           },
           error: (error) => {
             if (ended || stopped) return;
+
             failure = { error };
             ended = true;
             notify();
           },
           complete: () => {
             if (ended || stopped) return;
+
             ended = true;
             notify();
           },
         });
+
         teardown =
           typeof sub === 'function'
             ? sub
@@ -83,25 +94,33 @@ export function fromSubscribable<T>(
               ? () => sub.unsubscribe()
               : undefined;
       };
+
       return {
         next: async () => {
           if (!started) start();
+
           for (;;) {
             if (queue.length > 0) return { done: false, value: queue.shift()! };
+
             if (failure) {
               const { error } = failure;
+
               failure = undefined;
               throw error;
             }
+
             if (ended || stopped) return { done: true, value: undefined };
+
             await new Promise<void>((resolve) => (wake = resolve));
           }
         },
         return: async () => {
           if (!ended) unsubscribe();
+
           ended = true;
           queue.length = 0;
           notify();
+
           return { done: true, value: undefined };
         },
       };

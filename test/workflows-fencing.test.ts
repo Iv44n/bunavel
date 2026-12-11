@@ -38,12 +38,17 @@ const TABLES = ['instances', 'journal', 'signals', 'waits', 'schedules', 'rate_l
 
 afterEach(async () => {
   for (const commit of open.splice(0)) await commit().catch(() => {});
+
   await closeWorkflowApps();
+
   while (clients.length) await clients.pop()!.close();
+
   for (const { url, prefix } of dropped.splice(0)) {
     const admin = new SQL(url);
+
     for (const t of [...TABLES, 'migrations'])
       await admin.unsafe(`drop table if exists ${prefix}${t}`);
+
     await admin.close();
   }
 });
@@ -78,6 +83,7 @@ const entry = (name: string, result: string) => ({
  */
 function steal(url: string, table: string, id: string) {
   const token = `stolen-${Bun.randomUUIDv7()}`;
+
   if (url.startsWith('sqlite')) {
     const child = Bun.spawn(
       [
@@ -98,13 +104,18 @@ function steal(url: string, table: string, id: string) {
     const locked = (async () => {
       const reader = child.stdout.getReader();
       const { value } = await reader.read();
+
       expect(new TextDecoder().decode(value)).toContain('locked');
     })();
     const commit = async () => void (await child.exited);
+
     open.push(commit);
+
     return { token, locked, commit };
   }
+
   const sql = new SQL({ url, max: 1 });
+
   clients.push(sql);
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
@@ -115,17 +126,21 @@ function steal(url: string, table: string, id: string) {
     locked();
     await gate;
   });
+
   const commit = async () => {
     release();
     await done;
   };
+
   open.push(commit);
+
   return { token, locked: held, commit };
 }
 
 /** Whether `p` is still pending after `ms`. */
 async function pendingAfter(p: Promise<unknown>, ms: number): Promise<boolean> {
   const marker = Symbol('pending');
+
   return (await Promise.race([p, Bun.sleep(ms).then(() => marker)])) === marker;
 }
 
@@ -133,6 +148,7 @@ for (const [label, url] of BACKENDS)
   describe.skipIf(!url)(`workflow lease fencing on ${label}`, () => {
     const boot = async () => {
       const prefix = `wff${run}_${++seq}_`;
+
       dropped.push({ url: url!, prefix });
       const sql = new SQL({
         url: url!,
@@ -141,9 +157,11 @@ for (const [label, url] of BACKENDS)
           ? { connection: { default_transaction_isolation: 'repeatable read' } }
           : {}),
       });
+
       clients.push(sql);
       const t = await bootWorkflows([Fenced], { store: { sql, tablePrefix: prefix } });
       const store = t.app.get(SqlWorkflowStore);
+
       const lease = async () => {
         const { id } = await t.client.start(Fenced, undefined);
         const [record] = await store.claim({
@@ -153,9 +171,12 @@ for (const [label, url] of BACKENDS)
           workflows: [{ name: 'fenced', versions: [1] }],
           exclude: [],
         });
+
         expect(record!.id).toBe(id);
+
         return record!;
       };
+
       return { ...t, store, lease, table: `${prefix}instances` };
     };
 
@@ -163,26 +184,34 @@ for (const [label, url] of BACKENDS)
       const { store, lease, table } = await boot();
       const r = await lease();
       const thief = steal(url!, table, r.id);
+
       await thief.locked;
       const write = store.journal.write(r.id, r.lockedBy!, [entry('s', 'stale')]);
+
       if (!url!.startsWith('sqlite')) expect(await pendingAfter(write, 150)).toBe(true);
+
       await thief.commit();
       expect(await write).toBeUndefined();
       expect(await store.journal.load(r.id)).toEqual([]);
       // The thief's lease writes, and gets back what it wrote.
       const own = await store.journal.write(r.id, thief.token, [entry('s', 'thief')]);
+
       expect(own![0]!.result).toBe('thief');
     });
 
     test('a signal consume racing a steal waits for it, then takes nothing', async () => {
       const { store, lease, table, client } = await boot();
       const r = await lease();
+
       await client.signal(r.id, 'go', 1);
       const [sig] = await store.journal.pending(r.id, 'go', null);
       const thief = steal(url!, table, r.id);
+
       await thief.locked;
       const consume = store.journal.consume(r.id, r.lockedBy!, sig!, entry('signal:go', '1'), 5);
+
       if (!url!.startsWith('sqlite')) expect(await pendingAfter(consume, 150)).toBe(true);
+
       await thief.commit();
       expect(await consume).toBe('fenced');
       expect(await store.journal.pending(r.id, 'go', null)).toHaveLength(1);
@@ -193,6 +222,7 @@ for (const [label, url] of BACKENDS)
       const { store, lease, table, client } = await boot();
       const r = await lease();
       const thief = steal(url!, table, r.id);
+
       await thief.locked;
       const outcome = {
         status: 'completed' as const,
@@ -204,7 +234,9 @@ for (const [label, url] of BACKENDS)
         waitsRows: false,
       };
       const save = store.save(r.lockedBy!, r, outcome, 9);
+
       if (!url!.startsWith('sqlite')) expect(await pendingAfter(save, 150)).toBe(true);
+
       await thief.commit();
       expect(await save).toBe(false);
       expect((await client.getStatus(r.id)).status).toBe('running');
@@ -215,6 +247,7 @@ for (const [label, url] of BACKENDS)
       const a = await lease();
       const b = await lease();
       const thief = steal(url!, table, a.id);
+
       await thief.locked;
       await thief.commit();
       // Issued in the same tick: they share one statement.
@@ -222,6 +255,7 @@ for (const [label, url] of BACKENDS)
         store.journal.write(a.id, a.lockedBy!, [entry('s', 'stale')]),
         store.journal.write(b.id, b.lockedBy!, [entry('s', 'b'), entry('t', 'b2')]),
       ]);
+
       expect(stale).toBeUndefined();
       expect(held!.map((e) => e.result)).toEqual(['b', 'b2']);
       expect(await store.journal.load(a.id)).toEqual([]);
@@ -231,6 +265,7 @@ for (const [label, url] of BACKENDS)
         store.journal.write(b.id, b.lockedBy!, [entry('s', 'late')]),
         store.journal.write(b.id, b.lockedBy!, [entry('u', 'new')]),
       ]);
+
       expect(again![0]!.result).toBe('b');
     });
   });

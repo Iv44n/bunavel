@@ -21,10 +21,12 @@ import index from './fixtures/fullstack/index.html';
 import { listenLocal } from './fixtures/listen';
 
 const tmp = mkdtempSync(join(tmpdir(), 'bunavel-prefix-'));
+
 writeFileSync(join(tmp, 'logo.txt'), 'logo');
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -92,8 +94,10 @@ async function make(
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   setup(app);
   apps.push(app);
+
   return app;
 }
 
@@ -103,6 +107,7 @@ const prefixed = (app: Application) =>
 describe('the global prefix', () => {
   test('applies to controller routes, except the excluded ones', async () => {
     const app = await make(prefixed);
+
     expect(await (await app.handle('/api/users/3')).json()).toEqual({
       id: '3',
       route: '/api/users/:id',
@@ -121,6 +126,7 @@ describe('the global prefix', () => {
   test('@Sse routes get it', async () => {
     const app = await make(prefixed);
     const res = await app.handle('/api/users/feed');
+
     expect(await res.text()).toContain('data: tick');
   });
 
@@ -140,6 +146,7 @@ describe('the global prefix', () => {
       },
       [Things, Health],
     );
+
     expect(await (await app.handle('/api/v2/things')).text()).toBe('v2');
     expect((await app.handle('/v2/api/things')).status).toBe(404);
     expect(await (await app.handle('/health')).text()).toBe('up');
@@ -147,6 +154,7 @@ describe('the global prefix', () => {
 
   test("'/', '' and '/api/' normalize; bad prefixes are refused", async () => {
     const root = await make((a) => a.setGlobalPrefix('/'));
+
     expect((await root.handle('/users/1')).status).toBe(200);
     const slashed = await make((a) => {
       expect(() => a.setGlobalPrefix(':tenant')).toThrow(/use a literal path/);
@@ -156,6 +164,7 @@ describe('the global prefix', () => {
       );
       a.setGlobalPrefix('/api/v1/');
     });
+
     expect((await slashed.handle('/api/v1/users/1')).status).toBe(200);
     expect(() => slashed.setGlobalPrefix('x')).toThrow(
       /setGlobalPrefix\(\) must be called before listen\(\), init\(\) or handle\(\)/,
@@ -172,15 +181,20 @@ describe('the global prefix', () => {
     const talk = (path: string) =>
       new Promise<string>((resolve, reject) => {
         const url = new URL(path, server.url);
+
         url.protocol = 'ws:';
         const ws = new WebSocket(url);
+
         ws.onopen = () => ws.send(JSON.stringify({ event: 'ping' }));
+
         ws.onmessage = (e) => {
           resolve(String(e.data));
           ws.close();
         };
+
         ws.onerror = () => reject(new Error(`no socket at ${path}`));
       });
+
     expect(await talk('/api/live')).toContain('pong');
     expect(await talk('/raw')).toContain('pong');
     expect(app.routeList()).toContainEqual({
@@ -190,6 +204,7 @@ describe('the global prefix', () => {
       handler: 'websocket',
     });
     const plain = await fetch(new URL('/live', server.url));
+
     expect(plain.status).toBe(404);
   });
 
@@ -204,11 +219,13 @@ describe('the global prefix', () => {
       [],
       [HealthModule.forRoot()],
     );
+
     expect(await (await app.handle('/assets/logo.txt')).text()).toBe('logo');
     expect(await (await app.handle('/hooks/x')).text()).toBe('mounted');
     expect((await app.handle('/health/live')).status).toBe(200);
     expect((await app.handle('/api/health/live')).status).toBe(404);
     const server = await listenLocal(app);
+
     expect(await (await fetch(new URL('/assets/logo.txt', server.url))).text()).toBe('logo');
     expect((await fetch(new URL('/api/users/1', server.url))).status).toBe(200);
   });
@@ -222,14 +239,18 @@ describe('the global prefix', () => {
       [Users],
     );
     const list = app.routeList();
+
     for (const path of ['/rest', '/rest/*'])
       expect(list).toContainEqual({ method: 'GET', path, controller: 'html', handler: 'notFound' });
+
     const server = await listenLocal(app);
     const miss = await fetch(new URL('/rest/nothing', server.url));
+
     expect(miss.status).toBe(404);
     expect(await miss.json()).toMatchObject({ statusCode: 404 });
     expect((await fetch(new URL('/rest/users/1', server.url))).status).toBe(200);
     const page = await fetch(new URL('/client/route', server.url));
+
     expect(await page.text()).toContain('fullstack fixture');
   });
 });

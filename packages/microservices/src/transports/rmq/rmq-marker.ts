@@ -27,6 +27,7 @@ interface MarkedProperties {
  */
 export function rmqReading(wire: ResolvedWire, properties: MarkedProperties | undefined): Reading {
   if (wire.wire === 'nest') return NEST;
+
   return readMarker(properties?.headers?.[WIRE_HEADER], properties?.contentType, wire.codec, 'RMQ');
 }
 
@@ -49,6 +50,7 @@ export const replyMarkOf = (reading: Readable): Codec | undefined =>
  */
 export function markRmq(options: PublishOptions, codec: Codec | undefined): PublishOptions {
   if (!codec) return options;
+
   return {
     ...options,
     headers: { ...options.headers, [WIRE_HEADER]: WIRE_VERSION },
@@ -65,11 +67,14 @@ export function readReply(
   message: AmqpMessage,
 ): { value: unknown } | { error: Error } {
   const reading = rmqReading(wire, message.properties);
+
   if (reading.kind === 'refused') return { error: new Error(reading.reason) };
+
   try {
     return { value: decodeOrText(reading.codec, message.content) };
   } catch (cause) {
     const what = codecLabel(reading.codec);
+
     return { error: new Error(`RMQ: received a reply that is not ${what}`, { cause }) };
   }
 }

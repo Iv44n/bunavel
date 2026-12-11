@@ -62,6 +62,7 @@ export class GqlExecutionContext<
    */
   static create(ctx: unknown): GqlExecutionContext {
     if (ctx instanceof GqlExecutionContext) return ctx;
+
     throw new TypeError('GqlExecutionContext.create(): not a GraphQL resolver context');
   }
 
@@ -111,12 +112,14 @@ export class GqlExecutionContext<
   /** Whether the call was aborted (see `signal`), without building the signal. */
   get aborted(): boolean {
     const call = this._call;
+
     return call ? abortFor(this, call).aborted : this._baseSignal.aborted;
   }
 
   /** A checkpoint: throws the abort's reason if the call was aborted. */
   throwIfAborted(): void {
     const call = this._call;
+
     if (call) abortFor(this, call).throwIfAborted();
     else this._baseSignal.throwIfAborted();
   }

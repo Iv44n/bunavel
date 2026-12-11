@@ -26,35 +26,47 @@ export class LifecycleHooks {
    */
   async run(hook: string, arg?: unknown, options: HookRunOptions = {}): Promise<void> {
     let done = this.hooksRun.get(hook);
+
     if (!done) this.hooksRun.set(hook, (done = new Set()));
+
     if (!options.only) this.appRuns.add(hook);
+
     const after = options.after;
     const completed = after === undefined ? undefined : this.hooksRun.get(after);
     const only = options.only;
     const all = only ? this.instantiated.filter((i) => only.has(i)) : [...this.instantiated];
     const list = options.reverse ? all.reverse() : all;
+
     const run = async (instance: unknown): Promise<void> => {
       if (done.has(instance)) return;
+
       const fn = (instance as Record<string, unknown>)[hook];
+
       if (typeof fn !== 'function') return;
+
       if (
         after !== undefined &&
         typeof (instance as Record<string, unknown>)[after] === 'function' &&
         !completed?.has(instance)
       )
         return;
+
       try {
         await fn.call(instance, arg);
       } catch (error) {
         // Not marked done, so a retried init() runs this hook again.
         if (!options.isolate) throw error;
+
         const name = (instance as object).constructor?.name ?? 'provider';
         const logger = this.logger();
+
         if (logger) logger.forContext('bunavel').error(`${hook} failed in ${name}`, error);
         else console.error(`[bunavel] ${hook} failed in ${name}:`, error);
       }
+
       done.add(instance);
     };
+
     // Concurrent: every hook starts at once, so none waits on another's order.
     if (options.concurrent) await Promise.all(list.map(run));
     else for (const instance of list) await run(instance);

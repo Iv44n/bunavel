@@ -38,6 +38,7 @@ class LifeService {
   @GrpcMethod('Life')
   async slow(m: Msg) {
     await Bun.sleep(m.id ?? 0);
+
     return { id: m.id };
   }
   @GrpcMethod('Life')
@@ -49,6 +50,7 @@ class LifeService {
     yield { id: 1 };
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, m.id);
+
       ctx.signal.addEventListener('abort', () => {
         clearTimeout(timer);
         resolve();
@@ -66,6 +68,7 @@ class LifeService {
   @GrpcMethod('Life')
   async *flood(m: Msg) {
     const data = Buffer.alloc(1024, 1);
+
     try {
       for (let i = 0; i < (m.id ?? 0); i++) {
         state.produced++;
@@ -79,7 +82,9 @@ class LifeService {
   async *midErr(m: Msg) {
     yield { id: 1 };
     yield { id: 2 };
+
     if (m.id === 1) throw new RpcException({ code: 5, message: 'mid' });
+
     throw new Error('boom');
   }
   @GrpcMethod('Life')
@@ -91,22 +96,29 @@ class LifeService {
   @GrpcStreamMethod('Life')
   async up(requests: AsyncIterable<Msg>, ctx: GrpcContext) {
     let n = 0;
+
     for await (const _ of requests) n++;
+
     state.upCancelled = ctx.cancelled;
+
     return { id: n };
   }
   @GrpcStreamMethod('Life')
   async lag(requests: AsyncIterable<Msg>) {
     for await (const _ of requests) {
       state.lagRead++;
+
       if (state.lagRead === 10) await Bun.sleep(300);
+
       if (state.lagRead === 11) break;
     }
+
     return { id: state.lagRead };
   }
   @GrpcStreamCall('Life')
   rawUp(call: GrpcServerCall, ctx: GrpcContext) {
     let n = 0;
+
     call.on('data', () => n++);
     call.on('end', () => {
       ctx.getCallback()!(null, { id: n });
@@ -125,7 +137,9 @@ export const lifeOptions = (extra: Partial<GrpcTransportOptions> = {}): GrpcTran
 });
 export const startLife = (drainTimeout?: number) =>
   startGrpc(LifeModule, lifeOptions(), drainTimeout);
+
 export const lifeClient = (url: string, timeout?: number) => {
   const client = grpcClient(lifeOptions({ url }), timeout);
+
   return { client, life: client.getService<Life>('Life') };
 };

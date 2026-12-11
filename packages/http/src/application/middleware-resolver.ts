@@ -60,9 +60,12 @@ export class MiddlewareResolver {
   collect(): void {
     this.middleware = this.collectMiddleware();
     const headers: Record<string, string> = {};
+
     this.globalOnFiles = this.middleware.global.filter((fn) => {
       const effect = nativeStaticEffect(fn);
+
       if (effect) Object.assign(headers, effect.headers);
+
       return effect === undefined;
     });
     this.nativeHeaders = headers;
@@ -81,19 +84,26 @@ export class MiddlewareResolver {
       .slice(1)
       .map(headerPassOf)
       .filter((p): p is HeaderPass => p !== undefined);
+
     if (passes.length > 0) global.unshift(headerPassGuard(passes));
+
     const groups: ResolvedGroup[] = [];
+
     // Module classes were constructed in boot() (dependency order); configure root-first.
     for (const mod of this.modulesRootFirst()) {
       const instance = mod.instantiate(mod.type) as Partial<ConfiguresMiddleware>;
+
       if (typeof instance.configure !== 'function') continue;
+
       const consumer = new MiddlewareConsumer();
       const result: unknown = instance.configure(consumer);
+
       if (result instanceof Promise) {
         throw new Error(
           `${mod.name}.configure() must be synchronous (it runs while routes compile)`,
         );
       }
+
       for (const g of consumer.groups) {
         for (const t of g.include) {
           if (
@@ -106,11 +116,13 @@ export class MiddlewareResolver {
             );
           }
         }
+
         // Path patterns also cover the global prefix, URI versions and this module's
         // RouterModule path (see targetVariants). Each expanded include remembers which
         // written target it came from, by position, for the no-match warning.
         const include: RouteTarget[] = [];
         const includeSource: number[] = [];
+
         g.include.forEach((t, k) => {
           for (const v of this.variants(t, mod.type)) {
             include.push(v);
@@ -129,24 +141,31 @@ export class MiddlewareResolver {
         });
       }
     }
+
     const pathTargeted = groups.some((g) =>
       [...g.include, ...g.exclude].some((t) => typeof t !== 'function' && !isCatchAll(pathOf(t))),
     );
+
     return { global, groups, pathTargeted };
   }
 
   private modulesRootFirst(): ModuleRef[] {
     const depth = new Map<ModuleRef, number>([[this.root, 0]]);
     const queue = [this.root];
+
     for (let i = 0; i < queue.length; i++) {
       const mod = queue[i]!;
+
       for (const imported of mod.imports) {
         if (depth.has(imported)) continue;
+
         depth.set(imported, depth.get(mod)! + 1);
         queue.push(imported);
       }
     }
+
     const rank = (m: ModuleRef) => (m.global ? -1 : (depth.get(m) ?? Number.MAX_SAFE_INTEGER));
+
     // Array.prototype.sort is stable: ties keep container (dependency) order.
     return [...this.container.modules].sort((a, b) => rank(a) - rank(b));
   }
@@ -157,24 +176,34 @@ export class MiddlewareResolver {
    */
   routesCompiled(defs: readonly RouteDefinition[]): void {
     const hooked = new Map<MiddlewareFunction, Map<RouteDefinition, CoveredRoute>>();
+
     const cover = (fn: MiddlewareFunction, def: RouteDefinition, coverage: 'always' | 'maybe') => {
       if (!routesCompiledHook(fn)) return;
+
       let routes = hooked.get(fn);
+
       if (!routes) hooked.set(fn, (routes = new Map()));
+
       if (routes.get(def)?.coverage !== 'always') routes.set(def, { def, coverage });
     };
+
     for (const def of defs) {
       for (const fn of this.middleware.global) cover(fn, def, 'always');
+
       const shape = shapeOf(def);
+
       for (const g of this.middleware.groups) {
         const c = groupCoverage(g, shape);
+
         if (c !== 'never') for (const fn of g.fns) cover(fn, def, c);
       }
     }
+
     const all = new Set([
       ...this.middleware.global,
       ...this.middleware.groups.flatMap((g) => g.fns),
     ]);
+
     for (const fn of all)
       routesCompiledHook(fn)?.([...(hooked.get(fn)?.values() ?? [])], this.config);
   }
@@ -198,6 +227,7 @@ export class MiddlewareResolver {
    */
   matchesPath(method: string, path: string, all: boolean): boolean {
     if (all && this.globalOnFiles.length > 0) return true;
+
     return this.middleware.groups.some(
       (g) =>
         g.include.some(
@@ -233,21 +263,28 @@ export class MiddlewareResolver {
       exclude: RouteTarget[];
     };
     const entries: Entry[] = [];
+
     if (this.middleware.global.length > 0) {
       entries.push({ fns: this.middleware.global, include: null, exclude: [] });
     }
+
     for (const g of this.middleware.groups) {
       const include = g.include.map((t) => [t, decide(t, shape)] as const);
       // Hits: real route definitions, plus targets that always apply to 404s (CORS on '*').
       // (A root-prefix static directory may serve any path, so 'maybe' counts there too.)
       const anyPath =
         shape.template !== undefined || this.config.statics.some((s) => s.key === undefined);
+
       for (const [t, d] of include) {
         if (anyPath ? d !== 'never' : d === 'always') g.hits.add(t);
       }
+
       if (include.every(([, d]) => d === 'never')) continue;
+
       const exclude = g.exclude.map((t) => [t, decide(t, shape)] as const);
+
       if (exclude.some(([, d]) => d === 'always')) continue;
+
       entries.push({
         fns: g.fns,
         include: include.some(([, d]) => d === 'always')
@@ -256,6 +293,7 @@ export class MiddlewareResolver {
         exclude: exclude.filter(([, d]) => d === 'maybe').map(([t]) => t),
       });
     }
+
     const scoped = entries.some((e) => e.fns.some(isScoped));
     const fixed = entries.every((e) => e.include === null && e.exclude.length === 0)
       ? entries.flatMap((e) => e.fns)
@@ -265,30 +303,43 @@ export class MiddlewareResolver {
     // path is unambiguous, however its own middleware was decided: Bun routes on the raw path
     // ('/public/../admin/x' → '/public/*') but hands over a normalized req.url.
     const strict = template !== undefined && /[:*]/.test(template) && this.middleware.pathTargeted;
+
     if (fixed && !strict) return { plan: fixed, scoped };
+
     const byMask = new Map<string, MiddlewareFunction[]>();
+
     const plan: MiddlewareSelector = (req) => {
       if (template !== undefined) {
         const path = pathnameOf(req.url);
+
         // With a missing or unparseable Host, Bun leaves '..' unresolved in req.url: refuse.
         if (hasAmbiguousSegments(path)) return null;
+
         if (!fitsTemplate(template, path, req.params, decodeParam)) return null;
       }
+
       if (fixed) return fixed;
+
       const path = pathnameOf(req.url);
       let mask = '';
+
       for (const e of entries) {
         const on =
           (e.include === null ||
             e.include.some((t) => requestMatches(t, req.method, path, 'include'))) &&
           !e.exclude.some((t) => requestMatches(t, req.method, path, 'exclude'));
+
         mask += on ? '1' : '0';
       }
+
       let fns = byMask.get(mask);
+
       if (!fns)
         byMask.set(mask, (fns = entries.filter((_, k) => mask[k] === '1').flatMap((e) => e.fns)));
+
       return fns;
     };
+
     return { plan, scoped };
   }
 }

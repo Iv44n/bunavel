@@ -64,62 +64,82 @@ export class StaticCompression {
   encoded(f: StaticFileInfo, accepted: Encoding[]): EncodedFile | undefined {
     if (this.options.precompressed) {
       const found = this.siblingsOf(f);
+
       for (const enc of accepted) {
         const path = found[enc];
+
         if (path === undefined) continue;
+
         // Still there (one lstat, as the file itself gets): else look again next time.
         if (isPlainFile(path)) return { encoding: enc, body: Bun.file(path) };
+
         this.siblings.delete(`${f.file}\0${f.mtimeMs}`);
         break;
       }
     }
+
     if (!this.options.cache || this.options.cacheSize === 0 || f.size > this.options.maxFileSize)
       return undefined;
+
     const enc = accepted[0]!;
     const key = `${enc}\0${f.file}\0${f.size}\0${f.mtimeMs}`;
     const hit = this.cache.get(key);
+
     if (hit !== undefined) {
       // Most recently used goes last.
       this.cache.delete(key);
       this.cache.set(key, hit);
+
       return { encoding: enc, body: hit };
     }
+
     this.schedule(f, enc, key);
+
     return undefined;
   }
 
   /** Resolves once no background compression is queued or running. @internal */
   idle(): Promise<void> {
     if (this.active === 0 && this.queue.length === 0) return Promise.resolve();
+
     return new Promise((resolve) => this.idlers.push(resolve));
   }
 
   private schedule(f: StaticFileInfo, enc: Encoding, key: string): void {
     if (this.jobs.has(key) || this.queue.length >= MAX_QUEUED || this.uncacheable.has(key)) return;
+
     const out = this.evicted.get(key);
+
     if (out !== undefined) {
       if (performance.now() - out < REJOB_COOLDOWN) return;
+
       this.evicted.delete(key);
     }
+
     this.jobs.add(key);
     this.queue.push(async () => {
       let data: Uint8Array;
+
       try {
         data = await Bun.file(f.file).bytes();
       } catch {
         return void this.jobs.delete(key); // gone: requests keep compressing it themselves
       }
+
       try {
         // Changed while it was read: a later request starts again on the new version.
         if (data.byteLength !== f.size) return;
+
         this.store(key, await compressAsync(enc, data, this.options.levels[enc]));
       } catch (error) {
         // Not swallowed: a failing compressor is a bug worth seeing (once per file version).
         const version = `${f.file}\0${f.size}\0${f.mtimeMs}`;
+
         if (!this.reported.has(version)) {
           remember(this.reported, version);
           console.warn(`[bunavel] compression: couldn't compress ${f.file} (${enc}):`, error);
         }
+
         remember(this.uncacheable, key);
       } finally {
         this.jobs.delete(key);
@@ -131,10 +151,12 @@ export class StaticCompression {
   private next(): void {
     while (this.active < MAX_JOBS && this.queue.length > 0) {
       const job = this.queue.shift()!;
+
       this.active++;
       void job().finally(() => {
         this.active--;
         this.next();
+
         if (this.active === 0 && this.queue.length === 0) {
           for (const resolve of this.idlers.splice(0)) resolve();
         }
@@ -145,14 +167,19 @@ export class StaticCompression {
   private store(key: string, body: Uint8Array): void {
     // Too big to ever fit: remembered, so it isn't compressed at the small levels again.
     if (body.byteLength > this.options.cacheSize) return void remember(this.uncacheable, key);
+
     this.cache.set(key, body);
     this.bytes += body.byteLength;
     const now = performance.now();
+
     for (const [k, v] of this.cache) {
       if (this.bytes <= this.options.cacheSize) break;
+
       this.cache.delete(k);
       this.bytes -= v.byteLength;
+
       if (this.evicted.size >= MAX_REMEMBERED) this.evicted.clear();
+
       this.evicted.set(k, now);
     }
   }
@@ -165,19 +192,27 @@ export class StaticCompression {
   private siblingsOf(f: StaticFileInfo): Partial<Record<Encoding, string>> {
     const key = `${f.file}\0${f.mtimeMs}`;
     let found = this.siblings.get(key);
+
     if (found !== undefined) return found;
+
     found = {};
+
     for (const enc of ['zstd', 'br', 'gzip'] as const) {
       const path = f.file + SUFFIX[enc];
+
       try {
         const st = lstatSync(path, { throwIfNoEntry: false });
+
         if (st?.isFile() && st.mtimeMs >= f.mtimeMs) found[enc] = path;
       } catch {
         // not there
       }
     }
+
     if (this.siblings.size >= MAX_SIBLINGS) this.siblings.clear();
+
     this.siblings.set(key, found);
+
     return found;
   }
 }
@@ -193,5 +228,6 @@ function isPlainFile(path: string): boolean {
 /** Adds `key` to a bounded set (cleared when full). */
 function remember(set: Set<string>, key: string): void {
   if (set.size >= MAX_REMEMBERED) set.clear();
+
   set.add(key);
 }

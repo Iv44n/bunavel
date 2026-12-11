@@ -24,9 +24,12 @@ export class IdempotencyMiddleware implements Middleware {
   use(ctx: Context, next: Next): Response | Promise<Response> {
     if (!this.options.methods.has(ctx.req.method) && !ctx.route.metadata.has(IDEMPOTENT))
       return next();
+
     const state = newState();
+
     requestStates.set(ctx, state);
     const res = next();
+
     return res instanceof Promise
       ? res.then((r) => this.finish(ctx, state, r))
       : this.finish(ctx, state, res);
@@ -34,16 +37,21 @@ export class IdempotencyMiddleware implements Middleware {
 
   private finish(ctx: Context, state: RequestState, res: Response): Response | Promise<Response> {
     const claim = state.claim;
+
     if (claim === undefined) return res;
+
     // The response went out before the handler ended (an outer timeout, a disconnect): the
     // interceptor stores or releases once it really ends.
     if (claim.phase !== 'respond') {
       claim.phase = 'late';
       this.late.arm(ctx, claim);
+
       return res;
     }
+
     // A taken-over request (a WebSocket upgrade) has no response.
     if (!(res instanceof Response)) return this.keeper.release(ctx, claim, 0, 'no response', res);
+
     return this.keeper.keep(ctx, claim, res);
   }
 }

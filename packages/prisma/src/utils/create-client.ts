@@ -25,6 +25,7 @@ export async function createClient(
 ): Promise<PrismaClientLike> {
   const { client: source, schema, verifyConnection = true } = options;
   let client: PrismaClientLike;
+
   if (isClientClass(source)) {
     const adapter =
       options.connection !== undefined
@@ -33,20 +34,26 @@ export async function createClient(
           ? new PrismaBunSql(borrowed, { schema })
           : undefined;
     const ctorOptions = adapter ? { ...options.options, adapter } : (options.options ?? {});
+
     client = new (source as new (o: unknown) => PrismaClientLike)(ctorOptions);
   } else {
     client = source as PrismaClientLike;
   }
+
   if (options.autoDisconnect ?? isClientClass(source)) owned.add(client);
+
   try {
     await client.$connect();
+
     if (verifyConnection) await client.$executeRawUnsafe('SELECT 1');
   } catch (error) {
     if (owned.has(client)) await client.$disconnect().catch(() => {});
+
     throw new Error(
       `PrismaModule: could not connect the "${name}" client: ${(error as Error).message}`,
       { cause: error },
     );
   }
+
   return client;
 }

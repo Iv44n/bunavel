@@ -36,6 +36,7 @@ export const WORKFLOWS_EXPORTS = [
 export class WorkflowsModule {
   static forRoot(options: WorkflowsModuleOptions = {}): DynamicModule {
     const resolved = resolveOptions(options);
+
     return WorkflowsModule.build({ useFactory: () => resolved });
   }
 
@@ -43,6 +44,7 @@ export class WorkflowsModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => WorkflowsModuleOptions | Promise<WorkflowsModuleOptions>;
+
     return {
       ...WorkflowsModule.build({
         inject: options.inject,
@@ -66,6 +68,7 @@ export class WorkflowsModule {
       WorkflowClient,
       WorkflowWorker,
     ];
+
     return { module: WorkflowsModule, global: true, providers, exports: [...WORKFLOWS_EXPORTS] };
   }
 }

@@ -27,19 +27,24 @@ export async function openManager(
 ): Promise<OpenedManager> {
   const rmq = await loadRmq();
   const manager = rmq.connect(rmqUrls(options), options.socketOptions);
+
   if (options.batchWrites !== false)
     batchManagerWrites(manager, () =>
       debug?.('RMQ: amqplib internals differ from those expected; socket writes are not batched'),
     );
+
   let drop: Error | undefined;
+
   manager.on('disconnect', ({ err }) => (drop = err));
   manager.on('connect', () => (drop = undefined));
+
   return { manager, lastDrop: () => drop };
 }
 
 /** A channel setup failure, with the broker's reason for closing the connection if it did. */
 export function setupError(error: unknown, drop: Error | undefined): Error {
   const message = (error as Error)?.message ?? String(error);
+
   return new Error(`RMQ: could not set up the channel: ${drop ? drop.message : message}`, {
     cause: drop ?? error,
   });
@@ -58,6 +63,7 @@ export const noAssertOf = (options: RmqTransportOptions): boolean =>
 /** A value that isn't a number (NaN from an unset env var) gets the default. */
 export function maxMessageSizeOf(options: RmqTransportOptions): number {
   const size = options.maxMessageSize;
+
   return size == null || Number.isNaN(size) ? RMQ_DEFAULT_MAX_MESSAGE_SIZE : size;
 }
 

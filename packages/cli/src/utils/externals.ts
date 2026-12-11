@@ -11,11 +11,15 @@ import { bunavelPackages, resolves, type PackageInfo } from './packages';
  */
 export function lazyPeerSpecs(packages: PackageInfo[]): string[] {
   const specs = new Set<string>();
+
   for (const pkg of packages) {
     const meta = pkg.json.peerDependenciesMeta ?? {};
+
     for (const name of Object.keys(meta)) if (meta[name]?.optional) specs.add(name);
+
     for (const name of UNDECLARED_LAZY_IMPORTS[pkg.name] ?? []) specs.add(name);
   }
+
   return [...specs].sort();
 }
 
@@ -48,11 +52,15 @@ export function lazyPeersPlugin(root: string): { plugin: BunPlugin; externalized
     setup(build) {
       build.onResolve({ filter }, (args) => {
         if (args.kind !== 'dynamic-import' || !inBunavel(args.importer)) return undefined;
+
         if (resolves(args.path, dirname(args.importer) + '/')) return undefined;
+
         externalized.add(args.path);
+
         return { path: args.path, external: true };
       });
     },
   };
+
   return { plugin, externalized };
 }

@@ -22,7 +22,9 @@ const enc = new TextEncoder();
 function decode(chunks: Uint8Array[], max = 1024): unknown[] {
   const out: unknown[] = [];
   const decoder = new FrameDecoder(max);
+
   for (const chunk of chunks) decoder.push(chunk, (m) => void out.push(m));
+
   return out;
 }
 
@@ -35,6 +37,7 @@ describe('FrameDecoder', () => {
     for (let i = 0; i <= bytes.length; i++)
       for (let j = i; j <= bytes.length; j++) {
         const got = decode([bytes.subarray(0, i), bytes.subarray(i, j), bytes.subarray(j)]);
+
         if (JSON.stringify(got) !== JSON.stringify(messages))
           throw new Error(`split at ${i}/${j}: ${JSON.stringify(got)}`);
       }
@@ -43,11 +46,13 @@ describe('FrameDecoder', () => {
   test('a thousand frames in one read', () => {
     const many = Array.from({ length: 1000 }, (_, i) => ({ i }));
     const chunk = enc.encode(many.map((m) => encodeFrame(m)).join(''));
+
     expect(decode([chunk], 64)).toEqual(many);
   });
 
   test('a frame of exactly maxLength decodes; maxLength + 1 is refused from its header alone', () => {
     const json = JSON.stringify({ s: 'a'.repeat(92) });
+
     expect(json.length).toBe(100);
     expect(decode([enc.encode(`100#${json}`)], 100)).toEqual([JSON.parse(json)]);
     // Refused before the body arrives: nothing is buffered for an oversized frame.
@@ -57,6 +62,7 @@ describe('FrameDecoder', () => {
   test('bad length headers throw FrameError; leading zeros are accepted', () => {
     for (const bad of ['0#', '-5#{}', '+2#{}', ' 2#{}', '1.5#{}', '0x2#{}', '#{}', '２#{}'])
       expect(() => decode([enc.encode(bad)]), bad).toThrow(FrameError);
+
     // Past maxLength, however many digits (a 20-digit number is not a safe integer).
     expect(() => decode([enc.encode('99999999999999999999#{}')])).toThrow('exceeds');
     expect(decode([enc.encode('00002#{}')])).toEqual([{}]);
@@ -67,19 +73,24 @@ describe('FrameDecoder', () => {
     expect(() => decode([enc.encode('1'.repeat(33))])).toThrow('Corrupted length header');
     // Dribbled one byte per read, the 33rd byte trips it too.
     const decoder = new FrameDecoder(1024);
+
     for (let i = 0; i < 32; i++) decoder.push(enc.encode('7'), () => {});
+
     expect(() => decoder.push(enc.encode('7'), () => {})).toThrow('Corrupted length header');
   });
 
   test('invalid UTF-8 becomes U+FFFD and is counted as one character', () => {
     const head = enc.encode('9#{"a":"');
     const chunk = new Uint8Array([...head, 0xff, ...enc.encode('"}')]);
+
     expect(decode([chunk])).toEqual([{ a: '�' }]);
   });
 
   test('a 4-byte character split at each byte is counted as two UTF-16 code units', () => {
     const rocket = enc.encode(encodeFrame('🚀'));
+
     expect(new TextDecoder().decode(rocket.subarray(0, 2))).toBe('4#');
+
     for (let i = 2; i < rocket.length; i++)
       expect(decode([rocket.subarray(0, i), rocket.subarray(i)])).toEqual(['🚀']);
   });
@@ -100,6 +111,7 @@ class Wire {
   @MessagePattern('wait')
   async wait(data: unknown) {
     await slowGate;
+
     return data;
   }
 }
@@ -111,9 +123,11 @@ async function server(options: Record<string, unknown> = {}, logger = captureLog
     transport: Transport.TCP,
     options: { host: '127.0.0.1', port: 0, ...options },
   });
+
   app.logger = logger;
   track(app);
   await app.listen();
+
   return app.port!;
 }
 
@@ -122,8 +136,10 @@ describe('TCP server against hostile packets', () => {
     const logs = captureLogs();
     const port = await server({}, logs.logger);
     const conn = await rawConnection(port);
+
     for (const junk of ['12345', 'null', '[1,2]', '"pattern"', 'true', '{}'])
       conn.write(frame(junk));
+
     conn.write(frame({ pattern: 'echo', id: 'ok', data: 1 }));
     await waitFor(() => conn.frames.length === 1);
     expect(conn.frames).toEqual([{ response: 1, isDisposed: true, id: 'ok' }]);
@@ -135,12 +151,15 @@ describe('TCP server against hostile packets', () => {
   test('a frame of exactly maxBufferSize is served; one character more closes that connection', async () => {
     const port = await server({ maxBufferSize: 64 });
     const fits = { pattern: 'echo', id: 'a', data: '' };
+
     fits.data = 'x'.repeat(64 - JSON.stringify(fits).length);
     expect(JSON.stringify(fits).length).toBe(64);
     const ok = await rawConnection(port);
+
     ok.write(frame(fits));
     await waitFor(() => ok.frames.length === 1);
     const tooBig = await rawConnection(port);
+
     tooBig.write(frame({ ...fits, data: `${fits.data}x` }));
     await waitFor(() => tooBig.closed, 3000, 'the oversized frame to close the connection');
     ok.write(frame({ pattern: 'echo', id: 'b', data: 2 }));
@@ -152,6 +171,7 @@ describe('TCP server against hostile packets', () => {
   test('duplicate ids in flight are each answered', async () => {
     const port = await server();
     const conn = await rawConnection(port);
+
     conn.write(frame({ pattern: 'echo', id: 'same', data: 1 }));
     conn.write(frame({ pattern: 'echo', id: 'same', data: 2 }));
     await waitFor(() => conn.frames.length === 2);
@@ -173,6 +193,7 @@ describe('TCP server against hostile packets', () => {
     };
     const port = await server({}, sink);
     const conn = await rawConnection(port);
+
     // Without a pattern, so the server logs a warning, then a real request in the same read.
     conn.write(frame({ nope: 1 }) + frame({ pattern: 'echo', id: 'after', data: 1 }));
     await waitFor(() => conn.frames.length === 1 || conn.closed);
@@ -194,6 +215,7 @@ describe('TCP server against hostile packets', () => {
         },
       },
     });
+
     socket.write(frame({ pattern: 'echo', id: 'h', data: 'bye' }));
     socket.shutdown();
     await waitFor(() => received.length > 0);
@@ -211,10 +233,12 @@ describe('TCP client against a lying server', () => {
       socket: {
         data(socket, chunk) {
           const text = new TextDecoder().decode(chunk);
+
           for (const m of text.matchAll(/"id":"([^"]+)"/g)) socket.write(respond(m[1]!));
         },
       },
     });
+
     track({ close: async () => listener.stop(true) });
     const client = track(
       createClient({
@@ -225,6 +249,7 @@ describe('TCP client against a lying server', () => {
         timeout: 2000,
       }),
     );
+
     return client;
   }
 
@@ -238,6 +263,7 @@ describe('TCP client against a lying server', () => {
         frame({ response: 'mine', isDisposed: true, id }) +
         frame({ response: 'again', isDisposed: true, id }),
     );
+
     expect(await client.send('x', 1)).toBe('mine');
     expect(await client.send('x', 2)).toBe('mine');
   });
@@ -251,6 +277,7 @@ describe('TCP client against a lying server', () => {
       () => undefined,
       (e: unknown) => e,
     );
+
     expect(error).toBeInstanceOf(RpcConnectionError);
     expect((error as Error).message).toContain('Bad reply: Corrupted length header');
     expect(await client.send('x', 2)).toBe('fine');

@@ -6,13 +6,16 @@ import { join } from 'node:path';
 import { runCli, tempDir } from './fixtures/cli-harness';
 
 const { dir: base, cleanup } = tempDir('bunavel-cli-monorepo-');
+
 afterAll(cleanup);
 
 let app = '';
 let n = 0;
+
 beforeEach(async () => {
   const name = `app${n++}`;
   const r = await runCli(['new', name, '--skip-install', '--skip-git'], base);
+
   expect(r.code).toBe(0);
   app = join(base, name);
 });
@@ -25,8 +28,10 @@ const g = (...args: string[]) => runCli(['generate', ...args], app);
 describe('monorepo', () => {
   test('generate app converts a standard project into a monorepo', async () => {
     const r = await g('app', 'admin');
+
     expect(r.code).toBe(0);
     const own = `app${n - 1}`;
+
     expect(readdirSync(join(app, 'apps')).sort()).toEqual(['admin', own].sort());
     expect(files(`apps/${own}`)).toEqual([
       'src/app.controller.spec.ts',
@@ -40,6 +45,7 @@ describe('monorepo', () => {
     expect(existsSync(join(app, 'src'))).toBe(false);
     expect(existsSync(join(app, 'apps/admin/src/main.ts'))).toBe(true);
     const config = await read('bunavel.config.ts');
+
     expect(config).toContain(`defaultProject: '${own}',`);
     expect(config).toContain(
       "    admin: {\n      type: 'app',\n      root: 'apps/admin',\n      sourceRoot: 'apps/admin/src',\n      entryFile: 'main',\n    },",
@@ -61,6 +67,7 @@ describe('monorepo', () => {
 
   test('generate library: a workspace package with tsconfig paths', async () => {
     const r = await g('library', 'shared');
+
     expect(r.code).toBe(0);
     expect(files('libs/shared')).toEqual([
       'package.json',
@@ -75,6 +82,7 @@ describe('monorepo', () => {
       exports: { '.': './src/index.ts' },
     });
     const pkg = JSON.parse(await read('package.json'));
+
     expect(pkg.workspaces).toEqual(['libs/*']);
     expect(pkg.dependencies['@app/shared']).toBe('workspace:*');
     expect(JSON.parse(await read('tsconfig.json')).compilerOptions.paths).toEqual({
@@ -94,6 +102,7 @@ describe('monorepo', () => {
       "export default { sourceRoot: process.env.SRC ?? 'src' };\n",
     );
     const r = await g('app', 'admin');
+
     expect(r.code).toBe(1);
     expect(r.err).toContain("Can't update bunavel.config.ts automatically");
     expect(existsSync(join(app, 'apps'))).toBe(false);
@@ -115,12 +124,15 @@ describe('monorepo', () => {
       }).replace('{', '{\n  // my comment\n'),
     );
     const pkg = JSON.parse(await read('package.json'));
+
     pkg.scripts.seed = 'bun src/seed.ts';
     pkg.scripts.lint = 'oxlint .';
     writeFileSync(join(app, 'package.json'), JSON.stringify(pkg));
     const r = await g('app', 'admin');
+
     expect(r.code).toBe(0);
     const own = `app${n - 1}`;
+
     expect(JSON.parse(await read('tsconfig.json')).compilerOptions.paths).toEqual({
       '@/*': [`./apps/${own}/src/*`],
       '@test/*': [`./apps/${own}/test/helpers/*`],

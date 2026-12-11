@@ -15,6 +15,7 @@ import {
 import { captureLogs } from './microservices-helpers';
 
 export const opened: Array<{ close(): Promise<void> }> = [];
+
 /** Closes what the test opened: each suite registers it, `afterEach(closeOpened)`. */
 export async function closeOpened(): Promise<void> {
   for (const item of opened.splice(0).reverse()) await item.close().catch(() => {});
@@ -86,8 +87,10 @@ export async function server(options: Partial<MicroserviceOptions>) {
     options: { host: '127.0.0.1', port: 0 },
     ...options,
   } as MicroserviceOptions);
+
   app.logger = captureLogs().logger;
   opened.push(app);
+
   return app;
 }
 
@@ -98,6 +101,8 @@ export const client = (options: Partial<ClientOptions>) => {
     options: { host: '127.0.0.1', port: 1 },
     ...options,
   } as ClientOptions);
+
   opened.push(proxy);
+
   return proxy;
 };

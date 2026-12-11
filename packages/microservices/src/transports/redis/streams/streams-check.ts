@@ -26,48 +26,64 @@ export async function checkRoute(
   attempt = 1,
 ): Promise<boolean> {
   let groups: Array<Record<string, unknown>> = [];
+
   try {
     groups = ((await client.send('XINFO', ['GROUPS', key])) as typeof groups) ?? [];
   } catch (error) {
     // No stream yet: no group either.
     if (!/no such key/i.test(String((error as Error)?.message))) throw error;
   }
+
   if (groups.length === 1) return true;
+
   if (groups.length > 1) {
     const reading: string[] = [];
     const quiet: string[] = [];
+
     for (const group of groups) {
       const name = String(group.name);
       let consumers: Array<Record<string, unknown>>;
+
       try {
         consumers = ((await client.send('XINFO', ['CONSUMERS', key, name])) ??
           []) as typeof consumers;
       } catch (error) {
         // Destroyed since it was listed: look again.
         if (!/NOGROUP/.test(String((error as Error)?.message)) || attempt >= RECHECKS) throw error;
+
         return checkRoute(client, pattern, key, attempt + 1);
       }
+
       if (consumers.some((c) => Number(c.idle) < READING_IDLE)) reading.push(name);
       else quiet.push(name);
     }
+
     if (reading.length > 1)
       throw new RpcConnectionError(
         `REDIS: ${reading.length} consumer groups read "${pattern}", so a request would run in each: give the servers of one service one group`,
       );
+
     const names = quiet.map((g) => `"${g}"`).join(', ');
     const now = Date.now();
+
     if (now - (warned.get(key) ?? -Infinity) < WARN_INTERVAL) return reading.length > 0;
+
     warned.set(key, now);
+
     if (warned.size > 1000) warned.delete(warned.keys().next().value as string);
+
     console.warn(
       reading.length === 0
         ? `[bunavel] REDIS: none of the ${groups.length} consumer groups on the stream of "${pattern}" (${names}) read in the last ${READING_IDLE / 1000} s: the request waits for a server, and would run in each group whose servers read again (XGROUP DESTROY a group left behind)`
         : `[bunavel] REDIS: the stream of "${pattern}" also has group(s) ${names} that read nothing in the last ${READING_IDLE / 1000} s: requests go on, but a server reading through one again would run them too (XGROUP DESTROY a group left behind)`,
     );
+
     return reading.length > 0;
   }
+
   const numsub = (await client.send('PUBSUB', ['NUMSUB', pattern])) as unknown[];
   const listening = Number(numsub?.[1] ?? 0) > 0;
+
   throw new RpcConnectionError(
     `REDIS: no server reads the stream of "${pattern}"` +
       (listening

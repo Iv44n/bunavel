@@ -51,8 +51,11 @@ export function replier(
 ): (outcome: Outcome) => Promise<boolean> {
   return (outcome) => {
     const v = verdictOf(outcome);
+
     verdict(v);
+
     if (signal?.aborted && !isStream(outcome)) return Promise.resolve(false);
+
     return sendReplies(
       outcome,
       id,

@@ -33,26 +33,33 @@ const NAMES: Partial<Record<ClientKind, string>> = {
 
 export async function loadDriver(kind: ClientKind, where: string): Promise<DrizzleFactory> {
   const name = NAMES[kind];
+
   if (!name)
     throw new Error(
       `${where}: can't pick a Drizzle driver for this client; pass \`drizzle\` (the driver's drizzle())`,
     );
+
   let mod: { drizzle?: DrizzleFactory };
+
   try {
     mod = (await importDriver(kind)) as { drizzle?: DrizzleFactory };
   } catch (error) {
     throw new Error(`${where}: could not load ${name}.${hint(kind)}`, { cause: error });
   }
+
   if (typeof mod?.drizzle !== 'function') throw new Error(`${where}: ${name} has no drizzle()`);
+
   return mod.drizzle;
 }
 
 function hint(kind: ClientKind): string {
   if (kind === 'mysql') return " Drizzle's Bun.sql MySQL driver needs drizzle-orm v1.";
+
   if (kind === 'sqlite')
     return (
       " Drizzle's Bun.sql SQLite driver needs drizzle-orm v1; on 0.x pass a bun:sqlite" +
       ' Database as `client` (the bun-sqlite driver is picked for it).'
     );
+
   return ' Is drizzle-orm installed?';
 }

@@ -41,31 +41,42 @@ export function resolveOptions(
 ): { target: MqttTarget; resolved: ResolvedMqttOptions } {
   const target = mqttTarget(url, options);
   const version = (options.protocolVersion ?? 4) as number;
+
   if (version !== 3 && version !== 4 && version !== 5)
     throw new Error(`MQTT: protocolVersion ${version} (expected 3, 4 or 5)`);
+
   const properties = options.properties as MqttProperties | undefined;
+
   refuseUnsupported(options);
   const keepalive = Number(options.keepalive ?? 60);
+
   if (!Number.isInteger(keepalive) || keepalive < 0 || keepalive > 65_535)
     throw new Error(`MQTT: keepalive ${String(options.keepalive)} (expected 0 to 65535 seconds)`);
+
   const limit = Number(
     options.maxPacketSize ?? properties?.maximumPacketSize ?? DEFAULT_MAX_PACKET_SIZE,
   );
+
   if (!Number.isInteger(limit) || limit < 16 || limit > MAX_REMAINING_LENGTH + 5)
     throw new Error(`MQTT: maxPacketSize ${limit} (expected 16 to ${MAX_REMAINING_LENGTH + 5})`);
+
   const reconnectPeriod = Number(options.reconnectPeriod ?? 1000);
   // As mqtt.js: `auth` ('user:pass') and a URL's `?clientId=` are read too, and a session
   // asked to persist needs an id of its own (a random one would never be found again). An
   // empty id, unlike in mqtt.js, goes as it is: the broker decides (MQTT 5 assigns one).
   const auth = typeof options.auth === 'string' ? options.auth.split(/:(.*)/s) : undefined;
   const clientId = (options.clientId as string | undefined) ?? target.clientId;
+
   if (options.clean === false && clientId === undefined)
     throw new Error('Missing clientId for unclean clients');
+
   const protocolId = options.protocolId;
+
   if (protocolId !== undefined && protocolId !== (version === 3 ? 'MQIsdp' : 'MQTT'))
     throw new Error(
       `MQTT: protocolId ${String(protocolId)} doesn't go with protocolVersion ${version}`,
     );
+
   const resolved: ResolvedMqttOptions = {
     ...options,
     protocolVersion: version,
@@ -86,12 +97,14 @@ export function resolveOptions(
     queueQoSZero: options.queueQoSZero !== false,
     maxPacketSize: limit,
   };
+
   return { target, resolved };
 }
 
 /** Writes the CONNECT packet of these options. */
 export function writeConnectOf(out: OutBuffer, o: ResolvedMqttOptions): void {
   const v5 = o.protocolVersion === 5;
+
   writeConnect(out, {
     protocolVersion: o.protocolVersion,
     clientId: o.clientId,

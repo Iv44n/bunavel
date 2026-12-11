@@ -12,12 +12,16 @@ import {
 } from 'bunavel/cqrs';
 
 const apps: Application[] = [];
+
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -25,6 +29,7 @@ afterEach(async () => {
 function captureLogger() {
   const errors: Array<{ message: string; error: unknown }> = [];
   const logger: CqrsLogger = { error: (message, error) => errors.push({ message, error }) };
+
   return { logger, errors };
 }
 
@@ -38,6 +43,7 @@ describe('EventBus', () => {
 
   test('one event reaches every handler, in registration order, synchronously started', async () => {
     const log: string[] = [];
+
     @EventsHandler(OrderPlaced)
     class Mail {
       handle(e: OrderPlaced) {
@@ -58,6 +64,7 @@ describe('EventBus', () => {
     const app = await start(M);
     const bus = app.get(EventBus);
     const done = bus.publish(new OrderPlaced(1));
+
     expect(log).toEqual(['mail:1', 'audit-start:OrderPlaced']); // started before publish returns
     await done; // resolves once every handler settled
     expect(log).toEqual(['mail:1', 'audit-start:OrderPlaced', 'audit-end:OrderPlaced']);
@@ -70,6 +77,7 @@ describe('EventBus', () => {
     @Module({ imports: [CqrsModule.forRoot()] })
     class M {}
     const app = await start(M);
+
     expect(await app.get(EventBus).publish(new Nobody())).toBeUndefined();
   });
 
@@ -78,6 +86,7 @@ describe('EventBus', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     expect(() => bus.publish([new OrderPlaced(1)])).toThrow('use publishAll() for an array');
     expect(() => bus.publishAll([[new OrderPlaced(1)]] as never)).toThrow('takes a flat array');
   });
@@ -90,11 +99,13 @@ describe('EventBus', () => {
       }
     }
     const { logger } = captureLogger();
+
     @Module({ imports: [CqrsModule.forRoot({ logger })], providers: [Fail] })
     class M {}
     const app = await start(M);
     let n = 0;
     const sub = app.get(UnhandledExceptionBus).subscribe(() => void n++);
+
     await app.get(EventBus).publish(new OrderPlaced(1));
     sub.unsubscribe();
     await app.get(EventBus).publish(new OrderPlaced(2));
@@ -105,6 +116,7 @@ describe('EventBus', () => {
 
   test('publishAll() publishes in order and validates every event first', async () => {
     const seen: number[] = [];
+
     @EventsHandler(OrderPlaced)
     class H {
       handle(e: OrderPlaced) {
@@ -115,6 +127,7 @@ describe('EventBus', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     await bus.publishAll([new OrderPlaced(1), new OrderPlaced(2), new OrderPlaced(3)]);
     expect(seen).toEqual([1, 2, 3]);
     expect(() => bus.publishAll([new OrderPlaced(4), { nope: 1 }])).toThrow(TypeError);
@@ -124,6 +137,7 @@ describe('EventBus', () => {
 
   test('handler errors go to the UnhandledExceptionBus; the publisher and other handlers are unaffected', async () => {
     const ran: string[] = [];
+
     @EventsHandler(OrderPlaced)
     class SyncFail {
       handle() {
@@ -144,6 +158,7 @@ describe('EventBus', () => {
       }
     }
     const { logger, errors } = captureLogger();
+
     @Module({ imports: [CqrsModule.forRoot({ logger })], providers: [SyncFail, AsyncFail, Ok] })
     class M {}
 
@@ -151,6 +166,7 @@ describe('EventBus', () => {
     const infos: UnhandledExceptionInfo[] = [];
     const off = app.get(UnhandledExceptionBus).subscribe((info) => void infos.push(info));
     const event = new OrderPlaced(7);
+
     await app.get(EventBus).publish(event); // resolves, never rejects
     expect(ran).toEqual(['ok']);
     expect(infos.map((i) => [i.handler, i.source, (i.exception as Error).message])).toEqual([
@@ -174,15 +190,18 @@ describe('EventBus', () => {
       }
     }
     const { logger, errors } = captureLogger();
+
     @Module({ imports: [CqrsModule.forRoot({ logger })], providers: [Fail] })
     class M {}
     const app = await start(M);
+
     await app.get(EventBus).publish(new OrderPlaced(1));
     expect(errors).toHaveLength(1);
     expect(errors[0]!.message).toBe('unhandled exception in Fail.handle (event-handler)');
     expect((errors[0]!.error as Error).message).toBe('nobody listens');
 
     const bus = app.get(UnhandledExceptionBus);
+
     bus.subscribe(() => {
       throw new Error('bad subscriber');
     });
@@ -190,6 +209,7 @@ describe('EventBus', () => {
       throw new Error('bad async subscriber');
     });
     let reached = false;
+
     bus.subscribe(() => void (reached = true));
     await app.get(EventBus).publish(new OrderPlaced(2));
     await Bun.sleep(0);
@@ -213,15 +233,18 @@ describe('EventBus', () => {
         throw new Error('logger down');
       },
     };
+
     @Module({ imports: [CqrsModule.forRoot({ logger })], providers: [Fail] })
     class M {}
     const app = await start(M);
+
     expect(await app.get(EventBus).publish(new OrderPlaced(1))).toBeUndefined();
   });
 
   test('handlers match the exact class: a subclass event has its own handlers', async () => {
     class Special extends OrderPlaced {}
     const seen: string[] = [];
+
     @EventsHandler(OrderPlaced)
     class Base {
       handle() {
@@ -237,6 +260,7 @@ describe('EventBus', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [Base, Sub] })
     class M {}
     const app = await start(M);
+
     await app.get(EventBus).publish(new Special(1));
     expect(seen).toEqual(['special']);
   });
@@ -260,12 +284,14 @@ describe('EventBus', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [Both] })
     class M {}
     const app = await start(M);
+
     await app.get(CommandBus).execute(new Do());
     expect(app.get(Both).log).toEqual(['execute', 'handle']);
   });
 
   test('idle() and shutdown wait for running handlers', async () => {
     let finished = 0;
+
     @EventsHandler(OrderPlaced)
     class Slow {
       async handle() {
@@ -277,6 +303,7 @@ describe('EventBus', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     void bus.publish(new OrderPlaced(1));
     await bus.idle();
     expect(finished).toBe(1);
@@ -294,12 +321,14 @@ describe('EventBus', () => {
       }
     }
     const { logger, errors } = captureLogger();
+
     @Module({
       imports: [CqrsModule.forRoot({ logger, shutdownTimeout: 10 })],
       providers: [Stuck],
     })
     class M {}
     const app = await start(M);
+
     void app.get(EventBus).publish(new OrderPlaced(1));
     await app.close();
     apps.length = 0;

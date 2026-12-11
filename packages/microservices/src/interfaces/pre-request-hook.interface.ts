@@ -21,6 +21,4 @@ export interface PreRequestHookHandler {
 
 /** What `registerPreRequestHook()` and the `preRequestHooks` option take. */
 export type PreRequestHook =
-  | PreRequestHookFn
-  | PreRequestHookHandler
-  | Class<PreRequestHookHandler>;
+  PreRequestHookFn | PreRequestHookHandler | Class<PreRequestHookHandler>;

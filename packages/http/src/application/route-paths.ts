@@ -43,35 +43,44 @@ export class RoutePaths {
   /** Reads RouterModule trees and the versions routes use. Runs first in each compile. */
   prepare(): void {
     const trees: Array<readonly RouteTree[]> = [];
+
     for (const mod of this.container.modules) {
       if (mod.type !== RouterModule) continue;
+
       if (!mod.records.has(ROUTE_TREE))
         throw new Error(
           'RouterModule must be imported as RouterModule.register([...routes]), not as the bare class',
         );
+
       trees.push(mod.get(ROUTE_TREE) as readonly RouteTree[]);
     }
+
     this.modulePaths = flattenRouteTree(trees);
     const inApp = new Set(this.container.modules.map((m) => m.type));
+
     for (const type of this.modulePaths.keys()) {
       if (!inApp.has(type))
         throw new Error(
           `RouterModule: ${type.name} is in the route tree but not imported anywhere in the app`,
         );
     }
+
     const segments = new Set<string>();
     const versioning = this.config.versioning;
+
     for (const mod of this.container.modules) {
       for (const c of mod.controllers) {
         for (const def of getRoutes(c)) {
           // Checks every declared version now, before anything compiles.
           for (const v of routeVersions(c, def.key, versioning)) {
             const seg = versioning ? uriSegment(versioning, v) : '';
+
             if (seg !== '') segments.add(seg);
           }
         }
       }
     }
+
     this.uriSegments = [...segments];
   }
 
@@ -90,8 +99,10 @@ export class RoutePaths {
     const logical = joinPath(own, routePath);
     const prefix = this.prefixFor(logical, method);
     const versioning = this.config.versioning;
+
     return routeVersions(controller, key, versioning).map((version) => {
       const seg = versioning ? uriSegment(versioning, version) : '';
+
       return {
         path: joinPath(prefix, seg, logical),
         base: joinPath(prefix, seg, own),
@@ -104,6 +115,7 @@ export class RoutePaths {
   /** A gateway's upgrade path: the global prefix applies (unless excluded), versions don't. */
   gatewayPath(path: string): string {
     const logical = joinPath(path);
+
     return joinPath(this.prefixFor(logical, 'GET'), logical);
   }
 
@@ -121,29 +133,37 @@ export class RoutePaths {
    */
   targetVariants(target: RouteTarget, module?: Class): RouteTarget[] {
     if (typeof target === 'function') return [target];
+
     const written = pathOf(target);
+
     if (isCatchAll(written)) return [target];
+
     const modulePath = module && this.modulePaths.get(module);
     const forms = modulePath ? [written, joinPath(modulePath, written)] : [written];
     const prefixes = ['', ...(this.globalPrefix ? [this.globalPrefix] : [])];
     const segs = ['', ...this.uriSegments];
     const out: RouteTarget[] = [];
     const seen = new Set<string>();
+
     for (const pattern of forms) {
       for (const p of prefixes) {
         for (const s of segs) {
           const path = p === '' && s === '' ? pattern : joinPath(p, s, pattern);
+
           if (seen.has(path)) continue;
+
           seen.add(path);
           out.push(typeof target === 'string' ? path : { ...target, path });
         }
       }
     }
+
     return out;
   }
 
   private prefixFor(logical: string, method: HttpMethod): string {
     const prefix = this.config.globalPrefix;
+
     return prefix && !isExcluded(prefix, logical, method) ? prefix.path : '';
   }
 }

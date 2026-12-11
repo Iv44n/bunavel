@@ -13,10 +13,12 @@ export class LivenessMount implements Mountable {
   readonly exact = true;
   get path(): string | null {
     const p = healthPrefix(this.options);
+
     return p === null ? null : `${p}/live`;
   }
   fetch(req: Request): Response {
     if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed();
+
     return toResponse(this.health.liveness(), req.method === 'HEAD');
   }
 }

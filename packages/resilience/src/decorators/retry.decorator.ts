@@ -10,5 +10,6 @@ import { decorator } from './resilience.wrapper';
  */
 export function Retry(options: RetryOptions | false = {}): ResilienceDecorator {
   if (options !== false) resolveRetry(options, {}, '@Retry');
+
   return decorator('retry', options);
 }

@@ -95,10 +95,12 @@ export class I18nService {
   onModuleInit(): void {
     activate(this.app, this.runtime);
     const validation = this.options.validation;
+
     if (validation) {
       const prefix =
         (typeof validation === 'object' ? validation.keyPrefix : undefined) ??
         DEFAULT_VALIDATION_PREFIX;
+
       this.removeValidation = setAppValidationMessageFormatter(
         this.app,
         issueTranslator(this.runtime, prefix),

@@ -29,6 +29,7 @@ export function formatMessage(
   onBad?: BadArgument,
 ): string {
   if (typeof message === 'string') return message;
+
   return render(
     message,
     { args: args ?? EMPTY, locale, messageLang, f: formatters, onBad },
@@ -44,17 +45,22 @@ function arg(r: Run, name: string): unknown {
 
 function render(parts: readonly Part[], r: Run, pound: number | undefined): string {
   let out = '';
+
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]!;
+
     if (typeof part === 'string') {
       out += part;
       continue;
     }
+
     if (part.k === 5) {
       out += pound === undefined ? '#' : r.f.count(r.locale, pound);
       continue;
     }
+
     const value = arg(r, part.name);
+
     switch (part.k) {
       case 0:
         out += value === undefined ? `{${part.name}}` : text(value);
@@ -75,28 +81,34 @@ function render(parts: readonly Part[], r: Run, pound: number | undefined): stri
                 r.f.date(r.locale, part.style, part.time).format(toDate(value)),
               );
         break;
+
       case 3: {
         if (value === undefined) {
           out += `{${part.name}}`;
           break;
         }
+
         const n = Number(num(value));
         const options = part.options;
         const category = r.f.category(r.messageLang, part.ordinal, n - part.offset);
         const branch =
           part.exact?.get(n) ??
           (Object.hasOwn(options, category) ? options[category]! : options.other!);
+
         out += sub(branch, r, n - part.offset);
         break;
       }
+
       case 4: {
         const key = value === undefined ? 'other' : String(value);
         const options = part.options;
+
         out += sub(Object.hasOwn(options, key) ? options[key]! : options.other!, r, pound);
         break;
       }
     }
   }
+
   return out;
 }
 
@@ -109,6 +121,7 @@ function guarded(r: Run, name: string, value: unknown, format: () => string): st
     return format();
   } catch (error) {
     r.onBad?.(name, value, error);
+
     return text(value);
   }
 }
@@ -123,5 +136,6 @@ function num(value: unknown): number | bigint {
 
 function toDate(value: unknown): Date | number {
   if (value instanceof Date || typeof value === 'number') return value;
+
   return new Date(value as string);
 }

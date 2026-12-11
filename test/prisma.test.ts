@@ -24,13 +24,16 @@ function fakeClient(fail = false) {
     },
     async $executeRawUnsafe(query: string) {
       calls.push(query);
+
       if (fail) throw new Error('database is down');
+
       return 0;
     },
     async $transaction(fn: (tx: unknown) => Promise<unknown>) {
       return fn({ tx: true });
     },
   };
+
   return client satisfies PrismaClientLike;
 }
 
@@ -61,8 +64,10 @@ async function boot(imports: unknown[], providers: Class[] = []): Promise<Applic
   @Module({ imports: imports as Class[], providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
@@ -73,6 +78,7 @@ afterEach(async () => {
 describe('PrismaModule', () => {
   test('forRoot refuses options that cannot work, where it is called', () => {
     const client = fakeClient();
+
     expect(() => PrismaModule.forRoot({ client, logs: true } as never)).toThrow(
       /unknown option logs/,
     );
@@ -97,6 +103,7 @@ describe('PrismaModule', () => {
     const adapter = { provider: 'postgres' };
     const app = await boot([PrismaModule.forRoot({ client: FakeClass, options: { adapter } })]);
     const built = FakeClass.built[0]!;
+
     expect(app.get(getPrismaToken())).toBe(built);
     expect(built.options).toEqual({ adapter });
     expect(built.calls).toEqual(['connect']);
@@ -108,6 +115,7 @@ describe('PrismaModule', () => {
   test('a client you built is connected and verified, and left connected', async () => {
     const client = fakeClient();
     const app = await boot([PrismaModule.forRoot({ client })]);
+
     expect(app.get(getConnectionManagerToken()).owned).toBe(false);
     await app.close();
     apps.length = 0;
@@ -116,6 +124,7 @@ describe('PrismaModule', () => {
 
   test('verifyConnection: false skips the boot query; a failing one fails boot', async () => {
     const quietClient = fakeClient(true);
+
     await boot([PrismaModule.forRoot({ client: quietClient, verifyConnection: false })]);
     expect(quietClient.calls).toEqual(['connect']);
     await expect(
@@ -154,8 +163,10 @@ describe('PrismaModule', () => {
     }
     await expect(new Plain().work()).rejects.toThrow(/no PrismaTransactionHost for "missing"/);
     const app = await boot([PrismaModule.forRoot({ client: fakeClient() })], [Plain]);
+
     await expect(app.get(Plain).work()).rejects.toThrow(/no PrismaTransactionHost for "missing"/);
     const host = app.get(getTransactionHostToken());
+
     expect(await host.withTransaction(async () => host.tx)).toEqual({ tx: true });
   });
 
@@ -166,6 +177,7 @@ describe('PrismaModule', () => {
     ]);
     const health = app.get(HealthCheckService);
     const down = await health.check([prismaCheck(), prismaCheck({ connection: 'nope' })]);
+
     expect(down.status).toBe('error');
     expect(Object.keys(down.error ?? {}).sort()).toEqual(['prisma', 'prisma:nope']);
   });

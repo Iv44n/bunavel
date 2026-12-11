@@ -33,10 +33,12 @@ export function fileHeaders(
     etag,
   };
   let modified: number | undefined;
+
   if (strongEtag === undefined) {
     modified = Math.floor(mtimeMs / 1000) * 1000;
     headers['last-modified'] = new Date(modified).toUTCString();
   }
+
   return { etag, modified, headers };
 }
 
@@ -54,29 +56,41 @@ const opaque = (tag: string) => (tag.startsWith('W/') ? tag.slice(2) : tag);
  */
 export function conditionalStatus(req: Request, h: FileHeaders): 304 | 412 | undefined {
   const ifMatch = req.headers.get('if-match');
+
   if (ifMatch !== null) {
     const ok = ifMatch.split(',').some((t) => {
       const tag = t.trim();
+
       return tag === '*' || (!tag.startsWith('W/') && !h.etag.startsWith('W/') && tag === h.etag);
     });
+
     if (!ok) return 412;
   } else if (h.modified !== undefined) {
     const since = Date.parse(req.headers.get('if-unmodified-since') ?? '');
+
     if (since < h.modified) return 412;
   }
+
   const ifNoneMatch = req.headers.get('if-none-match');
+
   if (ifNoneMatch !== null) {
     const etag = opaque(h.etag);
     const hit = ifNoneMatch.split(',').some((t) => {
       const tag = t.trim();
+
       return tag === '*' || opaque(tag) === etag;
     });
+
     return hit ? 304 : undefined;
   }
+
   if (h.modified === undefined) return undefined;
+
   const ifModifiedSince = req.headers.get('if-modified-since');
+
   return ifModifiedSince !== null && Date.parse(ifModifiedSince) >= h.modified ? 304 : undefined;
 }
+
 /**
  * An embedded file's body. Bun answers Range requests itself for files on disk, but an
  * embedded file is an in-memory Blob that it serves whole, so ranges are handled here.
@@ -97,19 +111,27 @@ export function embeddedResponse(
     req.method === 'GET' && (ifRange === null || ifRange.trim() === etag)
       ? parseRange(req.headers.get('range'), size)
       : undefined;
+
   if (range === undefined) return new Response(blob, { headers });
+
   if (range === 'unsatisfiable') {
     headers['content-range'] = `bytes */${size}`;
+
     return new Response(null, { status: 416, headers });
   }
+
   const [start, end] = range;
+
   headers['content-range'] = `bytes ${start}-${end}/${size}`;
+
   return new Response(blob.slice(start, end + 1), { status: 206, headers });
 }
 
 /** A content hash of a stream, for embedded files' strong ETags. @internal */
 export async function hashStream(stream: ReadableStream<Uint8Array>): Promise<string> {
   const hasher = new Bun.CryptoHasher('sha256');
+
   for await (const chunk of stream) hasher.update(chunk);
+
   return hasher.digest('hex').slice(0, 32);
 }

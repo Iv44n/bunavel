@@ -15,6 +15,7 @@ class Handlers {
   async slow(ms: number) {
     console.log('STARTED');
     await Bun.sleep(ms);
+
     return `slept ${ms}`;
   }
 }
@@ -25,6 +26,7 @@ const app = await Bunavel.createMicroservice(AppModule, {
   transport: Transport.TCP,
   options: { host: '127.0.0.1', port: Number(process.env.PORT ?? 0) },
 });
+
 app.enableShutdownHooks();
 await app.listen();
 console.log(`READY ${app.port}`);

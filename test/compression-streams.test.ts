@@ -16,6 +16,7 @@ describe('streams that are always ready', () => {
   /** Reads the compressed body until the first bytes, counting what the source made by then. */
   async function firstBytes(make: (count: (n: number) => void) => Response) {
     let produced = 0;
+
     @Controller('/r')
     class R {
       @Get('/')
@@ -31,9 +32,12 @@ describe('streams that are always ready', () => {
     const reader = res.body!.getReader();
     const first = await reader.read();
     const at = produced;
+
     await reader.cancel();
+
     return { res, first, at, grew: process.memoryUsage.rss() - rss };
   }
+
   const chunk = new Uint8Array(64 * 1024).fill(97);
 
   test('an endless stream that is always ready sends early, without buffering', async () => {
@@ -49,6 +53,7 @@ describe('streams that are always ready', () => {
           { headers: { 'content-type': 'text/plain' } },
         ),
     );
+
     expect(res.headers.get('content-encoding')).toBe('gzip');
     expect(first.done).toBe(false);
     // 256 KiB read before deciding, then a 64 KiB flush at most, plus the stream's queue.
@@ -64,10 +69,12 @@ describe('streams that are always ready', () => {
           yield chunk;
         }
       }
+
       return new Response(lines() as unknown as ReadableStream, {
         headers: { 'content-type': 'text/plain' },
       });
     });
+
     expect(first.done).toBe(false);
     expect(at).toBeLessThan(2 * 1024 * 1024);
   });
@@ -75,6 +82,7 @@ describe('streams that are always ready', () => {
   test('a finite always-ready stream past 256 KiB still decodes whole', async () => {
     const total = 20;
     let i = 0;
+
     @Controller('/f')
     class F {
       @Get('/')
@@ -94,6 +102,7 @@ describe('streams that are always ready', () => {
     class M {}
     const a = (await Bunavel.create(M)).useCompression();
     const res = await a.handle('/f', { headers: { 'accept-encoding': 'zstd' } });
+
     expect((await decode(res)).length).toBe(total * chunk.byteLength);
   });
 });
@@ -101,6 +110,7 @@ describe('streams that are always ready', () => {
 describe('static compression cache', () => {
   test('answers at once, fills the small-level cache in the background, two jobs at a time', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bunavel-static-cache-'));
+
     try {
       const sc = new StaticCompression({
         precompressed: false,
@@ -111,19 +121,26 @@ describe('static compression cache', () => {
       });
       const files = Array.from({ length: 5 }, (_, i) => {
         const file = join(dir, `f${i}.css`);
+
         writeFileSync(file, 'a { color: red }\n'.repeat(500));
         const st = Bun.file(file);
+
         return { file, size: st.size, mtimeMs: st.lastModified };
       });
+
       for (const f of files) expect(sc.encoded(f, ['br'])).toBeUndefined();
+
       // Asking again while a job is queued doesn't queue another.
       expect(sc.encoded(files[0]!, ['br'])).toBeUndefined();
       const state = sc as unknown as { active: number; queue: unknown[] };
+
       expect(state.active).toBeLessThanOrEqual(2);
       expect(state.active + state.queue.length).toBe(5);
       await sc.idle();
+
       for (const f of files) {
         const hit = sc.encoded(f, ['br'])!;
+
         expect(hit.encoding).toBe('br');
         expect(zlib.brotliDecompressSync(hit.body as Uint8Array).toString()).toContain('color');
       }
@@ -137,6 +154,7 @@ describe('static compression cache: what is not compressed again', () => {
   function setup(cacheSize: number) {
     const dir = mkdtempSync(join(tmpdir(), 'bunavel-static-uncacheable-'));
     const file = join(dir, 'big.txt');
+
     // Random hex compresses to about half: bigger than a tiny cache.
     writeFileSync(
       file,
@@ -152,11 +170,13 @@ describe('static compression cache: what is not compressed again', () => {
       levels: levelsOf('small', 'small', 'x'),
     });
     const state = sc as unknown as { queue: unknown[]; active: number };
+
     return { dir, f, sc, state };
   }
 
   test('a body too big for the cache is remembered, not recompressed per request', async () => {
     const { dir, f, sc, state } = setup(1000);
+
     try {
       expect(sc.encoded(f, ['br'])).toBeUndefined();
       await sc.idle();
@@ -169,6 +189,7 @@ describe('static compression cache: what is not compressed again', () => {
 
   test('cacheSize 0 never schedules a job', () => {
     const { dir, f, sc, state } = setup(0);
+
     try {
       expect(sc.encoded(f, ['zstd'])).toBeUndefined();
       expect(state.active + state.queue.length).toBe(0);
@@ -179,13 +200,17 @@ describe('static compression cache: what is not compressed again', () => {
 
   test('an evicted entry waits out a cooldown before it is compressed again', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bunavel-static-evict-'));
+
     try {
       const make = (name: string) => {
         const file = join(dir, name);
+
         writeFileSync(file, `${name} `.repeat(4000));
         const st = Bun.file(file);
+
         return { file, size: st.size, mtimeMs: st.lastModified };
       };
+
       const [a, b] = [make('a.txt'), make('b.txt')];
       const sc = new StaticCompression({
         precompressed: false,
@@ -195,9 +220,11 @@ describe('static compression cache: what is not compressed again', () => {
         levels: levelsOf('small', 'small', 'x'),
       });
       const state = sc as unknown as { queue: unknown[]; active: number };
+
       sc.encoded(a, ['br']);
       await sc.idle();
       const cached = sc.encoded(a, ['br'])!;
+
       // Room for exactly one of the two bodies.
       (sc as unknown as { options: { cacheSize: number } }).options.cacheSize = (
         cached.body as Uint8Array
@@ -215,7 +242,9 @@ describe('static compression cache: what is not compressed again', () => {
     const { dir, f, sc, state } = setup(1 << 20);
     const warn = console.warn;
     const warnings: unknown[][] = [];
+
     console.warn = (...args: unknown[]) => void warnings.push(args);
+
     try {
       // An invalid level makes the compressor throw.
       (sc as unknown as { options: { levels: Record<string, number> } }).options.levels = {
@@ -241,13 +270,18 @@ describe('a compressor error', () => {
     let cancelled: unknown;
     let destroyed = false;
     const fake = new EventEmitter() as EventEmitter & Record<string, unknown>;
+
     fake.write = (_chunk: unknown, cb: (e?: Error) => void) => {
       queueMicrotask(() => fake.emit('error', new Error('compressor broke')));
       cb();
+
       return true;
     };
+
     fake.flush = (cb: () => void) => cb();
+
     fake.end = () => {};
+
     fake.destroy = () => void (destroyed = true);
     const source = new ReadableStream<Uint8Array>({
       pull(c) {
@@ -262,6 +296,7 @@ describe('a compressor error', () => {
       { whole: false, head: [], reader: reader as never },
       fake as unknown as StreamCompressor,
     );
+
     await expect(new Response(out).arrayBuffer()).rejects.toThrow('compressor broke');
     expect(destroyed).toBe(true);
     expect(String(cancelled)).toContain('compressor broke');
@@ -271,6 +306,7 @@ describe('a compressor error', () => {
 describe('Accept-Encoding negotiation', () => {
   test('parses q-values and memoizes per header', () => {
     const n = negotiator(['zstd', 'br', 'gzip']);
+
     expect(n('br;q=0.9, gzip;q=0.9, zstd;q=0.1')).toEqual(['br', 'gzip', 'zstd']);
     expect(n('GZIP;Q=0.5, BR')).toEqual(['br', 'gzip']);
     expect(n('gzip;q=abc')).toEqual([]);
@@ -292,6 +328,7 @@ describe('Accept-Encoding negotiation', () => {
       'font/ttf',
     ])
       expect(compressible(t)).toBe(true);
+
     for (const t of ['image/png', 'video/mp4', 'application/zip', 'font/woff2', 'application/gzip'])
       expect(compressible(t)).toBe(false);
   });

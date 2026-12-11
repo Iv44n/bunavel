@@ -38,40 +38,53 @@ export const completionCommand: Command = {
   ],
   async run({ positionals, values }) {
     const [given, extra] = positionals;
+
     if (extra !== undefined)
       throw new UsageError(`Unexpected argument "${extra}".`, usageHint(completionCommand));
+
     if (given !== undefined && !(SHELLS as readonly string[]).includes(given)) {
       throw new UsageError(
         `Unknown shell "${given}".${didYouMean(given, SHELLS)} Shells: ${SHELLS.join(', ')}.`,
         usageHint(completionCommand),
       );
     }
+
     const shell = (given as Shell | undefined) ?? detectShell();
+
     if (!shell) {
       throw new UsageError(
         `Couldn't tell your shell from $SHELL (${process.env.SHELL || 'not set'}). ` +
           `Name it: bunavel completion <${SHELLS.join('|')}>`,
       );
     }
+
     if (!values.install) {
       log.info(SCRIPTS[shell]());
+
       return 0;
     }
+
     const { file, line, added } = await installCompletion(shell);
+
     if (!file) {
       log.info(
         `Couldn't find your PowerShell profile (no pwsh or powershell to ask). Add this line ` +
           `to the file $PROFILE names:\n  ${line}`,
       );
+
       return 0;
     }
+
     if (!added) {
       log.info(`Completion for ${shell} is already set up in ${file}:\n  ${line}`);
+
       return 0;
     }
+
     log.success(`Added completion for ${shell} to ${file}:`);
     log.info(`  ${line}`);
     log.info(c.dim(`Open a new shell, or run: ${reloadCommand(shell, file)}`));
+
     return 0;
   },
 };

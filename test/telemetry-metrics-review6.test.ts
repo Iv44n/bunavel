@@ -19,6 +19,7 @@ describe('Prometheus output', () => {
     const text = renderPrometheus([
       { name: 'g', type: 'gauge', points: [point({ 'a:b': 'x' }, 1)] },
     ]);
+
     expect(text).toContain('g{a_b="x"} 1');
   });
 
@@ -27,6 +28,7 @@ describe('Prometheus output', () => {
       { name: 'a.b', type: 'gauge', points: [point({}, 1)] },
       { name: 'a_b', type: 'gauge', points: [point({}, 2)] },
     ]);
+
     expect(text.match(/# TYPE a_b /g)).toHaveLength(1);
     expect(text).toContain('a_b 1');
     expect(text).not.toContain('a_b 2');
@@ -46,8 +48,10 @@ describe('Prometheus output', () => {
         ],
       },
     ]);
+
     expect(text).toContain('h_bucket{route="/a",le="1"} 1');
     expect(text).not.toContain('mine');
+
     for (const line of text.split('\n').filter((l) => l.includes('{')))
       expect(line.match(/\ble=/g)?.length ?? 0).toBeLessThanOrEqual(1);
   });

@@ -10,6 +10,7 @@ export class RedisStore implements CacheStore {
   }
   async set(key: string, value: string, ttlSeconds: number) {
     assertTtl(ttlSeconds, 'RedisStore.set');
+
     // PX (milliseconds) so fractional TTLs work; EX only accepts whole seconds.
     if (ttlSeconds > 0)
       await this.client.set(key, value, 'PX', Math.max(1, Math.ceil(ttlSeconds * 1000)));

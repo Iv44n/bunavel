@@ -15,6 +15,7 @@ import {
 import { captureLogs } from './microservices-helpers';
 
 export const REDIS_URL = process.env.TEST_REDIS_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
   throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -57,6 +58,7 @@ const opened: Array<{ close(): Promise<void> }> = [];
 /** Track something to close in closeEdge() (latest first). */
 export function track<T extends { close(): Promise<void> }>(item: T): T {
   opened.push(item);
+
   return item;
 }
 
@@ -85,6 +87,7 @@ export function clientOptions(name: TransportName, target: Target) {
 /** A fresh meeting point: a bus, a queue (TCP's port comes from listen()). */
 export function newTarget(): Target {
   const id = crypto.randomUUID().slice(0, 8);
+
   return { port: 0, bus: `edge-${id}`, queue: `bunavel-test-edge-${id}` };
 }
 
@@ -106,11 +109,13 @@ export async function startOver(
     drainTimeout: opts.drainTimeout,
   } as Parameters<typeof Bunavel.createMicroservice>[1]);
   const logs = captureLogs();
+
   app.logger = logs.logger;
   opts.setup?.(app);
   track(app);
   await app.listen();
   target.port = app.port;
+
   return {
     app,
     logs,
@@ -127,7 +132,9 @@ export async function startOver(
 export function freePort(): number {
   const probe = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
   const port = probe.port;
+
   probe.stop(true);
+
   return port;
 }
 
@@ -141,8 +148,10 @@ export async function inBatches<T>(
   batch = 100,
 ): Promise<T[]> {
   const out: T[] = [];
+
   for (let i = 0; i < count; i += batch)
     out.push(...(await Promise.all(Array.from({ length: Math.min(batch, count - i) }, open))));
+
   return out;
 }
 
@@ -159,7 +168,9 @@ export async function outcome(run: () => PromiseLike<unknown>): Promise<unknown>
     return { ok: await run() };
   } catch (error) {
     if (error instanceof RpcException) return { rpc: error.getError() };
+
     if (error instanceof Error) return { error: error.name, message: error.message };
+
     return { thrown: String(error) };
   }
 }
@@ -167,8 +178,10 @@ export async function outcome(run: () => PromiseLike<unknown>): Promise<unknown>
 /** Every value of a streamed reply, then how it ended. */
 export async function collect(stream: AsyncIterable<unknown>): Promise<unknown[]> {
   const out: unknown[] = [];
+
   try {
     for await (const value of stream) out.push(value);
+
     out.push('end');
   } catch (error) {
     out.push(
@@ -177,12 +190,14 @@ export async function collect(stream: AsyncIterable<unknown>): Promise<unknown[]
         : { error: (error as Error).name, message: (error as Error).message },
     );
   }
+
   return out;
 }
 
 /** A TCP frame: `<length>#<json>`, the length in UTF-16 code units. */
 export function frame(value: unknown): string {
   const json = typeof value === 'string' ? value : JSON.stringify(value);
+
   return `${json.length}#${json}`;
 }
 
@@ -194,8 +209,10 @@ export async function waitFor(
   interval = 5,
 ): Promise<void> {
   const end = Date.now() + ms;
+
   while (!(await fn())) {
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+
     await Bun.sleep(interval);
   }
 }
@@ -204,5 +221,6 @@ export async function waitFor(
 export function gate<T = void>(): { promise: Promise<T>; open: (value: T) => void } {
   let open!: (value: T) => void;
   const promise = new Promise<T>((resolve) => (open = resolve));
+
   return { promise, open };
 }

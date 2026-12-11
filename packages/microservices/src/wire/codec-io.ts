@@ -18,6 +18,7 @@ export function textCodec({ codec }: ResolvedWire, owner: string): TextCodec {
     throw new WireOptionsError(
       `${owner}: the codec "${codec.name}" is binary, and ${owner} carries text; use a text codec`,
     );
+
   return codec;
 }
 
@@ -27,6 +28,7 @@ export function textCodec({ codec }: ResolvedWire, owner: string): TextCodec {
  */
 export function checkCarrier(wire: ResolvedWire, transport: string): ResolvedWire {
   if (transport === 'REDIS') textCodec(wire, transport);
+
   return wire;
 }
 
@@ -37,7 +39,9 @@ export function checkCarrier(wire: ResolvedWire, transport: string): ResolvedWir
  */
 export function decodeOrText(codec: Codec, bytes: Buffer): unknown {
   if (codec !== jsonCodec) return decodeBytes(codec, bytes);
+
   const text = bytes.toString();
+
   try {
     return JSON.parse(text);
   } catch {
@@ -66,10 +70,13 @@ export const codecLabel = (codec: Codec): string =>
 /** Decodes a message body that arrived as bytes: as they are for a binary codec, else as UTF-8. */
 export function decodeBytes(codec: Codec, bytes: Uint8Array): unknown {
   if (codec.binary) return codec.decode(bytes);
+
   // A Buffer's own UTF-8 slice is the quicker read (it keeps a BOM, taken off below for JSON).
   if (Buffer.isBuffer(bytes)) {
     const text = bytes.toString();
+
     return codec.decode(codec === jsonCodec && text.charCodeAt(0) === BOM ? text.slice(1) : text);
   }
+
   return codec.decode((codec === jsonCodec ? stripsBom : keepsBom).decode(bytes));
 }

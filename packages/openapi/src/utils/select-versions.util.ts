@@ -20,19 +20,26 @@ export function selectVersions(
     kept.filter((r) => r.kind === 'controller' && r.version !== undefined).map(key),
   );
   const seen = new Set<string>();
+
   return kept.filter((r) => {
     if (r.kind !== 'controller') return true;
+
     const k = key(r);
+
     // A neutral route sharing its path with the requested version's route steps aside.
     if (version !== undefined && r.version === undefined && versionedKeys.has(k)) return false;
+
     if (!seen.has(k)) {
       seen.add(k);
+
       return true;
     }
+
     warn(
       `${k}${r.version === undefined ? '' : ` (version '${r.version}')`} shares its path with ` +
         'another version and is left out; pass `version` to document one version',
     );
+
     return false;
   });
 }

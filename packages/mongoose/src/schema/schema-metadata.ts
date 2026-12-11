@@ -17,10 +17,14 @@ export type SchemaMeta = DecoratorMetadataObject & {
  */
 export function propsOf(meta: SchemaMeta | null | undefined): Map<string, PropDefinition> {
   const chain: Map<string, PropDefinition>[] = [];
+
   for (let m = meta; m; m = Object.getPrototypeOf(m) as SchemaMeta | null)
     if (Object.hasOwn(m, PROPS)) chain.unshift(m[PROPS]!);
+
   const props = new Map<string, PropDefinition>();
+
   for (const own of chain) for (const [key, value] of own) props.set(key, value);
+
   return props;
 }
 
@@ -28,5 +32,6 @@ export function propsOf(meta: SchemaMeta | null | undefined): Map<string, PropDe
 export function schemaOptionsOf(meta: SchemaMeta | null | undefined): SchemaOptions | undefined {
   for (let m = meta; m; m = Object.getPrototypeOf(m) as SchemaMeta | null)
     if (Object.hasOwn(m, SCHEMA_OPTIONS)) return m[SCHEMA_OPTIONS];
+
   return undefined;
 }

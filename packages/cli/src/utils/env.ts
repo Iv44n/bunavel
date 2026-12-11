@@ -5,7 +5,9 @@ import { join } from 'node:path';
 export function defaultEnvFiles(dir: string, nodeEnv = process.env.NODE_ENV): string[] {
   const mode = nodeEnv === 'production' || nodeEnv === 'test' ? nodeEnv : 'development';
   const names = ['.env', `.env.${mode}`, ...(mode === 'test' ? [] : ['.env.local'])];
+
   names.push(`.env.${mode}.local`);
+
   return names.map((n) => join(dir, n)).filter((f) => existsSync(f));
 }
 
@@ -15,18 +17,24 @@ export function defaultEnvFiles(dir: string, nodeEnv = process.env.NODE_ENV): st
  */
 export function parseEnvFile(text: string): Map<string, { value: string; expanded: boolean }> {
   const out = new Map<string, { value: string; expanded: boolean }>();
+
   for (const line of text.split(/\r?\n/)) {
     const m = /^\s*(?:export\s+)?([\w.-]+)\s*[=:]\s*(.*)$/.exec(line);
+
     if (!m) continue;
+
     let raw = m[2]!.trim();
     const quote = raw[0];
+
     if ((quote === '"' || quote === "'" || quote === '`') && raw.indexOf(quote, 1) > 0) {
       raw = raw.slice(1, raw.indexOf(quote, 1));
     } else {
       raw = raw.replace(/\s+#.*$/, '');
     }
+
     out.set(m[1]!, { value: raw, expanded: quote !== "'" && /(^|[^\\])\$/.test(raw) });
   }
+
   return out;
 }
 
@@ -47,12 +55,16 @@ export function childEnv(
   execArgv: string[] = process.execArgv,
 ): Record<string, string> {
   const result: Record<string, string> = {};
+
   for (const [k, v] of Object.entries(env)) if (v !== undefined) result[k] = v;
+
   if (execArgv.includes('--no-env-file')) return result;
+
   for (const file of defaultEnvFiles(dir, env.NODE_ENV)) {
     for (const [key, { value, expanded }] of parseEnvFile(readFileSync(file, 'utf8'))) {
       if (!expanded && result[key] === value) delete result[key];
     }
   }
+
   return result;
 }

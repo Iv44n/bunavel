@@ -18,6 +18,7 @@ const store: LockStore = {
   renew: (k, o, t) => inner.renew(k, o, t),
   release: (k, o) => {
     log.push(`release ${k}`);
+
     return inner.release(k, o);
   },
 };
@@ -31,6 +32,7 @@ class Jobs {
 class Leader {
   async onLeadershipAcquired(lock: LockContext) {
     while (!lock.signal.aborted) await Bun.sleep(20);
+
     await Bun.sleep(100); // cleanup after the signal
     log.push('hook returned');
   }
@@ -49,6 +51,7 @@ class Leader {
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 await app.init();
 await app.get(Jobs).tick();
 await Bun.sleep(50);

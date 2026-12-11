@@ -15,12 +15,14 @@ export interface MongooseCheckOptions extends IndicatorOptions {
 export function mongooseCheck(options: MongooseCheckOptions = {}): HealthIndicator {
   const { connection } = options;
   const name = connection ? `mongoose:${connection}` : 'mongoose';
+
   return defineIndicator('mongooseCheck()', name, options, async (ctx) => {
     const { getConnectionManagerToken } = await loadMongoose();
     const manager = required(
       ctx.resolve(getConnectionManagerToken(connection)),
       `MongooseModule connection "${connection ?? 'default'}"`,
     );
+
     await manager.ping(ctx.signal);
   });
 }

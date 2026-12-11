@@ -8,8 +8,11 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
 /** The `error.type` of a failed call: the error's name, or the HTTP status. */
 function errorType(call: ObservedCall, result: CallEnd): string | undefined {
   const error = result.error ?? call.error;
+
   if (error !== undefined) return error instanceof Error ? error.name || 'Error' : typeof error;
+
   if (result.status !== undefined && result.status >= 500) return String(result.status);
+
   return result.failed ? '_OTHER' : undefined;
 }
 
@@ -66,11 +69,13 @@ export class MetricObserver implements CallObserver {
     const scheme = str(call.attributes['url.scheme']) ?? 'http';
     const key = scheme === 'http' ? method : `${method} ${scheme}`;
     let s = this.active.get(key);
+
     if (!s)
       this.active.set(
         key,
         (s = this.httpActive.bind({ 'http.request.method': method, 'url.scheme': scheme })),
       );
+
     return s;
   }
 
@@ -80,10 +85,15 @@ export class MetricObserver implements CallObserver {
     const route = str(a['http.route']) ?? '';
     const method = str(a['http.request.method']) ?? '';
     let byMethod = this.durations.get(route);
+
     if (!byMethod) this.durations.set(route, (byMethod = new Map()));
+
     let byStatus = byMethod.get(method);
+
     if (!byStatus) byMethod.set(method, (byStatus = new Map()));
+
     let s = byStatus.get(status);
+
     if (!s)
       byStatus.set(
         status,
@@ -94,6 +104,7 @@ export class MetricObserver implements CallObserver {
           'url.scheme': str(a['url.scheme']),
         })),
       );
+
     return s;
   }
 
@@ -104,12 +115,15 @@ export class MetricObserver implements CallObserver {
 
   end(call: ObservedCall, result: CallEnd): void {
     if (!this.ops.has(call.op)) return;
+
     const seconds = call.durationNs / 1e9;
     const a = call.attributes;
     const err = errorType(call, result);
+
     switch (call.op) {
       case 'http':
         this.httpActive.addTo(this.activeSeries(call), -1);
+
         if (err === undefined && result.status !== undefined)
           this.httpDuration.recordTo(this.durationSeries(call, result.status), seconds);
         else
@@ -120,6 +134,7 @@ export class MetricObserver implements CallObserver {
             'url.scheme': str(a['url.scheme']),
             'error.type': err,
           });
+
         return;
       case 'fetch':
         this.clientDuration.record(seconds, {
@@ -133,9 +148,11 @@ export class MetricObserver implements CallObserver {
               ? String(result.status)
               : undefined),
         });
+
         return;
       case 'rpc':
       case 'event':
+
       case 'job': {
         const attrs = {
           'messaging.system': str(a['messaging.system']),
@@ -145,12 +162,15 @@ export class MetricObserver implements CallObserver {
           'bunavel.outcome': err ? 'failed' : 'ok',
           'error.type': err,
         };
+
         (call.kind === 'client' || call.kind === 'producer'
           ? this.sendDuration
           : this.processDuration
         ).record(seconds, attrs);
+
         return;
       }
+
       case 'schedule':
       case 'command':
       case 'query':

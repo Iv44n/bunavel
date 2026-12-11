@@ -17,7 +17,9 @@ export abstract class PermissionGuard implements CanActivate {
   async canActivate(ctx: Context): Promise<boolean> {
     if ((await resolveUser(ctx, this.authenticator)) === undefined)
       throw new UnauthorizedException();
+
     if (!(await this.check(ctx))) throw new ForbiddenException('Missing permission');
+
     return true;
   }
 }

@@ -18,6 +18,7 @@ export class ${className} {}
 `,
       providerSpec(className, `${kebab}.service`),
     );
+
     return { register: [register(className, path, 'providers')] };
   },
 };

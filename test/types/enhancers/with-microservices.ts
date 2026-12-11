@@ -32,6 +32,7 @@ export class Handlers {
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 // @ts-expect-error an RPC guard isn't an HTTP app's global guard
 app.useGlobalGuards(RpcOnly);
 app.useGlobalGuards(Both);
@@ -39,5 +40,6 @@ app.connectMicroservice({ transport: Transport.TCP }).useGlobalGuards(RpcOnly, B
 const standalone: MicroserviceApplication = await Bunavel.createMicroservice(AppModule, {
   transport: Transport.TCP,
 });
+
 standalone.useGlobalGuards(RpcOnly);
 export const guard: RpcGuard = new RpcOnly();

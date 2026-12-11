@@ -36,6 +36,7 @@ class Math {
       headers: ctx.getMetadata(),
       priority: ctx.getMessage().properties.priority,
     });
+
     return data.reduce((a, b) => a + b, 0);
   }
   @MessagePattern({ cmd: 'obj' })
@@ -67,6 +68,7 @@ class Math {
 class MathModule {}
 
 const wildcardHits: Array<[string, unknown]> = [];
+
 @Controller()
 class Topics {
   @EventPattern('orders.*')
@@ -94,22 +96,28 @@ afterEach(closeRmq);
 describe.skipIf(!RMQ_URL)('RMQ transport', () => {
   test('request–response, object patterns, streams, errors and events', async () => {
     const queue = uniqueQueue('basic');
+
     await startRmq(MathModule, { queue, queueOptions: { autoDelete: true } });
     const client = rmqClient({ queue, queueOptions: { autoDelete: true } });
+
     expect(await client.send('sum', [1, 2, 3])).toBe(6);
     expect(await client.send({ cmd: 'obj' }, { é: '🚀', n: null })).toEqual({ é: '🚀', n: null });
     const items: number[] = [];
+
     for await (const n of client.send<number>('count', 4)) items.push(n);
+
     expect(items).toEqual([0, 1, 2, 3]);
     const fail = await client
       .send('fail', null)
       .toPromise()
       .catch((e: unknown) => e);
+
     expect((fail as RpcException).getError()).toEqual({ code: 'NOPE' });
     const crash = await client
       .send('crash', null)
       .toPromise()
       .catch((e: unknown) => e);
+
     expect((crash as RpcException).getError()).toEqual({
       status: 'error',
       message: 'Internal server error',
@@ -118,6 +126,7 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
       .send('missing', null)
       .toPromise()
       .catch((e: unknown) => e);
+
     expect((missing as RpcException).getError()).toBe(NO_MESSAGE_HANDLER);
     events.length = 0;
     await client.emit('event', { n: 1 });
@@ -127,6 +136,7 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
 
   test('200 parallel requests from two clients are matched by correlation id', async () => {
     const queue = uniqueQueue('many');
+
     await startRmq(MathModule, { queue, queueOptions: { autoDelete: true } });
     const a = rmqClient({ queue, queueOptions: { autoDelete: true } });
     const b = rmqClient({ queue, queueOptions: { autoDelete: true } });
@@ -135,14 +145,17 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
         (i % 2 ? a : b).send<number>('sum', [i, 1]).toPromise(),
       ),
     );
+
     expect(all).toEqual(Array.from({ length: 200 }, (_, i) => i + 1));
   });
 
   test('on the wire: packets, replyTo and correlationId, RmqContext, RmqRecord', async () => {
     const queue = uniqueQueue('wire');
+
     await startRmq(MathModule, { queue, queueOptions: { autoDelete: true } });
     const { channel } = await rawAmqp();
     const replies: Array<{ body: unknown; correlationId: unknown; headers: unknown }> = [];
+
     await channel.consume(
       'amq.rabbitmq.reply-to',
       (m) =>
@@ -162,10 +175,12 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
         headers,
         priority: 2,
       });
+
     send({ pattern: 'sum', data: [2, 2], id: 'wire-1' }, 'wire-1', { 'x-trace': 't1', n: 3 });
     send({ pattern: 'record', data: 5, id: 'wire-2' }, 'wire-2');
     await until(() => replies.length === 2);
     const byId = Object.fromEntries(replies.map((r) => [r.correlationId, r]));
+
     expect(byId['wire-1']!.body).toStrictEqual({ response: 4, isDisposed: true, id: 'wire-1' });
     expect(byId['wire-2']!.body).toStrictEqual({ response: 10, isDisposed: true, id: 'wire-2' });
     expect(byId['wire-2']!.headers).toEqual({ 'x-reply': 'yes' });
@@ -174,10 +189,13 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
 
   test('a client sends RmqRecord options and its own headers', async () => {
     const queue = uniqueQueue('record');
+
     await startRmq(MathModule, { queue, queueOptions: { autoDelete: true } });
     const client = rmqClient({ queue, queueOptions: { autoDelete: true }, headers: { app: 'a' } });
+
     seen.length = 0;
     const record = new RmqRecordBuilder([1, 1]).setOptions({ priority: 7, headers: { x: 'y' } });
+
     expect(await client.send('sum', record.build())).toBe(2);
     // With JSON the native wire's marker is in the envelope: the headers are the caller's.
     expect(seen).toEqual([{ pattern: 'sum', headers: { app: 'a', x: 'y' }, priority: 7 }]);
@@ -185,8 +203,10 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
 
   test('wildcards route through a topic exchange with * and #', async () => {
     const queue = uniqueQueue('topics');
+
     await startRmq(TopicsModule, { queue, wildcards: true, queueOptions: { autoDelete: true } });
     const client = rmqClient({ queue, wildcards: true });
+
     wildcardHits.length = 0;
     await client.emit('orders.created', { id: 1 });
     await client.emit('orders.created.extra', { id: 2 }); // `*` is one word: not routed
@@ -198,6 +218,7 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
     await Bun.sleep(50);
     expect(wildcardHits).toEqual([['orders.created', { id: 1 }]]);
     const { channel } = await rawAmqp();
+
     await channel.deleteExchange(queue).catch(() => {});
   });
 
@@ -213,8 +234,11 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
       () => undefined,
       (err: Error) => err,
     );
+
     if (outcome) expect(outcome.message).toContain("'#.a.#.b.#'");
+
     const { channel } = await rawAmqp();
+
     await channel.deleteExchange(queue).catch(() => {});
   });
 
@@ -231,6 +255,7 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
       .send('nobody', 1)
       .toPromise()
       .catch((e: unknown) => e);
+
     expect((error as RpcException).getError()).toBe(NO_MESSAGE_HANDLER);
     await client.emit('nobody.event', 2);
     await until(() => dead.received.length === 2);
@@ -252,6 +277,7 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
       )
       .toPromise()
       .catch((e: unknown) => e);
+
     expect((error as RpcException).getError()).toMatch(/exceeds the maximum allowed length/);
     expect(await client.send('sum', [1, 2])).toBe(3);
     await until(() => dead.received.length === 1);
@@ -269,6 +295,7 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
       queueOptions: dead.queueOptions,
     });
     const { channel } = await rawAmqp();
+
     wildcardHits.length = 0;
     // Routed by `orders.created` (the `orders.*` handler), but names `audit.x` in the body.
     channel.publish(
@@ -290,24 +317,29 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
       .send('sum', [1])
       .toPromise()
       .catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(RpcTimeoutError);
     const { channel } = await rawAmqp();
+
     await channel.deleteQueue(queue);
   });
 
   test('an unreachable broker: connect() and send() reject with RpcConnectionError', async () => {
     const client = rmqClient({ urls: ['amqp://127.0.0.1:1'], connectTimeout: 2000 });
+
     await expect(client.connect()).rejects.toBeInstanceOf(RpcConnectionError);
     const error = await client
       .send('sum', [1])
       .toPromise()
       .catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(RpcConnectionError);
     expect(client.connected).toBe(false);
   });
 
   test('listen() fails after maxConnectionAttempts', async () => {
     const queue = uniqueQueue('noconn');
+
     await expect(
       startRmq(MathModule, {
         queue,
@@ -319,6 +351,7 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
 
   test('microserviceCheck: up through a client or inline, down when unreachable', async () => {
     const queue = uniqueQueue('health');
+
     @Module({
       imports: [
         ClientsModule.register([
@@ -333,7 +366,9 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
     })
     class AppModule {}
     const app = await Bunavel.create(AppModule);
+
     await app.init();
+
     try {
       const result = await app.get(HealthCheckService).check([
         microserviceCheck({ client: 'MATH' }),
@@ -347,6 +382,7 @@ describe.skipIf(!RMQ_URL)('RMQ transport', () => {
           options: { urls: ['amqp://127.0.0.1:1'], connectTimeout: 1000 },
         }),
       ]);
+
       expect(Object.keys(result.info ?? {}).sort()).toEqual(['microservice', 'microservice:MATH']);
       expect(Object.keys(result.error ?? {})).toEqual(['gone']);
     } finally {

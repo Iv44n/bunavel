@@ -37,11 +37,15 @@ function operation(
 ): MethodDecorator {
   return (_value, ctx) => {
     const what = `@${decoratorName(kind)}() on ${String(ctx.name)}`;
+
     if (ctx.kind !== 'method') throw new Error(`${what}: only methods resolve fields`);
+
     if (ctx.static || ctx.private)
       throw new Error(`${what}: resolvers must be public instance methods`);
+
     if (typeof ctx.name !== 'string')
       throw new Error(`${what}: give resolver methods string names`);
+
     ownList<OperationDef>(ctx.metadata, OPERATIONS).push({
       key: ctx.name,
       kind,
@@ -63,7 +67,9 @@ function rootOperation(kind: OperationKind) {
     maybe?: SubscriptionOptions,
   ): MethodDecorator => {
     if (typeof typeOrName === 'string') return operation(kind, typeOrName, undefined, maybe ?? {});
+
     if (isTypeInput(typeOrName)) return operation(kind, undefined, typeOrName, maybe ?? {});
+
     return operation(kind, undefined, undefined, typeOrName ?? {});
   };
 }
@@ -103,6 +109,7 @@ export function ResolveField(
 ): MethodDecorator;
 export function ResolveField(name: string, options?: OperationOptions): MethodDecorator;
 export function ResolveField(options: OperationOptions): MethodDecorator;
+
 export function ResolveField(
   a?: TypeInput | string | OperationOptions,
   b?: TypeInput | OperationOptions,
@@ -110,9 +117,12 @@ export function ResolveField(
 ): MethodDecorator {
   if (typeof a === 'string') {
     if (isTypeInput(b)) return operation('field', a, b, c ?? {});
+
     return operation('field', a, undefined, (b as OperationOptions | undefined) ?? {});
   }
+
   if (isTypeInput(a)) return operation('field', undefined, a, (b as OperationOptions) ?? {});
+
   return operation('field', undefined, undefined, a ?? {});
 }
 
@@ -122,6 +132,7 @@ export function ResolveField(
  */
 export function getOperations(target: Function): OperationDef[] {
   const list = readMeta<OperationDef[]>(target, OPERATIONS) ?? [];
+
   return list.filter((def) => def.owner === latestOwner(list, def.key));
 }
 
@@ -132,5 +143,6 @@ export function latestOwner(
 ): object | undefined {
   // Inherited entries are copied first, so the subclass's come last.
   for (let i = list.length - 1; i >= 0; i--) if (list[i]!.key === key) return list[i]!.owner;
+
   return undefined;
 }

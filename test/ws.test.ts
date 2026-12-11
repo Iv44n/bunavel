@@ -31,8 +31,11 @@ class TokenGuard implements CanActivate {
   async canActivate(ctx: Context) {
     await Bun.sleep(1);
     const token = new URL(ctx.req.url).searchParams.get('token');
+
     if (!token) throw new UnauthorizedException('Missing token');
+
     ctx.state.set(USER, token);
+
     return true;
   }
 }
@@ -60,6 +63,7 @@ class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @SubscribeMessage('join', Join)
   join(ctx: WsCtx<typeof Join>) {
     ctx.client.join(`room:${ctx.data.room}`);
+
     return { joined: ctx.data.room, as: ctx.client.state.get(USER) };
   }
 
@@ -100,19 +104,26 @@ type Msg = { event: string; data: unknown };
 function connect(token?: string): Promise<{ ws: WebSocket; next: () => Promise<Msg> }> {
   return new Promise((resolve, reject) => {
     const url = new URL('/chat', base);
+
     url.protocol = 'ws:';
+
     if (token) url.searchParams.set('token', token);
+
     const ws = new WebSocket(url);
     const queue: Msg[] = [];
     const waiters: Array<(m: Msg) => void> = [];
+
     ws.onmessage = (e) => {
       const m = JSON.parse(String(e.data)) as Msg;
       const w = waiters.shift();
+
       if (w) w(m);
       else queue.push(m);
     };
+
     const next = () =>
       new Promise<Msg>((r) => (queue.length ? r(queue.shift()!) : waiters.push(r)));
+
     ws.onopen = () => resolve({ ws, next });
     ws.onerror = () => reject(new Error('connection failed'));
   });
@@ -137,17 +148,20 @@ describe('WebSocket gateways', () => {
         'sec-websocket-version': '13',
       },
     });
+
     expect(res.status).toBe(401);
     await expect(connect()).rejects.toThrow();
   });
 
   test('plain GET without upgrade headers → 426', async () => {
     const res = await fetch(new URL('/chat?token=x', base));
+
     expect(res.status).toBe(426);
   });
 
   test('guard state reaches the connection; validated message gets a typed reply', async () => {
     const { ws, next } = await connect('ada');
+
     send(ws, 'join', { room: 'general' });
     expect(await next()).toEqual({ event: 'join', data: { joined: 'general', as: 'ada' } });
     expect(app.get(Presence).online.has('ada')).toBe(true);
@@ -156,8 +170,10 @@ describe('WebSocket gateways', () => {
 
   test('invalid data → exception event with issues', async () => {
     const { ws, next } = await connect('bob');
+
     send(ws, 'join', { room: '' });
     const m = await next();
+
     expect(m.event).toBe('exception');
     expect(m.data).toMatchObject({
       status: 'error',
@@ -169,6 +185,7 @@ describe('WebSocket gateways', () => {
 
   test('unknown event, malformed JSON and thrown errors become exception events', async () => {
     const { ws, next } = await connect('eve');
+
     send(ws, 'nope');
     expect(await next()).toMatchObject({
       event: 'exception',
@@ -177,7 +194,9 @@ describe('WebSocket gateways', () => {
     ws.send('not json');
     expect((await next()).event).toBe('exception');
     const original = console.error;
+
     console.error = () => {};
+
     send(ws, 'boom');
     expect(await next()).toMatchObject({
       event: 'exception',
@@ -190,6 +209,7 @@ describe('WebSocket gateways', () => {
   test('rooms: broadcast excludes the sender; WsServer publishes from an HTTP route', async () => {
     const a = await connect('a');
     const b = await connect('b');
+
     send(a.ws, 'join', { room: 'r1' });
     send(b.ws, 'join', { room: 'r1' });
     await a.next();
@@ -201,6 +221,7 @@ describe('WebSocket gateways', () => {
     const res = await fetch(new URL('/announce/r1', base), { method: 'POST' });
     // Bun's publish status: the bytes sent to the room.
     const payload = JSON.stringify({ event: 'announcement', data: { text: 'hello room' } });
+
     expect(await res.json()).toEqual({ delivered: payload.length });
     expect(await a.next()).toEqual({ event: 'announcement', data: { text: 'hello room' } });
     expect(await b.next()).toEqual({ event: 'announcement', data: { text: 'hello room' } });
@@ -210,9 +231,12 @@ describe('WebSocket gateways', () => {
 
   test('handleDisconnect runs on close', async () => {
     const { ws } = await connect('temp');
+
     expect(app.get(Presence).online.has('temp')).toBe(true);
     ws.close();
+
     for (let i = 0; i < 50 && app.get(Presence).online.has('temp'); i++) await Bun.sleep(5);
+
     expect(app.get(Presence).online.has('temp')).toBe(false);
   });
 

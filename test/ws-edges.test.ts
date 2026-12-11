@@ -24,6 +24,7 @@ import {
 import { listenLocal, LOOPBACK } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -32,12 +33,15 @@ async function create(gateway: Class) {
   @Module({ providers: [gateway] })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
+
   return app;
 }
 
 async function boot(gateway: Class) {
   const app = await create(gateway);
+
   return { app, url: (await listenLocal(app)).url };
 }
 
@@ -51,6 +55,7 @@ const slowGuard = { canActivate: () => Bun.sleep(30).then(() => true) };
 describe('a message sent just before the client went away', () => {
   test('is still handled by default (the close is ignored at checkpoints)', async () => {
     const handled: string[] = [];
+
     @WebSocketGateway('/late', { origin: '*' })
     class G {
       @SubscribeMessage('save')
@@ -61,6 +66,7 @@ describe('a message sent just before the client went away', () => {
     }
     const { url } = await boot(G);
     const ws = await connectWs(new URL('/late', url));
+
     ws.send('save', 'kept');
     await ws.close();
     await until(() => handled.length === 1);
@@ -70,6 +76,7 @@ describe('a message sent just before the client went away', () => {
   test('stops at the next checkpoint under @CancelOnDisconnect()', async () => {
     const handled: string[] = [];
     let guarded = 0;
+
     @WebSocketGateway('/late', { origin: '*' })
     class G {
       @SubscribeMessage('save')
@@ -81,6 +88,7 @@ describe('a message sent just before the client went away', () => {
     }
     const { url } = await boot(G);
     const ws = await connectWs(new URL('/late', url));
+
     ws.send('save', 'dropped');
     await ws.close();
     await until(() => guarded === 1);
@@ -92,6 +100,7 @@ describe('a message sent just before the client went away', () => {
 describe('streams', () => {
   test('an item Bun drops (other sends filled the queue) is sent again once it drains', async () => {
     const CHUNK = 'x'.repeat(16 * 1024);
+
     @WebSocketGateway('/stream', { origin: '*', backpressureLimit: 64 * 1024 })
     class G {
       @SubscribeMessage('crowded')
@@ -99,8 +108,10 @@ describe('streams', () => {
         for (let i = 0; i < 3; i++) {
           // Other traffic past the limit: the client reads nothing during this loop.
           let sends = 0;
+
           while (ctx.client.send('noise', CHUNK) !== 0)
             if (++sends > 10_000) throw new Error('no drop');
+
           yield i;
         }
       }
@@ -108,7 +119,9 @@ describe('streams', () => {
     const { url } = await boot(G);
     const ws = await connectWs(new URL('/stream', url));
     const items: unknown[] = [];
+
     for await (const item of ws.stream('crowded')) items.push(item);
+
     expect(items).toEqual([0, 1, 2]);
     await ws.close();
   });
@@ -125,6 +138,7 @@ describe('message ids', () => {
     }
     const { url } = await boot(G);
     const ws = await connectWs(new URL('/ids', url));
+
     ws.raw.send(JSON.stringify({ event: 'echo', data: 1, id: null }));
     expect(await ws.next()).toEqual({ event: 'echo', data: 1 });
     const bad = {
@@ -134,6 +148,7 @@ describe('message ids', () => {
         message: '"id" must be a string of up to 128 characters or a finite number',
       },
     };
+
     ws.raw.send(JSON.stringify({ event: 'echo', id: { no: 1 } }));
     expect(await ws.next()).toEqual(bad);
     ws.raw.send(JSON.stringify({ event: 'echo', id: 'x'.repeat(129) }));
@@ -152,6 +167,7 @@ test('a method-level enhancer on a method that is no message handler fails at st
     x() {}
   }
   const app = await create(G);
+
   expect(() => app.routes()).toThrow(
     /G\.handleConnection: method-level @UseGuards\(\) only applies to @SubscribeMessage handlers/,
   );
@@ -167,6 +183,7 @@ describe('WsServer.of()', () => {
   test('normalises the path, and refuses one no gateway serves once listening', async () => {
     const app = await create(Chat);
     const ws = app.get(WsServer);
+
     // Before listening an unknown path isn't kept.
     expect(ws.of('/nope')).not.toBe(ws.of('/nope'));
     await listenLocal(app);
@@ -187,7 +204,9 @@ describe('the WebSocket adapter in listen()', () => {
   const freePort = () => {
     const probe = Bun.serve({ port: 0, hostname: LOOPBACK, fetch: () => new Response() });
     const port = probe.port!;
+
     void probe.stop(true);
+
     return port;
   };
 
@@ -206,11 +225,13 @@ describe('the WebSocket adapter in listen()', () => {
       publish() {},
       close: async () => {},
     };
+
     app.useWebSocketAdapter(failing);
     await expect(listenLocal(app, { port })).rejects.toThrow('adapter down');
     expect(acceptedDuringOpen).toBe(false);
     // The port is free again: nothing was bound.
     const other = Bun.serve({ port, hostname: LOOPBACK, fetch: () => new Response('ok') });
+
     expect(await (await fetch(`http://${LOOPBACK}:${port}/`)).text()).toBe('ok');
     await other.stop(true);
   });
@@ -218,6 +239,7 @@ describe('the WebSocket adapter in listen()', () => {
   test('useWebSocketAdapter() after listen() throws, even without an adapter set before', async () => {
     const { app } = await boot(A);
     const adapter: WsAdapter = { open: async () => {}, publish() {}, close: async () => {} };
+
     expect(() => app.useWebSocketAdapter(adapter)).toThrow(/before listen/);
   });
 });

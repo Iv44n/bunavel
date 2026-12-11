@@ -36,13 +36,17 @@ export class ClientFraming {
   /** Reads what arrived, handing each reply to `onReply`. Throws FrameError. */
   push(chunk: Uint8Array, onReply: (message: unknown) => void): void {
     if (this.nest) return this.nest.push(chunk, onReply);
+
     this.native!.push(chunk, (kind, bytes, start, end) => {
       if (!this.greeted) {
         this.greeted = true;
         this.onHello(readHello(kind, bytes.subarray(start, end)).error);
+
         return;
       }
+
       if (!takes('client', kind)) throw new FrameError(`Unexpected frame kind ${kind}`);
+
       onReply(decodePayload(this.wire.codec, bytes, start, end));
     });
   }
@@ -55,6 +59,7 @@ export class ClientFraming {
  */
 export function encodeOutgoing(wire: ResolvedWire, packet: Outgoing): string | Uint8Array {
   if (wire.wire === 'nest') return jsonCodec.encode(packet);
+
   return encodeNativeFrame(clientKind(packet), wire.codec.encode(packet));
 }
 

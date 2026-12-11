@@ -11,6 +11,7 @@ const yoga = createYoga({
 });
 
 const app = new Hono();
+
 app.get('/health', (c) => c.text('ok'));
 app.on(['GET', 'POST'], '/graphql', (c) => yoga.fetch(c.req.raw));
 

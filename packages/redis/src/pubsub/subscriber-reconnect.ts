@@ -35,21 +35,27 @@ export class SubscriberReconnect {
   /** onclose: Bun stopped reconnecting `sub`; its onconnect re-subscribes once it is back. */
   lost(sub: RedisClient, error: Error | undefined): void {
     if (this.closed() || this.timer || this.reconnecting) return;
+
     const delay =
       this.attempts === 0
         ? 0
         : Math.min(this.delay() * 2 ** (this.attempts - 1), MAX_RECONNECT_DELAY);
+
     this.attempts++;
     const now = Date.now();
+
     if (now - this.lastWarning >= WARN_INTERVAL) {
       this.lastWarning = now;
       this.logger().warn(
         `subscriber connection (${this.name}) closed: ${error?.message ?? 'unknown error'}; reconnecting`,
       );
     }
+
     this.timer = setTimeout(() => {
       this.timer = undefined;
+
       if (this.closed()) return;
+
       this.reconnecting = true;
       // A failure schedules the next, later try.
       sub.connect().then(

@@ -42,12 +42,15 @@ export class EventsExplorer {
   /** Registers listeners of instances not seen yet. Safe to call more than once. */
   explore(): void {
     const container = this.moduleRef.container;
+
     this.explored = container.instantiated.length;
     const modules = container.modules;
+
     // A listener needs one long-lived instance: fail boot rather than silently never call it.
     for (const mod of modules) {
       for (const { cls, reason } of mod.nonSingletons()) {
         const def = getEventListeners(cls)[0];
+
         if (def) {
           throw new Error(
             `@OnEvent on ${cls.name}.${String(def.key)}, but ${cls.name} is ${reason}. ` +
@@ -56,16 +59,22 @@ export class EventsExplorer {
         }
       }
     }
+
     for (const mod of modules) {
       for (const instance of mod.instances()) {
         if (typeof instance !== 'object' || instance === null || this.seen.has(instance)) continue;
+
         this.seen.add(instance);
         const ctor: unknown = instance.constructor;
+
         // A useValue object may have no constructor (Object.create(null)).
         if (typeof ctor !== 'function') continue;
+
         for (const def of getEventListeners(ctor)) {
           const method = (instance as Record<string | symbol, unknown>)[def.key];
+
           if (typeof method !== 'function') continue;
+
           this.emitter.on(
             def.events,
             (payload: unknown, event: string | symbol): unknown =>

@@ -50,10 +50,13 @@ export abstract class WebhookSignatureScheme {
   static matches(a: string | Uint8Array, b: string | Uint8Array): boolean {
     const x = typeof a === 'string' ? utf8(a) : a;
     const y = typeof b === 'string' ? utf8(b) : b;
+
     if (x.byteLength !== y.byteLength) {
       timingSafeEqual(x, x);
+
       return false;
     }
+
     return timingSafeEqual(x, y);
   }
 
@@ -70,12 +73,15 @@ export abstract class WebhookSignatureScheme {
   protected checkTimestamp(seconds: number, context: SchemeContext): Date {
     if (!Number.isSafeInteger(seconds))
       this.fail('invalid-header', 'the timestamp is not an integer');
+
     const ms = seconds * 1000;
+
     if (Math.abs(context.now - ms) > context.tolerance)
       this.fail(
         'timestamp-out-of-tolerance',
         `signed ${Math.round((context.now - ms) / 1000)}s from now, tolerance ${context.tolerance / 1000}s`,
       );
+
     return new Date(ms);
   }
 }

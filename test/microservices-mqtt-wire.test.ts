@@ -47,6 +47,7 @@ describe('MQTT wire helpers', () => {
 
   test('own replies: an id and no pattern, on a /reply topic no filter asks for', () => {
     const reply = { id: '1', response: 2, isDisposed: true };
+
     expect(isOwnReply('t/x/reply', reply, ['t/#'])).toBe(true);
     expect(isOwnReply('t/x/reply', reply, ['t/#', 't/+/reply'])).toBe(false);
     expect(isOwnReply('t/x/reply', { pattern: 'p', data: 1, id: '1' }, ['t/#'])).toBe(false);
@@ -55,6 +56,7 @@ describe('MQTT wire helpers', () => {
 
   test("replies and refusals on a native client's reply topic are own replies too", () => {
     const refusal = { id: '1', err: 'refused', status: 'error', isDisposed: true };
+
     expect(isOwnReply('b/r/abc', refusal, ['#'], 'b')).toBe(true);
     expect(isOwnReply('b/r/abc', { err: 'refused', isDisposed: true }, ['#'], 'b')).toBe(true);
     // Unless a handler asks for them by name; and a packet with a pattern is a request.
@@ -64,12 +66,14 @@ describe('MQTT wire helpers', () => {
 
   test('a reply topic a server would publish on is a topic name', () => {
     expect(isReplyTopic('b', 'b/r/abc')).toBe(true);
+
     for (const topic of ['b/r/#', 'b/r/+', 'b/r/a/#', 'b/r/a\u0000b', `b/r/${'x'.repeat(70_000)}`])
       expect(isReplyTopic('b', topic)).toBe(false);
   });
 
   test('a binary payload a JSON server drops says how to read it', () => {
     const read = readMqtt({ wire: 'native', codec: jsonCodec }, Buffer.from([0xb1, 0xff, 0x00]));
+
     expect(read.reading.kind).toBe('refused');
     expect(read.reading.kind === 'refused' && read.reading.reason).toContain(
       "binary payloads of other publishers need a codec that decodes them, or wire: 'nest'",
@@ -95,6 +99,7 @@ describe('MQTT wire helpers', () => {
       .setQoS(1)
       .setProperties({ userProperties: { a: '1' } })
       .build();
+
     expect(encodeRecord({ pattern: 'p', data: record }, 'data', { a: '0', b: '2' })).toEqual({
       body: '{"pattern":"p","data":5}',
       options: { qos: 1, properties: { userProperties: { a: '1', b: '2' } } },
@@ -107,6 +112,7 @@ describe('MQTT wire helpers', () => {
   test('MQTT 3.1.1 copies: dropped by id on overlapping filters only, briefly, and bounded', () => {
     const routes = new MqttRoutes(['a/+', 'a/#', 'b'], { dispatch() {} });
     const packet = (topic: string, dup = false) => ({ topic, dup }) as MqttPacket;
+
     // a/x matches two filters: its second copy is dropped; a retransmission (dup) isn't.
     expect(routes.isChosenCopy(packet('a/x'), 'a/+', 1)).toBe(true);
     expect(routes.isChosenCopy(packet('a/x'), 'a/+', 1)).toBe(false);
@@ -119,6 +125,7 @@ describe('MQTT wire helpers', () => {
     expect(routes.isChosenCopy(packet('a/x'), 'a/+', undefined)).toBe(true);
     // Remembered for COPY_WINDOW ms only.
     const start = Date.now();
+
     try {
       setSystemTime(new Date(start));
       expect(routes.isChosenCopy(packet('a/y'), 'a/+', 'w')).toBe(true);
@@ -127,8 +134,10 @@ describe('MQTT wire helpers', () => {
     } finally {
       setSystemTime();
     }
+
     // At most SEEN_IDS: the oldest is forgotten first.
     for (let i = 0; i < SEEN_IDS + 10; i++) routes.isChosenCopy(packet('a/z'), 'a/+', `n${i}`);
+
     expect(routes.remembered).toBeLessThanOrEqual(SEEN_IDS);
     expect(routes.isChosenCopy(packet('a/z'), 'a/+', 'n0')).toBe(true);
     expect(routes.isChosenCopy(packet('a/z'), 'a/+', `n${SEEN_IDS + 9}`)).toBe(false);

@@ -70,13 +70,17 @@ const loaded = new Map<string, unknown>();
 /** Loads a peer synchronously (client methods are made synchronously), once. */
 function load<T>(name: string): T {
   if (loaded.has(name)) return loaded.get(name) as T;
+
   let mod: unknown;
+
   try {
     mod = require(name);
   } catch (error) {
     throw new Error(`The gRPC transport needs ${name}: bun add ${name}`, { cause: error });
   }
+
   loaded.set(name, mod);
+
   return mod as T;
 }
 
@@ -85,11 +89,16 @@ export const loadGrpc = (): GrpcPackage => load<GrpcPackage>('@grpc/grpc-js');
 /** The package definition: `packageDefinition`, or `protoPath` loaded with `loader`. */
 export function loadDefinition(options: GrpcTransportOptions): object {
   const { protoPath, packageDefinition } = options;
+
   if (protoPath && packageDefinition)
     throw new Error('gRPC: give `protoPath` or `packageDefinition`, not both');
+
   if (packageDefinition) return packageDefinition;
+
   if (!protoPath) throw new Error('gRPC: `protoPath` or `packageDefinition` is required');
+
   const loader = load<ProtoLoader>('@grpc/proto-loader');
+
   try {
     return loader.loadSync(protoPath, options.loader);
   } catch (error) {
@@ -109,12 +118,16 @@ export function loadPackages(
   const names = Array.isArray(options.package) ? options.package : [options.package];
   const packages = names.map((name): [string, Record<string, unknown>] => {
     let pkg: unknown = root;
+
     for (const part of name ? name.split('.') : [])
       pkg = (pkg as Record<string, unknown> | undefined)?.[part];
+
     if (typeof pkg !== 'object' || pkg === null)
       throw new Error(`gRPC: no package "${name}" in the proto definition`);
+
     return [name, pkg as Record<string, unknown>];
   });
+
   return { definition, packages };
 }
 
@@ -126,11 +139,13 @@ export function collectServices(
 ): Array<[string, GrpcServiceClientConstructor]> {
   for (const [key, value] of Object.entries(pkg)) {
     const name = prefix ? `${prefix}.${key}` : key;
+
     if (typeof value === 'function' && 'service' in value && value.service)
       out.push([name, value as unknown as GrpcServiceClientConstructor]);
     else if (typeof value === 'object' && value !== null && !('format' in value))
       collectServices(value as Record<string, unknown>, name, out);
   }
+
   return out;
 }
 
@@ -147,12 +162,17 @@ const KEEPALIVE_KEYS: Record<string, string> = {
 /** grpc-js channel options from the transport's. */
 export function channelOptions(options: GrpcTransportOptions): Record<string, unknown> {
   const out: Record<string, unknown> = { ...options.channelOptions };
+
   if (options.maxSendMessageLength)
     out['grpc.max_send_message_length'] = options.maxSendMessageLength;
+
   if (options.maxReceiveMessageLength)
     out['grpc.max_receive_message_length'] = options.maxReceiveMessageLength;
+
   if (options.maxMetadataSize) out['grpc.max_metadata_size'] = options.maxMetadataSize;
+
   for (const [key, value] of Object.entries(options.keepalive ?? {}))
     if (KEEPALIVE_KEYS[key]) out[KEEPALIVE_KEYS[key]] = value;
+
   return out;
 }

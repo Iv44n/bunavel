@@ -25,17 +25,23 @@ afterAll(dropTopics);
 describe.skipIf(!KAFKA_BROKERS)('Kafka stream reopened', () => {
   test('records of a partition with no commit yet are not skipped', async () => {
     const t = topic('reopen');
+
     await createTopics([t], 2, false);
     const ok = new Set<string>();
     const tries = new Map<string, number>();
+
     @Controller()
     class Events {
       @EventPattern(t)
       async on(data: { id: string; hold?: number }) {
         const n = (tries.get(data.id) ?? 0) + 1;
+
         tries.set(data.id, n);
+
         if (data.hold) await Bun.sleep(data.hold);
+
         if (data.id === 'poison' && n <= 4) throw new Error('poison');
+
         ok.add(data.id);
       }
     }
@@ -52,6 +58,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka stream reopened', () => {
     const producer = await rawProducer();
     const p0 = Array.from({ length: 100 }, (_, i) => `a${i}`);
     const p1 = Array.from({ length: 100 }, (_, i) => `b${i}`);
+
     await producer.batch(t, [
       { value: { id: 'poison' }, partition: 0 },
       ...p0.map((id) => ({ value: { id }, partition: 0 })),
@@ -64,6 +71,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka stream reopened', () => {
       ...p1.map((id) => ({ value: { id }, partition: 1 })),
     ]);
     const want = ['poison', 'slow', ...p0, ...p1];
+
     await until(() => want.every((id) => ok.has(id)), 30000);
     expect(want.filter((id) => !ok.has(id))).toEqual([]);
   }, 60000);
@@ -78,16 +86,21 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka stream reopened', () => {
 
   test('two reopen triggers close together open one stream', async () => {
     const t = topic('twice');
+
     await createTopics([t], 2, false);
     const { app } = await startKafka(quietModule(t));
     const server = app.transport as unknown as Reopening;
     const opened: ConsumerStream[] = [server.stream];
     const consume = server.consumer.consume.bind(server.consumer);
+
     server.consumer.consume = async (o) => {
       const stream = await consume(o);
+
       opened.push(stream);
+
       return stream;
     };
+
     // A refetch, then a stream error before the first reopen is done.
     server.restream();
     server.restream();
@@ -99,18 +112,23 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka stream reopened', () => {
 
   test('close() during a reopen that waits on the broker returns at once', async () => {
     const t = topic('stuck');
+
     await createTopics([t], 2, false);
     const { app } = await startKafka(quietModule(t));
     const server = app.transport as unknown as Reopening;
     // As when the broker is down: saving the positions never answers.
     let asked = false;
+
     server.consumer.listCommittedOffsets = () => {
       asked = true;
+
       return new Promise(() => {});
     };
+
     server.restream();
     await until(() => asked, 5000);
     const started = Date.now();
+
     await app.close();
     expect(Date.now() - started).toBeLessThan(2000);
   }, 30000);
@@ -138,5 +156,6 @@ function quietModule(t: string) {
   }
   @Module({ controllers: [Quiet] })
   class QuietModule {}
+
   return QuietModule;
 }

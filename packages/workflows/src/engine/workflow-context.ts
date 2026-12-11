@@ -41,6 +41,7 @@ export class WorkflowContextImpl implements WorkflowContext {
 
   constructor(private readonly s: ExecutionState) {
     const r = s.record;
+
     this.id = r.id;
     this.workflow = r.name;
     this.version = r.version;
@@ -63,11 +64,13 @@ export class WorkflowContextImpl implements WorkflowContext {
 
   sleep(a: string | SleepFor, b?: SleepFor): Promise<void> {
     if (typeof a === 'string' && b !== undefined) return sleepOp(this.s, a, b);
+
     // A duration is part of the name, so unnamed sleeps in concurrent branches can't swap. An
     // `until` is counted instead (`sleep:until`, `sleep:until#2`): its time may differ on a
     // replay unless it comes from ctx.now(); name such sleeps in concurrent branches.
     const d = a as SleepFor;
     const until = typeof d === 'object' && d !== null && 'until' in d;
+
     return sleepOp(this.s, this.s.autoName(until ? 'sleep:until' : `sleep:${String(d)}`), d);
   }
 
@@ -87,6 +90,7 @@ export class WorkflowContextImpl implements WorkflowContext {
 
   timer(duration: SleepFor): WaitCondition<null> {
     const condition: TimerCondition = { kind: 'timer', duration };
+
     return condition;
   }
 
@@ -103,6 +107,7 @@ export class WorkflowContextImpl implements WorkflowContext {
     options?: ChildWorkflowOptions,
   ): Promise<OutputOf<W>> {
     const handle = await this.startChild(workflow, input, options);
+
     return handle.result();
   }
 
@@ -130,15 +135,19 @@ export class WorkflowContextImpl implements WorkflowContext {
   setStatus(value: unknown): void {
     this.s.guard('setStatus');
     const json = toJson(value, 'ctx.setStatus() value');
+
     if (json !== null && Buffer.byteLength(json) > MAX_CUSTOM_STATUS_BYTES)
       throw new RangeError(
         `ctx.setStatus(): the value is over ${MAX_CUSTOM_STATUS_BYTES} bytes as JSON`,
       );
+
     const before = toJson(
       this.s.customStatus ? this.s.customStatus.value : this.s.record.customStatus,
       'status',
     );
+
     this.s.customStatus = { value: json === null ? undefined : JSON.parse(json) };
+
     if (json !== before)
       this.s.host.events.emit({
         type: 'custom-status',
@@ -150,19 +159,25 @@ export class WorkflowContextImpl implements WorkflowContext {
 
   now(name?: string): Date {
     const s = this.s;
+
     s.guard('now');
     const key =
       name === undefined
         ? `now#${++s.nowCount}`
         : `now:${checkId(name, 'ctx.now() name', MAX_STEP_NAME_LENGTH - 4)}`;
     const slot = s.claim('now', key, false);
+
     if (slot?.entry?.state === 'done') return new Date(slot.entry.result as number);
+
     const t = s.now();
+
     if (slot && s.mode === 'live') {
       const e = s.entry(slot.seq, 'now', key, 'done', { result: t });
+
       s.rememberNow(e);
       s.journal.set(`now:${key}`, e); // a named now() asked again in this run gets the same time
     }
+
     return new Date(t);
   }
 

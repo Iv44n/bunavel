@@ -5,6 +5,7 @@ import { Authenticator, AuthModule, Roles, type AuthModuleOptions } from 'bunave
 /** The x-user header carries the user's role string (Better Auth's admin plugin format). */
 const fromHeader = (ctx: RequestContext): User | undefined => {
   const role = ctx.headers.get('x-role');
+
   return role === null ? undefined : ({ id: 'u1', email: 'u@x', role } as User);
 };
 
@@ -36,6 +37,7 @@ async function create(options: Partial<AuthModuleOptions> = {}) {
     controllers: [AdminController],
   })
   class Root {}
+
   return Bunavel.create(Root);
 }
 
@@ -45,6 +47,7 @@ const status = async (app: Awaited<ReturnType<typeof create>>, path: string, rol
 describe('@Roles', () => {
   test('401 without a user, 403 without the role, 200 with it', async () => {
     const app = await create();
+
     expect(await status(app, '/admin')).toBe(401);
     expect(await status(app, '/admin', 'member')).toBe(403);
     expect(await status(app, '/admin', 'admin')).toBe(200);
@@ -52,26 +55,31 @@ describe('@Roles', () => {
 
   test('several roles in one decorator mean any of them', async () => {
     const app = await create();
+
     expect(await status(app, '/admin/moderate', 'member')).toBe(200);
     expect(await status(app, '/admin/moderate', 'guest')).toBe(403);
   });
 
   test("reads Better Auth's comma-separated user.role", async () => {
     const app = await create();
+
     expect(await status(app, '/admin', 'member, admin')).toBe(200);
     expect(await status(app, '/admin', 'administrator')).toBe(403); // whole names only
   });
 
   test('stacked @Roles() must all pass', async () => {
     const app = await create();
+
     expect(await status(app, '/admin/both', 'admin')).toBe(403);
     expect(await status(app, '/admin/both', 'admin,member')).toBe(200);
   });
 
   test('AuthModule roles() overrides where roles come from', async () => {
     const app = await create({ roles: () => ['admin'] });
+
     expect(await status(app, '/admin', 'guest')).toBe(200);
     const none = await create({ roles: () => null });
+
     expect(await status(none, '/admin', 'admin')).toBe(403);
   });
 
@@ -84,11 +92,13 @@ describe('@Roles', () => {
       },
     };
     const app = await create(options as Partial<AuthModuleOptions>);
+
     expect(await status(app, '/admin', 'guest')).toBe(200);
   });
 
   test('a roles() result that is not an array denies (no substring matches)', async () => {
     const app = await create({ roles: () => 'nonadmin-viewer' as unknown as string[] });
+
     expect(await status(app, '/admin', 'x')).toBe(403);
   });
 
@@ -104,6 +114,7 @@ describe('@Roles', () => {
             } as unknown as User)
           : undefined,
     });
+
     expect(await status(app, '/admin', 'admin')).toBe(200);
   });
 
@@ -114,6 +125,7 @@ describe('@Roles', () => {
     })
     class Root {}
     const app = await Bunavel.create(Root);
+
     expect(await status(app, '/admin', 'admin')).toBe(200);
     expect(await status(app, '/admin', 'member')).toBe(403);
   });
@@ -122,6 +134,7 @@ describe('@Roles', () => {
     const asyncRoles = await create({
       roles: (async () => ['admin']) as unknown as () => string[],
     });
+
     expect(await status(asyncRoles, '/admin', 'x')).toBe(500);
     const arrayRole = await create({
       authenticate: (ctx) =>
@@ -129,6 +142,7 @@ describe('@Roles', () => {
           ? ({ id: 'u1', email: 'u@x', role: [ctx.headers.get('x-role')] } as unknown as User)
           : undefined,
     });
+
     expect(await status(arrayRole, '/admin', 'admin')).toBe(200);
   });
 
@@ -139,6 +153,7 @@ describe('@Roles', () => {
           ? ({ id: 'u1', email: 'u@x', roles: [ctx.headers.get('x-role')] } as unknown as User)
           : undefined,
     });
+
     expect(await status(app, '/admin', 'admin')).toBe(200);
     expect(await status(app, '/admin', 'member')).toBe(403);
   });

@@ -5,6 +5,7 @@ import { Bunavel, Module } from 'bunavel';
 import { Metrics, Telemetry, TelemetryModule, trace, type MetricData } from 'bunavel/telemetry';
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
 });
@@ -12,6 +13,7 @@ afterEach(async () => {
 describe('metrics started inside a span', () => {
   test('scrapes and exports run outside it', async () => {
     const exported: MetricData[][] = [];
+
     @Module({
       imports: [
         TelemetryModule.forRoot({
@@ -26,19 +28,25 @@ describe('metrics started inside a span', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     opened.push(app);
     const seen: Array<string | undefined> = [];
+
     await trace.startActiveSpan('bootstrap', async () => {
       await app.init();
       app.get(Metrics).observableGauge('probe', () => {
         seen.push(trace.active()?.spanContext().traceId);
+
         return 1;
       });
     });
     const port = app.get(Telemetry).metricsPort!;
     const scrape = await (await fetch(`http://127.0.0.1:${port}/metrics`)).text();
+
     expect(scrape).toContain('probe');
+
     for (let i = 0; i < 100 && exported.length === 0; i++) await Bun.sleep(10);
+
     expect(exported.length).toBeGreaterThan(0);
     expect(seen.length).toBeGreaterThanOrEqual(2);
     expect(seen.every((id) => id === undefined)).toBe(true);

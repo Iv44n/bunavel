@@ -28,9 +28,11 @@ export async function claimAtOnce(
           status = case when status in ('pending', 'suspended') then 'running' else status end,
           executions = executions + 1, started_at = coalesce(started_at, ${req.now}),
           updated_at = ${req.now}`;
+
   if (store.dialect.name !== 'mysql') {
     const rows = await store.statement((sql) => {
       const t = sql(n.instances);
+
       return sql`with picked as (
           select id ${dueRows(sql, store, req.now, claimFilter(sql, req))}
           limit ${req.max} for update skip locked)
@@ -38,8 +40,10 @@ export async function claimAtOnce(
           from picked where ${t}.id = picked.id
         returning ${t}.*`;
     });
+
     return rows.length === 0 ? [] : withJournals(store, req, rows as Row[]);
   }
+
   // MySQL / MariaDB, by priorities (see eachPriority()): the picked ids (a derived table: it can't update
   // a table it selects from) drive the update (`straight_join` fixes the order) by primary key, so
   // it touches only them. Otherwise the server may scan the instances table (small tables) and
@@ -56,12 +60,14 @@ export async function claimAtOnce(
       const done = await sql`update (select id ${due} limit ${room} for update skip locked) picked
         straight_join ${sql(n.instances)} i force index (primary) on i.id = picked.id
         set i.locked_by = concat(${prefix}, md5(concat(${prefix}, i.id))), ${set(sql)}`;
+
       return Number(done.affectedRows ?? done.count ?? 0);
     },
   ).catch(async (error: unknown) => {
     await handBack(store, req, prefix);
     throw error;
   });
+
   // Read back on its own: a retry of an update would lease more rows.
   return leased === 0 ? [] : readLeased(store, req, prefix);
 }
@@ -70,6 +76,7 @@ export async function claimAtOnce(
 async function readLeased(store: SqlWorkflowStore, req: ClaimRequest, prefix: string) {
   const t = store.names.instances;
   let rows: Row[];
+
   try {
     rows = (await store.statement(
       (sql) => sql`select * from ${sql(t)} where locked_by like ${`${prefix}%`}`,
@@ -78,6 +85,7 @@ async function readLeased(store: SqlWorkflowStore, req: ClaimRequest, prefix: st
     await handBack(store, req, prefix);
     throw error;
   }
+
   return withJournals(store, req, rows);
 }
 
@@ -105,7 +113,9 @@ async function withJournals(
   }));
   let journal: Row[] | undefined;
   const ids = req.journals ? journalIds(rows) : [];
+
   if (req.journals) journal = [];
+
   if (ids.length > 0)
     try {
       journal = (await store.statement(
@@ -119,5 +129,6 @@ async function withJournals(
       );
       throw error;
     }
+
   return decodeClaimed(leased, journal);
 }

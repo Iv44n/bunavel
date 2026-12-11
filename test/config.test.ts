@@ -12,6 +12,7 @@ const EnvSchema = z.object({
     .default('')
     .transform((s) => s.split(',').filter(Boolean)),
 });
+
 class AppConfig extends defineConfig(EnvSchema) {}
 
 const DbConfig = registerAs(
@@ -31,6 +32,7 @@ function appModule(env: Record<string, string | undefined>) {
     providers: [Consumer],
   })
   class AppModule {}
+
   return AppModule;
 }
 
@@ -45,6 +47,7 @@ describe('ConfigModule', () => {
     const app = await Bunavel.create(appModule(validEnv));
     const { app: cfg, db } = app.get(Consumer);
     const port: number = cfg.PORT;
+
     expect(port).toBe(8080);
     expect(cfg.NODE_ENV).toBe('development');
     expect(cfg.FEATURES).toEqual([]);
@@ -54,6 +57,7 @@ describe('ConfigModule', () => {
   test('result is deeply frozen', async () => {
     const app = await Bunavel.create(appModule({ ...validEnv, FEATURES: 'a,b' }));
     const cfg = app.get(AppConfig);
+
     expect(Object.isFrozen(cfg)).toBe(true);
     expect(Object.isFrozen(cfg.FEATURES)).toBe(true);
     expect(() => {
@@ -66,8 +70,10 @@ describe('ConfigModule', () => {
     const err = await Bunavel.create(
       appModule({ API_KEY: secret, PORT: 'not-a-number', NODE_ENV: 'staging', DATABASE_URL: 'x' }),
     ).catch((e: unknown) => e);
+
     expect(err).toBeInstanceOf(ConfigValidationError);
     const message = (err as Error).message;
+
     expect(message).toContain('API_KEY:');
     expect(message).toContain('PORT:');
     expect(message).toContain('NODE_ENV:');
@@ -85,6 +91,7 @@ describe('ConfigModule', () => {
     const err = await Bunavel.create(appModule({ ...validEnv, DATABASE_URL: undefined })).catch(
       (e: unknown) => e,
     );
+
     expect(err).toBeInstanceOf(ConfigValidationError);
     expect((err as ConfigValidationError).issues.map((i) => i.key)).toEqual(['db.url']);
   });
@@ -96,6 +103,7 @@ describe('ConfigModule', () => {
       .overrideProvider(AppConfig)
       .useValue({ PORT: 1, NODE_ENV: 'test', API_KEY: 'test-key-123', FEATURES: [] })
       .compile();
+
     expect(testApp.get(Consumer).app.NODE_ENV).toBe('test');
   });
 
@@ -110,8 +118,10 @@ function typeChecks(cfg: AppConfig) {
   void cfg.DATABASE_URL;
   // @ts-expect-error — PORT is a number after coercion
   const port: string = cfg.PORT;
+
   void port;
 }
+
 void typeChecks;
 
 describe('ConfigModule robustness', () => {
@@ -137,6 +147,7 @@ describe('ConfigModule robustness', () => {
     class M {}
     const app = await Bunavel.create(M);
     const cfg = app.get(Reader).cfg;
+
     expect(cfg.SIGNING_KEY).toBeInstanceOf(Uint8Array);
     expect(new TextDecoder().decode(cfg.SIGNING_KEY)).toBe('secret');
     expect(cfg.STARTS.getUTCFullYear()).toBe(2026);
@@ -158,6 +169,7 @@ describe('ConfigModule robustness', () => {
     })
     class M {}
     const err = await Bunavel.create(M).catch((e: unknown) => e);
+
     expect(err).toBeInstanceOf(ConfigValidationError);
     expect((err as Error).message).toContain('TOKEN: invalid (TOKEN, value redacted)');
     expect((err as Error).message).not.toContain('got something');

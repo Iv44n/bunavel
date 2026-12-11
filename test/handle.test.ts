@@ -29,6 +29,7 @@ class Users {
 class AdminGuard implements CanActivate {
   canActivate(ctx: Context) {
     if (ctx.headers.get('x-role') !== 'admin') throw new ForbiddenException('Admins only');
+
     return true;
   }
 }
@@ -57,6 +58,7 @@ class UsersController {
   @Post('/', { body: CreateUser })
   create(ctx: Ctx<'/', { body: typeof CreateUser }>) {
     ctx.status(201);
+
     return { created: ctx.body.name };
   }
 
@@ -64,6 +66,7 @@ class UsersController {
   login(ctx: Ctx<'/login'>) {
     ctx.cookies.set('session', 'abc', { httpOnly: true });
     ctx.cookies.delete('legacy');
+
     return { ok: true };
   }
 
@@ -139,6 +142,7 @@ describe('app.handle()', () => {
       ['POST', '/users', { body: JSON.stringify({ name: '' }), headers: json }],
       ['GET', '/echo?q=1&tag=a&tag=b', { headers: { cookie: 'session=abc' } }],
     ];
+
     try {
       for (const [method, path, init] of cases) {
         const real = await fetch(new URL(path, server.url), { ...init, method });
@@ -150,6 +154,7 @@ describe('app.handle()', () => {
           body: await r.text(),
           setCookie: r.headers.getSetCookie(),
         });
+
         expect(await shape(mine)).toEqual(await shape(real));
       }
     } finally {
@@ -160,18 +165,21 @@ describe('app.handle()', () => {
 
   test('a path starting with // is a path, not a host', async () => {
     const app = await Bunavel.create(AppModule);
+
     expect((await app.handle('//users/1')).status).toBe(404);
   });
 
   test('HEAD falls back to GET and has no body', async () => {
     const app = await Bunavel.create(AppModule);
     const res = await app.handle('/users/1', { method: 'HEAD' });
+
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('');
   });
 
   test('accepts a Request object and runs lifecycle init lazily', async () => {
     let bootstrapped = 0;
+
     class Boot {
       onApplicationBootstrap() {
         bootstrapped++;
@@ -180,8 +188,10 @@ describe('app.handle()', () => {
     @Module({ imports: [AppModule], providers: [Boot] })
     class Root {}
     const app = await Bunavel.create(Root);
+
     expect(bootstrapped).toBe(0);
     const res = await app.handle(new Request('http://example.test/users/9'));
+
     expect(await res.json()).toEqual({ id: '9', name: 'Ada' });
     await app.handle('/users/9');
     expect(bootstrapped).toBe(1);
@@ -189,6 +199,7 @@ describe('app.handle()', () => {
 
   test('WebSocket upgrade routes answer 426 in-process', async () => {
     const app = await Bunavel.create(AppModule);
+
     expect((await app.handle('/ws')).status).toBe(426);
   });
 
@@ -197,6 +208,7 @@ describe('app.handle()', () => {
       .overrideProvider(Users)
       .useValue({ find: (id: string) => ({ id, name: 'Mock' }) })
       .compile();
+
     expect(await (await app.handle('/users/5')).json()).toEqual({ id: '5', name: 'Mock' });
   });
 
@@ -211,6 +223,7 @@ describe('app.handle()', () => {
     @Module({ controllers: [IpController] })
     class M {}
     const app = await Bunavel.create(M);
+
     expect(await (await app.handle('/ip')).json()).toEqual({ ip: null });
   });
 });

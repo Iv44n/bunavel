@@ -23,8 +23,10 @@ export interface S3CheckOptions extends IndicatorOptions {
  */
 export function s3Check(options: S3CheckOptions = {}): HealthIndicator {
   const { disk, client } = options;
+
   return defineIndicator('s3Check()', disk ? `s3:${disk}` : 's3', options, async (ctx) => {
     const target = client ?? (await storageDisk(ctx, disk));
+
     // Not raced against the signal (see redisCheck).
     await target.list({ maxKeys: 1 });
   });
@@ -35,5 +37,6 @@ async function storageDisk(
   disk: string | undefined,
 ): Promise<ListableBucket> {
   const { Storage } = await loadStorage();
+
   return required(ctx.resolve(Storage), 'StorageModule').disk(disk);
 }

@@ -24,28 +24,35 @@ export class StreamAcks {
   /** Acks entry `id` of `key`: resolves with its batch's ack. */
   ack(key: string, id: string): Promise<unknown> {
     let batch = this.batches.get(key);
+
     if (!batch) {
       batch = { ids: [], done: Promise.withResolvers() };
       this.batches.set(key, batch);
     }
+
     batch.ids.push(id);
+
     if (!this.scheduled) {
       this.scheduled = true;
       setImmediate(() => this.flush());
     }
+
     return batch.done.promise;
   }
 
   private flush(): void {
     this.scheduled = false;
     const batches = this.batches;
+
     this.batches = new Map();
     const client = this.client();
+
     for (const [key, { ids, done }] of batches) {
       if (!client) {
         done.resolve(undefined);
         continue;
       }
+
       ackEntry(client, this.ackDel(), key, this.group, ...ids).then(done.resolve, done.reject);
     }
   }

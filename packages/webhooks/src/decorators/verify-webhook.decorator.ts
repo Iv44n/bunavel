@@ -22,35 +22,47 @@ export abstract class VerifyWebhookInterceptor implements Interceptor {
 
   async intercept(ctx: Context, next: InterceptorNext): Promise<unknown> {
     let webhook;
+
     try {
       webhook = await this.verifier.verifyRequest(this.receiver, ctx.req);
     } catch (error) {
       if (!(error instanceof WebhookVerificationError)) throw error;
+
       // The reason went to the verification-failed event; the sender learns nothing more.
       if (error.status === 413) throw new PayloadTooLargeException();
+
       if (error.status === 400) throw new BadRequestException('Invalid webhook payload');
+
       throw new UnauthorizedException('Webhook signature verification failed');
     }
+
     // Already processed: acknowledge without running the handler again.
     // Claiming also checks it wasn't processed, in one step (no gap between the two).
     const state = await webhook.claim();
+
     if (state === 'done') return new Response(null, { status: 200 });
+
     // Another copy is being handled right now: 409, so the sender retries later and then
     // gets the 200 (or, if that one failed, runs the handler itself).
     if (state === 'busy') throw new ConflictException('Webhook is already being processed');
+
     ctx.state.set(INCOMING, webhook);
     let result: unknown;
+
     try {
       result = await next();
     } catch (error) {
       await webhook.release();
       throw error;
     }
+
     // Only success marks it processed: an error status the handler returned or set leaves
     // the id unrecorded, so the sender's retry runs the handler again.
     const status = result instanceof Response ? result.status : ctx._status;
+
     if (status >= 400) await webhook.release();
     else await webhook.markProcessed();
+
     return result;
   }
 }
@@ -74,10 +86,13 @@ export abstract class VerifyWebhookInterceptor implements Interceptor {
 export function VerifyWebhook(name: string) {
   if (typeof name !== 'string' || name === '')
     throw new TypeError('@VerifyWebhook() needs a receiver name');
+
   const interceptor = class extends VerifyWebhookInterceptor {
     readonly receiver = name;
   };
+
   Object.defineProperty(interceptor, 'name', { value: `VerifyWebhook(${name})` });
+
   return UseInterceptors(interceptor);
 }
 
@@ -87,7 +102,9 @@ export function VerifyWebhook(name: string) {
  */
 export function incomingWebhook<P = unknown>(ctx: Pick<Context, 'state'>): IncomingWebhook<P> {
   const webhook = ctx.state.get(INCOMING) as IncomingWebhook<P> | undefined;
+
   if (!webhook)
     throw new Error('incomingWebhook(ctx) is only available on a @VerifyWebhook() route');
+
   return webhook;
 }

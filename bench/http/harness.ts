@@ -55,8 +55,10 @@ export async function waitUp(url: string) {
     try {
       if ((await fetch(url)).ok) return;
     } catch {}
+
     await Bun.sleep(100);
   }
+
   throw new Error(`server at ${url} never came up`);
 }
 
@@ -74,8 +76,10 @@ const fill = (headers: Record<string, string>) =>
 
 export function requestInit(s: Scenario, extra: Record<string, string>): RequestInit {
   const headers = fill({ ...s.headers, ...extra });
+
   if (s.body && !Object.keys(headers).some((h) => h.toLowerCase() === 'content-type'))
     headers['content-type'] = 'application/json';
+
   return { method: s.method, body: s.bodyFile ? Bun.file(s.bodyFile) : s.body, headers };
 }
 
@@ -86,6 +90,7 @@ export function requestInit(s: Scenario, extra: Record<string, string>): Request
  * session ids, each library's signature format), and `verify` adds checks of its own.
  */
 const reference = new Map<string, string>();
+
 export async function check(
   base: string,
   server: string,
@@ -95,29 +100,39 @@ export async function check(
   const res = await fetch(`${base}${s.path}`, requestInit(s, extra));
   const text = await res.text();
   let body: unknown = text;
+
   try {
     body = JSON.parse(text);
   } catch {}
+
   if (!expected(s).includes(res.status))
     throw new Error(
       `${server} ${s.name}: expected ${s.expect}, got ${res.status}: ${text.slice(0, 300)}`,
     );
+
   for (const h of s.present ?? [])
     if (!res.headers.get(h)) throw new Error(`${server} ${s.name}: no ${h} header`);
+
   for (const [h, value] of Object.entries(s.expectHeaders ?? {}))
     if (res.headers.get(h) !== value)
       throw new Error(`${server} ${s.name}: ${h} is ${res.headers.get(h)}, expected ${value}`);
+
   if (s.counting) {
     const remaining = async () => {
       const r = await fetch(`${base}${s.path}`, { headers: s.headers });
+
       await r.arrayBuffer();
       const v = r.headers.get('ratelimit-remaining') ?? r.headers.get('x-ratelimit-remaining');
+
       return v === null ? NaN : Number(v);
     };
+
     const [a, b] = [await remaining(), await remaining()];
+
     if (!(b < a))
       throw new Error(`${server} ${s.name}: rate limit isn't counting (remaining ${a} then ${b})`);
   }
+
   try {
     await s.verify?.(res, text, base);
   } catch (error) {
@@ -125,6 +140,7 @@ export async function check(
       cause: error,
     });
   }
+
   const cookies = res.headers.getSetCookie();
   const shape = JSON.stringify({
     // The status was checked against the allowed set above; servers answering different
@@ -148,6 +164,7 @@ export async function check(
             .sort(),
   });
   const ref = reference.get(s.name);
+
   if (ref === undefined) reference.set(s.name, shape);
   else if (ref !== shape)
     throw new Error(
@@ -163,6 +180,7 @@ export async function measure(
 ): Promise<Measurement> {
   const url = `${base}${s.path}`;
   const ok = expected(s);
+
   if (oha && !s.perRequest) {
     const args = [
       '-z',
@@ -176,14 +194,19 @@ export async function measure(
       s.method,
     ];
     const headers = { ...s.headers, ...extra };
+
     if (s.body) args.push('-d', s.body);
+
     if (s.bodyFile) args.push('-D', s.bodyFile);
+
     if (
       (s.body || s.bodyFile) &&
       !Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')
     )
       args.push('-T', 'application/json');
+
     for (const [k, v] of Object.entries(headers)) args.push('-H', `${k}: ${v}`);
+
     const out = JSON.parse(await $`${oha} ${args} ${url}`.text());
     // Only expected-status responses count toward req/s; wrong statuses and connection
     // errors/timeouts are errors. "aborted due to deadline" is oha cancelling in-flight
@@ -194,12 +217,16 @@ export async function measure(
       .reduce((n, [, count]) => n + count, 0);
     let good = 0;
     let wrong = 0;
+
     for (const [code, count] of Object.entries(codes))
       if (ok.includes(Number(code))) good += count;
       else wrong += count;
+
     const elapsed = (out.summary.total as number) || seconds;
+
     if (wrong + failures > 0 && process.env.DEBUG_ERRORS)
       console.log('   errors:', JSON.stringify(out.errorDistribution), JSON.stringify(codes));
+
     return {
       rps: good / elapsed,
       p50: out.latencyPercentiles.p50 * 1000,
@@ -207,9 +234,12 @@ export async function measure(
       errors: wrong + failures,
     };
   }
+
   const headers: Record<string, string> = { ...s.headers, ...extra };
+
   if (s.body && !Object.keys(headers).some((h) => h.toLowerCase() === 'content-type'))
     headers['content-type'] = 'application/json';
+
   const body = s.bodyFile ? await Bun.file(s.bodyFile).text() : (s.body ?? '');
   const procs = Array.from({ length: CLIENTS }, () =>
     Bun.spawn(
@@ -241,31 +271,37 @@ export async function measure(
   const errors = results.reduce((a, r) => a + r.bad, 0);
   const lat = results.flatMap((r) => r.sample).sort((a, b) => a - b);
   const pct = (p: number) => lat[Math.min(lat.length - 1, Math.floor(lat.length * p))] ?? 0;
+
   return { rps: total / seconds, p50: pct(0.5), p99: pct(0.99), errors };
 }
 
 export const median = (xs: number[]) => {
   const v = [...xs].sort((a, b) => a - b);
   const mid = v.length >> 1;
+
   return v.length % 2 ? v[mid]! : (v[mid - 1]! + v[mid]!) / 2;
 };
 
 /** `xs` started at index `k` (wrapping), so pass k of a suite measures a different server first. */
 export const rotate = <T>(xs: T[], k: number) => {
   const n = xs.length === 0 ? 0 : k % xs.length;
+
   return [...xs.slice(n), ...xs.slice(0, n)];
 };
 
 type Cell = { server: string; scenario: string; rps: number };
+
 /**
  * Median req/s per server × scenario over the passes, with latencies and errors from the run
  * closest to the median and every run's req/s in `runs`.
  */
 export function aggregate<R extends Cell>(rows: R[]) {
   const cells = Map.groupBy(rows, (r) => `${r.server}\u0000${r.scenario}`);
+
   return [...cells.values()].map((cell) => {
     const rps = median(cell.map((r) => r.rps));
     const closest = cell.reduce((a, b) => (Math.abs(b.rps - rps) < Math.abs(a.rps - rps) ? b : a));
+
     return { ...closest, rps, runs: cell.map((r) => Math.round(r.rps)) };
   });
 }
@@ -278,8 +314,12 @@ export const isNoisy = (runs: number[]) =>
 export function reportNoisy(rows: Array<{ server: string; scenario: string; runs: number[] }>) {
   if (rows.every((r) => r.runs.length < 2))
     return console.log('\n1 run per cell: nothing to compare for noise');
+
   const noisy = rows.filter((r) => isNoisy(r.runs));
+
   if (noisy.length > 0) console.log('\nruns differ by more than 10% (max > 1.1 × min):');
+
   for (const r of noisy) console.log(`  ${r.server} · ${r.scenario}: ${r.runs.join(', ')}`);
+
   console.log(`\n${noisy.length} of ${rows.length} cells noisy (runs: max > 1.1 × min)`);
 }

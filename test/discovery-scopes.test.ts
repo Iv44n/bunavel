@@ -38,6 +38,7 @@ describe('DiscoveryService: scopes and injection', () => {
 
     await using ctx = await Bunavel.createApplicationContext(Root, { logger: false });
     const found = ctx.get(DiscoveryService).getProviders({ metadataKey: Marked.KEY });
+
     expect(found.map((w) => [w.name, w.scope, w.instance])).toEqual([
       ['PerRequest', 'request', undefined],
       ['Bubbled', 'request', undefined],
@@ -48,6 +49,7 @@ describe('DiscoveryService: scopes and injection', () => {
 
   test('is injectable in providers and factories, and one per app', async () => {
     const VIA_FACTORY = new InjectionToken<DiscoveryService>('viaFactory');
+
     class Explorer {
       readonly discovery = inject(DiscoveryService);
     }
@@ -65,6 +67,7 @@ describe('DiscoveryService: scopes and injection', () => {
 
     await using ctx = await Bunavel.createApplicationContext(Root, { logger: false });
     const discovery = ctx.get(DiscoveryService);
+
     expect(ctx.get(Explorer).discovery).toBe(discovery);
     expect(ctx.get(VIA_FACTORY)).toBe(discovery);
     await using other = await Bunavel.createApplicationContext(Root, { logger: false });
@@ -83,6 +86,7 @@ describe('DiscoveryService: scopes and injection', () => {
           Command,
         )) {
           const instance = wrapper.instance as Record<string | symbol, () => unknown>;
+
           this.table.set(metadata, () => instance[methodName]!.call(instance));
         }
       }
@@ -114,6 +118,7 @@ describe('DiscoveryService: scopes and injection', () => {
       .compile();
     // The override's class is what discovery reads.
     const discovery = moduleRef.get(DiscoveryService);
+
     expect(discovery.getProviders({ metadataKey: Marked.KEY })).toEqual([]);
     expect(discovery.getProviders({ include: [Root] }).map((w) => w.metatype)).toEqual([Fake]);
     await moduleRef.close();
@@ -125,6 +130,7 @@ describe('DiscoveryService: scopes and injection', () => {
         @Job({ every: 1 })
         static run() {}
       }
+
       return Bad;
     }).toThrow(/static method run/);
     expect(() => {
@@ -133,6 +139,7 @@ describe('DiscoveryService: scopes and injection', () => {
         // oxlint-disable-next-line no-unused-private-class-members -- only decorated, never called
         #run() {}
       }
+
       return Bad;
     }).toThrow(/private method #run/);
   });
@@ -142,6 +149,7 @@ describe('DiscoveryService: values, module classes and enhancers', () => {
   test('primitive values are never collapsed: two providers worth 3000 are two', async () => {
     const PORT = new InjectionToken<number>('PORT');
     const TIMEOUT = new InjectionToken<number>('TIMEOUT');
+
     @Module({
       providers: [
         { provide: PORT, useValue: 3000 },
@@ -177,10 +185,12 @@ describe('DiscoveryService: values, module classes and enhancers', () => {
     @Module({ controllers: [C] })
     class Root {}
     const app = await Test.createTestingModule(Root).compile();
+
     await app.init();
     const discovery = app.get(DiscoveryService);
     const names = (opts: object) =>
       discovery.getProviders({ metadataKey: Marked.KEY, ...opts }).map((w) => w.name);
+
     expect(names({})).toEqual([]);
     expect(names({ includeModuleClasses: true })).toEqual(['Root']);
     expect(names({ includeEnhancers: true })).toEqual(['Guard']);
@@ -189,6 +199,7 @@ describe('DiscoveryService: values, module classes and enhancers', () => {
 
   test('the schedule module still runs jobs on module classes and guards', async () => {
     const ticks: string[] = [];
+
     class Guard implements CanActivate {
       @Interval(10)
       tick() {
@@ -214,6 +225,7 @@ describe('DiscoveryService: values, module classes and enhancers', () => {
       }
     }
     const app = await Test.createTestingModule(Root).compile();
+
     await request(app).get('/g').expect(200);
     await Bun.sleep(40);
     await app.close();

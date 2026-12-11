@@ -9,6 +9,7 @@ import { mock } from 'bun:test';
 import type { MqttTransportOptions } from '../../packages/microservices/src/interfaces/mqtt-options.interface';
 
 const version = Number(process.env.MQTT_PROTOCOL_VERSION);
+
 if (version !== 4 && version !== 5) throw new Error('MQTT_PROTOCOL_VERSION must be 4 or 5');
 
 mock.module('../../packages/microservices/src/transports/mqtt/mqtt-protocol', () => ({

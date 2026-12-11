@@ -12,6 +12,7 @@ import { hasProtocolError } from '../../packages/microservices/src/transports/ka
 import { captureLogs } from './microservices-helpers';
 
 export const KAFKA_BROKERS = process.env.TEST_KAFKA_BROKERS;
+
 if (process.env.TEST_REQUIRE_SERVICES && !KAFKA_BROKERS)
   throw new Error('TEST_KAFKA_BROKERS is required when TEST_REQUIRE_SERVICES is set');
 
@@ -43,13 +44,16 @@ const created = new Set<string>();
 
 async function getAdmin(): Promise<AdminLike> {
   if (admin) return admin;
+
   const { Admin } = (await import('@platformatic/kafka')) as unknown as {
     Admin: new (o: object) => AdminLike;
   };
+
   admin = new Admin({
     clientId: `${runId}-admin`,
     bootstrapBrokers: brokers(),
   });
+
   return admin;
 }
 
@@ -57,36 +61,49 @@ async function getAdmin(): Promise<AdminLike> {
 export async function createTopics(names: string[], partitions = 1, replies = true): Promise<void> {
   const all = names.flatMap((n) => (replies ? [n, `${n}.reply`] : [n]));
   const fresh = all.filter((n) => !created.has(n));
+
   if (fresh.length === 0) return;
+
   const a = await getAdmin();
+
   // A retried request may find the topics its first attempt created.
   await a.createTopics({ topics: fresh, partitions, replicas: 1 }).catch((error: unknown) => {
     if (!hasProtocolError(error, 'TOPIC_ALREADY_EXISTS')) throw error;
   });
+
   for (const n of fresh) created.add(n);
+
   // Wait until every partition has a leader: clients that look the topics up at once (kafkajs
   // fails on an unknown partition) see them.
   const end = Date.now() + 15000;
+
   for (;;) {
     const ready = await a
       .metadata({ topics: fresh, forceUpdate: true, autocreateTopics: false })
       .then((m) =>
         fresh.every((n) => {
           const parts = m.topics.get(n)?.partitions ?? [];
+
           return parts.length === partitions && parts.every((p) => p && p.leader >= 0);
         }),
       )
       .catch(() => false);
+
     if (ready || Date.now() > end) break;
+
     await Bun.sleep(100);
   }
 }
 
 export async function dropTopics(): Promise<void> {
   if (!admin) return;
+
   const names = [...created];
+
   created.clear();
+
   if (names.length) await admin.deleteTopics({ topics: names }).catch(() => {});
+
   await admin.close().catch(() => {});
   admin = undefined;
 }
@@ -95,6 +112,7 @@ const opened: Array<{ close(): Promise<void> }> = [];
 
 export function track<T extends { close(): Promise<void> }>(item: T): T {
   opened.push(item);
+
   return item;
 }
 
@@ -117,9 +135,11 @@ export async function startKafka(
     drainTimeout,
   });
   const logs = captureLogs();
+
   app.logger = logs.logger;
   track(app);
   await app.listen();
+
   return { app, logs };
 }
 
@@ -184,6 +204,7 @@ export async function rawProducer() {
       autocreateTopics: true,
     }),
   );
+
   return {
     /** Sends JSON values in one batch, each to its partition. */
     batch(topicName: string, records: Array<{ value: unknown; partition: number }>) {
@@ -203,8 +224,10 @@ export async function rawProducer() {
       extra: { key?: string; partition?: number } = {},
     ) {
       const map = new Map<Buffer, Buffer>();
+
       for (const [k, v] of Object.entries(headers))
         map.set(Buffer.from(k), Buffer.isBuffer(v) ? v : Buffer.from(v));
+
       return producer.send({
         messages: [
           {
@@ -244,10 +267,13 @@ export async function rawReader(topicName: string) {
     mode: 'earliest',
     autocommit: true,
   });
+
   track({ close: () => stream.close() });
   stream.on('data', (m) => {
     const headers: Record<string, string> = {};
+
     for (const [k, v] of m.headers) headers[k.toString()] = v.toString();
+
     records.push({
       value: m.value?.toString() ?? null,
       headers,
@@ -255,6 +281,7 @@ export async function rawReader(topicName: string) {
       offset: m.offset,
     });
   });
+
   return records;
 }
 
@@ -281,6 +308,7 @@ export function eventModule(
   }
   @Module({ controllers: [Events] })
   class EventsModule {}
+
   return EventsModule;
 }
 

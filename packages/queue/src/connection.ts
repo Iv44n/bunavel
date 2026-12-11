@@ -37,12 +37,15 @@ export function openConnection(
   component: QueueComponent,
 ): OpenedConnection {
   const { url = defaultUrl(), ioredis, ...bunOptions } = options;
+
   if (client === 'bun') {
     // Extra keys (e.g. a stray idleTimeout from JS) are dropped by Bun; idleTimeout is forced off.
     const raw = new RedisClient(url, { ...bunOptions, idleTimeout: 0 });
     const adapter = createBunRedisClient(raw, { lazyConnect: component === 'events' });
+
     return { client, connection: adapter, close: () => adapter.disconnect() };
   }
+
   const tls = bunOptions.tls;
   const redisOptions: IORedisOptions = {
     ...(bunOptions.connectionTimeout !== undefined
@@ -54,10 +57,14 @@ export function openConnection(
     ...(component === 'worker' || component === 'events' ? { maxRetriesPerRequest: null } : {}),
     ...ioredis,
   };
+
   if (component === 'events') return { client, connection: { url, ...redisOptions }, close() {} };
+
   const redis = new IORedis(url, redisOptions);
+
   // BullMQ reports connection errors through the component's 'error' event; without a listener
   // of its own, ioredis would also print "Unhandled error event" (e.g. after close).
   redis.on('error', () => {});
+
   return { client, connection: redis, close: () => redis.disconnect() };
 }

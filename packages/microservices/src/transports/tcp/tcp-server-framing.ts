@@ -41,10 +41,12 @@ export class ServerFraming {
 
   push(chunk: Uint8Array): void {
     if (chunk.length === 0 || this.refused) return;
+
     if (!this.nest && !this.native) {
       if (chunk[0] === PREAMBLE[0]) this.native = new NativeFrameDecoder(this.maxLength);
       else this.nest = new FrameDecoder(this.maxLength);
     }
+
     if (this.nest) this.nest.push(chunk);
     else this.native!.push(chunk);
   }
@@ -52,10 +54,14 @@ export class ServerFraming {
   /** Hands each whole message to `onMessage` (see FrameDecoder.read). Throws FrameError. */
   read(onMessage: (message: unknown) => boolean | void): void {
     if (this.refused) return;
+
     if (this.nest) return this.nest.read(onMessage);
+
     this.native?.read((kind, bytes, start, end) => {
       if (!this.greeted) return this.greet(kind, bytes.subarray(start, end));
+
       if (!takes('server', kind)) throw new FrameError(`Unexpected frame kind ${kind}`);
+
       return onMessage(decodePayload(this.wire.codec, bytes, start, end));
     });
   }
@@ -66,21 +72,28 @@ export class ServerFraming {
    */
   write(packet: WritePacket, more: boolean): boolean {
     if (!this.native) return this.writer.writeFrame(serializeReply(packet, jsonCodec), more);
+
     const payload = serializeReply(packet, this.wire.codec);
+
     return this.writer.write(encodeNativeFrame(replyKind(packet), payload), more);
   }
 
   private greet(kind: number, payload: Uint8Array): boolean {
     const hello = readHello(kind, payload);
     const reason = refuseHello(hello, this.wire.codec);
+
     this.greeted = true;
+
     if (reason === undefined) {
       this.writer.write(opening({ codec: this.wire.codec.contentType }));
+
       return true;
     }
+
     this.refused = true;
     this.writer.write(opening({ error: reason }));
     this.onRefused(reason);
+
     return false;
   }
 }

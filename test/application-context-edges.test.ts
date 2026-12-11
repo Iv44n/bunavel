@@ -21,12 +21,14 @@ async function run(mode: string) {
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
   ]);
+
   return { code, stdout, stderr };
 }
 
 describe('failed boots', () => {
   test('only instances whose onModuleInit completed are torn down', async () => {
     const log: string[] = [];
+
     @Injectable()
     class Ready {
       onModuleInit() {}
@@ -79,6 +81,7 @@ describe('failed boots', () => {
 
   test('a failure in onApplicationBootstrap skips beforeShutdown (no pre-stop delay)', async () => {
     const log: string[] = [];
+
     @Injectable()
     class Delays {
       async beforeShutdown() {
@@ -95,6 +98,7 @@ describe('failed boots', () => {
     @Module({ providers: [Delays] })
     class M {}
     const started = Date.now();
+
     await expect(Bunavel.createApplicationContext(M, { logger: false })).rejects.toThrow(
       'bootstrap failed',
     );
@@ -104,6 +108,7 @@ describe('failed boots', () => {
 
   test('abortOnError with logger: false still writes the error to stderr', async () => {
     const { code, stderr } = await run('abort-silent');
+
     expect(code).toBe(1);
     expect(stderr).toContain('application context failed to start');
     expect(stderr).toContain('boot failed');
@@ -111,6 +116,7 @@ describe('failed boots', () => {
 
   test('abortOnError exits 1 even when a shutdown hook never settles', async () => {
     const { code, stderr, stdout } = await run('hang');
+
     expect(code).toBe(1);
     expect(stderr).toContain('boot failed');
     expect(stderr).toContain('giving up on it');
@@ -139,6 +145,7 @@ describe('ambiguity', () => {
   test('a token held by several modules, visible from none, must be selected', async () => {
     const a = Feature.for('a');
     const b = Feature.for('b');
+
     @Module({ imports: [a, b] })
     class Root {}
     await using ctx = await Bunavel.createApplicationContext(Root);
@@ -170,6 +177,7 @@ describe('resolve() scopes', () => {
   test('scopes are kept only when ending them has work to do', async () => {
     WithHook.ended = 0;
     const ctx = await Bunavel.createApplicationContext(Root);
+
     expect(ctx.resolve(Single)).toBe(ctx.get(Single));
     ctx.resolve(NoHook);
     expect(() => ctx.resolve(new InjectionToken('MISSING'))).toThrow();
@@ -187,6 +195,7 @@ describe('resolve() scopes', () => {
     WithHook.ended = 0;
     const seen: unknown[] = [];
     let ctx!: StandaloneApplicationContext;
+
     @Injectable()
     class Drainer {
       beforeApplicationShutdown() {
@@ -210,6 +219,7 @@ describe('resolve() scopes', () => {
 
   test('after close() ended its scopes, only a scope of its own is refused', async () => {
     const ctx = await Bunavel.createApplicationContext(Root);
+
     await ctx.close();
     expect(ctx.resolve(Single)).toBeInstanceOf(Single);
     expect(ctx.resolve(NoHook, new RequestScope())).toBeInstanceOf(NoHook);

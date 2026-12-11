@@ -93,5 +93,6 @@ ReactDOM.createRoot(document.getElementById('graphiql')).render(
 </body>
 </html>
 `;
+
   return { html, csp };
 }

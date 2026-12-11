@@ -27,10 +27,15 @@ export class CallAbort {
   /** Whether the call was aborted (by its base signal, its parent, or otherwise). Allocates nothing. */
   get aborted(): boolean {
     if (this._aborted) return true;
+
     const base = this.base;
+
     if (base?.aborted) return this.follow(base.reason);
+
     const parent = this.parent;
+
     if (parent?.aborted) return this.follow(parent.reason);
+
     return false;
   }
 
@@ -38,6 +43,7 @@ export class CallAbort {
     this._aborted = true;
     this._reason = reason;
     this.controller?.abort(reason);
+
     return true;
   }
 
@@ -53,10 +59,14 @@ export class CallAbort {
    */
   get signal(): AbortSignal {
     if (this._signal) return this._signal;
+
     const controller = (this.controller = new AbortController());
+
     if (this.aborted) controller.abort(this._reason);
+
     // An attempt's signal follows its parent's (built now, as this one is read).
     const base = this.base ?? this.parent?.signal;
+
     return (this._signal =
       base && !controller.signal.aborted
         ? AbortSignal.any([base, controller.signal])
@@ -67,6 +77,7 @@ export class CallAbort {
   abort(reason: unknown): void {
     // Through the getter: a base signal that aborted first keeps its reason.
     if (this.aborted) return;
+
     this._aborted = true;
     this._reason = reason;
     this.controller?.abort(reason);
@@ -84,6 +95,7 @@ export class CallAbort {
   /** Whether `error` is the reason the call, or one of its attempts, was aborted with. */
   isAbortReason(error: unknown): boolean {
     if (this.aborted && error === this._reason) return true;
+
     return this.attemptReasons !== undefined && this.attemptReasons.includes(error);
   }
 
@@ -93,12 +105,16 @@ export class CallAbort {
   /** Keeps the call open until `work` (left running by an abort) settles. */
   hold(work: PromiseLike<unknown>): void {
     if (++this.holding === 1) this.onHold?.();
+
     const release = () => {
       if (--this.holding > 0) return;
+
       const idle = this.idle;
+
       this.idle = undefined;
       idle?.resolve();
     };
+
     Promise.resolve(work).then(release, release);
   }
 
@@ -108,11 +124,14 @@ export class CallAbort {
    */
   settled(): Promise<void> | undefined {
     if (this.holding === 0) return undefined;
+
     if (!this.idle) {
       let resolve!: () => void;
       const promise = new Promise<void>((r) => (resolve = r));
+
       this.idle = { promise, resolve };
     }
+
     return this.idle.promise;
   }
 }
@@ -136,9 +155,12 @@ export function heldWorkCap(timeout: number): number {
  */
 export function waitHeld(call: CallAbort | undefined, ms: number): Promise<boolean> | undefined {
   const held = call?.settled();
+
   if (!held) return undefined;
+
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(true), heldWorkCap(ms));
+
     timer.unref();
     void held.then(() => {
       clearTimeout(timer);

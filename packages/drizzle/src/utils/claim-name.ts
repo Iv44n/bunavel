@@ -10,12 +10,17 @@ const claimed = new WeakMap<object, Set<string>>();
  */
 export function claimName(ref: ModuleRef | null, name: string): true {
   if (!ref) return true;
+
   let names = claimed.get(ref.container);
+
   if (!names) claimed.set(ref.container, (names = new Set()));
+
   if (names.has(name))
     throw new Error(
       `DrizzleModule: the database name "${name}" is registered twice; give each database its own name`,
     );
+
   names.add(name);
+
   return true;
 }

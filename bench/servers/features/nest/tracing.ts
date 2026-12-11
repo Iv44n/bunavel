@@ -7,8 +7,10 @@ if (GROUP === 'tracing' || GROUP === 'all') {
   if (typeof Bun === 'undefined') {
     // ESM modules (Nest 12 is ESM) are only patched through import-in-the-middle's loader hook.
     const { register } = await import('node:module');
+
     register('@opentelemetry/instrumentation/hook.mjs', import.meta.url);
   }
+
   const { NodeSDK } = await import('@opentelemetry/sdk-node');
   const { BatchSpanProcessor } = await import('@opentelemetry/sdk-trace-base');
   const { HttpInstrumentation } = await import('@opentelemetry/instrumentation-http');
@@ -26,5 +28,6 @@ if (GROUP === 'tracing' || GROUP === 'all') {
     ],
     metricReaders: [],
   });
+
   sdk.start();
 }

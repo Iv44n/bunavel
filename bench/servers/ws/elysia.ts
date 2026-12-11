@@ -3,6 +3,7 @@
 import { Elysia } from 'elysia';
 
 const PORT = Number(process.env.PORT ?? 4000);
+
 type Message = { event?: string; data?: unknown };
 
 new Elysia()
@@ -10,6 +11,7 @@ new Elysia()
   .ws('/ws', {
     message(ws, message) {
       const msg = message as Message;
+
       if (msg.event === 'echo') ws.send({ event: 'echo', data: msg.data });
     },
   })

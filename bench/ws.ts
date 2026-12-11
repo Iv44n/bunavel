@@ -59,15 +59,19 @@ async function check(server: string, protocol: Protocol) {
       reconnection: false,
     });
     let ack: unknown;
+
     try {
       ack = await socket.timeout(2000).emitWithAck('echo', { id: 42, text: 'hello' });
     } finally {
       socket.disconnect();
     }
+
     if (JSON.stringify(ack) !== JSON.stringify({ id: 42, text: 'hello' }))
       throw new Error(`${server}: ack was ${JSON.stringify(ack)}`);
+
     return;
   }
+
   const ws = new WebSocket(urlOf(protocol));
   let timer: Timer | undefined;
   const reply = await new Promise<string>((resolve, reject) => {
@@ -79,6 +83,7 @@ async function check(server: string, protocol: Protocol) {
     clearTimeout(timer);
     ws.close();
   });
+
   if (reply !== MESSAGE) throw new Error(`${server}: reply was ${reply}, expected ${MESSAGE}`);
 }
 
@@ -111,18 +116,24 @@ async function measure(
     },
     (warmup + seconds) * 1000 + 15_000,
   );
+
   type Result = { ok: number; bad: number; stalled: number; sample: number[] };
   const results = await Promise.all(
     children.map(async (p) => {
       const text = await new Response(p.stdout).text();
+
       if (!text.trim()) throw new Error(`a ws client gave no result (exit ${await p.exited})`);
+
       return JSON.parse(text) as Result;
     }),
   ).finally(() => clearTimeout(limit));
   const stalled = results.reduce((a, r) => a + r.stalled, 0);
+
   if (stalled > 0) throw new Error(`${stalled} connections got no reply by the deadline`);
+
   const lat = results.flatMap((r) => r.sample).sort((a, b) => a - b);
   const pct = (p: number) => lat[Math.min(lat.length - 1, Math.floor(lat.length * p))] ?? 0;
+
   return {
     rps: results.reduce((a, r) => a + r.ok, 0) / seconds,
     p50: pct(0.5),
@@ -146,36 +157,46 @@ type Row = {
 const only = process.argv[2]?.split(',');
 const rows: Row[] = [];
 const failed: Array<{ run: number; server: string; error: string }> = [];
+
 console.log(`WebSocket echo · ${SECONDS}s per row after 1 s warm-up · ${RUNS} run(s)\n`);
 const lineup = Object.entries(servers).filter(
   ([name]) => !only || only.some((o) => name.startsWith(o)),
 );
+
 requireLineup(lineup, only);
+
 // Pass k starts at the k-th server, so a drift of the machine during a pass doesn't always
 // land on the same servers.
 for (let pass = 1; pass <= RUNS; pass++) {
   if (RUNS > 1) console.log(`--- run ${pass} of ${RUNS}`);
+
   for (const [name, cfg] of rotate(lineup, pass - 1)) {
     await waitIdle(name);
+
     try {
       await assertPortFree(`http://127.0.0.1:${PORT}/health`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+
       console.error(`${name}: FAILED: ${message}`);
       failed.push({ run: pass, server: name, error: message });
       continue;
     }
+
     const proc = Bun.spawn(cfg.cmd, {
       cwd: cfg.cwd,
       env: { ...process.env, ...cfg.env, PORT: String(PORT), NODE_ENV: 'production' },
       stdout: 'ignore',
       stderr: 'inherit',
     });
+
     try {
       await waitUp(`http://127.0.0.1:${PORT}/health`);
       await check(name, cfg.protocol);
+
       for (const s of scenarios) {
         const r = await awake(() => measure(cfg.protocol, s.procs, s.conns, SECONDS, 1));
+
         assertAlive(proc, name);
         rows.push({ server: name, scenario: s.name, ...r });
         console.log(
@@ -184,6 +205,7 @@ for (let pass = 1; pass <= RUNS; pass++) {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+
       console.error(`${name}: FAILED: ${message}`);
       failed.push({ run: pass, server: name, error: message });
     } finally {
@@ -194,14 +216,17 @@ for (let pass = 1; pass <= RUNS; pass++) {
 }
 
 const out = aggregate(rows);
+
 reportNoisy(out);
 const file = resultsFile(process.env.RESULTS ?? `${DIR}/results-ws.json`, {
   filtered: only !== undefined,
   rows: out.length,
   failed: failed.length,
 });
+
 if (file.endsWith('.partial.json'))
   console.error(`results in ${file} (filtered, empty or failed run)`);
+
 await Bun.write(
   file,
   JSON.stringify(

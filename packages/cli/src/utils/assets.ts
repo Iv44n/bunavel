@@ -12,29 +12,40 @@ import { CliError } from './logger';
  */
 export async function copyAssets(root: string, patterns: string[], outdir: string) {
   const files = new Set<string>();
+
   for (const pattern of patterns) {
     const path = join(root, pattern);
+
     if (!/[*?[{]/.test(pattern)) {
       if (!existsSync(path)) throw new CliError(`build.assets: ${pattern} not found in ${root}.`);
+
       if (!statSync(path).isDirectory()) {
         files.add(pattern);
         continue;
       }
     }
+
     const glob = /[*?[{]/.test(pattern) ? pattern : `${pattern.replace(/\/$/, '')}/**/*`;
+
     for (const file of new Bun.Glob(glob).scanSync({ cwd: root, dot: true })) {
       // Never the output itself (a `**` would copy dist into dist, again on every build) or
       // installed packages.
       const abs = resolve(root, file);
+
       if (abs === outdir || abs.startsWith(outdir + sep)) continue;
+
       if (file.split(/[\\/]/).includes('node_modules')) continue;
+
       files.add(file);
     }
   }
+
   for (const file of files) {
     const to = join(outdir, file);
+
     await mkdir(dirname(to), { recursive: true });
     await copyFile(join(root, file), to);
   }
+
   return [...files];
 }

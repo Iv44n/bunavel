@@ -12,6 +12,7 @@ export class ConfigModule {
       provide: cls,
       useFactory: () => loadConfig(cls, env, options.formatIssue),
     }));
+
     return {
       module: ConfigModule,
       global: options.global ?? true,

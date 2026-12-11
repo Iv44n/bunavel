@@ -27,11 +27,15 @@ const TABLES = ['instances', 'journal', 'signals', 'waits', 'schedules', 'rate_l
 
 afterEach(async () => {
   await closeWorkflowApps();
+
   while (clients.length) await clients.pop()!.close();
+
   for (const { url, prefix } of dropped.splice(0)) {
     const admin = new SQL(url);
+
     for (const t of [...TABLES, 'migrations'])
       await admin.unsafe(`drop table if exists ${prefix}${t}`);
+
     await admin.close();
   }
 });
@@ -57,8 +61,10 @@ for (const [label, url] of BACKENDS)
   describe.skipIf(!url)(`workflow claims across priorities on ${label}`, () => {
     const boot = async () => {
       const prefix = `wfc${run}_${++seq}_`;
+
       dropped.push({ url: url!, prefix });
       const sql = new SQL({ url: url!, max: 8 });
+
       clients.push(sql);
       const t = await bootWorkflows([Prio, Limited], { store: { sql, tablePrefix: prefix } });
       const store = t.app.get(SqlWorkflowStore);
@@ -73,6 +79,7 @@ for (const [label, url] of BACKENDS)
               : { name, versions: [1], concurrency: { limit: 2 } },
           ],
         });
+
       /** Rows straight into the table: `[id, name, priority, available_at]`. */
       const insert = async (rows: Array<[string, string, number | null, number]>) => {
         const all = rows.map(([id, name, priority, available_at]) => ({
@@ -87,9 +94,11 @@ for (const [label, url] of BACKENDS)
           created_at: 1,
           updated_at: 1,
         }));
+
         for (let i = 0; i < all.length; i += 500)
           await sql`insert into ${sql(`${prefix}instances`)} ${sql(all.slice(i, i + 500))}`;
       };
+
       return { ...t, sql, prefix, store, claim, insert };
     };
 
@@ -97,6 +106,7 @@ for (const [label, url] of BACKENDS)
       const { client, clock, claim, insert } = await boot();
       // Sleeping instances, each of its own priority, of this workflow and of another.
       const later = clock.now() + 86_400_000;
+
       await insert(
         Array.from({ length: 600 }, (_, i) => [`s${i}`, i % 2 ? 'prio' : 'other', 10 + i, later]),
       );
@@ -104,9 +114,12 @@ for (const [label, url] of BACKENDS)
       const b = await client.start(Prio, undefined, { priority: 1 });
       const c = await client.start(Prio, undefined);
       const order: string[] = [];
+
       for (let i = 0; i < 3; i++) order.push(...(await claim('prio', 1)).map((r) => r.id));
+
       expect(order).toEqual([c.id, b.id, a.id]);
       const started = performance.now();
+
       expect(await claim('prio', 10)).toEqual([]);
       expect(await claim('prio-limited', 10)).toEqual([]);
       // Sleeping rows aren't stepped through one priority at a time.
@@ -114,7 +127,9 @@ for (const [label, url] of BACKENDS)
 
       for (const p of [5, 5, 2, 2, undefined])
         await client.start(Limited, undefined, { priority: p });
+
       const got = await claim('prio-limited', 10);
+
       expect(got.map((r) => r.priority ?? 0).sort()).toEqual([0, 2]);
     });
 
@@ -123,6 +138,7 @@ for (const [label, url] of BACKENDS)
       async () => {
         const { clock, claim, insert } = await boot();
         const now = clock.now();
+
         // One due instance at each of 40 priorities, and a sleeping one between them.
         await insert([
           ...Array.from({ length: 40 }, (_, i): [string, string, number, number] => [
@@ -135,6 +151,7 @@ for (const [label, url] of BACKENDS)
         ]);
         const ids = (n: number, from = 0) =>
           Array.from({ length: n }, (_, i) => `p${String(from + i).padStart(2, '0')}`);
+
         expect((await claim('prio', 30)).map((r) => r.id).sort()).toEqual(ids(30));
         expect((await claim('prio', 30)).map((r) => r.id).sort()).toEqual(ids(10, 30));
       },
@@ -145,12 +162,15 @@ for (const [label, url] of BACKENDS)
       async () => {
         const { client, store, claim, sql, prefix } = await boot();
         const unset = await client.start(Prio, undefined);
+
         await client.start(Prio, undefined, { priority: 4 });
         // The unset priority's update commits; the step to the next priority fails.
         const statement = store.statement.bind(store);
         let calls = 0;
+
         store.statement = ((fn: never) => {
           if (++calls === 2) return Promise.reject(new Error('injected'));
+
           return statement(fn);
         }) as typeof store.statement;
         await expect(claim('prio', 10)).rejects.toThrow('injected');
@@ -158,6 +178,7 @@ for (const [label, url] of BACKENDS)
         const [row] = await sql.unsafe(
           `select locked_by, locked_until from ${prefix}instances where id = '${unset.id}'`,
         );
+
         expect(row).toEqual({ locked_by: null, locked_until: null });
         expect((await claim('prio', 10)).length).toBe(2);
       },

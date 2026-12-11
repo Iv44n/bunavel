@@ -17,15 +17,18 @@ import { SubscribeMessage, WebSocketGateway, WsContext, type WsCtx } from 'bunav
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
 
 let seen: string[] = [];
+
 /** Records where it ran: 'http' on the upgrade, 'ws' on a message. */
 class Where implements CanActivate {
   canActivate(ctx: unknown) {
     seen.push(ctx instanceof WsContext ? 'ws' : 'http');
+
     return true;
   }
 }
@@ -34,8 +37,10 @@ async function boot(gateway: Class, setup?: (app: Application) => void, imports:
   @Module({ imports, providers: [gateway] })
   class M {}
   const app = await Bunavel.create(M);
+
   setup?.(app);
   apps.push(app);
+
   return (await listenLocal(app)).url;
 }
 
@@ -48,15 +53,18 @@ function gatewayWith(classGuards?: 'upgrade' | 'messages' | 'both', inheritAppCo
       return ctx.data;
     }
   }
+
   return G;
 }
 
 async function twoMessages(url: URL): Promise<string[]> {
   seen = [];
   const ws = await connectWs(new URL('/g', url));
+
   expect(await ws.request('echo', 1)).toBe(1);
   expect(await ws.request('echo', 2)).toBe(2);
   await ws.close();
+
   return seen;
 }
 
@@ -83,9 +91,12 @@ describe('classGuards', () => {
           return ctx.data;
         }
       }
+
       return G;
     };
+
     const global = (app: Application) => app.useGlobalGuards(Where);
+
     expect(await twoMessages(await boot(bare(), global))).toEqual(['http']);
     expect(await twoMessages(await boot(bare('messages'), global))).toEqual(['http', 'ws', 'ws']);
   });
@@ -107,7 +118,9 @@ describe('ThrottlerGuard on gateways', () => {
       [throttler as unknown as Class],
     );
     const ws = await connectWs(new URL('/g', url));
+
     for (let i = 0; i < 5; i++) expect(await ws.request('echo', i)).toBe(i);
+
     await ws.close();
   });
 
@@ -128,9 +141,11 @@ describe('ThrottlerGuard on gateways', () => {
     }
     const url = await boot(G, undefined, [throttler as unknown as Class]);
     const ws = await connectWs(new URL('/g', url));
+
     expect(await ws.request('limited')).toBe('ok');
     expect(await ws.request('limited')).toBe('ok');
     const refused = await ws.request('limited').catch((e: unknown) => e);
+
     expect(refused).toBeInstanceOf(WsTestError);
     expect((refused as WsTestError).payload).toMatchObject({ message: 'Too Many Requests' });
     // Another event has its own count.
@@ -140,6 +155,7 @@ describe('ThrottlerGuard on gateways', () => {
 
   test("an event's count belongs to its gateway: the same event on two gateways counts apart", async () => {
     const one = ThrottlerModule.forRoot([{ name: 'default', ttl: seconds(10), limit: 1 }]);
+
     const make = (path: string) => {
       @WebSocketGateway(path, { origin: '*' })
       class G {
@@ -149,17 +165,22 @@ describe('ThrottlerGuard on gateways', () => {
           return path;
         }
       }
+
       return G;
     };
+
     const A = make('/a');
     const B = make('/b');
+
     @Module({ imports: [one as unknown as Class], providers: [A, B] })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     const url = (await listenLocal(app)).url;
     const a = await connectWs(new URL('/a', url));
     const b = await connectWs(new URL('/b', url));
+
     expect(await a.request('x')).toBe('/a');
     expect(await b.request('x')).toBe('/b');
     await a.close();

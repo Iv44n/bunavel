@@ -6,6 +6,7 @@ export function formatIssues(issues: ReadonlyArray<StandardSchemaV1.Issue>): str
       const path = (issue.path ?? [])
         .map((p) => String(typeof p === 'object' ? p.key : p))
         .join('.');
+
       return path ? `${path}: ${issue.message}` : issue.message;
     })
     .join('; ');

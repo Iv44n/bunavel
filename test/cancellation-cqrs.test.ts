@@ -21,6 +21,7 @@ import {
 } from 'bunavel/cqrs';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -55,6 +56,7 @@ class Commands {
   async twoCommands() {
     await this.bus.execute(new Write('slow')); // in flight when the abort lands: completes
     await this.bus.execute(new Write('next')); // dispatched after it: refused
+
     return 'done';
   }
 }
@@ -63,8 +65,10 @@ test('CommandBus.execute() refuses a command once the call was aborted', async (
   @Module({ imports: [CqrsModule.forRoot()], controllers: [Commands], providers: [WriteHandler] })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   const errors: unknown[] = [];
+
   app.onUnhandledError = (error) => errors.push(error);
   expect((await app.handle('/cmd')).status).toBe(503);
   await Bun.sleep(60);

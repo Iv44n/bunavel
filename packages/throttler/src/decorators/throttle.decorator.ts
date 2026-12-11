@@ -14,10 +14,14 @@ import { many } from '../utils/many.util';
  */
 export function Throttle(overrides: Record<string, ThrottleOverride>): Decorator {
   const names = Object.keys(overrides);
+
   if (names.length === 0) throw new Error('@Throttle() needs at least one named limit');
+
   for (const [name, o] of Object.entries(overrides)) {
     if (o.ttl !== undefined) checkTtl(o.ttl, `@Throttle({ ${name} })`);
+
     if (typeof o.limit === 'number') checkLimit(o.limit, `@Throttle({ ${name} })`);
   }
+
   return many(names.map((name): [unknown, unknown] => [throttleKey(name), overrides[name]]));
 }

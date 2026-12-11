@@ -8,9 +8,12 @@ export const DEFAULT_DATA_SOURCE = 'default';
 
 function tokenCache<T>(label: string): (name?: string) => InjectionToken<T> {
   const tokens = new Map<string, InjectionToken<T>>();
+
   return (name = DEFAULT_DATA_SOURCE) => {
     let t = tokens.get(name);
+
     if (!t) tokens.set(name, (t = new InjectionToken<T>(`${label}(${name})`)));
+
     return t;
   };
 }
@@ -52,12 +55,16 @@ export function getRepositoryToken<E extends ObjectLiteral>(
 ): InjectionToken<Repository<E>> {
   const name = dataSource ?? DEFAULT_DATA_SOURCE;
   let byName = repositoryTokens.get(entity);
+
   if (!byName) repositoryTokens.set(entity, (byName = new Map()));
+
   let token = byName.get(name);
+
   if (!token) {
     token = new InjectionToken(`Repository(${entityName(entity)}, ${name})`);
     byName.set(name, token);
   }
+
   return token as InjectionToken<Repository<E>>;
 }
 
@@ -69,7 +76,10 @@ export function getOptionsToken(name?: string): InjectionToken<unknown> {
 /** An entity's name for messages: a class's, an `EntitySchema`'s, or the string. */
 export function entityName(entity: unknown): string {
   if (typeof entity === 'string') return entity;
+
   if (typeof entity === 'function') return entity.name;
+
   const schema = (entity as { options?: { name?: string } }).options;
+
   return schema?.name ?? String(entity);
 }

@@ -52,6 +52,7 @@ export class OutboxRelay {
   /** True while the loop runs in this process (with `leader`: while this instance leads). */
   get active(): boolean {
     if (!this.loop || this.stopper?.signal.aborted) return false;
+
     return this.leadership ? this.leadership.leading : true;
   }
 
@@ -75,6 +76,7 @@ export class OutboxRelay {
    */
   async runOnce(): Promise<RelayRunResult> {
     await this.router.init((token) => this.resolve(token));
+
     return this.runner.run();
   }
 
@@ -92,21 +94,28 @@ export class OutboxRelay {
 
   private async begin(): Promise<void> {
     if (this.loop) return;
+
     await this.router.init((token) => this.resolve(token));
     const { relay } = this.options;
+
     // Everything that can fail comes before LISTEN, so a failed start leaves nothing open.
     if (relay.leader !== undefined) {
       const { Locks } = await loadLocks();
       const locks = this.resolve(Locks);
+
       if (!locks)
         throw new OutboxError(
           'OutboxModule: relay.leader needs LocksModule from @bunavel/locks to be registered',
         );
+
       this.leadership = new RelayLeadership(relay.leader, locks, this.logger);
     }
+
     if (this.store.dialect.supportsListen && relay.listen !== false)
       await this.wakeup.listen(this.store.sql, relay.channel); // logs and polls on failure
+
     const stopper = new AbortController();
+
     this.stopper = stopper;
     this.loop = this.leadership
       ? this.leadership.campaign(stopper.signal, (signal) => this.lead(signal))
@@ -121,10 +130,13 @@ export class OutboxRelay {
    */
   async stop(): Promise<void> {
     const stopper = this.stopper;
+
     if (!stopper) return;
+
     stopper.abort();
     await this.wakeup.unlisten();
     const { shutdownTimeout } = this.options.relay;
+
     if (this.loop && !(await settleWithin(this.loop, shutdownTimeout))) {
       this.logger.warn(
         `${this.runner.busy} outbox publish(es) still running after ${shutdownTimeout}ms; aborting them ` +
@@ -133,25 +145,34 @@ export class OutboxRelay {
       this.runner.abortInFlight(new OutboxError('the application is shutting down'));
       await settleWithin(this.loop, Math.min(1000, shutdownTimeout));
     }
+
     const sweeping = this.retention.pending;
+
     if (sweeping) await settleWithin(sweeping, shutdownTimeout);
+
     this.loop = undefined;
   }
 
   private async lead(signal: AbortSignal): Promise<void> {
     const { batchSize, pollInterval } = this.options.relay;
+
     while (!signal.aborted) {
       // Loop at once only after a full batch that made progress; a round that handed
       // everything back (claims slower than the start budget) waits like an idle one.
       let full = false;
+
       try {
         const round = await this.runner.run(signal);
+
         full = round.claimed >= batchSize && round.released < round.claimed;
       } catch (error) {
         this.logger.error('outbox relay round failed; retrying after the poll interval', error);
       }
+
       this.retention.maybeSweep();
+
       if (signal.aborted) break;
+
       if (!full) await this.wakeup.wait(pollInterval, signal);
     }
   }
@@ -160,7 +181,9 @@ export class OutboxRelay {
 
   async onApplicationBootstrap(): Promise<void> {
     if (!this.options.relay.enabled) return;
+
     if (this.shutdownSignal?.aborted) return;
+
     await this.start();
     // Stop claiming the moment close() starts; beforeApplicationShutdown does the waiting.
     this.shutdownSignal?.addEventListener('abort', () => this.stopper?.abort(), { once: true });
@@ -173,9 +196,12 @@ export class OutboxRelay {
   /** A provider from the app: the outbox module's view first, then any module. */
   private resolve<T>(token: Token<T>): T | undefined {
     const own = this.moduleRef.get(token, { optional: true });
+
     if (own !== undefined) return own;
+
     for (const mod of this.moduleRef.container.modules)
       if (mod.records.has(token)) return mod.get(token, { optional: true });
+
     return undefined;
   }
 }

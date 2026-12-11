@@ -33,6 +33,7 @@ describe('${className}', () => {
 });
 `,
     );
+
     return { register: [register(className, path, 'controllers')] };
   },
 };

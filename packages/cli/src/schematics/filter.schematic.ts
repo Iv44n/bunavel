@@ -8,6 +8,7 @@ export const filterSchematic: Schematic = {
   run(ctx) {
     const { kebab, pascal } = ctx.names;
     const className = `${pascal}Filter`;
+
     writeWithSpec(
       ctx,
       'filter',
@@ -23,6 +24,7 @@ export class ${className} implements ExceptionFilter<HttpException> {
 `,
       definedSpec(className, `${kebab}.filter`),
     );
+
     return {
       notes: [`Use it with @UseFilters(${className}), or app.useGlobalFilters(${className}).`],
     };

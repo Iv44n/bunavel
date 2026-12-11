@@ -72,11 +72,15 @@ export function lockDecorator<O extends LockDecoratorOptions>(
   options: O,
 ) {
   const name = kind === 'oneInstance' ? '@OnOneInstance' : '@WithoutOverlapping';
+
   if (typeof options !== 'object' || options === null)
     throw new TypeError(`${name}: options must be an object`);
+
   if (options.key !== undefined && (typeof options.key !== 'string' || options.key === ''))
     throw new TypeError(`${name}: key must be a non-empty string, got ${String(options.key)}`);
+
   const ttl = options.ttl === undefined ? undefined : toMs(options.ttl, `${name} ttl`);
+
   if (options.context !== undefined && typeof options.context !== 'boolean')
     throw new TypeError(`${name}: context must be a boolean, got ${String(options.context)}`);
 
@@ -90,7 +94,9 @@ export function lockDecorator<O extends LockDecoratorOptions>(
         `${name} can't be used on ${ctx.static ? 'static' : 'private'} method ${String(ctx.name)}: ` +
           'lock-decorated methods are public instance methods',
       );
+
     const defs = ownList<MethodDef>(ctx.metadata, LOCKED);
+
     if (!defs.some((d) => d.key === ctx.name && d.owner === ctx.metadata))
       defs.push({ key: ctx.name, owner: ctx.metadata });
 
@@ -104,14 +110,18 @@ export function lockDecorator<O extends LockDecoratorOptions>(
       oneInstance: undefined,
       withoutOverlapping: undefined,
     };
+
     if (plan[kind]) throw new TypeError(`${name} is applied twice to ${String(ctx.name)}`);
+
     if (options.key !== undefined) {
       if (plan.key !== undefined && plan.key !== options.key)
         throw new TypeError(
           `@OnOneInstance and @WithoutOverlapping on ${String(ctx.name)} share one key; got "${plan.key}" and "${options.key}"`,
         );
+
       plan.key = options.key;
     }
+
     if (options.context === true) {
       // The context goes in parameter `length - 1`. A default value or rest parameter
       // before it makes `length` 0, and there'd be no slot to fill.
@@ -120,14 +130,19 @@ export function lockDecorator<O extends LockDecoratorOptions>(
           `${name} on ${String(ctx.name)}: context: true needs \`lock?: LockContext\` as the last parameter, ` +
             'with no default values or rest parameters before it',
         );
+
       plan.context = true;
     }
+
     plan[kind] = { ttl };
+
     if (existing) return value;
 
     const original = value as unknown as (...args: unknown[]) => unknown;
+
     const wrapper = function (this: This, ...args: unknown[]): Promise<unknown> {
       const runner = typeof this === 'object' && this !== null ? bindings.get(this) : undefined;
+
       if (!runner) {
         return Promise.reject(
           new LocksError(
@@ -136,9 +151,12 @@ export function lockDecorator<O extends LockDecoratorOptions>(
           ),
         );
       }
+
       return runner.runDecorated(this as object, plan, original, args);
     };
+
     plans.set(wrapper, plan);
+
     return wrapper as unknown as Method<This, A, R>;
   };
 }

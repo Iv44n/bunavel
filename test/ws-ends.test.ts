@@ -27,6 +27,7 @@ import {
 import { listenLocal, LOOPBACK } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -35,12 +36,15 @@ async function boot(gateway: Class, providers: Class[] = []) {
   @Module({ providers: [gateway, ...providers] })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
+
   return { app };
 }
 
 async function serve(gateway: Class, providers: Class[] = []) {
   const { app } = await boot(gateway, providers);
+
   return (await listenLocal(app)).url;
 }
 
@@ -51,6 +55,7 @@ async function until(fn: () => boolean, ms = 2000): Promise<void> {
 
 test("a failing stream a filter answers ends: the filter's value, then the end marker", async () => {
   const recover = { catch: () => 'recovered' };
+
   @WebSocketGateway('/s', { origin: '*' })
   class G {
     @SubscribeMessage('s')
@@ -63,13 +68,16 @@ test("a failing stream a filter answers ends: the filter's value, then the end m
   const url = await serve(G);
   const ws = await connectWs(new URL('/s', url));
   const items: unknown[] = [];
+
   for await (const item of ws.stream('s')) items.push(item);
+
   expect(items).toEqual([1, 'recovered']);
   await ws.close();
 });
 
 test("an exception JSON can't encode is answered Internal server error, with the id", async () => {
   const errors = spyOn(console, 'error').mockImplementation(() => {});
+
   try {
     @WebSocketGateway('/x', { origin: '*' })
     class G {
@@ -81,6 +89,7 @@ test("an exception JSON can't encode is answered Internal server error, with the
     const url = await serve(G);
     const ws = await connectWs(new URL('/x', url));
     const refused = await ws.request('big').catch((e: unknown) => e);
+
     expect((refused as WsTestError).payload).toEqual({
       status: 'error',
       message: 'Internal server error',
@@ -94,6 +103,7 @@ test("an exception JSON can't encode is answered Internal server error, with the
 
 test('a filter that returns an HTTP Response to a message is refused clearly', async () => {
   const errors = spyOn(console, 'error').mockImplementation(() => {});
+
   try {
     class HttpOnly {
       catch() {
@@ -111,8 +121,10 @@ test('a filter that returns an HTTP Response to a message is refused clearly', a
     const url = await serve(G);
     const ws = await connectWs(new URL('/f', url));
     const refused = await ws.request('fail').catch((e: unknown) => e);
+
     expect((refused as WsTestError).payload.message).toBe('Internal server error');
     const logged = errors.mock.calls.flat().map(String).join('\n');
+
     expect(logged).toContain('HttpOnly.catch() returned a Response to a WebSocket message');
     await ws.close();
   } finally {
@@ -122,6 +134,7 @@ test('a filter that returns an HTTP Response to a message is refused clearly', a
 
 test('handleDisconnect runs outside the message call that closed the connection', async () => {
   const seen: unknown[] = [];
+
   @WebSocketGateway('/bye', { origin: '*' })
   class G {
     handleDisconnect(_client: WsClient) {
@@ -134,12 +147,14 @@ test('handleDisconnect runs outside the message call that closed the connection'
   }
   const url = await serve(G);
   const ws = await connectWs(new URL('/bye', url));
+
   ws.send('bye');
   await until(() => seen.length === 1);
   expect(seen).toEqual([undefined]);
 });
 
 const log: string[] = [];
+
 @Injectable({ scope: Scope.REQUEST })
 class PerConnection implements OnRequestDestroy {
   onRequestDestroy() {
@@ -162,6 +177,7 @@ test('a scoped message that closes its connection before its first await keeps t
   }
   const url = await serve(G, [PerConnection]);
   const ws = await connectWs(new URL('/self', url));
+
   ws.send('leave');
   await until(() => log.includes('scope ended'));
   expect(log).toEqual(['handler done', 'scope ended']);
@@ -173,11 +189,13 @@ test('client.drained() resolves at once when nothing is queued', async () => {
     @SubscribeMessage('wait')
     async wait(ctx: WsCtx) {
       await ctx.client.drained();
+
       return 'drained';
     }
   }
   const url = await serve(G);
   const ws = await connectWs(new URL('/d', url));
+
   expect(await ws.request('wait')).toBe('drained');
   await ws.close();
 });
@@ -194,8 +212,10 @@ test("heartbeat and idle timers don't start when Bun.serve can't", async () => {
   }
   const taken = Bun.serve({ port: 0, hostname: LOOPBACK, fetch: () => new Response() });
   const intervals = spyOn(globalThis, 'setInterval');
+
   try {
     const { app } = await boot(G);
+
     await expect(listenLocal(app, { port: taken.port })).rejects.toThrow();
     expect(intervals).not.toHaveBeenCalled();
   } finally {

@@ -92,11 +92,13 @@ export class StreamsReader {
     options: ReaderOptions,
   ): Promise<StreamsReader> {
     const reader = new StreamsReader(client, main, options);
+
     await reader.identify();
     await reader.markStarts();
     // Ids aren't kept across a reconnect: read again, never a stale one (another client's).
     client.onconnect = () => void reader.identify();
     client.onclose = () => (reader.clientId = undefined);
+
     return reader;
   }
 
@@ -118,21 +120,27 @@ export class StreamsReader {
   /** Reads Redis for up to `free` entries (more are held); blocks if the last read was empty. */
   async read(free: number): Promise<ReadEntry[]> {
     const streams = this.readable();
+
     if (streams.length === 0) {
       await this.sleep(this.options.block);
+
       return [];
     }
+
     const { group, consumer, block } = this.options;
     // Split across the streams that just gave entries, but never more than 2 × free in all,
     // however many turn busy at once.
     const cap = Math.max(1, Math.floor((2 * free) / streams.length));
     const count = Math.max(1, Math.min(Math.ceil(free / Math.max(1, this.active)), cap));
     const blocking = this.quiet;
+
     // Checked right before sending: an UNBLOCK can't end a read that hasn't started yet.
     if (this.closed) return [];
+
     this.busy = true;
     this.blocking = blocking;
     let result: Record<string, unknown> | null;
+
     try {
       result = (await this.client.send('XREADGROUP', [
         'GROUP',
@@ -148,44 +156,61 @@ export class StreamsReader {
     } catch (error) {
       // Dropped: its id ends with it (Bun's onclose is for close() only).
       if (!this.client.connected) this.clientId = undefined;
+
       if (!(await this.recover(error))) throw error;
+
       return [];
     } finally {
       this.busy = this.blocking = false;
+
       if (this.closed) this.client.close();
     }
+
     const perStream = streams.map(({ key, route }) => {
       const entries = result?.[key];
+
       if (!Array.isArray(entries)) return [];
+
       return (entries as Array<[string, unknown]>).map((raw) => {
         const [id, fields] = raw;
+
         // Pending from now on: kept from being claimed until it has run.
         this.options.running.add(key, id);
         const last = this.given.get(key);
+
         if (last === undefined || compareIds(id, last[0]) > 0) this.given.set(key, raw);
+
         return { route, key, id, fields: fieldsOf(fields) };
       });
     });
     const gave = perStream.filter((entries) => entries.length > 0).length;
+
     this.active = gave > 0 ? gave : this.options.streams.length;
     this.held = interleave(perStream);
     this.quiet = this.held.length === 0;
+
     return this.take(free);
   }
 
   /** Ends a blocked read now, and the connection once a read is done. */
   close(): void {
     if (this.closed) return;
+
     this.closed = true;
     this.wake?.();
+
     if (!this.busy) return this.client.close();
+
     const id = this.clientId;
+
     if (this.blocking && id !== undefined && this.client.connected)
       this.main()
         ?.send('CLIENT', ['UNBLOCK', id])
         .catch(() => {});
+
     // No id, an UNBLOCK too early or lost, or a dead connection: closed anyway.
     const grace = this.blocking ? UNBLOCK_GRACE : this.options.block + CLOSE_GRACE;
+
     setTimeout(() => this.client.close(), grace).unref?.();
   }
 
@@ -197,6 +222,7 @@ export class StreamsReader {
     await Promise.all(
       this.options.streams.map(async ({ key }) => {
         const mark = await groupMark(this.client, key, this.options.group);
+
         if (mark) this.starts.set(key, mark);
       }),
     );
@@ -205,6 +231,7 @@ export class StreamsReader {
   /** Reads the connection's CLIENT ID; refused (no `client` permission), close() closes it. */
   private async identify(): Promise<void> {
     this.clientId = undefined;
+
     try {
       this.clientId = String(await this.client.send('CLIENT', ['ID']));
     } catch {}
@@ -213,11 +240,13 @@ export class StreamsReader {
   /** Waits `ms`, or until close(). */
   sleep(ms: number): Promise<void> {
     if (this.closed) return Promise.resolve();
+
     return new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         this.wake = undefined;
         resolve();
       }, ms);
+
       this.wake = () => {
         clearTimeout(timer);
         this.wake = undefined;
@@ -228,6 +257,7 @@ export class StreamsReader {
 
   private readable(): Stream[] {
     const now = Date.now();
+
     return this.options.streams.filter((s) => (this.failed.get(s.key) ?? 0) <= now);
   }
 
@@ -238,19 +268,26 @@ export class StreamsReader {
    */
   private async recover(error: unknown): Promise<boolean> {
     const message = String((error as Error)?.message);
+
     // A key deleted under a blocked read: the next read finds its group gone, and makes it.
     if (message.startsWith('UNBLOCKED')) return true;
+
     const key = /^NOGROUP No such key '(.*)' or consumer group/.exec(message)?.[1];
+
     if (key === undefined || !this.options.streams.some((s) => s.key === key)) return false;
+
     const { group, logger } = this.options;
+
     try {
       const mark = this.given.get(key) ?? this.starts.get(key);
       const made = await regroup(this.client, key, group, mark);
+
       // Another stream: what was marked in the old one says nothing about it.
       if (made.from === '0') {
         this.given.delete(key);
         this.starts.delete(key);
       }
+
       logger.warn(
         `REDIS: the group "${group}" of "${key}" was gone (${message}); made it again, ${made.where}`,
       );
@@ -260,6 +297,7 @@ export class StreamsReader {
         `REDIS: could not read "${key}" (${message}), nor make its group again (${(cause as Error)?.message}); reading the other streams, and it again in ${FAILED_STREAM_RETRY / 1000} s`,
       );
     }
+
     return true;
   }
 }
@@ -276,7 +314,9 @@ export interface ReaderOptions {
 /** The entries of each stream taken in turn: the first of each, then the second of each... */
 function interleave(perStream: ReadEntry[][]): ReadEntry[] {
   const out: ReadEntry[] = [];
+
   for (let i = 0; out.length < perStream.reduce((n, s) => n + s.length, 0); i++)
     for (const entries of perStream) if (i < entries.length) out.push(entries[i]!);
+
   return out;
 }

@@ -16,8 +16,10 @@ export class RedisConnectionManager {
 
   async check(): Promise<RedisHealth> {
     const start = performance.now();
+
     try {
       await withTimeout(this.client.ping(), this.healthTimeout);
+
       return { name: this.name, status: 'up', latencyMs: +(performance.now() - start).toFixed(2) };
     } catch (error) {
       return { name: this.name, status: 'down', error: (error as Error).message };

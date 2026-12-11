@@ -34,17 +34,24 @@ export class BetterAuthPermissions {
     options: { organizationId?: string } = {},
   ): Promise<boolean> {
     const ctx = await this.requestOf(subject);
+
     if (!ctx) return false;
+
     const check = this.auth.api.hasPermission;
+
     if (!check)
       throw new Error('BetterAuthPermissions.has() needs the Better Auth organization plugin');
+
     const body: PermissionBody = { permissions: permissions as Record<string, string[]> };
+
     if ('organizationId' in options) {
       // Better Auth treats a falsy id as "use the active organization": an explicit
       // but empty id must deny, never silently widen to another org.
       if (typeof options.organizationId !== 'string' || options.organizationId === '') return false;
+
       body.organizationId = options.organizationId;
     }
+
     return this.ask(() => check({ headers: ctx.headers, body: body as never }));
   }
 
@@ -54,18 +61,24 @@ export class BetterAuthPermissions {
    */
   async hasAdmin(subject: Subject, permissions: AdminPermissions): Promise<boolean> {
     const ctx = await this.requestOf(subject);
+
     if (!ctx) return false;
+
     const check = this.auth.api.userHasPermission;
+
     if (!check)
       throw new Error('BetterAuthPermissions.hasAdmin() needs the Better Auth admin plugin');
+
     return this.ask(() => check({ headers: ctx.headers, body: { permissions } as never }));
   }
 
   private async requestOf(subject: Subject): Promise<RequestContext | undefined> {
     if (isRequestContext(subject))
       return (await resolveUser(subject, this.authenticator)) === undefined ? undefined : subject;
+
     const ctx =
       typeof subject === 'object' && subject !== null ? requestOfUser.get(subject) : undefined;
+
     // Fail loudly: without its request there is no session to check against.
     if (!ctx) {
       throw new Error(
@@ -73,12 +86,14 @@ export class BetterAuthPermissions {
           'Copies ({ ...user }), users from other sources, and users kept after their request ended cannot be checked.',
       );
     }
+
     return ctx;
   }
 
   private async ask(call: () => Promise<unknown>): Promise<boolean> {
     try {
       const result = await call();
+
       // Anything but an explicit { success: true } is a no.
       return (
         typeof result === 'object' &&
@@ -90,8 +105,10 @@ export class BetterAuthPermissions {
       // Better Auth reports these denials as errors; they mean "no". Anything else
       // (e.g. a BAD_REQUEST from a malformed permissions body) is a bug and surfaces.
       if (hasStatus(error, 'UNAUTHORIZED') || hasStatus(error, 'FORBIDDEN')) return false;
+
       if (hasStatus(error, 'BAD_REQUEST') && codeOf(error) === 'NO_ACTIVE_ORGANIZATION')
         return false;
+
       throw error;
     }
   }

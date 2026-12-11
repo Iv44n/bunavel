@@ -20,11 +20,13 @@ export class SqlModule {
 
   static forRoot(options: SqlOptions | string): DynamicModule {
     const opts: SqlOptions = typeof options === 'string' ? { url: options } : options;
+
     return SqlModule.build(opts.name, { useFactory: () => connect(opts) });
   }
 
   static forRootAsync(options: SqlAsyncOptions): DynamicModule {
     const factory = options.useFactory as (...deps: unknown[]) => SqlOptions | Promise<SqlOptions>;
+
     return {
       ...SqlModule.build(options.name, {
         inject: options.inject,
@@ -41,6 +43,7 @@ export class SqlModule {
   ): DynamicModule {
     const token = tokenFor(name);
     const managerToken = managerTokenFor(name);
+
     return {
       module: SqlModule,
       global: true,

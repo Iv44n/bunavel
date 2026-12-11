@@ -30,6 +30,7 @@ export const mysqlDialect: OutboxDialect = {
   schema(n: TableNames): string[] {
     const t = n.quote(n.messages);
     const i = n.quote(n.inbox);
+
     return [
       `create table if not exists ${t} (
   seq bigint not null auto_increment primary key,
@@ -81,6 +82,7 @@ export const mysqlDialect: OutboxDialect = {
     // One statement: it inserts the row or takes the lock on the existing one. (An
     // `insert ignore` then `select ... for update` deadlocks two writers of a new key.)
     const k = tx(n.keys);
+
     for (const key of keys)
       await tx`insert into ${k} (message_key) values (${key}) on duplicate key update message_key = message_key`;
   },
@@ -93,6 +95,7 @@ export const mysqlDialect: OutboxDialect = {
          select 1 from ${sql(n.messages)} m
           where m.message_key = ${k}.message_key and m.status = 'pending')
        limit ${limit}`;
+
     return result.affectedRows;
   },
 
@@ -101,6 +104,7 @@ export const mysqlDialect: OutboxDialect = {
     const result = await tx`
       insert ignore into ${tx(n.inbox)} (consumer, message_id, processed_at)
       values (${consumer}, ${messageId}, ${at})`;
+
     return result.affectedRows === 1;
   },
 
@@ -108,6 +112,7 @@ export const mysqlDialect: OutboxDialect = {
     // MySQL refuses LIMIT inside an IN subquery, but takes it on a single-table DELETE.
     const result = await sql`
       delete from ${sql(table)} where ${where} order by ${sql.unsafe(keyColumns)} limit ${limit}`;
+
     return result.affectedRows;
   },
 };
@@ -124,6 +129,7 @@ async function claimOnce(
     : sql.unsafe('');
   const c = await sql.reserve();
   let open = false;
+
   try {
     // Applies to the next transaction only, so the pooled connection is left as it was.
     // (unsafe: MySQL refuses these in the prepared-statement protocol.)
@@ -144,8 +150,10 @@ async function claimOnce(
        limit ${batch}
        for update skip locked`;
     let rows: OutboxRow[] = [];
+
     if (picked.length > 0) {
       const seqs = picked.map((r) => r.seq);
+
       await c`
         ${off} update ${t}
            set locked_until = ${now()} + ${leaseMs}, locked_by = ${token}, attempts = attempts + 1
@@ -154,11 +162,14 @@ async function claimOnce(
         OutboxRow[]
       >`select * from ${t} where seq in ${c(seqs)} and locked_by = ${token}`;
     }
+
     await c.unsafe('commit');
     open = false;
+
     return rows;
   } catch (error) {
     if (open) await c.unsafe('rollback').catch(() => {});
+
     throw error;
   } finally {
     c.release();
@@ -170,21 +181,25 @@ const snapshotIsolation = new WeakMap<SQL, Promise<boolean>>();
 /** Whether the server has MariaDB's `innodb_snapshot_isolation` (asked once per client). */
 function hasSnapshotIsolation(sql: SQL): Promise<boolean> {
   let known = snapshotIsolation.get(sql);
+
   if (!known) {
     known = sql.unsafe('select @@innodb_snapshot_isolation as v').then(
       () => true,
       (error: unknown) => {
         if (errnoOf(error) === 1193) return false; // unknown system variable: MySQL
+
         snapshotIsolation.delete(sql); // anything else (a dropped connection): ask again
         throw error;
       },
     );
     snapshotIsolation.set(sql, known);
   }
+
   return known;
 }
 
 function errnoOf(error: unknown): number {
   const e = error as { errno?: unknown } | null;
+
   return typeof e?.errno === 'number' ? e.errno : -1;
 }

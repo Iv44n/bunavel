@@ -16,18 +16,23 @@ describe('close() while listen() is starting', () => {
       });
       const timer = setTimeout(() => child.kill(), 10000);
       const code = await child.exited;
+
       clearTimeout(timer);
       const out = await new Response(child.stdout).text();
       const err = await new Response(child.stderr).text();
+
       expect({ code, err: code === 0 ? '' : err }).toEqual({ code: 0, err: '' });
       const runs = out
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line) as { delay: number; listen: string; answered: boolean });
+
       expect(runs.map((r) => r.delay)).toEqual([0, 1, 3, 10]);
+
       // listen() finished first, or was stopped by the close (the transport's own error, or the
       // server's for a transport that had finished starting).
       for (const run of runs) expect(run.listen).toMatch(/^(resolved|rejected: .*(clos|shut))/i);
+
       expect(runs.filter((r) => r.answered)).toEqual([]);
     },
     15000,

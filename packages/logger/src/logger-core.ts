@@ -42,6 +42,7 @@ export class LoggerCore {
     this.levelName = options.level;
     this.levelValue = LEVELS[options.level];
     const redactor = options.redact ? new Redactor(options.redact) : undefined;
+
     this.sanitizer = new Sanitizer({
       limits: options.limits,
       redactor,
@@ -57,6 +58,7 @@ export class LoggerCore {
         ? new JsonFormatter(options.timestamp)
         : new PrettyFormatter(options.colors);
     const destination = options.destination;
+
     this.forward = isLoggerLike(destination) ? forwarder(destination, this.formatter) : undefined;
     this.json =
       this.formatter instanceof JsonFormatter && !this.forward ? this.formatter : undefined;
@@ -79,6 +81,7 @@ export class LoggerCore {
 
   set level(level: LogLevel) {
     if (!Object.hasOwn(LEVELS, level)) throw new Error(`Unknown log level "${level}"`);
+
     this.levelName = level;
     this.levelValue = LEVELS[level];
   }
@@ -105,15 +108,21 @@ export class LoggerCore {
         levelValue < LEVELS.fatal
       ) {
         const line = this.directLine(levelValue, parts, context, prepared, preparedJson, call);
+
         if (line !== undefined) {
           this.sink!.write(line);
+
           return;
         }
       }
+
       const rec = this.record(levelValue, parts, context, prepared, call);
+
       if (this.forward) this.forward(rec);
       else this.sink?.write(this.formatter.format(rec));
+
       for (const tap of this.taps) tap(rec);
+
       if (levelValue >= LEVELS.fatal) this.sink?.flushSync();
     } catch (error) {
       this.failed(levelValue, error);
@@ -147,9 +156,13 @@ export class LoggerCore {
     try {
       let line = `${this.json!.head(epochMs(call.startNs + call.durationNs), LEVEL_NAMES[levelValue]!)},"context":${context},"msg":${msg}`;
       const id = call.requestId;
+
       if (id !== undefined) line += `,"requestId":${quote(id)}`;
+
       const traceId = call.traceId;
+
       if (traceId !== undefined) line += `,"traceId":"${traceId}","spanId":"${call.spanId}"`;
+
       this.sink!.write(`${line}${fields}}\n`);
     } catch (error) {
       this.failed(levelValue, error);
@@ -164,6 +177,7 @@ export class LoggerCore {
   clean(value: string): string {
     const s = this.sanitizer.config;
     const max = s.limits.maxStringLength;
+
     return s.redactor ? s.redactor.cut(value, max) : truncate(value, max);
   }
 
@@ -183,9 +197,12 @@ export class LoggerCore {
   ): string | undefined {
     const s = this.sanitizer;
     let own = '';
+
     if (parts.fields) {
       const out: Record<string, unknown> = {};
+
       s.fields(parts.fields, out);
+
       for (const key in out) {
         if (
           key === 'requestId' ||
@@ -194,26 +211,37 @@ export class LoggerCore {
           (prepared !== undefined && Object.hasOwn(prepared, key))
         )
           return undefined;
+
         own += `,${quote(key)}:${jsonValue(out[key])}`;
       }
     }
+
     let line = this.json!.head(Date.now(), LEVEL_NAMES[levelValue]!);
+
     if (context !== undefined) line += `,"context":${quote(context)}`;
+
     line += `,"msg":${quote(this.clean(parts.msg))}`;
+
     if (call) {
       if (call.requestId !== undefined) line += `,"requestId":${quote(call.requestId)}`;
+
       if (call.traceId !== undefined)
         line += `,"traceId":${quote(call.traceId)},"spanId":${jsonValue(call.spanId)}`;
     }
+
     line += preparedJson + own;
+
     if (parts.err !== undefined) line += `,"err":${JSON.stringify(s.error(parts.err))}`;
+
     return `${line}}\n`;
   }
 
   /** Prepared fields as JSON (`,"k":v` each). */
   preparedJson(prepared: Readonly<Record<string, unknown>>): string {
     let chunk = '';
+
     for (const key in prepared) chunk += `,${quote(key)}:${jsonValue(prepared[key])}`;
+
     return chunk;
   }
 
@@ -226,30 +254,41 @@ export class LoggerCore {
   ): LogRecord {
     const s = this.sanitizer;
     const fields: Record<string, unknown> = {};
+
     if (call) {
       if (call.requestId !== undefined) fields.requestId = call.requestId;
+
       if (call.traceId !== undefined) {
         fields.traceId = call.traceId;
         fields.spanId = call.spanId;
       }
     }
+
     if (prepared) for (const key in prepared) put(fields, key, prepared[key]);
+
     if (call?.fields) s.fields(call.fields, fields);
+
     if (parts.fields) {
       // The line's own fields win; a binding or assigned field of the same name is kept as
       // `_name` (the direct path, which can't merge, falls back here on such a clash).
       const own: Record<string, unknown> = {};
+
       s.fields(parts.fields, own);
+
       for (const key in own) {
         if (Object.hasOwn(fields, key)) {
           // `_key` taken too (a field of that name): one more underscore, until free.
           let moved = `_${key}`;
+
           while (Object.hasOwn(fields, moved) || Object.hasOwn(own, moved)) moved = `_${moved}`;
+
           put(fields, moved, fields[key]);
         }
+
         put(fields, key, own[key]);
       }
     }
+
     return {
       time: Date.now(),
       level: LEVEL_NAMES[levelValue]!,
@@ -266,7 +305,9 @@ export class LoggerCore {
     ...sources: Array<Readonly<Record<string, unknown>> | undefined>
   ): Record<string, unknown> {
     const out: Record<string, unknown> = {};
+
     for (const src of sources) if (src) this.sanitizer.fields(src, out);
+
     return out;
   }
 
@@ -275,6 +316,7 @@ export class LoggerCore {
   failed(levelValue: number, error: unknown): void {
     try {
       const msg = `logger failed to write a ${LEVEL_NAMES[levelValue] ?? 'log'} line: ${(error as Error)?.message ?? String(error)}`;
+
       this.sink?.write(
         `${JSON.stringify({ time: new Date().toISOString(), level: 'error', msg })}\n`,
       );

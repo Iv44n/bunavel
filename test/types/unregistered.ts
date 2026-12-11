@@ -11,6 +11,7 @@ export class Untyped {
   @Can('anything')
   a(ctx: Ctx<'/'>) {
     const user: unknown = ctx.user;
+
     return user;
   }
 
@@ -23,6 +24,7 @@ export class Untyped {
   @HasAdminPermission({ user: ['ban'] })
   d(ctx: Ctx<'/d'>) {
     const session: unknown = currentSession(ctx);
+
     return session;
   }
 

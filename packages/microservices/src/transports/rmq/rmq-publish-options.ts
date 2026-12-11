@@ -39,32 +39,47 @@ export function assertPublishOptions(
     if (isTooLong(value))
       throw new RangeError(shortStringTooLong(field, Buffer.byteLength(value as string)));
   };
+
   check('routing key', routingKey);
+
   for (const property of SHORT_STRINGS) {
     const value = options[property];
+
     // amqplib turns `expiration` into its string (and fails on null).
     if (property === 'expiration') {
       if (value === undefined) continue;
+
       if (typeof value !== 'string' && typeof value !== 'number')
         throw wrongType(property, 'a string or a number');
     } else if (value == null) continue;
     else if (typeof value !== 'string') throw wrongType(property, 'a string');
+
     check(`"${property}"`, value);
   }
+
   for (const property of OCTETS) {
     const value = options[property];
+
     if (value == null || (property === 'deliveryMode' && typeof value === 'boolean')) continue;
+
     if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 255)
       throw wrongType(property, 'an integer from 0 to 255');
   }
+
   const timestamp = options.timestamp;
+
   if (timestamp != null && (!Number.isSafeInteger(timestamp) || (timestamp as number) < 0))
     throw wrongType('timestamp', 'a non-negative integer');
+
   const headers = options.headers;
+
   if (headers == null) return;
+
   if (typeof headers !== 'object') throw wrongType('headers', 'an object');
+
   for (const [name, value] of Object.entries(headers)) {
     if (value === undefined) continue;
+
     check('header name', name);
     assertTableValue(`headers.${name}`, value, 0, false);
   }
@@ -73,6 +88,7 @@ export function assertPublishOptions(
 /** A value amqplib's field-table encoder takes (it throws on the rest). */
 function assertTableValue(path: string, value: unknown, depth: number, inArray: boolean): void {
   if (depth > 32) throw wrongType(path, 'nested less deeply (and not circular)');
+
   switch (typeof value) {
     case 'string':
     case 'number':
@@ -81,18 +97,25 @@ function assertTableValue(path: string, value: unknown, depth: number, inArray: 
     case 'undefined':
       // A table skips it; an array can't hold it.
       if (inArray) throw wrongType(path, 'defined (an array item)');
+
       return;
+
     case 'object': {
       // null, a Buffer, or an explicitly typed `{ '!': type, value }`: encoded as they are.
       if (value === null || Buffer.isBuffer(value) || Object.hasOwn(value, '!')) return;
+
       const array = Array.isArray(value);
+
       for (const [key, item] of Object.entries(value)) {
         if (!array && item !== undefined && isTooLong(key))
           throw new RangeError(shortStringTooLong('header name', Buffer.byteLength(key)));
+
         assertTableValue(`${path}.${key}`, item, depth + 1, array);
       }
+
       return;
     }
+
     default:
       throw wrongType(path, 'a string, number, boolean, null, Buffer, array or object');
   }
@@ -115,13 +138,17 @@ type Publishes = Record<'publish' | 'sendToQueue', (...args: unknown[]) => boole
  */
 export function guardPublishes(channel: object): void {
   const ch = channel as Publishes;
+
   if (ch[GUARDED]) return;
+
   for (const [method, at] of [
     ['publish', 2],
     ['sendToQueue', 1],
   ] as const) {
     const original = ch[method];
+
     if (typeof original !== 'function') return;
+
     ch[method] = function guarded(this: unknown, ...args: unknown[]) {
       try {
         return original.apply(this, args);
@@ -131,12 +158,15 @@ export function guardPublishes(channel: object): void {
           { cause },
         );
         const callback = args[at + 2];
+
         if (typeof callback === 'function') callback(error);
         else if (Buffer.isBuffer(args[at])) thrown.set(args[at], error);
+
         return true;
       }
     };
   }
+
   ch[GUARDED] = true;
 }
 
@@ -144,10 +174,12 @@ export function guardPublishes(channel: object): void {
 export async function publishFailure<T>(published: Promise<T>, content: Buffer): Promise<T> {
   const result = await published;
   const error = thrown.get(content);
+
   if (error) {
     thrown.delete(content);
     throw error;
   }
+
   return result;
 }
 

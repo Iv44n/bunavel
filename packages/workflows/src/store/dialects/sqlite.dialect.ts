@@ -19,6 +19,7 @@ export const sqliteDialect: WorkflowDialect = {
     // Another process writing the same file fails statements with SQLITE_BUSY at once unless
     // a busy timeout is set. Keep one the app chose.
     const [row] = await sql<Array<{ timeout: number }>>`pragma busy_timeout`;
+
     if (!row || Number(row.timeout) === 0) await sql`pragma busy_timeout = 5000`;
   },
 
@@ -30,6 +31,7 @@ export const sqliteDialect: WorkflowDialect = {
 
   upsertTail(conflict, columns, table, guard) {
     const set = columns.map((c) => `${c} = excluded.${c}`).join(', ');
+
     return `on conflict (${conflict}) do update set ${set}${guard ? ` where not (${table}.${guard})` : ''}`;
   },
 

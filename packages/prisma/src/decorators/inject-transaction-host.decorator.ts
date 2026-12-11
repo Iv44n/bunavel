@@ -14,6 +14,7 @@ export function InjectTransactionHost(name?: string) {
       throw new TypeError(
         `@InjectTransactionHost() can't be used on static field ${String(ctx.name)}`,
       );
+
     return (): V => inject(getTransactionHostToken(name)) as V;
   };
 }

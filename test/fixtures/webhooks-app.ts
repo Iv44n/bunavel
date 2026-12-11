@@ -29,6 +29,7 @@ export async function bootWebhooks(
   const sql = extra.sql ?? new SQL(':memory:');
   const fake = new FakeWebhookReceiver();
   const events: WebhookEvent[] = [];
+
   @Module({
     imports: [
       OutboxModule.forRoot({ sql, logger: quiet, relay: { enabled: false } }),
@@ -46,7 +47,9 @@ export async function bootWebhooks(
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   await app.init();
+
   return {
     app,
     sql,
@@ -54,10 +57,12 @@ export async function bootWebhooks(
     events,
     async deliver() {
       await app.get(OutboxRelay).runOnce();
+
       return app.get(WebhookWorker).runOnce();
     },
     async close() {
       await app.close();
+
       if (!extra.sql) await sql.close();
     },
   };

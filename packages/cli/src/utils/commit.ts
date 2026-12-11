@@ -21,12 +21,16 @@ class AppearedError extends Error {}
  */
 function deferSignals(): () => void {
   let received: NodeJS.Signals | undefined;
+
   const hold = (signal: NodeJS.Signals) => {
     received ??= signal;
   };
+
   for (const s of SIGNALS) process.on(s, hold);
+
   return () => {
     for (const s of SIGNALS) process.off(s, hold);
+
     if (received) process.kill(process.pid, received);
   };
 }
@@ -61,16 +65,21 @@ export async function applyChanges(options: {
         steps,
       }
     : undefined;
+
   /** Written to a sibling and renamed into place, so a kill mid-write never leaves half a journal. */
   const record = () => {
     if (!journal) return;
+
     const tmp = `${options.journal}.tmp`;
+
     writeFileSync(tmp, JSON.stringify(journal));
     renameSync(tmp, options.journal!);
   };
+
   const dropJournal = () => {
     if (options.journal) rmSync(options.journal, { force: true });
   };
+
   /** Write-ahead: the step is on disk before it happens, then marked done. */
   const step = async (s: Step, run: () => Promise<unknown>) => {
     steps.push(s);
@@ -79,34 +88,48 @@ export async function applyChanges(options: {
     s.done = true;
     record();
   };
+
   const mkdirs = async (dir: string) => {
     const missing: string[] = [];
+
     for (let d = dir; !existsSync(d); d = dirname(d)) missing.push(d);
+
     for (const d of missing.reverse())
       await step({ kind: 'mkdir', dir: d, done: false }, () => mkdir(d));
   };
+
   const release = deferSignals();
+
   try {
     record();
+
     for (const { from, to } of options.moves) {
       await mkdirs(dirname(to));
       await step({ kind: 'move', from, to, done: false }, () => rename(from, to));
     }
+
     const placed: { temp: string; target: string; change: FileChange }[] = [];
+
     for (const change of options.changes) {
       const target = change.kind === 'update' ? realpathSync(change.path) : change.path;
+
       await mkdirs(dirname(target));
       const temp = `${target}.bunavel-${process.pid}.tmp`;
+
       temps.push(temp);
       record();
       await Bun.write(temp, change.content);
+
       if (change.kind === 'update') await chmod(temp, statSync(target).mode & 0o7777);
+
       placed.push({ temp, target, change });
     }
+
     for (const { temp, target, change } of placed) {
       if (change.kind === 'create' && existsSync(target)) {
         throw new AppearedError(`${relative(options.root, target)} appeared meanwhile`);
       }
+
       const hash = contentHash(change.content);
       const s: Step =
         change.kind === 'update'
@@ -120,17 +143,24 @@ export async function applyChanges(options: {
               ...(target !== change.path && { link: change.path }),
             }
           : { kind: 'create', path: target, hash, done: false };
+
       await step(s, () => options.place(temp, target));
     }
+
     dropJournal();
   } catch (error) {
     for (const temp of temps) await rm(temp, { force: true }).catch(() => {});
+
     const kept = await undoSteps(steps);
+
     if (kept.length === 0) dropJournal();
+
     const reason = (error as Error).message;
+
     if (error instanceof AppearedError && kept.length === 0) {
       throw new CliError(`${reason}; nothing was changed`);
     }
+
     throw new CliError(
       kept.length
         ? `Writing failed (${reason}), and these couldn't be undone: ${kept.join('; ')}`

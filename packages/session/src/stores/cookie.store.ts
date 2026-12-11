@@ -20,9 +20,12 @@ export interface CookieStoreOptions {
  */
 export function cookieStore(options: CookieStoreOptions = {}): SessionStoreFactory {
   const maxSize = options.maxSize ?? DEFAULT_COOKIE_MAX;
+
   if (!Number.isInteger(maxSize) || maxSize < 256)
     throw new TypeError('cookieStore: maxSize must be an integer >= 256');
+
   const marker: CookieStoreMarker = { kind: 'cookie', maxSize };
+
   return { kind: 'cookie', create: () => marker };
 }
 
@@ -55,17 +58,22 @@ export class CookieCodec {
       enc.encode(JSON.stringify(record)),
     );
     const out = new Uint8Array(12 + sealed.byteLength);
+
     out.set(iv);
     out.set(new Uint8Array(sealed), 12);
+
     return Buffer.from(out).toString('base64url');
   }
 
   /** The record, or undefined when no key opens it (tampered with, or a dropped key). */
   async decrypt(id: string, sealed: string): Promise<SessionRecord | undefined> {
     const bytes = Buffer.from(sealed, 'base64url');
+
     if (bytes.byteLength < 12 + 16) return undefined;
+
     const iv = bytes.subarray(0, 12);
     const body = bytes.subarray(12);
+
     for (const key of await this.derived()) {
       try {
         const plain = await crypto.subtle.decrypt(
@@ -74,6 +82,7 @@ export class CookieCodec {
           body,
         );
         const record = JSON.parse(dec.decode(plain)) as SessionRecord;
+
         return typeof record === 'object' && record !== null && typeof record.data === 'object'
           ? record
           : undefined;
@@ -81,6 +90,7 @@ export class CookieCodec {
         // Not this key; try the next.
       }
     }
+
     return undefined;
   }
 
@@ -90,6 +100,7 @@ export class CookieCodec {
         const base = await crypto.subtle.importKey('raw', enc.encode(secret), 'HKDF', false, [
           'deriveKey',
         ]);
+
         return crypto.subtle.deriveKey(
           {
             name: 'HKDF',

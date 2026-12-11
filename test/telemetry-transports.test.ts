@@ -25,6 +25,7 @@ import { createTopics, dropTopics, kafkaOptions } from './fixtures/kafka-helpers
 import { until } from './fixtures/microservices-helpers';
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
 }, 30_000);
@@ -139,6 +140,7 @@ async function startServer(c: Case, ns: string) {
     @MessagePattern(`${ns}.sum`)
     sum(values: number[]) {
       server.get(Logger).info('handled request');
+
       return values.reduce((a, b) => a + Number(b), 0);
     }
     @EventPattern(`${ns}.ev`)
@@ -148,15 +150,19 @@ async function startServer(c: Case, ns: string) {
     @GrpcMethod('HeroService', 'FindOne')
     findOne(req: { id: number }) {
       server.get(Logger).info('handled request');
+
       return { id: req.id, name: 'hero' };
     }
   }
   @Module({ imports: observability(), controllers: [Handlers] })
   class ServerModule {}
   const server = await Bunavel.createMicroservice(ServerModule, c.server(ns));
+
   opened.push(server);
   const logs = captureLogs(server.get(Logger));
+
   await server.listen();
+
   return { server, logs };
 }
 
@@ -170,18 +176,24 @@ async function startCaller(c: Case, ns: string, client: ClientProxy) {
         const heroes = (client as ClientGrpc).getService<{
           findOne(r: { id: number }): PromiseLike<unknown>;
         }>('HeroService');
+
         return heroes.findOne({ id: 1 });
       }
+
       const sum = await client.send(`${ns}.sum`, [1, 2]);
+
       if (c.events) await client.emit(`${ns}.ev`, { at: 1 });
+
       return { sum };
     }
   }
   @Module({ imports: observability(), controllers: [Go] })
   class CallerModule {}
   const app: Application = await Bunavel.create(CallerModule);
+
   opened.push(app);
   await app.init();
+
   return app;
 }
 
@@ -189,22 +201,29 @@ for (const c of cases) {
   describe.skipIf(c.skip === true)(`bunavel to bunavel over ${c.name}`, () => {
     test('the server sees the caller trace id and request id', async () => {
       const ns = `prop${crypto.randomUUID().slice(0, 8)}`;
+
       await c.setup?.(ns);
       const { server, logs } = await startServer(c, ns);
       const client = createClient({ ...c.client(ns, server.port), timeout: 15_000 } as never);
+
       opened.push(client);
       const caller = await startCaller(c, ns, client);
       const callerLogs = captureLogs(caller.get(Logger));
       const res = await caller.handle('/go');
+
       expect(res.status).toBe(200);
       const access = callerLogs.find('GET /go 200')!.fields;
+
       expect(access.traceId).toBeString();
       const handled = logs.find('handled request')!.fields;
+
       expect(handled.requestId).toBe(access.requestId);
       expect(handled.traceId).toBe(access.traceId);
+
       if (c.events) {
         await until(() => logs.find('handled event') !== undefined, 15_000);
         const event = logs.find('handled event')!.fields;
+
         expect(event.requestId).toBe(access.requestId);
         expect(event.traceId).toBe(access.traceId);
       }

@@ -38,17 +38,20 @@ export class ServerHost {
     // tests may override with a signal of their own.
     if ((this.root.get(SHUTDOWN_CONTROLLER) as AbortController).signal.aborted)
       throw new Error('Application was closed before it started listening');
+
     const wsServer = this.root.get(WsServer) as WsServer;
     const ws = (this.ws = createWebSocketHandler(
       input.gateways,
       wsServer,
       (e, where) => {
         const logger = instrumentationOf(this.root)?.logger;
+
         if (logger) logger.forContext('bunavel:ws').error(`Unhandled error in ${where}`, e);
         else console.error(`[bunavel] Unhandled error in ${where}:`, e);
       },
       input.held,
     ));
+
     // Always configured: an idle websocket handler costs nothing until a gateway upgrades.
     // Detached: handlers keep the async context Bun.serve() ran in (a bootstrap span).
     this.server = runDetached(() =>
@@ -72,6 +75,7 @@ export class ServerHost {
       this.server,
       input.gateways.map((g) => g.path),
     );
+
     return this.server;
   }
 
@@ -82,7 +86,9 @@ export class ServerHost {
    */
   async listen(opts: ListenOptions, input: ServeInput): Promise<Server<unknown>> {
     const wsServer = this.root.get(WsServer) as WsServer;
+
     await wsServer.openAdapter();
+
     try {
       return this.start(opts, input);
     } catch (error) {
@@ -99,6 +105,7 @@ export class ServerHost {
   /** Stops accepting requests, waiting up to `timeout` ms for in-flight ones. Undefined if not listening. */
   stop(timeout: number): Promise<void> | undefined {
     const server = this.server;
+
     return server ? this.stopServer(server, timeout) : undefined;
   }
 
@@ -117,6 +124,7 @@ export class ServerHost {
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Ends the idle check once the stop has settled either way.
     const done = new AbortController();
+
     try {
       // setTimeout clamps delays above 2^31-1 ms (and Infinity) to ~1 ms, so those mean "no timeout".
       const bounded = Number.isFinite(timeout) && timeout <= 2 ** 31 - 1;
@@ -128,13 +136,16 @@ export class ServerHost {
         // Look only after a settle window: a request already on the wire (in the kernel
         // buffer) is dispatched, and counted, a moment after stop() is called.
         let quiet = 0;
+
         while (!done.signal.aborted && quiet < IDLE_POLLS) {
           await Bun.sleep(IDLE_POLL_MS);
           quiet = server.pendingRequests > 0 || server.pendingWebSockets > 0 ? 0 : quiet + 1;
         }
+
         return 'idle' as const;
       })();
       const outcome = await Promise.race([graceful, idle, timedOut]);
+
       // Only leftover connections remain (or the timeout passed): close them now.
       if (outcome !== 'stopped') await server.stop(true);
     } catch (error) {
@@ -144,7 +155,9 @@ export class ServerHost {
       // Cleared as soon as the stop settles, so it can't keep the process alive.
       clearTimeout(timer);
       const wsServer = this.root.get(WsServer) as WsServer;
+
       wsServer.attach(undefined);
+
       try {
         await wsServer.closeAdapter();
       } catch (error) {

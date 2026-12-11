@@ -14,8 +14,10 @@ const [, , port, protoPath] = process.argv;
 class HeroController {
   findOne(data, metadata, call) {
     const out = new Metadata();
+
     out.set('x-served-by', 'heroes');
     call.sendMetadata(out);
+
     return { id: data.id, name: `hero-${data.id}` };
   }
   list(data) {
@@ -43,14 +45,18 @@ class HeroController {
     return { id: data.id, name: String(metadata.get('x-tenant')[0] ?? '') };
   }
 }
+
 // GrpcStreamMethod replaces the method on the descriptor: put it back on the prototype.
 const d = (dec, key) => {
   const descriptor = Object.getOwnPropertyDescriptor(HeroController.prototype, key);
+
   dec(HeroController.prototype, key, descriptor);
   Object.defineProperty(HeroController.prototype, key, descriptor);
 };
+
 for (const key of ['findOne', 'list', 'fail', 'crash', 'failString', 'unicode', 'meta'])
   d(GrpcMethod('HeroService'), key);
+
 d(GrpcStreamMethod('HeroService', 'Sum'), 'sum');
 d(GrpcStreamMethod('HeroService', 'Chat'), 'chat');
 Controller()(HeroController);
@@ -64,6 +70,7 @@ Module({ controllers: [HeroController] })(AppModule);
     options: { url: `127.0.0.1:${port}`, package: 'hero', protoPath },
     logger: false,
   });
+
   await app.listen();
   console.log('READY');
   process.on('SIGTERM', async () => {

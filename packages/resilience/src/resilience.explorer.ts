@@ -26,23 +26,31 @@ export class ResilienceExplorer {
 
   private explore(): void {
     const svc = this.service;
+
     const visit = (target: object, cls: Function) => {
       if (this.seen.has(target)) return;
+
       this.seen.add(target);
       claim(target, svc);
       wrapInheritedHandlers(cls);
       checkClass(cls, svc);
     };
+
     for (const mod of this.moduleRef.container.modules) {
       for (const instance of mod.instances()) {
         if (typeof instance !== 'object' || instance === null) continue;
+
         const ctor: unknown = instance.constructor;
+
         // A useValue object may have no constructor (Object.create(null)), or be a plain object.
         if (typeof ctor !== 'function' || ctor === Object) continue;
+
         visit(instance, ctor);
       }
+
       // Request-scoped and transient classes are built later, per request or injection.
       for (const { cls } of mod.nonSingletons()) visit(cls, cls);
+
       for (const cls of mod.controllers) visit(cls, cls);
     }
   }

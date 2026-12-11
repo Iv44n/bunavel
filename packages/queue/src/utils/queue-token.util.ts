@@ -15,9 +15,12 @@ export function queueToken<J extends JobSchemas>(
   queue: QueueDefinition<string, J>,
 ): InjectionToken<TypedQueue<J>>;
 export function queueToken(queue: string): InjectionToken<Queue>;
+
 export function queueToken(queue: QueueRef): InjectionToken<unknown> {
   const name = queueNameOf(queue);
   let token = queueTokens.get(name);
+
   if (!token) queueTokens.set(name, (token = new InjectionToken(`Queue(${name})`)));
+
   return token;
 }

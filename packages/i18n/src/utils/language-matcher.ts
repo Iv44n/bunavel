@@ -7,7 +7,9 @@ const MAX_CACHED = 512;
  */
 export function canonicalTag(tag: string): string | undefined {
   const trimmed = tag.trim().replace(/_/g, '-');
+
   if (!trimmed || trimmed.length > 64) return undefined;
+
   try {
     return Intl.getCanonicalLocales(trimmed)[0];
   } catch {
@@ -23,6 +25,7 @@ export function canonicalTag(tag: string): string | undefined {
 export function formattingLocale(tag: string): string {
   try {
     const { language, script, region } = new Intl.Locale(tag);
+
     return [language, script, region].filter(Boolean).join('-');
   } catch {
     return tag;
@@ -33,11 +36,14 @@ export function formattingLocale(tag: string): string {
 export function truncations(tag: string): string[] {
   const parts = tag.split('-');
   const out: string[] = [];
+
   for (let n = parts.length; n > 0; n--) {
     // A lone single-letter subtag (`-x`, `-u`) starts an extension: drop it with what follows.
     if (n < parts.length && parts[n - 1]!.length === 1) continue;
+
     out.push(parts.slice(0, n).join('-'));
   }
+
   return out;
 }
 
@@ -45,6 +51,7 @@ export function truncations(tag: string): string[] {
 function maximize(tag: string): Intl.Locale | undefined {
   try {
     const locale = new Intl.Locale(tag);
+
     // `und` (undetermined) maximizes to `en-Latn-US`: it names no language.
     return locale.language === 'und' ? undefined : locale.maximize();
   } catch {
@@ -68,9 +75,12 @@ function likelyScript(tag: string): string | undefined {
 function dropLikelyScript(tag: string): string {
   try {
     const locale = new Intl.Locale(tag);
+
     if (!locale.script) return tag;
+
     const parts = tag.split('-');
     const without = [parts[0], ...parts.slice(2)].join('-');
+
     return likelyScript(without) === locale.script ? without : tag;
   } catch {
     return tag;
@@ -105,19 +115,26 @@ export class LanguageMatcher {
   /** `languages` must be canonical tags (see canonicalTag). */
   constructor(readonly languages: readonly string[]) {
     for (const lang of languages) this.exact.set(lang.toLowerCase(), lang);
+
     for (const lang of languages) {
       const lower = lang.toLowerCase();
       const max = maximize(lang);
+
       if (max) {
         const full = maxKey(max);
+
         // A catalog that is already its maximized form, or its language-script, wins.
         if (!this.byMaximized.has(full) || this.exact.get(full) === lang)
           this.byMaximized.set(full, lang);
+
         const script = scriptKey(max);
+
         if (script && (!this.byScript.has(script) || script === lower))
           this.byScript.set(script, lang);
       }
+
       const base = lower.split('-')[0]!;
+
       // A language that is its own base wins over its regional variants.
       if (base === lower || !this.byBase.has(base)) this.byBase.set(base, lang);
     }
@@ -126,12 +143,17 @@ export class LanguageMatcher {
   /** The catalog language for `candidate` (and the locale to format in), or undefined. */
   match(candidate: string): MatchedLanguage | undefined {
     const hit = this.cache.get(candidate);
+
     if (hit !== undefined) return hit ?? undefined;
+
     const canonical = canonicalTag(candidate);
     const lang = canonical === undefined ? undefined : this.find(canonical);
     const found = lang === undefined ? undefined : { lang, locale: formattingLocale(canonical!) };
+
     if (this.cache.size >= MAX_CACHED) this.cache.delete(this.cache.keys().next().value!);
+
     this.cache.set(candidate, found ?? null);
+
     return found;
   }
 
@@ -143,35 +165,49 @@ export class LanguageMatcher {
   parentsOf(lang: string): string[] {
     const script = likelyScript(lang);
     const out: string[] = [];
+
     for (const tag of this.walk(dropLikelyScript(lang))) {
       const found = this.exact.get(tag.toLowerCase());
+
       if (found === undefined || found === lang || out.includes(found)) continue;
+
       // Another script isn't a fallback: `sr-Latn` doesn't fall back to (Cyrillic) `sr`.
       if (script !== undefined && likelyScript(found) !== script) continue;
+
       out.push(found);
     }
+
     return out;
   }
 
   private find(requested: string): string | undefined {
     // A catalog named exactly as asked always wins.
     const direct = this.exact.get(requested.toLowerCase());
+
     if (direct !== undefined) return direct;
+
     const locale = dropLikelyScript(requested);
     const max = maximize(locale);
     const script = max === undefined ? undefined : scriptKey(max);
+
     for (const tag of this.walk(locale)) {
       const found = this.exact.get(tag.toLowerCase());
+
       if (found === undefined) continue;
+
       // A catalog in another script (`zh` is Hans) loses to one in the request's (`zh-TW` for
       // `zh-HK`, both Hant).
       if (max !== undefined && script !== undefined && likelyScript(found) !== max.script) {
         const sameScript = this.byScript.get(script);
+
         if (sameScript !== undefined) return sameScript;
       }
+
       return found;
     }
+
     if (max === undefined) return undefined;
+
     return (
       this.byMaximized.get(maxKey(max)) ??
       (script === undefined ? undefined : this.byScript.get(script)) ??
@@ -183,14 +219,18 @@ export class LanguageMatcher {
   private *walk(locale: string): Generator<string> {
     const own = truncations(locale);
     const bare = own.at(-1)!;
+
     for (const tag of own) if (tag !== bare) yield tag;
+
     // Likely forms no longer than the tag itself: `zh-HK` reaches `zh-Hant`, but `en` never
     // reaches `en-Latn` (a more specific catalog isn't a match for the bare language).
     const depth = own[0]!.split('-').length;
     const max = maximize(locale)?.toString();
+
     if (max && max !== locale)
       for (const tag of truncations(max))
         if (tag !== bare && tag.split('-').length <= depth) yield tag;
+
     if (bare !== 'und') yield bare;
   }
 }

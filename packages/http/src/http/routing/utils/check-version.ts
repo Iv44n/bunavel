@@ -15,12 +15,16 @@ export function isPathText(segment: string): boolean {
  */
 export function checkVersionValue(value: VersionValue, where: string): void {
   const list: unknown[] = Array.isArray(value) ? value : [value];
+
   if (list.length === 0) throw new Error(`${where}: the version list is empty`);
+
   for (const v of list) {
     if (v === VERSION_NEUTRAL) continue;
+
     if (typeof v !== 'string' || !isPathText(v)) {
       const shown = typeof v === 'string' ? `'${v}'` : String(v);
       const hint = typeof v === 'number' ? ` (write it as a string: '${v}')` : '';
+
       throw new Error(
         `${where}: version ${shown} must be VERSION_NEUTRAL or text of letters, digits, ` +
           `'.', '_', '-' or '~' (e.g. '2' or '1.1'; not '.' or '..')${hint}`,

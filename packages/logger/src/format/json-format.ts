@@ -14,16 +14,22 @@ export class JsonFormatter implements LineFormatter {
   /** `{"time":…,"level":"…"` for a line written now. */
   head(time: number, level: string): string {
     const t = this.timestamp === 'iso' ? `"${isoTime(time)}"` : String(time);
+
     return `{"time":${t},"level":"${level}"`;
   }
 
   format(rec: LogRecord): string {
     let line = this.head(rec.time, rec.level);
+
     if (rec.context !== undefined) line += `,"context":${quote(rec.context)}`;
+
     line += `,"msg":${quote(rec.msg)}`;
     const fields = rec.fields;
+
     for (const key in fields) line += `,${quote(key)}:${jsonValue(fields[key])}`;
+
     if (rec.err !== undefined) line += `,"err":${JSON.stringify(rec.err)}`;
+
     return `${line}}\n`;
   }
 }

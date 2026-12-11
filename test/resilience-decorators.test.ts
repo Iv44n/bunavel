@@ -43,32 +43,43 @@ const fast = { delay: 1, jitter: 'none' } as const;
 const quiet: ResilienceModuleOptions = { logger: false };
 
 const apps: Application[] = [];
+
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
 
 const stubServer = { requestIP: () => null, timeout: () => {} } as unknown as Server<unknown>;
+
 /** Calls a compiled route directly, to see whether it answers synchronously. */
 function callRoute(app: Application, path: string): Response | Promise<Response | undefined> {
   const req = new Request(`http://localhost${path}`) as BunRequest;
+
   Object.defineProperty(req, 'params', { value: {} });
+
   return app.routes()[path]!.GET!(req, stubServer) as Response | Promise<Response | undefined>;
 }
 
 describe('route handlers', () => {
   test('retries GET, HEAD and OPTIONS; POST only with idempotent: true', async () => {
     const calls: Record<string, number> = {};
+
     const flaky = (name: string) => {
       calls[name] = (calls[name] ?? 0) + 1;
+
       if (calls[name]! < 3) throw new Error(`flaky ${name}`);
+
       return { name, calls: calls[name] };
     };
+
     @Controller('/r')
     class R {
       @Get('/get')
@@ -91,6 +102,7 @@ describe('route handlers', () => {
     class M {}
     const app = await start(M);
     const errors: unknown[] = [];
+
     app.onUnhandledError = (e) => errors.push(e);
 
     expect(await (await app.handle('/r/get')).json()).toEqual({ name: 'get', calls: 3 });
@@ -123,6 +135,7 @@ describe('route handlers', () => {
       @Bulkhead({ maxConcurrent: 1 })
       async busy() {
         await Bun.sleep(30);
+
         return 'done';
       }
       @Get('/limited')
@@ -149,6 +162,7 @@ describe('route handlers', () => {
     const app = await start(M);
 
     const slow = await app.handle('/e/slow');
+
     expect(slow.status).toBe(504);
     expect(await slow.json()).toEqual({
       statusCode: 504,
@@ -158,13 +172,16 @@ describe('route handlers', () => {
 
     await app.get(ResilienceService).circuitBreaker('down').trip();
     const open = await app.handle('/e/open');
+
     expect(open.status).toBe(503);
     expect(open.headers.get('retry-after')).toBe('30');
     expect(await open.json()).toMatchObject({ code: 'CIRCUIT_OPEN' });
 
     const first = app.handle('/e/busy');
+
     await Bun.sleep(5);
     const busy = await app.handle('/e/busy');
+
     expect(busy.status).toBe(503);
     expect(busy.headers.get('retry-after')).toBeNull();
     expect(await busy.json()).toMatchObject({ code: 'BULKHEAD_FULL' });
@@ -172,6 +189,7 @@ describe('route handlers', () => {
 
     expect((await app.handle('/e/limited')).status).toBe(200);
     const limited = await app.handle('/e/limited');
+
     expect(limited.status).toBe(503);
     expect(limited.headers.get('retry-after')).toBe('10');
     expect(await limited.json()).toMatchObject({ code: 'RATE_LIMITED' });
@@ -196,6 +214,7 @@ describe('route handlers', () => {
     class M {}
     const app = await start(M);
     const errors: unknown[] = [];
+
     app.onUnhandledError = (e) => errors.push(e);
     expect((await app.handle('/n')).status).toBe(500);
     expect(errors[0]).toBeInstanceOf(TimeoutError);
@@ -203,15 +222,18 @@ describe('route handlers', () => {
 
   test('guards and interceptors run once per request; only the handler is retried', async () => {
     const counts = { guard: 0, interceptor: 0, handler: 0 };
+
     class CountGuard implements CanActivate {
       canActivate() {
         counts.guard++;
+
         return true;
       }
     }
     class CountInterceptor implements Interceptor {
       async intercept(_ctx: Context, next: () => Promise<unknown>) {
         counts.interceptor++;
+
         return next();
       }
     }
@@ -225,13 +247,16 @@ describe('route handlers', () => {
       @CircuitBreaker({ minimumCalls: 100, slidingWindow: { type: 'time', size: '1m' } })
       async get(ctx: Ctx<'/'>) {
         counts.handler++;
+
         if (counts.handler < 4) throw new Error('again');
+
         return { attempt: currentAttempt().attempt, aborted: ctx.signal.aborted };
       }
     }
     @Module({ imports: [ResilienceModule.forRoot(quiet)], controllers: [Once] })
     class M {}
     const app = await start(M);
+
     expect(await (await app.handle('/once')).json()).toEqual({ attempt: 4, aborted: false });
     expect(counts).toEqual({ guard: 1, interceptor: 1, handler: 4 });
   });
@@ -253,15 +278,18 @@ describe('route handlers', () => {
     class M {}
     const app = await start(M);
     const plain = callRoute(app, '/s/plain');
+
     expect(plain).toBeInstanceOf(Response);
     expect(await (plain as Response).text()).toBe('sync');
     const resilient = callRoute(app, '/s/resilient');
+
     expect(resilient).toBeInstanceOf(Promise);
     expect(await ((await resilient) as Response).text()).toBe('async');
   });
 
   test('class-level decorators apply to every route; a method can turn a stage off', async () => {
     let n = 0;
+
     @Controller('/cls')
     @Retry({ attempts: 2, backoff: fast })
     @Timeout(10)
@@ -269,12 +297,14 @@ describe('route handlers', () => {
       @Get('/a')
       async a() {
         if (++n === 1) throw new Error('once');
+
         return n;
       }
       @Get('/b')
       @Timeout(false)
       async b() {
         await Bun.sleep(30);
+
         return 'no timeout';
       }
       @Get('/c')
@@ -285,6 +315,7 @@ describe('route handlers', () => {
     @Module({ imports: [ResilienceModule.forRoot(quiet)], controllers: [Cls] })
     class M {}
     const app = await start(M);
+
     expect(await (await app.handle('/cls/a')).json()).toBe(2);
     expect(await (await app.handle('/cls/b')).text()).toBe('no timeout');
     expect((await app.handle('/cls/c')).status).toBe(504);
@@ -292,6 +323,7 @@ describe('route handlers', () => {
 
   test('a request-scoped controller works the same', async () => {
     let n = 0;
+
     @Controller('/scoped')
     @Injectable({ scope: Scope.REQUEST })
     class Scoped {
@@ -300,12 +332,14 @@ describe('route handlers', () => {
       @Retry({ attempts: 3, backoff: fast })
       async get() {
         if (++n < 3) throw new Error('again');
+
         return new URL(this.req.req.url).pathname;
       }
     }
     @Module({ imports: [ResilienceModule.forRoot(quiet)], controllers: [Scoped] })
     class M {}
     const app = await start(M);
+
     expect(await (await app.handle('/scoped')).text()).toBe('/scoped');
     expect(n).toBe(3);
   });
@@ -314,6 +348,7 @@ describe('route handlers', () => {
 describe('presets', () => {
   test('preset state is shared between handlers; a decorator wins for its own stage', async () => {
     let flakyCalls = 0;
+
     @Controller('/p')
     @Resilience('carrier')
     class P {
@@ -334,6 +369,7 @@ describe('presets', () => {
       @Retry({ attempts: 2, backoff: fast })
       async flaky() {
         if (++flakyCalls === 1) throw new Error('x');
+
         return flakyCalls;
       }
       @Post('/post')
@@ -358,8 +394,11 @@ describe('presets', () => {
     })
     class M {}
     const app = await start(M);
+
     app.onUnhandledError = () => {};
+
     const svc = app.get(ResilienceService);
+
     await svc.circuitBreaker('carrier').trip();
     expect((await app.handle('/p/a')).status).toBe(503);
     expect((await app.handle('/p/b')).status).toBe(503);
@@ -402,10 +441,12 @@ describe('presets', () => {
     @Module({ providers: [Settings], exports: [Settings] })
     class SettingsModule {}
     let n = 0;
+
     class Svc {
       @Resilience('db')
       async query() {
         if (++n < 4) throw new Error('retry me');
+
         return n;
       }
     }
@@ -424,6 +465,7 @@ describe('presets', () => {
     })
     class M {}
     const app = await start(M);
+
     expect(await app.get(Svc).query()).toBe(4);
   });
 });
@@ -437,12 +479,15 @@ describe('plain providers', () => {
       async fetch(currency: string, signal?: AbortSignal) {
         this.calls++;
         const attempt = currentAttempt();
+
         // The method's own signal parameter receives the attempt's signal.
         if (signal) expect(signal).toBe(attempt.signal);
+
         if (attempt.attempt < 3)
           return new Promise<never>((_, reject) =>
             attempt.signal.addEventListener('abort', () => reject(attempt.signal.reason)),
           );
+
         return `${currency}:${attempt.attempt}`;
       }
     }
@@ -450,12 +495,15 @@ describe('plain providers', () => {
     class M {}
     const app = await start(M);
     const rates = app.get(Rates);
+
     expect(await rates.fetch('EUR')).toBe('EUR:3');
     const caller = new AbortController();
+
     expect(await rates.fetch('USD', caller.signal)).toBe('USD:3');
     // Aborting the caller's signal stops the call and its retries.
     rates.calls = 0;
     const p = rates.fetch('GBP', caller.signal);
+
     caller.abort(new Error('caller gave up'));
     await expect(p).rejects.toThrow('caller gave up');
     expect(rates.calls).toBe(1);
@@ -476,6 +524,7 @@ describe('plain providers', () => {
     class M {}
     const app = await start(M);
     const events: ResilienceEvent[] = [];
+
     app.get(ResilienceService).onEvent((e) => events.push(e));
     expect(await app.get(Catalog).find('42')).toBe('cached 42 (down)');
     await expect(app.get(Catalog).find('42', true)).rejects.toThrow('fatal');
@@ -492,6 +541,7 @@ describe('plain providers', () => {
       @Retry({ attempts: 2, backoff: fast })
       async #secret() {
         if (currentAttempt().attempt === 1) throw new Error('first');
+
         return 'second';
       }
       reveal() {
@@ -499,6 +549,7 @@ describe('plain providers', () => {
       }
     }
     const tool = new Tool(); // no container: decorators use standalone defaults
+
     expect(await tool.boom(4)).toBe(40);
     expect(await tool.reveal()).toBe('second');
   });
@@ -514,6 +565,7 @@ describe('plain providers', () => {
     class M {}
     const one = await start(M);
     const two = await start(M);
+
     await expect(one.get(Dep).call()).rejects.toThrow('down');
     await expect(one.get(Dep).call()).rejects.toBeInstanceOf(CircuitOpenError);
     // The other app's breaker is still closed.
@@ -524,13 +576,16 @@ describe('plain providers', () => {
 describe('inheritance and stacking', () => {
   test('subclasses inherit decorated methods; class layers merge; overrides replace', async () => {
     const log: string[] = [];
+
     @Controller('/base')
     @Retry({ attempts: 2, backoff: fast })
     class BaseCtl {
       @Get('/x')
       async x(): Promise<string> {
         log.push('base.x');
+
         if (log.filter((l) => l === 'base.x').length === 1) throw new Error('first');
+
         return 'base';
       }
     }
@@ -548,6 +603,7 @@ describe('inheritance and stacking', () => {
     class Plain extends Svc {
       override async op() {
         log.push('override');
+
         return 'no policies';
       }
     }
@@ -556,12 +612,14 @@ describe('inheritance and stacking', () => {
       override async op(): Promise<string> {
         log.push('redecorated');
         await Bun.sleep(50);
+
         return 'slow';
       }
     }
     class CallsSuper extends Svc {
       override async op() {
         log.push('child');
+
         return super.op();
       }
     }
@@ -572,6 +630,7 @@ describe('inheritance and stacking', () => {
     })
     class M {}
     const app = await start(M);
+
     // Inherited route: the base's class-level retry plus the subclass's timeout.
     expect(await (await app.handle('/sub/x')).text()).toBe('base');
 
@@ -621,6 +680,7 @@ describe('inheritance and stacking', () => {
 describe('gateways and queue processors', () => {
   test('gateway handlers: decorator retry applies, preset retry does not, errors become exception events', async () => {
     let n = 0;
+
     @WebSocketGateway('/rws', { origin: '*' })
     @Resilience('svc')
     class Gw {
@@ -628,6 +688,7 @@ describe('gateways and queue processors', () => {
       @Retry({ attempts: 3, backoff: fast })
       async flaky(_ctx: WsCtx) {
         if (++n < 3) throw new Error('again');
+
         return { n };
       }
       @SubscribeMessage('once')
@@ -652,24 +713,33 @@ describe('gateways and queue processors', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     const server = await listenLocal(app);
     const url = new URL('/rws', server.url);
+
     url.protocol = 'ws:';
     const ws = new WebSocket(url);
     const inbox: Array<{ event: string; data: unknown }> = [];
     const waiters: Array<() => void> = [];
+
     ws.onmessage = (e) => {
       inbox.push(JSON.parse(String(e.data)));
       waiters.shift()?.();
     };
+
     await new Promise((r) => (ws.onopen = r));
+
     const next = async () => {
       if (!inbox.length) await new Promise<void>((r) => waiters.push(r));
+
       return inbox.shift()!;
     };
+
     const original = console.error;
+
     console.error = () => {};
+
     try {
       ws.send(JSON.stringify({ event: 'flaky' }));
       expect(await next()).toEqual({ event: 'flaky', data: { n: 3 } });
@@ -691,6 +761,7 @@ describe('gateways and queue processors', () => {
   test('queue handlers: preset retry skipped, @Retry applies, the job signal slot gets the attempt signal', async () => {
     let n = 0;
     const signals: AbortSignal[] = [];
+
     @Processor('audio')
     @Resilience('jobs')
     class Audio {
@@ -699,7 +770,9 @@ describe('gateways and queue processors', () => {
       @Timeout(10)
       async transcode(_job: Job, _token?: string, signal?: AbortSignal) {
         signals.push(signal!);
+
         if (++n === 1) return new Promise<never>(() => {});
+
         return 'encoded';
       }
       @Process('thumbnail')
@@ -721,6 +794,7 @@ describe('gateways and queue processors', () => {
     const app = await start(M);
     const job = { name: 'transcode', data: {} } as Job;
     const jobSignal = new AbortController().signal;
+
     // Called the way the worker calls it: (job, token, signal).
     expect(await app.get(Audio).transcode(job, 'token', jobSignal)).toBe('encoded');
     expect(signals).toHaveLength(2);
@@ -750,6 +824,7 @@ describe('review fixes', () => {
     @Module({ imports: [ResilienceModule.forRoot(quiet)], providers: [Sub, Base] })
     class M {}
     const app = await start(M);
+
     expect(await app.get(Sub).run()).toBe('sub+base');
     expect(await app.get(Base).run()).toBe('base');
     expect(
@@ -771,13 +846,17 @@ describe('review fixes', () => {
           return n;
         }
       }
+
       return Client;
     };
+
     const A = make(1);
     const B = make(2);
+
     @Module({ imports: [ResilienceModule.forRoot(quiet)], providers: [A, B] })
     class M {}
     const app = await start(M);
+
     expect([await app.get(A).get(), await app.get(B).get()]).toEqual([1, 2]);
     expect(
       app
@@ -811,6 +890,7 @@ describe('review fixes', () => {
     @Module({ imports: [ResilienceModule.forRoot(quiet)], controllers: [LayerBase, LayerSub] })
     class M {}
     const app = await start(M);
+
     expect((await app.handle('/lb/x')).status).toBe(504);
     expect((await app.handle('/ls/x')).status).toBe(504);
     expect((await app.handle('/ls/y')).status).toBe(504);
@@ -820,6 +900,7 @@ describe('review fixes', () => {
     const warnings: string[] = [];
     let raw = 0;
     let cached = 0;
+
     @Controller('/body')
     class BodyCtl {
       @Post('/raw')
@@ -833,7 +914,9 @@ describe('review fixes', () => {
       @Retry({ attempts: 3, backoff: fast, idempotent: true })
       async cached(ctx: Ctx<'/cached'>) {
         const body = await ctx.readBody();
+
         if (++cached < 3) throw new Error('again');
+
         return body;
       }
     }
@@ -846,12 +929,14 @@ describe('review fixes', () => {
     class M {}
     const app = await start(M);
     const errors: unknown[] = [];
+
     app.onUnhandledError = (e) => errors.push(e);
     const init = (body: unknown) => ({
       method: 'POST',
       body: JSON.stringify(body),
       headers: { 'content-type': 'application/json' },
     });
+
     expect((await app.handle('/body/raw', init({ a: 1 }))).status).toBe(500);
     expect(raw).toBe(1);
     expect((errors[0] as Error).message).toBe('upstream down');
@@ -865,6 +950,7 @@ describe('review fixes', () => {
   test('a guard that read ctx.req does not stop the retry or blame the handler', async () => {
     const warnings: string[] = [];
     let runs = 0;
+
     class Signature implements CanActivate {
       async canActivate(ctx: Context) {
         return (await ctx.req.text()) === 'payload';
@@ -877,6 +963,7 @@ describe('review fixes', () => {
       @Retry({ attempts: 3, backoff: fast, idempotent: true })
       async hook() {
         if (++runs < 3) throw new Error('upstream');
+
         return { runs };
       }
     }
@@ -889,12 +976,14 @@ describe('review fixes', () => {
     class M {}
     const app = await start(M);
     const res = await app.handle('/hook', { method: 'POST', body: 'payload' });
+
     expect(await res.json()).toEqual({ runs: 3 });
     expect(warnings).toEqual([]);
   });
 
   test('a class-level layer applies once when an override calls super', async () => {
     let runs = 0;
+
     @Retry({ attempts: 3, backoff: fast })
     @CircuitBreaker({ minimumCalls: 100, slidingWindow: { type: 'count', size: 100 } })
     @Controller('/nb')
@@ -915,7 +1004,9 @@ describe('review fixes', () => {
     @Module({ imports: [ResilienceModule.forRoot(quiet)], controllers: [NestBase, NestSub] })
     class M {}
     const app = await start(M);
+
     app.onUnhandledError = () => {};
+
     await app.handle('/nb/x');
     expect(runs).toBe(3);
     runs = 0;
@@ -929,12 +1020,14 @@ describe('review fixes', () => {
           .map(async (b) => [b.name, (await b.stats()).calls] as const),
       ),
     );
+
     // Each attempt recorded once, by the outer (NestSub) wrapper only.
     expect(stats).toEqual({ 'NestBase.x': 3, 'NestSub.x': 3 });
   });
 
   test('concurrent calls sharing one job object each get their full retries and timeout', async () => {
     const runs: Record<string, number> = {};
+
     @Processor('shared')
     @Retry({ attempts: 3, backoff: fast })
     @Timeout(20)
@@ -942,7 +1035,9 @@ describe('review fixes', () => {
       @Process('a')
       async a(job: Job, id?: string): Promise<string> {
         runs[id!] = (runs[id!] ?? 0) + 1;
+
         if ((job.data as { hang?: boolean }).hang) return new Promise<never>(() => {});
+
         await Bun.sleep(2);
         throw new Error(`down ${id}`);
       }
@@ -952,6 +1047,7 @@ describe('review fixes', () => {
     const app = await start(M);
     const p = app.get(Shared);
     const job = { name: 'a', data: {} } as unknown as Job;
+
     await Promise.allSettled([p.a(job, 'c1'), p.a(job, 'c2'), p.a(job, 'c3')]);
     expect(runs).toEqual({ c1: 3, c2: 3, c3: 3 });
     // A call that timed out (its handler never settles) doesn't strip the timeout from the
@@ -968,17 +1064,21 @@ describe('review fixes', () => {
       @Post('/read')
       async read(ctx: Ctx<'/read'>) {
         const before = ctx.bodyCached;
+
         await ctx.readBody();
+
         return { before, after: ctx.bodyCached, used: ctx.req.bodyUsed };
       }
       @Post('/form')
       async form(ctx: Ctx<'/form'>) {
         await ctx.formData();
+
         return { after: ctx.bodyCached };
       }
       @Post('/raw')
       async raw(ctx: Ctx<'/raw'>) {
         await ctx.req.text();
+
         return { after: ctx.bodyCached, used: ctx.req.bodyUsed };
       }
     }
@@ -987,6 +1087,7 @@ describe('review fixes', () => {
     const app = await start(M);
     const post = (path: string, body: string | URLSearchParams) =>
       app.handle(path, { method: 'POST', body }).then((r) => r.json());
+
     expect(await post('/bc/read', '{"a":1}')).toEqual({ before: false, after: true, used: true });
     expect(await post('/bc/form', new URLSearchParams({ a: '1' }))).toEqual({ after: true });
     expect(await post('/bc/raw', 'x')).toEqual({ after: false, used: true });
@@ -997,14 +1098,18 @@ describe('review fixes', () => {
       @Timeout(false)
       async plain(signal?: AbortSignal) {
         const a = currentAttempt();
+
         return { attempt: a.attempt, same: a.signal === signal, source: a.source };
       }
       @Retry({ attempts: 2, backoff: fast })
       async outer() {
         const mine = currentAttempt().attempt;
+
         if (mine === 1) throw new Error('retry');
+
         // Called synchronously inside outer's attempt 2: it must see its own attempt 1.
         const inner = this.plain();
+
         return { mine, inner: await inner };
       }
     }
@@ -1012,6 +1117,7 @@ describe('review fixes', () => {
     class M {}
     const app = await start(M);
     const signal = new AbortController().signal;
+
     expect(await app.get(Svc).plain(signal)).toEqual({
       attempt: 1,
       same: true,
@@ -1022,6 +1128,7 @@ describe('review fixes', () => {
 
   test('@Retry on a POST route logs at boot that it will be skipped', async () => {
     const warnings: string[] = [];
+
     @Controller('/w')
     class W {
       @Post('/')
@@ -1051,6 +1158,7 @@ describe('review fixes', () => {
 describe('observability', () => {
   test('events reach the EventEmitter as resilience.<type>, and the logger logs transitions', async () => {
     const logged: string[] = [];
+
     class Dep {
       @CircuitBreaker({ minimumCalls: 1 })
       async call(): Promise<never> {
@@ -1069,6 +1177,7 @@ describe('observability', () => {
     class M {}
     const app = await start(M);
     const received: Array<[unknown, string | symbol]> = [];
+
     app.get(EventEmitter).on('resilience.**', (payload, event) => received.push([payload, event]));
     await expect(app.get(Dep).call()).rejects.toThrow('down');
     await expect(app.get(Dep).call()).rejects.toBeInstanceOf(CircuitOpenError);
@@ -1126,5 +1235,6 @@ export function typingChecks() {
   Timeout('1.5 seconds');
   // @ts-expect-error unknown option
   Retry({ tries: 3 });
+
   return T;
 }

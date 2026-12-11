@@ -18,12 +18,16 @@ import {
 } from 'bunavel/cqrs';
 
 const apps: Application[] = [];
+
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -52,8 +56,10 @@ class CreateUserHandler implements ICommandHandler<CreateUser> {
   private readonly events = inject(EventBus);
   async execute(command: CreateUser) {
     const user = { id: this.users.rows.length + 1, email: command.email };
+
     this.users.rows.push(user);
     await this.events.publish(new UserCreated(user.id));
+
     return user;
   }
 }
@@ -69,6 +75,7 @@ class GetUserHandler implements IQueryHandler<GetUser> {
 describe('CommandBus and QueryBus', () => {
   test('execute() runs the one handler and resolves with its result', async () => {
     const seen: number[] = [];
+
     @EventsHandler(UserCreated)
     class Welcome implements IEventHandler<UserCreated> {
       handle(event: UserCreated) {
@@ -83,6 +90,7 @@ describe('CommandBus and QueryBus', () => {
 
     const app = await start(M);
     const user = await app.get(CommandBus).execute(new CreateUser('a@b.c'));
+
     expect(user).toEqual({ id: 1, email: 'a@b.c' });
     expect(seen).toEqual([1]);
     expect(await app.get(QueryBus).execute(new GetUser(1))).toEqual(user);
@@ -91,6 +99,7 @@ describe('CommandBus and QueryBus', () => {
 
   test('handlers in any module are found, and injected from their own module', async () => {
     const TOKEN = new InjectionToken<string>('TOKEN');
+
     class Ping {}
     @CommandHandler(Ping)
     class PingHandler {
@@ -105,6 +114,7 @@ describe('CommandBus and QueryBus', () => {
     class M {}
 
     const app = await start(M);
+
     expect(await app.get(CommandBus).execute<string>(new Ping())).toBe('feature');
   });
 
@@ -117,7 +127,9 @@ describe('CommandBus and QueryBus', () => {
       calls = 0;
       execute(command: Boom) {
         this.calls++;
+
         if (command.async) return Promise.reject(new Error('async boom'));
+
         throw new Error('sync boom');
       }
     }
@@ -127,6 +139,7 @@ describe('CommandBus and QueryBus', () => {
     const app = await start(M);
     const bus = app.get(CommandBus);
     const pending = bus.execute(new Boom(false)); // never throws synchronously
+
     expect(pending).toBeInstanceOf(Promise);
     await expect(pending).rejects.toThrow('sync boom');
     await expect(bus.execute(new Boom(true))).rejects.toThrow('async boom');
@@ -145,6 +158,7 @@ describe('CommandBus and QueryBus', () => {
       .get(CommandBus)
       .execute(new Orphan())
       .catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(CommandHandlerNotFoundError);
     expect((error as CommandHandlerNotFoundError).command).toBe('Orphan');
     expect((error as Error).message).toContain('@CommandHandler(Orphan)');
@@ -152,6 +166,7 @@ describe('CommandBus and QueryBus', () => {
       .get(QueryBus)
       .execute(new Lost())
       .catch((e: unknown) => e);
+
     expect(queryError).toBeInstanceOf(QueryHandlerNotFoundError);
     expect((queryError as Error).message).toContain('@QueryHandler(Lost)');
   });
@@ -167,6 +182,7 @@ describe('CommandBus and QueryBus', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [AsCommand] })
     class M {}
     const app = await start(M);
+
     expect(await app.get(CommandBus).execute(new Both())).toBe('command');
     await expect(app.get(QueryBus).execute(new Both())).rejects.toBeInstanceOf(
       QueryHandlerNotFoundError,
@@ -179,6 +195,7 @@ describe('CommandBus and QueryBus', () => {
     const app = await start(M);
     const bus = app.get(CommandBus);
     const literal: object = { type: 'x' };
+
     await expect(bus.execute(literal)).rejects.toThrow('must be an instance of a class');
     await expect(bus.execute(Object.create(null) as object)).rejects.toThrow(TypeError);
     await expect(bus.execute(null as unknown as object)).rejects.toThrow('got null');
@@ -200,6 +217,7 @@ describe('CommandBus and QueryBus', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [BaseHandler] })
     class M {}
     const app = await start(M);
+
     expect(await app.get(CommandBus).execute(new Base())).toBe('base');
     await expect(app.get(CommandBus).execute(new Derived())).rejects.toBeInstanceOf(
       CommandHandlerNotFoundError,
@@ -219,6 +237,7 @@ describe('CommandBus and QueryBus', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [AB] })
     class M {}
     const app = await start(M);
+
     expect(await app.get(CommandBus).execute(new A())).toBe('a');
     expect(await app.get(CommandBus).execute(new B())).toBe('b');
   });
@@ -246,6 +265,7 @@ describe('CommandBus and QueryBus', () => {
       }
     }
     const T1 = new InjectionToken<H1>('T1');
+
     @Module({
       imports: [CqrsModule.forRoot()],
       providers: [
@@ -258,6 +278,7 @@ describe('CommandBus and QueryBus', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(CommandBus);
+
     expect(await bus.execute(new Viaclass())).toBe(1);
     expect(await bus.execute(new ViaFactory())).toBe(2);
     expect(await bus.execute(new ViaValue())).toBe(3);
@@ -275,6 +296,7 @@ describe('CommandBus and QueryBus', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [Parent, Child] })
     class M {}
     const app = await start(M); // no duplicate: Child inherits no handler metadata
+
     expect(await app.get(CommandBus).execute(new Cmd())).toBe('parent');
   });
 });

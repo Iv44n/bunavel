@@ -4,21 +4,26 @@ import type { StaticAssetsOptions, StaticDef } from './static.interface';
 
 export function staticDef(dir: string, options: StaticAssetsOptions = {}): StaticDef {
   const raw = options.prefix ?? '/';
+
   // URL-safe ASCII only: Bun routes on the raw (encoded) path.
   if (!/^\/[A-Za-z0-9\-._~/]*$/.test(raw) || raw.includes('//') || /\/\.{1,2}(\/|$)/.test(raw)) {
     throw new Error(
       `useStaticAssets('${dir}', { prefix: '${raw}' }): prefix must be a plain path like '/static'`,
     );
   }
+
   const prefix = raw.replace(/\/+$/, '');
   const root = resolve(dir);
   let isDir = false;
+
   try {
     isDir = statSync(root).isDirectory();
   } catch {
     // reported below
   }
+
   if (!isDir) throw new Error(`useStaticAssets('${dir}'): ${root} is not a directory`);
+
   return {
     key: prefix === '' ? undefined : `${prefix}/*`,
     prefix,
@@ -38,5 +43,6 @@ export function staticDef(dir: string, options: StaticAssetsOptions = {}): Stati
 export function isEmbeddedPath(path: string): boolean {
   // Only inside a compiled executable: on disk, '/$bunfs' would be an ordinary directory.
   if (!Bun.isStandaloneExecutable) return false;
+
   return path.startsWith('/$bunfs/') || /^B:[\\/]~BUN[\\/]/.test(path);
 }

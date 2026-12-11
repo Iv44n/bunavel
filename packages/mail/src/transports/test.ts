@@ -58,6 +58,7 @@ export class TestTransport implements MailTransport {
     this.batching = options.batch ?? true;
     this.idempotent = options.idempotent ?? true;
     this.idempotencyWindow = options.idempotencyWindow;
+
     if (!this.batching) this.sendBatch = undefined;
   }
 
@@ -70,6 +71,7 @@ export class TestTransport implements MailTransport {
   to(address: string): SentMail[] {
     const wanted = address.toLowerCase();
     const has = (list: readonly Address[]) => list.some((a) => a.address.toLowerCase() === wanted);
+
     return this.sent.filter((m) => has(m.to) || has(m.cc) || has(m.bcc));
   }
 
@@ -86,33 +88,42 @@ export class TestTransport implements MailTransport {
    */
   failNext(error: Failure = new MailTransportError(this.name, 'simulated failure')): this {
     this.failures.push(error);
+
     return this;
   }
 
   async send(message: PreparedMessage, ctx: TransportContext): Promise<TransportResult> {
     this.calls++;
     this.fail(message, ctx);
+
     return { id: this.record(message, ctx, false) };
   }
 
   sendBatch: MailTransport['sendBatch'] = async (messages, ctx) => {
     this.calls++;
     this.fail(messages[0]!, ctx);
+
     return messages.map((m) => ({ id: this.record(m, ctx, true) }));
   };
 
   private fail(message: PreparedMessage, ctx: TransportContext): void {
     ctx.signal.throwIfAborted();
     const next = this.failures[0];
+
     if (!next) return;
+
     const error = typeof next === 'function' ? next(message) : next;
+
     if (typeof next !== 'function' || error) this.failures.shift();
+
     if (error) throw error;
   }
 
   private record(message: PreparedMessage, ctx: TransportContext, batch: boolean): string {
     const id = `${this.name}-${++this.seq}`;
+
     this.sent.push({ ...message, id, idempotencyKey: ctx.idempotencyKey, batch });
+
     return id;
   }
 }

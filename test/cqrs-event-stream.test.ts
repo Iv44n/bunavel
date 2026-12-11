@@ -11,7 +11,9 @@ class OrderPaid {
 describe('EventStream', () => {
   const take = async <T>(stream: AsyncIterable<T>) => {
     const out: T[] = [];
+
     for await (const v of stream) out.push(v);
+
     return out;
   };
 
@@ -31,6 +33,7 @@ describe('EventStream', () => {
         .map(async (e) => e.id * 10)
         .flatMap((n) => [n, n + 1]),
     );
+
     expect(out).toEqual([40, 41]);
     expect(tapped).toEqual([2, 4]);
   });
@@ -43,6 +46,7 @@ describe('EventStream', () => {
         OrderPaid,
       ),
     );
+
     expect(out.map((e) => e.id)).toEqual([1, 2]);
     expect(() => EventStream.from([]).ofType()).toThrow('at least one class');
     expect(() => EventStream.from([]).ofType('x' as never)).toThrow('takes classes');
@@ -53,9 +57,11 @@ describe('EventStream', () => {
       yield 1;
       yield 2;
     }
+
     const out = await take(
       EventStream.from(gen()).flatMap(async (n) => (n === 1 ? gen() : [n * 10])),
     );
+
     expect(out).toEqual([1, 2, 20]);
     expect(await take(EventStream.from(gen()))).toEqual([1, 2]);
   });

@@ -43,6 +43,7 @@ export interface BridgedSpan {
 /** A Bun.nanoseconds() value as the API's HrTime, with the span's clock offset. */
 const hr = (ns: number, origin: number): [number, number] => {
   const t = BigInt(toUnixNano(ns, origin));
+
   return [Number(t / 1_000_000_000n), Number(t % 1_000_000_000n)];
 };
 
@@ -65,15 +66,19 @@ export class OtelApiBridge {
   /** The API module, when it can be imported and an SDK registered a tracer provider. */
   static async load(option: 'auto' | object, version: string): Promise<OtelApiBridge | undefined> {
     let api: OtelApi | undefined;
+
     if (option === 'auto') {
       try {
         api = (await import('@opentelemetry/api' as string)) as OtelApi;
       } catch {
         return undefined;
       }
+
       const delegate = api.trace.getTracerProvider().getDelegate?.();
+
       if (!delegate || delegate.constructor?.name === 'NoopTracerProvider') return undefined;
     } else api = option as OtelApi;
+
     return new OtelApiBridge(api, version);
   }
 
@@ -104,6 +109,7 @@ export class OtelApiBridge {
       ctx,
     );
     const sc = span.spanContext();
+
     return {
       context: {
         traceId: sc.traceId,
@@ -115,8 +121,11 @@ export class OtelApiBridge {
       finish: (ours) => {
         span.updateName(ours.name);
         span.setAttributes(ours.attributes);
+
         for (const e of ours.events) span.addEvent(e.name, e.attributes, hr(e.timeNs, origin));
+
         if (ours.status.code !== SpanStatusCode.UNSET) span.setStatus(ours.status);
+
         span.end(hr(ours.endNs, origin));
       },
     };

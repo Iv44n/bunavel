@@ -18,6 +18,7 @@ export function betterAuth(auth: BetterAuthLike): AuthModuleOptions {
     async authenticate(ctx: RequestContext) {
       let headers: Headers | null;
       let result: { user: unknown; session: unknown } | null;
+
       try {
         ({ headers, response: result } = asSessionResult(
           await auth.api.getSession({ headers: ctx.headers, returnHeaders: true }),
@@ -25,15 +26,21 @@ export function betterAuth(auth: BetterAuthLike): AuthModuleOptions {
       } catch (error) {
         // Better Auth throws UNAUTHORIZED when a session vanished mid-refresh: that's anonymous, not a 500.
         if (hasStatus(error, 'UNAUTHORIZED')) return null;
+
         throw error;
       }
+
       // getSession rolls the session (and refreshes its cookie cache) via Set-Cookie;
       // forward those through ctx.cookies so they reach the response.
       for (const line of headers?.getSetCookie() ?? []) ctx.cookies.set(parseSetCookie(line));
+
       if (!result || typeof result.user !== 'object' || result.user === null) return null;
+
       ctx.state.set(SESSION, result.session);
       const user = { ...result.user };
+
       requestOfUser.set(user, ctx);
+
       return user as User;
     },
     mount: { path: basePathOf(auth.options), fetch: (req) => auth.handler(req) },

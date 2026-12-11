@@ -56,8 +56,10 @@ export class RmqServerTransport implements ServerTransport {
     const { manager, lastDrop } = await openManager(this.options, (message) =>
       this.logger.debug?.(message),
     );
+
     this.manager = manager;
     const control = (this.control = new RmqControlQueue(dispatcher, this.logger, this.wire));
+
     this.deliveries = new RmqDeliveryHandler(
       this.options,
       dispatcher,
@@ -74,6 +76,7 @@ export class RmqServerTransport implements ServerTransport {
     );
     manager.on('disconnect', ({ err }) => {
       this.consumer = undefined;
+
       if (!this.stopped)
         this.logger.warn(
           `RMQ: disconnected from the broker; reconnecting (${err?.message ?? 'closed'})`,
@@ -83,6 +86,7 @@ export class RmqServerTransport implements ServerTransport {
       this.logger.warn(`RMQ: the broker has blocked the connection (flow control): ${reason}`),
     );
     manager.on('error', (error) => this.logger.error('RMQ: connection error', error));
+
     try {
       control.open(manager);
       await this.connect(manager, routes, lastDrop);
@@ -99,18 +103,24 @@ export class RmqServerTransport implements ServerTransport {
     lastDrop: () => Error | undefined,
   ): Promise<void> {
     const max = this.options.maxConnectionAttempts ?? -1;
+
     return new Promise((resolve, reject) => {
       let settled = false;
       let attempts = 0;
+
       const fail = (error: unknown) => {
         this.abortListen = undefined;
+
         if (settled) return;
+
         settled = true;
         reject(error);
       };
+
       this.abortListen = fail;
       manager.on('connectFailed', ({ err }) => {
         if (settled) return this.logger.warn(`RMQ: reconnect failed: ${err?.message ?? 'unknown'}`);
+
         if (max !== -1 && ++attempts >= max)
           fail(
             new Error(`RMQ: could not connect to the broker: ${err?.message ?? 'unknown'}`, {
@@ -123,6 +133,7 @@ export class RmqServerTransport implements ServerTransport {
         confirm: this.options.confirm !== false,
         setup: async (ch) => {
           await this.setup(ch, routes);
+
           if (!settled) {
             settled = true;
             this.abortListen = undefined;
@@ -130,6 +141,7 @@ export class RmqServerTransport implements ServerTransport {
           }
         },
       }));
+
       // The wrapper emits 'error' when setup throws; before listen() resolves, that fails it.
       channel.on('error', (error) => {
         if (settled) this.logger.error('RMQ: channel setup failed', error);
@@ -141,46 +153,62 @@ export class RmqServerTransport implements ServerTransport {
   /** Sets up queue, exchange and bindings, prefetch and consume. Runs on every connect. */
   private async setup(ch: AmqpChannel, routes: readonly string[]): Promise<void> {
     if (this.stopped) return;
+
     guardPublishes(ch);
     const o = this.options;
     let queue = queueOf(o);
+
     if (queue === RMQ_DEFAULT_QUEUE || !noAssertOf(o))
       ({ queue } = await ch.assertQueue(queue, o.queueOptions ?? {}));
+
     const exchange = exchangeOf(o);
+
     if (o.exchange || o.wildcards || (o.exchangeType === 'fanout' && exchange)) {
       await ch.assertExchange(exchange, o.exchangeType ?? 'topic', {
         durable: true,
         arguments: o.exchangeArguments ?? {},
       });
+
       if (o.routingKey || o.exchangeType === 'fanout')
         await ch.bindQueue(queue, exchange, o.exchangeType === 'fanout' ? '' : o.routingKey!);
+
       if (o.wildcards)
         await Promise.all(routes.map((route) => ch.bindQueue(queue, exchange, route)));
     }
+
     await ch.prefetch(
       o.prefetchCount ?? RMQ_DEFAULT_PREFETCH_COUNT,
       o.isGlobalPrefetchCount ?? false,
     );
+
     if (this.stopped) return;
+
     const deliveries = this.deliveries!;
+
     if (!deliveries.noAck) this.settlements.record(ch);
+
     const { consumerTag } = await ch.consume(
       queue,
       (message) => {
         // amqplib passes null once the broker cancels the consumer (its queue was deleted).
         if (message === null) return this.consumerCancelled(ch, routes);
+
         deliveries.handle(message, ch);
       },
       { noAck: deliveries.noAck, consumerTag: o.consumerTag },
     );
+
     this.consumer = { channel: ch, tag: consumerTag };
+
     // Draining started while consume() was on its way: cancel what it just started.
     if (this.stopped) return void (await this.cancelConsumer());
   }
 
   private consumerCancelled(ch: AmqpChannel, routes: readonly string[]): void {
     this.consumer = undefined;
+
     if (this.stopped) return;
+
     this.logger.warn('RMQ: the broker cancelled the consumer; consuming again');
     this.setup(ch, routes).catch((error: unknown) =>
       this.logger.error('RMQ: could not consume again', error),
@@ -189,6 +217,7 @@ export class RmqServerTransport implements ServerTransport {
 
   private async cancelConsumer(): Promise<void> {
     const consumer = this.consumer;
+
     this.consumer = undefined;
     // A closed channel receives nothing either way.
     await consumer?.channel.cancel(consumer.tag).catch(() => {});
@@ -206,6 +235,7 @@ export class RmqServerTransport implements ServerTransport {
     this.abortListen?.(new Error('RMQ: the server was closed before it connected'));
     const channel = this.channel;
     const manager = this.manager;
+
     await this.control?.close();
     this.control = undefined;
     this.channel = undefined;

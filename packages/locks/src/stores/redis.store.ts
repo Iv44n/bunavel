@@ -55,6 +55,7 @@ export class RedisLockStore implements LockStore {
     options: RedisLockStoreOptions = {},
   ) {
     this.prefix = options.prefix ?? 'bunavel:locks:';
+
     if (typeof this.prefix !== 'string')
       throw new TypeError(`redisLockStore: prefix must be a string, got ${String(options.prefix)}`);
   }
@@ -62,6 +63,7 @@ export class RedisLockStore implements LockStore {
   /** Boot check (LocksModule runs it in onModuleInit): PING, so a bad URL fails boot. */
   async init(): Promise<void> {
     const reply = await this.client.send('PING', []);
+
     if (reply !== 'PONG') throw new Error(`redisLockStore: PING answered ${JSON.stringify(reply)}`);
   }
 
@@ -72,8 +74,10 @@ export class RedisLockStore implements LockStore {
       [owner, String(Math.max(1, Math.ceil(ttl)))],
     );
     const token = Number(reply);
+
     if (!Number.isSafeInteger(token) || token < 0)
       throw new Error(`redisLockStore: unexpected reply ${JSON.stringify(reply)}`);
+
     return token === 0 ? { acquired: false } : { acquired: true, fencingToken: token };
   }
 
@@ -83,6 +87,7 @@ export class RedisLockStore implements LockStore {
       [this.lockKey(key)],
       [owner, String(Math.max(1, Math.ceil(ttl)))],
     );
+
     return Number(reply) === 1;
   }
 
@@ -96,10 +101,12 @@ export class RedisLockStore implements LockStore {
 
   private async run(s: Script, keys: string[], args: string[]): Promise<unknown> {
     const params = [String(keys.length), ...keys, ...args];
+
     try {
       return await this.client.send('EVALSHA', [s.sha, ...params]);
     } catch (error) {
       if (!String((error as Error)?.message).startsWith('NOSCRIPT')) throw error;
+
       return this.client.send('EVAL', [s.source, ...params]);
     }
   }
@@ -111,14 +118,17 @@ export class RedisLockStore implements LockStore {
  */
 export function redisLockStore(options: RedisLockStoreFactoryOptions = {}): LockStoreFactory {
   const { client, connection, ...storeOptions } = options;
+
   return {
     kind: 'redis',
     create(resolve) {
       const c = client ?? resolve(RedisModule.token(connection));
+
       if (!c && connection !== undefined)
         throw new Error(
           `redisLockStore: no RedisModule connection named "${connection}"; register it with RedisModule.forRoot({ name: '${connection}', ... })`,
         );
+
       return new RedisLockStore(c ?? defaultRedis, storeOptions);
     },
   };

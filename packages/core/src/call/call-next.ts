@@ -20,14 +20,19 @@ function isAbortOf(
   attempt: CallAttempt | undefined,
 ): boolean {
   const reasons = [ctx._callAbort().reason, signal?.reason, ctx._baseSignal?.reason];
+
   if (attempt) reasons.push(attempt.abort.reason);
+
   const isReason = (e: unknown) => e !== undefined && reasons.includes(e);
+
   if (isReason(error)) return true;
+
   if (
     error instanceof DOMException &&
     (error.name === 'AbortError' || error.name === 'TimeoutError')
   )
     return true;
+
   return error instanceof Error && isReason(error.cause);
 }
 
@@ -54,37 +59,51 @@ export function nextOf<C extends AbortableCall>(
 ): InterceptorNext {
   return (options) => {
     const signal = options?.signal;
+
     // Aborted already: nothing starts, and the call isn't aborted. Its reason is recorded, so
     // the error handlers answer it as an abort (503), not as a bug.
     if (signal?.aborted) {
       ctx._callAbort().attemptAborted(signal.reason);
+
       return Promise.reject(signal.reason);
     }
+
     let attempt: CallAttempt | undefined;
     let forward: (() => void) | undefined;
+
     if (signal) {
       const call = ctx._callAbort();
+
       call.attempts = true;
       const own = (attempt = new CallAttempt(ctx, abortFor(ctx, call)));
+
       // Only while this next() runs: detached once it settles (see race's cleanup).
       forward = () => own.abort.abort(signal.reason);
       signal.addEventListener('abort', forward, { once: true });
     }
+
     let out: unknown;
+
     try {
       out = attempt ? runInCall(attempt, () => inner(ctx)) : inner(ctx);
     } catch (error) {
       if (forward) signal!.removeEventListener('abort', forward);
+
       return Promise.reject(error);
     }
+
     if (!isThenable(out)) {
       if (forward) signal!.removeEventListener('abort', forward);
+
       return Promise.resolve(out);
     }
+
     // Once: a thenable that runs on then() (a query builder) runs once, raced and held alike.
     const promise = out instanceof Promise ? out : Promise.resolve(out);
     const base = watchBase ? ctx._baseSignal : undefined;
+
     if (!signal && !base) return promise;
+
     return race(ctx, promise, signal, attempt, forward, base, onLate);
   };
 }
@@ -100,18 +119,24 @@ function race<C extends AbortableCall>(
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let settled = false;
+
     const cleanup = () => {
       if (signal) {
         signal.removeEventListener('abort', onAbort);
+
         if (forward) signal.removeEventListener('abort', forward);
       }
+
       base?.removeEventListener('abort', onAbort);
     };
+
     const stop = (from: AbortSignal) => {
       if (settled) return;
+
       settled = true;
       cleanup();
       const call = ctx._callAbort();
+
       // The client went away: the whole call is over. This next()'s signal: only the
       // attempt it started.
       if (from === base) call.abort(from.reason);
@@ -119,13 +144,17 @@ function race<C extends AbortableCall>(
         attempt?.abort.abort(from.reason);
         call.attemptAborted(from.reason);
       }
+
       holderOf(ctx).hold(out);
       reject(from.reason);
     };
+
     const onAbort = (event: Event) => stop(event.target as AbortSignal);
+
     out.then(
       (value) => {
         if (settled) return;
+
         settled = true;
         cleanup();
         resolve(value);
@@ -138,9 +167,12 @@ function race<C extends AbortableCall>(
         } else if (!isAbortOf(error, ctx, signal, attempt)) onLate(error, ctx);
       },
     );
+
     // Aborted while `inner` ran synchronously: no event will come.
     if (signal?.aborted) return stop(signal);
+
     if (base?.aborted) return stop(base);
+
     signal?.addEventListener('abort', onAbort, { once: true });
     base?.addEventListener('abort', onAbort, { once: true });
   });

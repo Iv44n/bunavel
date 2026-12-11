@@ -61,34 +61,47 @@ export class MicroservicesExplorer {
   explore(transport: string, globals: GlobalEnhancers): HandlerRegistry {
     const registry = new HandlerRegistry();
     const seen = new WeakSet<object>();
+
     for (const mod of this.root.container.modules) {
       const controllers = new Set<Function>(mod.controllers);
+
       for (const { cls, reason } of mod.nonSingletons()) {
         const def = getPatternHandlers(cls)[0];
+
         if (def && !controllers.has(cls))
           throw new Error(
             `@${def.kind === 'event' ? 'EventPattern' : 'MessagePattern'} on ${cls.name}.${String(def.key)}, but ${cls.name} is ${reason}. ` +
               'Message handlers on providers need a singleton: move it to a controller, or drop the request-scoped dependency',
           );
       }
+
       for (const cls of mod.controllers) {
         if (getPatternHandlers(cls).length === 0) continue;
+
         const binding = mod.bindingOnce(cls as Class<Record<string | symbol, unknown>>);
+
         this.compileClass(mod, cls, binding, transport, globals, registry);
       }
+
       for (const instance of mod.instances()) {
         if (typeof instance !== 'object' || instance === null || seen.has(instance)) continue;
+
         seen.add(instance);
         const ctor: unknown = instance.constructor;
+
         if (typeof ctor !== 'function' || controllers.has(ctor)) continue;
+
         if (getPatternHandlers(ctor).length === 0) continue;
+
         const binding = {
           scoped: false,
           instance: instance as Record<string | symbol, unknown>,
         } as const;
+
         this.compileClass(mod, ctor, binding, transport, globals, registry);
       }
     }
+
     return registry;
   }
 
@@ -113,6 +126,7 @@ export class MicroservicesExplorer {
 
     for (const def of getPatternHandlers(cls)) {
       if (def.transport !== undefined && def.transport !== transport) continue;
+
       const route = def.routeFor ? def.routeFor(cls) : def.route;
       const methodDefs = enhancers.filter((e) => e.key === def.key);
       const guards = [
@@ -141,6 +155,7 @@ export class MicroservicesExplorer {
           ...pick(methodDefs, 'metadata'),
         ] as Array<[unknown, unknown]>),
       };
+
       registry.add(
         route,
         compileHandler({
@@ -173,29 +188,40 @@ export class MicroservicesExplorer {
     def: PatternHandlerDef,
   ): RpcStep {
     const key = def.key;
+
     if (binding.scoped) {
       if (typeof (cls.prototype as Record<string | symbol, unknown>)[key] !== 'function')
         throw new Error(`${cls.name}.${String(key)} is not a method`);
+
       // Once a resilient method exists, the handler call is marked (see markHandler).
       if (handlerMarksWanted())
         return (ctx) => {
           const instance = binding.get(ctx._scope!);
+
           markHandler(ctx, instance, key);
+
           return (instance[key] as Function).call(instance, ctx.data, ctx.transport, ctx);
         };
+
       return (ctx) => {
         const instance = binding.get(ctx._scope!);
+
         return (instance[key] as Function).call(instance, ctx.data, ctx.transport, ctx);
       };
     }
+
     const instance = binding.instance;
     const method = instance[key];
+
     if (typeof method !== 'function') throw new Error(`${cls.name}.${String(key)} is not a method`);
+
     if (handlerMarksWanted())
       return (ctx) => {
         markHandler(ctx, instance, key);
+
         return method.call(instance, ctx.data, ctx.transport, ctx);
       };
+
     return (ctx) => method.call(instance, ctx.data, ctx.transport, ctx);
   }
 }

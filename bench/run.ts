@@ -28,6 +28,7 @@ const scenarios: Scenario[] = SUITE === 'features' ? featureScenarios : coreScen
 const only_scenarios = process.env.SCENARIOS?.split(',');
 const NEST = `${import.meta.dir}/servers/nest`;
 const FNEST = `${import.meta.dir}/servers/features/nest`;
+
 type Cmd = { cmd: string[]; cwd: string; env?: Record<string, string> };
 const nest = (runtime: 'bun' | 'node', adapter: string): { core: Cmd; features: Cmd } => ({
   core: {
@@ -73,14 +74,17 @@ const STATIC_DIR = `${import.meta.dir}/public`;
 const line =
   'The quick brown fox jumps over the lazy dog. 0123456789 abcdefghijklmnopqrstuvwxyz!\n';
 const text = (size: number) => line.repeat(Math.ceil(size / line.length)).slice(0, size);
+
 for (const [file, size] of [
   ['1k.txt', 1024],
   ['100k.txt', 100 * 1024],
 ] as const)
   await Bun.write(`${STATIC_DIR}/${file}`, text(size));
+
 // The upload scenario's multipart body: a text field and a 100 KiB file.
 const part = (headers: string, body: string) =>
   `--${UPLOAD_BOUNDARY}\r\n${headers}\r\n\r\n${body}\r\n`;
+
 await Bun.write(
   UPLOAD_FILE,
   part('Content-Disposition: form-data; name="name"', 'report') +
@@ -97,6 +101,7 @@ const build = (entries: string[], outdir: string) =>
     .quiet();
 const only = process.argv[2]?.split(',');
 const wantsNest = !only || only.some((o) => o.startsWith('nest') || 'nest'.startsWith(o));
+
 if (wantsNest) {
   if (SUITE === 'core') await build(['servers/nest/main.ts'], 'servers/nest/dist');
   else
@@ -117,20 +122,27 @@ type Row = {
 const passes: Row[][] = [];
 const failed: Array<{ run: number; server: string; scenario?: string; error: string }> = [];
 const skipped: Array<{ server: string; scenario: string; reason: string }> = [];
+
 const reasonSkipped = (server: string, s: Scenario) => {
   if (s.only && !s.only.some((o) => server.startsWith(o))) return s.skipNote ?? 'unsupported';
+
   const na = Object.entries(s.na ?? {}).find(([prefix]) => server.startsWith(prefix));
+
   return na?.[1];
 };
+
 const groups = [...new Set(scenarios.map((s) => s.group ?? 'core'))];
+
 console.log(
   `suite ${SUITE} · load generator: ${oha ? 'oha' : `built-in (${CLIENTS} procs × ${CONNS} conns)`} · ${SECONDS}s per scenario · ${RUNS} run(s)\n`,
 );
 
 const lineup = Object.entries(servers).flatMap(([name, entry]) => {
   const cfg = SUITE === 'features' ? entry.features : entry.core;
+
   return cfg && !(only && !only.some((o) => name.startsWith(o))) ? [{ name, cfg }] : [];
 });
+
 requireLineup(lineup, only);
 
 /**
@@ -140,17 +152,23 @@ requireLineup(lineup, only);
  */
 for (let pass = 1; pass <= RUNS; pass++) {
   if (RUNS > 1) console.log(`--- run ${pass} of ${RUNS}`);
+
   const rows: Row[] = [];
+
   passes.push(rows);
   const order = rotate(lineup, pass - 1);
+
   for (const group of groups) {
     const todo = scenarios.filter(
       (s) =>
         (s.group ?? 'core') === group &&
         !(only_scenarios && !only_scenarios.some((o) => s.name.includes(o))),
     );
+
     if (todo.length === 0) continue;
+
     await waitIdle(`[${group}]`);
+
     for (const { name, cfg } of order) await runGroup(pass, rows, name, cfg, group, todo);
   }
 }
@@ -166,21 +184,32 @@ async function runGroup(
 ) {
   for (const s of todo) {
     const reason = reasonSkipped(name, s);
+
     if (reason === undefined) continue;
+
     if (pass === 1) skipped.push({ server: name, scenario: s.name, reason });
+
     console.log(`${name.padEnd(24)} ${s.name.padEnd(34)}   n/a (${reason})`);
   }
+
   const run = todo.filter((s) => reasonSkipped(name, s) === undefined);
+
   if (run.length === 0) return;
+
   await quiet(`${name} [${group}]`);
+
   try {
     await assertPortFree(`${BASE}/health`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+
     console.error(`${name} [${group}]: FAILED: ${message}`);
+
     for (const s of run) failed.push({ run: pass, server: name, scenario: s.name, error: message });
+
     return;
   }
+
   const proc = Bun.spawn(cfg.cmd, {
     cwd: cfg.cwd,
     env: {
@@ -195,6 +224,7 @@ async function runGroup(
     stderr: 'inherit',
   });
   let next = 0; // index of the scenario in progress, so a failure can name what it left unmeasured
+
   try {
     await Promise.race([
       waitUp(`${BASE}/health`),
@@ -202,12 +232,15 @@ async function runGroup(
         Promise.reject(new Error(`server exited (${code}) before answering /health`)),
       ),
     ]);
+
     for (; next < run.length; next++) {
       const s = run[next]!;
       const extra = (await s.setup?.(BASE)) ?? {};
+
       await check(BASE, name, s, extra);
       await measure(BASE, s, 1, extra); // warm-up (JIT)
       const r = await awake(() => measure(BASE, s, SECONDS, extra));
+
       assertAlive(proc, name);
       rows.push({ server: name, scenario: s.name, ...r });
       console.log(
@@ -217,9 +250,12 @@ async function runGroup(
   } catch (error) {
     // One broken server (or a parity mismatch) shouldn't discard the rows already measured.
     const message = error instanceof Error ? error.message : String(error);
+
     console.error(`${name} [${group}]: FAILED: ${message}`);
+
     for (const [i, s] of run.entries()) {
       if (i < next) continue;
+
       failed.push({
         run: pass,
         server: name,
@@ -236,6 +272,7 @@ async function runGroup(
 // Median req/s per row over the runs (latencies and errors from the median run); the noisy
 // cells are listed and counted.
 const rows = aggregate(passes.flat());
+
 reportNoisy(rows);
 
 const file = resultsFile(
@@ -246,6 +283,7 @@ const file = resultsFile(
     failed: failed.length,
   },
 );
+
 await Bun.write(
   file,
   JSON.stringify(
@@ -265,6 +303,8 @@ await Bun.write(
     2,
   ),
 );
+
 if (failed.length > 0) process.exitCode = 1;
+
 if (file.endsWith('.partial.json'))
   console.error(`results in ${file} (filtered, empty or failed run)`);

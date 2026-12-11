@@ -28,6 +28,7 @@ export class MongooseModule {
     const { connectionName: name, ...rest } = options;
     const where = `MongooseModule.forRoot(${name ?? DEFAULT_CONNECTION})`;
     const resolved = validateOptions({ ...rest, uri }, where);
+
     return MongooseModule.root(name, { provide: getOptionsToken(name), useValue: resolved });
   }
 
@@ -41,6 +42,7 @@ export class MongooseModule {
       useFactory: resolve,
       inject,
     });
+
     return { ...module, providers: [...extra, ...(module.providers ?? [])], imports };
   }
 
@@ -76,21 +78,26 @@ function asyncFactory(
   where: string,
 ): { factory: OptionsFactory; inject: Token[]; extra: Provider[] } {
   const forms = [options.useFactory, options.useClass, options.useExisting].filter(Boolean);
+
   if (forms.length !== 1)
     throw new TypeError(`${where}: give exactly one of useFactory, useClass or useExisting`);
+
   if (options.useFactory)
     return {
       factory: options.useFactory as OptionsFactory,
       inject: options.inject ?? [],
       extra: [],
     };
+
   const name = options.connectionName ?? DEFAULT_CONNECTION;
   const create = (f: MongooseOptionsFactory) => f.createMongooseOptions(name);
+
   if (options.useClass)
     return {
       factory: create as OptionsFactory,
       inject: [options.useClass],
       extra: [options.useClass],
     };
+
   return { factory: create as OptionsFactory, inject: [options.useExisting!], extra: [] };
 }

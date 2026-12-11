@@ -28,11 +28,13 @@ export class ScheduledJob {
   ) {
     if (kind === 'cron') {
       let next: Date | null;
+
       try {
         next = Bun.cron.parse(schedule as string, Date.now(), { tz: timeZone });
       } catch (error) {
         throw new Error(`Scheduled job "${name}": ${(error as Error).message}`, { cause: error });
       }
+
       // parse() returns null (instead of throwing) when nothing matches within 8 years, e.g.
       // Feb 30; Bun.cron() would then throw at start(), after other jobs had started.
       if (next === null) throw new Error(`Scheduled job "${name}": cron "${schedule}" never fires`);
@@ -53,8 +55,10 @@ export class ScheduledJob {
     if (this.running) {
       this.skipped++;
       this.logger.warn(`"${this.name}" is still running; skipping this tick`);
+
       return Promise.resolve();
     }
+
     this.running = true;
     this.runs++;
     this.lastRun = new Date();
@@ -81,6 +85,7 @@ export class ScheduledJob {
         this.current = undefined;
       }
     })();
+
     return this.current;
   }
 
@@ -91,14 +96,17 @@ export class ScheduledJob {
 
   start(): this {
     if (this.active) return this;
+
     // Timers keep the async context they were made in: one started in a request would hold
     // its Context (and see its call, observed call included) for as long as the job lives.
     runDetached(() => this.startTimer());
+
     return this;
   }
 
   private startTimer(): void {
     this.startedAt = Date.now();
+
     if (this.kind === 'cron') {
       // Bun computes the next fire only after the callback settles, so cron runs never stack.
       this.cronJob = Bun.cron(this.schedule as string, () => this.run(), { tz: this.timeZone });
@@ -115,22 +123,29 @@ export class ScheduledJob {
   stop(): this {
     this.cronJob?.stop();
     this.cronJob = undefined;
+
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       clearInterval(this.timer);
       this.timer = undefined;
     }
+
     return this;
   }
 
   /** Next scheduled fire time, or null if inactive. */
   nextRun(): Date | null {
     if (!this.active) return null;
+
     if (this.kind === 'cron')
       return Bun.cron.parse(this.schedule as string, Date.now(), { tz: this.timeZone });
+
     const ms = this.schedule as number;
+
     if (this.kind === 'timeout') return new Date(this.startedAt + ms);
+
     const elapsed = Date.now() - this.startedAt;
+
     return new Date(this.startedAt + (Math.floor(elapsed / ms) + 1) * ms);
   }
 }

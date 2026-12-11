@@ -34,29 +34,39 @@ export class FileLoader implements I18nLoader {
 
   async load(): Promise<Translations> {
     const files: string[] = [];
+
     for await (const file of FILES.scan({ cwd: this.root, onlyFiles: true }))
       files.push(file.split(sep).join('/'));
+
     // Root files first, then namespaces from shallow to deep: deeper files win.
     files.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
     const out: Translations = Object.create(null);
+
     for (const file of files) {
       const segments = file.replace(EXTENSION, '').split('/');
+
       // A file or directory named __proto__ (or constructor, prototype) is not a namespace.
       if (segments.some((s) => UNSAFE_KEYS.has(s))) continue;
+
       const [lang, ...ns] = segments;
       const data = await readCatalog(join(this.root, file), file);
       let target = (out[lang!] ??= Object.create(null)) as Record<string, unknown>;
+
       for (const segment of ns) {
         const next = Object.hasOwn(target, segment) ? target[segment] : undefined;
+
         target = isPlainObject(next) ? next : (target[segment] = Object.create(null));
       }
+
       deepMerge(target, data);
     }
+
     return out;
   }
 
   watch(onChange: () => void, onError?: (error: Error) => void): () => void {
     if (!this.options.watch) return () => {};
+
     const watcher = new CatalogWatcher({
       root: this.root,
       // A catalog changed, or a directory (no extension) was renamed or added.
@@ -66,6 +76,7 @@ export class FileLoader implements I18nLoader {
       onChange,
       onError,
     });
+
     return () => watcher.close();
   }
 }
@@ -73,14 +84,18 @@ export class FileLoader implements I18nLoader {
 async function readCatalog(path: string, name: string): Promise<Record<string, unknown>> {
   const text = await Bun.file(path).text();
   let data: unknown;
+
   try {
     data = name.endsWith('.json') ? JSON.parse(text) : Bun.YAML.parse(text);
     assertAcyclic(data);
   } catch (error) {
     throw new Error(`i18n: cannot parse ${name}: ${(error as Error).message}`, { cause: error });
   }
+
   // An empty YAML file is an empty catalog.
   if (data === null || data === undefined) return {};
+
   if (!isPlainObject(data)) throw new Error(`i18n: ${name} must hold an object of messages`);
+
   return data;
 }

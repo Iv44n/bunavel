@@ -16,8 +16,10 @@ export class Inngest extends SdkInngest {
 
   constructor(options: InngestClientOptions) {
     const { events, ...clientOptions } = options;
+
     super(clientOptions);
     const list = Array.isArray(events) ? events : Object.values(events ?? {});
+
     for (const e of list as AnyEventType[]) this.#events.set(e.name, e);
   }
 
@@ -32,17 +34,22 @@ export class Inngest extends SdkInngest {
         validate?: unknown;
       };
       const type = typeof name === 'string' ? this.#events.get(name) : undefined;
+
       if (type?.schema) {
         const schema = type.schema;
+
         return {
           ...type.create(data as never, rest as never),
           validate: async () => {
             const result = await schema['~standard'].validate(data);
+
             if (result.issues) throw new InngestEventValidationError(name as string, result.issues);
           },
         };
       }
+
       if (typeof validate !== 'function') return p;
+
       // An eventType().create() result of an event not passed as `events`: keep the SDK's
       // check, with its message as the one issue.
       return {
@@ -58,9 +65,11 @@ export class Inngest extends SdkInngest {
         },
       };
     };
+
     const mapped = Array.isArray(payload)
       ? payload.map((p: object) => one(p))
       : one(payload as object);
+
     return super.send(mapped as SendEventPayload, options);
   }
 }

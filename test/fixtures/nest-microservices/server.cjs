@@ -48,6 +48,7 @@ class MathController {
   }
   props(data, ctx) {
     const packet = ctx.getPacket();
+
     return { version: packet.properties?.userProperties?.['x-version'] ?? null, qos: packet.qos };
   }
   ev(data) {
@@ -59,11 +60,15 @@ class MathController {
   trace(data, ctx) {
     if (kind === 'kafka') {
       const h = ctx.getMessage().headers?.traceparent;
+
       return h === undefined ? null : String(h);
     }
+
     const raw =
       kind === 'rmq' ? ctx.getMessage().content : kind === 'mqtt' ? ctx.getPacket().payload : null;
+
     if (raw === null) return 'n/a';
+
     return JSON.parse(raw.toString()).headers?.traceparent ?? null;
   }
 }
@@ -73,6 +78,7 @@ const d = (dec, key) =>
     key,
     Object.getOwnPropertyDescriptor(MathController.prototype, key),
   );
+
 d(MessagePattern(SUM), 'sum');
 d(MessagePattern(P('obj')), 'obj');
 d(MessagePattern(P('stream')), 'stream');
@@ -99,6 +105,7 @@ Module({ controllers: [MathController] })(AppModule);
 (async () => {
   const options = transportOptions(kind, target, queue);
   const app = await NestFactory.createMicroservice(AppModule, { ...options, logger: ['error'] });
+
   await app.listen();
   console.log('READY');
   process.on('SIGTERM', async () => {

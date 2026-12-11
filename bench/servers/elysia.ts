@@ -25,7 +25,9 @@ const secure = new Elysia()
   .macro('auth', {
     resolve({ headers, status: reply }) {
       const user = userFromAuthorization(headers.authorization);
+
       if (!user) return reply(401, UNAUTHORIZED);
+
       return { user };
     },
   })
@@ -33,6 +35,7 @@ const secure = new Elysia()
     /** `can: ['project.view', (ctx) => [args]]`: the ability is resolved once, when the route is defined. */
     can([name, resolve]: [string, (ctx: { params: Record<string, string> }) => unknown[]]) {
       const check = ability(name);
+
       return {
         auth: true,
         // Elysia can't infer one macro's resolve (auth's `user`) inside another; see its macro docs.
@@ -41,6 +44,7 @@ const secure = new Elysia()
             user: BenchUser;
             params: Record<string, string>;
           };
+
           if (!check(user, ...resolve({ params }))) return status(403, FORBIDDEN);
         },
       };
@@ -62,6 +66,7 @@ const secure = new Elysia()
     ({ query, body, set, cookie }) => {
       cookie.last_order!.set({ value: '1', path: '/', httpOnly: true, sameSite: 'lax' });
       set.status = 201;
+
       return { id: 1, dryRun: query.dryRun === 'true', ...body };
     },
     { auth: true, query: OrderQuery, body: Order },
@@ -70,6 +75,7 @@ const secure = new Elysia()
 // Newer scenarios (one BENCH_GROUP per server process). Elysia hooks apply to the routes
 // registered after them, so these go first.
 const app = new Elysia();
+
 if (GROUP === 'middleware')
   app
     .onRequest(({ set }) => {
@@ -83,9 +89,11 @@ if (GROUP === 'middleware')
       },
       (scoped) => scoped.get('/mw', () => ({ mw: true })),
     );
+
 // @elysiajs/static defaults: with NODE_ENV=production it registers one route per file and,
 // like its dev mode, caches each file's stat and ETag after the first request.
 if (GROUP === 'static') app.use(await staticPlugin({ assets: STATIC_DIR, prefix: '/static' }));
+
 if (GROUP === 'limit')
   app
     .onRequest(({ request, set }) => {
@@ -109,6 +117,7 @@ app
   .onError(({ error, set }) => {
     if (error instanceof DomainError) {
       set.status = 422;
+
       return { statusCode: 422, code: error.code, message: error.message };
     }
   })
@@ -118,6 +127,7 @@ app
     '/users',
     ({ body, set }) => {
       set.status = 201;
+
       return { id: 1, ...body };
     },
     { body: CreateUser },

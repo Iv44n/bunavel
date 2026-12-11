@@ -30,15 +30,21 @@ class TelemetryLifecycle {
   constructor() {
     const { tracer, metrics } = this.telemetry;
     const { tracing, metrics: m } = this.telemetry.options;
+
     this.undo.push(registerTelemetry(this.instrumentation, this.telemetry));
+
     if (tracer && tracing) {
       this.undo.push(this.instrumentation.observe(new SpanObserver(tracer, tracing.ops)));
+
       if (tracing.globalFetch) this.undo.push(patchGlobalFetch());
     }
+
     if (metrics && m) {
       if (m.health) metrics.sources = this.instrumentation;
+
       if (m.ops.size > 0)
         this.undo.push(this.instrumentation.observe(new MetricObserver(metrics, m.ops)));
+
       if (m.runtime) this.undo.push(runDetached(() => registerRuntimeMetrics(metrics)));
     }
   }
@@ -50,7 +56,9 @@ class TelemetryLifecycle {
     runDetached(() => {
       this.telemetry.reader?.start();
       const prometheus = this.telemetry.options.metrics?.prometheus;
+
       if (prometheus?.port === undefined) return;
+
       this.server = Bun.serve({
         port: prometheus.port,
         hostname: prometheus.hostname,
@@ -65,6 +73,7 @@ class TelemetryLifecycle {
 
   async onApplicationShutdown(): Promise<void> {
     for (const undo of this.undo.splice(0).reverse()) undo();
+
     await this.server?.stop(true);
     await this.telemetry.shutdown();
   }
@@ -84,6 +93,7 @@ export class TelemetryModule {
   static forRoot(options: TelemetryModuleOptions = {}): DynamicModule {
     // Resolved now (OTEL_* variables included), so a bad option fails where forRoot() is called.
     const resolved = resolveOptions(options);
+
     return TelemetryModule.build({ useFactory: () => resolved });
   }
 
@@ -91,6 +101,7 @@ export class TelemetryModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => TelemetryModuleOptions | Promise<TelemetryModuleOptions>;
+
     return {
       ...TelemetryModule.build({
         inject: options.inject,
@@ -115,6 +126,7 @@ export class TelemetryModule {
           useFactory: async (options: ResolvedTelemetryOptions) => {
             const api = options.tracing?.openTelemetryApi;
             const bridge = api ? await OtelApiBridge.load(api, TELEMETRY_VERSION) : undefined;
+
             return new Telemetry(options, bridge);
           },
         },

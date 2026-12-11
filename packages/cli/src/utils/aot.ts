@@ -43,21 +43,26 @@ const checked = new Map<string, boolean>();
  */
 export function bunSupportsAot(bun: string = process.execPath): boolean {
   let ok = checked.get(bun);
+
   if (ok === undefined) {
     try {
       const help = Bun.spawnSync([bun, 'build', '--help'], { stdout: 'pipe', stderr: 'pipe' });
+
       ok = help.exitCode === 0 && /\s--aot\s/.test(help.stdout.toString());
     } catch {
       ok = false;
     }
+
     checked.set(bun, ok);
   }
+
   return ok;
 }
 
 /** Throws a `CliError` naming the Bun to install when this one can't compile ahead of time. */
 export function requireAot(flag: string, bun: string = process.execPath): void {
   if (bunSupportsAot(bun)) return;
+
   throw new CliError(
     `${flag} needs a Bun that compiles ahead of time, and this one (${Bun.version}) doesn't. ` +
       `It's experimental and, for now, only in canary builds: Bun ${AOT_MIN_BUN} or later ` +
@@ -68,6 +73,7 @@ export function requireAot(flag: string, bun: string = process.execPath): void {
 /** `bun-<os>-<arch>` of this machine, the only compile target an AOT build can have. */
 export function hostTarget(): string {
   const os = process.platform === 'win32' ? 'windows' : process.platform;
+
   return `bun-${os}-${process.arch}`;
 }
 
@@ -80,10 +86,13 @@ let hostMusl: boolean | undefined;
  */
 export function hostIsMusl(): boolean {
   if (process.platform !== 'linux') return false;
+
   if (hostMusl === undefined) {
     const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } };
+
     hostMusl = report?.header?.glibcVersionRuntime === undefined;
   }
+
   return hostMusl;
 }
 
@@ -94,10 +103,15 @@ export function hostIsMusl(): boolean {
  */
 export function isHostTarget(target: string, musl = hostIsMusl()): boolean {
   if (target === 'bun') return true;
+
   const m = /^(bun-[a-z]+-[a-z0-9]+)(?:-(?:baseline|modern))?(?:-(glibc|musl))?$/.exec(target);
+
   if (!m || m[1] !== hostTarget()) return false;
+
   if (m[2] === 'musl') return musl;
+
   if (m[2] === 'glibc') return !musl;
+
   return true;
 }
 
@@ -116,25 +130,31 @@ export function checkAotOptions(o: BuildFlags, target: string): void {
     ] as const
   ).filter(([key]) => {
     const v = o[key];
+
     return Array.isArray(v) ? v.length > 0 : Boolean(v);
   });
+
   if (!o.aot) {
     if (aotOnly.length)
       throw new CliError(`${aotOnly.map(([, f]) => f).join(', ')} only applies with --aot.`);
+
     return;
   }
+
   if (o.bytecode) {
     throw new CliError(
       "--aot and --bytecode don't combine: --aot compiles to machine code, --bytecode keeps " +
         'JavaScript and caches its bytecode. Pick one (--no-bytecode if the config sets it).',
     );
   }
+
   if (!isHostTarget(target)) {
     throw new CliError(
       `--aot builds only for the machine it runs on (${hostTarget()}), not ${target}. ` +
         'Build on the target platform (in CI or a container), or leave out --aot to cross-compile.',
     );
   }
+
   for (const h of o.aotHarden ?? []) {
     if (!(AOT_HARDEN as readonly string[]).includes(h))
       throw new CliError(`--aot-harden takes ${AOT_HARDEN.join(', ')} (got "${h}").`);
@@ -144,12 +164,19 @@ export function checkAotOptions(o: BuildFlags, target: string): void {
 /** The `compile` fields an AOT or trimmed build adds. */
 export function aotCompileFields(o: BuildFlags, aotOrder: string[]): Partial<AotCompileOptions> {
   const out: Partial<AotCompileOptions> = {};
+
   if (o.aot) out.aot = true;
+
   if (o.aotHarden?.length) out.aotHarden = o.aotHarden;
+
   if (aotOrder.length) out.aotOrder = aotOrder;
+
   if (o.aotRecordOrder) out.aotRecordOrder = true;
+
   if (o.aot && o.explain) out.aotExplain = o.explain;
+
   if (o.trim) out.trim = true;
+
   return out;
 }
 
@@ -157,6 +184,7 @@ export function aotCompileFields(o: BuildFlags, aotOrder: string[]): Partial<Aot
 export function aotFailureHint(logs: string[]): string | undefined {
   if (logs.some((l) => l.includes('TS100053')))
     return '--aot doesn\'t run macros (TS100053). Remove the `with { type: "macro" }` import, or leave out --aot.';
+
   return undefined;
 }
 
@@ -171,6 +199,7 @@ export function splitExplain<L extends { level: string; message: string; positio
 ): { report: string[]; logs: L[] } {
   const report: string[] = [];
   const rest: L[] = [];
+
   for (const l of logs) {
     if (l.level === 'verbose') report.push(l.message);
     // The compiler's own notes on slow code (a regular expression built at run time) belong
@@ -178,6 +207,7 @@ export function splitExplain<L extends { level: string; message: string; positio
     else if (!isJsonExplain(kind) && l.message.startsWith('TS100058')) report.push(note(l));
     else rest.push(l);
   }
+
   return { report, logs: rest };
 }
 
@@ -185,6 +215,7 @@ export function splitExplain<L extends { level: string; message: string; positio
 function note(l: { message: string; position?: unknown }): string {
   const at = l.position as { file?: string; line?: number; column?: number } | null | undefined;
   const where = at?.file ? ` (${at.file}:${at.line}:${at.column})` : '';
+
   return `note: ${l.message}${where}`;
 }
 
@@ -195,8 +226,10 @@ function note(l: { message: string; position?: unknown }): string {
 export function attributed(line: string, app: string): string {
   try {
     const value: unknown = JSON.parse(line);
+
     if (value && typeof value === 'object' && !Array.isArray(value))
       return JSON.stringify({ app, ...value });
   } catch {}
+
   return JSON.stringify({ app, line });
 }

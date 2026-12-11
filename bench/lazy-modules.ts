@@ -24,27 +24,32 @@ const samples = new Map<string, Sample[]>(variants.map((v) => [v.name, []]));
 
 const median = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b);
+
   return s[Math.floor(s.length / 2)]!;
 };
 
 // One warm-up of each (the OS file cache), not counted.
 for (const v of variants) Bun.spawnSync(['bun', dir + v.file, v.arg]);
+
 for (let i = 0; i < RUNS; i++) {
   for (const v of variants) {
     const started = performance.now();
     const out = Bun.spawnSync(['bun', dir + v.file, v.arg], { stderr: 'inherit' });
     const wall = performance.now() - started;
     const { ready, done } = JSON.parse(out.stdout.toString()) as Sample;
+
     samples.get(v.name)!.push({ ready, done, wall });
   }
 }
 
 console.log(`${RUNS} cold starts each (median ms)\n`);
 console.log('variant         ready   done   wall');
+
 for (const v of variants) {
   const list = samples.get(v.name)!;
   const row = [list.map((s) => s.ready), list.map((s) => s.done), list.map((s) => s.wall)].map(
     (xs) => median(xs).toFixed(1).padStart(6),
   );
+
   console.log(`${v.name.padEnd(14)} ${row.join(' ')}`);
 }

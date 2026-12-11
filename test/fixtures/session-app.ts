@@ -14,18 +14,24 @@ export class Browser {
   async fetch(path: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
     const cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+
     if (cookie) headers.set('cookie', cookie);
+
     const res = await this.app.handle(path, { ...init, headers });
+
     for (const line of res.headers.getSetCookie()) {
       const [pair] = line.split(';');
       const eq = pair!.indexOf('=');
       const name = pair!.slice(0, eq);
       const value = pair!.slice(eq + 1);
+
       if (value === '' || /max-age=0/i.test(line) || /expires=thu, 01 jan 1970/i.test(line))
         this.jar.delete(name);
       else this.jar.set(name, value);
     }
+
     this.last = res;
+
     return res;
   }
 
@@ -40,22 +46,27 @@ export class CountingStore implements SessionStore {
   constructor(readonly inner: SessionStore) {}
   get(id: string) {
     this.calls.get++;
+
     return this.inner.get(id);
   }
   create(id: string, record: SessionRecord, ttl: number) {
     this.calls.create++;
+
     return this.inner.create(id, record, ttl);
   }
   update(id: string, record: SessionRecord, ttl: number) {
     this.calls.update++;
+
     return this.inner.update(id, record, ttl);
   }
   touch(id: string, lastSeen: number, ttl: number) {
     this.calls.touch++;
+
     return this.inner.touch(id, lastSeen, ttl);
   }
   destroy(id: string) {
     this.calls.destroy++;
+
     return this.inner.destroy(id);
   }
   /** Writes of any kind. */

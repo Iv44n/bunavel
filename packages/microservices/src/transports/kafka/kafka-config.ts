@@ -63,7 +63,9 @@ const PRODUCER_KEYS = new Set([
 
 function rest(config: object | undefined, known: Set<string>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
+
   for (const [key, value] of Object.entries(config ?? {})) if (!known.has(key)) out[key] = value;
+
   return out;
 }
 
@@ -71,6 +73,7 @@ function rest(config: object | undefined, known: Set<string>): Record<string, un
 export function brokersOf(client: KafkaClientConfig | undefined): string[] {
   const brokers = client?.brokers ?? process.env.KAFKA_BROKERS ?? KAFKA_DEFAULT_BROKER;
   const list = Array.isArray(brokers) ? brokers : brokers.split(',');
+
   return list.map((b) => b.trim()).filter(Boolean);
 }
 
@@ -85,15 +88,19 @@ export function groupIdOf(options: KafkaTransportOptions, postfix: string): stri
 /** The backoff (initialRetryTime × multiplier^attempt, capped) as a retryDelay. */
 function retryOptions(retry: KafkaRetryConfig | undefined, forever: boolean) {
   const out: Record<string, unknown> = {};
+
   if (retry?.retries !== undefined) out.retries = retry.retries;
   else if (forever) out.retries = true;
+
   if (retry && (retry.initialRetryTime !== undefined || retry.maxRetryTime !== undefined)) {
     const initial = retry.initialRetryTime ?? 300;
     const max = retry.maxRetryTime ?? 30_000;
     const multiplier = retry.multiplier ?? 2;
+
     out.retryDelay = (_c: unknown, _op: string, attempt: number) =>
       Math.min(max, initial * multiplier ** Math.max(0, attempt - 1));
   }
+
   return out;
 }
 
@@ -110,10 +117,15 @@ export function baseOptions(
     bootstrapBrokers: brokersOf(c),
     ...retryOptions(c.retry, forever),
   };
+
   if (c.connectionTimeout !== undefined) out.connectTimeout = c.connectionTimeout;
+
   if (c.requestTimeout !== undefined) out.requestTimeout = c.requestTimeout;
+
   if (c.ssl) out.tls = c.ssl === true ? {} : c.ssl;
+
   if (c.sasl) out.sasl = { ...c.sasl, mechanism: String(c.sasl.mechanism).toUpperCase() };
+
   return { ...rest(c, CLIENT_KEYS), ...out };
 }
 
@@ -131,12 +143,19 @@ export function consumerOptions(
     ...retryOptions(c.retry ?? options.client?.retry, forever),
     groupId,
   };
+
   if (c.metadataMaxAge !== undefined) out.metadataMaxAge = c.metadataMaxAge;
+
   out.maxBytes = c.maxBytes ?? KAFKA_DEFAULT_MAX_BYTES;
+
   if (c.maxWaitTimeInMs !== undefined) out.maxWaitTime = c.maxWaitTimeInMs;
+
   out.isolationLevel = c.readUncommitted ? 0 : 1;
+
   if (c.rackId !== undefined) out.clientRack = c.rackId;
+
   out.autocreateTopics = c.allowAutoTopicCreation ?? true;
+
   return out;
 }
 
@@ -152,38 +171,55 @@ export function producerOptions(
     ...baseOptions(options, clientId, forever),
     ...retryOptions(p.retry ?? options.client?.retry, forever),
   };
+
   if (p.metadataMaxAge !== undefined) out.metadataMaxAge = p.metadataMaxAge;
+
   out.autocreateTopics = p.allowAutoTopicCreation ?? true;
+
   // Requests and replies are each a send of their own: more of them on their way at once.
   if (p.maxInflights === undefined && options.client?.maxInflights === undefined)
     out.maxInflights = KAFKA_DEFAULT_PRODUCER_INFLIGHTS;
+
   const send = options.send ?? {};
+
   if (send.acks !== undefined) out.acks = send.acks;
+
   if (send.timeout !== undefined) out.timeout = send.timeout;
+
   if (send.compression !== undefined)
     out.compression =
       typeof send.compression === 'number'
         ? (KAFKA_COMPRESSION[send.compression] ?? 'none')
         : send.compression;
+
   return out;
 }
 
 /** Keys of the options that platformatic can't honour (ignored or dropped), for a warning. */
 export function unsupportedOptions(options: KafkaTransportOptions): string[] {
   const out: string[] = [];
+
   for (const key of DROPPED_CLIENT_KEYS)
     if (options.client?.[key] !== undefined) out.push(`client.${key}`);
+
   for (const key of DROPPED_KEYS) {
     if (options.consumer?.[key] !== undefined) out.push(`consumer.${key}`);
+
     if (options.producer?.[key] !== undefined) out.push(`producer.${key}`);
   }
+
   if (options.consumer?.partitionAssigners) out.push('consumer.partitionAssigners');
+
   if (options.producer?.createPartitioner) out.push('producer.createPartitioner');
+
   if (options.producer?.transactionalId) out.push('producer.transactionalId');
+
   for (const key of ['autoCommitInterval', 'autoCommitThreshold', 'eachBatchAutoResolve'])
     if (options.run?.[key] !== undefined) out.push(`run.${key}`);
+
   for (const key of ['serializer', 'deserializer'])
     if ((options as Record<string, unknown>)[key] !== undefined) out.push(key);
+
   return out;
 }
 
@@ -193,6 +229,7 @@ export function warnUnsupported(
   warn: (message: string) => void,
 ): void {
   const unsupported = unsupportedOptions(options);
+
   if (unsupported.length)
     warn(`KAFKA: ignoring options @platformatic/kafka can't honour: ${unsupported.join(', ')}`);
 }

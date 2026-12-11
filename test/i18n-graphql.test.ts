@@ -33,6 +33,7 @@ class Labels {
   // A DataLoader batch translates too: it runs under the request.
   readonly byId = defineLoader(async (ids: string[]) => {
     batches.push([...ids]);
+
     return ids.map((id) => t('item', { args: { id } }));
   });
 }
@@ -50,6 +51,7 @@ class Items {
   @Query(() => String)
   switchToGerman(): string {
     this.i18n.setLanguage('de');
+
     return this.i18n.t('hi');
   }
 
@@ -78,6 +80,7 @@ class Items {
 }
 
 let app: Application | undefined;
+
 afterEach(async () => {
   await app?.close();
   app = undefined;
@@ -95,6 +98,7 @@ async function make() {
         resolvers: [
           (ctx) => {
             runs.count++;
+
             return (ctx as { headers?: Headers }).headers?.get('x-lang') ?? undefined;
           },
         ],
@@ -104,6 +108,7 @@ async function make() {
   })
   class Root {}
   app = await Bunavel.create(Root);
+
   return app;
 }
 
@@ -111,6 +116,7 @@ describe('i18n with GraphQL', () => {
   test('the language is resolved once per request, not once per field resolver', async () => {
     const a = await make();
     const { body } = await gql(a, '{ first items { label } }', undefined, { 'x-lang': 'fr' });
+
     expect(body.data).toEqual({
       first: 'Bonjour',
       items: [{ label: 'Article a' }, { label: 'Article b' }, { label: 'Article c' }],
@@ -123,6 +129,7 @@ describe('i18n with GraphQL', () => {
     const { body } = await gql(a, '{ first switchToGerman after items { batched } }', undefined, {
       'x-lang': 'fr',
     });
+
     expect(body.data).toEqual({
       first: 'Bonjour',
       switchToGerman: 'Hallo',

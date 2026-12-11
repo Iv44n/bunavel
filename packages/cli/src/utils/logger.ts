@@ -20,7 +20,9 @@ export function useColor(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
   const force = env.FORCE_COLOR;
+
   if (force !== undefined && force !== '') return force !== '0' && force !== 'false';
+
   return Boolean(isTTY) && !env.NO_COLOR && env.TERM !== 'dumb';
 }
 
@@ -38,7 +40,9 @@ let dataOut: ((text: string) => void) | undefined;
 /** Redirects output; returns a function that restores the previous sink. */
 export function setSink(next: Sink): () => void {
   const previous = sink;
+
   sink = next;
+
   return () => {
     sink = previous;
   };
@@ -83,8 +87,10 @@ export const log = {
  */
 export function progressToStderr(): () => void {
   const previous = sink;
+
   dataOut = previous.out;
   sink = { ...previous, out: previous.err, color: previous.errColor ?? previous.color };
+
   return () => {
     sink = previous;
     dataOut = undefined;

@@ -19,13 +19,17 @@ import { metricsOf } from './resolve-metrics';
 
 export const env = (name: string): string | undefined => {
   const v = process.env[name];
+
   return v === undefined || v.trim() === '' ? undefined : v.trim();
 };
 
 export function envNumber(name: string): number | undefined {
   const v = env(name);
+
   if (v === undefined) return undefined;
+
   const n = Number(v);
+
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
@@ -52,8 +56,10 @@ export function otlpSettings(
   const protocolEnv =
     env(`OTEL_EXPORTER_OTLP_${upper}_PROTOCOL`) ?? env('OTEL_EXPORTER_OTLP_PROTOCOL');
   const protocol = o.protocol ?? (protocolEnv === 'http/protobuf' ? 'http/protobuf' : 'http/json');
+
   if (protocol !== 'http/json' && protocol !== 'http/protobuf')
     throw new Error("TelemetryModule: protocol must be 'http/json' or 'http/protobuf'");
+
   return {
     url,
     headers: {
@@ -75,9 +81,12 @@ function tracingOf(
   resource: KeyValue[],
 ): ResolvedTracing | undefined {
   if (input === false) return undefined;
+
   const o: TracingOptions = typeof input === 'object' ? input : {};
   const disabled = env('OTEL_SDK_DISABLED') === 'true' || env('OTEL_TRACES_EXPORTER') === 'none';
+
   if (o.enabled === false || (o.enabled === undefined && disabled)) return undefined;
+
   const samplerName = env('OTEL_TRACES_SAMPLER');
   const sampler =
     o.sampler ??
@@ -85,9 +94,11 @@ function tracingOf(
       ? samplerFromName(samplerName, env('OTEL_TRACES_SAMPLER_ARG'))
       : parentBased(alwaysOn));
   let exporter: SpanExporter | undefined;
+
   if (o.exporter === false) exporter = undefined;
   else if (isExporter(o.exporter)) exporter = o.exporter;
   else exporter = new OtlpTraceExporter(otlpSettings(o.exporter ?? {}, 'traces'), resource);
+
   const batch = {
     maxQueueSize:
       o.batch?.maxQueueSize ?? envNumber('OTEL_BSP_MAX_QUEUE_SIZE') ?? DEFAULT_BATCH.maxQueueSize,
@@ -104,19 +115,30 @@ function tracingOf(
       envNumber('OTEL_BSP_EXPORT_TIMEOUT') ??
       DEFAULT_BATCH.exportTimeoutMillis,
   };
+
   for (const [k, v] of Object.entries(batch))
     if (!(typeof v === 'number' && v > 0))
       throw new Error(`TelemetryModule: tracing.batch.${k} must be a positive number`);
+
   if (batch.maxExportBatchSize > batch.maxQueueSize) batch.maxExportBatchSize = batch.maxQueueSize;
+
   const i = o.instrument ?? {};
   const ops = new Set<CallOp>(['span']);
+
   if (i.http !== false) ops.add('http');
+
   if (i.rpc !== false) ops.add('rpc').add('event');
+
   if (i.jobs !== false) ops.add('job');
+
   if (i.schedule !== false) ops.add('schedule');
+
   if (i.cqrs !== false) ops.add('command').add('query').add('cqrs.event');
+
   if (i.graphql !== false) ops.add('graphql');
+
   if (i.fetch !== false) ops.add('fetch');
+
   return {
     sampler,
     exporter,
@@ -130,6 +152,7 @@ function tracingOf(
 /** Validates TelemetryModule options and applies the OTEL_* environment and defaults. */
 export function resolveOptions(options: TelemetryModuleOptions = {}): ResolvedTelemetryOptions {
   const { serviceName, attributes } = buildResource(options);
+
   return {
     serviceName,
     resource: attributes,

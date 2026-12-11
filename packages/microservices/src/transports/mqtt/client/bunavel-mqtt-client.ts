@@ -33,14 +33,21 @@ export class BunavelMqttClient extends MqttClientBase implements MqttClient {
   ): this {
     // publish(topic, message, cb) too, as in mqtt.js.
     const [opts, cb] = typeof options === 'function' ? [{}, options] : [options, callback];
+
     if (this.disconnecting) return (cb(new Error('client disconnecting')), this);
+
     if (!this.connected && (opts.qos ?? 0) === 0 && !this.options.queueQoSZero)
       return (cb(new Error('No connection to broker')), this);
+
     const op = publishOp(topic, message, opts, cb, this.v5);
+
     if (op instanceof Error) return (cb(op), this);
+
     this.session.submit(op);
+
     // As mqtt.js calls it once a QoS 1 or 2 message is stored: here, kept in the session.
     if ((opts.qos ?? 0) > 0 && opts.cbStorePut) callSafely(opts.cbStorePut);
+
     return this;
   }
 
@@ -51,14 +58,21 @@ export class BunavelMqttClient extends MqttClientBase implements MqttClient {
   ): this {
     // subscribe(topic, cb) too, as in mqtt.js.
     const [opts, cb] = typeof options === 'function' ? [{}, options] : [options, callback];
+
     if (this.disconnecting) return (cb(new Error('client disconnecting')), this);
+
     const subs = subscriptions(Array.isArray(topic) ? topic : [topic], opts);
+
     if (subs instanceof Error) return (cb(subs), this);
+
     const properties = this.v5 ? opts.properties : undefined;
     const bad = propertiesError(properties);
+
     if (bad) return (cb(bad), this);
+
     // An unsubscribe() before the SUBACK wins: the topic isn't recorded then.
     const since = this.subs.started();
+
     this.session.submit({
       kind: 'subscribe',
       subs,
@@ -74,10 +88,12 @@ export class BunavelMqttClient extends MqttClientBase implements MqttClient {
             ),
             properties,
           );
+
         this.subs.settled();
         callSafely(() => cb(error, granted));
       },
     });
+
     return this;
   }
 
@@ -87,10 +103,15 @@ export class BunavelMqttClient extends MqttClientBase implements MqttClient {
     const given = typeof opts === 'object' ? (opts as { properties?: MqttProperties }) : undefined;
     const properties = this.v5 ? given?.properties : undefined;
     const bad = propertiesError(properties);
+
     if (bad) return (done?.(bad), this);
+
     this.subs.remove(topics);
+
     if (this.disconnecting) return (done?.(new Error('client disconnecting')), this);
+
     this.session.submit({ kind: 'unsubscribe', topics, properties, cb: done ?? noop });
+
     return this;
   }
 
@@ -107,35 +128,47 @@ export class BunavelMqttClient extends MqttClientBase implements MqttClient {
     // end(force, cb) or, as in mqtt.js, end(force, { reasonCode, properties }, cb).
     const cb = (typeof opts === 'function' ? opts : callback) ?? noop;
     const disconnect = typeof opts === 'object' ? opts : {};
+
     if (this.disconnecting) return (cb(), this);
+
     // Checked before anything changes: DISCONNECT properties that can't be encoded fail the
     // call (its callback gets the error) and leave the client as it was.
     const bad = this.v5 ? propertiesError(disconnect.properties) : undefined;
+
     if (bad) return ((cb as (error?: Error) => void)(bad), this);
+
     this.disconnecting = true;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
     let finished = false;
+
     const finish = () => {
       if (finished) return;
+
       finished = true;
       this.off('outgoingEmpty', finish);
       const conn = this.conn;
+
       this.ending = () => {
         this.ending = undefined;
         this.session.failAll(new Error('client disconnecting'));
         this.emitSafely('end');
         callSafely(cb);
       };
+
       if (!conn) return queueMicrotask(() => this.ending?.());
+
       if (force || !this.connected) conn.terminate('ended');
       else conn.disconnect(disconnect.reasonCode, this.v5 ? disconnect.properties : undefined);
     };
+
     if (!force && this.connected && this.session.flights.size > 0)
       this.once('outgoingEmpty', finish);
     else finish();
+
     // A connection lost meanwhile ends the wait.
     if (!finished) this.ending = finish;
+
     return this;
   }
 
@@ -149,6 +182,7 @@ export class BunavelMqttClient extends MqttClientBase implements MqttClient {
       this.started = true;
       this.dial();
     }
+
     return this;
   }
 }

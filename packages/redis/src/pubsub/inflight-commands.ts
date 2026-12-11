@@ -10,12 +10,15 @@ export class InflightCommands {
   untilClosed<T>(command: Promise<T>): Promise<T> {
     let fail!: (error: Error) => void;
     const closed = new Promise<never>((_, reject) => (fail = reject));
+
     this.rejecters.add(fail);
+
     return Promise.race([command, closed]).finally(() => this.rejecters.delete(fail));
   }
 
   failAll(error: Error): void {
     for (const fail of this.rejecters) fail(error);
+
     this.rejecters.clear();
   }
 }

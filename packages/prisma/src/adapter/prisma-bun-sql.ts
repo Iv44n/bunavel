@@ -47,6 +47,7 @@ class PrismaBunSqlAdapter extends BunSqlQueryable implements SqlDriverAdapter {
   async startTransaction(isolationLevel?: IsolationLevel): Promise<Transaction> {
     if (isolationLevel && !LEVELS.has(isolationLevel))
       throw new DriverAdapterError({ kind: 'InvalidIsolationLevel', level: isolationLevel });
+
     const slot = transactionSlots.getStore();
     let settle!: (commit: boolean) => void;
     const outcome = new Promise<boolean>((resolve) => (settle = resolve));
@@ -54,7 +55,9 @@ class PrismaBunSqlAdapter extends BunSqlQueryable implements SqlDriverAdapter {
     const done = this.sql
       .begin(async (tx) => {
         if (isolationLevel) await tx.unsafe(`SET TRANSACTION ISOLATION LEVEL ${isolationLevel}`);
+
         open(tx);
+
         if (!(await outcome)) throw ROLLBACK;
       })
       .then(
@@ -65,7 +68,9 @@ class PrismaBunSqlAdapter extends BunSqlQueryable implements SqlDriverAdapter {
       );
     // BEGIN (or SET TRANSACTION) failed: no handle will come.
     const tx = await Promise.race([opened, done.then(() => opened)]).catch(rethrow);
+
     if (slot) slot.sql = tx;
+
     return new BunSqlTransaction(tx, async (commit) => {
       settle(commit);
       await done.catch(rethrow);
@@ -111,10 +116,13 @@ export class PrismaBunSql {
     const owned = !this.client;
     const sql = this.client ?? new SQL(this.config as SQL.Options);
     const adapter = (sql.options as { adapter?: string }).adapter ?? 'postgres';
+
     if (adapter !== 'postgres' && adapter !== 'postgresql') {
       if (owned) await sql.close();
+
       throw new TypeError(`PrismaBunSql supports Postgres only, got a ${adapter} connection`);
     }
+
     return new PrismaBunSqlAdapter(sql, this.options, this.options.closeClient ?? owned);
   }
 }

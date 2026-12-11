@@ -28,6 +28,7 @@ export class ReplySerializationError extends Error {
  */
 export function serializeReply(packet: unknown, codec?: TextCodec): string;
 export function serializeReply(packet: unknown, codec: Codec): string | Uint8Array;
+
 export function serializeReply(packet: unknown, codec: Codec = jsonCodec): string | Uint8Array {
   try {
     return codec.encode(packet);

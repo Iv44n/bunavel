@@ -36,28 +36,37 @@ type Fn = (...args: unknown[]) => unknown;
  */
 function patchRunner(runner: QueryRunner, turns: Turns, patched: WeakSet<QueryRunner>): void {
   if (patched.has(runner)) return;
+
   patched.add(runner);
   const r = runner as unknown as Record<string, Fn>;
   const query = r.query!.bind(runner);
+
   r.query = (...args) => turns.gate(() => Promise.resolve(query(...args)));
   const start = r.startTransaction!.bind(runner);
+
   r.startTransaction = async (...args) => {
     // In its own turn (a host transaction, a save), or nested in a transaction begun on the
     // runner: TypeORM makes it a savepoint, as usual.
     if (turns.holds() || turns.heldManually()) return start(...args);
+
     // Before TypeORM reads the runner's state, so it never begins inside another's.
     await turns.beginManual();
+
     try {
       const result = await start(...args);
+
       turns.markBegun();
+
       return result;
     } catch (error) {
       turns.endManual(true);
       throw error;
     }
   };
+
   for (const end of ['commitTransaction', 'rollbackTransaction'] as const) {
     const original = r[end]!.bind(runner);
+
     r[end] = async (...args) => {
       try {
         return await original(...args);
@@ -77,22 +86,33 @@ const installed = new WeakMap<DataSource, Turns>();
  */
 export function turnsFor(dataSource: DataSource, label: string, timeout?: number): Turns {
   let turns = installed.get(dataSource);
+
   if (turns) return turns;
+
   const t = new Turns(label, timeout ?? DEFAULT_ACQUIRE_TIMEOUT);
+
   installed.set(dataSource, t);
   const patched = new WeakSet<QueryRunner>();
   const driver = dataSource.driver as unknown as Record<string, Fn>;
   const create = driver.createQueryRunner!.bind(dataSource.driver);
+
   driver.createQueryRunner = (...args) => {
     const runner = create(...args) as QueryRunner;
+
     patchRunner(runner, t, patched);
+
     return runner;
   };
+
   if (dataSource.isInitialized) dataSource.driver.createQueryRunner('master');
+
   const manager = dataSource.manager as unknown as Record<string, Fn>;
+
   for (const method of TRANSACTIONAL) {
     const original = manager[method]!.bind(manager);
+
     manager[method] = (...args) => t.run(() => original(...args));
   }
+
   return t;
 }

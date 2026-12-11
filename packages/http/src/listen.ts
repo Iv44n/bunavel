@@ -52,15 +52,21 @@ export interface ListenOptions {
 export function checkTls(tls: ListenOptions['tls']): TLSOptions | TLSOptions[] | undefined {
   // Like Bun: no TLS. Lets `tls: useTls && {...}` work.
   if (tls === undefined || tls === null || tls === false) return undefined;
+
   const entries = Array.isArray(tls) ? tls : [tls];
+
   if (entries.length === 0) throw new Error('listen({ tls }): the tls array is empty');
+
   const empty = (v: unknown) =>
     v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
+
   entries.forEach((entry, i) => {
     const at = Array.isArray(tls) ? `tls[${i}]` : 'tls';
+
     // Typed as an object, but a JS caller can pass anything.
     if (typeof entry !== 'object' || entry === null)
       throw new Error(`listen({ tls }): ${at} must be an object`);
+
     // Bun's deprecated path options. Refused rather than half-supported: `key: Bun.file(path)`
     // does the same, and an unknown spelling would otherwise surface as "key is missing".
     for (const [old, field] of [
@@ -74,13 +80,16 @@ export function checkTls(tls: ListenOptions['tls']): TLSOptions | TLSOptions[] |
         );
       }
     }
+
     for (const field of ['key', 'cert'] as const) {
       const value: unknown = entry[field];
+
       if (empty(value)) {
         throw new Error(
           `listen({ tls }): ${at}.${field} is missing (an unset environment variable?). Pass the PEM contents: a string, Buffer or Bun.file(path)`,
         );
       }
+
       // A string is PEM contents; one without a PEM header is almost always a file path.
       for (const v of Array.isArray(value) ? value : [value]) {
         if (typeof v === 'string' && !v.includes('-----BEGIN')) {
@@ -92,5 +101,6 @@ export function checkTls(tls: ListenOptions['tls']): TLSOptions | TLSOptions[] |
       }
     }
   });
+
   return tls;
 }

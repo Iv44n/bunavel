@@ -17,6 +17,7 @@ function modified(path: string): number | undefined {
 
 // internal/class.ts holds the schema, so it is rewritten whenever the schema changes.
 const generatedAt = modified('./generated/internal/class.ts');
+
 if (generatedAt === undefined || generatedAt < modified('./schema.prisma')!)
   throw new Error(
     `The test Prisma client is ${generatedAt === undefined ? 'missing' : 'older than its schema'}:` +
@@ -24,6 +25,7 @@ if (generatedAt === undefined || generatedAt < modified('./schema.prisma')!)
   );
 
 const generated: typeof Generated = await import('./generated/client');
+
 export const { PrismaClient, Prisma } = generated;
 export type PrismaClient = Generated.PrismaClient;
 

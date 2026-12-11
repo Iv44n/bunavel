@@ -28,11 +28,15 @@ export class HtmlRoutesCompiler {
     pick: (page: HtmlRoute) => T,
   ): Record<string, Partial<Record<HttpMethod, BunHandler | T>>> {
     if (this.htmlRoutes.size === 0) return routes;
+
     const out: Record<string, Partial<Record<HttpMethod, BunHandler | T>>> = { ...routes };
+
     for (const [key, page] of this.htmlRoutes) {
       const value = pick(page);
+
       out[key] = { ...routes[key], GET: value, HEAD: value };
     }
+
     return out;
   }
 
@@ -46,19 +50,26 @@ export class HtmlRoutesCompiler {
    */
   compile(routes: Routes): void {
     const pages = new Map<string, HtmlRoute>();
+
     this.htmlRoutes = pages;
+
     if (this.config.htmlPages.length === 0) return;
+
     const claimed = (key: string) =>
       routes[key]?.GET !== undefined || routes[key]?.HEAD !== undefined;
+
     const owner = (key: string) => {
       const e = this.registry.entries.find(
         (x) => x.path === key && (x.method === 'GET' || x.method === '*'),
       );
+
       if (!e) return 'a route';
+
       return e.controller === 'static'
         ? `useStaticAssets('${e.handler}')`
         : `${e.controller}.${e.handler}`;
     };
+
     const add = (key: string, def: HtmlDef) => {
       pages.set(key, { bundle: def.bundle, inProcess: htmlInProcess(def) });
       this.registry.list({
@@ -68,14 +79,17 @@ export class HtmlRoutesCompiler {
         handler: def.bundle.index,
       });
     };
+
     // Read once, outside the loop: a compiled build reads these fields through a lookup.
     const statics = this.config.statics;
+
     for (const def of this.config.htmlPages) {
       if (claimed(def.path)) {
         throw new Error(
           `useHtml('${def.path}'): GET '${def.path}' is already served by ${owner(def.path)}`,
         );
       }
+
       // Root static files are served for GETs no route claims, which a wildcard page takes.
       const root = statics.find(
         (s) =>
@@ -83,27 +97,34 @@ export class HtmlRoutesCompiler {
           def.base !== undefined &&
           (def.base === '' || existsSync(join(s.dir, def.base))),
       );
+
       if (root) {
         throw new Error(
           `useHtml('${def.path}') would shadow ${def.base === '' ? 'every file' : `the files under '${def.base}/'`} ` +
             `of useStaticAssets('${root.dir}'). Give the static files a prefix, e.g. { prefix: '/assets' }`,
         );
       }
+
       add(def.path, def);
     }
+
     // '/app/*' doesn't match '/app' itself (Bun's rule): serve the page there too, unless taken.
     for (const def of this.config.htmlPages) {
       if (def.base && !pages.has(def.base) && !claimed(def.base)) add(def.base, def);
     }
+
     const controllerPrefixes = new Set<string>();
+
     // Controllers' prefixes as served: global prefix, version segment, module path included.
     for (const base of this.registry.bases) {
       // The literal part before any ':param': '/orgs/:id/members' reserves '/orgs'.
       const segs = base.split('/');
       const at = segs.findIndex((s) => s.startsWith(':'));
       const literal = (at === -1 ? segs : segs.slice(0, at)).join('/');
+
       if (literal !== '' && literal !== '/') controllerPrefixes.add(literal);
     }
+
     // A reserved route is literal, so Bun ranks it above ':param' routes that matched these
     // paths before ('/settings' under GET '/:username'). It dispatches to whatever would have
     // answered without it, with that route's params, and to the 404 handling only on no match.
@@ -111,35 +132,48 @@ export class HtmlRoutesCompiler {
       Object.entries(routes).map(([key, slot]) => [key, { ...slot }]),
     );
     let fallback: Router | undefined;
+
     const reserved: BunHandler = (req, server) => {
       const match = (fallback ??= new Router(before)).match(req.method, pathnameOf(req.url));
+
       if (!match) return this.fallback.observedNotFound(req, server);
+
       Object.defineProperty(req, 'params', { value: match.params, configurable: true });
+
       return match.handler(req, server);
     };
+
     const reserve = (key: string, def: HtmlDef) => {
       if (claimed(key)) return; // a route of its own already answers there
+
       if (pages.has(key)) {
         if (!key.endsWith('/*')) return; // an exact page beats the reservation
+
         throw new Error(
           `useHtml('${key}') lies inside '${key.slice(0, -2)}', which useHtml('${def.path}') ` +
             'keeps for the JSON 404 (an exclude or a controller prefix)',
         );
       }
+
       (routes[key] ??= {}).GET = reserved;
       this.registry.list({ method: 'GET', path: key, controller: 'html', handler: 'notFound' });
     };
+
     for (const def of this.config.htmlPages) {
       if (def.base === undefined) continue;
+
       if (controllerPrefixes.has(def.base)) {
         throw new Error(
           `useHtml('${def.path}'): '${def.base}' is a controller prefix, whose unmatched paths ` +
             'keep the JSON 404, so no client-side route would get the page. Move one of them',
         );
       }
+
       const under = (p: string) => def.base === '' || p.startsWith(`${def.base}/`);
+
       for (const p of new Set([...def.exclude, ...controllerPrefixes])) {
         if (!under(p)) continue;
+
         reserve(p, def);
         reserve(`${p}/*`, def);
       }

@@ -37,27 +37,34 @@ export class I18nRuntime {
 
   private constructor(private readonly options: I18nModuleOptions) {
     if (!options.fallbackLanguage) throw new Error('I18nModule: fallbackLanguage is required');
+
     if (options.loader && options.translations)
       throw new Error('I18nModule: pass either loader or translations, not both');
+
     this.loader = options.loader ?? new MemoryLoader(options.translations ?? {});
     this.formatters = new Formatters(options.formats);
     this.resolvers = options.resolvers ?? [];
     const logger = options.logger ?? console;
+
     this.log = (message) => logger.warn(message);
     const warnMissing = options.warnMissing ?? process.env.NODE_ENV !== 'production';
+
     this.warn = warnMissing ? this.log : undefined;
   }
 
   /** Loads and compiles the catalogs, and writes the key types. */
   static async create(options: I18nModuleOptions): Promise<I18nRuntime> {
     const runtime = new I18nRuntime(options);
+
     await runtime.load();
+
     return runtime;
   }
 
   /** Starts watching the catalogs (once the app booted). */
   watch(): void {
     if (this.stopWatching || !this.loader.watch) return;
+
     this.stopWatching = this.loader.watch(
       () => void this.reloadLogged(),
       (error) => this.log(`i18n: watching the catalogs failed, restarting: ${error.message}`),
@@ -69,10 +76,12 @@ export class I18nRuntime {
     // One at a time: a reload asked for while one runs waits for it, then runs.
     const run = (this.reloading ?? Promise.resolve()).then(() => this.load());
     const settled = run.catch(() => {});
+
     this.reloading = settled;
     void settled.then(() => {
       if (this.reloading === settled) this.reloading = undefined;
     });
+
     return run;
   }
 
@@ -99,8 +108,11 @@ export class I18nRuntime {
    */
   current(): MatchedLanguage {
     const forced = forcedLanguage();
+
     if (forced !== undefined) return this.match(forced);
+
     const call = currentCall();
+
     return call === undefined ? this.fallbackMatch : this.ofKey(callKey(call));
   }
 
@@ -112,8 +124,10 @@ export class I18nRuntime {
   /** Sets the language of the call `ctx` (default: the current one), for the rest of it. */
   setLanguage(lang: string, ctx?: I18nCallContext): void {
     const call = ctx ?? currentCall();
+
     if (call === undefined)
       throw new Error('setLanguage(): not inside a call; use runInLanguage() instead');
+
     this.perCall.set(callKey(call), this.match(lang));
   }
 
@@ -124,6 +138,7 @@ export class I18nRuntime {
 
   t(key: string, options?: TranslateOptions): string {
     const lang = options?.lang === undefined ? this.current() : this.match(options.lang);
+
     return this.translate(key, lang, options);
   }
 
@@ -131,17 +146,24 @@ export class I18nRuntime {
   translate(key: string, lang: MatchedLanguage, options?: Omit<TranslateOptions, 'lang'>): string {
     const catalog = this.catalog;
     const chain = catalog.chain(lang.lang);
+
     for (let i = 0; i < chain.length; i++) {
       const from = chain[i]!;
       const message = catalog.messages.get(from)?.get(key);
+
       if (message === undefined) continue;
+
       if (i > 0 && this.warn) this.warnOnce(lang.lang, key, `answered from "${from}"`);
+
       return typeof message === 'string'
         ? message
         : formatMessage(message, options?.args, lang.locale, from, this.formatters, this.onBad);
     }
+
     if (options?.defaultValue !== undefined) return options.defaultValue;
+
     if (this.warn) this.warnOnce(lang.lang, key, 'missing in every fallback language');
+
     return this.options.missingKey ? this.options.missingKey(key, lang.lang) : key;
   }
 
@@ -150,12 +172,14 @@ export class I18nRuntime {
     const catalog = this.catalog;
     const matched =
       lang === undefined ? this.current() : typeof lang === 'string' ? this.match(lang) : lang;
+
     return catalog.chain(matched.lang).some((l) => catalog.messages.get(l)?.has(key) === true);
   }
 
   translator(lang?: string | MatchedLanguage): Translator {
     const bound =
       lang === undefined ? this.current() : typeof lang === 'string' ? this.match(lang) : lang;
+
     return {
       lang: bound.lang,
       locale: bound.locale,
@@ -172,22 +196,31 @@ export class I18nRuntime {
 
   private ofKey(key: object): MatchedLanguage {
     const known = this.perCall.get(key);
+
     if (known !== undefined) return known;
+
     const lang = this.resolve(key);
+
     this.perCall.set(key, lang);
+
     return lang;
   }
 
   private resolve(ctx: object): MatchedLanguage {
     const matcher = this.catalog.matcher;
+
     for (const resolver of this.resolvers) {
       const found = typeof resolver === 'function' ? resolver(ctx) : resolver.resolve(ctx);
+
       if (!found) continue;
+
       for (const candidate of typeof found === 'string' ? [found] : found) {
         const lang = matcher.match(candidate);
+
         if (lang !== undefined) return lang;
       }
     }
+
     return this.fallbackMatch;
   }
 
@@ -202,10 +235,12 @@ export class I18nRuntime {
       this.log,
     );
     const fallback = catalog.matcher.match(options.fallbackLanguage);
+
     if (catalog.languages.length > 0 && fallback === undefined)
       throw new Error(
         `I18nModule: no catalog for the fallback language "${options.fallbackLanguage}" (have: ${catalog.languages.join(', ')})`,
       );
+
     this.catalog = catalog;
     this.fallbackMatch = { lang: catalog.fallback, locale: catalog.fallback };
     this.warned.clear();
@@ -215,7 +250,9 @@ export class I18nRuntime {
 
   private async writeTypes(catalog: Catalog): Promise<void> {
     const path = this.options.typesOutputPath;
+
     if (!path || process.env.NODE_ENV === 'production') return;
+
     try {
       await writeKeyTypes(
         path,
@@ -238,7 +275,9 @@ export class I18nRuntime {
 
   private warnOnce(lang: string, key: string, what: string): void {
     const id = `${lang}\u0000${key}`;
+
     if (this.warned.has(id) || this.warned.size >= MAX_WARNED) return;
+
     this.warned.add(id);
     this.warn!(`i18n: "${key}" for "${lang}" ${what}`);
   }

@@ -33,11 +33,15 @@ const TABLES = ['instances', 'journal', 'signals', 'waits', 'schedules', 'rate_l
 
 afterEach(async () => {
   await closeWorkflowApps();
+
   while (clients.length) await clients.pop()!.close();
+
   for (const { url, prefix } of dropped.splice(0)) {
     const admin = new SQL(url);
+
     for (const t of [...TABLES, 'migrations'])
       await admin.unsafe(`drop table if exists ${prefix}${t}`);
+
     await admin.close();
   }
 });
@@ -55,6 +59,7 @@ class Long implements WorkflowRunner<string, string> {
     // Two branches finishing together share a statement.
     const [b, c] = await Promise.all([ctx.step('b', () => `${a}b`), ctx.step('c', () => `${a}c`)]);
     const signal = await ctx.waitForSignal<string>('go');
+
     try {
       await ctx.step(
         'fails',
@@ -65,6 +70,7 @@ class Long implements WorkflowRunner<string, string> {
         { retry: { attempts: 1 } },
       );
     } catch {}
+
     return `${b.length}:${c.length}:${signal === input}`;
   }
 }
@@ -80,25 +86,30 @@ for (const [label, url] of BACKENDS)
   describe.skipIf(!url)(`workflow store edges on ${label}`, () => {
     const boot = async (providers: unknown[], options: WorkflowsModuleOptions = {}) => {
       const prefix = `wfe${run}_${++seq}_`;
+
       dropped.push({ url: url!, prefix });
       const sql = new SQL({ url: url!, max: 8 });
+
       clients.push(sql);
       const t = await bootWorkflows(providers as never, {
         store: { sql, tablePrefix: prefix },
         ...options,
       });
+
       return { ...t, sql, prefix, store: t.app.get(SqlWorkflowStore) };
     };
 
     test('long and 4-byte text survives the journal, signals and the output', async () => {
       const { client, worker, store } = await boot([Long]);
       const { id } = await client.start(Long, LONG);
+
       await worker.drain();
       await client.signal(id, 'go', LONG);
       await worker.drain();
       expect(await client.result(id)).toBe(`${LONG.length + 1}:${LONG.length + 1}:true`);
       const journal = await store.journal.load(id);
       const byName = new Map(journal.map((e) => [e.name, e]));
+
       expect(byName.get('a')!.result).toBe(LONG);
       expect(byName.get('b')!.result).toBe(`${LONG}b`);
       expect(byName.get('c')!.result).toBe(`${LONG}c`);
@@ -111,6 +122,7 @@ for (const [label, url] of BACKENDS)
       'an app transaction updating two running instances commits alongside journal writes',
       async () => {
         const { client, store, sql, prefix, clock } = await boot([Plain]);
+
         const lease = async () => {
           await client.start(Plain, undefined);
           const [r] = await store.claim({
@@ -119,8 +131,10 @@ for (const [label, url] of BACKENDS)
             max: 1,
             workflows: [{ name: 'plain', versions: [1] }],
           });
+
           return r!;
         };
+
         const pair = [await lease(), await lease()].sort((a, b) => (a.id < b.id ? -1 : 1));
         const lo = pair[0]!;
         const hi = pair[1]!;
@@ -138,6 +152,7 @@ for (const [label, url] of BACKENDS)
           finishedAt: 1,
         });
         const app = new SQL({ url: url!, max: 1 });
+
         clients.push(app);
         const table = sql(`${prefix}instances`);
         let writes: Promise<unknown> | undefined;
@@ -150,12 +165,15 @@ for (const [label, url] of BACKENDS)
           ]);
           await Bun.sleep(150);
           await tx`update ${table} set wakes = wakes + 1 where id = ${lo.id}`;
+
           return 'committed';
         });
+
         expect(outcome).toBe('committed');
         // No lock cycle to break: nothing waited for deadlock detection (Postgres: 1s).
         expect(performance.now() - t0).toBeLessThan(900);
         const written = (await writes) as Array<Array<{ result: unknown }>>;
+
         expect(written.map((w) => w[0]!.result)).toEqual(['lo', 'hi']);
       },
     );
@@ -164,6 +182,7 @@ for (const [label, url] of BACKENDS)
       'an app transaction updating two running instances commits alongside batched saves',
       async () => {
         const { client, store, sql, prefix, clock } = await boot([Plain]);
+
         const lease = async () => {
           await client.start(Plain, undefined);
           const [r] = await store.claim({
@@ -172,8 +191,10 @@ for (const [label, url] of BACKENDS)
             max: 1,
             workflows: [{ name: 'plain', versions: [1] }],
           });
+
           return r!;
         };
+
         const pair = [await lease(), await lease()].sort((a, b) => (a.id < b.id ? -1 : 1));
         const lo = pair[0]!;
         const hi = pair[1]!;
@@ -187,6 +208,7 @@ for (const [label, url] of BACKENDS)
           waitsRows: false,
         });
         const app = new SQL({ url: url!, max: 1 });
+
         clients.push(app);
         const table = sql(`${prefix}instances`);
         let saves: Promise<boolean[]> | undefined;
@@ -199,8 +221,10 @@ for (const [label, url] of BACKENDS)
           ]);
           await Bun.sleep(150);
           await tx`update ${table} set wakes = wakes + 1 where id = ${lo.id}`;
+
           return 'committed';
         });
+
         expect(result).toBe('committed');
         expect(performance.now() - t0).toBeLessThan(900);
         expect(await saves).toEqual([true, true]);
@@ -218,11 +242,16 @@ for (const [label, url] of BACKENDS)
         async () => {
           const { client, store, sql, prefix, clock } = await boot([Plain]);
           const ids: string[] = [];
+
           for (let i = 0; i < count; i++) ids.push((await client.start(Plain, undefined)).id);
+
           const table = sql(`${prefix}instances`);
+
           if (notDue) await sql`update ${table} set available_at = null where id = ${ids[0]!}`;
+
           const held = notDue ? [ids[0]!, ids.at(-1)!] : [ids.at(-1)!];
           const app = new SQL({ url: url!, max: 1 });
+
           clients.push(app);
           let claimed: unknown[] = [];
           let claimMs = 0;
@@ -230,7 +259,9 @@ for (const [label, url] of BACKENDS)
           // The app holds rows (one the claim would pick), then touches the row the claim leased.
           const outcome = await app.begin(async (tx) => {
             for (const id of held) await tx`update ${table} set wakes = wakes + 1 where id = ${id}`;
+
             const c0 = performance.now();
+
             claimed = await store.claimWithJournals({
               now: clock.now(),
               leaseMs: 30_000,
@@ -239,8 +270,10 @@ for (const [label, url] of BACKENDS)
             });
             claimMs = performance.now() - c0;
             await tx`update ${table} set wakes = wakes + 1 where id = ${ids.at(-2)!}`;
+
             return 'committed';
           });
+
           expect(outcome).toBe('committed');
           expect(claimed).toHaveLength(1);
           expect(claimMs).toBeLessThan(500);
@@ -253,22 +286,27 @@ for (const [label, url] of BACKENDS)
       const logger = { debug() {}, warn() {}, error: (m: string) => errors.push(m) };
       const { client, worker, sql, prefix, clock, events } = await boot([Plain], { logger });
       const bad = await client.start(Plain, undefined);
+
       // It ran before (so its journal is read at the claim), and left a row that doesn't decode.
       await sql`update ${sql(`${prefix}instances`)} set executions = 1 where id = ${bad.id}`;
       await sql`insert into ${sql(`${prefix}journal`)}
         (instance_id, seq, kind, name, state, result, attempts, started_at)
         values (${bad.id}, 0, 'step', 's', 'done', ${'{not json'}, 1, 1)`;
       const good = await client.start(Plain, undefined);
+
       await worker.drain();
       expect(await client.result(good.id)).toBe(1);
       expect((await client.getStatus(bad.id)).status).toBe('running');
       expect(errors.filter((m) => m.includes(bad.id))).toHaveLength(1);
+
       // Handed back for a lease's time; after a few tries it fails, saying why.
       for (let i = 0; i < 3; i++) {
         clock.advance('31s');
         await worker.drain();
       }
+
       const status = await client.getStatus(bad.id);
+
       expect(status.status).toBe('failed');
       expect(status.error?.message).toContain("can't be read");
       expect(events.some((e) => e.type === 'workflow.failed' && e.id === bad.id)).toBe(true);
@@ -283,15 +321,18 @@ describe('workflow replay after a thrown run()', () => {
     test(`a sibling branch still replaying halts without the outside-ctx warning (K=${K})`, async () => {
       const warnings: string[] = [];
       let tries = 0;
+
       @Workflow('thrown')
       class Thrown implements WorkflowRunner<void, void> {
         async run(ctx: WorkflowContext) {
           const chain = (async () => {
             for (let i = 1; i < K; i++) await ctx.step(`a${i}`, () => i, { compensate: () => {} });
+
             await ctx.step(
               `a${K}`,
               async () => {
                 await Bun.sleep(40);
+
                 return K;
               },
               {
@@ -311,12 +352,14 @@ describe('workflow replay after a thrown run()', () => {
             },
             { retry: { attempts: 1 } },
           );
+
           await Promise.all([chain, fails]);
         }
       }
       const logger = { debug() {}, warn: (m: string) => warnings.push(m), error() {} };
       const { client, worker } = await bootWorkflows([Thrown], { logger });
       const { id } = await client.start(Thrown, undefined);
+
       await worker.drain();
       await worker.drain({ advanceTimers: true });
       expect((await client.getStatus(id)).status).toBe('failed');

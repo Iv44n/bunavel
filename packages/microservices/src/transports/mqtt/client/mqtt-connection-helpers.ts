@@ -6,6 +6,7 @@ export function untilPing(
   blocked: boolean,
 ): number {
   if (sincePing < every) return every - sincePing;
+
   return blocked ? every : every - sinceWrite;
 }
 
@@ -22,5 +23,6 @@ export function closeReason(
   reason: string | undefined,
 ): Error | undefined {
   if (error && (error.code || !reason)) return error;
+
   return reason ? new Error(reason, { cause: error }) : undefined;
 }

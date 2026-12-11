@@ -31,10 +31,13 @@ const nonces = new WeakMap<object, string>();
  */
 export function cspNonce(ctx: RequestContext): string {
   let nonce = nonces.get(ctx);
+
   if (nonce === undefined) {
     const bytes = crypto.getRandomValues(new Uint8Array(18));
+
     nonces.set(ctx, (nonce = Buffer.from(bytes).toString('base64')));
   }
+
   return nonce;
 }
 
@@ -56,15 +59,19 @@ export function compileCsp(
   frameAncestors: string | undefined,
 ): CompiledCsp {
   const merged = new Map<string, string[] | true>();
+
   const put = (directives: CspDirectives) => {
     for (const [rawName, raw] of Object.entries(directives)) {
       const name = kebab(rawName);
+
       if (!/^[a-z-]+$/.test(name))
         throw new Error(`securityHeaders(): bad CSP directive '${rawName}'`);
+
       if (raw === false || raw === null) merged.delete(name);
       else if (raw === true) merged.set(name, true);
       else {
         const values = (Array.isArray(raw) ? raw : raw.split(/\s+/)).filter((v) => v !== '');
+
         for (const v of values) {
           // oxlint-disable-next-line no-control-regex
           if (/[;,\x00-\x1f\x7f]/.test(v))
@@ -72,38 +79,50 @@ export function compileCsp(
               `securityHeaders(): CSP value '${v}' in ${name} can't contain ; , or control characters`,
             );
         }
+
         merged.set(name, values);
       }
     }
   };
+
   if (options.useDefaults !== false) {
     put(DEFAULTS);
+
     if (frameAncestors !== undefined) put({ 'frame-ancestors': frameAncestors });
   }
+
   put(options.directives ?? {});
+
   const render = (policy: Map<string, string[] | true>, nonce?: string) => {
     const parts: string[] = [];
+
     for (const [name, values] of policy) {
       if (values === true) parts.push(name);
       else {
         const list =
           nonce !== undefined && nonced.has(name) ? [...values, `'nonce-${nonce}'`] : values;
+
         parts.push(list.length > 0 ? `${name} ${list.join(' ')}` : name);
       }
     }
+
     return parts.join('; ');
   };
+
   const nonced = new Set((options.nonceDirectives ?? ['script-src', 'style-src']).map(kebab));
   // With a nonce, a directive left out (which falls back to default-src) starts from
   // default-src, so the nonce adds to what that allows rather than replacing it.
   const withFallbacks = new Map(merged);
   const base = merged.get('default-src');
+
   for (const d of nonced) {
     if (!withFallbacks.has(d) && base !== undefined && base !== true)
       withFallbacks.set(d, [...base]);
   }
+
   // Rendered once around a placeholder; each request's nonce is joined in.
   const template = render(withFallbacks, PLACEHOLDER).split(`'nonce-${PLACEHOLDER}'`);
+
   return {
     header: options.reportOnly ? 'content-security-policy-report-only' : 'content-security-policy',
     value: render(merged),

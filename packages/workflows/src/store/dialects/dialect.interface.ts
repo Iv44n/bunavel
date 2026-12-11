@@ -42,10 +42,12 @@ export interface WorkflowDialect {
 
 export function errnoOf(error: unknown): number {
   const e = error as { errno?: unknown } | null;
+
   return typeof e?.errno === 'number' ? e.errno : -1;
 }
 
 export function codeOf(error: unknown): string {
   const e = error as { code?: unknown } | null;
+
   return typeof e?.code === 'string' ? e.code : '';
 }

@@ -22,10 +22,15 @@ export class OutBuffer {
   /** Room for `n` more bytes. */
   ensure(n: number): void {
     const need = this.pos + n;
+
     if (need <= this.buf.length) return;
+
     let size = this.buf.length * 2;
+
     while (size < need) size *= 2;
+
     const next = Buffer.allocUnsafe(size);
+
     this.buf.copy(next, 0, 0, this.pos);
     this.buf = next;
   }
@@ -47,8 +52,11 @@ export class OutBuffer {
   varint(n: number): void {
     do {
       let byte = n % 128;
+
       n = Math.floor(n / 128);
+
       if (n > 0) byte |= 0x80;
+
       this.buf[this.pos++] = byte;
     } while (n > 0);
   }
@@ -57,7 +65,9 @@ export class OutBuffer {
   str(s: string, bytes: number): void {
     if (bytes > 65_535)
       throw new Error(`MQTT: a string of ${bytes} bytes, over the 65535 MQTT allows`);
+
     this.u16(bytes);
+
     if (bytes > 0) this.pos += this.buf.write(s, this.pos, bytes, 'utf8');
   }
 
@@ -65,6 +75,7 @@ export class OutBuffer {
   bin(b: Uint8Array): void {
     if (b.length > 65_535)
       throw new Error(`MQTT: binary data of ${b.length} bytes, over the 65535 MQTT allows`);
+
     this.u16(b.length);
     this.raw(b);
   }
@@ -84,8 +95,10 @@ export class OutBuffer {
   consume(n: number): void {
     if (n >= this.pos) {
       this.pos = 0;
+
       return;
     }
+
     this.buf.copy(this.buf, 0, n, this.pos);
     this.pos -= n;
   }
@@ -109,48 +122,64 @@ export class InCursor {
 
   u8(): number {
     this.need(1);
+
     return this.buf[this.at++]!;
   }
 
   u16(): number {
     this.need(2);
     const n = (this.buf[this.at]! << 8) | this.buf[this.at + 1]!;
+
     this.at += 2;
+
     return n;
   }
 
   u32(): number {
     this.need(4);
     const n = this.buf.readUInt32BE(this.at);
+
     this.at += 4;
+
     return n;
   }
 
   varint(): number {
     let n = 0;
     let mul = 1;
+
     for (let i = 0; i < 4; i++) {
       const byte = this.u8();
+
       n += (byte & 0x7f) * mul;
+
       if ((byte & 0x80) === 0) return n;
+
       mul *= 128;
     }
+
     throw new MqttProtocolError('a malformed variable byte integer');
   }
 
   str(): string {
     const n = this.u16();
+
     this.need(n);
     const s = this.buf.toString('utf8', this.at, this.at + n);
+
     this.at += n;
+
     return s;
   }
 
   bin(): Buffer {
     const n = this.u16();
+
     this.need(n);
     const b = this.buf.subarray(this.at, this.at + n);
+
     this.at += n;
+
     return b;
   }
 }

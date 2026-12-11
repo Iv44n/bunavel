@@ -14,6 +14,7 @@ import {
 } from 'bunavel';
 
 const log: string[] = [];
+
 afterEach(() => {
   log.length = 0;
 });
@@ -55,6 +56,7 @@ class AppModule {}
 describe('Bunavel.createApplicationContext: lifecycle', () => {
   test('boots without a server: onModuleInit then onApplicationBootstrap, in dependency order', async () => {
     const ctx = await Bunavel.createApplicationContext(AppModule);
+
     expect(ctx).toBeInstanceOf(StandaloneApplicationContext);
     expect(log).toEqual([
       'Db.onModuleInit',
@@ -83,9 +85,11 @@ describe('Bunavel.createApplicationContext: lifecycle', () => {
   test('close() is idempotent and aborts SHUTDOWN_SIGNAL', async () => {
     const ctx = await Bunavel.createApplicationContext(AppModule);
     const signal = ctx.get(SHUTDOWN_SIGNAL);
+
     expect(signal.aborted).toBe(false);
     const a = ctx.close();
     const b = ctx.close();
+
     await Promise.all([a, b]);
     expect(signal.aborted).toBe(true);
     expect(log.filter((l) => l.startsWith('Db.onApplicationShutdown'))).toHaveLength(1);
@@ -97,6 +101,7 @@ describe('Bunavel.createApplicationContext: lifecycle', () => {
       expect(ctx.get(Db)).toBeInstanceOf(Db);
       expect(log).not.toContain('Db.onApplicationShutdown:-');
     }
+
     expect(log).toContain('Db.onApplicationShutdown:-');
   });
 
@@ -140,6 +145,7 @@ describe('Bunavel.createApplicationContext: lifecycle', () => {
 
   test('logger: lifecycle hook errors go to the given logger; false silences them', async () => {
     const lines: string[] = [];
+
     @Injectable()
     class Flaky {
       onApplicationShutdown() {
@@ -159,18 +165,23 @@ describe('Bunavel.createApplicationContext: lifecycle', () => {
       },
     };
     const ctx = await Bunavel.createApplicationContext(M, { logger });
+
     await ctx.close();
     expect(lines.join('\n')).toContain('Flaky');
 
     const original = console.error;
     const printed: unknown[] = [];
+
     console.error = (...args: unknown[]) => printed.push(args);
+
     try {
       const silent = await Bunavel.createApplicationContext(M, { logger: false });
+
       await silent.close();
     } finally {
       console.error = original;
     }
+
     expect(printed).toEqual([]);
   });
 
@@ -221,6 +232,7 @@ describe('get(), resolve() and select()', () => {
   test('select(Module) looks from inside that module', async () => {
     await using ctx = await Bunavel.createApplicationContext(Root);
     const inner = ctx.select(InnerModule);
+
     expect(inner).toBeInstanceOf(ModuleSelection);
     expect(inner.get(HIDDEN, { strict: true })).toBe('inner, not exported');
     expect(() => inner.get(Fresh, { strict: true })).toThrow(/among the providers of InnerModule/);
@@ -238,9 +250,11 @@ describe('get(), resolve() and select()', () => {
   test('request scope: get() refuses, resolve() gives a fresh scope per call, ended by close()', async () => {
     PerRequest.destroyed = 0;
     const ctx = await Bunavel.createApplicationContext(Root);
+
     expect(() => ctx.get(PerRequest)).toThrow();
     const a = ctx.resolve(PerRequest);
     const b = ctx.resolve(PerRequest);
+
     expect(a).toBeInstanceOf(PerRequest);
     expect(a.id).not.toBe(b.id);
     expect(PerRequest.destroyed).toBe(0);
@@ -253,6 +267,7 @@ describe('get(), resolve() and select()', () => {
     await using ctx = await Bunavel.createApplicationContext(Root);
     const scope = new RequestScope({ job: 42 });
     const a = ctx.resolve(PerRequest, scope);
+
     expect(ctx.resolve(PerRequest, scope)).toBe(a);
     expect(a.request as unknown).toEqual({ job: 42 });
     await scope.end();
@@ -268,17 +283,25 @@ describe('process-level behavior', () => {
     const proc = Bun.spawn(['bun', fixture, 'signal'], { stdout: 'pipe', stderr: 'pipe' });
     const reader = proc.stdout.getReader();
     let out = '';
+
     while (!out.includes('ready')) {
       const { value, done } = await reader.read();
+
       if (done) break;
+
       out += new TextDecoder().decode(value);
     }
+
     proc.kill('SIGTERM');
+
     for (;;) {
       const { value, done } = await reader.read();
+
       if (done) break;
+
       out += new TextDecoder().decode(value);
     }
+
     expect(await proc.exited).toBe(0);
     expect(out).toContain('beforeApplicationShutdown:SIGTERM');
     expect(out).toContain('onApplicationShutdown:SIGTERM');
@@ -291,6 +314,7 @@ describe('process-level behavior', () => {
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
     ]);
+
     expect(code).toBe(1);
     expect(stderr).toContain('application context failed to start');
     expect(stderr).toContain('boot failed');

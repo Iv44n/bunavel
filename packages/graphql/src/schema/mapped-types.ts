@@ -7,8 +7,10 @@ import type { FieldDef } from '../interfaces/type-options.interface';
 function protoMember(cls: Function, key: string): PropertyDescriptor | undefined {
   for (let p = cls.prototype; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
     const d = Object.getOwnPropertyDescriptor(p, key);
+
     if (d) return d;
   }
+
   return undefined;
 }
 
@@ -25,18 +27,22 @@ function protoMember(cls: Function, key: string): PropertyDescriptor | undefined
 function derive(name: string, fields: FieldDef[], sources: Function[]): Class {
   const cls = { [name]: class {} }[name]!;
   const meta: Record<PropertyKey, unknown> = Object.create(null);
+
   meta[FIELDS] = fields;
   Object.defineProperty(cls, Symbol.metadata, { value: meta, configurable: true });
+
   for (const f of fields) {
     // The last source wins, as its field declaration does (IntersectionType).
     for (const source of [...sources].reverse()) {
       const d = protoMember(source, f.key);
+
       if (d) {
         Object.defineProperty(cls.prototype, f.key, d);
         break;
       }
     }
   }
+
   return cls;
 }
 
@@ -62,6 +68,7 @@ export function PickType<T extends Class, K extends keyof InstanceType<T> & stri
   keys: readonly K[],
 ): Class<Pick<InstanceType<T>, K>> {
   const keep = new Set<string>(keys);
+
   return derive(
     `Pick${base.name}`,
     getFields(base).filter((f) => keep.has(f.key)),
@@ -75,6 +82,7 @@ export function OmitType<T extends Class, K extends keyof InstanceType<T> & stri
   keys: readonly K[],
 ): Class<Omit<InstanceType<T>, K>> {
   const drop = new Set<string>(keys);
+
   return derive(
     `Omit${base.name}`,
     getFields(base).filter((f) => !drop.has(f.key)),
@@ -89,6 +97,7 @@ export function IntersectionType<A extends Class, B extends Class>(
 ): Class<InstanceType<A> & InstanceType<B>> {
   const fromB = getFields(b);
   const names = new Set(fromB.map((f) => f.key));
+
   return derive(
     `${a.name}${b.name}`,
     [...getFields(a).filter((f) => !names.has(f.key)), ...fromB],

@@ -26,8 +26,10 @@ async function fresh(): Promise<{ ds: DataSource; host: TypeOrmTransactionHost }
     entities: [U],
     synchronize: true,
   });
+
   await ds.initialize();
   sources.push(ds);
+
   return { ds, host: new TypeOrmTransactionHost('default', ds) };
 }
 
@@ -37,6 +39,7 @@ const names = async (ds: DataSource) =>
 afterEach(async () => {
   while (sources.length) {
     const ds = sources.pop()!;
+
     if (ds.isInitialized) await ds.destroy();
   }
 });
@@ -50,18 +53,22 @@ describe('TypeORM query runner on bun:sqlite with turns', () => {
       await ds.getRepository(U).save({ name: 'in-tx-2' });
       throw new Error('rollback');
     });
+
     await new Promise((resolve) => setTimeout(resolve, 5));
     const manual = (async () => {
       const runner = ds.createQueryRunner();
+
       await runner.startTransaction();
       await runner.manager.insert(U, { name: 'manual' });
       await runner.commitTransaction();
       await runner.release();
     })();
     const results = await Promise.allSettled([tx, manual]);
+
     expect(results.map((r) => r.status)).toEqual(['rejected', 'fulfilled']);
     expect(await names(ds)).toEqual(['manual']);
     const driver = ds.driver as unknown as { databaseConnection: { inTransaction: boolean } };
+
     expect(driver.databaseConnection.inTransaction).toBe(false);
     await host.withTransaction(() => ds.getRepository(U).save({ name: 'after' }));
     expect(await names(ds)).toEqual(['manual', 'after']);
@@ -69,6 +76,7 @@ describe('TypeORM query runner on bun:sqlite with turns', () => {
 
   test('reads finishing while a manual transaction waits to begin do not end its turn', async () => {
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
     for (let round = 0; round < 40; round++) {
       const { ds, host } = await fresh();
       const repo = ds.getRepository(U);
@@ -76,19 +84,25 @@ describe('TypeORM query runner on bun:sqlite with turns', () => {
       const ops = Array.from({ length: 12 }, (_, i) => {
         const rows = [`r${i}a`, `r${i}b`];
         const delay = sleep(Math.random() * 3);
+
         if (i === 11)
           return delay.then(async () => {
             const runner = ds.createQueryRunner();
+
             await runner.startTransaction();
             await runner.manager.insert(U, { name: rows[0]! });
             await sleep(Math.random() * 3);
             await runner.manager.insert(U, { name: rows[1]! });
             await runner.rollbackTransaction();
+
             return [];
           });
+
         if (i % 3 === 0) return delay.then(() => repo.count()).then(() => []);
+
         if (i % 3 === 1)
           return delay.then(() => repo.save(rows.map((name) => ({ name })))).then(() => rows);
+
         return delay
           .then(() =>
             host.withTransaction(async () => {
@@ -100,6 +114,7 @@ describe('TypeORM query runner on bun:sqlite with turns', () => {
           .then(() => rows);
       });
       const written = (await Promise.all(ops)).flat();
+
       expect((await names(ds)).sort()).toEqual(written.sort());
       await ds.destroy();
       sources.pop();
@@ -109,6 +124,7 @@ describe('TypeORM query runner on bun:sqlite with turns', () => {
   test('a manual transaction that fails to begin gives its turn back', async () => {
     const { ds } = await fresh();
     const runner = ds.createQueryRunner();
+
     // SQLite has no READ COMMITTED: TypeORM refuses it after the turn was taken.
     await expect(runner.startTransaction('READ COMMITTED')).rejects.toThrow(/not supported/);
     await ds.getRepository(U).save({ name: 'after' });
@@ -118,6 +134,7 @@ describe('TypeORM query runner on bun:sqlite with turns', () => {
   test('qr.manager.transaction() inside a manual transaction is a savepoint in it', async () => {
     const { ds } = await fresh();
     const runner = ds.createQueryRunner();
+
     await runner.startTransaction();
     await runner.manager.insert(U, { name: 'outer' });
     await runner.manager
@@ -135,6 +152,7 @@ describe('TypeORM query runner on bun:sqlite with turns', () => {
 
   test('turns hold after destroy() and initialize()', async () => {
     const { ds, host } = await fresh();
+
     await ds.destroy();
     await ds.initialize();
     const tx = host.withTransaction(async () => {
@@ -142,8 +160,10 @@ describe('TypeORM query runner on bun:sqlite with turns', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       throw new Error('rollback');
     });
+
     await new Promise((resolve) => setTimeout(resolve, 5));
     const outside = ds.getRepository(U).save({ name: 'outside' });
+
     await Promise.allSettled([tx, outside]);
     expect(await names(ds)).toEqual(['outside']);
   });
@@ -171,15 +191,18 @@ describe('adapted decorators and the shim', () => {
       driver: BunSqliteDriver,
       entities: [A, B],
     });
+
     await ds.initialize();
     sources.push(ds);
     const columns = (e: unknown) => ds.getMetadata(e as never).columns.map((c) => c.databaseName);
+
     expect(columns(A)).toEqual(['id', 'homeStreet']);
     expect(columns(B)).toEqual(['id', 'workStreet']);
   });
 
   test('prepare() takes a leading comment, a trigger, and trailing empty statements', () => {
     const db = new BunSqliteDriver(':memory:');
+
     db.exec('create table a (x); create table c (x)');
     expect(() =>
       db.prepare('-- audit\nCREATE TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM c; END;; '),

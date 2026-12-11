@@ -12,7 +12,9 @@ export function parseSize(size: Size, where = 'size'): number {
       : match
         ? Number(match[1]) * UNITS[match[2]!.toLowerCase()]!
         : NaN;
+
   if (!Number.isFinite(bytes) || bytes < 0)
     throw new TypeError(`${where}: invalid size '${String(size)}' (use bytes or '512kb', '2mb')`);
+
   return Math.floor(bytes);
 }

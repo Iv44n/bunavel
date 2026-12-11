@@ -38,6 +38,7 @@ export function prismaProviders(
   const label = name ?? DEFAULT_CONNECTION;
   const optionsToken = getOptionsToken(name);
   const clientToken = getPrismaToken(name);
+
   return [
     options,
     {

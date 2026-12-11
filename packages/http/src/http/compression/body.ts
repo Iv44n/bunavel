@@ -36,20 +36,26 @@ export async function readBody(
   const head: Uint8Array[] = [];
   let size = 0;
   let tick: Promise<typeof IDLE> | undefined;
+
   for (;;) {
     if (size >= limit) return { whole: false, head, reader };
+
     const next = reader.read();
     let r: Read | typeof IDLE;
+
     if (Bun.peek.status(next) === 'fulfilled') r = Bun.peek(next) as Read;
     else {
       tick ??= new Promise((resolve) => setImmediate(resolve, IDLE));
       r = await Promise.race([next, tick]);
+
       if (r === IDLE) {
         // The pending read's chunk mustn't be lost: the stream body starts with it.
         return { whole: false, head, reader: pending(reader, next) };
       }
     }
+
     if (r.done) return { whole: true, bytes: concat(head) };
+
     head.push(r.value);
     size += r.value.byteLength;
   }
@@ -58,10 +64,13 @@ export async function readBody(
 /** `reader`, with `first` (a read already started) answering its next read(). */
 function pending(reader: ChunkReader, first: Promise<Read>): ChunkReader {
   let held: Promise<Read> | undefined = first;
+
   return {
     read: () => {
       const out = held ?? reader.read();
+
       held = undefined;
+
       return out;
     },
     cancel: (reason?: unknown) => reader.cancel(reason),
@@ -70,14 +79,19 @@ function pending(reader: ChunkReader, first: Promise<Read>): ChunkReader {
 
 function concat(chunks: Uint8Array[]): Uint8Array {
   if (chunks.length === 1) return chunks[0]!;
+
   let size = 0;
+
   for (const c of chunks) size += c.byteLength;
+
   const out = new Uint8Array(size);
   let at = 0;
+
   for (const c of chunks) {
     out.set(c, at);
     at += c.byteLength;
   }
+
   return out;
 }
 
@@ -101,11 +115,14 @@ export function compressedStream(
   let ended = false;
   let failed: unknown;
   let waiting: (() => void) | undefined;
+
   const wake = () => {
     const resolve = waiting;
+
     waiting = undefined;
     resolve?.();
   };
+
   z.on('data', (chunk: Uint8Array) => {
     out.push(chunk);
     wake();
@@ -127,18 +144,22 @@ export function compressedStream(
       unflushed = 0;
       z.flush(() => resolve());
     });
+
   const written = async (chunk: Uint8Array) => {
     dirty = true;
     unflushed += chunk.byteLength;
     await new Promise<void>((resolve, reject) =>
       z.write(chunk, (error) => (error ? reject(error) : resolve())),
     );
+
     if (out.length > 0) unflushed = 0;
     else if (unflushed >= FLUSH_AFTER) await flushed();
   };
+
   const starved = () => out.length === 0 && !ended && failed === undefined;
   /** The source's read in progress, kept across pulls when a flush answered the last one. */
   let inflight: Promise<Read> | undefined;
+
   /** Feeds the compressor until it has output for the client, or the source ends. */
   const feed = async (): Promise<void> => {
     // (A function: `ended` and `failed` are set by the compressor's events, between awaits.)
@@ -148,31 +169,41 @@ export function compressedStream(
         await new Promise<void>((resolve) => (waiting = resolve));
         continue;
       }
+
       if (head.length > 0) {
         await written(head.shift()!);
         continue;
       }
+
       if (inflight === undefined) {
         inflight = reader.read();
         // Kept across pulls: if the stream is cancelled meanwhile, its rejection has no reader.
         inflight.catch(() => {});
       }
+
       const next = inflight;
+
       if (dirty && Bun.peek.status(next) !== 'fulfilled') {
         // The source is about to wait: send what the compressor holds first.
         await flushed();
+
         if (out.length > 0) return;
       }
+
       const r = await next;
+
       inflight = undefined;
+
       if (r.done) {
         ending = true;
         z.end();
         continue;
       }
+
       await written(r.value);
     }
   };
+
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       if (out.length === 0) {
@@ -184,18 +215,24 @@ export function compressedStream(
           throw error;
         }
       }
+
       if (failed !== undefined) {
         // The compressor failed: free it and stop the source too.
         z.destroy();
         reader.cancel(failed).catch(() => {});
+
         return controller.error(failed);
       }
+
       for (const chunk of out) controller.enqueue(chunk);
+
       out = [];
+
       if (ended) controller.close();
     },
     cancel(reason) {
       z.destroy();
+
       return reader.cancel(reason);
     },
   });

@@ -25,7 +25,9 @@ export function rootExports(name: string | undefined): Token[] {
     getTransactionHostToken(name),
     getConnectionManagerToken(name),
   ];
+
   if ((name ?? DEFAULT_DATA_SOURCE) === DEFAULT_DATA_SOURCE) tokens.push(DataSource, EntityManager);
+
   return tokens;
 }
 
@@ -72,11 +74,13 @@ export function rootProviders(
       inject: [dsToken],
     },
   ];
+
   if (label === DEFAULT_DATA_SOURCE)
     providers.push(
       { provide: DataSource, useExisting: dsToken },
       { provide: EntityManager, useExisting: getEntityManagerToken(name) },
     );
+
   return providers;
 }
 
@@ -96,5 +100,6 @@ export function featureProviders(
       ),
     inject: [getDataSourceToken(dataSource), getTransactionHostToken(dataSource)],
   }));
+
   return [...repositories, featureEntities(entities, dataSource)];
 }

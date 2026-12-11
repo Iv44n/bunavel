@@ -10,5 +10,6 @@ import { decorator } from './resilience.wrapper';
  */
 export function Timeout(duration?: Duration | false): ResilienceDecorator {
   if (duration !== undefined && duration !== false) resolveTimeout(duration, '@Timeout');
+
   return decorator('timeout', duration ?? null);
 }

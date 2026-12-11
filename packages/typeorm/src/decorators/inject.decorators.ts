@@ -12,6 +12,7 @@ function injectField(what: string, token: () => Token<unknown>) {
   return function <This, V>(_value: undefined, ctx: ClassFieldDecoratorContext<This, V>) {
     if (ctx.static)
       throw new TypeError(`@${what}() can't be used on static field ${String(ctx.name)}`);
+
     return (): V => inject(token()) as V;
   };
 }

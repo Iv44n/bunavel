@@ -18,10 +18,13 @@ export class RpcException extends Error {
 
 function messageOf(error: unknown): string {
   if (typeof error === 'string') return error;
+
   if (typeof error === 'object' && error !== null) {
     const message = (error as { message?: unknown }).message;
+
     if (typeof message === 'string') return message;
   }
+
   return 'Rpc Exception';
 }
 

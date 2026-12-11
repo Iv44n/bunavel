@@ -62,6 +62,7 @@ export class RedisServerTransport implements ServerTransport {
   ) {
     this.wire = resolveWire(wire, 'REDIS');
     this.codec = textCodec(this.wire, 'REDIS');
+
     if (options.wildcards && options.connection !== undefined)
       throw new Error(
         'Redis microservice: `wildcards` subscribes on a connection of its own; give `url` (or host/port), not `connection`',
@@ -75,16 +76,21 @@ export class RedisServerTransport implements ServerTransport {
       'microservices:server',
     ));
     const pubsub = conn.pubsub;
+
     const receive = (packet: unknown, channel: string, duplicateExpected = false) => {
       const id = (packet as { id?: unknown } | null)?.id;
+
       if (this.recent.repeated(channel, id)) {
         const dropped = `REDIS: dropped a request on "${channel}" whose id (${String(id)}) came moments ago: a duplicate`;
+
         // Expected where several patterns may answer (Redis builds disagree on the channel).
         return duplicateExpected ? this.logger.debug?.(dropped) : this.logger.warn(dropped);
       }
+
       // Serialized here, synchronously: a reply JSON can't hold throws before anything is sent.
       const reply = (out: WritePacket) =>
         pubsub.publish(replyChannel(channel), serializeReply(out, this.codec));
+
       dispatcher.dispatch(
         packet,
         () => new RedisContext(channel),
@@ -94,6 +100,7 @@ export class RedisServerTransport implements ServerTransport {
         this.peer,
       );
     };
+
     const parse = (message: string, channel: string): { packet: unknown } | undefined => {
       try {
         return { packet: this.codec.decode(message) };
@@ -103,13 +110,16 @@ export class RedisServerTransport implements ServerTransport {
         );
       }
     };
+
     const control = `${CONTROL_PREFIX}${crypto.randomUUID()}`;
+
     try {
       // Kept through stopAccepting(): streams in flight while draining still get credit.
       // Refused (an ACL), streams go unpaced: never a reason not to listen.
       this.controlOff = await pubsub
         .subscribe(control, (message) => {
           const parsed = parse(message, control);
+
           if (parsed)
             dispatcher.dispatch(
               parsed.packet,
@@ -123,21 +133,25 @@ export class RedisServerTransport implements ServerTransport {
         .then(
           (off) => {
             this.peer.controlAddress = control;
+
             return off;
           },
           (error: unknown) => {
             this.logger.debug?.(
               `REDIS: no control channel, streamed replies are not paced: ${(error as Error).message}`,
             );
+
             return undefined;
           },
         );
+
       if (this.options.wildcards) await this.listenByPattern(dispatcher, routes, parse, receive);
       else
         for (const route of routes)
           this.unsubscribes.push(
             await pubsub.subscribe(route, (message, channel) => {
               const parsed = parse(message, channel);
+
               if (parsed) receive(parsed.packet, channel);
             }),
           );
@@ -161,30 +175,39 @@ export class RedisServerTransport implements ServerTransport {
     );
     const oversized = new Set<string>();
     let suppressed = false;
+
     const onMessage = (subscription: string, channel: string, message: string) => {
       // A pattern such as `*` also matches the servers' control channels: those are read
       // on their own subscription.
       if (channel.startsWith(CONTROL_PREFIX)) return;
+
       const parsed = parse(message, channel);
+
       if (!parsed) return;
+
       const decision = router.decide(subscription, channel, parsed.packet);
+
       if (decision.kind === 'refuse')
         this.logger.warn(`REDIS: dropped ${decision.reason} through "${subscription}"`);
       else if (decision.kind === 'dispatch')
         for (const packet of decision.packets) receive(packet, channel, decision.uncertain);
     };
+
     const subscriber = new RespPatternSubscriber(redisUrl(o), o.tls, onMessage, {
       maxBytes: o.maxBufferSize ?? DEFAULT_MAX_BUFFER_SIZE,
       timeout: o.connectionTimeout ?? DEFAULT_CONNECT_TIMEOUT,
       onOversized: (channel, size) => {
         // Once per channel (a bounded set): a flood of them doesn't flood the log.
         if (oversized.has(channel) || suppressed) return;
+
         if (oversized.size >= MAX_OVERSIZED_WARNINGS) {
           suppressed = true;
+
           return this.logger.warn(
             `REDIS: messages over maxBufferSize skipped on more than ${MAX_OVERSIZED_WARNINGS} channels; no more warnings`,
           );
         }
+
         oversized.add(channel);
         this.logger.warn(
           `REDIS: skipped a message of ${size} bytes on "${channel}": over maxBufferSize`,
@@ -192,6 +215,7 @@ export class RedisServerTransport implements ServerTransport {
       },
       onError: (error) => this.logger.warn(`REDIS: pattern subscriber: ${error.message}`),
     });
+
     this.patterns = subscriber;
     await subscriber.psubscribe(routes);
   }
@@ -199,6 +223,7 @@ export class RedisServerTransport implements ServerTransport {
   /** Unsubscribe: no new messages. Replies still publish on the open connection. */
   async stopAccepting(): Promise<void> {
     const offs = this.unsubscribes.splice(0);
+
     await Promise.all([
       ...offs.map((off) => off().catch(() => {})),
       this.patterns?.punsubscribe().catch(() => {}),
@@ -210,9 +235,11 @@ export class RedisServerTransport implements ServerTransport {
     await this.controlOff?.().catch(() => {});
     this.controlOff = undefined;
     const patterns = this.patterns;
+
     this.patterns = undefined;
     await patterns?.close();
     const conn = this.connection;
+
     this.connection = undefined;
     await conn?.release();
   }

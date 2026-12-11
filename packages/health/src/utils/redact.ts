@@ -12,8 +12,10 @@ export function redact(message: string): string {
 /** @internal `{ message, code? }` for a failed check, with secrets stripped. */
 export function describe(error: unknown): { message: string; code?: string } {
   if (!(error instanceof Error)) return { message: redact(String(error)) };
+
   const code = (error as { code?: unknown }).code;
   const message = redact(error.message || error.name || 'check failed');
+
   return typeof code === 'string' && code !== '' ? { message, code: redact(code) } : { message };
 }
 
@@ -21,7 +23,9 @@ export function describe(error: unknown): { message: string; code?: string } {
 export function reason(error: unknown): string {
   if (error instanceof Error) {
     const code = (error as { code?: unknown }).code;
+
     return redact(typeof code === 'string' ? code : error.message);
   }
+
   return redact(String(error));
 }

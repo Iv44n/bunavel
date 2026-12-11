@@ -13,6 +13,7 @@ export interface ReplyLogger {
 export function safeReply(logger: ReplyLogger, reply: ReplyFn, packet: WritePacket): void {
   try {
     const out = reply(packet);
+
     if (isThenable(out)) Promise.resolve(out).catch((e: unknown) => replyFailed(logger, '', e));
   } catch (error) {
     replyFailed(logger, '', error);
@@ -32,7 +33,9 @@ export function replyFailed(
   id?: string | number,
 ): void {
   if (error instanceof ReplyClosedError) return;
+
   logger.error(`Could not reply${route ? ` to "${route}"` : ''}`, error);
+
   if (error instanceof ReplySerializationError && reply && id !== undefined)
     safeReply(logger, reply, {
       err: { status: 'error', message: UNKNOWN_EXCEPTION_MESSAGE },

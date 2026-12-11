@@ -5,6 +5,7 @@ import { Cache, CacheModule, MemoryStore, Redis, RedisModule } from 'bunavel/red
 describe('Cache (memory store)', () => {
   test('get/set/has/del round-trip JSON values', async () => {
     const cache = new Cache(new MemoryStore(), 0, 'app:');
+
     expect(await cache.get('missing')).toBeUndefined();
     await cache.set('user', { id: 1, tags: ['a'] });
     expect(await cache.get<{ id: number; tags: string[] }>('user')).toEqual({ id: 1, tags: ['a'] });
@@ -16,6 +17,7 @@ describe('Cache (memory store)', () => {
 
   test('null is cacheable, undefined is rejected', async () => {
     const cache = new Cache(new MemoryStore());
+
     await cache.set('n', null);
     expect(await cache.has('n')).toBe(true);
     expect(await cache.get('n')).toBeNull();
@@ -24,6 +26,7 @@ describe('Cache (memory store)', () => {
 
   test('entries expire after their TTL', async () => {
     const cache = new Cache(new MemoryStore());
+
     await cache.set('short', 'v', 0.05);
     expect(await cache.get('short')).toBe('v');
     await Bun.sleep(80);
@@ -33,6 +36,7 @@ describe('Cache (memory store)', () => {
 
   test('default TTL from options applies when none is passed', async () => {
     const cache = new Cache(new MemoryStore(), 0.05);
+
     await cache.set('k', 1);
     await Bun.sleep(80);
     expect(await cache.get('k')).toBeUndefined();
@@ -41,6 +45,7 @@ describe('Cache (memory store)', () => {
   test('wrap with an invalid TTL rejects instead of throwing synchronously', async () => {
     const cache = new Cache(new MemoryStore());
     const result = cache.wrap('k', -1, () => 1);
+
     expect(result).toBeInstanceOf(Promise);
     await expect(result).rejects.toThrow();
   });
@@ -48,14 +53,18 @@ describe('Cache (memory store)', () => {
   test('wrap computes once and shares the in-flight promise', async () => {
     const cache = new Cache(new MemoryStore());
     let calls = 0;
+
     const compute = async () => {
       calls++;
       await Bun.sleep(20);
+
       return { n: 42 };
     };
+
     const results = await Promise.all(
       Array.from({ length: 10 }, () => cache.wrap('hot', 60, compute)),
     );
+
     expect(calls).toBe(1);
     expect(results.every((r) => r.n === 42)).toBe(true);
     // Subsequent calls hit the cache.
@@ -66,11 +75,15 @@ describe('Cache (memory store)', () => {
   test('wrap does not cache failures and clears the in-flight slot', async () => {
     const cache = new Cache(new MemoryStore());
     let calls = 0;
+
     const flaky = async () => {
       calls++;
+
       if (calls === 1) throw new Error('boom');
+
       return 'ok';
     };
+
     await expect(cache.wrap('k', 60, flaky)).rejects.toThrow('boom');
     expect(await cache.wrap('k', 60, flaky)).toBe('ok');
     expect(calls).toBe(2);
@@ -84,6 +97,7 @@ describe('Cache (memory store)', () => {
     class M {}
     const app = await Bunavel.create(M);
     const svc = app.get(Svc);
+
     await svc.cache.set('a', 1);
     expect(await svc.cache.get('a')).toBe(1);
     expect(svc.cache.store).toBeInstanceOf(MemoryStore);
@@ -92,7 +106,9 @@ describe('Cache (memory store)', () => {
 
   test('expired entries are swept even if never read again', async () => {
     const store = new MemoryStore({ sweepIntervalMs: 0 });
+
     for (let i = 0; i < 1000; i++) await store.set(`k${i}`, 'v', 0.01);
+
     await store.set('keep', 'v', 0);
     expect(store.size).toBe(1001);
     await Bun.sleep(20);
@@ -102,6 +118,7 @@ describe('Cache (memory store)', () => {
 
   test('the periodic sweep runs on its own and stops on close', async () => {
     const store = new MemoryStore({ sweepIntervalMs: 10 });
+
     await store.set('a', 'v', 0.005);
     await Bun.sleep(40);
     expect(store.size).toBe(0);
@@ -110,6 +127,7 @@ describe('Cache (memory store)', () => {
 
   test('maxEntries evicts the oldest writes first', async () => {
     const store = new MemoryStore({ maxEntries: 2, sweepIntervalMs: 0 });
+
     await store.set('a', '1', 0);
     await store.set('b', '2', 0);
     await store.set('a', '1b', 0); // re-write makes 'a' the newest
@@ -122,6 +140,7 @@ describe('Cache (memory store)', () => {
 
   test('negative or non-finite TTLs are rejected; fractional TTLs work', async () => {
     const cache = new Cache(new MemoryStore({ sweepIntervalMs: 0 }));
+
     await expect(cache.set('k', 1, -1)).rejects.toThrow(/TTL must be a finite number/);
     await expect(cache.set('k', 1, Number.NaN)).rejects.toThrow(/TTL/);
     await expect(cache.wrap('k', -5, () => 1)).rejects.toThrow(/TTL/);
@@ -139,8 +158,10 @@ describe('Cache (memory store)', () => {
     const gate = new Promise<void>((r) => (release = r));
     const wrapped = cache.wrap('k', 60, async () => {
       await gate;
+
       return 'stale';
     });
+
     await Bun.sleep(1);
     await cache.set('k', 'fresh');
     release();
@@ -154,8 +175,10 @@ describe('Cache (memory store)', () => {
     const gate = new Promise<void>((r) => (release = r));
     const wrapped = cache.wrap('k', 60, async () => {
       await gate;
+
       return 'stale';
     });
+
     await Bun.sleep(1);
     await cache.del('k');
     release();
@@ -184,6 +207,7 @@ describe('RedisModule', () => {
 });
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
   throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -218,6 +242,7 @@ describe.skipIf(!REDIS_URL)('RedisModule + CacheModule against a real Redis', ()
 
     let calls = 0;
     const v = await Promise.all([1, 2, 3].map(() => svc.cache.wrap('w', 5, () => (calls++, 'x'))));
+
     expect(v).toEqual(['x', 'x', 'x']);
     expect(calls).toBe(1);
     await svc.cache.del('w');

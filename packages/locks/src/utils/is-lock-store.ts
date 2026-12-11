@@ -11,7 +11,9 @@ export function isLockStoreFactory(value: unknown): value is LockStoreFactory {
 
 export function isLockStore(value: unknown): value is LockStore {
   if (typeof value !== 'object' || value === null) return false;
+
   const v = value as Record<string, unknown>;
+
   return (
     typeof v.acquire === 'function' &&
     typeof v.renew === 'function' &&

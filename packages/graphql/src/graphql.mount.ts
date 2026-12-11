@@ -37,24 +37,29 @@ export class GraphQLMount implements Mountable {
       app: this.app,
     });
     const http = ctx ?? new Context(req as Context['req'], server, info);
+
     return handleHttp(this.host.engine, http, (this.http ??= this.httpOptions()));
   }
 
   upgrade(req: Request, server: Server<unknown>): Response | undefined {
     if (!this.host.subscriptionsEnabled)
       return new Response('GraphQL subscriptions are not enabled', { status: 400 });
+
     const options = this.options.subscriptions;
+
     this.ws ??= createWsUpgrade(
       this.host.engine,
       this.path,
       typeof options === 'object' ? options : {},
       this.app,
     );
+
     return this.ws(req, server);
   }
 
   private httpOptions(): HttpHandlerOptions {
     const graphiql = this.options.graphiql ?? process.env.NODE_ENV !== 'production';
+
     return {
       path: this.path,
       graphiql: graphiql

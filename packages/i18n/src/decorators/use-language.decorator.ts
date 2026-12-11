@@ -19,11 +19,14 @@ export function UseLanguage<A extends unknown[]>(pick: (...args: A) => string | 
     context: ClassMethodDecoratorContext,
   ): M {
     if (context.kind !== 'method') throw new TypeError('@UseLanguage() decorates methods');
+
     const wrapped = function (this: unknown, ...args: A): unknown {
       const lang = pick(...args);
       const call = () => (method as unknown as Method).apply(this, args as unknown as never[]);
+
       return lang ? runInLanguage(lang, call) : call();
     };
+
     return wrapped as unknown as M;
   };
 }

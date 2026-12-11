@@ -21,6 +21,7 @@ export class OutboxModule {
   static forRoot(options: OutboxModuleOptions = {}): DynamicModule {
     // Validated now, so a bad option fails where forRoot() is called.
     const resolved = resolveOptions(options);
+
     return OutboxModule.build({ useFactory: () => resolved });
   }
 
@@ -28,6 +29,7 @@ export class OutboxModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => OutboxModuleOptions | Promise<OutboxModuleOptions>;
+
     return {
       ...OutboxModule.build({
         inject: options.inject,

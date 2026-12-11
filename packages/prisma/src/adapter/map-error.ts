@@ -37,7 +37,9 @@ function quoted(message: string): string | undefined {
 
 function constraintOf(e: PgError) {
   const fields = keyFields(e.detail);
+
   if (e.constraint) return { index: e.constraint };
+
   return fields ? { fields } : undefined;
 }
 
@@ -47,12 +49,17 @@ function constraintOf(e: PgError) {
  */
 export function mapError(error: unknown): MappedError | undefined {
   const e = error as PgError;
+
   if (typeof e?.code === 'string' && CONNECTION_LOST.has(e.code))
     return { kind: 'ConnectionClosed' };
+
   if (typeof e?.code === 'string' && UNREACHABLE.has(e.code))
     return { kind: 'DatabaseNotReachable' };
+
   const state = e?.errno;
+
   if (typeof state !== 'string') return undefined;
+
   // As adapter-pg does: Prisma reports these as the error's `Code` and `Message`.
   return { originalCode: state, originalMessage: e.message, ...byState(e, state) };
 }
@@ -68,10 +75,13 @@ function byState(e: PgError, state: string): MappedError {
       return { kind: 'InvalidInputValue', message: e.message };
     case '23505':
       return { kind: 'UniqueConstraintViolation', constraint: constraintOf(e), table: e.table };
+
     case '23502': {
       const fields = e.column ? [e.column] : keyFields(e.detail);
+
       return { kind: 'NullConstraintViolation', constraint: fields ? { fields } : undefined };
     }
+
     case '23503':
       return {
         kind: 'ForeignKeyConstraintViolation',
@@ -112,5 +122,6 @@ function byState(e: PgError, state: string): MappedError {
 /** Rethrows a Bun.sql error as the error Prisma reads; anything else as it is. */
 export function rethrow(error: unknown): never {
   const mapped = error instanceof DriverAdapterError ? undefined : mapError(error);
+
   throw mapped ? new DriverAdapterError(mapped) : error;
 }

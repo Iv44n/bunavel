@@ -9,6 +9,7 @@ export const mailSchematic: Schematic = {
   defaultPath: 'emails',
   run(ctx) {
     const { kebab, pascal } = ctx.names;
+
     ctx.tree.create(
       join(ctx.dir, `${kebab}.tsx`),
       `import { Body, Container, Head, Heading, Html, Preview, Text } from 'react-email';
@@ -35,6 +36,7 @@ export function ${pascal}({ name }: ${pascal}Props) {
 ${pascal}.PreviewProps = { name: 'Ada' } satisfies ${pascal}Props;
 `,
     );
+
     return {
       notes: [
         `Send it with inject(Mailer).send({ to, subject, react: template(${pascal}, { name }) }) (from 'bunavel/mail').`,

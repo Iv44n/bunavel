@@ -25,12 +25,15 @@ export class Storage implements Disk {
     const entries: [string, Disk][] = disks
       ? Object.entries(disks).map(([name, config]) => [name, toDisk(config, shared)])
       : [['default', Object.keys(shared).length === 0 ? new S3Disk(Bun.s3) : toDisk(shared, {})]];
+
     if (entries.length === 0) throw new Error('StorageModule: `disks` is empty');
+
     this.disks = new Map(entries);
 
     const name =
       defaultName ?? (this.disks.has('default') || entries.length > 1 ? 'default' : entries[0]![0]);
     const disk = this.disks.get(name);
+
     if (!disk) {
       throw new Error(
         defaultName !== undefined
@@ -38,6 +41,7 @@ export class Storage implements Disk {
           : `StorageModule: several disks and none named "default"; set \`default\` to one of: ${[...this.disks.keys()].join(', ')}`,
       );
     }
+
     this.defaultDisk = disk;
     this.defaultName = name;
   }
@@ -45,11 +49,14 @@ export class Storage implements Disk {
   /** A named disk. With no name, the default disk. */
   disk(name?: string): Disk {
     if (name === undefined) return this.defaultDisk;
+
     const disk = this.disks.get(name);
+
     if (!disk)
       throw new Error(
         `Storage: unknown disk "${name}" (configured: ${[...this.disks.keys()].join(', ')})`,
       );
+
     return disk;
   }
 
@@ -65,11 +72,13 @@ export class Storage implements Disk {
   file(key: string, options?: S3Options & { disk?: string }): S3File {
     const { disk: name, ...s3Options } = options ?? {};
     const disk = this.disk(name);
+
     if (!(disk instanceof S3Disk)) {
       throw new TypeError(
         `Storage.file(): disk "${name ?? this.defaultName}" is not an S3Disk; use stream()/bytes()/text() for portable reads`,
       );
     }
+
     return disk.file(key, s3Options);
   }
 

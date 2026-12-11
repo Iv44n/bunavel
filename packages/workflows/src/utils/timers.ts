@@ -4,18 +4,23 @@ import { MAX_TIMER_MS } from '../workflows.constants';
 export function longTimeout(fn: () => void, ms: number, unref = false): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancelled = false;
+
   const arm = (left: number) => {
     timer = setTimeout(
       () => {
         if (cancelled) return;
+
         if (left > MAX_TIMER_MS) arm(left - MAX_TIMER_MS);
         else fn();
       },
       Math.max(0, Math.min(left, MAX_TIMER_MS)),
     );
+
     if (unref) timer.unref();
   };
+
   arm(ms);
+
   return () => {
     cancelled = true;
     clearTimeout(timer);
@@ -33,7 +38,9 @@ export async function settleWithin(promise: Promise<unknown>, ms: number): Promi
     () => true,
   );
   const result = await Promise.race([settled, timedOut]);
+
   cancel?.();
+
   return result;
 }
 

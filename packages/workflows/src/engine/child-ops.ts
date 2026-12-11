@@ -26,7 +26,9 @@ function implicitId(s: ExecutionState, name: string, inputJson: string | null): 
   const base = `${s.id}:${name}:${hashText(inputJson)}`;
   const n = s.childOccurrence(base);
   const id = n === 1 ? base : `${base}#${n}`;
+
   if (id.length <= MAX_ID_LENGTH) return id;
+
   return `child:${new Bun.CryptoHasher('sha256').update(id).digest('hex')}`;
 }
 
@@ -60,27 +62,39 @@ export function startChildOp<O>(
     s.now(),
   );
   const slot = s.claim('child', id);
+
   if (!slot) return s.halt();
+
   const { seq, entry } = slot;
+
   if (entry?.state === 'done') return Promise.resolve(handleOf<O>(s, id));
+
   if (entry?.state === 'failed')
     return Promise.reject(
       entry.error ? restoreError(entry.error) : new WorkflowIdConflictError(id),
     );
+
   if (s.mode === 'unwind') return s.halt();
+
   return s.track<ChildWorkflowHandle<O>>(async () => {
     try {
       await s.host.createChild(row);
     } catch (error) {
       if (!(error instanceof WorkflowIdConflictError)) throw error;
+
       const e = await s.persist([
         s.entry(seq, 'child', id, 'failed', { error: serializeError(error) }),
       ]);
+
       return e === HALT ? HALT : { error };
     }
+
     const e = await s.persist([s.entry(seq, 'child', id, 'done', { result: { id } })]);
+
     if (e === HALT) return HALT;
+
     s.host.notify();
+
     return { value: handleOf<O>(s, id) };
   });
 }
@@ -90,26 +104,38 @@ export function childResultOp<O>(s: ExecutionState, id: string): Promise<O> {
   s.guard('result');
   checkId(id, 'child id', MAX_STEP_NAME_LENGTH);
   const slot = s.claim('child-result', id, false); // asked again, it answers the same
+
   if (!slot) return s.halt();
+
   const { seq, entry } = slot;
+
   if (entry?.state === 'done') return Promise.resolve(entry.result as O);
+
   if (entry?.state === 'failed')
     return Promise.reject(resultFailure(id, entry.result, entry.error));
+
   if (s.mode === 'unwind') return s.halt();
+
   return s.track<O>(async () => {
     const child = await s.host.store.getInstance(id);
+
     if (child && !isFinal(child.status)) {
       s.suspendUntil(undefined);
+
       return HALT;
     }
+
     const status: WorkflowStatus = child?.status ?? 'cancelled';
     const stored = await s.persist([
       child?.status === 'completed'
         ? s.entry(seq, 'child-result', id, 'done', { result: child.output })
         : s.entry(seq, 'child-result', id, 'failed', { result: { status }, error: child?.error }),
     ]);
+
     if (stored === HALT) return HALT;
+
     const e = stored[0]!;
+
     return e.state === 'done'
       ? { value: e.result as O }
       : { error: resultFailure(id, e.result, e.error) };
@@ -122,6 +148,7 @@ function resultFailure(
   error: ReturnType<typeof serializeError> | undefined,
 ) {
   const status = (result as { status?: WorkflowStatus } | undefined)?.status ?? 'failed';
+
   return new ChildWorkflowFailedError(id, status, error);
 }
 
@@ -134,17 +161,26 @@ export function commitOp(s: ExecutionState, name: string): Promise<void> {
   s.guard('commit');
   checkId(name, 'ctx.commit() name', MAX_STEP_NAME_LENGTH);
   const slot = s.claim('commit', name);
+
   if (!slot) return s.halt();
+
   const { seq, entry } = slot;
+
   if (entry?.state === 'done') {
     markCommit(s, entry.finishedAt ?? entry.startedAt);
+
     return Promise.resolve();
   }
+
   if (s.mode === 'unwind') return s.halt();
+
   return s.track(async () => {
     const e = await s.persist([s.entry(seq, 'commit', name, 'done')]);
+
     if (e === HALT) return HALT;
+
     markCommit(s, e[0]!.finishedAt ?? e[0]!.startedAt);
+
     return { value: undefined };
   });
 }

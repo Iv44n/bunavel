@@ -42,8 +42,10 @@ export class StreamPacing {
    */
   arrived(packet: WritePacket): boolean {
     const flow = packet.flow;
+
     if (flow === true || typeof flow === 'string') {
       const address = typeof flow === 'string' ? flow : undefined;
+
       if (!this.paced) {
         this.paced = true;
         this.address = address;
@@ -57,19 +59,25 @@ export class StreamPacing {
         );
       }
     }
+
     if (packet.isDisposed || packet.err) return false;
+
     this.received++;
+
     return this.paced && this.received >= this.granted;
   }
 
   /** The consumer read an item; true if credit went back to the server. */
   pulled(): boolean {
     this.consumed++;
+
     if (!this.paced || this.consumed - this.grantedAt < Math.max(1, Math.floor(this.credit / 2)))
       return false;
+
     this.grantedAt = this.consumed;
     this.granted = this.consumed + this.credit;
     this.send({ id: this.id, credit: this.granted });
+
     return true;
   }
 

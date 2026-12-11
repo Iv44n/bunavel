@@ -8,6 +8,7 @@ export function sameScheduler(
   template: { name: string; data: unknown; opts: unknown },
 ): boolean {
   if (!stored) return false;
+
   return (
     stored.pattern === repeat.pattern &&
     stored.every === repeat.every &&

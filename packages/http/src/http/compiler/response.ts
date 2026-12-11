@@ -8,12 +8,15 @@ export const NO_RESPONSE: unique symbol = Symbol.for('bunavel:no-response');
 export function toResponse(value: unknown, ctx: Context): Response {
   if (value instanceof Response)
     return ctx._headers === undefined ? value : withHeaders(value, ctx);
+
   if (value === NO_RESPONSE) return undefined as unknown as Response;
 
   // Fast path: handler didn't touch status/headers.
   if (ctx._status === 0 && ctx._headers === undefined) {
     if (typeof value === 'string') return new Response(value);
+
     if (value === undefined || value === null) return new Response(null, { status: 204 });
+
     if (
       value instanceof Blob ||
       value instanceof ReadableStream ||
@@ -22,13 +25,17 @@ export function toResponse(value: unknown, ctx: Context): Response {
     ) {
       return new Response(value);
     }
+
     return Response.json(value);
   }
 
   const init: ResponseInit = { status: ctx._status || undefined, headers: ctx._headers };
+
   if (typeof value === 'string') return new Response(value, init);
+
   if (value === undefined || value === null)
     return new Response(null, { ...init, status: ctx._status || 204 });
+
   if (
     value instanceof Blob ||
     value instanceof ReadableStream ||
@@ -37,6 +44,7 @@ export function toResponse(value: unknown, ctx: Context): Response {
   ) {
     return new Response(value, init);
   }
+
   return Response.json(value, init);
 }
 
@@ -46,20 +54,26 @@ export function toResponse(value: unknown, ctx: Context): Response {
  */
 function withHeaders(res: Response, ctx: Context): Response {
   const extra = ctx._headers!;
+
   const merge = (into: Headers) => {
     // Set-Cookie is the one header that repeats: add ctx's cookies to the Response's own.
     for (const cookie of extra.getSetCookie()) into.append('set-cookie', cookie);
+
     for (const [name, value] of extra) {
       if (name !== 'set-cookie' && !into.has(name)) into.set(name, value);
     }
   };
+
   try {
     merge(res.headers);
+
     return res;
   } catch {
     // Immutable headers (a Response from fetch()): copy into a new Response.
     const headers = new Headers(res.headers);
+
     merge(headers);
+
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   }
 }

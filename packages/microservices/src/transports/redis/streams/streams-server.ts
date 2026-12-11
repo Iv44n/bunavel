@@ -78,10 +78,12 @@ export class RedisStreamsServerTransport implements ServerTransport {
     wire: WireOptions<TextCodec> = {},
   ) {
     this.wire = streamsWire(wire);
+
     if (options.wildcards)
       throw new WireOptionsError(
         "REDIS: `streams` and `wildcards` don't go together: wildcards are pub/sub globs",
       );
+
     this.config = assertClaimTimings(streamsConfig(options.streams));
     this.expired = new ExpiredWarnings(logger);
     this.acks = new StreamAcks(
@@ -98,6 +100,7 @@ export class RedisStreamsServerTransport implements ServerTransport {
       this.resolve,
       'microservices:server',
     ));
+
     try {
       await this.start(dispatcher, routes, conn);
     } catch (error) {
@@ -118,8 +121,11 @@ export class RedisStreamsServerTransport implements ServerTransport {
     await this.clock.sync().catch(() => {});
     const { group, block, prefix } = this.config;
     const streams = routes.map((route) => ({ key: streamKey(prefix, route), route }));
+
     await createGroups(conn.client, streams, group);
+
     if (streams.length === 0) return;
+
     await this.subscribe(dispatcher, routes);
     // Blocking reads on a connection of their own: on the shared, auto-pipelined client they
     // would hold up every command queued behind them.
@@ -129,6 +135,7 @@ export class RedisStreamsServerTransport implements ServerTransport {
       () => this.connection?.client,
       { ...options, running: this.running },
     ));
+
     this.reading = this.readLoop(dispatcher, reader);
     this.reclaimer = new StreamsReclaimer(
       () => this.connection?.client,
@@ -163,11 +170,13 @@ export class RedisStreamsServerTransport implements ServerTransport {
   private async subscribe(dispatcher: MessageDispatcher, routes: readonly string[]): Promise<void> {
     const pubsub = this.connection!.pubsub;
     const channel = controlChannelOf(this.config.prefix, this.consumer);
+
     try {
       this.unsubscribes.push(
         await pubsub.subscribe(channel, (message) => {
           try {
             const control = this.wire.codec.decode(message);
+
             dispatcher.dispatch(
               control,
               () => ({}),
@@ -186,10 +195,12 @@ export class RedisStreamsServerTransport implements ServerTransport {
         `REDIS: no control channel, streamed replies are not paced: ${String(error)}`,
       );
     }
+
     for (const route of routes)
       this.unsubscribes.push(
         await pubsub.subscribe(route, () => {
           if (this.pubsubWarned.has(route)) return;
+
           this.pubsubWarned.add(route);
           this.logger.warn(
             `REDIS: a request on "${route}" came over pub/sub, which this server doesn't read (it reads streams): give its client \`streams\` and wire: 'native', or run a server without \`streams\` for it`,
@@ -200,41 +211,55 @@ export class RedisStreamsServerTransport implements ServerTransport {
 
   async close(): Promise<void> {
     await this.stopAccepting();
+
     for (const off of this.unsubscribes.splice(0)) await off().catch(() => {});
+
     this.control.controlAddress = '';
     const conn = this.connection;
+
     this.connection = undefined;
     await conn?.release();
   }
 
   private async readLoop(dispatcher: MessageDispatcher, reader: StreamsReader): Promise<void> {
     const { block, count } = this.config;
+
     const run = (entries: ReadEntry[]) => {
       for (const e of entries) this.handle(dispatcher, e.route, e.key, e.id, e.fields);
     };
+
     while (!this.stopped) {
       // Room for more handlers, or wait for some to finish (claimed entries count too).
       while (!this.stopped && this.inFlight >= count)
         await new Promise<void>((r) => (this.wakeReader = r));
+
       if (this.stopped) break;
+
       const free = count - this.inFlight;
+
       try {
         // What earlier reads brought first; Redis again only once none is held.
         const held = reader.take(free);
+
         run(held.length > 0 ? held : await reader.read(free));
       } catch (error) {
         if (this.stopped) break;
+
         this.logger.error('REDIS: reading the streams failed; reading again', error);
         await reader.sleep(block);
       }
     }
+
     // Stopping: held entries run as far as the free slots go (deliversUntilStopped); the rest
     // go back unacked, as if idle claimIdle already, for the next reclaim pass of any server.
     run(reader.take(Math.max(0, count - this.inFlight)));
     const left = reader.takeAll();
+
     for (const e of left) this.running.delete(e.key, e.id);
+
     const { group, claimIdle } = this.config;
     const within = this.config.block + 1000; // Redis gone: reclaimed after claimIdle anyway
+
     await releaseHeld(this.connection?.client, group, this.consumer, left, claimIdle, within);
   }
 
@@ -248,34 +273,46 @@ export class RedisStreamsServerTransport implements ServerTransport {
     const ack = () => {
       // Done with (run, or dropped unrun): no longer kept from being claimed.
       this.running.delete(key, entryId);
+
       return this.acks.ack(key, entryId);
     };
+
     const drop = (why: string) => {
       this.logger.warn(`REDIS: dropped entry ${entryId} of "${key}": ${why}`);
       void ack()?.catch(() => {});
     };
+
     if (fields.v !== STREAMS_VERSION)
       return drop(`native wire version ${fields.v}; this side speaks version ${STREAMS_VERSION}`);
+
     const request = fields.k === 'req';
+
     if (request && isExpired(fields, entryId, this.clock)) {
       // Its client stopped waiting: not run.
       this.expired.skip(route, fields.id);
       void ack()?.catch(() => {});
+
       return;
     }
+
     const read = readEntry(this.wire.codec, this.config.prefix, route, fields);
+
     if ('drop' in read) return drop(read.drop);
+
     const { packet, replyTo } = read;
+
     const reply = request
       ? (out: WritePacket) => {
           // Closed: the reply has nowhere to go (as on every transport, silently).
           if (!this.connection) throw new ReplyClosedError();
+
           return this.connection.pubsub.publish(
             replyTo,
             serializeReply(out, this.wire.codec) as string,
           );
         }
       : () => {};
+
     this.inFlight++;
     this.running.add(key, entryId);
     dispatcher.dispatch(
@@ -287,8 +324,10 @@ export class RedisStreamsServerTransport implements ServerTransport {
         this.running.delete(key, entryId);
         this.wakeReader?.();
         this.wakeReader = undefined;
+
         // A failed event stays pending (for reclaiming); everything else is done.
         if (!request && failed) return;
+
         void ack()?.catch((error: unknown) =>
           this.logger.error(`REDIS: could not ack entry ${entryId} of "${key}"`, error),
         );

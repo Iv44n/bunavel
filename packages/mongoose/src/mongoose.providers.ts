@@ -26,6 +26,7 @@ export function rootProviders(name: string | undefined, options: Provider): Prov
   const token = getConnectionToken(name);
   // Not exported: built (in its module's context) before the connection, which injects it.
   const registration = new InjectionToken<Registration>(`MongooseRegistration(${label})`);
+
   return [
     options,
     {
@@ -62,16 +63,20 @@ export function rootProviders(name: string | undefined, options: Provider): Prov
 function compile(connection: Connection, definition: ModelDefinition): Model<unknown> {
   const { name, schema, collection, discriminators = [] } = definition;
   const existing = connection.models[name] as Model<unknown> | undefined;
+
   if (existing?.schema !== undefined && existing.schema !== schema)
     process.emitWarning(
       `MongooseModule.forFeature(): model "${name}" is already compiled on this connection` +
         ' with another schema; the first one is kept',
     );
+
   // An earlier forFeature() may have compiled the base without these discriminators.
   const model =
     existing ?? (connection.model(name, schema, collection) as unknown as Model<unknown>);
+
   for (const d of discriminators)
     if (!model.discriminators?.[d.name]) model.discriminator(d.name, d.schema, d.value);
+
   return model;
 }
 
@@ -94,14 +99,17 @@ export function featureProviders(
 ): Provider[] {
   const discriminated = new Set(models.flatMap((m) => (m.discriminators ?? []).map((d) => d.name)));
   const providers: Provider[] = [];
+
   for (const definition of models) {
     const baseToken = getModelToken(definition.name, connection);
+
     if (!discriminated.has(definition.name))
       providers.push({
         provide: baseToken,
         useFactory: (conn: Connection) => compile(conn, definition),
         inject: [getConnectionToken(connection)],
       });
+
     for (const d of definition.discriminators ?? [])
       providers.push({
         provide: getModelToken(d.name, connection),
@@ -109,5 +117,6 @@ export function featureProviders(
         inject: [baseToken],
       });
   }
+
   return providers;
 }

@@ -10,6 +10,7 @@ export function registerRuntimeMetrics(metrics: Metrics): () => void {
   const seconds = (ns: number) => (Number.isFinite(ns) ? ns / 1e9 : 0);
   const delay = (name: string, read: () => number, description: string) =>
     metrics.observableGauge(name, () => seconds(read()), { unit: 's', description });
+
   delay(
     'nodejs.eventloop.delay.p50',
     () => loop.percentile(50),
@@ -35,6 +36,7 @@ export function registerRuntimeMetrics(metrics: Metrics): () => void {
     'bunavel.runtime.heap',
     () => {
       const m = process.memoryUsage();
+
       return [
         { value: m.heapUsed, attributes: { 'heap.state': 'used' } },
         { value: m.heapTotal, attributes: { 'heap.state': 'total' } },
@@ -46,6 +48,7 @@ export function registerRuntimeMetrics(metrics: Metrics): () => void {
     'process.cpu.time',
     () => {
       const cpu = process.cpuUsage();
+
       return [
         { value: cpu.user / 1e6, attributes: { 'cpu.mode': 'user' } },
         { value: cpu.system / 1e6, attributes: { 'cpu.mode': 'system' } },
@@ -57,5 +60,6 @@ export function registerRuntimeMetrics(metrics: Metrics): () => void {
     unit: 's',
     description: 'Time since the process started.',
   });
+
   return () => loop.stop();
 }

@@ -15,9 +15,11 @@ class HelloController {
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 app.useHtml('/*', index);
 const server = await app.listen({ port: 0 });
 const res = await app.handle('/some/client/route');
+
 console.log(
   JSON.stringify({
     url: server.url.href,

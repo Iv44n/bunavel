@@ -26,6 +26,7 @@ class Account extends AggregateRoot<AccountEvent> {
   }
   deposit(amount: number) {
     if (amount <= 0) throw new Error('positive amounts only');
+
     this.apply(new Deposited(this.id, amount));
   }
   onOpened(e: Opened) {
@@ -39,11 +40,13 @@ class Account extends AggregateRoot<AccountEvent> {
 describe('AggregateRoot on its own', () => {
   test('apply() records events and runs on<EventName>', () => {
     const account = new Account('a1');
+
     account.open('ann');
     account.deposit(5);
     expect(account.owner).toBe('ann');
     expect(account.balance).toBe(5);
     const events = account.getUncommittedEvents();
+
     expect(events.map((e) => e.constructor.name)).toEqual(['Opened', 'Deposited']);
     events.length = 0; // a copy
     expect(account.getUncommittedEvents()).toHaveLength(2);
@@ -51,6 +54,7 @@ describe('AggregateRoot on its own', () => {
 
   test('commit() before merging publishes nothing but clears; uncommit() drops events', async () => {
     const account = new Account('a1');
+
     account.deposit(1);
     await account.commit();
     expect(account.getUncommittedEvents()).toEqual([]);
@@ -62,6 +66,7 @@ describe('AggregateRoot on its own', () => {
 
   test('loadFromHistory() replays without recording', () => {
     const account = new Account('a1');
+
     account.loadFromHistory([
       new Opened('a1', 'bob'),
       new Deposited('a1', 7),
@@ -74,6 +79,7 @@ describe('AggregateRoot on its own', () => {
 
   test('apply options: fromHistory (boolean or object) and skipHandler', () => {
     const account = new Account('a1');
+
     account.apply(new Deposited('a1', 1), true);
     account.apply(new Deposited('a1', 2), { fromHistory: true });
     expect(account.getUncommittedEvents()).toEqual([]);
@@ -90,6 +96,7 @@ describe('AggregateRoot on its own', () => {
       }
     }
     const n = new Notes();
+
     n.note();
     expect(n.getUncommittedEvents()).toEqual([new Noted()]);
   });
@@ -106,12 +113,14 @@ describe('AggregateRoot on its own', () => {
       }
     }
     const c = new Custom();
+
     c.apply(new Renamed());
     expect(c.seen).toEqual(['custom name']);
   });
 
   test('internal state stays out of JSON and own keys', () => {
     const account = new Account('a1');
+
     account.deposit(1);
     expect(JSON.parse(JSON.stringify(account))).toEqual({ id: 'a1', owner: '', balance: 1 });
     expect(Object.keys(account).toSorted()).toEqual(['balance', 'id', 'owner']);
@@ -119,6 +128,7 @@ describe('AggregateRoot on its own', () => {
 
   test('apply() refuses something that is not a class instance', () => {
     const account = new Account('a1');
+
     expect(() => account.apply({ amount: 1 } as never)).toThrow('must be an instance of a class');
     expect(account.getUncommittedEvents()).toEqual([]);
   });
@@ -128,12 +138,15 @@ describe('AggregateRoot on its own', () => {
       fail = true;
       override publishAll(): unknown {
         if (this.fail) throw new Error('bus down');
+
         return undefined;
       }
     }
     const account = new Flaky('a1');
+
     account.deposit(1);
     const pending = account.commit(); // never a sync throw
+
     expect(pending).toBeInstanceOf(Promise);
     await expect(pending).rejects.toThrow('bus down');
     account.deposit(2);
@@ -151,6 +164,7 @@ describe('AggregateRoot on its own', () => {
       }
     }
     const account = new Reentrant('a1');
+
     account.deposit(1);
     await expect(account.commit()).rejects.toThrow('bus down');
     expect(account.getUncommittedEvents().map((e) => (e as Deposited).amount)).toEqual([1, 9]);
@@ -159,17 +173,21 @@ describe('AggregateRoot on its own', () => {
   test('events applied while a commit is publishing go to the next commit', async () => {
     let inner: Promise<void> | undefined;
     const published: number[][] = [];
+
     class Busy extends Account {
       override publishAll(events: AccountEvent[]): unknown {
         published.push(events.map((e) => (e as Deposited).amount));
+
         if (published.length === 1) {
           this.deposit(9); // applied during the first publish
           inner = this.commit();
         }
+
         return undefined;
       }
     }
     const account = new Busy('a1');
+
     account.deposit(1);
     await account.commit();
     await inner;

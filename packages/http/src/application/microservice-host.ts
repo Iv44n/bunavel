@@ -48,6 +48,7 @@ export interface MicroserviceHost {
 
 // On globalThis, so it's found even if two copies of this package are installed.
 const HOST = Symbol.for('bunavel:microservice-host');
+
 type HostSlot = { [HOST]?: MicroserviceHost };
 
 /** @internal Called by `@bunavel/microservices` when it loads. */
@@ -58,10 +59,12 @@ export function registerMicroserviceHost(host: MicroserviceHost): void {
 /** @internal The registered host, or a clear error naming the import that's missing. */
 export function microserviceHost(method: string): MicroserviceHost {
   const host = (globalThis as HostSlot)[HOST];
+
   if (!host)
     throw new Error(
       `${method}() needs the microservices package: import 'bunavel/microservices' (or '@bunavel/microservices') once, for its side effects, not only its types`,
     );
+
   return host;
 }
 
@@ -84,6 +87,7 @@ export class HybridMicroservices {
       globalInterceptors: interceptors,
       globalFilters: filters,
     } = config;
+
     this.app = { container, root, globals: { guards, interceptors, filters } };
   }
 
@@ -93,7 +97,9 @@ export class HybridMicroservices {
 
   connect(options: MicroserviceConnectOptions): ConnectedMicroservice {
     const microservice = microserviceHost('connectMicroservice').connect(this.app, options);
+
     this.list.push(microservice);
+
     return microservice as unknown as ConnectedMicroservice;
   }
 

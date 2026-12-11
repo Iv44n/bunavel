@@ -7,6 +7,7 @@ import { testLoggerOptions } from 'bunavel/logger/testing';
 import { isSecretKey, redactText } from '../packages/core/src/internal';
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
 });
@@ -19,6 +20,7 @@ function lines(options: Parameters<typeof Logger.create>[0] = {}) {
     ...options,
     destination: { write: (c: string) => void out.push(c) },
   });
+
   return {
     logger,
     json: () =>
@@ -68,11 +70,14 @@ describe('credential values', () => {
     ['npm token', 'npm_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'],
     ['a long Stripe key', `sk_live_${'A'.repeat(300)}`],
   ];
+
   for (const [name, value] of cases) {
     test(name, () => {
       const secret = value.includes('sig=') ? 'AbCdEf123456' : value.slice(10, 26);
+
       expect(redactText(value, Infinity, Infinity, 'credentials')).not.toContain(secret);
       const { logger, json } = lines();
+
       logger.info(`using ${value}`, { v: value });
       expect(JSON.stringify(json()[0])).not.toContain(secret);
     });
@@ -80,6 +85,7 @@ describe('credential values', () => {
 
   test('a private key block without its END is redacted to the end, however long', () => {
     const text = `key: -----BEGIN RSA PRIVATE KEY-----\n${'Q'.repeat(30_000)}secret-tail`;
+
     expect(redactText(text, Infinity, Infinity, 'credentials')).not.toContain('secret-tail');
   });
 });
@@ -88,10 +94,13 @@ describe('the length limit', () => {
   test('a DSN cut in half by maxStringLength leaks no part of its password', () => {
     const { logger, json } = lines({ limits: { maxStringLength: 100 } });
     const dsn = `${'x'.repeat(80)} postgres://admin:hunter2-very-secret@db.internal:5432/app`;
+
     logger.info('m', { dsn });
     logger.info(dsn);
+
     for (const l of json()) {
       const text = JSON.stringify(l);
+
       expect(text).not.toContain('hunter2');
       expect(text).not.toMatch(/admin:h/);
     }
@@ -101,6 +110,7 @@ describe('the length limit', () => {
 describe('a `_key` that is taken', () => {
   test('moves to `__key`, nothing overwritten', () => {
     const { logger, json } = lines();
+
     logger.child({ n: 'binding', _n: 'binding-underscore' }).info('m', { n: 'line' });
     expect(json()[0]).toMatchObject({ n: 'line', _n: 'binding-underscore', __n: 'binding' });
   });
@@ -123,9 +133,11 @@ describe('echoed ids and file slices', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     opened.push(app);
     const server = await app.listen({ port: 0, hostname: '127.0.0.1' });
     const res = await fetch(`http://127.0.0.1:${server.port}/f/slice`);
+
     expect(res.status).toBe(206);
     expect(res.headers.get('content-range')).toBe('bytes 0-9/*');
     expect((await res.text()).length).toBe(10);

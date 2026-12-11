@@ -12,6 +12,7 @@ function schemeOf(server: Server<unknown> | undefined): string {
     lastServer = server;
     lastScheme = (server as { protocol?: string } | undefined)?.protocol ?? 'http';
   }
+
   return lastScheme;
 }
 
@@ -27,6 +28,7 @@ function begin(
   route: string,
 ): ObservedCall | undefined {
   const method = req.method;
+
   return instrumentation.begin({
     kind: 'server',
     op: 'http',
@@ -50,9 +52,12 @@ function finish(call: ObservedCall, res: Response | undefined): Response | undef
   if (res === undefined) {
     // A WebSocket upgrade: Bun answers 101 itself.
     call.end({ status: 101 });
+
     return res;
   }
+
   const extra = call.responseHeaders;
+
   if (extra) {
     try {
       res = withHeaders(res, extra);
@@ -60,7 +65,9 @@ function finish(call: ObservedCall, res: Response | undefined): Response | undef
       // A Response no copy can be made of (an unusual status): sent as is, the call still ends.
     }
   }
+
   call.end({ status: res.status, response: res });
+
   return res;
 }
 
@@ -92,17 +99,24 @@ export function observeResponder(
   instrumentation: Instrumentation | undefined,
 ): Responder {
   if (!instrumentation) return inner;
+
   return (ctx: Context) => {
     if (!instrumentation.active) return inner(ctx);
+
     const call = begin(instrumentation, ctx.req, ctx.server, ctx.route.path);
+
     if (!call) return inner(ctx);
+
     if (ctx.requestId === undefined) ctx.requestId = call.requestId;
+
     let out: Response | Promise<Response>;
+
     try {
       out = call.rideOn(ctx) ? inner(ctx) : call.run(() => inner(ctx));
     } catch (error) {
       failed(call, error);
     }
+
     return settle(call, out) as Response | Promise<Response>;
   };
 }
@@ -114,16 +128,22 @@ export function observeHandler(
   route: string,
 ): BunHandler {
   if (!instrumentation) return inner;
+
   return (req, server) => {
     if (!instrumentation.active) return inner(req, server);
+
     const call = begin(instrumentation, req, server, route);
+
     if (!call) return inner(req, server);
+
     let out: ReturnType<BunHandler>;
+
     try {
       out = call.run(() => inner(req, server));
     } catch (error) {
       failed(call, error);
     }
+
     return settle(call, out);
   };
 }
@@ -145,17 +165,23 @@ function withHeaders(res: Response, extra: Array<[string, string]>): Response {
   // Probed on a clone: reading a Response's headers (as inspecting it does) is enough for Bun
   // to drop a file slice's implicit 206, so the app's Response is left untouched.
   const { kind, probe } = probeResponse(res);
+
   if (kind === 'file') return res.clone() as Response;
+
   if (kind === 'memory') {
     try {
       for (const [k, v] of extra) probe.headers.set(k, v);
+
       return probe;
     } catch {
       // Immutable headers: the general copy below.
     }
   }
+
   // A stream (the probe's branch already let go): moved over.
   const headers = new Headers(res.headers);
+
   for (const [k, v] of extra) headers.set(k, v);
+
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }

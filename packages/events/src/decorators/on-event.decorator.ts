@@ -16,13 +16,16 @@ export function OnEvent<const E extends EventName | readonly EventName[]>(
 ) {
   const names = event as string | symbol | readonly (string | symbol)[];
   const list = typeof names === 'string' || typeof names === 'symbol' ? [names] : [...names];
+
   if (list.length === 0) throw new TypeError('@OnEvent: at least one event name is required');
+
   for (const e of list) {
     if (typeof e !== 'symbol' && (typeof e !== 'string' || e === ''))
       throw new TypeError(
         `@OnEvent: event name must be a non-empty string or a symbol, got ${String(e)}`,
       );
   }
+
   return <This>(
     _value: EventListener<EventPayload<NamesOf<E>>, This>,
     ctx: ClassMethodDecoratorContext<This, EventListener<EventPayload<NamesOf<E>>, This>>,
@@ -33,13 +36,17 @@ export function OnEvent<const E extends EventName | readonly EventName[]>(
         `@OnEvent can't be used on ${ctx.static ? 'static' : 'private'} method ${String(ctx.name)}: ` +
           'listeners are public instance methods',
       );
+
     const defs = ownList<ListenerDef>(ctx.metadata, LISTENERS);
+
     // An override that is decorated again replaces the parent's listeners for that method
     // (the method is looked up on the instance, so keeping both would call it twice).
     for (let i = defs.length - 1; i >= 0; i--) {
       const d = defs[i]!;
+
       if (d.key === ctx.name && d.owner !== ctx.metadata) defs.splice(i, 1);
     }
+
     defs.push({ key: ctx.name, events: list, options, owner: ctx.metadata });
   };
 }

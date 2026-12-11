@@ -8,6 +8,7 @@ export const guardSchematic: Schematic = {
   run(ctx) {
     const { kebab, pascal } = ctx.names;
     const className = `${pascal}Guard`;
+
     writeWithSpec(
       ctx,
       'guard',
@@ -22,6 +23,7 @@ export class ${className} implements CanActivate {
 `,
       definedSpec(className, `${kebab}.guard`),
     );
+
     return {
       notes: [
         `Use it with @UseGuards(${className}) on a controller or route, or app.useGlobalGuards(${className}).`,

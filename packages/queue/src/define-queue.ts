@@ -16,11 +16,13 @@ export function defineQueue<const Name extends string, const Jobs extends JobSch
   jobs: Jobs,
 ): QueueDefinition<Name, Jobs> {
   checkQueueName(name, 'defineQueue');
+
   for (const [job, schema] of Object.entries(jobs)) {
     if (!isStandardSchema(schema))
       throw new TypeError(
         `defineQueue('${name}'): job "${job}" needs a Standard Schema (zod, valibot, arktype...)`,
       );
   }
+
   return Object.freeze({ name, jobs });
 }

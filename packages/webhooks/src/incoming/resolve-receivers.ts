@@ -19,8 +19,7 @@ export interface ResolvedReceiver {
   readonly tolerance: number;
   readonly header: string | undefined;
   readonly id:
-    | ((payload: unknown, request: IncomingWebhookRequest) => string | undefined)
-    | undefined;
+    ((payload: unknown, request: IncomingWebhookRequest) => string | undefined) | undefined;
   readonly dedupe: boolean;
   readonly consumer: string;
   readonly maxBodySize: number;
@@ -38,28 +37,36 @@ export function resolveReceivers(
   receivers: Record<string, WebhookReceiverOptions> | undefined,
 ): Map<string, ResolvedReceiver> {
   const out = new Map<string, ResolvedReceiver>();
+
   for (const [name, r] of Object.entries(receivers ?? {})) {
     const where = `WebhooksModule receivers.${name}`;
+
     if (typeof r !== 'object' || r === null)
       throw new WebhooksConfigError(`${where} must be an object`);
+
     const scheme =
       typeof r.scheme === 'string'
         ? BUILT_IN[r.scheme]?.()
         : r.scheme instanceof WebhookSignatureScheme
           ? r.scheme
           : undefined;
+
     if (!scheme)
       throw new WebhooksConfigError(
         `${where}.scheme must be 'standard', 'stripe', 'github' or a WebhookSignatureScheme instance`,
       );
+
     const secrets = typeof r.secret === 'string' ? [r.secret] : r.secret;
+
     if (
       !Array.isArray(secrets) ||
       secrets.length === 0 ||
       !secrets.every((s) => typeof s === 'string' && s !== '')
     )
       throw new WebhooksConfigError(`${where}.secret must be a non-empty string or array of them`);
+
     let keys: Uint8Array[];
+
     try {
       keys = secrets.map((s) => scheme.key(s));
     } catch (error) {
@@ -67,14 +74,20 @@ export function resolveReceivers(
         cause: error,
       });
     }
+
     if (r.id !== undefined && typeof r.id !== 'function')
       throw new WebhooksConfigError(`${where}.id must be a function (payload, request) => id`);
+
     const consumer = r.consumer ?? `webhooks:${name}`;
+
     if (typeof consumer !== 'string' || consumer === '' || consumer.length > 185)
       throw new WebhooksConfigError(`${where}.consumer must be a string of 1 to 185 characters`);
+
     const maxBodySize = r.maxBodySize ?? 1024 * 1024;
+
     if (!Number.isSafeInteger(maxBodySize) || maxBodySize < 1)
       throw new WebhooksConfigError(`${where}.maxBodySize must be a positive integer`);
+
     out.set(name, {
       name,
       scheme,
@@ -89,5 +102,6 @@ export function resolveReceivers(
       maxProcessing: toMs(r.maxProcessing ?? '5m', `${where}.maxProcessing`),
     });
   }
+
   return out;
 }

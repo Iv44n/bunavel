@@ -13,8 +13,10 @@ import type { CorsOptions } from '../interfaces/cors-options.interface';
  */
 export function Cors(options: CorsOptions | false): EnhancerDecorator {
   const value: CorsOptions = options === false ? { origin: false } : options;
+
   // Checked alone now; merged with the middleware's options, and checked again, when the routes
   // compile (an origin of '*' there with credentials here fails the boot then).
   if (options !== false) corsPolicy({ origin: true, ...options }, '@Cors()');
+
   return enhancer('metadata', [[CORS_OPTIONS, value]]);
 }

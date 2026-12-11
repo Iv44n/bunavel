@@ -42,16 +42,22 @@ export class ModuleSelection {
   resolve<T>(token: Token<T>, scope?: RequestScope, options?: GetOptions): T {
     if (scope !== undefined && !(scope instanceof RequestScope))
       throw new Error(`resolve(${tokenName(token)}): scope must be a RequestScope`);
+
     const record = this.find(token, options?.strict === true);
+
     // A singleton needs no scope at all.
     if (!record.requestBound && record.scope !== Scope.TRANSIENT)
       return this.container.resolve(record) as T;
+
     if (scope) return this.container.resolveIn(scope, record) as T;
+
     this.state.assertOpen(`resolve(${tokenName(token)})`);
     const own = new RequestScope();
     const instance = this.container.resolveIn(own, record) as T;
+
     // Kept for close() only when ending it has work to do.
     if (own.destroyable?.length) this.state.scopes.add(own);
+
     return instance;
   }
 
@@ -63,41 +69,56 @@ export class ModuleSelection {
   select(module: Class | DynamicModule): ModuleSelection {
     if (isDynamicModule(module)) {
       const ref = this.container.moduleFor(module);
+
       if (!ref)
         throw new Error(
           `select(${module.module.name}): that dynamic module object isn't imported by this app (pass the same object the imports list holds)`,
         );
+
       return new ModuleSelection(this.container, ref, this.state);
     }
+
     const found = this.container.modules.filter((m) => m.type === module);
+
     if (found.length === 0)
       throw new Error(
         `select(${module.name}): ${module.name} is not a module of this app (is it imported?)`,
       );
+
     if (found.length > 1)
       throw new Error(
         `select(${module.name}): the app has ${found.length} instances of ${module.name} (dynamic modules); pass the DynamicModule object it was imported as`,
       );
+
     return new ModuleSelection(this.container, found[0]!, this.state);
   }
 
   private find(token: Token, strict: boolean) {
     const ref = this.moduleRef;
+
     if (strict) {
       const own = ref.records.get(token);
+
       if (own) return own;
+
       throw new Error(
         `Cannot find ${tokenName(token)} among the providers of ${ref.name} (strict: true looks only at the module's own providers)`,
       );
     }
+
     const visible = ref.find(token);
+
     if (visible) return visible;
+
     const holders = this.container.modules.filter((m) => m.records.has(token));
+
     if (holders.length === 1) return holders[0]!.records.get(token)!;
+
     if (holders.length > 1)
       throw new Error(
         `${tokenName(token)} is provided by ${holders.length} modules (${holders.map((m) => m.name).join(', ')}) and none of them is visible from ${ref.name}: select() the one you mean`,
       );
+
     throw new Error(
       `Cannot find ${tokenName(token)} in ${ref.name} or any other module of the app. Is it listed in providers?`,
     );

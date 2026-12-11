@@ -25,6 +25,7 @@ const date = (t: number | undefined) => (t === undefined ? undefined : new Date(
 
 function toInfo(r: ScheduleRecord): WorkflowScheduleInfo {
   const s = r.spec;
+
   return {
     id: r.id,
     workflow: r.workflow,
@@ -68,6 +69,7 @@ export class WorkflowSchedules {
       false,
     );
     const now = this.engine.clock.now();
+
     await this.store.schedules.upsert(
       id,
       name,
@@ -78,16 +80,19 @@ export class WorkflowSchedules {
       !!schedule.paused,
     );
     this.engine.notify();
+
     return this.get(id) as Promise<WorkflowScheduleInfo>;
   }
 
   async get(id: string): Promise<WorkflowScheduleInfo | undefined> {
     const r = await this.store.schedules.get(id);
+
     return r ? toInfo(r) : undefined;
   }
 
   async list(workflow?: WorkflowRef): Promise<WorkflowScheduleInfo[]> {
     const name = workflow === undefined ? undefined : this.engine.registry.resolve(workflow).name;
+
     return (await this.store.schedules.list(name)).map(toInfo);
   }
 
@@ -103,7 +108,9 @@ export class WorkflowSchedules {
   /** Fire again from the next occurrence after now. */
   async resume(id: string): Promise<boolean> {
     const r = await this.store.schedules.get(id);
+
     if (!r) return false;
+
     const now = this.engine.clock.now();
     const ok = await this.store.schedules.setPaused(
       id,
@@ -111,7 +118,9 @@ export class WorkflowSchedules {
       nextOccurrence(r.spec, now, r.createdAt) ?? null,
       now,
     );
+
     this.engine.notify();
+
     return ok;
   }
 
@@ -121,27 +130,36 @@ export class WorkflowSchedules {
     let spec;
     let anchor = now;
     let after = now;
+
     if (typeof schedule === 'string') {
       const r = await this.store.schedules.get(schedule);
+
       if (!r) throw new WorkflowError(`no schedule "${schedule}"`);
+
       spec = r.spec;
       anchor = r.createdAt;
+
       if (r.lastAt !== undefined) after = Math.max(after, r.lastAt);
     } else spec = normalizeSchedule(schedule, 'preview()', true).spec;
+
     const out: Date[] = [];
+
     for (
       let t = nextOccurrence(spec, after, anchor);
       t !== undefined && out.length < count;
       t = nextOccurrence(spec, t, anchor)
     )
       out.push(new Date(t));
+
     return out;
   }
 
   /** Start an occurrence now (outside the schedule's timing and limits). Resolves its id. */
   async trigger(id: string): Promise<{ id: string; created: boolean }> {
     const r = await this.store.schedules.get(id);
+
     if (!r) throw new WorkflowError(`no schedule "${id}"`);
+
     return this.fire(r, this.engine.clock.now());
   }
 
@@ -149,16 +167,21 @@ export class WorkflowSchedules {
   async fire(r: ScheduleRecord, at: number): Promise<{ id: string; created: boolean }> {
     const occurrence = occurrenceId(r.id, at);
     let input = r.spec.input;
+
     if (r.spec.dynamicInput) {
       const declared = this.engine.registry.find(r.workflow)?.schedules.find((s) => s.id === r.id);
+
       if (!declared?.inputFn)
         throw new WorkflowError(
           `schedule "${r.id}" takes its input from a function this process doesn't declare`,
         );
+
       input = declared.inputFn({ scheduleId: r.id, id: occurrence, at: new Date(at) });
     }
+
     let id = occurrence;
     let created: boolean;
+
     try {
       ({ id, created } = await this.engine.create(r.workflow, input, {
         id: occurrence,
@@ -170,10 +193,13 @@ export class WorkflowSchedules {
       // The occurrence exists with another input (an input() that isn't deterministic, fired
       // again after a crash): it was fired; move on.
       if (!(error instanceof WorkflowIdConflictError)) throw error;
+
       created = false;
     }
+
     if (created)
       this.engine.events.emit({ type: 'schedule-fired', scheduleId: r.id, instanceId: id, at });
+
     return { id, created };
   }
 }

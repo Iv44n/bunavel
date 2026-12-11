@@ -33,7 +33,9 @@ let tests = 0;
 
 async function names(partitions = 1) {
   const count = topic(`pace${++tests}.count`);
+
   await createTopics([count], partitions);
+
   return { count };
 }
 
@@ -50,6 +52,7 @@ function module(count: string) {
   }
   @Module({ controllers: [Pacing] })
   class PacingModule {}
+
   return PacingModule;
 }
 
@@ -60,9 +63,11 @@ async function server(count: string, options: KafkaTransportOptions = {}) {
     options: kafkaOptions(options),
   } as MicroserviceOptions);
   const logs = captureLogs();
+
   app.logger = logs.logger;
   track(app);
   await app.listen();
+
   return { app, logs };
 }
 
@@ -80,21 +85,27 @@ const client = (options: KafkaTransportOptions = {}) =>
 async function heldBack(proxy: ReturnType<typeof client>, count: string, total = 50) {
   produced.set(count, 0);
   const items = proxy.send<number>(count, total, { credit: 2 })[Symbol.asyncIterator]();
+
   expect((await items.next()).value).toBe(0);
   await Bun.sleep(1500);
   const made = produced.get(count) ?? 0;
   const rest: number[] = [];
+
   for (let next = await items.next(); !next.done; next = await items.next()) rest.push(next.value);
+
   expect(rest).toEqual(Array.from({ length: total - 1 }, (_, i) => i + 1));
+
   return made;
 }
 
 describe.skipIf(!KAFKA_BROKERS)('Kafka streams through the control topic', () => {
   test('a streamed reply is paced by its client', async () => {
     const { count } = await names();
+
     await server(count);
     const records = await rawReader(KAFKA_DEFAULT_CONTROL_TOPIC);
     const made = await heldBack(client(), count);
+
     // Its credit went through the control topic, marked.
     expect(records.some((r) => r.headers['bv-wire'] === '1' && r.value?.includes('"credit"'))).toBe(
       true,
@@ -104,9 +115,12 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka streams through the control topic', () =>
 
   test('breaking out of a stream stops its source', async () => {
     const { count } = await names();
+
     await server(count);
     produced.set(count, 0);
+
     for await (const i of client().send<number>(count, 1000, { credit: 2 })) if (i === 1) break;
+
     await Bun.sleep(1500);
     expect(produced.get(count)).toBeLessThanOrEqual(4);
   }, 60_000);
@@ -114,9 +128,11 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka streams through the control topic', () =>
   test('the server of a group that sent the stream gets its credit', async () => {
     const { count } = await names(2);
     const consumer = { groupId: `${count}-group` };
+
     await server(count, { consumer });
     await server(count, { consumer });
     const proxy = client();
+
     // Each request goes to whichever server holds its partition: both are paced.
     for (let i = 0; i < 2; i++) expect(await heldBack(proxy, count)).toBeLessThanOrEqual(4);
   }, 90_000);
@@ -136,6 +152,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka streams through the control topic', () =>
     );
     const mine = async () =>
       [...(await admin.listGroups()).keys()].filter((g) => g.endsWith(serverId));
+
     expect(await mine()).toHaveLength(1);
     await app.close();
     expect(await mine()).toEqual([]);
@@ -143,6 +160,7 @@ describe.skipIf(!KAFKA_BROKERS)('Kafka streams through the control topic', () =>
 
   test('with controlTopic: false streams are not paced', async () => {
     const { count } = await names();
+
     await server(count, { controlTopic: false });
     expect(await heldBack(client({ controlTopic: false }), count)).toBe(50);
   }, 60_000);

@@ -51,8 +51,10 @@ export class TestingModuleBuilder {
   overrideProvider<T>(token: Token<T>): OverrideBy<T> {
     const set = (provider: Provider) => {
       this.providers.set(token, provider);
+
       return this;
     };
+
     return {
       useValue: (value) => set({ provide: token, useValue: value }),
       useClass: (cls) => set({ provide: token, useClass: cls }),
@@ -101,6 +103,7 @@ export class TestingModuleBuilder {
     return {
       useModule: (replacement) => {
         this.modules.set(module, replacement);
+
         return this;
       },
     };
@@ -114,6 +117,7 @@ export class TestingModuleBuilder {
    */
   useMocker(factory: MockFactory): this {
     this.mocker = factory;
+
     return this;
   }
 
@@ -123,6 +127,7 @@ export class TestingModuleBuilder {
    */
   async compile(): Promise<TestingModule> {
     const container = new Container();
+
     container.overrides = {
       providers: new Map(this.providers),
       modules: new Map(this.modules),
@@ -131,6 +136,7 @@ export class TestingModuleBuilder {
     const root = await bootstrap(this.root, container, () => checkScanned(container));
     // A class may be used on its own later (a guard, interceptor, filter): warned about at close().
     const pending = [...this.providers.keys()].filter((t) => !container.usedOverrides.has(t));
+
     return new TestingModule(container, root, pending);
   }
 
@@ -138,10 +144,12 @@ export class TestingModuleBuilder {
     return {
       useValue: (value) => {
         this.providers.set(cls, { provide: cls, useValue: value });
+
         return this;
       },
       useClass: (replacement) => {
         this.providers.set(cls, { provide: cls, useClass: replacement });
+
         return this;
       },
     };

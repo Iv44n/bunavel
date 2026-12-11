@@ -32,10 +32,12 @@ export class OutboxExplorer {
   /** Bind handlers of instances not seen yet. Safe to call more than once. */
   explore(): void {
     const modules = this.moduleRef.container.modules;
+
     // A handler needs one long-lived instance: fail boot rather than silently never call it.
     for (const mod of modules) {
       for (const { cls, reason } of mod.nonSingletons()) {
         const def = getOutboxHandlers(cls)[0];
+
         if (def)
           throw new Error(
             `@OnOutboxMessage on ${cls.name}.${String(def.key)}, but ${cls.name} is ${reason}. ` +
@@ -43,23 +45,31 @@ export class OutboxExplorer {
           );
       }
     }
+
     for (const mod of modules) {
       for (const instance of mod.instances()) {
         if (typeof instance !== 'object' || instance === null || this.seen.has(instance)) continue;
+
         this.seen.add(instance);
         const ctor: unknown = instance.constructor;
+
         // A useValue object may have no constructor (Object.create(null)).
         if (typeof ctor !== 'function') continue;
+
         for (const def of getOutboxHandlers(ctor)) {
           const method = (instance as Record<string | symbol, unknown>)[def.key];
+
           if (typeof method !== 'function') continue;
+
           const list = this.byTopic.get(def.topic) ?? [];
           const clash = list.find((h) => h.consumer === def.consumer);
+
           if (clash)
             throw new Error(
               `@OnOutboxMessage("${def.topic}"): consumer "${def.consumer}" is used by ${clash.name} and ` +
                 `${ctor.name}.${String(def.key)}; each handler of a topic needs its own consumer name (its inbox)`,
             );
+
           list.push({
             topic: def.topic,
             consumer: def.consumer,

@@ -63,16 +63,22 @@ export class GraphQLExplorer {
       enhancers: new Set(),
     };
     const seen = new Set<Function>();
+
     for (const mod of this.moduleRef.container.modules) {
       for (const record of mod.records.values()) {
         const cls = record.token;
+
         if (typeof cls !== 'function' || seen.has(cls) || !getResolverDef(cls)) continue;
+
         seen.add(cls);
         const binding = mod.binding(cls as Class<Record<string, unknown>>);
+
         if (binding.scoped) out.scoped = true;
+
         this.compileClass(mod, cls, binding, out);
       }
     }
+
     return out;
   }
 
@@ -84,8 +90,10 @@ export class GraphQLExplorer {
   ): void {
     const rawOf = getResolverDef(cls)!.of;
     const of = rawOf === undefined ? undefined : isThunk(rawOf) ? rawOf() : rawOf;
+
     if (of !== undefined && typeof of !== 'string' && typeof of !== 'function')
       throw new Error(`@Resolver() on ${cls.name}: expected a class or a type name`);
+
     const enhancers = getEnhancers(cls as Class);
     const pick = (defs: EnhancerDef[], kind: EnhancerDef['kind']) =>
       defs.filter((d) => d.kind === kind).flatMap((d) => d.items);
@@ -94,10 +102,12 @@ export class GraphQLExplorer {
     for (const def of getOperations(cls)) {
       const where = `${cls.name}.${def.key}`;
       const name = def.name ?? def.key;
+
       if (def.kind === 'field' && of === undefined)
         throw new Error(
           `${where}: @ResolveField() needs the type on the class: @Resolver(() => Type)`,
         );
+
       const parentType =
         def.kind === 'field' ? typeNameOf(of as Function | string) : ROOT_TYPE[def.kind];
       const methodDefs = enhancers.filter((e) => e.key === def.key);
@@ -117,10 +127,12 @@ export class GraphQLExplorer {
         ...pick(classDefs, 'filter'),
         ...(withGlobals ? this.globals.filters : []),
       ]);
+
       for (const e of [...guards, ...interceptors, ...filters]) {
         if (isScoped(e)) out.scoped = true;
         else out.enhancers.add(e);
       }
+
       const route: RouteInfo = {
         controller: cls,
         handler: def.key,
@@ -144,14 +156,18 @@ export class GraphQLExplorer {
         },
         cancelOnDisconnect: cancelsOnDisconnect(route.metadata, this.globals.cancelOnDisconnect),
       });
+
       // Each call runs as the current call: services it reaches see its signal.
       // A checkpoint on every call: graphql 16 keeps resolving after the client left (17
       // stops itself), and a later mutation field must not run. A boolean read until then.
       const run: GraphQLFieldResolver<unknown, unknown> = (parent, args, context, info) => {
         const ctx = new GqlExecutionContext(args, parent, context as GraphQLContext, info, route);
+
         if (ctx.aborted) throw new ServiceUnavailableException('The operation was aborted');
+
         return runInCall(ctx, step);
       };
+
       const field: ResolvedField = {
         name,
         type: def.type,
@@ -170,6 +186,7 @@ export class GraphQLExplorer {
                     info,
                     route,
                   );
+
                   return { call, out: runInCall(call, step) };
                 },
                 def.options,
@@ -177,6 +194,7 @@ export class GraphQLExplorer {
             : { resolve: run },
         where: `${where} (@${decoratorName(def.kind)})`,
       };
+
       if (def.kind === 'field') this.addField(out, of as Function | string, field);
       else this.addRoot(out, def, field);
     }
@@ -185,21 +203,27 @@ export class GraphQLExplorer {
   private addRoot(out: ExploredResolvers, def: OperationDef, field: ResolvedField): void {
     const list = out.root[def.kind as RootKind];
     const clash = list.find((f) => f.name === field.name);
+
     if (clash)
       throw new Error(
         `${ROOT_TYPE[def.kind as RootKind]}.${field.name} is resolved twice: ${clash.where} and ${field.where}`,
       );
+
     list.push(field);
   }
 
   private addField(out: ExploredResolvers, of: Function | string, field: ResolvedField): void {
     let list = out.fields.get(of);
+
     if (!list) out.fields.set(of, (list = []));
+
     const clash = list.find((f) => f.name === field.name);
+
     if (clash)
       throw new Error(
         `${typeNameOf(of)}.${field.name} is resolved twice: ${clash.where} and ${field.where}`,
       );
+
     list.push(field);
   }
 }

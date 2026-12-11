@@ -33,6 +33,7 @@ import { createPrismaTables, dropPrismaTables, PrismaClient } from './fixtures/p
 import { Post, TagSchema, User } from './fixtures/typeorm/entities';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -63,25 +64,30 @@ function routesFor(writer: Class<Writer>) {
     @Get('/tx/:pause')
     async tx(ctx: Ctx<'/tx/:pause'>) {
       await this.writer.twoWrites(Number(ctx.params.pause));
+
       return 'ok';
     }
     @Get('/late')
     async late() {
       await Bun.sleep(PAUSE); // aborted meanwhile: the transaction never starts
       await this.writer.twoWrites(0);
+
       return 'ok';
     }
     @Get('/anyway')
     async anyway() {
       await this.writer.twoWritesAnyway(PAUSE);
+
       return 'ok';
     }
     @Get('/outside')
     async outside() {
       await runOutsideCall(() => this.writer.twoWrites(PAUSE));
+
       return 'ok';
     }
   }
+
   return Routes;
 }
 
@@ -89,11 +95,14 @@ async function suite(imports: unknown[], writer: Class<Writer>) {
   @Module({ imports: imports as Class[], providers: [writer], controllers: [routesFor(writer)] })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   const errors: unknown[] = [];
+
   app.onUnhandledError = (error) => errors.push(error);
   const svc = app.get(writer);
   const settle = () => Bun.sleep(PAUSE + 200);
+
   expect(await svc.count()).toBe(0); // connected before the first deadline
 
   expect((await app.handle('/w/tx/0')).status).toBe(200);
@@ -122,6 +131,7 @@ async function suite(imports: unknown[], writer: Class<Writer>) {
 // ------------------------------------------------------------------ Drizzle
 
 const rows = sqliteTable('rows', { id: integer('id').primaryKey(), name: text('name').notNull() });
+
 type Db = BunSQLiteDatabase<{ rows: typeof rows }>;
 
 class DrizzleWriter implements Writer {
@@ -174,9 +184,11 @@ class PrismaWriter implements Writer {
   private next = 0;
   private async two(pause: number) {
     const id = ++this.next;
+
     await this.host.tx.order.create({ data: { id, item: `item ${id}` } });
     await Bun.sleep(pause);
     const second = ++this.next;
+
     await this.host.tx.order.create({ data: { id: second, item: `item ${second}` } });
   }
   @Prisma.Transactional()
@@ -222,6 +234,7 @@ const MONGO_URL = process.env.TEST_MONGO_URL;
 describe('@Transactional and an aborted call', () => {
   test('Drizzle on bun:sqlite', async () => {
     const client = new Database(':memory:');
+
     client.run('create table rows (id integer primary key, name text not null)');
     await suite([Drizzle.DrizzleModule.forRoot({ drizzle, client })], DrizzleWriter);
   }, 15_000);
@@ -233,6 +246,7 @@ describe('@Transactional and an aborted call', () => {
       synchronize: true,
       entities: [User, Post, TagSchema],
     });
+
     await suite([module], TypeOrmWriter);
   }, 15_000);
 
@@ -240,7 +254,9 @@ describe('@Transactional and an aborted call', () => {
     'Prisma on Postgres (TEST_PG_URL)',
     async () => {
       const admin = new SQL(PG_URL!);
+
       await createPrismaTables(admin);
+
       try {
         await suite(
           [Prisma.PrismaModule.forRoot({ client: PrismaClient, connection: PG_URL! })],
@@ -262,10 +278,12 @@ describe('@Transactional and an aborted call', () => {
         Mongoose.MongooseModule.forRoot(MONGO_URL!, { dbName }),
         Mongoose.MongooseModule.forFeature([{ name: 'Row', schema: Row }]),
       ];
+
       try {
         await suite(imports, MongooseWriter);
       } finally {
         const admin = await mongoose.createConnection(MONGO_URL!, { dbName }).asPromise();
+
         await admin.dropDatabase();
         await admin.close();
       }

@@ -19,7 +19,9 @@ export interface NativeFile {
 export function hasDrifted(f: NativeFile): boolean {
   try {
     if (realpathSync(f.file) !== f.real) return true;
+
     const st = statSync(f.file);
+
     return !st.isFile() || st.size !== f.size || st.mtimeMs !== f.mtimeMs;
   } catch {
     return true;
@@ -51,7 +53,9 @@ export function dirDrifted(d: ScannedDir): boolean {
   // A slightly negative age is the same instant (Date.now() drops the fraction mtimeMs keeps);
   // an mtime further ahead (clock skew) isn't "recent": it would count as changed every time.
   const age = d.mtimeMs === undefined ? -Infinity : d.scannedAt - d.mtimeMs;
+
   if (age > -1000 && age < COARSE_MTIME_MS) return true;
+
   try {
     return statSync(d.path, { throwIfNoEntry: false })?.mtimeMs !== d.mtimeMs;
   } catch {
@@ -81,7 +85,9 @@ const PLAIN = /^[A-Za-z0-9\-._~!$&'()+,;=@]$/;
  */
 export function urlSegment(name: string): string {
   let out = '';
+
   for (const ch of name) out += PLAIN.test(ch) ? ch : encodeURIComponent(ch);
+
   return out;
 }
 
@@ -97,10 +103,13 @@ function nativeHeaders(name: string, size: number, mtimeMs: number, type: string
     'cache-control': 'public, max-age=0',
     etag: weakEtag(size, mtimeMs),
   };
+
   if (type === 'application/octet-stream') {
     if (!/^[\x20-\x7e]*$/.test(name)) return undefined;
+
     if (!name.includes('"')) headers['content-disposition'] = `filename="${name}"`;
   }
+
   return headers;
 }
 
@@ -120,49 +129,67 @@ export function scanNativeFiles(
   const files: NativeFile[] = [];
   const dirs: ScannedDir[] = [];
   let root: string;
+
   try {
     root = realpathSync(def.dir);
   } catch {
     return { files, dirs, truncated: false };
   }
+
   const queue: Array<{ dir: string; real: string; url: string }> = [
     { dir: def.dir, real: root, url: def.prefix },
   ];
   let truncated = false;
+
   const add = (file: NativeFile) => {
     if (files.length < limits.maxFiles) files.push(file);
     else truncated = true;
   };
+
   for (let i = 0; i < queue.length && !truncated; i++) {
     if (i >= limits.maxDirs) {
       truncated = true;
       break;
     }
+
     const { dir, real, url } = queue[i]!;
     let entries: Dirent[];
+
     try {
       // Before reading: an entry added in between moves the mtime past this one.
       const mtimeMs = statSync(dir, { throwIfNoEntry: false })?.mtimeMs;
+
       dirs.push({ path: dir, real, mtimeMs, scannedAt: Date.now() });
       entries = readdirSync(dir, { withFileTypes: true });
     } catch {
       continue;
     }
+
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
     for (const entry of entries) {
       const name = entry.name;
+
       if (name.startsWith('.') || name.includes('*') || name.includes('\\')) continue;
+
       const path = join(dir, name);
       const at = `${url}/${urlSegment(name)}`;
+
       if (entry.isDirectory()) {
         queue.push({ dir: path, real: join(real, name), url: at });
         continue;
       }
+
       if (!entry.isFile()) continue; // symlinks, sockets, devices
+
       const st = statSync(path, { throwIfNoEntry: false });
+
       if (!st?.isFile()) continue;
+
       const headers = nativeHeaders(name, st.size, st.mtimeMs, Bun.file(path).type);
+
       if (headers === undefined) continue;
+
       const file = {
         file: path,
         real: join(real, name),
@@ -170,9 +197,12 @@ export function scanNativeFiles(
         mtimeMs: st.mtimeMs,
         headers,
       };
+
       add({ url: at, ...file });
+
       if (name === 'index.html') add({ url: `${url}/`, ...file });
     }
   }
+
   return { files, dirs, truncated };
 }

@@ -99,6 +99,7 @@ export class RedisPubSub {
   /** `publish(channel, JSON.stringify(value))`. */
   publishJson(channel: string, value: unknown): Promise<number> {
     const json = JSON.stringify(value);
+
     return json === undefined ? notJson(channel) : this.publish(channel, json);
   }
 
@@ -113,14 +114,20 @@ export class RedisPubSub {
     handler: RedisMessageHandler,
   ): Promise<RedisUnsubscribe> {
     const channels = normalize(channel);
+
     if (typeof handler !== 'function')
       throw new TypeError('RedisPubSub.subscribe: handler must be a function');
+
     if (this.closed) throw new Error('RedisPubSub: closed');
+
     // A fresh entry per call: the same function subscribed twice runs twice and unsubscribes separately.
     const entry: HandlerEntry = { handler };
+
     this.handlers.add(channels, entry);
+
     try {
       await this.serial(() => this.sync(channels));
+
       // close() landed while this was queued.
       if (this.closed) throw new Error('RedisPubSub: closed');
     } catch (error) {
@@ -130,11 +137,15 @@ export class RedisPubSub {
       this.resync(channels);
       throw this.closed ? new Error('RedisPubSub: closed', { cause: error }) : error;
     }
+
     let done = false;
+
     return async () => {
       if (done || this.closed) return;
+
       done = true;
       this.handlers.remove(channels, entry);
+
       try {
         await this.serial(() => this.sync(channels));
       } catch (error) {
@@ -159,6 +170,7 @@ export class RedisPubSub {
   /** Close the subscriber connection and drop every handler. Later `subscribe()` calls reject. */
   async close(): Promise<void> {
     if (this.closed) return;
+
     this.closed = true;
     this.reconnect.stop();
     this.inflight.failAll(new Error('RedisPubSub: closed'));
@@ -167,14 +179,17 @@ export class RedisPubSub {
     this.subscribed.clear();
     const pending = this.subscriber;
     const sub = this.current;
+
     this.subscriber = undefined;
     this.current = undefined;
+
     if (sub) {
       // Closed at once, even mid-connect, so shutdown never waits on connectionTimeout.
       sub.onconnect = null;
       sub.onclose = null;
       sub.close();
     }
+
     // An open() still inside duplicate() sees `closed` when it returns and closes that client;
     // waiting for it here could take connectionTimeout.
     pending?.catch(() => {});
@@ -187,27 +202,35 @@ export class RedisPubSub {
   /** Best-effort, queued sync after a failure; errors are dropped. */
   private resync(channels: string[]): void {
     if (this.closed) return;
+
     this.serial(() => this.sync(channels)).catch(() => {});
   }
 
   /** Run subscription changes one at a time, so a fast subscribe/unsubscribe can't reorder. */
   private serial<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.ops.then(fn, fn);
+
     this.ops = run.catch(() => {});
+
     return run;
   }
 
   /** Bring Redis in line with `handlers` for these channels. */
   private async sync(channels: string[]): Promise<void> {
     if (this.closed) return;
+
     const add = channels.filter((c) => this.handlers.has(c) && !this.subscribed.has(c));
     const drop = channels.filter((c) => !this.handlers.has(c) && this.subscribed.has(c));
+
     if (add.length > 0) {
       const sub = await this.connection();
+
       await this.listeners.listen(sub, add, (c) => this.subscribed.add(c));
     }
+
     for (const c of drop) {
       const sub = this.current;
+
       try {
         if (sub?.connected) {
           await this.inflight.untilClosed(sub.unsubscribe(c));
@@ -216,6 +239,7 @@ export class RedisPubSub {
       } catch (error) {
         if (sub?.connected) throw error;
       }
+
       // While disconnected, forgetting the channel is enough: the server lost it already,
       // resubscribe() only restores channels that still have handlers, and it prunes the
       // listener Bun still holds.
@@ -227,6 +251,7 @@ export class RedisPubSub {
   private connection(): Promise<RedisClient> {
     if (!this.subscriber) {
       const opening = this.open();
+
       this.subscriber = opening;
       this.readiness.opened(opening);
       // A failed open is not cached, so the next subscribe() tries again.
@@ -234,17 +259,21 @@ export class RedisPubSub {
         if (this.subscriber === opening) this.subscriber = undefined;
       });
     }
+
     return this.subscriber;
   }
 
   private async open(): Promise<RedisClient> {
     const sub = this.createSubscriber ? this.createSubscriber() : await this.client.duplicate();
+
     if (this.closed) {
       sub.close();
       throw new Error('RedisPubSub: closed');
     }
+
     // Kept before connecting, so close() can abort a connect that hangs.
     this.current = sub;
+
     // A client that isn't connected (a new one, or duplicate() of a client that isn't
     // connected) is connected now, so onconnect means "reconnected".
     if (!sub.connected) {
@@ -252,19 +281,24 @@ export class RedisPubSub {
         await sub.connect();
       } catch (error) {
         if (this.current === sub) this.current = undefined;
+
         sub.close();
         throw this.closed ? new Error('RedisPubSub: closed') : error;
       }
     }
+
     if (this.closed) {
       sub.close();
       throw new Error('RedisPubSub: closed');
     }
+
     sub.onconnect = () => this.resubscribe(sub);
+
     sub.onclose = (error) => {
       this.inflight.failAll(error ?? new Error('Connection closed'));
       this.reconnect.lost(sub, error);
     };
+
     return sub;
   }
 
@@ -275,14 +309,20 @@ export class RedisPubSub {
    */
   private resubscribe(sub: RedisClient): void {
     this.reconnect.reset();
+
     if (this.closed) return;
+
     const resubscribed = this.readiness.resubscribe();
+
     this.serial(async () => {
       if (this.closed) return;
+
       this.subscribed.clear();
       // From handlers, not `subscribed`: if this fails, the next onconnect still knows the set.
       const live = this.handlers.channels();
+
       if (live.length > 0) await this.listeners.listen(sub, live, (c) => this.subscribed.add(c));
+
       await this.listeners.prune(
         sub,
         this.listeners.held((c) => this.handlers.has(c)),

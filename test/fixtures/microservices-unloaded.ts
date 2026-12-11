@@ -8,11 +8,13 @@ class AppModule {}
 
 const options = { transport: 'tcp' } as unknown as MicroserviceOptions;
 const app = await Bunavel.create(AppModule);
+
 try {
   app.connectMicroservice(options);
 } catch (error) {
   console.log((error as Error).message);
 }
+
 await Bunavel.createMicroservice(AppModule, options).catch((error: Error) =>
   console.log(error.message),
 );

@@ -14,14 +14,17 @@ export function retryDelay(
   const base = Math.min(retry.maxDelay, retry.delay * retry.factor ** Math.max(0, attempt - 1));
   const jittered = base * (0.8 + 0.2 * random());
   const wanted = retryAfterMs === undefined ? jittered : Math.max(jittered, retryAfterMs);
+
   return Math.round(Math.min(retry.maxDelay, wanted));
 }
 
 /** The whole schedule without jitter: how long a delivery is retried before it fails. */
 export function retrySpan(retry: ResolvedWebhooksOptions['retry']): number {
   let total = 0;
+
   for (let a = 1; a < retry.attempts; a++)
     total += Math.min(retry.maxDelay, retry.delay * retry.factor ** (a - 1));
+
   return total;
 }
 
@@ -38,6 +41,7 @@ export function pauseFor(
   retryAfterMs: number | undefined,
 ): number {
   if (retryAfterMs !== undefined) return Math.min(retry.maxDelay, retryAfterMs);
+
   return Math.min(MAX_PAUSE_MS, 5_000 * 2 ** Math.max(0, attempt - 1));
 }
 

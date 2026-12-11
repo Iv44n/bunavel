@@ -13,12 +13,15 @@ const app = await Bunavel.createMicroservice(Empty, {
   transport: Transport.KAFKA,
   options: { client: { brokers: ['127.0.0.1:1'] } },
 });
+
 app.logger = { error() {}, warn() {} };
 const listening = app.listen().then(
   () => 'listening',
   (e: Error) => `rejected: ${e.message}`,
 );
+
 await Bun.sleep(500);
 const started = Date.now();
+
 await app.close();
 console.log(JSON.stringify({ closeMs: Date.now() - started, listen: await listening }));

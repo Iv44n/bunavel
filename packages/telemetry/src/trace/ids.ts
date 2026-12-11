@@ -9,8 +9,11 @@ function hex(chars: number): string {
     pool = Buffer.from(crypto.getRandomValues(new Uint8Array(BYTES))).toString('hex');
     offset = 0;
   }
+
   const out = pool.slice(offset, offset + chars);
+
   offset += chars;
+
   // All-zero ids are invalid (W3C): vanishingly rare, but never sent.
   return /[^0]/.test(out) ? out : hex(chars);
 }

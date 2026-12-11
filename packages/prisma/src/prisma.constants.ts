@@ -8,9 +8,12 @@ export const DEFAULT_CONNECTION = 'default';
 
 function tokenCache<T>(label: string): (name?: string) => InjectionToken<T> {
   const tokens = new Map<string, InjectionToken<T>>();
+
   return (name = DEFAULT_CONNECTION) => {
     let t = tokens.get(name);
+
     if (!t) tokens.set(name, (t = new InjectionToken<T>(`${label}(${name})`)));
+
     return t;
   };
 }

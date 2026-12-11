@@ -38,7 +38,9 @@ export class MemoryDisk implements Disk {
   private get(key: string): MemoryObject {
     key = normalizeKey(key);
     const obj = this.objects.get(key);
+
     if (!obj) throw new NoSuchKeyError(key);
+
     return obj;
   }
 
@@ -50,7 +52,9 @@ export class MemoryDisk implements Disk {
     // An explicit type is normalized as Bun's client does (e.g. application/json gains ;charset=utf-8).
     const type =
       options?.type !== undefined ? new Blob([], { type: options.type }).type : typeOfKey(key);
+
     this.objects.set(key, { bytes, type, lastModified: new Date(), etag });
+
     return bytes.byteLength;
   }
   async text(key: string): Promise<string> {
@@ -64,6 +68,7 @@ export class MemoryDisk implements Disk {
   }
   stream(key: string): ReadableStream<Uint8Array> {
     key = normalizeKey(key); // an invalid key throws here, as S3Disk's does; a missing one errors the stream
+
     return new ReadableStream<Uint8Array>({
       start: (controller) => {
         try {
@@ -80,6 +85,7 @@ export class MemoryDisk implements Disk {
   }
   async stat(key: string): Promise<S3Stats> {
     const { bytes, type, lastModified, etag } = this.get(key);
+
     return { size: bytes.byteLength, type, lastModified, etag };
   }
   async delete(key: string): Promise<void> {
@@ -101,13 +107,18 @@ export class MemoryDisk implements Disk {
     // startAfter is a plain key comparison, as in S3.
     let after = startAfter;
     let skipUnder: string | undefined;
+
     if (continuationToken !== undefined) {
       const isPrefix = continuationToken.startsWith(PREFIX_TOKEN);
+
       if (!isPrefix && !continuationToken.startsWith(KEY_TOKEN))
         throw new TypeError('MemoryDisk.list(): invalid continuationToken');
+
       after = continuationToken.slice(PREFIX_TOKEN.length);
+
       if (isPrefix) skipUnder = after;
     }
+
     const keys = [...this.objects.keys()]
       .filter(
         (k) =>
@@ -120,20 +131,25 @@ export class MemoryDisk implements Disk {
     const prefixes = new Set<string>();
     let token: string | undefined;
     let isTruncated = false;
+
     for (const key of keys) {
       const cut = delimiter ? key.indexOf(delimiter, prefix.length) : -1;
       const common = cut === -1 ? undefined : key.slice(0, cut + delimiter!.length);
+
       if (common !== undefined && prefixes.has(common)) continue;
+
       if (contents.length + prefixes.size >= maxKeys) {
         // With maxKeys 0 there is no last entry to resume from; report not truncated, so loops end.
         isTruncated = token !== undefined;
         break;
       }
+
       if (common !== undefined) {
         prefixes.add(common);
         token = PREFIX_TOKEN + common;
       } else {
         const obj = this.objects.get(key)!;
+
         contents.push({
           key,
           size: obj.bytes.byteLength,
@@ -144,6 +160,7 @@ export class MemoryDisk implements Disk {
         token = KEY_TOKEN + key;
       }
     }
+
     // Bun omits `contents` and an empty `prefix` from the response; so do we.
     return {
       name: this.bucket,
@@ -165,6 +182,7 @@ export class MemoryDisk implements Disk {
       'X-Amz-Expires': String(options?.expiresIn ?? 86_400),
       method: options?.method ?? 'GET',
     });
+
     return `memory://${this.bucket}/${key.split('/').map(encodeURIComponent).join('/')}?${params}`;
   }
 }

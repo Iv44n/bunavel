@@ -17,6 +17,7 @@ export function InjectDrizzle(name?: string) {
   return function <This, V>(_value: undefined, ctx: ClassFieldDecoratorContext<This, V>) {
     if (ctx.static)
       throw new TypeError(`@InjectDrizzle() can't be used on static field ${String(ctx.name)}`);
+
     return (): V => inject(getDrizzleToken<V>(name));
   };
 }

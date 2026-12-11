@@ -9,9 +9,12 @@ export function track(
   // whose length is at least 3. worker.cancelJob() and cancelAllJobs() abort it (close() doesn't).
   return (job, token, signal) => {
     const call = fn(job, token, signal);
+
     inflight.add(call);
     const done = () => inflight.delete(call);
+
     call.then(done, done);
+
     return call;
   };
 }

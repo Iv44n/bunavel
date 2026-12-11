@@ -86,6 +86,7 @@ export class ReplyWindow {
   ): Promise<void> {
     const key = keyOf(delivery);
     let window = this.partitions.get(key);
+
     // Lost and regained since: what became of the old ownership's replies is no concern here.
     if (!window || (!window.owner.owned() && delivery.owned())) {
       window = {
@@ -98,13 +99,18 @@ export class ReplyWindow {
       };
       this.partitions.set(key, window);
     }
+
     const entry: Pending = { offset: delivery.message.offset, commit, done: !reply, ok: true };
+
     window.pending.push(entry);
+
     if (!window.idle) {
       window.idle = Promise.withResolvers<void>();
       this.open.add(window);
     }
+
     const w = window;
+
     if (reply) {
       w.inFlight++;
       void this.publish(delivery, reply)
@@ -116,7 +122,9 @@ export class ReplyWindow {
           this.release(key, w);
         });
     } else this.release(key, w);
+
     if (!this.full(w)) return Promise.resolve();
+
     return new Promise<void>((resolve) => (w.waiting = resolve));
   }
 
@@ -126,10 +134,13 @@ export class ReplyWindow {
    */
   held(): Map<string, bigint> {
     const out = new Map<string, bigint>();
+
     for (const [key, w] of this.partitions) {
       const oldest = w.pending[0];
+
       if (oldest && w.owner.owned()) out.set(key, oldest.offset);
     }
+
     return out;
   }
 
@@ -139,7 +150,9 @@ export class ReplyWindow {
    */
   close(): void {
     this.closed = true;
+
     for (const wake of this.sleeping) wake();
+
     this.sleeping.clear();
   }
 
@@ -157,23 +170,33 @@ export class ReplyWindow {
   private release(key: string, w: PartitionWindow): void {
     while (w.pending.length > 0 && w.pending[0]!.done) {
       const { ok, commit } = w.pending.shift()!;
+
       if (!ok) w.broken = true;
+
       if (w.broken || !commit) continue;
+
       const committing = commit()
         .catch(() => {})
         .finally(() => this.commits.delete(committing));
+
       this.commits.add(committing);
     }
+
     if (w.waiting && !this.full(w)) {
       const resolve = w.waiting;
+
       w.waiting = undefined;
       resolve();
     }
+
     if (w.pending.length > 0) return;
+
     // Nothing left on its way: a later record starts afresh.
     if (this.partitions.get(key) === w) this.partitions.delete(key);
+
     this.open.delete(w);
     const idle = w.idle;
+
     w.idle = undefined;
     idle?.resolve();
   }
@@ -181,23 +204,30 @@ export class ReplyWindow {
   /** Publishes until it lands: true; false when given up on (the record is left uncommitted). */
   private async publish(delivery: Delivery, reply: () => Promise<unknown>): Promise<boolean> {
     const { retryInitial, retryMax, maxRetries, warn, error, live } = this.options;
+
     for (let attempt = 1; ; attempt++) {
       try {
         await reply();
+
         return true;
       } catch (failure) {
         if (!delivery.owned() || !live() || this.closed) return false;
+
         if (maxRetries !== undefined && attempt > maxRetries) {
           error(
             `KAFKA: gave up publishing a reply after ${attempt} attempts (${where(delivery)}): ${describeError(failure)}`,
           );
+
           return true;
         }
+
         const wait = retryDelay(attempt, retryInitial, retryMax);
+
         warn(
           `KAFKA: a reply could not be published (${where(delivery)}, attempt ${attempt}), publishing it again in ${wait}ms: ${describeError(failure)}`,
         );
         await this.backoff(wait);
+
         if (!delivery.owned() || !live() || this.closed) return false;
       }
     }
@@ -211,7 +241,9 @@ export class ReplyWindow {
         this.sleeping.delete(wake);
         resolve();
       };
+
       const timer = setTimeout(wake, ms);
+
       this.sleeping.add(wake);
     });
   }

@@ -22,11 +22,14 @@ class CrashMe implements WorkflowRunner<void, string> {
     await ctx.step('one', () => log('one'));
     await ctx.step('two', async () => {
       log('two-start');
+
       if (process.env.WF_HANG === '1') await new Promise(() => {});
     });
     await ctx.sleep('rest', 50);
+
     return ctx.step('three', () => {
       log('three');
+
       return 'finished';
     });
   }
@@ -45,10 +48,14 @@ class CrashMe implements WorkflowRunner<void, string> {
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 await app.init();
 const client = app.get(WorkflowClient);
+
 if (process.env.WF_START === '1') await client.start(CrashMe, undefined, { id: 'crash-1' });
+
 console.log('READY');
 const output = await client.result('crash-1');
+
 console.log(`DONE ${output}`);
 await app.close();

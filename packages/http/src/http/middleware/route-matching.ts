@@ -18,6 +18,7 @@ export function methodMatches(
   method: string,
 ): boolean {
   if (typeof target === 'string' || target.method === undefined) return true;
+
   return target.method === method || (target.method === 'GET' && method === 'HEAD');
 }
 
@@ -33,6 +34,7 @@ export function versionOf(target: string | { path: string; version?: string }): 
 /** '*' (or '/*', '{*x}', ...): matches every path. */
 export function isCatchAll(pattern: string): boolean {
   const segs = segments(pattern);
+
   return segs.length === 1 && isWildcard(segs[0]!);
 }
 
@@ -42,13 +44,18 @@ let lastSegments: string[] = [];
 export function segments(path: string): string[] {
   // A one-entry cache: repeated checks of the same path in a row reuse the split.
   if (path === lastPath) return lastSegments;
+
   const p = path.startsWith('/') ? path : `/${path}`;
   // Trim trailing slashes with a loop: /\/+$/ is quadratic on a long run of '/'.
   let end = p.length;
+
   while (end > 1 && p.charCodeAt(end - 1) === 47) end--;
+
   const out = end <= 1 ? [] : p.slice(1, end).split('/');
+
   lastPath = path;
   lastSegments = out;
+
   return out;
 }
 
@@ -63,14 +70,19 @@ export function patternMatches(pattern: string, path: string): boolean {
 function matchSegments(pat: string[], route: string[], template: boolean): boolean {
   for (let i = 0; i < pat.length; i++) {
     const seg = pat[i]!;
+
     if (isWildcard(seg)) return true; // trailing (checked at configure time): this path and below
+
     const part = route[i];
+
     if (part === undefined) return false;
+
     if (seg.startsWith(':')) {
       // In template mode a ':x' pattern never covers a template wildcard ('*', '*path').
       if (template ? isWildcard(part) : part === '') return false;
     } else if (seg !== part) return false;
   }
+
   return pat.length === route.length;
 }
 
@@ -98,11 +110,16 @@ export interface RouteShape {
  */
 export function decide(target: RouteTarget, route: RouteShape): Decision {
   if (typeof target === 'function') return route.controller === target ? 'always' : 'never';
+
   // A version-limited target applies to routes of that version only.
   const version = versionOf(target);
+
   if (version !== undefined && version !== route.version) return 'never';
+
   const methods = route.methods.filter((m) => methodMatches(target, m));
+
   if (methods.length === 0) return 'never';
+
   const byMethod: Decision = methods.length === route.methods.length ? 'always' : 'maybe';
   const pattern = pathOf(target);
   const byPath: Decision = isCatchAll(pattern)
@@ -110,21 +127,30 @@ export function decide(target: RouteTarget, route: RouteShape): Decision {
     : route.template === undefined
       ? 'maybe'
       : overlap(segments(pattern), segments(route.template));
+
   if (byPath === 'never') return 'never';
+
   return byMethod === 'always' && byPath === 'always' ? 'always' : 'maybe';
 }
 
 function overlap(pat: string[], tpl: string[]): Decision {
   if (matchSegments(pat, tpl, true)) return 'always';
+
   for (let i = 0; i < pat.length; i++) {
     const p = pat[i]!;
     const t = tpl[i];
+
     if (isWildcard(p)) return 'maybe'; // covers part of what the template serves
+
     if (t === undefined) return 'never';
+
     if (isWildcard(t)) return 'maybe'; // the template's trailing wildcard serves anything below
+
     if (t.startsWith(':') || p.startsWith(':')) continue;
+
     if (decodeSegment(p) !== decodeSegment(t)) return 'never';
   }
+
   // Same prefix and no wildcard reached: only paths of the template's own length exist.
   return pat.length === tpl.length || (pat.length < tpl.length && isWildcard(tpl[pat.length]!))
     ? 'maybe'
@@ -143,13 +169,17 @@ export function requestMatches(
   as: 'include' | 'exclude',
 ): boolean {
   if (typeof target === 'function') return false; // decided at boot
+
   if (!methodMatches(target, method)) return false;
+
   const pat = canonical(pathOf(target));
   const raw = segments(path);
   // Compare raw to raw (patterns in req.url's encoding) and decoded to decoded.
   const rawHit = matchSegments(pat.raw, raw, false);
   const decodedHit = matchSegments(pat.decoded, raw.map(decodeSegment), false);
+
   if (as === 'exclude') return rawHit && decodedHit;
+
   // Includes also try the fully decoded path re-split, since Bun decodes '%2F' inside a param.
   // Bun's own param decoder (never throws; bad bytes become U+FFFD), so a stray '%ff' can't
   // stop a valid escape ('%c3%a9') from decoding.
@@ -168,13 +198,16 @@ const canonicalCache = new Map<string, { raw: string[]; decoded: string[] }>();
  */
 function canonical(pattern: string): { raw: string[]; decoded: string[] } {
   let hit = canonicalCache.get(pattern);
+
   if (!hit) {
     const raw = segments(pattern).map((seg) =>
       seg.startsWith(':') || isWildcard(seg) ? seg : encodeLikeUrl(seg),
     );
+
     hit = { raw, decoded: raw.map(decodeSegment) };
     canonicalCache.set(pattern, hit);
   }
+
   return hit;
 }
 
@@ -193,10 +226,13 @@ function encodeLikeUrl(seg: string): string {
 export function hasAmbiguousSegments(path: string): boolean {
   // '\\' is a separator to URL parsers; '//x' would be read as a host by new URL(url, base).
   if (path.includes('\\') || path.startsWith('//')) return true;
+
   for (const seg of segments(path)) {
     const d = seg.length <= 6 ? decodeSegment(seg) : seg;
+
     if (d === '.' || d === '..') return true;
   }
+
   return false;
 }
 
@@ -212,13 +248,19 @@ export function fitsTemplate(
 ): boolean {
   const tpl = segments(template);
   const parts = segments(path);
+
   for (let i = 0; i < tpl.length; i++) {
     const seg = tpl[i]!;
+
     if (isWildcard(seg)) return true; // only ever final in a route definition
+
     const part = parts[i];
+
     if (part === undefined) return false;
+
     if (seg.startsWith(':')) {
       if (part === '') return false;
+
       // Bun fills params from the raw path, naming a segment after its last ':' ('/:from-:to'
       // → { to }). Each must equal what the normalized path holds there, so
       // '/files/private/..\\public\\x' can't pass as '/files/public/x'.
@@ -227,11 +269,13 @@ export function fitsTemplate(
       return false; // Bun re-encodes some characters in req.url ('^' → '%5E'): compare decoded
     }
   }
+
   return tpl.length === parts.length;
 }
 
 function decodeSegment(seg: string): string {
   if (!seg.includes('%')) return seg;
+
   try {
     return decodeURIComponent(seg);
   } catch {

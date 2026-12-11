@@ -13,31 +13,37 @@ class Bodies {
   async stream(ctx: Ctx<'/stream'>) {
     runs++;
     let n = 0;
+
     for await (const c of ctx.req.body!) n += c.byteLength;
+
     return { n };
   }
   @Post('/buffer')
   @Idempotent()
   async buffer(ctx: Ctx<'/buffer'>) {
     runs++;
+
     return { n: (await ctx.req.arrayBuffer()).byteLength };
   }
   @Post('/read')
   @Idempotent()
   async read(ctx: Ctx<'/read'>) {
     runs++;
+
     return { n: ((await ctx.readBody()) as string).length };
   }
   @Post('/form')
   @Idempotent()
   async form(ctx: Ctx<'/form'>) {
     runs++;
+
     return { size: ((await ctx.formData()).get('f') as File).size };
   }
 }
 
 let app: Application;
 let base: string;
+
 beforeAll(async () => {
   @Module({
     imports: [IdempotencyModule.forRoot({ maxRequestBodySize: 1024 * 1024 })],
@@ -56,6 +62,7 @@ const chunked = (total: number) =>
         c.enqueue(new Uint8Array(Math.min(65536, total - i)).fill(67));
         await Bun.sleep(1);
       }
+
       c.close();
     },
   });
@@ -81,6 +88,7 @@ describe('chunked bodies and the fingerprint limit', () => {
     test(`3 MiB chunked over a 1 MiB limit with a key answers 413 without hanging (${path})`, async () => {
       runs = 0;
       const res = await send(path, `over${path}`, chunked(3 * MiB));
+
       expect(res.status).toBe(413);
       expect(((await res.json()) as { title: string }).title).toBe(
         'The request body is too large for an Idempotency-Key',
@@ -96,6 +104,7 @@ describe('chunked bodies and the fingerprint limit', () => {
       signal: AbortSignal.timeout(5000),
       duplex: 'half',
     } as RequestInit);
+
     expect(await res.json()).toEqual({ n: 3 * MiB });
   });
 
@@ -112,6 +121,7 @@ describe('chunked bodies and the fingerprint limit', () => {
     const results = await Promise.all(
       [1, 2, 3].map((i) => send('/b/stream', `flat${i}`, big()).then((r) => r.status)),
     );
+
     expect(results).toEqual([413, 413, 413]);
     expect(process.memoryUsage.rss() - before).toBeLessThan(64 * MiB);
   });
@@ -120,6 +130,7 @@ describe('chunked bodies and the fingerprint limit', () => {
     runs = 0;
     await (await send('/b/stream', 'under', chunked(MiB / 2))).arrayBuffer();
     const again = await send('/b/stream', 'under', chunked(MiB / 2));
+
     expect(again.headers.get('idempotent-replayed')).toBe('true');
     expect(await again.json()).toEqual({ n: MiB / 2 });
     expect(runs).toBe(1);
@@ -128,6 +139,7 @@ describe('chunked bodies and the fingerprint limit', () => {
   test('a chunked form over the limit answers 413 before it is parsed', async () => {
     runs = 0;
     const form = new FormData();
+
     form.append('f', new File([new Uint8Array(2 * MiB)], 'x.bin'));
     const encoded = new Response(form);
     const type = encoded.headers.get('content-type')!;
@@ -135,10 +147,12 @@ describe('chunked bodies and the fingerprint limit', () => {
     const body = new ReadableStream<Uint8Array>({
       start(c) {
         for (let i = 0; i < bytes.length; i += 65536) c.enqueue(bytes.subarray(i, i + 65536));
+
         c.close();
       },
     });
     const res = await send('/b/form', 'form', body, type);
+
     expect(res.status).toBe(413);
     expect(runs).toBe(0);
   });
@@ -152,6 +166,7 @@ describe('chunked bodies and the fingerprint limit', () => {
       const text =
         `--Bnd\r\nContent-Disposition: form-data; name="note"\r\n\r\n${decoy}\r\n` +
         `--Bnd\r\nContent-Disposition: form-data; name="f"; filename="x.bin"\r\n\r\n${file}\r\n--Bnd--\r\n`;
+
       return new ReadableStream<Uint8Array>({
         start(c) {
           c.enqueue(new TextEncoder().encode(text));
@@ -159,14 +174,18 @@ describe('chunked bodies and the fingerprint limit', () => {
         },
       });
     };
+
     const type = 'multipart/form-data; boundary=Bnd';
+
     runs = 0;
     const first = await send('/b/form', 'case', multipart('AAAA'), type);
+
     expect(first.status).toBe(200);
     expect(await first.json()).toEqual({ size: 4 });
     // Another file under the same key: a different request, not a replay of the decoy's hash.
     expect((await send('/b/form', 'case', multipart('BBBBBB'), type)).status).toBe(422);
     const same = await send('/b/form', 'case', multipart('AAAA'), type);
+
     expect(same.headers.get('idempotent-replayed')).toBe('true');
     expect(runs).toBe(1);
   });
@@ -181,6 +200,7 @@ describe('chunked bodies and the fingerprint limit', () => {
       },
     });
     const res = await send('/b/form', 'upper', body, 'multipart/form-data; boundary=UPPER');
+
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ size: 3 });
   });

@@ -18,12 +18,16 @@ export function attributeValue(value: unknown): AttributeValue | undefined {
     case 'object':
       if (Array.isArray(value)) {
         const items: string[] = [];
+
         for (const item of value as unknown[]) {
           const t = typeof item;
+
           if (t === 'string' || t === 'number' || t === 'boolean') items.push(String(item));
         }
+
         return items;
       }
+
       return undefined;
     default:
       return undefined;

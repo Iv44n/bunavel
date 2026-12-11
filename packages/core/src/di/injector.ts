@@ -8,6 +8,7 @@ import { ModuleRef, type ProviderRecord } from './module-ref';
 // which is how constructor/field-initializer injection works without
 // reflect-metadata or parameter decorators.
 let current: ModuleRef | null = null;
+
 /** Tokens being resolved right now, outermost first (for circular dependency errors). */
 export const resolving: Token[] = [];
 
@@ -30,6 +31,7 @@ export class PendingFactoryError extends Error {
  */
 export function inject<T>(token: Token<T>): T;
 export function inject<T>(token: Token<T>, options: { optional: true }): T | undefined;
+
 export function inject<T>(token: Token<T>, options?: InjectOptions): T | undefined {
   if (!current) {
     throw new Error(
@@ -37,8 +39,10 @@ export function inject<T>(token: Token<T>, options?: InjectOptions): T | undefin
         'Call it in a constructor or field initializer of a provider or controller.',
     );
   }
+
   // The current module itself is injectable (for discovery tooling).
   if (token === ModuleRef) return current as T;
+
   return current.get(token, options);
 }
 
@@ -53,7 +57,9 @@ export function currentModuleRef(): ModuleRef | null {
 /** Runs `fn` (a constructor or factory) with `ref` as the injection context. */
 export function runInContext<T>(ref: ModuleRef, fn: () => T): T {
   const prev = current;
+
   current = ref;
+
   try {
     return fn();
   } finally {
@@ -68,10 +74,12 @@ export function bubble(
 ): RequestScopeRequiredError {
   r.requestBound = true;
   r.chain = error.chain;
+
   return new RequestScopeRequiredError([tokenName(r.token), ...error.chain]);
 }
 
 export function circular(token: Token): Error {
   const chain = [...resolving, token].map(tokenName).join(' → ');
+
   return new Error(`Circular dependency detected: ${chain}`);
 }

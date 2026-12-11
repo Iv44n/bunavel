@@ -11,6 +11,7 @@ import { createPrismaTables, dropPrismaTables, PrismaClient } from './fixtures/p
  *   TEST_PG_URL=postgres://postgres@127.0.0.1:5432/test
  */
 const PG_URL = process.env.TEST_PG_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !PG_URL)
   throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -22,6 +23,7 @@ describe.skipIf(!PG_URL)('PrismaBunSql raw JSON parameters (TEST_PG_URL)', () =>
 
   beforeAll(async () => {
     const admin = new SQL(PG_URL!);
+
     await createPrismaTables(admin);
     await admin.close();
     bun = new PrismaClient({ adapter: new PrismaBunSql(PG_URL!) });
@@ -36,6 +38,7 @@ describe.skipIf(!PG_URL)('PrismaBunSql raw JSON parameters (TEST_PG_URL)', () =>
     await bun.$disconnect();
     await pg.$disconnect();
     const admin = new SQL(PG_URL!);
+
     await dropPrismaTables(admin);
     await admin.close();
   });
@@ -46,6 +49,7 @@ describe.skipIf(!PG_URL)('PrismaBunSql raw JSON parameters (TEST_PG_URL)', () =>
       bun.$queryRawUnsafe(sql, ...args),
       pg.$queryRawUnsafe(sql, ...args),
     ]);
+
     return { viaBun, viaPg };
   }
 
@@ -64,6 +68,7 @@ describe.skipIf(!PG_URL)('PrismaBunSql raw JSON parameters (TEST_PG_URL)', () =>
     ],
   ])('a cast of JSON text is parsed, as with pg: %s', async (_label, sql) => {
     const { viaBun, viaPg } = await both(sql, J);
+
     expect(viaBun).toEqual([{ j: { a: 1 }, t: 'object' }]);
     expect(viaBun).toEqual(viaPg);
   });
@@ -71,6 +76,7 @@ describe.skipIf(!PG_URL)('PrismaBunSql raw JSON parameters (TEST_PG_URL)', () =>
   test('array casts: ::jsonb[] and CAST(... AS json[])', async () => {
     const sql = `select $1::jsonb[] as a, cast($2 as json[]) as b`;
     const { viaBun, viaPg } = await both(sql, [J, 'null'], [J, null]);
+
     expect(viaBun).toEqual([{ a: [{ a: 1 }, null], b: [{ a: 1 }, null] }]);
     expect(viaBun).toEqual(viaPg);
   });
@@ -87,6 +93,7 @@ describe.skipIf(!PG_URL)('PrismaBunSql raw JSON parameters (TEST_PG_URL)', () =>
     ['a nested block comment', `select 1 as one /* a /* $1::jsonb */ $1::json */, $1::text as v`],
   ])('text inside %s is left as it is', async (_label, sql) => {
     const { viaBun, viaPg } = await both(sql, 'x');
+
     expect(viaBun).toEqual(viaPg);
   });
 
@@ -95,12 +102,14 @@ describe.skipIf(!PG_URL)('PrismaBunSql raw JSON parameters (TEST_PG_URL)', () =>
     await pg.$executeRaw`insert into prisma_orders (id, item, meta) values (2, 'b', ${J}::jsonb)`;
     const rows = await bun.$queryRaw<{ t: string }[]>`
       select jsonb_typeof(meta) as t from prisma_orders order by id`;
+
     expect(rows).toEqual([{ t: 'object' }, { t: 'object' }]);
   });
 
   test('known limitations (see the README): no cast, a bare use, numbers and booleans', async () => {
     // Inferred from context, with no cast: Bun.sql sends the text as a JSON string.
     const inferred = await both(`select jsonb_typeof($1) as t`, J);
+
     expect(inferred.viaPg).toEqual([{ t: 'object' }]);
     expect(inferred.viaBun).toEqual([{ t: 'string' }]);
     // One parameter both cast and bare: the cast makes it text, so the bare use compares text.
@@ -110,6 +119,7 @@ describe.skipIf(!PG_URL)('PrismaBunSql raw JSON parameters (TEST_PG_URL)', () =>
     );
     const sql = `select count(*)::int as n from prisma_orders where meta = $1 and $1::jsonb is not null`;
     const mixed = await both(sql, J);
+
     expect(mixed.viaPg).toEqual([{ n: 1 }]);
     expect(mixed.viaBun).not.toEqual(mixed.viaPg);
     // Bun.sql binds numbers and booleans with a concrete type, which has no cast to jsonb.

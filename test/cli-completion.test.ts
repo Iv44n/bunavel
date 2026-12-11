@@ -6,16 +6,19 @@ import { SHELLS } from '../packages/cli/src/completion/shells';
 import { BIN, runCli, tempDir } from './fixtures/cli-harness';
 
 const { dir, cleanup } = tempDir('bunavel-complete-');
+
 afterAll(cleanup);
 
 /** Runs `__complete` in-process: the candidate values, their descriptions, and the directive. */
 async function complete(words: string[], cwd = dir) {
   const r = await runCli(['__complete', ...words], cwd);
+
   expect(r.code).toBe(0);
   const lines = r.out.split('\n');
   const directive = Number(lines.pop()!.slice(1));
   const values = lines.filter(Boolean).map((l) => l.split('\t')[0]!);
   const descriptions = Object.fromEntries(lines.filter(Boolean).map((l) => l.split('\t')));
+
   return { values, descriptions, directive, raw: r.out };
 }
 
@@ -24,6 +27,7 @@ const DIRS = 16;
 
 describe('__complete', () => {
   let mono = '';
+
   beforeAll(() => {
     mono = join(dir, 'mono');
     mkdirSync(join(mono, 'apps', 'shop', 'src'), { recursive: true });
@@ -45,6 +49,7 @@ describe('__complete', () => {
 
   test('empty input lists the commands once, with descriptions, and never files', async () => {
     const r = await complete(['']);
+
     expect(r.values).toEqual(['new', 'generate', 'start', 'build', 'info', 'completion', 'help']);
     expect(r.descriptions.build).toContain('Bundle an app');
     expect(r.directive).toBe(NO_FILES);
@@ -64,6 +69,7 @@ describe('__complete', () => {
 
   test('after generate: schematic names, aliases once something is typed', async () => {
     const all = await complete(['generate', '']);
+
     expect(all.values).toContain('controller');
     expect(all.values).not.toContain('co');
     expect(all.directive).toBe(NO_FILES);
@@ -75,6 +81,7 @@ describe('__complete', () => {
 
   test('options of the current command', async () => {
     const r = await complete(['build', '--']);
+
     expect(r.values).toEqual([
       '--compile',
       '--minify',
@@ -129,12 +136,14 @@ describe('__complete', () => {
 
   test('options already used are left out, unless repeatable', async () => {
     const r = await complete(['start', '-w', '--port', '3000', '--env-file', 'a', '--']);
+
     expect(r.values).not.toContain('--watch');
     expect(r.values).not.toContain('--port');
     expect(r.values).toContain('--env-file');
     expect(r.values).toContain('--hot');
     // Combined short flags and the --no- form count too.
     const combined = await complete(['start', '-wd', '--no-clear-screen', '--']);
+
     expect(combined.values).not.toContain('--debug');
     expect(combined.values).not.toContain('--clear-screen');
     expect(combined.values).not.toContain('--no-clear-screen');
@@ -171,6 +180,7 @@ describe('__complete', () => {
     expect((await complete(['start', ''])).values).toEqual([]);
     writeFileSync(join(dir, 'broken.json'), '{');
     const broken = await runCli(['__complete', 'start', '-c', 'broken.json', ''], dir);
+
     expect([broken.out, broken.err]).toEqual([':4', '']);
   });
 
@@ -178,20 +188,26 @@ describe('__complete', () => {
     // A config is plain code: it may log, keep a handle open, or take its time.
     const project = (name: string, body: string) => {
       const root = join(dir, name);
+
       mkdirSync(root, { recursive: true });
       writeFileSync(join(root, 'package.json'), `{"name":"${name}"}`);
       writeFileSync(join(root, 'bunavel.config.js'), body);
+
       return root;
     };
+
     const projects = `{ projects: { api: { type: 'app', root: 'api', sourceRoot: 'api/src' } } }`;
+
     const tab = (cwd: string) => {
       const started = performance.now();
       const proc = Bun.spawnSync([process.execPath, BIN, '__complete', 'start', ''], {
         cwd,
         timeout: 10_000,
       });
+
       return { out: proc.stdout.toString(), ms: performance.now() - started, code: proc.exitCode };
     };
+
     const noisy = tab(
       project(
         'noisy',
@@ -199,10 +215,12 @@ describe('__complete', () => {
           `setInterval(() => {}, 1000);\nexport default ${projects};\n`,
       ),
     );
+
     expect(noisy).toMatchObject({ out: 'api\tapp in api\n:4\n', code: 0 });
     // An open handle (setInterval) doesn't keep the shell waiting.
     expect(noisy.ms).toBeLessThan(2000);
     const slow = tab(project('slow', `await Bun.sleep(5000);\nexport default ${projects};\n`));
+
     expect(slow).toMatchObject({ out: ':1\n', code: 0 });
     expect(slow.ms).toBeLessThan(3000);
   }, 20_000);
@@ -210,10 +228,12 @@ describe('__complete', () => {
   test('a long candidate list reaches a slow pipe whole', () => {
     // Well over a pipe's 64 KiB, read only after a pause: exiting early would cut it short.
     const root = join(dir, 'many');
+
     mkdirSync(root, { recursive: true });
     writeFileSync(join(root, 'package.json'), '{"name":"many"}');
     const names = Array.from({ length: 5000 }, (_, i) => `project-number-${i}`);
     const projects = names.map((n) => [n, { type: 'app', root: n, sourceRoot: `${n}/src` }]);
+
     writeFileSync(
       join(root, 'bunavel.json'),
       JSON.stringify({ projects: Object.fromEntries(projects) }),
@@ -223,6 +243,7 @@ describe('__complete', () => {
       { cwd: root, timeout: 15_000 },
     );
     const lines = proc.stdout.toString().split('\n');
+
     expect(lines.pop()).toBe('');
     expect(lines.pop()).toBe(':4');
     expect(lines.map((l) => l.split('\t')[0])).toEqual(names);
@@ -231,12 +252,14 @@ describe('__complete', () => {
       ['sh', '-c', `"$0" "$1" __complete start '' | head -1`, process.execPath, BIN],
       { cwd: root, timeout: 15_000 },
     );
+
     expect(head.stdout.toString()).toBe('project-number-0\tapp in project-number-0\n');
     expect(head.stderr.toString()).toBe('');
   }, 20_000);
 
   test('values and descriptions are kept to one line without tabs', async () => {
     const { formatCompletion } = await import('../packages/cli/src/completion/completion.protocol');
+
     expect(
       formatCompletion({
         candidates: [
@@ -256,12 +279,15 @@ describe('__complete', () => {
 
   test('is fast through the bin (lazy command modules)', () => {
     const times: number[] = [];
+
     for (let i = 0; i < 5; i++) {
       const started = performance.now();
       const proc = Bun.spawnSync([process.execPath, BIN, '__complete', 'g', 's'], { cwd: dir });
+
       times.push(performance.now() - started);
       expect(proc.stdout.toString()).toContain('service');
     }
+
     // Generous for a loaded CI machine; typically ~25 ms (see the README).
     expect(Math.min(...times)).toBeLessThan(300);
   });

@@ -22,7 +22,9 @@ export const alwaysOff: Sampler = {
 export function traceIdRatio(ratio: number): Sampler {
   if (!(ratio >= 0 && ratio <= 1))
     throw new RangeError(`traceIdRatio: ratio must be between 0 and 1, got ${ratio}`);
+
   const bound = ratio * 2 ** 56;
+
   return {
     shouldSample: (traceId) => ratio >= 1 || Number.parseInt(traceId.slice(-14), 16) < bound,
     toString: () => `TraceIdRatioBased{${ratio}}`,
@@ -45,11 +47,14 @@ export function parentBased(options: ParentBasedOptions | Sampler): Sampler {
   const rn = o.remoteParentNotSampled ?? alwaysOff;
   const ls = o.localParentSampled ?? alwaysOn;
   const ln = o.localParentNotSampled ?? alwaysOff;
+
   return {
     shouldSample(traceId, parent: SpanContext | undefined, name, kind) {
       if (!parent) return o.root.shouldSample(traceId, undefined, name, kind);
+
       const sampled = (parent.traceFlags & 1) === 1;
       const s = parent.isRemote ? (sampled ? rs : rn) : sampled ? ls : ln;
+
       return s.shouldSample(traceId, parent, name, kind);
     },
     toString: () => `ParentBased{root=${String(o.root)}}`,
@@ -60,8 +65,10 @@ export function parentBased(options: ParentBasedOptions | Sampler): Sampler {
 export function samplerFromName(name: string, arg: string | undefined): Sampler {
   const ratio = () => {
     const n = arg === undefined || arg === '' ? 1 : Number(arg);
+
     return Number.isFinite(n) && n >= 0 && n <= 1 ? n : 1;
   };
+
   switch (name.trim().toLowerCase()) {
     case 'always_on':
       return alwaysOn;

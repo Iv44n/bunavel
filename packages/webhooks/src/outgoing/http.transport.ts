@@ -45,8 +45,10 @@ export class HttpWebhookTransport implements WebhookTransport {
     const url = this.checkUrl(request.url);
     const host = bareHost(url);
     const address = await this.resolve(host, options.signal);
+
     options.signal.throwIfAborted();
     const target = new URL(url.href);
+
     target.hostname = address.includes(':') ? `[${address}]` : address;
     const response = await fetch(target, {
       method: 'POST',
@@ -67,6 +69,7 @@ export class HttpWebhookTransport implements WebhookTransport {
           : undefined,
     });
     const body = await readBounded(response, options.maxResponseSize);
+
     return { status: response.status, headers: response.headers, body };
   }
 
@@ -76,6 +79,7 @@ export class HttpWebhookTransport implements WebhookTransport {
     } catch (error) {
       if (error instanceof InvalidWebhookEndpointError)
         throw new WebhookDestinationBlockedError(error.message, undefined);
+
       throw error;
     }
   }
@@ -86,15 +90,19 @@ export class HttpWebhookTransport implements WebhookTransport {
     const addresses = literal
       ? [host]
       : (await untilAborted(this.lookup(host), signal)).map((a) => a.address);
+
     if (addresses.length === 0) throw new Error(`${host} resolved to no address`);
+
     for (const address of addresses) {
       const verdict = this.policy.addresses.check(address);
+
       if (!verdict.allowed)
         throw new WebhookDestinationBlockedError(
           `${literal ? host : `${host} resolves to`} a blocked address (${verdict.reason})`,
           address,
         );
     }
+
     return addresses[0]!;
   }
 }
@@ -102,8 +110,10 @@ export class HttpWebhookTransport implements WebhookTransport {
 /** `promise`, or the signal's reason as soon as it aborts (a slow DNS answer counts toward the timeout). */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(signal.reason);
+
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(signal.reason);
+
     signal.addEventListener('abort', onAbort, { once: true });
     promise.then(
       (value) => {
@@ -121,30 +131,40 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 /** Read at most `max` bytes of the body as UTF-8, then stop reading (the rest is dropped). */
 export async function readBounded(response: Response, max: number): Promise<string> {
   const stream = response.body;
+
   if (!stream || max <= 0) {
     await stream?.cancel().catch(() => {});
+
     return '';
   }
+
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
+
   try {
     while (size < max) {
       const { done, value } = await reader.read();
+
       if (done) break;
+
       const take = value.subarray(0, max - size);
+
       chunks.push(take);
       size += take.byteLength;
     }
   } finally {
     await reader.cancel().catch(() => {});
   }
+
   const out = new Uint8Array(size);
   let offset = 0;
+
   for (const c of chunks) {
     out.set(c, offset);
     offset += c.byteLength;
   }
+
   // A cut may split a multi-byte character: the replacement character marks it.
   return new TextDecoder().decode(out);
 }

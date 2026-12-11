@@ -39,11 +39,14 @@ export function requestId(options: RequestIdOptions = {}): MiddlewareFunction {
   const echo = (res: Response, id: string): Response => {
     try {
       res.headers.set(header, id);
+
       return res;
     } catch {
       // Immutable headers (a mounted handler returning fetch()'s Response): copy.
       const headers = new Headers(res.headers);
+
       headers.set(header, id);
+
       return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
     }
   };
@@ -54,19 +57,27 @@ export function requestId(options: RequestIdOptions = {}): MiddlewareFunction {
     // the access line and the response agree.
     const incoming = trust ? ctx.req.headers.get(header) : null;
     const id = incoming !== null && validate(incoming) ? incoming : generate();
+
     ctx.requestId = id;
     const call = currentObservedCall();
+
     if (call) {
       const before = call.requestId;
+
       call.requestId = id;
+
       // The logger's echoed header, if it asked for one, carries the same id.
       if (call.responseHeaders && before !== undefined)
         for (const pair of call.responseHeaders) if (pair[1] === before) pair[1] = id;
     }
+
     const res = next();
+
     // Synchronous routes stay promise-free.
     return res instanceof Promise ? res.then((r) => echo(r, id)) : echo(res, id);
   };
+
   Object.defineProperty(middleware, 'name', { value: 'requestId' });
+
   return middleware;
 }

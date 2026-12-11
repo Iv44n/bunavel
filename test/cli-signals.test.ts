@@ -15,6 +15,7 @@ describe.skipIf(!python)('Ctrl-C during a slow onApplicationShutdown', () => {
         { stdout: 'pipe', stderr: 'pipe' },
       );
       const out = await new Response(proc.stdout).text();
+
       await proc.exited;
       expect(out).toContain('SHUTDOWN DONE SIGINT');
       expect(out).toContain('EXIT 0');

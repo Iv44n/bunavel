@@ -71,24 +71,32 @@ export class RouterExplorer {
       const method = binding.scoped
         ? (controllerClass.prototype as Record<string | symbol, unknown>)[def.key]
         : binding.instance[def.key];
+
       if (typeof method !== 'function')
         throw new Error(`${controllerClass.name}.${String(def.key)} is not a method`);
+
       let handler: (ctx: Context) => unknown;
       // Once a resilient method exists, the handler call is marked (see markHandler).
       const key = def.key;
+
       if (binding.scoped) {
         const get = scopeGetter(binding);
+
         handler = handlerMarksWanted()
           ? (ctx) => {
               const instance = get(ctx);
+
               markHandler(ctx, instance, key);
+
               return (instance[key] as (ctx: Context) => unknown)(ctx);
             }
           : (ctx) => (get(ctx)[key] as (ctx: Context) => unknown)(ctx);
       } else if (handlerMarksWanted()) {
         const instance = binding.instance;
+
         handler = (ctx) => {
           markHandler(ctx, instance, key);
+
           return method.call(instance, ctx);
         };
       } else {
@@ -105,7 +113,9 @@ export class RouterExplorer {
         def.method,
         def.path,
       );
+
       for (const t of targets) checkWildcards(t.path, where);
+
       const metadata = new Map([
         ...pick(classDefs, 'metadata'),
         ...pick(methodDefs, 'metadata'),
@@ -131,8 +141,10 @@ export class RouterExplorer {
 
       for (const { path, base, version, versionBase } of targets) {
         this.registry.bases.add(base);
+
         // A wildcard page keeps the JSON 404 under every served version, too (`/v1/nothing`).
         if (versionBase) this.registry.bases.add(versionBase);
+
         // Bun serves HEAD with the GET handler, so a GET route's middleware sees HEAD requests too.
         const middleware = resolver.resolve({
           methods: def.method === 'GET' ? ['GET', 'HEAD'] : [def.method],
@@ -173,12 +185,15 @@ export class RouterExplorer {
           this.versioned.add(path, def.method, version, compiled, where, metadata);
         } else {
           const slot = (routes[path] ??= {});
+
           if (slot[def.method])
             throw new Error(
               `Duplicate route ${def.method} ${path}${version === undefined ? '' : ` version '${version}'`} (in ${where})`,
             );
+
           slot[def.method] = compiled;
         }
+
         this.registry.record(
           { method: def.method, path, controller: controllerClass.name, handler: String(def.key) },
           {
@@ -201,6 +216,7 @@ function checkWildcards(path: string, where: string): void {
   const badStar = segs.findIndex(
     (seg, k) => seg.includes('*') && !(k === segs.length - 1 && /^\*\w*$/.test(seg)),
   );
+
   if (badStar !== -1) {
     throw new Error(
       `${where}: '${path}': a wildcard must be the whole final segment, '*' (or '*name'). ` +

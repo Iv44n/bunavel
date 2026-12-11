@@ -10,11 +10,15 @@ const claimed = new WeakMap<object, Set<string>>();
  */
 export function claimName(ref: ModuleRef | null, name: string): void {
   if (!ref) return;
+
   let names = claimed.get(ref.container);
+
   if (!names) claimed.set(ref.container, (names = new Set()));
+
   if (names.has(name))
     throw new Error(
       `PrismaModule: the client name "${name}" is registered twice; give each client its own name`,
     );
+
   names.add(name);
 }

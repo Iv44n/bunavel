@@ -21,6 +21,7 @@ export function httpError(
   const retryable = details.retryable ?? ([408, 409, 425, 429].includes(status) || status >= 500);
   const delivery = details.delivery ?? (status >= 500 && status !== 503 ? 'unknown' : 'not_sent');
   const what = details.providerMessage ?? res.statusText;
+
   return new MailTransportError(
     transport,
     `HTTP ${status}${details.code ? ` ${details.code}` : ''}${what ? `: ${what}` : ''}`,

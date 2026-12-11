@@ -9,6 +9,7 @@ class ChatGateway {
   @SubscribeMessage('join')
   join(ctx: WsCtx) {
     ctx.client.join(ctx.data as string);
+
     return ctx.client.isIn(ctx.data as string);
   }
 
@@ -28,6 +29,7 @@ class GameGateway {
   @SubscribeMessage('join')
   join(ctx: WsCtx) {
     ctx.client.join(ctx.data as string);
+
     return true;
   }
 }
@@ -37,6 +39,7 @@ class AppModule {}
 
 let app: Application;
 let base: URL;
+
 beforeAll(async () => {
   app = await Bunavel.create(AppModule);
   base = (await listenLocal(app)).url;
@@ -45,7 +48,9 @@ afterAll(() => app.close());
 
 async function joined(path: string, room: string): Promise<WsTestClient> {
   const ws = await connectWs(new URL(path, base));
+
   expect(await ws.request('join', room)).toBe(true);
+
   return ws;
 }
 
@@ -55,6 +60,7 @@ describe('namespaces', () => {
     const chatB = await joined('/chat', 'lobby');
     const game = await joined('/game', 'lobby');
     const server = app.get(WsServer);
+
     expect(server.of('/chat').subscriberCount('lobby')).toBe(2);
     expect(server.of('/game').subscriberCount('lobby')).toBe(1);
     expect(server.subscriberCount('lobby')).toBe(3);
@@ -70,9 +76,12 @@ describe('namespaces', () => {
     server.of('/game').to('lobby').emit('only-game', 1);
     expect((await game.next('only-game')).data).toBe(1);
     expect(server.to('lobby', 'everyone', 2)).toBeGreaterThan(0);
+
     for (const ws of [chatA, chatB, game]) expect((await ws.next('everyone')).data).toBe(2);
+
     expect(game.messages.some((m) => m.event === 'said' || m.event === 'shouted')).toBe(false);
     expect(chatA.messages.some((m) => m.event === 'only-game')).toBe(false);
+
     for (const ws of [chatA, chatB, game]) await ws.close();
   });
 
@@ -80,6 +89,7 @@ describe('namespaces', () => {
     const chat = await connectWs(new URL('/chat', base));
     const game = await connectWs(new URL('/game', base));
     const server = app.get(WsServer);
+
     expect(server.of('/chat').size).toBe(1);
     server.of('/chat').emit('chat-only', 'c');
     expect((await chat.next('chat-only')).data).toBe('c');
@@ -103,8 +113,10 @@ describe('namespaces', () => {
     const other = await Bunavel.create(M);
     const server = await listenLocal(other);
     const ws = await connectWs(new URL('/chat', server.url));
+
     await ws.request('join', 'r');
     const statuses = other.get(Notifier).notify('r');
+
     expect(statuses.every((s) => s > 0)).toBe(true);
     expect((await ws.next('notice')).data).toBe('a');
     expect((await ws.next('notice')).data).toBe('b');

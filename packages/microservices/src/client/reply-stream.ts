@@ -54,7 +54,9 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
   /** Starts the request, once: the start function (and the data it holds) is let go. */
   private begin(sink: ReplySink<T>, iterating: boolean): (() => void) | RequestHandle {
     const start = this.start!;
+
     this.start = undefined;
+
     return start(sink, iterating);
   }
 
@@ -81,11 +83,15 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
 
   private promise(): Promise<T> {
     if (this.result) return this.result;
+
     if (this.mode === 'iterator')
       throw new TypeError('This reply is being iterated: it cannot be awaited too');
+
     this.mode = 'promise';
+
     return (this.result = new Promise<T>((resolve, reject) => {
       let last: T | undefined;
+
       this.begin(
         {
           next: (value) => {
@@ -106,6 +112,7 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
           ? 'This reply is being awaited: it cannot be iterated too'
           : 'A reply can be iterated once',
       );
+
     this.mode = 'iterator';
     const queue: T[] = [];
     let done = false;
@@ -114,11 +121,15 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
     let wakers: Array<() => void> = [];
     let handle: RequestHandle | undefined;
     let onRead: (() => void) | undefined;
+
     const notify = () => {
       const ws = wakers;
+
       wakers = [];
+
       for (const w of ws) w();
     };
+
     const sink: ReplySink<T> = {
       next: (value) => {
         queue.push(value);
@@ -138,22 +149,30 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
         onRead = fn;
       },
     };
+
     return {
       next: async (): Promise<IteratorResult<T>> => {
         handle ??= handleOf(this.begin(sink, true));
+
         for (;;) {
           if (queue.length > 0) {
             const value = queue.shift()!;
+
             onRead?.();
             handle.pulled?.();
+
             return { done: false, value };
           }
+
           if (failure) {
             const { error } = failure;
+
             failure = undefined;
             throw error;
           }
+
           if (done) return { done: true, value: undefined };
+
           handle.waiting?.();
           await new Promise<void>((resolve) => wakers.push(resolve));
         }
@@ -161,9 +180,11 @@ export class ReplyStream<T> implements PromiseLike<T>, AsyncIterable<T> {
       return: async (): Promise<IteratorResult<T>> => {
         // Breaking out of `for await` abandons the request.
         if (!done) handle?.abandon();
+
         done = true;
         queue.length = 0;
         notify();
+
         return { done: true, value: undefined };
       },
     };

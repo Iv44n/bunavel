@@ -12,6 +12,7 @@ import { RedisStore } from './redis-store';
 export class CacheModule {
   static forRoot(options: CacheOptions = {}): DynamicModule {
     const { store = 'memory', ttl = 0, prefix = '' } = options;
+
     assertTtl(ttl, 'CacheModule.forRoot');
     const provider =
       store === 'redis'
@@ -32,6 +33,7 @@ export class CacheModule {
                 prefix,
               ),
           };
+
     return { module: CacheModule, global: true, providers: [provider], exports: [Cache] };
   }
 }

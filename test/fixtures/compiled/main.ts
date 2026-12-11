@@ -42,8 +42,10 @@ class EchoGateway {
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 // `--asset ./public` embeds the directory under import.meta.dir in the executable.
 app.useStaticAssets(join(import.meta.dir, 'public'), { prefix: '/static' });
 const server = await app.listen({ port: Number(process.env.PORT ?? 0) });
+
 app.enableShutdownHooks();
 console.log(`LISTENING ${server.url.href}`);

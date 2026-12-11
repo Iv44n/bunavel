@@ -20,8 +20,10 @@ export interface DrizzleCheckOptions extends IndicatorOptions {
 export function drizzleCheck(options: DrizzleCheckOptions = {}): HealthIndicator {
   const { connection } = options;
   const name = connection ? `drizzle:${connection}` : 'drizzle';
+
   return defineIndicator('drizzleCheck()', name, options, async (ctx) => {
     const manager = await drizzleManager(ctx, connection);
+
     await manager.ping(ctx.signal);
   });
 }
@@ -31,6 +33,7 @@ async function drizzleManager(
   connection: string | undefined,
 ): Promise<DrizzleManagerLike> {
   const { getConnectionManagerToken } = await loadDrizzle();
+
   return required(
     ctx.resolve(getConnectionManagerToken(connection)),
     `DrizzleModule database "${connection ?? 'default'}"`,

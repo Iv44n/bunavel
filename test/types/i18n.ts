@@ -18,6 +18,7 @@ t('nested.deep');
 i18n({}).t('nested');
 
 const key: TranslationKey = 'items';
+
 void key;
 
 // Key paths inferred from an in-memory catalog (what `interface I18nRegister { translations: typeof en }` uses).
@@ -27,12 +28,16 @@ const en = {
   n: 1,
   list: ['x', 'y'],
 } as const;
+
 type Keys = KeyPaths<typeof en>;
 const ok: Keys[] = ['a', 'nested.b', 'nested.deeper.c', 'n', 'list.0'];
+
 void ok;
 // @ts-expect-error: a branch, not a message
 const branch: Keys = 'nested';
+
 void branch;
 // @ts-expect-error: no such key
 const missing: Keys = 'nested.x';
+
 void missing;

@@ -53,11 +53,15 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
   constructor(options: MemoryIdempotencyStoreOptions = {}) {
     this.maxKeys = options.maxKeys ?? 10_000;
     this.maxBytes = options.maxBytes ?? 64 * 1024 * 1024;
+
     if (!Number.isInteger(this.maxKeys) || this.maxKeys < 1)
       throw new TypeError('memoryStore: maxKeys must be an integer >= 1');
+
     if (!Number.isInteger(this.maxBytes) || this.maxBytes < 1)
       throw new TypeError('memoryStore: maxBytes must be an integer >= 1');
+
     const every = options.sweepInterval ?? 60_000;
+
     if (every > 0) {
       this.timer = setInterval(() => this.sweep(), every);
       this.timer.unref?.();
@@ -77,14 +81,19 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
   /** Drops expired keys. */
   sweep(now = Date.now()): void {
     for (const [k, e] of this.pending) if (e.expiresAt <= now) this.pending.delete(k);
+
     for (const [k, e] of this.done) if (e.expiresAt <= now) this.drop(k, e);
+
     this.compact();
   }
 
   async claim(key: string, fingerprint: string, lockMs: number): Promise<ClaimResult> {
     const live = this.live(key);
+
     if (live) return { claimed: false, record: live.record };
+
     const token = crypto.randomUUID();
+
     this.pending.set(key, {
       key,
       record: { state: 'pending', fingerprint },
@@ -93,6 +102,7 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
       bytes: 0,
       used: false,
     });
+
     return { claimed: true, token };
   }
 
@@ -107,12 +117,18 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
     ttl: number,
   ): Promise<boolean> {
     const e = this.held(key, token);
+
     if (!e) return false;
+
     this.pending.delete(key);
     let bytes = key.length + response.body.byteLength;
+
     for (const [n, v] of response.headers) bytes += n.length + v.length;
+
     const old = this.done.get(key);
+
     if (old !== undefined) this.drop(key, old);
+
     const entry: Entry = {
       key,
       record: { state: 'done', fingerprint: e.record.fingerprint, response },
@@ -121,46 +137,61 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
       bytes,
       used: false,
     };
+
     this.done.set(key, entry);
     this.order.push(entry);
     this.bytes += bytes;
     this.evict(entry);
     this.compact();
+
     return true;
   }
 
   async release(key: string, token: string): Promise<boolean> {
     if (!this.held(key, token)) return false;
+
     return this.pending.delete(key);
   }
 
   async renew(key: string, token: string, lockMs: number): Promise<boolean> {
     const e = this.held(key, token);
+
     if (!e) return false;
+
     e.expiresAt = Date.now() + lockMs;
+
     return true;
   }
 
   private live(key: string): Entry | undefined {
     const now = Date.now();
     const p = this.pending.get(key);
+
     if (p !== undefined) {
       if (p.expiresAt > now) return p;
+
       this.pending.delete(key);
     }
+
     const d = this.done.get(key);
+
     if (d === undefined) return undefined;
+
     if (d.expiresAt <= now) {
       this.drop(key, d);
+
       return undefined;
     }
+
     // Marked, not moved: moving an entry on every read slows a large Map down.
     d.used = true;
+
     return d;
   }
 
   private held(key: string, token: string): Entry | undefined {
     const e = this.pending.get(key);
+
     return e && e.token === token && e.expiresAt > Date.now() ? e : undefined;
   }
 
@@ -177,9 +208,12 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
     // (approximately least recently used, without moving entries on reads).
     while (this.done.size > this.maxKeys || this.bytes > this.maxBytes) {
       const e = this.order[this.head]!;
+
       this.order[this.head++] = undefined;
+
       // Dropped already (expired, swept, replaced): nothing to evict.
       if (this.done.get(e.key) !== e) continue;
+
       if ((e.used || e === fresh) && this.done.size > 1) {
         e.used = false;
         this.order.push(e);
@@ -194,17 +228,22 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
   private compact(): void {
     const order = this.order;
     const queued = order.length - this.head;
+
     if (this.head > 1024 && this.head >= queued) {
       order.copyWithin(0, this.head);
       order.length = queued;
       this.head = 0;
     }
+
     if (order.length > 2 * this.done.size + 1024) {
       let at = 0;
+
       for (let i = this.head; i < order.length; i++) {
         const e = order[i]!;
+
         if (this.done.get(e.key) === e) order[at++] = e;
       }
+
       order.length = at;
       this.head = 0;
     }

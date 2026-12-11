@@ -89,18 +89,21 @@ export class Microservice {
   useGlobalGuards(...guards: Enhancer<AnyGuard>[]): this {
     this.assertNotStarted('useGlobalGuards');
     this.globals.guards.push(...guards);
+
     return this;
   }
 
   useGlobalInterceptors(...interceptors: Enhancer<AnyInterceptor>[]): this {
     this.assertNotStarted('useGlobalInterceptors');
     this.globals.interceptors.push(...interceptors);
+
     return this;
   }
 
   useGlobalFilters(...filters: Enhancer<AnyExceptionFilter>[]): this {
     this.assertNotStarted('useGlobalFilters');
     this.globals.filters.push(...filters);
+
     return this;
   }
 
@@ -112,18 +115,23 @@ export class Microservice {
   registerPreRequestHook(...hooks: PreRequestHook[]): this {
     this.assertNotStarted('registerPreRequestHook');
     this.hooks.push(...hooks);
+
     return this;
   }
 
   /** The TCP port bound (with `port: 0`, the one picked); undefined for other transports. */
   get port(): number | undefined {
     const transport = this.transport;
+
     if (transport instanceof TcpServerTransport) return transport.port;
+
     // The gRPC server comes from its own entry (`@bunavel/microservices/grpc`), never imported here.
     if (transport.name === Transport.GRPC) {
       const port: unknown = Reflect.get(transport, 'port');
+
       return typeof port === 'number' ? port : undefined;
     }
+
     return undefined;
   }
 
@@ -165,6 +173,7 @@ export class Microservice {
       (message) => this.safeLogger.warn(message),
     );
     const registry = explorer.explore(this.transport.name, globals);
+
     await this.container.runHook('onModuleInit');
     await this.container.runHook('onApplicationBootstrap');
     const server = new MicroserviceServer(
@@ -177,14 +186,17 @@ export class Microservice {
       this.options.streamCreditTimeout,
       this.container.instrumentation,
     );
+
     // Set before listen(): close() during a slow start (a broker not up yet) stops it.
     this.server = server;
+
     try {
       await server.listen();
     } catch (error) {
       this.server = undefined;
       throw error;
     }
+
     // Drains in beforeApplicationShutdown and closes in onApplicationShutdown, ahead of the
     // providers it uses (tracked last, so first in shutdown's reverse order).
     this.container.track(server);
@@ -193,6 +205,7 @@ export class Microservice {
   /** Drain in-flight handlers, then close the transport. app.close() does this. */
   async close(): Promise<void> {
     const closing = this.server?.close();
+
     await this.starting?.catch(() => {});
     await (closing ?? this.server?.close());
   }

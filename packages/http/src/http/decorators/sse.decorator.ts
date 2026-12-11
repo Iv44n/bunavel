@@ -29,6 +29,7 @@ export function Sse<const P extends string = '', const S extends RouteSchemas & 
     >,
   ): CtxCheck<C, Ctx<P, SchemasOf<S>>> => {
     const { keepAlive, retry, ...schemas } = options ?? {};
+
     checkSseOptions({ keepAlive, retry });
     ownList<RouteDef>(ctx.metadata, ROUTES).push({
       method: 'GET',
@@ -37,6 +38,7 @@ export function Sse<const P extends string = '', const S extends RouteSchemas & 
       schemas,
       sse: { keepAlive, retry },
     });
+
     return undefined as CtxCheck<C, Ctx<P, SchemasOf<S>>>;
   };
 }

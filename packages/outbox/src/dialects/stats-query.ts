@@ -32,6 +32,7 @@ export async function readStats(
   const nowMs = at(row?.now) ?? Date.now();
   const oldest = at(row?.oldest);
   const dueAt = at(row?.due);
+
   return {
     pending: Number(row?.pending ?? 0),
     ready: Number(row?.ready ?? 0),

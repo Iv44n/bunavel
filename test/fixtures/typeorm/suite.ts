@@ -30,8 +30,11 @@ export class Users {
   @Transactional()
   async signUp(name: string, fail = false) {
     const user = await this.users.save(this.users.create({ name })); // injected: joins
+
     await this.host.tx.save(Post, { title: `hello from ${name}`, authorId: user.id });
+
     if (fail) throw new Error('declined');
+
     return user;
   }
 
@@ -68,8 +71,10 @@ export function typeormSuite(
     @Module({ imports: imports as Class[], providers })
     class AppModule {}
     const app = await Bunavel.create(AppModule);
+
     apps.push(app);
     await app.init();
+
     return app;
   }
 
@@ -81,7 +86,9 @@ export function typeormSuite(
       while (apps.length) {
         const app = apps.pop()!;
         const ds = app.get(DataSource);
+
         if (ds.isInitialized) await clean(ds);
+
         await app.close();
       }
     });
@@ -89,6 +96,7 @@ export function typeormSuite(
     test('forFeature repositories, autoLoadEntities, data source and manager tokens', async () => {
       const app = await boot([root(), feature], [Users]);
       const svc = app.get(Users);
+
       expect(svc.ds).toBe(app.get(DataSource));
       expect(svc.ds).toBe(app.get(getDataSourceToken()));
       expect(svc.manager).toBe(svc.ds.manager);
@@ -99,12 +107,14 @@ export function typeormSuite(
         'to_users',
       ]);
       const ada = await svc.users.save(svc.users.create({ name: 'ada' }));
+
       await svc.posts.save({ title: 'notes', authorId: ada.id });
       await svc.tags.save({ label: 'math' });
       const found = await svc.users.findOneOrFail({
         where: { id: ada.id },
         relations: { posts: true },
       });
+
       expect(found.posts.map((p) => p.title)).toEqual(['notes']);
       expect(found.source).toBe('hook'); // @BeforeInsert, through the adapted decorator
       expect(found.createdAt).toBeInstanceOf(Date); // inherited from the base class
@@ -118,6 +128,7 @@ export function typeormSuite(
     test('@Transactional: injected repositories and host.tx commit and roll back together', async () => {
       const app = await boot([root(), feature], [Users]);
       const svc = app.get(Users);
+
       await svc.signUp('ada');
       await expect(svc.signUp('bob', true)).rejects.toThrow('declined');
       expect(await svc.names()).toEqual(['ada']);
@@ -127,6 +138,7 @@ export function typeormSuite(
     test('nested savepoints roll back alone', async () => {
       const app = await boot([root(), feature], [Users]);
       const { host, users } = app.get(Users);
+
       await host.withTransaction(async () => {
         await users.save({ name: 'a' });
         await host
@@ -148,6 +160,7 @@ export function typeormSuite(
         svc.signUp('b', true),
         svc.signUp('c'),
       ]);
+
       expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
       expect(await svc.names()).toEqual(['a', 'c']);
     });
@@ -159,6 +172,7 @@ export function typeormSuite(
       async () => {
         const app = await boot([root(), feature], [Users]);
         const svc = app.get(Users);
+
         if (extra.singleConnection) {
           await expect(svc.signUpWithAudit('x')).rejects.toThrow(
             /requiresNew inside a transaction/,
@@ -176,6 +190,7 @@ export function typeormSuite(
       const { host, users } = app.get(Users);
       const fired: string[] = [];
       let late!: Promise<unknown[]>;
+
       await host.withTransaction(async () => {
         await users.save({ name: 'a' });
         await host
@@ -194,6 +209,7 @@ export function typeormSuite(
       });
       expect(fired).toEqual(['outer']);
       const [active, error] = await late;
+
       expect(active).toBe(false);
       expect(error).toBeInstanceOf(TransactionFinishedError);
       expect(host.tx).toBe(host.dataSource.manager);
@@ -205,8 +221,10 @@ export function typeormSuite(
         HealthModule.forRoot({ cacheTtl: 0, details: true, logger: quiet }),
       ]);
       const health = app.get(HealthCheckService);
+
       expect((await health.check([typeormCheck()])).status).toBe('ok');
       const ds = app.get(DataSource);
+
       // autoLoadEntities finds this app's forFeature() entities only: it imports none.
       expect(ds.entityMetadatas).toEqual([]);
       apps.pop();

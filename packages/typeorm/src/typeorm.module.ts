@@ -25,6 +25,7 @@ export class TypeOrmModule {
   static forRoot(options: TypeOrmModuleOptions): DynamicModule {
     const where = `TypeOrmModule.forRoot(${options?.name ?? DEFAULT_DATA_SOURCE})`;
     const { name, ...rest } = validateOptions(options, where);
+
     return TypeOrmModule.root(name, { provide: getOptionsToken(name), useValue: rest });
   }
 
@@ -38,6 +39,7 @@ export class TypeOrmModule {
       { provide: getOptionsToken(name), useFactory: resolve, inject },
       dataSourceFactory,
     );
+
     return { ...module, providers: [...extra, ...(module.providers ?? [])], imports };
   }
 
@@ -79,21 +81,26 @@ function asyncFactory(
   where: string,
 ): { factory: OptionsFactory; inject: Token[]; extra: Provider[] } {
   const forms = [options.useFactory, options.useClass, options.useExisting].filter(Boolean);
+
   if (forms.length !== 1)
     throw new TypeError(`${where}: give exactly one of useFactory, useClass or useExisting`);
+
   if (options.useFactory)
     return {
       factory: options.useFactory as OptionsFactory,
       inject: options.inject ?? [],
       extra: [],
     };
+
   const name = options.name ?? DEFAULT_DATA_SOURCE;
   const create = (f: TypeOrmOptionsFactory) => f.createTypeOrmOptions(name);
+
   if (options.useClass)
     return {
       factory: create as OptionsFactory,
       inject: [options.useClass],
       extra: [options.useClass],
     };
+
   return { factory: create as OptionsFactory, inject: [options.useExisting!], extra: [] };
 }

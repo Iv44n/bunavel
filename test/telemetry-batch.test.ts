@@ -12,17 +12,22 @@ import {
 import { OtlpCollector, waitFor } from './fixtures/otlp-collector';
 
 const collectors: OtlpCollector[] = [];
+
 afterEach(async () => {
   for (const c of collectors.splice(0)) await c.stop();
 });
+
 function collector(): OtlpCollector {
   const c = new OtlpCollector().start();
+
   collectors.push(c);
+
   return c;
 }
 
 function span(name: string, extra: Partial<SpanData> = {}): SpanData {
   const now = Bun.nanoseconds();
+
   return {
     name,
     kind: SpanKind.SERVER,
@@ -58,12 +63,16 @@ describe('batch span processor', () => {
       export: (s: readonly SpanData[]) => (calls.push(s.length), exporter.export(s)),
     };
     const p = new BatchSpanProcessor(wrapped, opts);
+
     for (let i = 0; i < 4; i++) p.onEnd(span(`s${i}`));
+
     await waitFor(() => exporter.spans.length === 4);
     expect(calls).toEqual([4]);
     p.onEnd(span('late'));
     await waitFor(() => exporter.spans.length === 5);
+
     for (let i = 0; i < 30; i++) p.onEnd(span(`burst${i}`));
+
     await p.forceFlush();
     expect(p.stats.dropped).toBeGreaterThan(0);
     expect(p.stats.exported + p.stats.dropped).toBe(35);
@@ -71,12 +80,14 @@ describe('batch span processor', () => {
 
   test('retries 503 and Retry-After, then succeeds; a 400 fails at once', async () => {
     const c = collector();
+
     c.replies.push(503, { status: 429, retryAfter: '0' });
     const exporter = new OtlpTraceExporter(
       { url: `${c.url}/v1/traces`, headers: {}, protocol: 'http/json', timeoutMs: 1000 },
       [],
     );
     const p = new BatchSpanProcessor(exporter, opts);
+
     // Exported on its schedule (a flush makes one attempt, without retries).
     p.onEnd(span('retry me'));
     await waitFor(() => p.stats.exported === 1, 5000);
@@ -85,6 +96,7 @@ describe('batch span processor', () => {
     c.replies.push(400);
     const errors: unknown[] = [];
     const q = new BatchSpanProcessor(exporter, opts, (e) => errors.push(e));
+
     q.onEnd(span('bad'));
     await q.forceFlush();
     expect(q.stats.failed).toBe(1);
@@ -93,6 +105,7 @@ describe('batch span processor', () => {
 
   test('a collector that never answers is given up after the export timeout; shutdown flushes', async () => {
     const hang = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
+
     try {
       const exporter = new OtlpTraceExporter(
         {
@@ -104,8 +117,10 @@ describe('batch span processor', () => {
         [],
       );
       const p = new BatchSpanProcessor(exporter, { ...opts, exportTimeoutMillis: 300 });
+
       p.onEnd(span('stuck'));
       const started = Date.now();
+
       await p.shutdown();
       expect(Date.now() - started).toBeLessThan(2000);
       expect(p.stats.failed).toBe(1);

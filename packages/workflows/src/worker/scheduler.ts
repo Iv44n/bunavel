@@ -25,6 +25,7 @@ export class WorkflowScheduler {
   /** Upsert the schedules declared on `@Workflow` (the highest version's). */
   async syncDeclared(): Promise<void> {
     const now = this.engine.clock.now();
+
     for (const def of this.engine.registry.latest())
       for (const s of def.schedules)
         await this.engine.store.schedules.upsert(
@@ -45,11 +46,13 @@ export class WorkflowScheduler {
   async tick(): Promise<number> {
     const { store, clock, registry, options } = this.engine;
     const now = clock.now();
+
     if (now - this.lastConfirm >= CONFIRM_EVERY) {
       this.lastConfirm = now;
       await store.schedules.confirm(this.declaredIds(), now);
       await store.schedules.removeStale(now - STALE_AFTER, registry.names());
     }
+
     let started = 0;
     const claimed = await store.schedules.claim(
       this.engine.token,
@@ -58,6 +61,7 @@ export class WorkflowScheduler {
       registry.names(),
       20,
     );
+
     for (const r of claimed) {
       try {
         started += await this.process(r, now);
@@ -82,6 +86,7 @@ export class WorkflowScheduler {
           .catch(() => {});
       }
     }
+
     return started;
   }
 
@@ -91,13 +96,18 @@ export class WorkflowScheduler {
     const grace = Math.max(2 * this.pollMs, 5000);
     let { fired, lastAt, bufferedAt, lastInstanceId } = r;
     let started = 0;
+
     const open = async () => {
       if (lastInstanceId === undefined) return false;
+
       const prev = await store.getInstance(lastInstanceId);
+
       return prev !== undefined && !isFinal(prev.status);
     };
+
     const full = () => spec.limit !== undefined && fired >= spec.limit;
     let prevOpen = await open();
+
     if (bufferedAt !== undefined && !prevOpen && !full()) {
       lastInstanceId = (await this.schedules.fire(r, bufferedAt)).id;
       bufferedAt = undefined;
@@ -105,6 +115,7 @@ export class WorkflowScheduler {
       started++;
       prevOpen = true;
     }
+
     const due =
       r.nextAt !== undefined && r.nextAt <= now
         ? dueOccurrences(
@@ -115,18 +126,23 @@ export class WorkflowScheduler {
             spec.missed === 'all' ? 100 : 1,
           )
         : [];
+
     for (const at of due) {
       if (full()) break;
+
       lastAt = at;
+
       if (spec.missed === 'skip' && now - at > grace) {
         events.emit({ type: 'schedule-skipped', scheduleId: r.id, at, reason: 'missed' });
         continue;
       }
+
       if (prevOpen) {
         if (spec.overlap === 'skip') {
           events.emit({ type: 'schedule-skipped', scheduleId: r.id, at, reason: 'overlap' });
           continue;
         }
+
         if (spec.overlap === 'buffer-one') {
           if (bufferedAt !== undefined)
             events.emit({
@@ -135,23 +151,28 @@ export class WorkflowScheduler {
               at: bufferedAt,
               reason: 'buffered',
             });
+
           bufferedAt = at;
           continue;
         }
+
         if (spec.overlap === 'cancel-previous' && lastInstanceId !== undefined)
           await this.engine.cancel(
             lastInstanceId,
             `superseded by the occurrence at ${new Date(at).toISOString()}`,
           );
       }
+
       lastInstanceId = (await this.schedules.fire(r, at)).id;
       fired++;
       started++;
       prevOpen = true;
     }
+
     const nextAt = full()
       ? null
       : (nextOccurrence(spec, Math.max(now, lastAt ?? now), r.createdAt) ?? null);
+
     await store.schedules.save(
       r.id,
       this.engine.token,
@@ -164,7 +185,9 @@ export class WorkflowScheduler {
       },
       now,
     );
+
     if (nextAt !== null) this.engine.notify(nextAt);
+
     return started;
   }
 }

@@ -51,7 +51,9 @@ class Greeter {
 class SetUser implements CanActivate<Context> {
   canActivate(ctx: Context) {
     const locale = ctx.headers.get('x-user-locale');
+
     if (locale) ctx.user = { id: 1, locale } as never;
+
     return true;
   }
 }
@@ -80,13 +82,16 @@ class Pages {
   async later() {
     await Bun.sleep(5);
     await Promise.resolve();
+
     return { text: this.i18n.t('hi'), lang: currentLanguage() };
   }
 
   @Get('/set')
   set() {
     const before = this.i18n.t('hi');
+
     this.i18n.setLanguage('de-AT');
+
     return { before, after: this.i18n.t('hi') };
   }
 
@@ -97,6 +102,7 @@ class Pages {
 }
 
 let app: Application | undefined;
+
 afterEach(async () => {
   await app?.close();
   app = undefined;
@@ -111,11 +117,13 @@ async function make(resolvers: I18nModuleOptions['resolvers']) {
   })
   class Root {}
   app = await Bunavel.create(Root);
+
   return app;
 }
 
 const counted = (r: (ctx: object) => string | undefined) => (ctx: object) => {
   runs.count++;
+
   return r(ctx);
 };
 
@@ -180,6 +188,7 @@ describe('i18n resolvers', () => {
   test('resolved once per request, lazily: never for a route that does not translate', async () => {
     await make([counted((ctx) => (ctx as Ctx).headers.get('x-lang') ?? undefined)]);
     const body = await json('/hi', { 'x-lang': 'fr' });
+
     expect(body).toEqual({ text: 'Bonjour', again: 'Bonjour', lang: 'fr' });
     expect(runs.count).toBe(1);
     await json('/none', { 'x-lang': 'fr' });
@@ -207,12 +216,14 @@ describe('i18n resolvers', () => {
     const results = await Promise.all(
       Array.from({ length: 40 }, (_, i) => json(`/later?lang=${langs[i % 4]}`)),
     );
+
     results.forEach((r, i) => expect(r.lang).toBe(langs[i % 4]!));
   });
 
   test('outside any call: the fallback language', async () => {
     await make([new QueryResolver()]);
     const service = app!.get(I18nService);
+
     expect(service.language).toBe('en');
     expect(service.t('hi')).toBe('Hello');
     expect(() => service.setLanguage('fr')).toThrow(/runInLanguage/);

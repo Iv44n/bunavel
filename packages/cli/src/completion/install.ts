@@ -24,14 +24,21 @@ export async function installCompletion(
   env: Record<string, string | undefined> = process.env,
 ): Promise<InstallResult> {
   const { file, line } = installTarget(shell, env);
+
   if (!file) return { file, line, added: false };
+
   try {
     const current = existsSync(file) ? await readFile(file, 'utf8') : '';
+
     if (current.split(/\r?\n/).some((l) => l.trim() === line)) return { file, line, added: false };
+
     const eol = current.includes('\r\n') ? '\r\n' : '\n';
+
     await mkdir(dirname(file), { recursive: true });
     const gap = current === '' ? '' : current.endsWith('\n') ? eol : eol + eol;
+
     await appendFile(file, `${gap}${INSTALL_MARKER}${eol}${line}${eol}`);
+
     return { file, line, added: true };
   } catch (error) {
     throw new CliError(`Couldn't update ${file}: ${(error as Error).message}`);

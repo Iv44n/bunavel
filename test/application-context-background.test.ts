@@ -29,21 +29,28 @@ import { closeAll, startTcp, until } from './fixtures/microservices-helpers';
 const quiet = { debug() {}, info() {}, log() {}, warn() {}, error() {} };
 const open: StandaloneApplicationContext[] = [];
 const dbs: SQL[] = [];
+
 afterEach(async () => {
   while (open.length) await open.pop()!.close();
+
   while (dbs.length) await dbs.pop()!.close();
+
   await closeAll();
 });
 
 async function context(root: Function): Promise<StandaloneApplicationContext> {
   const ctx = await Bunavel.createApplicationContext(root as never, { logger: quiet });
+
   open.push(ctx);
+
   return ctx;
 }
 
 function memory(): SQL {
   const sql = new SQL(':memory:');
+
   dbs.push(sql);
+
   return sql;
 }
 
@@ -61,15 +68,18 @@ describe('background modules in a standalone context', () => {
     class M {}
     const ctx = await context(M);
     const ticker = ctx.get(Ticker);
+
     await until(() => ticker.count >= 2);
     await ctx.close();
     const after = ticker.count;
+
     await Bun.sleep(40);
     expect(ticker.count).toBe(after);
   });
 
   test('events: close() waits for async listeners still running', async () => {
     let finished = false;
+
     @Injectable()
     class Listener {
       @OnEvent('report.requested', { async: true })
@@ -81,6 +91,7 @@ describe('background modules in a standalone context', () => {
     @Module({ imports: [EventsModule.forRoot()], providers: [Listener] })
     class M {}
     const ctx = await context(M);
+
     ctx.get(EventEmitter).emit('report.requested', {});
     await ctx.close();
     expect(finished).toBe(true);
@@ -88,11 +99,13 @@ describe('background modules in a standalone context', () => {
 
   test('workflows: the worker runs instances in the background and stops on close()', async () => {
     const ran: string[] = [];
+
     @Workflow('ctx-greet')
     class Greet {
       async run(c: WorkflowContext, name: string) {
         return c.step('hello', () => {
           ran.push(name);
+
           return `hello ${name}`;
         });
       }
@@ -104,6 +117,7 @@ describe('background modules in a standalone context', () => {
     class M {}
     const ctx = await context(M);
     const client = ctx.get(WorkflowClient);
+
     expect(await client.startAndWait(Greet, 'ada', {}, { timeout: '5s' })).toBe('hello ada');
     await ctx.close();
     expect(ran).toEqual(['ada']);
@@ -111,6 +125,7 @@ describe('background modules in a standalone context', () => {
 
   test('outbox relay and webhook worker: a dispatched webhook is delivered by the background loops', async () => {
     const fake = new FakeWebhookReceiver();
+
     @Module({
       imports: [
         OutboxModule.forRoot({ sql: memory(), logger: quiet, relay: { pollInterval: '20ms' } }),
@@ -125,11 +140,13 @@ describe('background modules in a standalone context', () => {
     class M {}
     const ctx = await context(M);
     const scope = { tenant: 'acme' };
+
     await ctx.get(WebhookEndpoints).create(scope, {
       url: 'https://hooks.example.com/',
       eventTypes: ['*'],
     });
     const webhooks = ctx.get(Webhooks);
+
     await ctx
       .get(Outbox)
       .transaction((tx) =>
@@ -167,6 +184,7 @@ describe('background modules in a standalone context', () => {
     class M {}
     const ctx = await context(M);
     const users = ctx.get(Caller).users;
+
     expect(users).toBeInstanceOf(ClientProxy);
     expect(await users.send('users.get', 'a')).toEqual({ id: 'a' });
     expect(users.connected).toBe(true);
@@ -176,12 +194,14 @@ describe('background modules in a standalone context', () => {
 
   test('inngest: the module boots in serve mode without a server, and its client is usable', async () => {
     const TOKEN = new InjectionToken<string>('T');
+
     @Module({
       imports: [InngestModule.forRoot({ id: 'ctx-app', isDev: true })],
       providers: [{ provide: TOKEN, useValue: 'ok' }],
     })
     class M {}
     const ctx = await context(M);
+
     expect(ctx.get(Inngest)).toBeInstanceOf(Inngest);
     expect(ctx.get(TOKEN)).toBe('ok');
     await ctx.close();
@@ -191,6 +211,7 @@ describe('background modules in a standalone context', () => {
     'queue: workers process jobs while open; close() lets the active job finish',
     async () => {
       const done: string[] = [];
+
       @Processor('ctx-jobs')
       class Jobs {
         async process(job: Job) {
@@ -210,6 +231,7 @@ describe('background modules in a standalone context', () => {
       })
       class M {}
       const ctx = await context(M);
+
       await ctx.get(queueToken('ctx-jobs')).add('first', {});
       await until(() => done.length === 1, 5000);
       await ctx.get(queueToken('ctx-jobs')).add('second', {});

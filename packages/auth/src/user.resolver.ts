@@ -31,26 +31,35 @@ export function lookupUser(
   authenticator: Authenticator,
 ): Awaitable<User | undefined> {
   if (ctx.user !== undefined) return ctx.user;
+
   // Share the in-flight lookup (and a settled "anonymous"): concurrent gate checks
   // must not see "anonymous" while the first one is still authenticating.
   const known = lookups.get(ctx);
+
   if (known !== undefined) return known === ANONYMOUS ? undefined : known;
+
   const result: unknown = authenticator.authenticate(ctx);
+
   if (!isThenable(result)) return settle(ctx, result);
+
   // Any thenable (Prisma/Drizzle/Knex queries...), not just native promises: it must be awaited, not taken as the user.
   const lookup = Promise.resolve(result).then((value) => settle(ctx, value));
+
   lookups.set(ctx, lookup);
   // A failed lookup is not remembered as "anonymous": the error propagates and a retry can succeed.
   lookup.catch(() => lookups.delete(ctx));
+
   return lookup;
 }
 
 function settle(ctx: RequestContext, value: unknown): User | undefined {
   const user = asUser(value);
+
   if (user !== undefined) {
     ctx.user = user;
     lookups.delete(ctx);
   } else lookups.set(ctx, ANONYMOUS);
+
   return user;
 }
 

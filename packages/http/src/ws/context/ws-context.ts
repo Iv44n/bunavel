@@ -54,6 +54,7 @@ export class WsContext<T = unknown> {
    */
   static create(ctx: unknown): WsContext {
     if (ctx instanceof WsContext) return ctx;
+
     throw new TypeError('WsContext.create(): not a WebSocket message context');
   }
 
@@ -117,6 +118,7 @@ export class WsContext<T = unknown> {
   /** Whether the message's call was aborted (see `signal`), without building the signal. */
   get aborted(): boolean {
     const call = this._call;
+
     return call ? abortFor(this, call).aborted : this.client._closed;
   }
 
@@ -126,6 +128,7 @@ export class WsContext<T = unknown> {
    */
   throwIfAborted(): void {
     const call = this._call;
+
     if (call) abortFor(this, call).throwIfAborted();
     else if (this.client._closed) throw this.client._closeReason;
   }
@@ -138,8 +141,10 @@ export class WsContext<T = unknown> {
    */
   _checkpoint(client: boolean): void {
     const call = this._call;
+
     if (call) {
       const own = abortFor(this, call);
+
       if (own.aborted && (client || own.reason !== this.client._closeReason)) throw own.reason;
     } else if (client && this.client._closed) throw this.client._closeReason;
   }
@@ -152,10 +157,13 @@ export class WsContext<T = unknown> {
   /** @internal */
   _callAbort(): CallAbort {
     let call = this._call;
+
     if (call) return call;
+
     call = this._call = new CallAbort(this.client.signal);
     // Work an abort leaves running keeps the connection's scope open past its close.
     call.onHold = () => this.client._hold(this);
+
     return call;
   }
 }

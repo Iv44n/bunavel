@@ -1,7 +1,9 @@
 export function stepId(arg: unknown): string {
   if (typeof arg === 'string') return arg;
+
   if (typeof arg === 'object' && arg !== null && typeof (arg as { id?: unknown }).id === 'string')
     return (arg as { id: string }).id;
+
   return String(arg);
 }
 
@@ -9,6 +11,7 @@ export function stepId(arg: unknown): string {
 export function fetchStepId(input: unknown): string | undefined {
   try {
     const url = input instanceof Request ? input.url : String(input);
+
     return `step.fetch: ${new URL(url).hostname}`;
   } catch {
     return undefined;
@@ -23,17 +26,24 @@ export function fetchStepId(input: unknown): string | undefined {
 export function stepIndexer(): (base: string) => string {
   const taken = new Set<string>();
   const nextIndex = new Map<string, number>();
+
   return (base) => {
     if (!taken.has(base) && !nextIndex.has(base)) {
       taken.add(base);
       nextIndex.set(base, 1);
+
       return base;
     }
+
     let i = nextIndex.get(base) ?? 1;
+
     while (taken.has(`${base}:${i}`)) i++;
+
     nextIndex.set(base, i + 1);
     const id = `${base}:${i}`;
+
     taken.add(id);
+
     return id;
   };
 }

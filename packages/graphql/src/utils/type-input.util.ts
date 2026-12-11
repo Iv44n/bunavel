@@ -20,7 +20,9 @@ export const isThunk = (value: unknown): value is () => TypeRef =>
  */
 export function isTypeInput(value: unknown): value is TypeInput {
   if (typeof value === 'function' || Array.isArray(value)) return true;
+
   if (typeof value !== 'object' || value === null) return false;
+
   return isType(value) || enumRegistry.has(value) || isUnionRef(value);
 }
 

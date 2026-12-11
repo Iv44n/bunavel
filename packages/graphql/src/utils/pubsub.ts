@@ -26,25 +26,32 @@ export class PubSub<Events extends Record<string, unknown> = Record<string, unkn
 
   constructor(options: PubSubOptions = {}) {
     const size = options.bufferSize ?? 1000;
+
     if (!(Number.isInteger(size) && size > 0))
       throw new TypeError(`PubSub: bufferSize must be a positive integer, got ${size}`);
+
     this.bufferSize = size;
   }
 
   /** Delivers `payload` to every current subscriber of `trigger`; returns how many there were. */
   publish<K extends keyof Events>(trigger: K, payload: Events[K]): number {
     const set = this.subscribers.get(trigger);
+
     if (!set) return 0;
+
     for (const sub of set) {
       if (sub.wake) {
         const wake = sub.wake;
+
         sub.wake = undefined;
         wake({ done: false, value: payload });
       } else {
         sub.queue.push(payload);
+
         if (sub.queue.length > this.bufferSize) sub.queue.shift();
       }
     }
+
     return set.size;
   }
 
@@ -60,31 +67,44 @@ export class PubSub<Events extends Record<string, unknown> = Record<string, unkn
   subscribe<K extends keyof Events>(triggers: K | readonly K[]): AsyncIterableIterator<Events[K]> {
     const list = (Array.isArray(triggers) ? triggers : [triggers]) as K[];
     const sub: Subscriber = { queue: [], wake: undefined, done: false };
+
     for (const t of list) {
       let set = this.subscribers.get(t);
+
       if (!set) this.subscribers.set(t, (set = new Set()));
+
       set.add(sub);
     }
+
     const end = (): IteratorResult<Events[K]> => {
       if (!sub.done) {
         sub.done = true;
         sub.queue.length = 0;
+
         for (const t of list) {
           const set = this.subscribers.get(t);
+
           set?.delete(sub);
+
           if (set?.size === 0) this.subscribers.delete(t);
         }
+
         const wake = sub.wake;
+
         sub.wake = undefined;
         wake?.({ done: true, value: undefined });
       }
+
       return { done: true, value: undefined };
     };
+
     return {
       next: () => {
         if (sub.done) return Promise.resolve({ done: true, value: undefined });
+
         if (sub.queue.length > 0)
           return Promise.resolve({ done: false, value: sub.queue.shift() as Events[K] });
+
         return new Promise((resolve) => {
           sub.wake = resolve as (result: IteratorResult<unknown>) => void;
         });
@@ -92,6 +112,7 @@ export class PubSub<Events extends Record<string, unknown> = Record<string, unkn
       return: () => Promise.resolve(end()),
       throw: (error?: unknown) => {
         end();
+
         return Promise.reject(error);
       },
       [Symbol.asyncIterator]() {

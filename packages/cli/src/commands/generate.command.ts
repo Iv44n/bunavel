@@ -108,29 +108,36 @@ export const generateCommand: Command = {
   ],
   async run({ positionals, values, cwd }) {
     const [schematicName, rawName] = positionals;
+
     if (!schematicName) {
       log.info(formatCommandHelp(generateCommand));
+
       return 1;
     }
+
     const schematic = findSchematic(schematicName);
+
     if (!schematic) {
       throw new UsageError(
         `Unknown schematic "${schematicName}".${didYouMean(schematicName, schematicWords())}`,
         'Run "bunavel generate --help" for the list of schematics.',
       );
     }
+
     if (!rawName) {
       throw new UsageError(
         `Missing name: bunavel generate ${schematic.name} <name>`,
         usageHint(generateCommand),
       );
     }
+
     if (positionals.length > 2)
       throw new UsageError(`Unexpected argument "${positionals[2]}".`, usageHint(generateCommand));
 
     const name = rawName;
     const configFile = values.config as string | undefined;
     const dryRun = Boolean(values['dry-run']);
+
     /** Everything from reading the config to writing, so it can run under the lock. */
     const generate = async (loaded: LoadedConfig): Promise<string[]> => {
       const names = parseName(name);
@@ -143,23 +150,29 @@ export const generateCommand: Command = {
         values.prefix ??
         loaded.config.libraryScope ??
         DEFAULT_LIBRARY_SCOPE) as string;
+
       if (!scope.startsWith('@')) scope = `@${scope}`;
+
       if (!/^@[a-z0-9][a-z0-9._-]*$/.test(scope))
         throw new CliError(`--scope must look like @app (got "${scope}").`);
 
       let sourceRoot = loaded.root;
       let dir = loaded.root;
+
       if (!schematic.workspace) {
         if (names.dirs.length && schematic.folder === false && values.path) {
           throw new CliError('Give the folder either in the name or with --path, not both.');
         }
+
         sourceRoot = resolveProject(loaded, values.project as string | undefined).sourceRoot;
         const base = join(
           sourceRoot,
           (values.path as string | undefined) ?? schematic.defaultPath ?? '',
         );
+
         if (relative(loaded.root, base).startsWith('..'))
           throw new CliError('--path must stay inside the workspace.');
+
         dir = join(base, ...names.dirs, flat || schematic.folder === false ? '' : names.kebab);
       }
 
@@ -176,9 +189,11 @@ export const generateCommand: Command = {
       };
       const result = await schematic.run(ctx);
       const notes: string[] = [];
+
       if (result.register?.length && !values['skip-import']) {
         notes.push(...(await registerAll(tree, result.register, sourceRoot)));
       }
+
       if (dryRun) {
         tree.report({ diffs: true });
         log.info(c.yellow('\nDry run: nothing was written.'));
@@ -186,8 +201,10 @@ export const generateCommand: Command = {
         await tree.commit();
         tree.report();
       }
+
       return [...notes, ...(result.notes ?? []).map((n) => c.dim(n))];
     };
+
     const first = await loadConfig(cwd, configFile);
     // Read, edit and write under a per-workspace lock, re-reading the config inside it:
     // concurrent runs would otherwise each edit a copy of the module (or the config, for
@@ -197,10 +214,14 @@ export const generateCommand: Command = {
       : await withLock(first.root, async () => {
           // A run killed while writing left a journal: undo it before anything else.
           const recovered = await recoverInterrupted(stateFile(first.root, 'journal'), first.root);
+
           if (recovered) log.warn(recovered);
+
           return generate(await loadConfig(cwd, configFile, { quiet: true }));
         });
+
     printNotes(notes);
+
     return 0;
   },
 };

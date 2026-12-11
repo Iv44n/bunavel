@@ -28,14 +28,17 @@ export abstract class ConfigurableApplication extends ApplicationContext {
 
   useGlobalGuards(...guards: Enhancer<CanActivate>[]): this {
     this.config.globalGuards.push(...guards);
+
     return this;
   }
   useGlobalInterceptors(...interceptors: Enhancer<Interceptor>[]): this {
     this.config.globalInterceptors.push(...interceptors);
+
     return this;
   }
   useGlobalFilters(...filters: Enhancer<ExceptionFilter>[]): this {
     this.config.globalFilters.push(...filters);
+
     return this;
   }
 
@@ -47,6 +50,7 @@ export abstract class ConfigurableApplication extends ApplicationContext {
   cancelOnDisconnect(enabled = true): this {
     this.beforeCompile('cancelOnDisconnect()');
     this.config.cancelOnDisconnect = enabled;
+
     return this;
   }
 
@@ -62,6 +66,7 @@ export abstract class ConfigurableApplication extends ApplicationContext {
   mapErrors(...mappers: ErrorMapper[]): this {
     this.beforeCompile('mapErrors()');
     this.config.errorMappers.push(...checkMappers(mappers));
+
     return this;
   }
 
@@ -69,6 +74,7 @@ export abstract class ConfigurableApplication extends ApplicationContext {
   disableDefaultErrorMappings(): this {
     this.beforeCompile('disableDefaultErrorMappings()');
     this.config.defaultErrorMappings = false;
+
     return this;
   }
 
@@ -87,6 +93,7 @@ export abstract class ConfigurableApplication extends ApplicationContext {
     this.beforeCompile('enableVersioning()');
     checkVersioningOptions(options);
     this.config.versioning = options;
+
     return this;
   }
 
@@ -100,6 +107,7 @@ export abstract class ConfigurableApplication extends ApplicationContext {
   setGlobalPrefix(prefix: string, options?: GlobalPrefixOptions): this {
     this.beforeCompile('setGlobalPrefix()');
     this.config.globalPrefix = toGlobalPrefix(prefix, options);
+
     return this;
   }
 }

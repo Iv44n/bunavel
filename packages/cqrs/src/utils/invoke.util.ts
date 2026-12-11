@@ -12,9 +12,13 @@ export async function invoke<R>(
   call: (instance: object) => R | Promise<R>,
 ): Promise<R> {
   const binding = entry.binding;
+
   if (!binding.scoped) return call(binding.instance);
+
   if (scope) return call(binding.get(scope));
+
   const own = new RequestScope();
+
   try {
     return await call(binding.get(own));
   } finally {

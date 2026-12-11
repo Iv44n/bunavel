@@ -20,6 +20,7 @@ import {
 } from 'bunavel';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -28,7 +29,9 @@ async function boot(controllers: Class[]) {
   @Module({ controllers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
+
   return app;
 }
 
@@ -47,6 +50,7 @@ test('an @Sse() stream outlives the deadline of the next() that started it', asy
     @Sse('/ticks')
     ticks(ctx: Ctx<'/ticks'>) {
       const signal = ctx.signal; // read in the handler: the signal of the next() that ran it
+
       return (async function* () {
         for (let i = 1; i <= TICKS && !signal.aborted; i++) {
           yield `tick ${i}`;
@@ -57,8 +61,10 @@ test('an @Sse() stream outlives the deadline of the next() that started it', asy
   }
   const app = await boot([Ticks]);
   const res = await app.handle('/sse/ticks');
+
   expect(res.status).toBe(200);
   const text = await res.text();
+
   expect(text.match(/data: tick \d/g)).toHaveLength(TICKS);
 });
 
@@ -72,15 +78,18 @@ test('a streamed Response body outlives it too', async () => {
       const stream = new ReadableStream<string>({
         async pull(controller) {
           if (++i > TICKS || ctx.signal.aborted) return controller.close();
+
           await Bun.sleep(15);
           controller.enqueue(`tick ${i}\n`);
         },
       });
+
       return new Response(stream);
     }
   }
   const app = await boot([Body]);
   const res = await app.handle('/body');
+
   expect(res.status).toBe(200);
   expect((await res.text()).trim().split('\n')).toHaveLength(TICKS);
 });

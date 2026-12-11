@@ -22,8 +22,10 @@ import { resolveQueueOptions } from './queue/resolve-queue-options';
 export class MailModule {
   static forRoot(options: MailModuleOptions): DynamicModule {
     const { queue, ...mailer } = options ?? ({} as MailModuleOptions);
+
     // Validated now, so a bad option fails where forRoot() is called.
     resolveMailerOptions(mailer, 'MailModule.forRoot()');
+
     return MailModule.root(
       { provide: MAIL_OPTIONS, useValue: mailer },
       queue === undefined ? undefined : resolveQueueOptions(queue),
@@ -33,6 +35,7 @@ export class MailModule {
   static forRootAsync(options: MailModuleAsyncOptions): DynamicModule {
     if (typeof options?.useFactory !== 'function')
       throw new TypeError('MailModule.forRootAsync(): useFactory is required');
+
     const module = MailModule.root(
       {
         provide: MAIL_OPTIONS,
@@ -41,6 +44,7 @@ export class MailModule {
       },
       options.queue === undefined ? undefined : resolveQueueOptions(options.queue),
     );
+
     return { ...module, imports: [...(options.imports ?? []), ...(module.imports ?? [])] };
   }
 
@@ -55,12 +59,15 @@ export class MailModule {
     queue: ResolvedMailQueue | undefined,
   ): DynamicModule {
     const imports: ModuleImport[] = [];
+
     if (queue) {
       const loading = mailQueueModule(queue);
+
       // Awaited when the app scans its modules; until then, don't report it as unhandled.
       loading.catch(() => {});
       imports.push(loading);
     }
+
     return {
       module: MailModule,
       global: true,

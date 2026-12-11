@@ -83,15 +83,21 @@ export class GraphQLEngine {
   /** Parses, validates and picks the operation; request errors come back without running anything. */
   plan(params: GraphQLParams): Planned {
     const prepared = this.documents.prepare(params.query);
+
     if (!prepared.ok) return prepared;
+
     const operation = getOperationAST(prepared.document, params.operationName);
+
     if (!operation) {
       const message = params.operationName
         ? `Unknown operation named '${params.operationName}'`
         : 'Must provide operation name if query contains multiple operations';
+
       return { ok: false, errors: [new GraphQLError(message)] };
     }
+
     const document = prepared.document;
+
     // graphql 17 takes the signal (resolvers read it as info.getAbortSignal()); 16 ignores it.
     const args = (context: GraphQLContext, signal: AbortSignal): ExecutionArgs => {
       const execArgs: ExecutionArgs & { abortSignal?: AbortSignal } = {
@@ -102,8 +108,10 @@ export class GraphQLEngine {
         operationName: params.operationName ?? undefined,
         abortSignal: signal,
       };
+
       return execArgs;
     };
+
     return {
       ok: true,
       operation,
@@ -127,15 +135,21 @@ export class GraphQLEngine {
             const context = await this.context(http, runOptions.connectionParams);
             const signal = runOptions.signal ?? http.req.signal;
             const execArgs = args(context, signal);
+
             if (operation.operation === 'subscription') {
               const out = await subscribe(execArgs);
+
               if (Symbol.asyncIterator in out) return { kind: 'stream', stream: out, context };
+
               return { kind: 'result', result: out, context };
             }
+
             const result = await execute(execArgs);
+
             // graphql 17 rejects once the signal aborts; 16 ignores it and runs to the end
             // (resolvers stop at bunavel's checkpoints). Either way nobody reads the result.
             signal.throwIfAborted();
+
             return { kind: 'result', result, context };
           },
           (out) => ({ failed: out.kind === 'result' && (out.result.errors?.length ?? 0) > 0 }),
@@ -146,6 +160,7 @@ export class GraphQLEngine {
   /** The result as sent: errors mapped (HttpException → extensions.code) and masked. */
   format(result: ExecutionResult, http: Context): FormattedExecutionResult {
     const out: FormattedExecutionResult = {};
+
     if (result.errors?.length) {
       const options = {
         mask: this.options.maskErrors !== false,
@@ -154,20 +169,26 @@ export class GraphQLEngine {
         report: (error: unknown) => this.globals.onUnhandled(error, http),
       };
       const custom = this.options.formatError;
+
       (out as { errors: unknown }).errors = result.errors.map((e) =>
         custom ? custom(formatError(e, options), e) : formatError(e, options),
       );
     }
+
     if (result.data !== undefined) (out as { data: unknown }).data = result.data;
+
     if (result.extensions !== undefined)
       (out as { extensions: unknown }).extensions = result.extensions;
+
     return out;
   }
 
   /** An error raised outside execution (the `context` option, a stream) as a GraphQL error. */
   toGraphQLError(error: unknown): GraphQLError {
     if (error instanceof GraphQLError) return error;
+
     const message = error instanceof Error ? error.message : String(error);
+
     return new GraphQLError(message, {
       originalError: error instanceof Error ? error : new Error(message),
     });
@@ -186,6 +207,7 @@ export class GraphQLEngine {
   /** Gives `http` a RequestScope when something request-scoped may be resolved. */
   enterScope(http: Context): RequestScope | undefined {
     if (!this.scoped || http._scope) return undefined;
+
     return (http._scope = new RequestScope(http));
   }
 }

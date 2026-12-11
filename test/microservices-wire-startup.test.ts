@@ -29,12 +29,14 @@ afterEach(closeOpened);
 describe('the wire options as an app starts', () => {
   test("a codec the transport can't carry is refused before the app is built", async () => {
     hooks.init = 0;
+
     for (const transport of ['REDIS'] as const)
       await expect(
         server({ transport, wire: 'native', codec: binaryCodec } as never),
       ).rejects.toThrow(
         `${transport}: the codec "test-bytes" is binary, and ${transport} carries text`,
       );
+
     expect(hooks.init).toBe(0);
   });
 
@@ -47,15 +49,18 @@ describe('the wire options as an app starts', () => {
       MQTT: binaryCodec,
       KAFKA: binaryCodec,
     };
+
     for (const [transport, c] of Object.entries(codecs)) {
       const options = { transport, wire: 'native', codec: c, options: {} };
       const app = await server(options as MicroserviceOptions);
+
       expect((app.transport as unknown as { wire: unknown }).wire).toEqual({
         wire: 'native',
         codec: c,
       });
       const proxy = client(options as ClientOptions);
       const built = (proxy as unknown as { transport: { wire: unknown } }).transport;
+
       expect(built.wire).toEqual({ wire: 'native', codec: c });
     }
   });
@@ -86,6 +91,7 @@ describe('the wire options as an app starts', () => {
       () => undefined,
       (e: unknown) => e,
     );
+
     expect(error).toBeInstanceOf(WireOptionsError);
     expect((error as Error).message).toBe(
       `ClientsModule: client "MATH": TCP: a codec needs wire: 'native'; wire 'nest' is the JSON format of @nestjs/microservices`,
@@ -105,12 +111,14 @@ describe('the wire options as an app starts', () => {
       () => undefined,
       (e: unknown) => e,
     );
+
     expect(error).not.toBeInstanceOf(WireOptionsError);
     expect((error as Error).message).toBe('Unknown client transport: FOO');
   });
 
   test('a hybrid app refuses the options when the microservice is connected', async () => {
     const app = await Bunavel.create(EchoModule);
+
     opened.push(app);
     expect(() =>
       app.connectMicroservice({ transport: Transport.TCP, wire: 'nest', codec }),

@@ -47,9 +47,12 @@ export class EventBus {
    */
   publish<E extends IEvent>(event: E, options?: ExecuteOptions): Promise<void> {
     this[BEFORE_DISPATCH]?.();
+
     if (Array.isArray(event))
       throw new TypeError('EventBus.publish() takes one event: use publishAll() for an array');
+
     const type = messageClassOf(event, 'event');
+
     // Sagas and handlers react to the event outside the call (a request, a message) that
     // publishes it, awaited or not (their errors never reach the publisher): its abort
     // doesn't refuse their commands. A handler's transaction that joins one still open around
@@ -63,8 +66,11 @@ export class EventBus {
     options: ExecuteOptions | undefined,
   ): Promise<void> {
     for (const saga of this.sagas) saga.push(event);
+
     const list = this.handlers.get(type);
+
     if (!list) return RESOLVED;
+
     const runs = list.map((entry) =>
       observe(
         this.instrumentation,
@@ -87,6 +93,7 @@ export class EventBus {
         }),
       ),
     );
+
     return this.track(Promise.all(runs).then(() => undefined));
   }
 
@@ -94,11 +101,15 @@ export class EventBus {
   publishAll<E extends IEvent>(events: readonly E[], options?: ExecuteOptions): Promise<void> {
     if (!Array.isArray(events))
       throw new TypeError('EventBus.publishAll() takes an array of events');
+
     for (const event of events) {
       if (Array.isArray(event)) throw new TypeError('EventBus.publishAll() takes a flat array');
+
       messageClassOf(event, 'event');
     }
+
     const runs = events.map((event) => this.publish(event, options));
+
     return Promise.all(runs).then(() => undefined);
   }
 
@@ -114,7 +125,9 @@ export class EventBus {
   private async settle(include: (saga: SagaRunner) => boolean): Promise<void> {
     for (;;) {
       const busy = this.sagas.filter((s) => s.backlog > 0 && include(s));
+
       if (this.pending.size === 0 && busy.length === 0) return;
+
       await Promise.allSettled([...this.pending, ...busy.map((s) => s.whenIdle())]);
     }
   }
@@ -122,6 +135,7 @@ export class EventBus {
   /** @internal Adds an event handler (the explorer calls this). */
   addHandler(type: Function, entry: HandlerEntry): void {
     const list = this.handlers.get(type);
+
     if (list) list.push(entry);
     else this.handlers.set(type, [entry]);
   }
@@ -157,7 +171,9 @@ export class EventBus {
       },
       this.options.sagaQueueWarnAt,
     );
+
     this.sagas = [...this.sagas, runner];
+
     try {
       runner.start();
     } catch (error) {
@@ -174,7 +190,9 @@ export class EventBus {
   async beforeApplicationShutdown(): Promise<void> {
     const waited = new Set(this.sagas.filter((s) => s.everRead));
     const include = (s: SagaRunner) => waited.has(s);
+
     if (this.pending.size === 0 && this.sagas.every((s) => s.backlog === 0 || !include(s))) return;
+
     const timeout = this.options.shutdownTimeout;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<'timeout'>((resolve) => {
@@ -182,13 +200,16 @@ export class EventBus {
       if (timeout <= 2 ** 31 - 1) timer = setTimeout(() => resolve('timeout'), timeout);
     });
     const result = await Promise.race([this.settle(include).then(() => 'done' as const), timedOut]);
+
     clearTimeout(timer);
+
     if (result === 'timeout') {
       const stuck = this.sagas.filter((s) => s.backlog > 0 && include(s));
       const queued = stuck.reduce((n, s) => n + s.backlog, 0);
       const which = stuck
         .map((s) => `${s.label}: ${s.backlog}${s.reading ? '' : ", isn't reading"}`)
         .join('; ');
+
       this.unhandled.logger.error(
         `shutdown timed out after ${timeout}ms with ${this.pending.size} event handler(s) or ` +
           `saga command(s) still running and ${queued} saga event(s) not taken (dropped)` +
@@ -201,14 +222,18 @@ export class EventBus {
   /** Stops every saga: their streams end and later events no longer reach them. */
   onApplicationShutdown(): void {
     const sagas = this.sagas;
+
     this.sagas = [];
+
     for (const saga of sagas) saga.stop();
   }
 
   private track<T>(run: Promise<T>): Promise<T> {
     this.pending.add(run);
     const done = () => this.pending.delete(run);
+
     run.then(done, done);
+
     return run;
   }
 }

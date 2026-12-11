@@ -53,6 +53,7 @@ export class PublisherRouter {
   private async build(resolve: <T>(token: Token<T>) => T | undefined): Promise<void> {
     for (const [name, input] of Object.entries(this.inputs)) {
       let publisher: OutboxPublisher;
+
       if (typeof input === 'function') publisher = { publish: input };
       else if (isPublisherFactory(input)) {
         try {
@@ -64,6 +65,7 @@ export class PublisherRouter {
           );
         }
       } else publisher = input;
+
       this.publishers.set(name, publisher);
     }
   }
@@ -71,6 +73,7 @@ export class PublisherRouter {
   /** The publisher name and instance for a message; throws OutboxNoHandlerError if none. */
   pick(message: OutboxMessage): { name: string; publisher: OutboxPublisher } {
     const name = this.route ? this.route(message) : this.defaultRoute(message);
+
     if (name === undefined)
       throw new OutboxNoHandlerError(
         message.topic,
@@ -78,18 +81,23 @@ export class PublisherRouter {
           ? 'route() returned no publisher'
           : 'no @OnOutboxMessage handler in this process, and no single publisher to fall back to (set route)',
       );
+
     const publisher = this.publishers.get(name);
+
     if (!publisher)
       throw new OutboxNoHandlerError(
         message.topic,
         `route() chose "${name}", which isn't a publisher`,
       );
+
     return { name, publisher };
   }
 
   private defaultRoute(message: OutboxMessage): string | undefined {
     if (this.explorer.has(message.topic)) return LOCAL_PUBLISHER;
+
     const names = Object.keys(this.inputs);
+
     return names.length === 1 ? names[0] : undefined;
   }
 }

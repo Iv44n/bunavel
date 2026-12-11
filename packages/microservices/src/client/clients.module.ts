@@ -21,8 +21,11 @@ const tokens = new Map<string, InjectionToken<ClientProxy>>();
 /** The token of a client registered under a string name. */
 export function clientToken(name: string | InjectionToken<ClientProxy>): Token<ClientProxy> {
   if (typeof name !== 'string') return name;
+
   let token = tokens.get(name);
+
   if (!token) tokens.set(name, (token = new InjectionToken<ClientProxy>(`ClientProxy(${name})`)));
+
   return token;
 }
 
@@ -93,24 +96,30 @@ export class ClientsModule {
     const seen = new Set<Token>();
     const providers: Provider[] = [ClientsResolver];
     const imports = clients.flatMap((c) => c.imports ?? []);
+
     for (const entry of clients) {
       const token = clientToken(entry.name);
+
       if (seen.has(token))
         throw new Error(`ClientsModule: client "${String(entry.name)}" registered twice`);
+
       seen.add(token);
       const factory = entry.useFactory as (
         ...deps: unknown[]
       ) => ClientOptions | Promise<ClientOptions>;
+
       providers.push({
         provide: token,
         inject: [ClientsResolver, ...(entry.inject ?? [])],
         useFactory: async (resolver: ClientsResolver, ...deps: unknown[]) => {
           const clientOptions = await factory(...deps);
+
           try {
             return createClient(clientOptions, resolver.resolve);
           } catch (error) {
             // Name the client whose wire options were refused; other errors pass as they are.
             if (!(error instanceof WireOptionsError)) throw error;
+
             throw new WireOptionsError(
               `ClientsModule: client "${String(entry.name)}": ${error.message}`,
               { cause: error },
@@ -119,6 +128,7 @@ export class ClientsModule {
         },
       } as Provider);
     }
+
     return {
       module: ClientsModule,
       global: options.isGlobal === true,

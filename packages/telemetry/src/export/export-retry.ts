@@ -17,16 +17,26 @@ export async function withRetry(
 ): Promise<ExportResult> {
   let delay = RETRY.initialMs;
   let last: ExportResult = { ok: false, retryable: false, error: new Error('export timed out') };
+
   for (let i = 0; i < attempts; i++) {
     const left = (deadline - Bun.nanoseconds()) / 1e6;
+
     if (left <= 0 || stop?.aborted) break;
+
     const timeout = AbortSignal.timeout(Math.max(1, left));
+
     last = await attempt(stop ? AbortSignal.any([timeout, stop]) : timeout);
+
     if (last.ok || !last.retryable || i + 1 >= attempts) return last;
+
     const wait = last.retryAfterMs ?? Math.random() * delay;
+
     delay = Math.min(delay * 2, RETRY.maxMs);
+
     if ((deadline - Bun.nanoseconds()) / 1e6 <= wait || stop?.aborted) break;
+
     await sleep(wait);
   }
+
   return last;
 }

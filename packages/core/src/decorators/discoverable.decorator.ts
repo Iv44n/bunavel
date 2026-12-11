@@ -11,18 +11,22 @@ import type {
  */
 function ownMethods(meta: DecoratorMetadataObject, key: symbol): Map<string | symbol, unknown> {
   const all = (Object.hasOwn(meta, DECORATED_METHODS) ? meta[DECORATED_METHODS] : undefined) as
-    | Map<symbol, Map<string | symbol, unknown>>
-    | undefined;
+    Map<symbol, Map<string | symbol, unknown>> | undefined;
   const own = all ?? new Map<symbol, Map<string | symbol, unknown>>();
+
   if (!all) {
     const inherited = meta[DECORATED_METHODS] as
-      | Map<symbol, Map<string | symbol, unknown>>
-      | undefined;
+      Map<symbol, Map<string | symbol, unknown>> | undefined;
+
     if (inherited) for (const [k, v] of inherited) own.set(k, new Map(v));
+
     meta[DECORATED_METHODS] = own;
   }
+
   let methods = own.get(key);
+
   if (!methods) own.set(key, (methods = new Map()));
+
   return methods;
 }
 
@@ -32,8 +36,10 @@ export function decoratedMethods(
   key: symbol | string,
 ): ReadonlyMap<string | symbol, unknown> | undefined {
   if (typeof key !== 'symbol') return undefined;
+
   const meta = target?.[Symbol.metadata];
   const all = meta?.[DECORATED_METHODS] as Map<symbol, Map<string | symbol, unknown>> | undefined;
+
   return all?.get(key);
 }
 
@@ -47,21 +53,27 @@ export function createDiscoverableDecorator<T>(
   description = 'discoverable',
 ): DiscoverableDecorator<T> {
   const key = Symbol(description);
+
   const decorator = (...args: [value?: T]): DiscoverableDecoratorFn => {
     const value = args[0];
+
     return (_target, ctx) => {
       if (ctx.kind === 'class') {
         ctx.metadata[key] = value;
+
         return;
       }
+
       // Discovery calls methods by name on an instance, so these would never be found.
       if (ctx.static || ctx.private)
         throw new TypeError(
           `${description} can't be used on ${ctx.static ? 'static' : 'private'} method ${String(ctx.name)}: ` +
             'discovery finds public instance methods',
         );
+
       ownMethods(ctx.metadata, key).set(ctx.name, value);
     };
   };
+
   return Object.assign(decorator, { KEY: key }) as DiscoverableDecorator<T>;
 }

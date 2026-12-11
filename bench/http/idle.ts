@@ -9,17 +9,22 @@ const CPU_MAX = Number(process.env.CPU_MAX ?? 100);
 export async function waitIdle(label: string) {
   const start = Date.now();
   let told = false;
+
   while (loadavg()[0]! > LOAD_MAX && Date.now() - start < IDLE_WAIT_MS) {
     if (!told)
       console.log(`  (load ${loadavg()[0]!.toFixed(2)} > ${LOAD_MAX}, waiting before ${label})`);
+
     told = true;
     await Bun.sleep(5000);
   }
+
   if (loadavg()[0]! > LOAD_MAX) console.log(`  (load still ${loadavg()[0]!.toFixed(2)}, going on)`);
+
   await quiet(label);
 }
 
 let psWarned = false;
+
 /**
  * CPU % of every process right now (ps's short decaying average), the bench's own included;
  * 0 (unknown, so nothing waits) when `ps` fails, with one warning.
@@ -30,11 +35,15 @@ async function cpuNow() {
     .env({ ...process.env, LC_ALL: 'C' })
     .quiet()
     .nothrow();
+
   if (ps.exitCode !== 0) {
     if (!psWarned) console.warn(`  (ps failed (exit ${ps.exitCode}); not waiting for a quiet CPU)`);
+
     psWarned = true;
+
     return 0;
   }
+
   return ps
     .text()
     .split('\n')
@@ -49,6 +58,7 @@ async function cpuNow() {
 export async function quiet(label: string) {
   const start = Date.now();
   let told = false;
+
   for (
     let cpu = await cpuNow();
     cpu > CPU_MAX && Date.now() - start < IDLE_WAIT_MS;
@@ -56,9 +66,11 @@ export async function quiet(label: string) {
   ) {
     if (!told)
       console.log(`  (CPU in use ${cpu.toFixed(0)}% > ${CPU_MAX}%, waiting before ${label})`);
+
     told = true;
     await Bun.sleep(3000);
   }
+
   if (told && Date.now() - start >= IDLE_WAIT_MS)
     console.log(`  (CPU still busy after ${IDLE_WAIT_MS / 1000}s; going on with ${label})`);
 }
@@ -74,13 +86,17 @@ export async function awake<T>(fn: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     const before = await wakeTime();
     const result = await fn();
+
     if ((await wakeTime()) === before) return result;
+
     if (attempt === 3) {
       console.log(
         '  (the machine slept during all 3 attempts; keeping the last, which may be low)',
       );
+
       return result;
     }
+
     console.log('  (the machine slept during a run; measuring again)');
     await quiet('a repeat');
   }

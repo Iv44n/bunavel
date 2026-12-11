@@ -21,6 +21,7 @@ import { DRIZZLE_V1 } from './fixtures/drizzle-version';
  *   TEST_MYSQL_URL=mysql://root:pw@127.0.0.1:3306/test?sslmode=require
  */
 const MYSQL_URL = process.env.TEST_MYSQL_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && DRIZZLE_V1 && !MYSQL_URL)
   throw new Error('TEST_MYSQL_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -30,6 +31,7 @@ const orders = mysqlTable(TABLE, {
   id: int('id').primaryKey(),
   item: varchar('item', { length: 64 }).notNull(),
 });
+
 type Db = { select(): { from(t: typeof orders): Promise<Array<{ id: number; item: string }>> } } & {
   insert(t: typeof orders): { values(v: { id: number; item: string }): Promise<unknown> };
   transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T>;
@@ -41,8 +43,10 @@ async function boot(imports: unknown[], providers: Class[] = []): Promise<Applic
   @Module({ imports: imports as Class[], providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
@@ -58,6 +62,7 @@ class Orders {
   async place(id: number, fail = false) {
     await this.add(id);
     await this.add(id + 100); // joins through host.tx
+
     if (fail) throw new Error('declined');
   }
 
@@ -69,19 +74,23 @@ class Orders {
 describe.skipIf(!DRIZZLE_V1 || !MYSQL_URL)('DrizzleModule on MySQL (drizzle-orm v1)', () => {
   beforeAll(async () => {
     const admin = new SQL(MYSQL_URL!);
+
     await admin.unsafe(`create table ${TABLE} (id int primary key, item varchar(64) not null)`);
     await admin.close();
   });
 
   afterEach(async () => {
     while (apps.length) await apps.pop()!.close();
+
     const admin = new SQL(MYSQL_URL!);
+
     await admin.unsafe(`delete from ${TABLE}`);
     await admin.close();
   });
 
   afterAll(async () => {
     const admin = new SQL(MYSQL_URL!);
+
     await admin.unsafe(`drop table if exists ${TABLE}`);
     await admin.close();
   });
@@ -89,9 +98,11 @@ describe.skipIf(!DRIZZLE_V1 || !MYSQL_URL)('DrizzleModule on MySQL (drizzle-orm 
   test('connection picks the bun-sql/mysql driver, queries and closes its pool', async () => {
     const app = await boot([DrizzleModule.forRoot({ connection: MYSQL_URL! })]);
     const db = app.get(getDrizzleToken<Db>());
+
     await db.insert(orders).values({ id: 1, item: 'book' });
     expect(await db.select().from(orders)).toEqual([{ id: 1, item: 'book' }]);
     const manager = app.get(getConnectionManagerToken());
+
     expect(manager.owned).toBe(true);
     await app.close();
     apps.length = 0;
@@ -104,6 +115,7 @@ describe.skipIf(!DRIZZLE_V1 || !MYSQL_URL)('DrizzleModule on MySQL (drizzle-orm 
       [Orders],
     );
     const svc = app.get(Orders);
+
     await svc.place(1);
     await expect(svc.place(2, true)).rejects.toThrow('declined');
     await svc.host.withTransaction(async () => {
@@ -137,9 +149,11 @@ describe.skipIf(!DRIZZLE_V1 || !MYSQL_URL)('DrizzleModule on MySQL (drizzle-orm 
       .get(Orders)
       .db.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1 }))
       .catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(OutboxTransactionRequiredError);
     expect((error as Error).message).toMatch(/reserved connection/);
     const sql = app.get(SqlModule.token());
+
     for (const t of [`dz_ob_${run}`, `dz_ob_${run}_keys`, `dz_ib_${run}`])
       await sql.unsafe(`drop table if exists ${t}`);
   });

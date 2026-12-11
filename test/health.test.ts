@@ -23,6 +23,7 @@ async function boot(options: HealthModuleOptions = {}, extra: Class[] = []) {
     controllers: extra,
   })
   class M {}
+
   return Bunavel.create(M);
 }
 
@@ -53,9 +54,11 @@ function _typeChecks(health: HealthCheckService) {
     httpCheck('https://example.com', { expectStatus: [200, 204] }),
   ];
   const result: Promise<HealthCheckResult> = health.check(checks, { timeout: 100 });
+
   void result.then((r) => {
     const s: 'ok' | 'error' | 'shutting_down' = r.status;
     const d: 'up' | 'down' | undefined = r.details.a?.status;
+
     void s;
     void d;
   });
@@ -68,17 +71,20 @@ function _typeChecks(health: HealthCheckService) {
   // @ts-expect-error unknown option
   HealthModule.forRoot({ pth: '/h' });
 }
+
 void _typeChecks;
 
 describe('HealthModule endpoints', () => {
   test('GET /health/live is ok with no checks; /health/ready runs the checks', async () => {
     const app = await boot({ checks: [up('db', { pool: 3 }), up('cache')] });
     const live = await app.handle('/health/live');
+
     expect(live.status).toBe(200);
     expect(live.headers.get('cache-control')).toBe('no-store');
     expect(await json(live)).toEqual({ status: 'ok', info: {}, error: {}, details: {} });
 
     const ready = await app.handle('/health/ready');
+
     expect(ready.status).toBe(200);
     expect(await json(ready)).toEqual({
       status: 'ok',
@@ -92,6 +98,7 @@ describe('HealthModule endpoints', () => {
   test('a failing check makes readiness 503 with its entry under error; liveness stays 200', async () => {
     const app = await boot({ checks: [up('db'), down('cache', 'connection refused')] });
     const ready = await app.handle('/health/ready');
+
     expect(ready.status).toBe(503);
     expect(await json(ready)).toEqual({
       status: 'error',
@@ -108,12 +115,15 @@ describe('HealthModule endpoints', () => {
 
   test('custom path, trailing slash, HEAD, 405 and nothing else under the prefix', async () => {
     const app = await boot({ path: '/_status/', checks: [down('x')] });
+
     expect((await app.handle('/_status/live')).status).toBe(200);
     expect((await app.handle('/_status/live/')).status).toBe(200);
     const head = await app.handle('/_status/ready', { method: 'HEAD' });
+
     expect(head.status).toBe(503);
     expect(await head.text()).toBe('');
     const post = await app.handle('/_status/ready', { method: 'POST' });
+
     expect(post.status).toBe(405);
     expect(post.headers.get('allow')).toBe('GET, HEAD');
     expect((await app.handle('/_status')).status).toBe(404);
@@ -124,6 +134,7 @@ describe('HealthModule endpoints', () => {
 
   test('path: null serves nothing; HealthCheckService still works', async () => {
     const app = await boot({ path: null, checks: [up('a')] });
+
     expect((await app.handle('/health/live')).status).toBe(404);
     expect((await app.get(HealthCheckService).readiness()).status).toBe('ok');
     await app.close();
@@ -133,6 +144,7 @@ describe('HealthModule endpoints', () => {
     const app = await boot({ checks: [up('a')] });
     const server = await listenLocal(app);
     const res = await fetch(new URL('/health/ready', server.url));
+
     expect(res.status).toBe(200);
     expect((await json(res)).details).toEqual({ a: { status: 'up' } });
     await app.close();
@@ -155,9 +167,11 @@ describe('HealthCheckService (custom endpoints)', () => {
     }
     const app = await boot({}, [StatusController]);
     const ok = await app.handle('/status');
+
     expect(ok.status).toBe(200);
     expect(await json(ok)).toMatchObject({ status: 'ok', info: { a: { status: 'up' } } });
     const strict = await app.handle('/status/strict');
+
     expect(strict.status).toBe(503);
     expect(await json(strict)).toMatchObject({
       status: 'error',
@@ -179,6 +193,7 @@ describe('HealthCheckService (custom endpoints)', () => {
         throw new Error('anonymous failed');
       },
     ]);
+
     expect(result.status).toBe('error');
     expect(result.details).toEqual({
       api: { status: 'up', version: 2 },
@@ -204,6 +219,7 @@ describe('HealthCheckService (custom endpoints)', () => {
         throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' });
       }),
     ]);
+
     expect(result.info).toEqual({
       void: { status: 'up' },
       true: { status: 'up' },
@@ -223,6 +239,7 @@ describe('HealthCheckService (custom endpoints)', () => {
     );
     const app = await boot();
     const health = app.get(HealthCheckService);
+
     await expect(health.check([up('a'), up('a')])).rejects.toThrow('two checks are named "a"');
     // An indicator function's keys are only known after it runs: a clash is a down entry.
     const result = await health.check([
@@ -230,6 +247,7 @@ describe('HealthCheckService (custom endpoints)', () => {
       () => ({ a: { status: 'up' } }),
       () => ({ a: { status: 'up' } }),
     ]);
+
     expect(result.status).toBe('error');
     expect(result.details).toEqual({
       a: { status: 'up' },
@@ -262,6 +280,7 @@ describe('timeouts', () => {
     const start = performance.now();
     const res = await app.handle('/health/ready');
     const elapsed = performance.now() - start;
+
     expect(res.status).toBe(503);
     expect(elapsed).toBeGreaterThanOrEqual(95);
     expect(elapsed).toBeLessThan(500);
@@ -294,6 +313,7 @@ describe('timeouts', () => {
         { timeout: 50 },
       ),
     ]);
+
     expect(performance.now() - start).toBeLessThan(1000);
     expect(result.error.slow).toEqual({ status: 'down', message: 'timed out after 50ms' });
     expect((aborted as Error).message).toBe('timed out after 50ms');
@@ -310,6 +330,7 @@ describe('timeouts', () => {
         timeout: 150,
       });
     const elapsed = performance.now() - start;
+
     expect(elapsed).toBeLessThan(400);
     expect(Object.keys(result.info)).toEqual(['a', 'b', 'c']);
     expect(result.error.d?.message).toBe('timed out after 150ms');
@@ -328,6 +349,7 @@ describe('security', () => {
       }),
     ]);
     const text = JSON.stringify(result);
+
     expect(text).not.toContain('hunter2');
     expect(text).not.toContain('abc123');
     expect(text).not.toContain('db.internal');
@@ -345,6 +367,7 @@ describe('security', () => {
       logger: { warn: (m) => warnings.push(m), log: (m) => logs.push(m) },
     });
     const res = await app.handle('/health/ready');
+
     expect(res.status).toBe(503);
     expect(await json(res)).toEqual({
       status: 'error',
@@ -361,6 +384,7 @@ describe('security', () => {
     const full = await app
       .get(HealthCheckService)
       .check([up('db', { pool: 3 })], { details: true });
+
     expect(full.details.db).toEqual({ status: 'up', pool: 3 });
     await app.close();
   });
@@ -373,6 +397,7 @@ describe('security', () => {
       checks: [custom('flaky', () => healthy)],
       logger: { warn: (m) => warnings.push(m), log: (m) => logs.push(m) },
     });
+
     await app.handle('/health/ready');
     healthy = true;
     await app.handle('/health/ready');
@@ -392,12 +417,15 @@ describe('shutdown', () => {
     });
     const server = await listenLocal(app);
     const url = (p: string) => new URL(p, server.url);
+
     expect((await fetch(url('/health/ready'))).status).toBe(200);
     expect(checks).toBe(1);
 
     const closing = app.close('SIGTERM');
+
     await Bun.sleep(20);
     const ready = await fetch(url('/health/ready'));
+
     expect(ready.status).toBe(503);
     expect(await json(ready)).toEqual({
       status: 'shutting_down',
@@ -407,10 +435,12 @@ describe('shutdown', () => {
     });
     expect(checks).toBe(1); // no dependency is touched while draining
     const live = await fetch(url('/health/live'));
+
     expect(live.status).toBe(200);
     expect(app.get(HealthCheckService).isShuttingDown).toBe(true);
 
     const start = performance.now();
+
     await closing;
     // The server kept serving for the rest of shutdownDelay before it stopped.
     expect(performance.now() - start).toBeGreaterThan(200);
@@ -419,9 +449,11 @@ describe('shutdown', () => {
   test('custom endpoints also answer shutting_down, unless ignoreShutdown', async () => {
     const app = await boot();
     const health = app.get(HealthCheckService);
+
     await app.close();
     expect((await health.check([up('a')])).status).toBe('shutting_down');
     const res = await health.respond([up('a')]);
+
     expect(res.status).toBe(503);
     expect((await health.check([up('a')], { ignoreShutdown: true })).status).toBe('ok');
   });
@@ -429,6 +461,7 @@ describe('shutdown', () => {
 
 describe('memoryCheck, diskCheck, httpCheck', () => {
   let server: ReturnType<typeof Bun.serve>;
+
   beforeAll(() => {
     server = serveLocal({
       routes: {
@@ -436,6 +469,7 @@ describe('memoryCheck, diskCheck, httpCheck', () => {
         '/teapot': () => new Response('no', { status: 418 }),
         '/slow': async () => {
           await Bun.sleep(2000);
+
           return new Response('late');
         },
         '/redirect': () => Response.redirect('/ok', 302),
@@ -454,6 +488,7 @@ describe('memoryCheck, diskCheck, httpCheck', () => {
         memoryCheck({ name: 'heap', heapUsed: 1 }),
         memoryCheck({ name: 'rss', rss: '1kb' }),
       ]);
+
     expect(result.info.memory).toMatchObject({ status: 'up' });
     expect(typeof result.info.memory?.heapUsed).toBe('number');
     expect(result.error.heap?.message).toMatch(/^heapUsed [\d.]+[KMG]?B is over 1B$/);
@@ -473,6 +508,7 @@ describe('memoryCheck, diskCheck, httpCheck', () => {
         diskCheck({ name: 'missing', path: '/definitely/not/here', minFree: 1 }),
       ]);
     const disk = result.info.disk!;
+
     expect(disk.status).toBe('up');
     expect(disk.total as number).toBeGreaterThan(disk.free as number);
     expect(disk.usedPercent as number).toBeGreaterThan(0);
@@ -489,6 +525,7 @@ describe('memoryCheck, diskCheck, httpCheck', () => {
     // Bound on 127.0.0.1, where deadUrl points (a '*' bind could share a port held there).
     const closed = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() });
     const deadUrl = `http://user:secret@127.0.0.1:${closed.port}/x?token=abc`;
+
     closed.stop(true);
     const start = performance.now();
     const result = await app.get(HealthCheckService).check([
@@ -504,6 +541,7 @@ describe('memoryCheck, diskCheck, httpCheck', () => {
       httpCheck(new URL('/slow', base), { name: 'slow', timeout: 100 }),
       httpCheck(deadUrl, { name: 'dead' }),
     ]);
+
     expect(performance.now() - start).toBeLessThan(1500);
     expect(result.info).toEqual({
       http: { status: 'up', statusCode: 200 },
@@ -519,6 +557,7 @@ describe('memoryCheck, diskCheck, httpCheck', () => {
     expect(result.error.slow).toEqual({ status: 'down', message: 'timed out after 100ms' });
     expect(result.error.dead).toMatchObject({ status: 'down', code: 'ECONNREFUSED' });
     const text = JSON.stringify(result);
+
     expect(text).not.toContain('secret');
     expect(text).not.toContain('token=abc');
     await app.close();

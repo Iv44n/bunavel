@@ -23,8 +23,10 @@ export async function migrate(
           num(r.version),
         ),
       );
+
       for (const m of migrations(dialect.name, names)) {
         if (done.has(m.version)) continue;
+
         for (const statement of m.statements) {
           try {
             await tx.unsafe(statement);
@@ -32,9 +34,11 @@ export async function migrate(
             // MySQL commits DDL at once: a migration cut short leaves its indexes (1061) and
             // columns (1060) behind.
             const errno = (error as { errno?: unknown }).errno;
+
             if (errno !== 1061 && errno !== 1060) throw error;
           }
         }
+
         await tx`insert into ${tx(names.migrations)} (version, applied_at)
                  values (${m.version}, ${Date.now()})`;
       }
@@ -56,8 +60,10 @@ export async function checkSchema(
   const latest = migrations(dialect.name, names).at(-1)!.version;
   let fix = `apply SqlWorkflowStore.migrationSql('${dialect.name}')`;
   let current = 0;
+
   try {
     const [row] = await sql`select max(version) as v from ${sql(names.migrations)}`;
+
     current = num(row?.v ?? 0) || 0;
   } catch (error) {
     throw new WorkflowSchemaError(
@@ -65,7 +71,9 @@ export async function checkSchema(
       { cause: error },
     );
   }
+
   fix = `apply SqlWorkflowStore.migrationSql('${dialect.name}', { from: ${current} })`;
+
   if (current < latest)
     throw new WorkflowSchemaError(
       `WorkflowsModule: the workflow schema is at version ${current}, this version needs ${latest}; ${fix}`,

@@ -45,6 +45,7 @@ export const WEBHOOKS_EXPORTS = [
 export class WebhooksModule {
   static forRoot(options: WebhooksModuleOptions = {}): DynamicModule {
     const resolved = resolveOptions(options);
+
     return WebhooksModule.build({ useFactory: () => resolved }, resolved.topic, resolved.outgoing);
   }
 
@@ -60,6 +61,7 @@ export class WebhooksModule {
     ) => WebhooksModuleOptions | Promise<WebhooksModuleOptions>;
     const topic = options.outbox?.topic ?? DEFAULT_TOPIC;
     const outgoing = options.outgoing ?? true;
+
     return {
       ...WebhooksModule.build(
         {
@@ -71,10 +73,12 @@ export class WebhooksModule {
               ...given,
               outbox: { topic, ...given?.outbox },
             });
+
             if (resolved.topic !== topic || resolved.outgoing !== outgoing)
               throw new WebhooksConfigError(
                 'WebhooksModule.forRootAsync: pass outbox.topic and outgoing beside useFactory, not only from it',
               );
+
             return resolved;
           },
         },
@@ -104,7 +108,9 @@ export class WebhooksModule {
       WebhookDeliveries,
       WebhookVerifier,
     ];
+
     if (outgoing) providers.push(fanoutFor(topic));
+
     return { module: WebhooksModule, global: true, providers, exports: [...WEBHOOKS_EXPORTS] };
   }
 }

@@ -21,8 +21,10 @@ import { QueueModule, QueueRegistry } from 'bunavel/queue';
  */
 const PG_URL = process.env.TEST_PG_URL;
 const REDIS_URL = process.env.TEST_REDIS_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !PG_URL)
   throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
+
 if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
   throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -35,17 +37,23 @@ const tables: string[] = [];
 
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
+
   if (tables.length && PG_URL) {
     const admin = new SQL(PG_URL);
+
     for (const t of tables.splice(0)) await admin.unsafe(`drop table if exists "${t}"`);
+
     await admin.close();
   }
+
   while (clients.length) await clients.pop()!.close();
 });
 
 function pg(max = 5): SQL {
   const sql = new SQL({ url: PG_URL!, max });
+
   clients.push(sql);
+
   return sql;
 }
 
@@ -54,7 +62,9 @@ function names() {
   const n = ++seq;
   const table = `ob_${run}_${n}`;
   const inboxTable = `ib_${run}_${n}`;
+
   tables.push(table, inboxTable);
+
   return { table, inboxTable };
 }
 
@@ -72,8 +82,10 @@ async function boot(
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
@@ -84,6 +96,7 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
     const seen: OutboxMessage[] = [];
     const app = await boot({ sql, ...t, publishers: { fn: (m) => void seen.push(m) } });
     const outbox = app.get(Outbox);
+
     await expect(
       sql.begin(async (tx) => {
         await outbox.add(tx, { topic: 'gone', payload: 1 });
@@ -101,12 +114,17 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
     const t = names();
     const counts = new Map<string, number>();
     const byKey = new Map<string, number[]>();
+
     const publish = async (m: OutboxMessage) => {
       counts.set(m.id, (counts.get(m.id) ?? 0) + 1);
+
       if (m.key) byKey.set(m.key, [...(byKey.get(m.key) ?? []), m.payload as number]);
+
       await Bun.sleep(Math.random() * 3);
     };
+
     const relays: Application[] = [];
+
     for (let i = 0; i < 4; i++)
       relays.push(
         await boot({
@@ -116,8 +134,10 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
           relay: { enabled: false, batchSize: 13, concurrency: 5 },
         }),
       );
+
     const producer = relays[0]!.get(Outbox);
     const total = 400;
+
     await producer.sql.begin((tx) =>
       producer.add(
         tx,
@@ -128,16 +148,21 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
         })),
       ),
     );
+
     const drain = async (app: Application) => {
       for (let idle = 0; idle < 3;) {
         const r = await app.get(OutboxRelay).runOnce();
+
         idle = r.claimed ? 0 : idle + 1;
       }
     };
+
     await Promise.all(relays.flatMap((a) => [drain(a), drain(a)]));
     expect(counts.size).toBe(total);
     expect([...counts.values()].filter((n) => n !== 1)).toEqual([]);
+
     for (const list of byKey.values()) expect(list).toEqual([...list].sort((a, b) => a - b));
+
     expect(await producer.stats()).toMatchObject({ pending: 0, inFlight: 0 });
   });
 
@@ -157,14 +182,17 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
       firstAdded();
       await Bun.sleep(150);
     });
+
     await added;
     const t0 = performance.now();
+
     await outbox.sql.begin((tx) =>
       outbox.add(tx, { topic: 't', key: 'acct-1', payload: 'second' }),
     );
     expect(performance.now() - t0).toBeGreaterThan(100); // waited for the first commit
     await first;
     const relay = app.get(OutboxRelay);
+
     await relay.runOnce();
     await relay.runOnce();
     expect(seen).toEqual(['first', 'second']);
@@ -180,9 +208,11 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
       publishers: { fn: (m) => void seen.push(m) },
     });
     const outbox = app.get(Outbox);
+
     await outbox.sql.begin((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
     const store = app.get(OutboxStore);
     const [crashed] = await store.claim(10, 200, 'dead-relay');
+
     expect((await app.get(OutboxRelay).runOnce()).claimed).toBe(0);
     await Bun.sleep(250);
     expect(await app.get(OutboxRelay).runOnce()).toMatchObject({ claimed: 1, published: 1 });
@@ -192,6 +222,7 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
 
   test('LISTEN/NOTIFY wakes the relay on commit; polling alone waits for the interval', async () => {
     const t = names();
+
     const latency = async (listen: boolean) => {
       const arrived: number[] = [];
       const relayApp = await boot({
@@ -200,21 +231,29 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
         relay: { enabled: true, listen, pollInterval: 1500 },
         publishers: { fn: () => void arrived.push(performance.now()) },
       });
+
       await Bun.sleep(100); // the first round ran; the loop now waits for 1.5 s
       // Another app (another instance) commits the message: no in-process wakeup.
       const producer = await boot({ sql: pg(), ...t });
       const outbox = producer.get(Outbox);
       const committed = performance.now();
+
       await outbox.sql.begin((tx) => outbox.add(tx, { topic: 't', payload: listen }));
+
       while (arrived.length === 0) await Bun.sleep(2);
+
       const ms = arrived[0]! - committed;
+
       await producer.close();
       await relayApp.close();
       apps.length = 0;
+
       return ms;
     };
+
     const notified = await latency(true);
     const polled = await latency(false);
+
     console.log(
       `outbox wakeup: LISTEN/NOTIFY ${notified.toFixed(1)}ms, polling (1.5s interval) ${polled.toFixed(1)}ms`,
     );
@@ -236,10 +275,12 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
         )[0]!.n,
       );
     const ok = await boot({ sql: pg(), ...t, relay: { enabled: true } });
+
     expect(await listeners()).toBe(1); // the probe sees a live LISTEN
     await ok.close();
     apps.length = 0;
     const sql = pg();
+
     await expect(boot({ sql, ...t, relay: { enabled: true, leader: true } })).rejects.toThrow(
       /LocksModule/,
     );
@@ -260,6 +301,7 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
         }),
       );
     const results = await Promise.all([deliver('a'), deliver('b')]);
+
     expect(ran).toHaveLength(1);
     expect(results.filter((r) => r.duplicate)).toHaveLength(1);
   });
@@ -268,14 +310,17 @@ describe.skipIf(!PG_URL)('outbox on Postgres (TEST_PG_URL)', () => {
     const t = names();
     const app = await boot({ sql: pg(), ...t }, [HealthModule.forRoot({ logger: false })]);
     const outbox = app.get(Outbox);
+
     await outbox.sql.begin((tx) => outbox.add(tx, [{ topic: 't', payload: 1 }]));
     const result = await app.get(HealthCheckService).check([outboxCheck({ maxBacklog: 0 })]);
+
     expect(result.error.outbox).toMatchObject({ status: 'down', pending: 1, ready: 1 });
   });
 
   test('ensureSchema is safe from several instances booting at once', async () => {
     const t = names();
     const booted = await Promise.all([1, 2, 3].map(() => boot({ sql: pg(), ...t })));
+
     expect(booted).toHaveLength(3);
   });
 });
@@ -296,12 +341,14 @@ describe.skipIf(!PG_URL || !REDIS_URL)('queuePublisher (TEST_PG_URL + TEST_REDIS
     const [id] = await sql.begin((tx) =>
       outbox.add(tx, { topic: 'email.send', payload: { to: 'a@example.com' } }),
     );
+
     expect((await app.get(OutboxRelay).runOnce()).published).toBe(1);
     // Redeliver it (as after a crash between publish and ack).
     await sql.unsafe(`update "${t.table}" set status = 'pending'`);
     expect((await app.get(OutboxRelay).runOnce()).published).toBe(1);
     const queue = app.get(QueueRegistry).getQueue(queueName)!;
     const jobs = await queue.getJobs(['waiting', 'delayed', 'active', 'completed']);
+
     expect(jobs.map((j) => [j.id, j.name, j.data])).toEqual([
       [id, 'email.send', { to: 'a@example.com' }],
     ]);

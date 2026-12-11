@@ -24,35 +24,48 @@ export class Catalog {
     warn: Warn,
   ) {
     this.matcher = new LanguageMatcher([...messages.keys()]);
+
     if (canonicalTag(fallback) === undefined)
       throw new Error(`I18nModule: fallbackLanguage "${fallback}" is not a valid language tag`);
+
     const fallbackLang = this.matcher.match(fallback)?.lang ?? canonicalTag(fallback)!;
+
     this.fallback = fallbackLang;
     // Fallback steps, keyed by the catalog language their key matches.
     const steps = new Map<string, string[]>();
+
     for (const [from, to] of Object.entries(fallbacks)) {
       const lang = this.matcher.match(from)?.lang;
+
       if (lang === undefined) {
         warn(`i18n: fallbacks["${from}"] names no loaded language; ignored`);
         continue;
       }
+
       for (const target of typeof to === 'string' ? [to] : to) {
         const step = this.matcher.match(target)?.lang;
+
         if (step === undefined)
           warn(`i18n: fallbacks["${from}"] step "${target}" names no loaded language`);
         else (steps.get(lang) ?? steps.set(lang, []).get(lang)!).push(step);
       }
     }
+
     for (const lang of messages.keys()) {
       const chain = [lang];
+
       const add = (candidate: string) => {
         if (!chain.includes(candidate)) chain.push(candidate);
       };
+
       for (const parent of this.matcher.parentsOf(lang)) add(parent);
+
       for (const step of steps.get(lang) ?? []) add(step);
+
       add(fallbackLang);
       this.chains.set(lang, chain);
     }
+
     if (!this.chains.has(fallbackLang)) this.chains.set(fallbackLang, [fallbackLang]);
   }
 
@@ -68,13 +81,18 @@ export class Catalog {
     warn: Warn,
   ): Catalog {
     const messages = new Map<string, Map<string, Message>>();
+
     for (const [name, tree] of Object.entries(translations)) {
       const lang = canonicalTag(name);
+
       if (lang === undefined) throw new Error(`i18n: "${name}" is not a valid language tag`);
+
       if (messages.has(lang))
         throw new Error(`i18n: "${name}" and another catalog are both the language "${lang}"`);
+
       const compiled = new Map<string, Message>();
       let flat: Map<string, string>;
+
       try {
         flat = flatten(tree, (key) =>
           warn(
@@ -84,19 +102,25 @@ export class Catalog {
       } catch (error) {
         throw new Error(`i18n: catalog "${lang}": ${(error as Error).message}`, { cause: error });
       }
+
       for (const [key, source] of flat) {
         try {
           const message = parseMessage(source);
+
           if (typeof message !== 'string') checkStyles(message, formatters);
+
           compiled.set(key, message);
         } catch (error) {
           const why =
             error instanceof MessageSyntaxError ? error.message : (error as Error).message;
+
           throw new Error(`i18n: bad message "${key}" in "${lang}": ${why}`, { cause: error });
         }
       }
+
       messages.set(lang, compiled);
     }
+
     return new Catalog(messages, fallback, fallbacks, warn);
   }
 
@@ -112,7 +136,9 @@ export class Catalog {
   /** Every key of every language, sorted. */
   keys(): string[] {
     const all = new Set<string>();
+
     for (const messages of this.messages.values()) for (const key of messages.keys()) all.add(key);
+
     return [...all].sort();
   }
 }
@@ -120,12 +146,14 @@ export class Catalog {
 function checkStyles(parts: readonly Part[], formatters: Formatters): void {
   for (const part of parts) {
     if (typeof part === 'string') continue;
+
     if (part.k === 1 && part.style !== undefined) formatters.check('number', part.style);
     else if (part.k === 2 && part.style !== undefined)
       formatters.check(part.time ? 'time' : 'date', part.style);
     else if (part.k === 3 || part.k === 4) {
       for (const branch of Object.values(part.options))
         if (typeof branch !== 'string') checkStyles(branch, formatters);
+
       if (part.k === 3 && part.exact)
         for (const branch of part.exact.values())
           if (typeof branch !== 'string') checkStyles(branch, formatters);

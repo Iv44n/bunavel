@@ -85,6 +85,7 @@ export class Locks implements DecoratedRunner {
     checkKey(key);
     const ttl = options.ttl === undefined ? this.options.ttl : toMs(options.ttl, 'acquire() ttl');
     const wait = options.wait === undefined ? 0 : toMs(options.wait, 'acquire() wait', true);
+
     options.signal?.throwIfAborted();
     this.throwIfClosed();
     const signal = options.signal
@@ -92,11 +93,16 @@ export class Locks implements DecoratedRunner {
       : this.closed.signal;
     const until = performance.now() + wait;
     let backoff = 25;
+
     for (;;) {
       const lock = await this.tryAcquire(key, ttl, signal);
+
       if (lock) return lock;
+
       const left = until - performance.now();
+
       if (left <= 0) return null;
+
       await sleep(Math.min(backoff * (0.5 + Math.random()), left), signal);
       backoff = Math.min(backoff * 2, 1000);
     }
@@ -113,11 +119,13 @@ export class Locks implements DecoratedRunner {
     options: AcquireOptions = {},
   ): Promise<T> {
     const lock = await this.acquire(key, options);
+
     if (!lock)
       throw new LockNotAcquiredError(
         key,
         options.wait === undefined ? 0 : toMs(options.wait, 'withLock() wait', true),
       );
+
     try {
       return await fn(lock);
     } finally {
@@ -142,13 +150,18 @@ export class Locks implements DecoratedRunner {
   /** The held ownership lease `key`, taking it if free. One store call at a time per key. */
   private ownership(key: string, ttl: number): Promise<Lease | undefined> {
     const lease = this.leases.get(key);
+
     if (lease?.lock.held) return Promise.resolve(lease);
+
     let pending = this.pendingLeases.get(key);
+
     if (!pending) {
       pending = this.tryAcquire(key, ttl)
         .then((lock) => {
           if (!lock) return undefined;
+
           const taken: Lease = { lock, lastStart: 0 };
+
           this.leases.set(key, taken);
           lock.signal.addEventListener(
             'abort',
@@ -157,11 +170,13 @@ export class Locks implements DecoratedRunner {
             },
             { once: true },
           );
+
           return taken;
         })
         .finally(() => this.pendingLeases.delete(key));
       this.pendingLeases.set(key, pending);
     }
+
     return pending;
   }
 
@@ -181,26 +196,35 @@ export class Locks implements DecoratedRunner {
         if (late.acquired) void this.store.release(key, owner).catch(() => {});
       },
     );
+
     if (!result.acquired) return null;
+
     if (!Number.isSafeInteger(result.fencingToken) || result.fencingToken < 1) {
       void this.store.release(key, owner).catch(() => {});
       throw new LocksError(
         `Lock store returned fencing token ${String(result.fencingToken)} for "${key}"; expected a positive safe integer`,
       );
     }
+
     // The lease started no later than sentAt; if ttl has already passed (a very slow store),
     // it may be someone else's by now: give it back rather than hand out an expired lock.
     if (performance.now() - sentAt >= ttl) {
       void this.store.release(key, owner).catch(() => {});
       this.logger.warn(`acquiring "${key}" took longer than its ttl (${ttl}ms); released it`);
+
       return null;
     }
+
     const lock = new Lock(this.host, key, owner, result.fencingToken, ttl, sentAt);
+
     if (this.closed.signal.aborted) {
       await lock.release().catch(() => {});
+
       return null;
     }
+
     this.held.add(lock);
+
     return lock;
   }
 
@@ -217,6 +241,7 @@ export class Locks implements DecoratedRunner {
 
   private forget(lock: Lock, lost?: LockLostError): void {
     this.held.delete(lock);
+
     if (lost && lost.detectedBy !== 'shutdown') this.logger.warn(lost.message);
   }
 
@@ -230,6 +255,7 @@ export class Locks implements DecoratedRunner {
     if (this.store.init) {
       try {
         const init = this.store.init.bind(this.store);
+
         await this.call('init', '(store)', () => init());
       } catch (error) {
         throw new LocksError(
@@ -240,12 +266,14 @@ export class Locks implements DecoratedRunner {
         );
       }
     }
+
     this.explore();
   }
 
   onApplicationBootstrap(): void {
     // Route enhancers are built by app.init(), after onModuleInit.
     this.explore();
+
     for (const election of this.elections) election.start();
   }
 
@@ -261,8 +289,10 @@ export class Locks implements DecoratedRunner {
    */
   async beforeApplicationShutdown(): Promise<void> {
     this.stopping = true;
+
     if (this.running.size > 0)
       await waitForRunning(this.running, this.options.shutdownTimeout, this.logger);
+
     this.closed.abort(new LocksError('Locks: the application is shutting down'));
     // An ownership lease whose call started moments ago is kept for the rest of
     // `handoverGrace`, so instances whose scheduler fires the same tick a bit later skip it
@@ -271,7 +301,9 @@ export class Locks implements DecoratedRunner {
       (l) => l.lastStart + this.options.handoverGrace - performance.now(),
     );
     const grace = Math.max(0, ...graces);
+
     if (grace > 0) await sleep(grace, undefined, true);
+
     await Promise.all([...this.held].map((lock) => lock.releaseForShutdown()));
     this.leases.clear();
   }

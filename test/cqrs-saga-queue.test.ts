@@ -12,11 +12,15 @@ import {
 } from 'bunavel/cqrs';
 
 const apps: Application[] = [];
+
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -28,6 +32,7 @@ function captureLogger() {
     error: (message) => void errors.push(message),
     warn: (message) => void warnings.push(message),
   };
+
   return { logger, errors, warnings };
 }
 
@@ -59,6 +64,7 @@ const slowSaga = (ms: number) =>
     s = (events: EventStream) =>
       events.ofType(Paid).map(async (e) => {
         await Bun.sleep(ms);
+
         return new Ship(e.id);
       });
   };
@@ -66,6 +72,7 @@ const slowSaga = (ms: number) =>
 describe('saga queues', () => {
   test('sagas get an event before its handlers, so they see events in causal order', async () => {
     const seen: string[] = [];
+
     @EventsHandler(Paid)
     class Refund {
       private readonly bus = inject(EventBus);
@@ -81,6 +88,7 @@ describe('saga queues', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [Refund, Watch] })
     class M {}
     const app = await start(M);
+
     await app.get(EventBus).publish(new Paid(1));
     await app.get(EventBus).idle();
     expect(seen).toEqual(['Paid', 'Refunded']);
@@ -88,6 +96,7 @@ describe('saga queues', () => {
 
   test('a long queue logs a warning once per crossing of sagaQueueWarnAt', async () => {
     const { logger, warnings } = captureLogger();
+
     @Module({
       imports: [CqrsModule.forRoot({ logger, sagaQueueWarnAt: 5 })],
       providers: [slowSaga(0), ShipHandler],
@@ -95,18 +104,23 @@ describe('saga queues', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     for (let i = 0; i < 20; i++) void bus.publish(new Paid(i));
+
     expect(warnings).toEqual([
       '@Saga Slow.s has 5 events waiting: it takes them slower than they are published',
     ]);
     await bus.idle();
+
     for (let i = 0; i < 20; i++) void bus.publish(new Paid(i));
+
     expect(warnings).toHaveLength(2); // drained in between: warned again
     await bus.idle();
   });
 
   test('a logger without warn() gets warnings through error()', async () => {
     const errors: string[] = [];
+
     @Module({
       imports: [
         CqrsModule.forRoot({ logger: { error: (m) => void errors.push(m) }, sagaQueueWarnAt: 2 }),
@@ -115,7 +129,9 @@ describe('saga queues', () => {
     })
     class M {}
     const app = await start(M);
+
     for (let i = 0; i < 3; i++) void app.get(EventBus).publish(new Paid(i));
+
     expect(errors[0]).toContain('has 2 events waiting');
     await app.get(EventBus).idle();
   });
@@ -123,6 +139,7 @@ describe('saga queues', () => {
   test('a saga that finished holds nothing and is forgotten', async () => {
     const { logger, warnings } = captureLogger();
     let ended = false;
+
     class Once {
       @Saga()
       async *s(events: EventStream) {
@@ -130,6 +147,7 @@ describe('saga queues', () => {
           yield new Ship(e.id);
           break;
         }
+
         ended = true;
       }
     }
@@ -140,11 +158,14 @@ describe('saga queues', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     await bus.publish(new Paid(1));
     await bus.idle();
     await Bun.sleep(0); // its loop sees the generator finish
     expect(ended).toBe(true);
+
     for (let i = 0; i < 50; i++) void bus.publish(new Paid(i));
+
     await bus.idle(); // nothing to wait for
     expect(warnings).toEqual([]);
     expect(ShipHandler.shipped).toEqual([1]);
@@ -152,6 +173,7 @@ describe('saga queues', () => {
 
   test('a saga that finishes at once holds nothing', async () => {
     const { logger, warnings } = captureLogger();
+
     class Seed {
       @Saga()
       seed = () => [new Ship(7)];
@@ -162,9 +184,12 @@ describe('saga queues', () => {
     })
     class M {}
     const app = await start(M);
+
     await Bun.sleep(0);
     const bus = app.get(EventBus);
+
     for (let i = 0; i < 50; i++) void bus.publish(new Paid(i));
+
     await bus.idle(); // ended: nothing held, nothing to wait for
     expect(warnings).toEqual([]);
     expect(ShipHandler.shipped).toEqual([7]);
@@ -173,6 +198,7 @@ describe('saga queues', () => {
   test('a saga that never reads holds sagaQueueWarnAt events, then drops with one warning', async () => {
     const { logger, warnings, errors } = captureLogger();
     let unsubscribed = 0;
+
     class NoRead {
       @Saga()
       quiet = (): Subscribable<Ship> => ({
@@ -186,7 +212,9 @@ describe('saga queues', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     for (let i = 0; i < 50; i++) void bus.publish(new Paid(i));
+
     expect(warnings).toEqual([
       "@Saga NoRead.quiet isn't reading its event stream and already holds 3 events: " +
         'dropping events until it reads (this is logged once)',
@@ -196,8 +224,10 @@ describe('saga queues', () => {
       bus.idle().then(() => 'idle'),
       Bun.sleep(10).then(() => 'timer'),
     ]);
+
     expect(raced).toBe('timer');
     const t = performance.now();
+
     await app.close(); // it never read: shutdown doesn't wait for it
     apps.length = 0;
     expect(performance.now() - t).toBeLessThan(15);
@@ -207,10 +237,12 @@ describe('saga queues', () => {
 
   test('async setup: events published before the saga reads are held for it', async () => {
     const got: number[] = [];
+
     class Slow {
       @Saga()
       async *s(events: EventStream) {
         await Bun.sleep(5); // load config, connect...
+
         for await (const e of events.ofType(Paid)) {
           got.push(e.id);
           yield undefined;
@@ -226,8 +258,10 @@ describe('saga queues', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [Slow, Boot] })
     class M {}
     const app = await start(M);
+
     await app.init();
     const bus = app.get(EventBus);
+
     void bus.publish(new Paid(0));
     await Bun.sleep(1);
     void bus.publish(new Paid(1));
@@ -239,13 +273,16 @@ describe('saga queues', () => {
     const got: number[] = [];
     const { logger } = captureLogger();
     let runs = 0;
+
     class Flaky {
       @Saga()
       async *s(events: EventStream) {
         runs++;
         await Bun.sleep(3);
+
         for await (const e of events.ofType(Paid)) {
           if (e.id === 2 && runs === 1) throw new Error('boom');
+
           got.push(e.id);
           yield undefined;
         }
@@ -255,7 +292,9 @@ describe('saga queues', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     for (let i = 0; i < 6; i++) void bus.publish(new Paid(i));
+
     await bus.idle();
     await Bun.sleep(10);
     await bus.idle();
@@ -265,6 +304,7 @@ describe('saga queues', () => {
 
   test('a gap between two loops holds the events for the second', async () => {
     const got: string[] = [];
+
     class TwoLoops {
       @Saga()
       async *s(events: EventStream) {
@@ -272,7 +312,9 @@ describe('saga queues', () => {
           got.push(`first:${e.id}`);
           break;
         }
+
         await Bun.sleep(5);
+
         for await (const e of events.ofType(Paid)) {
           got.push(`second:${e.id}`);
           yield undefined;
@@ -283,6 +325,7 @@ describe('saga queues', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(EventBus);
+
     void bus.publish(new Paid(0));
     void bus.publish(new Paid(1));
     await Bun.sleep(1);
@@ -295,24 +338,29 @@ describe('saga queues', () => {
 
   test('next() called twice without awaiting gets two events, in order', async () => {
     const got: number[] = [];
+
     class Eager {
       @Saga()
       s = (events: EventStream): Subscribable<Ship> => ({
         subscribe: () => {
           // The raw stream: two pending next() calls on the queue itself.
           const it = events[Symbol.asyncIterator]();
+
           void Promise.all([it.next(), it.next()]).then(([a, b]) => {
             got.push((a.value as Paid).id, (b.value as Paid).id);
           });
+
           return { unsubscribe() {} };
         },
       });
     }
     // It never asks for a third event, so it counts as busy: don't wait for it at shutdown.
     const { logger } = captureLogger();
+
     @Module({ imports: [CqrsModule.forRoot({ logger, shutdownTimeout: 0 })], providers: [Eager] })
     class M {}
     const app = await start(M);
+
     void app.get(EventBus).publish(new Paid(1));
     void app.get(EventBus).publish(new Paid(2));
     await Bun.sleep(1);

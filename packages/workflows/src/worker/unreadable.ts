@@ -19,20 +19,28 @@ export class UnreadableInstances {
   async handle(id: string, token: string, error: unknown, now: number): Promise<void> {
     const { store, options, registry } = this.engine;
     const tries = (this.tries.get(id) ?? 0) + 1;
+
     this.tries.set(id, tries);
     const why = `its stored state can't be read: ${(error as Error)?.message ?? String(error)}`;
+
     if (tries < TRIES) {
       options.logger.error(`workflow instance "${id}": ${why}; handed back, retried later`, error);
       await store.release(token, id, now + options.worker.leaseDuration, now).catch(() => false);
+
       return;
     }
+
     this.tries.delete(id);
     options.logger.error(`workflow instance "${id}" failed: ${why}`, error);
+
     try {
       const record = await store.getInstanceShell(id);
+
       if (!record) return;
+
       const def = registry.find(record.name, record.version) ?? { concurrency: undefined };
       const source = { record, token, customStatus: undefined, waitsRows: true, released: false };
+
       await saveExecution(this.engine, source, def, {
         status: 'failed',
         error: { name: 'WorkflowError', message: why },

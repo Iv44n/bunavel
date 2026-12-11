@@ -56,11 +56,15 @@ export class KafkaContext {
   /** The headers with one UTF-8 text value each, as they arrived. */
   getMetadata(): Record<string, string> {
     const out: Record<string, string> = {};
+
     for (const [key, value] of Object.entries(this.rawHeaders)) {
       if (!Buffer.isBuffer(value)) continue;
+
       const text = value.toString();
+
       if (Buffer.from(text).equals(value)) out[key] = text;
     }
+
     return out;
   }
 

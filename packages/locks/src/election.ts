@@ -37,6 +37,7 @@ export class Election {
 
   start(): void {
     if (this.started) return;
+
     this.started = true;
     this.campaign();
   }
@@ -49,6 +50,7 @@ export class Election {
 
   private retry(): void {
     if (this.stopped) return;
+
     this.cancelRetry?.();
     this.cancelRetry = longTimeout(() => this.campaign(), this.ttl / 3);
   }
@@ -56,6 +58,7 @@ export class Election {
   private campaign(): void {
     void this.enqueue(async () => {
       if (this.stopped || this.lock) return;
+
       if (this.hooks.size > 0) {
         // The previous term ended ('lost' or 'error') but its hook still runs: wait. A hook
         // that never returns keeps this instance out of the election (safe, but say so once).
@@ -66,25 +69,35 @@ export class Election {
               '(return once lock.signal aborts)',
           );
         }, this.ttl);
+
         await Promise.allSettled(this.hooks);
         warn();
+
         if (this.stopped || this.lock) return;
       }
+
       let lock: Lock | null;
+
       try {
         lock = await this.acquire(this.key, this.ttl);
       } catch (error) {
         this.logger.warn(`${this.name}: leader election for "${this.key}" failed; retrying`, error);
+
         return this.retry();
       }
+
       if (!lock) return this.retry();
+
       if (this.stopped) {
         await lock.release().catch(() => {});
+
         return;
       }
+
       this.lock = lock;
       lock.signal.addEventListener('abort', () => this.onLost(lock), { once: true });
       const hook = (async () => this.instance.onLeadershipAcquired?.(lock.context))();
+
       this.hooks.add(hook);
       hook.then(
         () => this.hooks.delete(hook),
@@ -101,6 +114,7 @@ export class Election {
     this.logger.error(`${this.name}.onLeadershipAcquired failed; stepping down`, error);
     void this.enqueue(async () => {
       if (this.lock !== lock) return;
+
       this.lock = undefined;
       lock.abortSignal('error');
       await this.lost('error');
@@ -116,6 +130,7 @@ export class Election {
   private onLost(lock: Lock): void {
     void this.enqueue(async () => {
       if (this.lock !== lock) return;
+
       this.lock = undefined;
       await this.lost('lost');
       this.retry();
@@ -140,13 +155,16 @@ export class Election {
     this.stopped = true;
     this.cancelRetry?.();
     const lock = this.lock;
+
     if (lock) {
       this.lock = undefined;
       lock.abortSignal('shutdown');
+
       if (!(await settleWithin(this.lost('shutdown'), this.shutdownTimeout)))
         this.logger.warn(
           `${this.name}.onLeadershipLost('shutdown') still running after ${this.shutdownTimeout}ms`,
         );
+
       await this.waitForHooks();
       await lock.release().catch((error: unknown) => {
         this.logger.warn(`${this.name}: releasing leadership "${this.key}" failed`, error);
@@ -154,12 +172,14 @@ export class Election {
     }
     // A hook from an ended term may still run even when this instance no longer leads.
     else await this.waitForHooks();
+
     // A campaign step still in flight releases what it gets (it sees `stopped`).
     await settleWithin(this.chain, this.shutdownTimeout);
   }
 
   private async waitForHooks(): Promise<void> {
     if (this.hooks.size === 0) return;
+
     if (!(await settleWithin(Promise.allSettled(this.hooks), this.shutdownTimeout)))
       this.logger.warn(
         `${this.name}.onLeadershipAcquired still running after ${this.shutdownTimeout}ms; releasing leadership anyway`,

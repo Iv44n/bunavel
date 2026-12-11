@@ -33,27 +33,39 @@ export async function createConnection(
     ...connectOptions
   } = options;
   const name = registration.name;
+
   if (transactionAsyncLocalStorage) mongoose.set('transactionAsyncLocalStorage', true);
+
   for (let attempt = 0; ; attempt++) {
     // Not connected yet: the plugin must be there before forFeature() compiles models.
     let connection = mongoose.createConnection();
+
     registration.track(connection);
+
     try {
       if (transactionAsyncLocalStorage) useSessionPlugin(connection);
+
       const opening = connection.openUri(uri, connectOptions);
+
       opening.catch(() => {}); // awaited below, or handled by keepConnecting
+
       if (connectionFactory) {
         connection = await connectionFactory(connection, name);
         registration.track(connection);
       }
+
       if (lazyConnection) {
         void keepConnecting(connection, opening, uri, connectOptions, retryDelay, name);
+
         return connection;
       }
+
       await opening;
+
       return connection;
     } catch (error) {
       await connection.destroy().catch(() => {});
+
       if (attempt >= retryAttempts || lazyConnection) {
         await registration.failBoot();
         throw new Error(
@@ -61,6 +73,7 @@ export async function createConnection(
           { cause: error },
         );
       }
+
       await sleep(retryDelay);
     }
   }
@@ -76,20 +89,26 @@ async function keepConnecting(
   name: string,
 ): Promise<void> {
   let attempt = opening;
+
   for (let failures = 0; ; failures++) {
     try {
       await attempt;
+
       return;
     } catch (error) {
       if (stopped.has(connection)) return;
+
       // Once per outage, not once per retry.
       if (failures === 0)
         process.emitWarning(
           `MongooseModule: the lazy "${name}" connection could not connect (${(error as Error).message}); retrying every ${retryDelay}ms`,
         );
+
       // Unref'd: background retries never keep the process alive on their own.
       await new Promise((resolve) => setTimeout(resolve, retryDelay).unref());
+
       if (stopped.has(connection)) return;
+
       attempt = connection.openUri(uri, options);
     }
   }

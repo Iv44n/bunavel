@@ -38,22 +38,28 @@ export function buildInstance(
   const version = o.version === undefined ? undefined : toCount(o.version, 'version', 1);
   const { name, def } = registry.resolve(ref, version);
   const json = toJson(input, `workflow "${name}" input`);
+
   const key = (
     option: string | undefined,
     fn: ((input: any) => string) | undefined,
     what: string,
   ) => {
     if (option !== undefined) return checkKey(option, what);
+
     return fn ? checkKey(fn(input), `${what} (from the workflow's key function)`) : null;
   };
+
   let timeoutMs: number | null;
+
   if (o.timeout === false) timeoutMs = null;
   else if (o.timeout !== undefined) timeoutMs = toMs(o.timeout, 'timeout');
   else timeoutMs = def?.timeoutMs ?? null;
+
   if (o.parentClose !== undefined && !POLICIES.includes(o.parentClose))
     throw new TypeError(
       `parentClose must be cancel, terminate or abandon, got ${String(o.parentClose)}`,
     );
+
   return {
     id: o.id === undefined ? Bun.randomUUIDv7() : checkId(o.id, 'workflow instance id'),
     name,

@@ -20,9 +20,12 @@ const given = new WeakMap<Document, ClientSession>();
 /** The live transaction session of this connection in this async context, if any. */
 function liveSession(connection: Connection): ClientSession | undefined {
   const session = storeOf(connection)?.session;
+
   if (!session || session.hasEnded || !session.inTransaction()) return undefined;
+
   // Another connection's transaction: its session belongs to another client.
   const client = (session as unknown as { client?: unknown }).client;
+
   return client === connection.getClient() ? session : undefined;
 }
 
@@ -41,22 +44,33 @@ export function useSessionPlugin(connection: Connection): void {
       'save',
       function (this: Document & { $isSubdocument?: boolean }, ...args: unknown[]) {
         if (this.$isSubdocument) return;
+
         const own = this.$session();
+
         // A session the caller set (on the document, or `save({ session })`) is theirs.
         if (own && given.get(this) !== own) return;
+
         const options = args.find((a) => typeof a === 'object' && a !== null);
+
         if (options && Object.hasOwn(options, 'session')) return;
+
         const session = liveSession(connection);
+
         if (own === session) return;
+
         if (!session) {
           this.$session(null);
           given.delete(this);
+
           return;
         }
+
         this.$session(session);
         given.set(this, session);
         let docs = attached.get(session);
+
         if (!docs) attached.set(session, (docs = new Set()));
+
         docs.add(this);
       },
     );
@@ -66,10 +80,12 @@ export function useSessionPlugin(connection: Connection): void {
 /** Takes the session back from the documents the plugin gave it to. */
 export function detachSession(session: ClientSession | undefined): void {
   if (!session) return;
+
   for (const doc of attached.get(session) ?? [])
     if (doc.$session() === session) {
       doc.$session(null);
       given.delete(doc);
     }
+
   attached.delete(session);
 }

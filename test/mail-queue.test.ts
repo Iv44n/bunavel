@@ -16,6 +16,7 @@ import { Job, QueueModule, QueueRegistry } from 'bunavel/queue';
 import { Welcome } from './fixtures/mail/welcome';
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
   throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -23,8 +24,10 @@ const FROM = 'Acme <hello@acme.dev>';
 
 async function until(fn: () => boolean | Promise<boolean>, ms = 5000): Promise<void> {
   const end = Date.now() + ms;
+
   while (!(await fn())) {
     if (Date.now() > end) throw new Error('timed out waiting for condition');
+
     await Bun.sleep(10);
   }
 }
@@ -35,27 +38,34 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
 
   afterEach(async () => {
     for (const app of apps.splice(0)) await app.close();
+
     const redis = new RedisClient(REDIS_URL!);
+
     for (const p of prefixes.splice(0)) {
       const keys = (await redis.send('KEYS', [`${p}:*`])) as string[];
+
       if (keys.length > 0) await redis.send('DEL', keys);
     }
+
     redis.close();
   });
 
   async function boot(mail: MailModuleOptions) {
     const prefix = `mail-test-${crypto.randomUUID().slice(0, 8)}`;
+
     prefixes.push(prefix);
     @Module({
       imports: [QueueModule.forRoot({ connection: REDIS_URL, prefix }), MailModule.forRoot(mail)],
     })
     class App {}
     const app = await Bunavel.create(App);
+
     apps.push(app);
     await app.init();
     const queue = app
       .get(QueueRegistry)
       .getQueue(typeof mail.queue === 'object' ? (mail.queue.name ?? 'mail') : 'mail')!;
+
     return { app, mailer: app.get(Mailer), queue };
   }
 
@@ -71,11 +81,13 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
       },
       { jobOptions: { priority: 1 } },
     );
+
     expect(queued.jobId).toBeString();
 
     // The job holds final html/text and base64 attachments, never a React element.
     const job = (await Job.fromId(queue, queued.jobId!))!;
     const data = job.data as MailJobData;
+
     expect(job.name).toBe('send');
     expect(data.v).toBe(1);
     expect(data.idempotencyKey).toBe(queued.idempotencyKey);
@@ -92,6 +104,7 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
 
     await until(() => outbox.sent.length === 1);
     const sent = outbox.last!;
+
     expect(sent.subject).toBe('Welcome');
     expect(sent.from).toEqual({ name: 'Acme', address: 'hello@acme.dev' });
     expect(sent.idempotencyKey).toBe(queued.idempotencyKey);
@@ -105,6 +118,7 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
 
   test('a retryable failure is retried by BullMQ with the same idempotency key', async () => {
     const outbox = testTransport();
+
     outbox.failNext(new MailTransportError('test', 'HTTP 503', { status: 503, retryable: true }));
     const { mailer, queue } = await boot({
       from: FROM,
@@ -117,22 +131,27 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
       subject: 's',
       text: 't',
     });
+
     await until(() => outbox.sent.length === 1);
     expect(outbox.calls).toBe(2);
     expect(outbox.last!.idempotencyKey).toBe(idempotencyKey);
     const job = (await Job.fromId(queue, jobId!))!;
+
     await until(async () => (await job.getState()) === 'completed');
     expect((await Job.fromId(queue, jobId!))!.attemptsMade).toBe(2);
   });
 
   test('a permanent failure (4xx) fails the job without BullMQ retries', async () => {
     const outbox = testTransport();
+
     outbox.failNext(new MailTransportError('test', 'HTTP 422', { status: 422 }));
     const { mailer, queue } = await boot({ from: FROM, transport: outbox, queue: true });
     const { jobId } = await mailer.queue({ to: 'a@x.dev', subject: 's', text: 't' });
     const job = (await Job.fromId(queue, jobId!))!;
+
     await until(async () => (await job.getState()) === 'failed');
     const failed = (await Job.fromId(queue, jobId!))!;
+
     expect(failed.attemptsMade).toBe(1);
     expect(failed.failedReason).toContain('HTTP 422');
     expect(outbox.sent).toHaveLength(0);
@@ -140,6 +159,7 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
 
   test('an unknown outcome on a transport without idempotency keys fails the job, not retried', async () => {
     const outbox = testTransport({ idempotent: false });
+
     outbox.failNext(
       new MailTransportError('test', 'timed out', { retryable: true, delivery: 'unknown' }),
     );
@@ -150,8 +170,10 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
     });
     const { jobId } = await mailer.queue({ to: 'a@x.dev', subject: 's', text: 't' });
     const job = (await Job.fromId(queue, jobId!))!;
+
     await until(async () => (await job.getState()) === 'failed');
     const failed = (await Job.fromId(queue, jobId!))!;
+
     expect(failed.attemptsMade).toBe(1);
     expect(failed.failedReason).toContain('Mail delivery unknown, not retried');
     expect(outbox.calls).toBe(1);
@@ -160,6 +182,7 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
   test("an unknown outcome is not retried after the provider's idempotency window", async () => {
     // Idempotent, but keys are forgotten at once: the retry must not send it again.
     const outbox = testTransport({ idempotencyWindow: 1 });
+
     outbox.failNext(
       new MailTransportError('test', 'timed out', { retryable: true, delivery: 'unknown' }),
     );
@@ -171,8 +194,10 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
     });
     const { jobId } = await mailer.queue({ to: 'a@x.dev', subject: 's', text: 't' });
     const job = (await Job.fromId(queue, jobId!))!;
+
     await until(async () => (await job.getState()) === 'failed');
     const failed = (await Job.fromId(queue, jobId!))!;
+
     expect(failed.attemptsMade).toBe(2);
     expect(failed.failedReason).toContain('idempotency key has expired');
     expect(outbox.calls).toBe(1);
@@ -181,6 +206,7 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
   test('after an unknown outcome on A, later attempts stay on A (no fallback to B)', async () => {
     const a = testTransport({ name: 'a' }); // idempotent, like Resend
     const b = testTransport({ name: 'b', idempotent: false }); // like Postmark
+
     a.failNext(new MailTransportError('a', 'timed out', { retryable: true, delivery: 'unknown' }));
     a.failNext(new MailTransportError('a', 'HTTP 503', { status: 503, retryable: true }));
     const { mailer, queue } = await boot({
@@ -191,18 +217,22 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
     });
     const { jobId } = await mailer.queue({ to: 'x@x.dev', subject: 's', text: 't' });
     const job = (await Job.fromId(queue, jobId!))!;
+
     await until(async () => (await job.getState()) === 'completed');
     const done = (await Job.fromId(queue, jobId!))!;
+
     expect(done.attemptsMade).toBe(3);
     expect(done.returnvalue).toMatchObject({ transport: 'a' });
     expect(b.calls).toBe(0); // the 503 on attempt 2 did not fall back to b
     const data = done.data as MailJobData;
+
     expect(data.unknownTransport).toBe('a');
     expect(data.unknownAt).toBeNumber();
   });
 
   test('the idempotency-window margin is proportional: a 1-minute window still retries', async () => {
     const outbox = testTransport({ idempotencyWindow: 60_000 });
+
     outbox.failNext(
       new MailTransportError('test', 'timed out', { retryable: true, delivery: 'unknown' }),
     );
@@ -214,6 +244,7 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
     });
     const { jobId } = await mailer.queue({ to: 'a@x.dev', subject: 's', text: 't' });
     const job = (await Job.fromId(queue, jobId!))!;
+
     await until(async () => (await job.getState()) === 'completed');
     expect(outbox.sent).toHaveLength(1);
   });
@@ -236,11 +267,14 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
       queue: { name: 'mail-abort', defaultJobOptions: { attempts: 3, backoff: 10 } },
     });
     const { jobId } = await mailer.queue({ to: 'a@x.dev', subject: 's', text: 't' });
+
     await until(() => calls === 1);
     app.get(QueueRegistry).getWorker('mail-abort')!.cancelJob(jobId!, 'shutting down');
     const job = (await Job.fromId(queue, jobId!))!;
+
     await until(async () => (await job.getState()) === 'failed');
     const failed = (await Job.fromId(queue, jobId!))!;
+
     expect(failed.attemptsMade).toBe(1);
     expect(failed.failedReason).toContain('aborted during a slow request');
     expect((failed.data as MailJobData).unknownTransport).toBe('slow');
@@ -251,8 +285,10 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
     const original = Job.prototype.updateData;
     const warn = console.warn;
     const warnings: unknown[][] = [];
+
     Job.prototype.updateData = () => Promise.reject(new Error('Missing key for job'));
     console.warn = (...args: unknown[]) => void warnings.push(args);
+
     try {
       let calls = 0;
       const slow: MailTransport = {
@@ -271,11 +307,14 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
         queue: { name: 'mail-abort-update', defaultJobOptions: { attempts: 3, backoff: 10 } },
       });
       const { jobId } = await mailer.queue({ to: 'a@x.dev', subject: 's', text: 't' });
+
       await until(() => calls === 1);
       app.get(QueueRegistry).getWorker('mail-abort-update')!.cancelJob(jobId!, 'stop');
       const job = (await Job.fromId(queue, jobId!))!;
+
       await until(async () => (await job.getState()) === 'failed');
       const failed = (await Job.fromId(queue, jobId!))!;
+
       expect(failed.attemptsMade).toBe(1); // UnrecoverableError despite attempts: 3
       expect(failed.failedReason).toContain('aborted during a slow request');
       expect(calls).toBe(1);
@@ -288,6 +327,7 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
 
   test('the first unknown outcome survives job.retry() (kept in job data, not failedReason)', async () => {
     const outbox = testTransport({ idempotencyWindow: 1 });
+
     outbox.failNext(
       new MailTransportError('test', 'timed out', { retryable: true, delivery: 'unknown' }),
     );
@@ -299,12 +339,14 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
     });
     const { jobId } = await mailer.queue({ to: 'a@x.dev', subject: 's', text: 't' });
     let job = (await Job.fromId(queue, jobId!))!;
+
     await until(async () => (await job.getState()) === 'failed');
     job = (await Job.fromId(queue, jobId!))!;
     expect((job.data as MailJobData).unknownAt).toBeNumber();
     await job.retry('failed'); // clears failedReason
     await until(async () => {
       const j = await Job.fromId(queue, jobId!);
+
       return (await j!.getState()) === 'failed' && !!j!.failedReason?.includes('expired');
     });
     expect(outbox.calls).toBe(1); // not sent again after the window
@@ -312,6 +354,7 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
 
   test('queue() validates the idempotency key', async () => {
     const { mailer, queue } = await boot({ from: FROM, transport: testTransport(), queue: true });
+
     await expect(
       mailer.queue({ to: 'a@x.dev', subject: 's', text: 't' }, { idempotencyKey: 'a\nb' }),
     ).rejects.toBeInstanceOf(MailValidationError);
@@ -332,6 +375,7 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
         attachments: [{ filename: 'big.bin', content: new Uint8Array(11) }],
       })
       .catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(MailValidationError);
     expect((error as Error).message).toContain('over the 10-byte limit for queued mail');
     expect(await queue.count()).toBe(0);
@@ -341,8 +385,10 @@ describe.skipIf(!REDIS_URL)('mailer.queue() against a real Redis', () => {
     const outbox = testTransport();
     const { queue } = await boot({ from: FROM, transport: outbox, queue: true });
     const job = await queue.add('send', { v: 1, idempotencyKey: 'k', message: { subject: 'x' } });
+
     await until(async () => (await job.getState()) === 'failed');
     const failed = (await Job.fromId(queue, job.id!))!;
+
     expect(failed.failedReason).toContain('to: no recipients');
     expect(outbox.calls).toBe(0);
   });

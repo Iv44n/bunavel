@@ -19,17 +19,22 @@ export interface MainOptions {
 
 function printError(error: CliError): number {
   log.error(error.message);
+
   if (error instanceof UsageError && error.hint) log.hint(error.hint);
+
   return 1;
 }
 
 /** An unknown first word: a command (or root option) with a suggestion and a hint. */
 function unknownCommand(name: string): UsageError {
   const hint = 'Run "bunavel --help" for the list of commands.';
+
   if (name.startsWith('-')) {
     const flags = Object.keys(ROOT_OPTIONS).map((o) => `--${o}`);
+
     return new UsageError(`Unknown option ${name}.${didYouMean(name, flags)}`, hint);
   }
+
   return new UsageError(`Unknown command "${name}".${didYouMean(name, commandWords())}`, hint);
 }
 
@@ -41,29 +46,42 @@ export async function main(
 ): Promise<number> {
   setFrameworkVersion(options.bunavelVersion);
   const [name, ...rest] = argv;
+
   if (!name || name === '--help' || name === '-h') {
     log.info(rootHelp());
+
     return 0;
   }
+
   if (name === '--version' || name === '-v') {
     log.info(cliVersion());
+
     return 0;
   }
+
   const header = findHeader(name);
+
   if (!header) return printError(unknownCommand(name));
+
   try {
     const command = await loadCommand(header);
+
     // The words to complete are taken as typed, flags and `--` included.
     if (header.name === '__complete')
       return await command.run({ positionals: rest, values: {}, passthrough: [], cwd });
+
     const input = parseCommandArgs(command, rest, cwd);
+
     if (input.values.help) {
       log.info(formatCommandHelp(command));
+
       return 0;
     }
+
     return await command.run(input);
   } catch (error) {
     if (error instanceof CliError) return printError(error);
+
     throw error;
   }
 }
@@ -77,13 +95,17 @@ export async function main(
 export function writeAllSync(fd: number, text: string): void {
   const bytes = Buffer.from(text);
   let offset = 0;
+
   while (offset < bytes.length) {
     try {
       offset += writeSync(fd, bytes, offset);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
+
       if (code === 'EPIPE') return; // the reader left (`| head -1`): nothing more to say
+
       if (code !== 'EAGAIN') throw error;
+
       Bun.sleepSync(1);
     }
   }
@@ -97,16 +119,20 @@ export function writeAllSync(fd: number, text: string): void {
 export async function runBin(argv: string[], options: MainOptions = {}): Promise<void> {
   if (argv[0] !== '__complete') {
     process.exitCode = await main(argv, process.cwd(), options);
+
     return;
   }
+
   let out = '';
   const restore = setSink({ out: (text) => (out += text + '\n'), err: () => {}, color: false });
   let code: number;
+
   try {
     code = await main(argv, process.cwd(), options);
   } finally {
     restore();
   }
+
   writeAllSync(1, out);
   process.exit(code);
 }

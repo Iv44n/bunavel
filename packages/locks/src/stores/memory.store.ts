@@ -15,6 +15,7 @@ export class MemoryLockStore implements LockStore {
 
   constructor(options: MemoryLockStoreOptions = {}) {
     const origin = Date.now() - performance.now();
+
     this.now = options.now ?? (() => origin + performance.now());
   }
 
@@ -22,33 +23,46 @@ export class MemoryLockStore implements LockStore {
   get size(): number {
     const now = this.now();
     let n = 0;
+
     for (const e of this.entries.values()) if (e.expiresAt > now) n++;
+
     return n;
   }
 
   acquire(key: string, owner: string, ttl: number): Promise<LockAcquireResult> {
     const now = this.now();
     const entry = this.entries.get(key);
+
     if (entry && entry.expiresAt > now) return Promise.resolve({ acquired: false });
+
     if (this.entries.size >= 1024) this.prune(now);
+
     const token = ++this.token;
+
     this.entries.set(key, { owner, expiresAt: now + ttl, token });
+
     return Promise.resolve({ acquired: true, fencingToken: token });
   }
 
   renew(key: string, owner: string, ttl: number): Promise<boolean> {
     const now = this.now();
     const entry = this.entries.get(key);
+
     if (!entry || entry.owner !== owner || entry.expiresAt <= now) return Promise.resolve(false);
+
     entry.expiresAt = now + ttl;
+
     return Promise.resolve(true);
   }
 
   release(key: string, owner: string): Promise<boolean> {
     const entry = this.entries.get(key);
+
     if (!entry || entry.owner !== owner || entry.expiresAt <= this.now())
       return Promise.resolve(false);
+
     this.entries.delete(key);
+
     return Promise.resolve(true);
   }
 

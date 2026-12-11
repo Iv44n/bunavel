@@ -21,7 +21,9 @@ const services = Array.from({ length: 150 }, (_, i) => {
   const cls = class {
     readonly schema = inject(ReportSchema);
   };
+
   Object.defineProperty(cls, 'name', { value: `ReportPart${i}` });
+
   return cls;
 });
 

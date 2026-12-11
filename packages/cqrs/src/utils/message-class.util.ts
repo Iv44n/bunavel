@@ -8,13 +8,16 @@ export function messageClassOf(message: unknown, kind: 'command' | 'query' | 'ev
       `Expected ${kind === 'event' ? 'an' : 'a'} ${kind} (an instance of a class), got ${message === null ? 'null' : typeof message}`,
     );
   }
+
   const ctor: unknown = Object.getPrototypeOf(message)?.constructor;
+
   if (typeof ctor !== 'function' || ctor === Object) {
     throw new TypeError(
       `${kind === 'event' ? 'An' : 'A'} ${kind} must be an instance of a class (handlers are found by class), got a plain object. ` +
         `Define a class and pass new MyClass(...)`,
     );
   }
+
   return ctor;
 }
 

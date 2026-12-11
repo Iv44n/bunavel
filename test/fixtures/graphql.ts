@@ -15,5 +15,6 @@ export async function gql(
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify({ query, variables }),
   });
+
   return { status: res.status, body: (await res.json()) as GqlBody };
 }

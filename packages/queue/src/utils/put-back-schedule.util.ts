@@ -7,10 +7,13 @@ import { MAX_DEFER_MS } from '../queue.constants';
 export function putBackSchedule(maxWait: number, delay: number, upTo: number): number[] {
   const waits: number[] = [];
   let waited = 0;
+
   while (waited < maxWait && waits.length < upTo) {
     const wait = Math.max(1, Math.min(Math.max(delay, waited), MAX_DEFER_MS, maxWait - waited));
+
     waits.push(wait);
     waited += wait;
   }
+
   return waits;
 }

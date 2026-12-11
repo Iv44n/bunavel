@@ -22,16 +22,21 @@ import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
 const dirs: string[] = [];
+
 afterEach(async () => {
   await closeI18n();
+
   while (apps.length) await apps.pop()!.close();
+
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
 const until = async (fn: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
+
   while (!fn()) {
     if (Date.now() > end) throw new Error('timed out');
+
     await Bun.sleep(20);
   }
 };
@@ -42,6 +47,7 @@ describe('matching', () => {
       translations: { 'en-US': { k: 'en-US' }, en: { k: 'en' }, fr: { k: 'fr' } },
     });
     const k = (lang: string) => s.t('k', { lang });
+
     expect(k('en')).toBe('en');
     expect(k('en-US')).toBe('en-US');
     expect(k('en-GB')).toBe('en');
@@ -54,6 +60,7 @@ describe('matching', () => {
       fallbackLanguage: 'fr',
       translations: { 'en-US': { k: 'en-US' }, fr: { k: 'fr' } },
     });
+
     expect(s.t('k', { lang: 'en' })).toBe('en-US');
     expect(s.t('k', { lang: 'und' })).toBe('fr');
   });
@@ -64,6 +71,7 @@ describe('matching', () => {
       translations: { 'zh-CN': { k: 'zh-CN' }, 'zh-TW': { k: 'zh-TW' } },
     });
     const k = (lang: string) => s.t('k', { lang });
+
     expect(k('zh-HK')).toBe('zh-TW');
     expect(k('zh-MO')).toBe('zh-TW');
     expect(k('zh-Hant')).toBe('zh-TW');
@@ -75,6 +83,7 @@ describe('matching', () => {
     const { i18n: s } = await i18nContext({
       translations: { en: { a: 'en a' }, 'en-Latn': { a: 'latn a', b: 'latn b' } },
     });
+
     // en's chain is [en]: en-Latn's b is not reachable from en.
     expect(s.t('b', { lang: 'en' })).toBe('b');
     expect(s.t('a', { lang: 'en-Latn' })).toBe('latn a');
@@ -88,6 +97,7 @@ describe('scripts', () => {
       translations: { 'zh-TW': { k: 'zh-TW' }, zh: { k: 'zh' } },
     });
     const k = (lang: string) => s.t('k', { lang });
+
     expect(k('zh-HK')).toBe('zh-TW');
     expect(k('zh-MO')).toBe('zh-TW');
     expect(k('zh-Hant-HK')).toBe('zh-TW');
@@ -99,6 +109,7 @@ describe('scripts', () => {
     const { i18n: s } = await i18nContext({
       translations: { en: { k: 'en' }, 'en-GB': { k: 'en-GB' } },
     });
+
     expect(s.t('k', { lang: 'en-Latn-GB' })).toBe('en-GB');
     expect(s.t('k', { lang: 'en-Latn' })).toBe('en');
   });
@@ -107,6 +118,7 @@ describe('scripts', () => {
     const { i18n: s } = await i18nContext({
       translations: { en: { a: 'en a' }, sr: { a: 'ср а' }, 'sr-Latn': {}, 'sr-Cyrl-RS': {} },
     });
+
     expect(s.t('a', { lang: 'sr-Latn' })).toBe('en a');
     expect(s.t('a', { lang: 'sr-Cyrl-RS' })).toBe('ср а');
   });
@@ -119,6 +131,7 @@ describe('formatting locale', () => {
       translations: { en: { m: '{n, number} {d, date, long}' } },
     });
     const plain = s.t('m', { lang: 'en-GB', args: { n: 1234, d: at } });
+
     expect(s.t('m', { lang: 'en-GB-u-nu-arab-ca-islamic', args: { n: 1234, d: at } })).toBe(plain);
     expect(s.t('m', { lang: 'en-GB-oxendict-x-private', args: { n: 1234, d: at } })).toBe(plain);
     expect(s.translator('en-GB-u-nu-arab-x-a').locale).toBe('en-GB');
@@ -127,16 +140,21 @@ describe('formatting locale', () => {
 
   test('private-use tags share one formatter; the cache evicts least recently used', async () => {
     const { i18n: s } = await i18nContext({ translations: { en: { m: '{n, number}' } } });
+
     for (let i = 0; i < 500; i++) s.t('m', { lang: `en-GB-x-a${i}`, args: { n: 1 } });
+
     const runtime = Reflect.get(s, 'runtime') as object;
     const formatters = Reflect.get(runtime, 'formatters') as { cachedLocales: string[] };
+
     expect(formatters.cachedLocales).toEqual(['en-GB']);
     // LRU: a locale used again survives others filling the cache.
     const regions = ['US', 'AU', 'CA', 'IE', 'NZ', 'ZA', 'IN', 'SG', 'PH', 'NG', 'KE', 'JM'];
+
     for (let i = 0; i < 200; i++) {
       s.t('m', { lang: `en-${regions[i % regions.length]}`, args: { n: 1 } });
       s.t('m', { lang: 'en-GB', args: { n: 1 } });
     }
+
     expect(formatters.cachedLocales).toContain('en-GB');
   });
 });
@@ -144,6 +162,7 @@ describe('formatting locale', () => {
 describe('the GraphQL endpoint', () => {
   test("its RouteInfo carries the app over HTTP and WebSocket: batches use the request's app, not the newest", async () => {
     const labels = defineLoader(async (ids: string[]) => ids.map((id) => `${t('who')}:${id}`));
+
     @Resolver()
     class R {
       @Query(() => String)
@@ -158,6 +177,7 @@ describe('the GraphQL endpoint', () => {
         return (context.http.route as { app?: object }).app !== undefined;
       }
     }
+
     const make = async (who: string) => {
       @Module({
         imports: [
@@ -168,10 +188,14 @@ describe('the GraphQL endpoint', () => {
       })
       class Root {}
       const app = await Bunavel.create(Root);
+
       apps.push(app);
+
       return app;
     };
+
     const a = await make('A');
+
     await make('B');
     expect((await gql(a, '{ who stamped }')).body.data).toEqual({ who: 'A:x', stamped: true });
     const server = await listenLocal(a);
@@ -181,8 +205,10 @@ describe('the GraphQL endpoint', () => {
       retryAttempts: 0,
       lazy: true,
     });
+
     try {
       const result = await client.iterate({ query: '{ who stamped }' }).next();
+
       expect(result.value).toEqual({ data: { who: 'A:x', stamped: true } });
     } finally {
       await client.dispose();
@@ -193,9 +219,11 @@ describe('the GraphQL endpoint', () => {
 describe('the watcher', () => {
   test('a stat error while polling (EACCES) is a reported failure, not an uncaught exception', async () => {
     const root = await mkdtemp(join(tmpdir(), 'bunavel-i18n-conv-'));
+
     dirs.push(root);
     const parent = join(root, 'p');
     const locales = join(parent, 'locales');
+
     await mkdir(locales, { recursive: true });
     await writeFile(join(locales, 'en.json'), '{"hi":"Hello"}');
     const log = warnings();
@@ -204,7 +232,9 @@ describe('the watcher', () => {
       logger: log.logger,
       loader: new FileLoader({ path: locales, watch: true, debounceMs: 10, watchRetryMs: 20 }),
     });
+
     await chmod(parent, 0o000);
+
     try {
       await until(() => log.seen.some((m) => m.includes('watching the catalogs failed')));
       await Bun.sleep(300);
@@ -212,6 +242,7 @@ describe('the watcher', () => {
     } finally {
       await chmod(parent, 0o755);
     }
+
     expect(s.t('hi')).toBe('Hello');
     await writeFile(join(locales, 'en.json'), '{"hi":"Again"}');
     await until(() => s.t('hi') === 'Again', 8000);
@@ -219,8 +250,10 @@ describe('the watcher', () => {
 
   test('a deleted locales directory is reported once, retried with backoff, and picked up when back', async () => {
     const root = await mkdtemp(join(tmpdir(), 'bunavel-i18n-conv-'));
+
     dirs.push(root);
     const locales = join(root, 'locales');
+
     await mkdir(locales);
     await writeFile(join(locales, 'en.json'), '{"hi":"Hello"}');
     const log = warnings();
@@ -229,6 +262,7 @@ describe('the watcher', () => {
       logger: log.logger,
       loader: new FileLoader({ path: locales, watch: true, debounceMs: 10, watchRetryMs: 20 }),
     });
+
     await Bun.sleep(1100); // FSEvents starts asynchronously
     await rm(locales, { recursive: true, force: true });
     await until(() => log.seen.some((m) => m.includes('watching the catalogs failed')));

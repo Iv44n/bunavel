@@ -30,8 +30,10 @@ class Order extends AggregateRoot {
   readonly id = crypto.randomUUID();
   static create(items: Item[]): Order {
     const order = new Order();
+
     order.apply(new OrderPlaced(order.id));
     void items;
+
     return order;
   }
 }
@@ -65,8 +67,10 @@ class CreateOrderHandler implements ICommandHandler<CreateOrder> {
   private readonly repo = inject(OrderRepository);
   async execute({ items }: CreateOrder) {
     const order = this.publisher.mergeObjectContext(Order.create(items)); // apply(new OrderPlaced(...))
+
     await this.repo.save(order);
     await order.commit(); // publishes the recorded events
+
     return order; // must be an Order: checked against Command<Order>
   }
 }
@@ -101,6 +105,7 @@ export class Reminders {
   @Saga()
   async *reminders(events: EventStream) {
     const rules = await this.loadRules(); // events published meanwhile are held
+
     for await (const e of events.ofType(OrderPlaced)) {
       if (rules.remind(e)) yield new SendReminder(e.orderId);
     }
@@ -110,8 +115,10 @@ export class Reminders {
 export async function run() {
   const order = await commandBus.execute(new CreateOrder(cart)); // Order
   const found = await queryBus.execute(new GetOrder(order.id)); // Order | undefined
+
   await eventBus.publish(new OrderPlaced(order.id)); // resolves when its handlers settle
   const typed: Order = order;
   const maybe: Order | undefined = found;
+
   return [typed, maybe];
 }

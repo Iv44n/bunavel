@@ -35,6 +35,7 @@ import { z } from 'zod';
 import { redisProxy } from './fixtures/redis-proxy';
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
   throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -67,6 +68,7 @@ function _typedQueueChecks(queue: TypedQueue<typeof AudioQueue.jobs>) {
   void queue.addBulk([{ name: 'thumbnail', data: { file: 'x' } }]);
   // Untyped queues stay plain BullMQ queues.
   const plain: Queue = undefined as unknown as Queue;
+
   void plain.add('anything', { at: 'all' });
 }
 
@@ -78,6 +80,7 @@ function _injectionChecks() {
   // A TypedQueue is a Queue: it goes wherever one is expected (bull-board, helpers).
   const asQueue: Queue = inject(queueToken(AudioQueue));
   const queues: Queue[] = [typed, plain];
+
   return [typed, plain, flow, job, asQueue, queues];
 }
 
@@ -86,6 +89,7 @@ class _HandlerChecks {
     // Output type: the default made bitrate required.
     const bitrate: number = job.data.bitrate;
     const name: 'transcode' = job.name;
+
     return [bitrate, name];
   }
 
@@ -172,8 +176,10 @@ describe('queue declarations', () => {
 /** Poll until `fn` is true, or fail after `ms`. */
 async function until(fn: () => boolean | Promise<boolean>, ms = 5000): Promise<void> {
   const end = Date.now() + ms;
+
   while (!(await fn())) {
     if (Date.now() > end) throw new Error('timed out waiting for condition');
+
     await Bun.sleep(10);
   }
 }
@@ -190,6 +196,7 @@ function captureLogger() {
     warn: (m) => warnings.push(m),
     error: (message, error) => errors.push({ message, error }),
   };
+
   return { logger, warnings, errors };
 }
 
@@ -197,12 +204,16 @@ function captureLogger() {
 async function proxy(target: string): Promise<{ url: string; stop(): void }> {
   const upstream = new URL(target);
   const sockets = new Set<{ end(): void }>();
+
   type Side = { write(d: Uint8Array): number; end(): void };
+
   const pipe = (to: () => Side | undefined, pending: Uint8Array[]) => (d: Uint8Array) => {
     const out = to();
+
     if (out) out.write(d);
     else pending.push(new Uint8Array(d));
   };
+
   const server = Bun.listen<{ up?: Side; pending: Uint8Array[] }>({
     hostname: '127.0.0.1',
     port: 0,
@@ -219,8 +230,10 @@ async function proxy(target: string): Promise<{ url: string; stop(): void }> {
             error: () => void client.end(),
           },
         });
+
         sockets.add(up);
         client.data.up = up;
+
         for (const d of client.data.pending.splice(0)) up.write(d);
       },
       data(client, d) {
@@ -234,10 +247,12 @@ async function proxy(target: string): Promise<{ url: string; stop(): void }> {
       },
     },
   });
+
   return {
     url: `redis://127.0.0.1:${server.port}`,
     stop() {
       server.stop(true);
+
       for (const s of sockets) s.end();
     },
   };
@@ -250,24 +265,32 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
   /** A unique key prefix per test, deleted afterwards. */
   function prefix(): string {
     const p = `bq-test-${crypto.randomUUID().slice(0, 8)}`;
+
     prefixes.push(p);
+
     return p;
   }
 
   async function boot(module: Function): Promise<Application> {
     const app = await Bunavel.create(module as never);
+
     apps.push(app);
     await app.init();
+
     return app;
   }
 
   afterEach(async () => {
     for (const app of apps.splice(0)) await app.close();
+
     const redis = new RedisClient(REDIS_URL!);
+
     for (const p of prefixes.splice(0)) {
       const keys = (await redis.send('KEYS', [`${p}:*`])) as string[];
+
       if (keys.length > 0) await redis.send('DEL', keys);
     }
+
     redis.close();
   });
 
@@ -278,6 +301,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     class Cancellable {
       process(_job: Job, _token?: string, signal?: AbortSignal) {
         signals.push(signal);
+
         return new Promise((_, reject) => {
           signal?.addEventListener(
             'abort',
@@ -301,6 +325,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     const app = await boot(M);
     const queue = app.get(queueToken('cancellable'));
     const job = await queue.add('work', {});
+
     await until(() => signals.length === 1);
     expect(signals[0]).toBeInstanceOf(AbortSignal);
     expect(app.get(QueueRegistry).getWorker('cancellable')!.cancelJob(job.id!, 'stop')).toBe(true);
@@ -318,6 +343,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
       @Process('transcode')
       transcode(job: JobOf<typeof AudioQueue, 'transcode'>) {
         seen.push(job.data);
+
         return { out: job.data.file.replace('.wav', '.mp3') };
       }
 
@@ -349,6 +375,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
 
     await until(async () => (await queue.getJobCounts('completed', 'failed')).failed === 2);
     const okJob = await queue.getJob(ok.id!);
+
     expect(okJob!.returnvalue).toEqual({ out: 'a.mp3' });
     expect(seen).toEqual([{ file: 'a.wav', bitrate: 128 }]);
     // Default drivers: Bun's client for the queue, ioredis for the worker.
@@ -356,6 +383,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     expect(driver(app.get(QueueRegistry).getWorker('audio')!.opts.connection)).toBe('ioredis');
 
     const badJob = (await queue.getJob(bad.id!))!;
+
     expect(await badJob.getState()).toBe('failed');
     expect(badJob.attemptsMade).toBe(1); // UnrecoverableError: no retries despite attempts: 3
     expect(badJob.failedReason).toContain('Invalid data for job "thumbnail"');
@@ -363,6 +391,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     expect(badJob.failedReason).toMatch(/at: /);
 
     const unknownJob = (await queue.getJob(unknown.id!))!;
+
     expect(unknownJob.attemptsMade).toBe(1);
     expect(unknownJob.failedReason).toContain('"mystery"');
     expect(unknownJob.failedReason).toContain('its jobs: transcode, thumbnail');
@@ -379,6 +408,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
       }
       process(job: Job) {
         calls.push(`process:${job.name}`);
+
         return 'fallback';
       }
     }
@@ -406,14 +436,17 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     const app = await boot(M);
     const mail = app.get(queueToken('mail'));
     const strict = app.get(queueToken('strict'));
+
     await mail.add('welcome', { to: 'ada' });
     await mail.add('digest', {});
     await strict.add('only', {});
     const other = await strict.add('other', {}, { attempts: 2 });
+
     await until(async () => (await strict.getJobCounts('failed')).failed === 1);
     await until(async () => (await mail.getJobCounts('completed')).completed === 2);
     expect(calls.sort()).toEqual(['only', 'process:digest', 'welcome:ada']);
     const failed = (await strict.getJob(other.id!))!;
+
     expect(failed.attemptsMade).toBe(1);
     expect(failed.failedReason).toBe(
       'No handler for job "other" (id 2) on queue "strict": StrictConsumer handles only and has no process(job) method',
@@ -428,6 +461,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     class Consumer {
       process(job: Job) {
         if (job.data.fail) throw new Error('boom');
+
         return job.data.n * 2;
       }
       @OnWorkerEvent('completed')
@@ -461,9 +495,11 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await boot(M);
+
     // Let the listener's first XREAD reach Redis (it reads from '$': only new events).
     await Bun.sleep(100);
     const queue = app.get(queueToken('events'));
+
     await queue.add('x', { n: 21 });
     await queue.add('y', { fail: true });
     await until(() => workerEvents.length === 2 && queueEvents.length === 2);
@@ -491,6 +527,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
         expect(this.ctx.job).toBe(job);
         log.push(`run:${job.id}`);
         await Bun.sleep(20);
+
         if (job.data.fail) throw new Error('nope');
       }
     }
@@ -513,8 +550,10 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await boot(M);
+
     expect(instances).toBe(0); // nothing built at boot
     const scoped = app.get(queueToken('scoped'));
+
     await scoped.add('a', {});
     await scoped.add('b', { fail: true });
     await scoped.add('c', {});
@@ -522,9 +561,11 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     await until(() => log.filter((l) => l.startsWith('destroy')).length === 3);
     await until(() => log.some((l) => l.startsWith('transient')));
     expect(instances).toBe(3);
+
     for (const id of ['1', '2', '3']) {
       expect(log.indexOf(`run:${id}`)).toBeLessThan(log.indexOf(`destroy:${id}`));
     }
+
     expect(log).toContain('transient:1:true');
   });
 
@@ -587,6 +628,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
       })
       class M {}
       const app = await Bunavel.create(M);
+
       apps.push(app);
       await expect(app.init()).rejects.toThrow(error);
     }
@@ -601,6 +643,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const start = performance.now();
+
     await expect(Bunavel.create(M)).rejects.toThrow(/could not connect queue "never"/);
     expect(performance.now() - start).toBeLessThan(2000);
   });
@@ -622,10 +665,12 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
 
     // A scheduler left behind by a method that no longer exists.
     const stale = new Queue('bunavel-scheduled', { connection: { url: REDIS_URL }, prefix: p });
+
     await stale.upsertJobScheduler('Gone.method', { every: 60_000 }, { name: 'Gone.method' });
     await stale.close();
 
     const { logger, warnings } = captureLogger();
+
     @Module({
       imports: [QueueModule.forRoot({ connection: REDIS_URL, prefix: p, logger })],
       providers: [Jobs],
@@ -633,12 +678,15 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     class Instance {}
     // Two "instances" of the same app: same Redis, same prefix.
     const one = await boot(Instance);
+
     await boot(Instance);
     const removals = () => warnings.filter((w) => w.startsWith('removed'));
+
     // Boot never removes schedulers: another app version may still declare it.
     expect(removals()).toEqual([]);
     const queue = one.get(QueueRegistry).getQueue('bunavel-scheduled')!;
     const keys = async () => (await queue.getJobSchedulers()).map((s) => s.key).sort();
+
     expect(await keys()).toEqual(['Gone.method', 'Jobs.tick', 'cron-second']);
     expect(await one.get(QueueRegistry).pruneSchedulers()).toEqual(['Gone.method']);
     expect(removals()).toEqual([
@@ -649,6 +697,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     await Bun.sleep(2100);
     const every = runs.filter((r) => r === 'every').length;
     const cron = runs.filter((r) => r === 'cron').length;
+
     // Per instance it would be ~14 and ~4: each tick ran on exactly one of them.
     expect(every).toBeGreaterThanOrEqual(5);
     expect(every).toBeLessThanOrEqual(9);
@@ -692,7 +741,9 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     class Parent {
       async process(job: Job) {
         const values = await job.getChildrenValues<number>();
+
         total = Object.values(values).reduce((a, b) => a + b, 0);
+
         return total;
       }
     }
@@ -702,6 +753,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     }
 
     const p = prefix();
+
     @Module({
       imports: [
         QueueModule.forRoot({ connection: REDIS_URL, prefix: p }),
@@ -712,6 +764,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await boot(M);
+
     await app.get(Producer).flows.add({
       name: 'sum',
       queueName: 'parent',
@@ -746,9 +799,11 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await boot(M);
+
     await app.get(queueToken('manual')).add('x', {});
     await Bun.sleep(200);
     const registry = app.get(QueueRegistry);
+
     expect(done).toBe(0);
     expect(registry.registered).toBe(false);
     expect(registry.getWorker('manual')).toBeUndefined();
@@ -779,11 +834,14 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
         providers: [Slow],
       })
       class M {}
+
       return M;
     }
+
     const { logger, warnings } = captureLogger();
 
     const graceful = await boot(moduleWith(prefix()));
+
     await graceful.get(queueToken('slow')).add('x', { ms: 300 });
     await until(() => log.includes('start:1'));
     await graceful.close();
@@ -795,8 +853,10 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     const bounded = await boot(moduleWith(p, 100));
     const queue = bounded.get(queueToken('slow'));
     const job = await queue.add('x', { ms: 1500 });
+
     await until(() => log.includes(`start:${job.id}`));
     const start = performance.now();
+
     await bounded.close();
     expect(performance.now() - start).toBeLessThan(1000);
     expect(log).toEqual([`start:${job.id}`]);
@@ -806,6 +866,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     ]);
     // The cut-off job is still active in Redis: another worker will find it stalled and retry it.
     const check = new Queue('slow', { connection: { url: REDIS_URL }, prefix: p });
+
     expect(await check.getJobState(job.id!)).toBe('active');
     await check.close();
     await until(() => log.includes(`end:${job.id}`), 3000); // let the orphaned run finish
@@ -828,10 +889,12 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     app.mount('/admin/queues', app.get(QueueStatus).fetch);
     await app.init();
     const queue = app.get(queueToken('status'));
+
     await queue.add('ok', {});
     await queue.add('bad', { fail: 1 });
     await queue.add('bad', { fail: 2 });
@@ -840,10 +903,13 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     await until(async () => (await queue.getJobCounts('completed')).completed === 1);
 
     const res = await app.handle(new Request('http://x/admin/queues'));
+
     expect(res.status).toBe(200);
     const { queues } = (await res.json()) as { queues: QueueSummary[] };
+
     expect(queues.map((q) => q.name).sort()).toEqual(['idle', 'status']);
     const status = queues.find((q) => q.name === 'status')!;
+
     expect(status.counts).toEqual({
       waiting: 0,
       active: 0,
@@ -859,6 +925,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
 
     const one = await app.handle(new Request('http://x/admin/queues?queue=status&failed=1'));
     const body = (await one.json()) as { queues: QueueSummary[] };
+
     expect(body.queues).toHaveLength(1);
     expect(body.queues[0]!.failed).toHaveLength(1);
     expect((await app.handle(new Request('http://x/admin/queues?queue=nope'))).status).toBe(404);
@@ -885,6 +952,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     }
 
     const p = prefix();
+
     @Module({
       imports: [
         QueueModule.forRoot({ connection: REDIS_URL, prefix: prefix() }),
@@ -901,11 +969,13 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     class M {}
     const app = await boot(M);
     const queue = app.get(queueToken('alt-queue'));
+
     expect(queue.opts.prefix).toBe(p);
     await queue.add('x', { v: 'via ioredis' });
     await until(() => results.length === 1);
     expect(results).toEqual(['via ioredis']);
     const worker = app.get(QueueRegistry).getWorker('alt-queue')!;
+
     expect(driver(worker.opts.connection)).toBe('ioredis');
     expect(driver(queue.opts.connection)).toBe('ioredis');
   });
@@ -937,8 +1007,10 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await boot(M);
+
     await Bun.sleep(100);
     const queue = app.get(queueToken('on-bun'));
+
     await queue.add('x', { v: 'bun' });
     await until(() => events.length === 1);
     expect(events).toEqual(['bun']);
@@ -970,11 +1042,13 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await boot(M);
+
     expect(app.get(A).q).toBe(app.get(B).q);
   });
 
   test('discovery skips a useValue provider without a constructor', async () => {
     const runs: string[] = [];
+
     @Processor('plain')
     class Consumer {
       process(job: Job) {
@@ -993,6 +1067,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await boot(M);
+
     await app.get(queueToken('plain')).add('x', {});
     await until(() => runs.length === 1);
   });
@@ -1032,6 +1107,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
       // Both versions compete for the put-back job, so the old one may win it a few times.
       unknownJobs: { maxWait: 60_000, delay: 20 },
     });
+
     @Module({
       imports: [config, QueueModule.registerQueue({ name: 'shared' })],
       providers: [OldConsumer],
@@ -1043,25 +1119,30 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     const old = await boot(Old);
     const queue = old.get(queueToken('shared'));
     const job = await queue.add('b', { n: 1 });
+
     await until(() =>
       warnings.some((w) => w.includes('No handler for job "b"') && w.includes('putting it back')),
     );
     // The warning comes just before the move, and the old worker takes the job again when it is due.
     await until(async () => (await queue.getJobState(job.id!)) === 'delayed');
     const fresh = await boot(New);
+
     // Both versions are up, as in a deploy; then the old one stops, so the hand-over does not
     // depend on which worker wins the put-back job (each loss doubles the next delay).
     await old.close();
     const queue2 = fresh.get(queueToken('shared'));
+
     await until(async () => (await queue2.getJobState(job.id!)) === 'completed', 15_000);
     expect(runs).toContain('new:b:1');
     const done = (await queue2.getJob(job.id!))!;
+
     // Put-backs restart the job without counting attempts: only the run that completed counts.
     expect(done.attemptsMade).toBe(1);
     expect(done.attemptsStarted).toBeGreaterThanOrEqual(2);
 
     // Invalid data for a known name still fails at once (on the new worker).
     const bad = await queue2.add('b', { n: 'x' } as never, { attempts: 3 });
+
     await until(async () => (await queue2.getJobState(bad.id!)) === 'failed');
     expect((await queue2.getJob(bad.id!))!.attemptsMade).toBe(1);
 
@@ -1088,15 +1169,18 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     const orphans = lonely.get(queueToken('orphans'));
     const orphan = await orphans.add('lonely', {}, { attempts: 3 });
     const added = Date.now();
+
     await until(async () => (await orphans.getJobState(orphan.id!)) === 'failed');
     expect(Date.now() - added).toBeGreaterThanOrEqual(400);
     const failed = (await orphans.getJob(orphan.id!))!;
+
     expect(failed.failedReason).toContain('No handler for job "lonely"');
     expect(failed.failedReason).toMatch(/\(put back for \d+ms; no worker ran it\)$/);
     expect(failed.attemptsMade).toBe(1); // put-backs used none of the 3 attempts
     // A manual retry opens a new window instead of failing at once.
     await failed.retry();
     const retried = Date.now();
+
     await until(async () => (await orphans.getJobState(orphan.id!)) === 'failed');
     expect(Date.now() - retried).toBeGreaterThanOrEqual(400);
   }, 30_000);
@@ -1104,6 +1188,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
   test('a put-back job that reaches a handler closes its window; a later put-back starts a new one', async () => {
     const p = prefix();
     let failFirst = true;
+
     @Processor('window')
     class OldWorker {
       @Process('a')
@@ -1127,6 +1212,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
       unknownJobs: { maxWait: 800, delay: 50 },
     });
     const queueModule = QueueModule.registerQueue({ name: 'window' });
+
     @Module({ imports: [config, queueModule], providers: [OldWorker] })
     class Old {}
     @Module({ imports: [config, queueModule], providers: [NewWorker] })
@@ -1135,6 +1221,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     let app = await boot(Old);
     const queue = new Queue('window', { connection: { url: REDIS_URL }, prefix: p });
     const job = await queue.add('b', {}, { attempts: 2, backoff: { type: 'fixed', delay: 1500 } });
+
     await until(() => warnings.some((w) => w.includes('putting it back')));
     await app.close();
 
@@ -1153,6 +1240,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     // A new window: put back (delayed, or already taken again), not failed.
     expect(await queue.getJobState(job.id!)).not.toBe('failed');
     const { logs } = await queue.getJobLogs(job.id!);
+
     expect(logs.filter((l) => l === 'bunavel: put-back window closed')).toHaveLength(1);
     await queue.close();
   }, 20_000);
@@ -1178,11 +1266,14 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     class M {}
     const app = await boot(M);
     const queue = app.get(queueToken('nologs'));
+
     // As on a backend that keeps no job logs: a marker written is never read back.
     queue.getJobLogs = async () => ({ logs: [], count: 0 });
     const job = await queue.add('unknown', {}, { attempts: 3 });
+
     await until(async () => (await queue.getJobState(job.id!)) === 'failed', 5000);
     const failed = (await queue.getJob(job.id!))!;
+
     // Waits of 50, 50, 100 and 200 ms fill maxWait (400 ms): 4 put-backs, then it fails.
     expect(failed.failedReason).toContain('(put back 4 times; no worker ran it)');
     expect(failed.attemptsStarted).toBe(5);
@@ -1197,6 +1288,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     // Started once already (a stall) without any put-back.
     const stalled = await queue.add('unknown', {});
     const redis = new RedisClient(REDIS_URL!);
+
     await redis.send('HINCRBY', [`${p}:fresh:${stalled.id}`, 'ats', '1']);
     redis.close();
 
@@ -1206,6 +1298,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
       known() {}
     }
     const { logger, warnings } = captureLogger();
+
     @Module({
       imports: [
         QueueModule.forRoot({
@@ -1222,6 +1315,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     await boot(M);
     const putBack = (id: string) =>
       warnings.some((w) => w.includes(`(id ${id})`) && w.includes('putting it back'));
+
     await until(() => putBack(stalled.id!));
     expect(await queue.getJobState(stalled.id!)).toBe('delayed');
     await until(() => putBack(delayed.id!), 5000);
@@ -1233,6 +1327,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
   test('@Scheduled across app versions: no pruning at boot, ticks for missing methods are put back', async () => {
     const p = prefix();
     const runs: string[] = [];
+
     class OldJobs {
       @Scheduled({ every: 150 }, { name: 'a' })
       a() {
@@ -1256,14 +1351,17 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
       logger,
       unknownJobs: { maxWait: 60_000, delay: 50 },
     });
+
     @Module({ imports: [config], providers: [NewJobs] })
     class New {}
     @Module({ imports: [config], providers: [OldJobs] })
     class Old {}
     const app = await boot(New);
+
     await boot(Old); // the old version boots after the new one, as in a rollback
     await Bun.sleep(1200);
     const queue = app.get(QueueRegistry).getQueue('bunavel-scheduled')!;
+
     // The old instance didn't remove "b", and no tick failed.
     expect((await queue.getJobSchedulers()).map((s) => s.key).sort()).toEqual(['a', 'b']);
     expect(await queue.getJobCounts('failed')).toEqual({ failed: 0 });
@@ -1275,6 +1373,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
   test('scheduler.queue separates apps sharing a Redis and a prefix', async () => {
     const p = prefix();
     const runs: string[] = [];
+
     class Billing {
       @Scheduled({ every: 150 })
       run() {
@@ -1288,6 +1387,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
       }
     }
     const { logger, warnings } = captureLogger();
+
     @Module({
       imports: [
         QueueModule.forRoot({
@@ -1323,6 +1423,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
   test('@Scheduled: an unchanged scheduler is not re-applied on boot (immediately, limit)', async () => {
     const p = prefix();
     const runs: string[] = [];
+
     function version(pattern: string) {
       class Yearly {
         @Scheduled(pattern, { name: 'yearly', tz: 'UTC', immediately: true, limit: 5 })
@@ -1335,25 +1436,32 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
         providers: [Yearly],
       })
       class M {}
+
       return M;
     }
+
     const first = await boot(version('0 0 1 1 *'));
+
     await until(() => runs.length === 1);
     const scheduler = await first
       .get(QueueRegistry)
       .getQueue('bunavel-scheduled')!
       .getJobScheduler('yearly');
+
     await first.close();
 
     const second = await boot(version('0 0 1 1 *'));
+
     await Bun.sleep(500);
     expect(runs).toEqual(['0 0 1 1 *']); // `immediately` didn't fire again
     const queue = second.get(QueueRegistry).getQueue('bunavel-scheduled')!;
+
     expect((await queue.getJobScheduler('yearly'))!.iterationCount).toBe(scheduler!.iterationCount);
     await second.close();
 
     // A changed schedule is applied.
     const third = await boot(version('0 0 2 1 *'));
+
     await until(() => runs.length === 2);
     expect(
       (await third.get(QueueRegistry).getQueue('bunavel-scheduled')!.getJobScheduler('yearly'))!
@@ -1421,6 +1529,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await boot(M);
+
     await until(() => ticks.length === 2); // first runs of Child.tick and Sched.run
     await app.get(queueToken('dedupe')).add('x', {});
     await until(() => events.includes('queue:completed'));
@@ -1438,9 +1547,11 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
           fail = false;
           throw new Error('not yet');
         }
+
         return { ok: true };
       },
     };
+
     class Jobs {
       @Scheduled({ every: 60_000 }, options)
       run(job: Job) {
@@ -1456,6 +1567,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     class M {}
     const app = await boot(M);
     const registry = app.get(QueueRegistry);
+
     await expect(registry.register()).rejects.toThrow('not yet');
     // Rolled back: the scheduler queue it made is gone, so a retry starts clean.
     expect(registry.registered).toBe(false);
@@ -1469,6 +1581,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
 
   test('shutdown waits for a job fetched just before close(), even before its handler starts', async () => {
     const log: string[] = [];
+
     @Processor('race')
     class Racer {
       async process(job: Job) {
@@ -1479,6 +1592,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     }
     const { logger, warnings } = captureLogger();
     const p = prefix();
+
     @Module({
       imports: [
         QueueModule.forRoot({ connection: REDIS_URL, prefix: p, logger, shutdownTimeout: 30_000 }),
@@ -1488,12 +1602,15 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await boot(M);
+
     await Bun.sleep(200); // the worker is blocked waiting for a job
     const job = await app.get(queueToken('race')).add('x', {});
+
     // No gap: the worker has fetched the job, but its handler hasn't started yet.
     await app.close();
     expect(log).toEqual([`start:${job.id}`, `end:${job.id}`]);
     const check = new Queue('race', { connection: { url: REDIS_URL }, prefix: p });
+
     expect(await check.getJobState(job.id!)).toBe('completed');
     await check.close();
     expect(warnings).toEqual([]);
@@ -1513,10 +1630,14 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
         stderr: 'pipe',
       });
       const exited = await Promise.race([child.exited, Bun.sleep(10_000).then(() => 'hung')]);
+
       if (exited === 'hung') child.kill();
+
       const out = await new Response(child.stdout).text();
+
       expect(exited).toBe(0);
       const result = JSON.parse(out.trim().split('\n').pop()!);
+
       expect(result.log).toEqual(['start', 'end']);
       expect(result.running).toBeGreaterThan(0);
       expect(result.after).toBe(0);
@@ -1524,6 +1645,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
 
   test('shutdown is prompt when Redis is unreachable, and claims no active jobs when idle', async () => {
     const tcp = await proxy(REDIS_URL!);
+
     @Processor('idle')
     class Idle {
       process() {}
@@ -1534,6 +1656,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
       completed() {}
     }
     const { logger, warnings } = captureLogger();
+
     @Module({
       imports: [
         QueueModule.forRoot({ connection: tcp.url, prefix: prefix(), logger }),
@@ -1543,9 +1666,11 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const app = await boot(M);
+
     tcp.stop();
     await Bun.sleep(200);
     const start = performance.now();
+
     await app.close();
     expect(performance.now() - start).toBeLessThan(7000);
     expect(warnings.filter((w) => w.includes('active job'))).toEqual([]);
@@ -1555,6 +1680,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     // Counted through a proxy: the Redis is shared, so a server-wide CLIENT LIST also counts
     // other tests' connections (still closing, or from another file running alongside).
     const px = redisProxy(REDIS_URL!);
+
     @Processor('conn')
     class Consumer {
       process() {}
@@ -1577,8 +1703,10 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
       providers: [Consumer, Listener, Jobs],
     })
     class M {}
+
     try {
       const app = await boot(M);
+
       await app.get(flowProducerToken('flows')).add({ name: 'x', queueName: 'conn' });
       // Queue 1, flow producer 1, worker 2 (BullMQ adds a blocking one), QueueEvents 1,
       // @Scheduled queue 1 and its worker 2.
@@ -1608,6 +1736,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     // Through a proxy, so only this app's connections are killed: the Redis is shared, and a
     // server-wide CLIENT KILL would also cut other tests' connections.
     const px = redisProxy(REDIS_URL!);
+
     @Module({
       imports: [
         QueueModule.forRoot({ connection: px.url, prefix: prefix(), logger }),
@@ -1617,9 +1746,11 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
     })
     class M {}
     const admin = new RedisClient(REDIS_URL!);
+
     try {
       const app = await boot(M);
       const queue = app.get(queueToken('resilient'));
+
       await queue.addBulk(Array.from({ length: 100 }, (_, i) => ({ name: 'j', data: { i } })));
       await px.kill(admin);
       // The producer's connection was cut too, and a command sent before the client notices
@@ -1629,6 +1760,7 @@ describe.skipIf(!REDIS_URL)('QueueModule against a real Redis', () => {
         data: { i },
         opts: { jobId: `after-${i}` },
       }));
+
       await until(() =>
         queue.addBulk(second).then(
           () => true,

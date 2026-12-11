@@ -17,6 +17,7 @@ import {
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -25,9 +26,12 @@ async function boot(controllers: Class[]) {
   @Module({ controllers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   const errors: unknown[] = [];
+
   app.onUnhandledError = (error) => errors.push(error);
+
   return { app, errors };
 }
 
@@ -41,6 +45,7 @@ class Deadline implements Interceptor {
 describe('after-steps on abort', () => {
   test('inner interceptors finish in the background: finally runs, value dropped, error logged', async () => {
     const log: string[] = [];
+
     class Outer implements Interceptor {
       async intercept(_ctx: Context, next: InterceptorNext) {
         try {
@@ -55,8 +60,11 @@ describe('after-steps on abort', () => {
       async intercept(_ctx: Context, next: InterceptorNext) {
         try {
           const value = await next();
+
           log.push('inner mapped');
+
           if (value === 'boom') throw new Error('inner failed late');
+
           return { mapped: value };
         } finally {
           log.push('inner finally');
@@ -70,11 +78,13 @@ describe('after-steps on abort', () => {
       async handler(ctx: Ctx<'/:what'>) {
         await Bun.sleep(50);
         log.push('handler done');
+
         return ctx.params.what;
       }
     }
     const { app, errors } = await boot([Bg]);
     const res = await app.handle('/bg/fine');
+
     expect(res.status).toBe(503);
     expect(log).toEqual(['outer saw TimeoutError']);
     await Bun.sleep(60);
@@ -98,9 +108,11 @@ describe('after-steps on abort', () => {
   const leaving = async (mode: 'default' | 'route' | 'app' | 'route-off') => {
     const log: string[] = [];
     let handlerSignal: AbortSignal | undefined;
+
     class Logging implements Interceptor {
       async intercept(_ctx: Context, next: InterceptorNext) {
         const started = performance.now();
+
         try {
           return await next();
         } finally {
@@ -108,11 +120,14 @@ describe('after-steps on abort', () => {
         }
       }
     }
+
     const slow = async (ctx: Ctx<'/'>) => {
       handlerSignal = ctx.signal;
       await Bun.sleep(120);
+
       return 'late';
     };
+
     @Controller('/leave')
     @UseInterceptors(Logging)
     class Plain {
@@ -132,18 +147,23 @@ describe('after-steps on abort', () => {
     }
     const marked = mode === 'route' || mode === 'route-off';
     const { app, errors } = await boot([marked ? Marked : Plain]);
+
     if (mode === 'app' || mode === 'route-off') app.cancelOnDisconnect();
+
     const server = await listenLocal(app);
     const client = new AbortController();
     const pending = fetch(`${server.url}leave`, { signal: client.signal }).catch(() => 'gone');
+
     await Bun.sleep(20);
     client.abort();
     expect(await pending).toBe('gone');
     await Bun.sleep(20);
     const early = [...log];
+
     expect(handlerSignal!.aborted).toBe(true); // read before the abort: it still follows it
     await Bun.sleep(120);
     expect(errors).toEqual([]);
+
     return { early, all: log };
   };
 
@@ -170,14 +190,17 @@ describe('late results', () => {
       async handler(ctx: Ctx<'/:ms'>) {
         await Bun.sleep(Number(ctx.params.ms));
         ctx.header('x-late', 'yes');
+
         return { ms: ctx.params.ms };
       }
     }
     const { app, errors } = await boot([Race]);
     const seen = { ok: 0, aborted: 0 };
+
     for (let i = 0; i < 500; i++) {
       const ms = i % 7;
       const res = await app.handle(`/race/${ms}`);
+
       if (res.status === 200) {
         seen.ok++;
         expect(await res.json()).toEqual({ ms: String(ms) });
@@ -188,6 +211,7 @@ describe('late results', () => {
         expect(res.headers.get('x-late')).toBeNull();
       }
     }
+
     await Bun.sleep(20);
     expect(seen.ok).toBeGreaterThan(0);
     expect(seen.aborted).toBeGreaterThan(0);
@@ -201,6 +225,7 @@ describe('late results', () => {
       @UseInterceptors(new Deadline(4))
       async handler(ctx: Ctx<'/:ms'>) {
         await Bun.sleep(Number(ctx.params.ms));
+
         return 'x'.repeat(2048);
       }
     }
@@ -209,15 +234,19 @@ describe('late results', () => {
     const statuses = new Map<number | string, number>();
     const runs = Array.from({ length: 300 }, async (_, i) => {
       const leave = i % 3 === 0 ? AbortSignal.timeout(i % 6) : undefined;
+
       try {
         const res = await fetch(`${server.url}net/${i % 9}`, { signal: leave });
         const body = await res.text();
+
         if (res.status === 200) expect(body.length).toBe(2048);
+
         statuses.set(res.status, (statuses.get(res.status) ?? 0) + 1);
       } catch {
         statuses.set('left', (statuses.get('left') ?? 0) + 1);
       }
     });
+
     await Promise.all(runs);
     await Bun.sleep(30);
     expect([...statuses.keys()].every((k) => k === 200 || k === 503 || k === 'left')).toBe(true);
@@ -233,11 +262,14 @@ describe('streams', () => {
     let after = 0;
     let stopped = false;
     let sourceSignal: AbortSignal | undefined;
+
     class Count implements Interceptor {
       async intercept(_ctx: Context, next: InterceptorNext) {
         intercepted++;
         const value = await next();
+
         after++;
+
         return value;
       }
     }
@@ -247,6 +279,7 @@ describe('streams', () => {
       @UseInterceptors(Count)
       async *events(ctx: Ctx<'/'>) {
         sourceSignal = ctx.signal;
+
         try {
           for (let i = 0; ; i++) {
             yield { data: { i } };
@@ -263,8 +296,10 @@ describe('streams', () => {
     const res = await fetch(`${server.url}sse`, { signal: client.signal });
     const reader = res.body!.getReader();
     let text = '';
+
     while ((text.match(/data:/g) ?? []).length < 5)
       text += new TextDecoder().decode((await reader.read()).value);
+
     client.abort();
     await Bun.sleep(40);
     expect(intercepted).toBe(1);

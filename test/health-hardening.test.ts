@@ -27,6 +27,7 @@ import { listenLocal, serveLocal } from './fixtures/listen';
 
 const quiet = { warn() {}, log() {} };
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -37,7 +38,9 @@ async function boot(options: HealthModuleOptions = {}, imports: unknown[] = []) 
   })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
+
   return app;
 }
 
@@ -57,13 +60,16 @@ async function blackHole(): Promise<{
     socket.on('error', () => {});
     socket.on('close', () => sockets.delete(socket));
   });
+
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
   return {
     port: (server.address() as AddressInfo).port,
     open: () => sockets.size,
     total: () => total,
     close: async () => {
       for (const s of sockets) s.destroy();
+
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
@@ -73,6 +79,7 @@ describe('single flight', () => {
   test('an S3 endpoint that never answers holds one socket, and other fetches still work', async () => {
     const hole = await blackHole();
     const ok = serveLocal({ fetch: () => new Response('fine') });
+
     try {
       const client = new S3Client({
         accessKeyId: 'a',
@@ -86,8 +93,10 @@ describe('single flight', () => {
 
       // 100 at once join one run.
       const first = await Promise.all(Array.from({ length: 100 }, () => health.check([indicator])));
+
       for (const r of first)
         expect(r.error.s3).toEqual({ status: 'down', message: 'timed out after 300ms' });
+
       // Later probes, through the endpoint and check(), don't start another request.
       for (let round = 0; round < 3; round++) {
         const start = performance.now();
@@ -95,27 +104,36 @@ describe('single flight', () => {
           ...Array.from({ length: 100 }, () => health.check([indicator])),
           ...Array.from({ length: 100 }, () => health.readiness()),
         ]);
+
         expect(performance.now() - start).toBeLessThan(150); // at once, not after the 300 ms timeout
+
         for (const r of results)
           expect(r.error.s3).toEqual({ status: 'down', message: 'previous check still pending' });
       }
+
       await Bun.sleep(50);
       expect(hole.total()).toBe(1);
       expect(hole.open()).toBe(1);
 
       // An unrelated outbound fetch isn't starved.
       const start = performance.now();
+
       expect(await (await fetch(ok.url)).text()).toBe('fine');
       expect(performance.now() - start).toBeLessThan(1000);
 
       // Once the stuck request ends, the next probe runs again (and fails for real).
       await hole.close();
+
       for (let i = 0; i < 50; i++) {
         const r = await health.check([indicator]);
+
         if (r.error.s3?.message !== 'previous check still pending') break;
+
         await Bun.sleep(20);
       }
+
       const after = await health.check([indicator]);
+
       expect(after.error.s3?.message).not.toBe('previous check still pending');
     } finally {
       ok.stop(true);
@@ -132,8 +150,11 @@ describe('single flight', () => {
     const app = await boot({ timeout: 500 });
     const health = app.get(HealthCheckService);
     const results = await Promise.all(Array.from({ length: 5 }, () => health.check([slow])));
+
     expect(runs).toBe(1);
+
     for (const r of results) expect(r.info.slow).toEqual({ status: 'up' });
+
     await health.check([slow]);
     expect(runs).toBe(2); // settled: the next check runs again
   });
@@ -144,10 +165,12 @@ describe('stuck runs expire', () => {
     let runs = 0;
     const flaky = custom('flaky', () => {
       runs++;
+
       return runs === 1 ? new Promise<void>(() => {}) : undefined; // the first run never settles
     });
     const app = await boot({ timeout: 40, staleAfter: 150 });
     const health = app.get(HealthCheckService);
+
     expect((await health.check([flaky])).error.flaky?.message).toBe('timed out after 40ms');
     expect((await health.check([flaky])).error.flaky?.message).toBe('previous check still pending');
     expect(runs).toBe(1);
@@ -160,10 +183,12 @@ describe('stuck runs expire', () => {
     let runs = 0;
     const stuck = custom('stuck', () => {
       runs++;
+
       return new Promise<void>(() => {});
     });
     const app = await boot({ timeout: 20 });
     const health = app.get(HealthCheckService);
+
     await health.check([stuck]);
     await Bun.sleep(60); // 3 × timeout: still blocked
     await health.check([stuck]);
@@ -177,16 +202,20 @@ describe('stuck runs expire', () => {
     const starts: number[] = [];
     const stuck = custom('stuck', () => {
       starts.push(performance.now());
+
       return new Promise<void>(() => {});
     });
     const app = await boot({ timeout: 10, staleAfter: 30 });
     const health = app.get(HealthCheckService);
     const until = performance.now() + 760;
+
     while (performance.now() < until) {
       await health.check([stuck]);
       await Bun.sleep(3);
     }
+
     const gaps = starts.slice(1).map((t, i) => t - starts[i]!);
+
     expect(gaps.length).toBeGreaterThanOrEqual(5);
     [30, 60, 120, 240, 240].forEach((wait, i) => {
       expect(gaps[i]!).toBeGreaterThanOrEqual(wait);
@@ -200,28 +229,36 @@ describe('stuck runs expire', () => {
     let runs = 0;
     const dep = custom('dep', () => {
       runs++;
+
       return down ? new Promise<void>(() => {}) : undefined; // stuck for good while down
     });
     const app = await boot({ timeout: 10, staleAfter: 10 });
     const health = app.get(HealthCheckService);
     const outageEnds = performance.now() + 400;
+
     while (performance.now() < outageEnds) {
       await health.check([dep]);
       await Bun.sleep(3);
     }
+
     const stuckRuns = runs;
+
     expect(stuckRuns).toBeGreaterThan(3); // more than the old hard cap, none settled
     down = false;
     const recovered = performance.now();
     let result = await health.check([dep]);
+
     while (result.status !== 'ok' && performance.now() - recovered < 500) {
       await Bun.sleep(3);
       result = await health.check([dep]);
     }
+
     expect(result.info.dep).toEqual({ status: 'up' });
     expect(performance.now() - recovered).toBeLessThan(80 + 40); // 8 × staleAfter, plus slack
+
     // The stuck runs are still pending, but no longer hold back new ones.
     for (let i = 0; i < 5; i++) expect((await health.check([dep])).status).toBe('ok');
+
     expect(runs).toBe(stuckRuns + 6);
   });
 
@@ -229,15 +266,18 @@ describe('stuck runs expire', () => {
     let runs = 0;
     const stuck = custom('stuck', () => {
       runs++;
+
       return new Promise<void>(() => {});
     });
     const app = await boot({ timeout: 2, staleAfter: 2 });
     const health = app.get(HealthCheckService);
     const until = performance.now() + 700; // the 16th run starts after ~210 ms
+
     while (performance.now() < until) {
       await Promise.all([health.check([stuck]), health.check([stuck])]);
       await Bun.sleep(1);
     }
+
     expect(runs).toBe(16);
     expect((await health.check([stuck])).error.stuck?.message).toBe('previous check still pending');
   });
@@ -250,7 +290,9 @@ describe('readiness cacheTtl', () => {
       checks: [custom('db', async () => void (runs++, await Bun.sleep(10)))],
     });
     const many = await Promise.all(Array.from({ length: 10 }, () => app.handle('/health/ready')));
+
     for (const r of many) expect(r.status).toBe(200);
+
     expect(runs).toBe(1);
     await app.handle('/health/ready');
     expect(runs).toBe(1);
@@ -260,6 +302,7 @@ describe('readiness cacheTtl', () => {
     let runs = 0;
     const check = custom('db', async () => void (runs++, await Bun.sleep(10)));
     const app = await boot({ cacheTtl: 30, checks: [check] });
+
     await app.handle('/health/ready');
     await Bun.sleep(40);
     await app.handle('/health/ready');
@@ -270,6 +313,7 @@ describe('readiness cacheTtl', () => {
       cacheTtl: 0,
       checks: [custom('db0', async () => void (runs0++, await Bun.sleep(10)))],
     });
+
     await Promise.all(Array.from({ length: 5 }, () => app0.handle('/health/ready')));
     expect(runs0).toBe(1);
     await app0.handle('/health/ready');
@@ -279,8 +323,10 @@ describe('readiness cacheTtl', () => {
 
   test('shutdown is never served from the cache', async () => {
     const app = await boot({ checks: [custom('db', () => true)] });
+
     expect((await app.handle('/health/ready')).status).toBe(200);
     const closing = app.close();
+
     expect((await app.get(HealthCheckService).readiness()).status).toBe('shutting_down');
     await closing;
   });
@@ -291,6 +337,7 @@ describe('shutdown order', () => {
     test(`readiness flips and shutdownDelay runs before any onModuleDestroy (${variant})`, async () => {
       const log: string[] = [];
       let dbOpen = true;
+
       class Db {
         onModuleDestroy() {
           dbOpen = false;
@@ -307,6 +354,7 @@ describe('shutdown order', () => {
         shutdownDelay: 250,
         checks: [custom('db', () => dbOpen)],
       });
+
       @Module({
         imports: variant === 'health imported first' ? [health] : [],
         providers: [Db, Notified],
@@ -317,8 +365,10 @@ describe('shutdown order', () => {
       const app = await Bunavel.create(App);
       const server = await listenLocal(app);
       const closing = app.close('SIGTERM');
+
       await Bun.sleep(80);
       const res = await fetch(new URL('/health/ready', server.url));
+
       expect(res.status).toBe(503);
       expect(((await res.json()) as HealthCheckResult).status).toBe('shutting_down');
       expect(dbOpen).toBe(true); // still serving, nothing closed yet
@@ -330,6 +380,7 @@ describe('shutdown order', () => {
 
   test('SHUTDOWN_SIGNAL aborts at the start of close(), before any hook, with the signal as reason', async () => {
     const seen: string[] = [];
+
     class Watcher {
       readonly signal = inject(SHUTDOWN_SIGNAL);
       beforeShutdown() {
@@ -340,8 +391,10 @@ describe('shutdown order', () => {
     class M {}
     const app = await Bunavel.create(M);
     const signal = app.get(Watcher).signal;
+
     expect(signal.aborted).toBe(false);
     const closing = app.close('SIGTERM');
+
     expect(signal.aborted).toBe(true); // synchronously
     expect(signal.reason).toBe('SIGTERM');
     await closing;
@@ -349,12 +402,14 @@ describe('shutdown order', () => {
 
     const plain = await Bunavel.create(M);
     const closingPlain = plain.close();
+
     expect(plain.get(Watcher).signal.reason).toBe('close');
     await closingPlain;
   });
 
   test('a TestingModule runs beforeShutdown on close(), and HealthModule flips', async () => {
     const log: string[] = [];
+
     class Hooks {
       beforeShutdown() {
         log.push('beforeShutdown');
@@ -370,6 +425,7 @@ describe('shutdown order', () => {
     class M {}
     const app = await Test.createTestingModule(M).compile();
     const health = app.get(HealthCheckService);
+
     expect((await health.readiness()).status).toBe('ok');
     await app.close();
     expect(log).toEqual(['beforeShutdown', 'onModuleDestroy']);
@@ -378,6 +434,7 @@ describe('shutdown order', () => {
 
   test('beforeShutdownTimeout bounds a hung beforeShutdown hook', async () => {
     const log: string[] = [];
+
     class Hanger {
       beforeShutdown() {
         return new Promise(() => {});
@@ -396,17 +453,22 @@ describe('shutdown order', () => {
     @Module({ providers: [Hanger, Thrower, Db] })
     class M {}
     const app = await Bunavel.create(M);
+
     app.beforeShutdownTimeout = 100;
     const errors: string[] = [];
     const original = console.error;
+
     console.error = (...args: unknown[]) => void errors.push(String(args[0]));
+
     try {
       const start = performance.now();
+
       await app.close();
       expect(performance.now() - start).toBeLessThan(1000);
     } finally {
       console.error = original;
     }
+
     expect(log).toEqual(['Db.onModuleDestroy']);
     expect(errors.some((e) => e.includes('beforeShutdown failed in Thrower'))).toBe(true);
     expect(errors.some((e) => e.includes('still running after 100ms'))).toBe(true);
@@ -415,6 +477,7 @@ describe('shutdown order', () => {
   test('beforeShutdown hooks run concurrently: a slow one does not delay the others', async () => {
     const at: Record<string, number> = {};
     const t0 = performance.now();
+
     class Slow {
       async beforeShutdown() {
         await Bun.sleep(150);
@@ -434,6 +497,7 @@ describe('shutdown order', () => {
     @Module({ providers: [Slow, Fast, Destroy] })
     class M {}
     const app = await Bunavel.create(M);
+
     await app.init();
     await app.close();
     expect(at.fast!).toBeLessThan(50);
@@ -457,7 +521,9 @@ describe('queueCheck details', () => {
       },
       getWorker(name: string) {
         const w = parts.workers?.[name];
+
         if (!w) return undefined;
+
         return {
           isPaused: () => w.paused ?? false,
           isRunning: () => w.running ?? !w.paused,
@@ -475,6 +541,7 @@ describe('queueCheck details', () => {
     })
     class FakeQueues {}
     const app = await boot({ cacheTtl: 0, timeout, checks: [queueCheck()] }, [FakeQueues]);
+
     return app.get(HealthCheckService).readiness();
   }
 
@@ -485,6 +552,7 @@ describe('queueCheck details', () => {
         workers: { audio: { paused: true, running: false } },
       }),
     );
+
     expect(result.status).toBe('ok');
     expect(result.info.queue).toEqual({
       status: 'up',
@@ -502,6 +570,7 @@ describe('queueCheck details', () => {
       }),
       250,
     );
+
     expect(performance.now() - start).toBeLessThan(400);
     expect(result.error.queue).toEqual({
       status: 'down',
@@ -520,10 +589,12 @@ describe('queueCheck details', () => {
       queues: {
         email: () => {
           calls++;
+
           return new Promise(() => {});
         },
       },
     });
+
     @Module({
       providers: [{ provide: QueueRegistry, useValue: registry }],
       exports: [QueueRegistry],
@@ -531,18 +602,22 @@ describe('queueCheck details', () => {
     class FakeQueues {}
     const app = await boot({ cacheTtl: 0, timeout: 100, checks: [queueCheck()] }, [FakeQueues]);
     const health = app.get(HealthCheckService);
+
     for (let i = 0; i < 5; i++) {
       const r = await health.readiness();
+
       expect((r.error.queue!.queues as Record<string, unknown>).email).toEqual({
         status: 'down',
         message: 'timed out after 80ms',
       });
     }
+
     expect(calls).toBe(1);
   });
 
   test('no registered queue is up', async () => {
     const result = await withRegistry(fakeRegistry({ queues: {} }));
+
     expect(result.info.queue).toEqual({ status: 'up', queues: {}, workers: {} });
   });
 });
@@ -550,9 +625,11 @@ describe('queueCheck details', () => {
 describe('provider lookup', () => {
   test('s3Check finds a non-global StorageModule imported by another module', async () => {
     const disk = new MemoryDisk();
+
     @Module({ imports: [StorageModule.forRoot({ global: false, disks: { default: disk } })] })
     class Files {}
     const app = await boot({ cacheTtl: 0, checks: [s3Check()] }, [Files]);
+
     expect((await app.get(HealthCheckService).readiness()).info.s3).toEqual({ status: 'up' });
   });
 });
@@ -627,6 +704,7 @@ describe('redaction', () => {
     ['digest mismatch on page 3', 'digest mismatch on page 3'],
     ['worker:busy@node failed', 'worker:busy@node failed'],
   ];
+
   test('messages lose every secret form', async () => {
     const app = await boot({ details: true });
     const checks = cases.map(([message], i) =>
@@ -635,6 +713,7 @@ describe('redaction', () => {
       }),
     );
     const result = await app.get(HealthCheckService).check(checks);
+
     cases.forEach(([, expected], i) => expect(result.error[`c${i}`]?.message).toBe(expected));
   });
 
@@ -658,12 +737,14 @@ describe('redaction', () => {
       'Digest a='.repeat(11_000),
       'password=a '.repeat(9_000),
     ];
+
     for (const message of hostile) {
       const check = custom('hostile', () => {
         throw new Error(message);
       });
       const start = performance.now();
       const result = await health.check([check]);
+
       // Linear-time redaction takes ~1ms; a backtracking regex would take seconds. The bound
       // leaves room for a loaded machine without hiding that.
       expect(performance.now() - start).toBeLessThan(250);
@@ -677,6 +758,7 @@ describe('redaction', () => {
       .get(HealthCheckService)
       .check([httpCheck('http://internal-svc.corp.invalid/health?token=abc', { timeout: 3000 })]);
     const entry = result.error.http!;
+
     expect(entry.status).toBe('down');
     expect(typeof entry.code).toBe('string');
     expect(entry.message).toBe(entry.code);
@@ -685,13 +767,17 @@ describe('redaction', () => {
 
   test('details default to false when NODE_ENV=production', async () => {
     const previous = process.env.NODE_ENV;
+
     process.env.NODE_ENV = 'production';
+
     try {
       const app = await boot({ checks: [custom('db', () => ({ pool: 3 }))] });
+
       expect((await app.get(HealthCheckService).readiness()).details).toEqual({
         db: { status: 'up' },
       });
       const explicit = await boot({ details: true, checks: [custom('db2', () => ({ pool: 3 }))] });
+
       expect((await explicit.get(HealthCheckService).readiness()).details).toEqual({
         db2: { status: 'up', pool: 3 },
       });

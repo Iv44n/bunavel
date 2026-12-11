@@ -8,6 +8,7 @@ export const decoratorSchematic: Schematic = {
   run(ctx) {
     const { pascal, kebab } = ctx.names;
     const key = `${kebab.toUpperCase().replaceAll('-', '_')}_KEY`;
+
     ctx.tree.create(
       fileFor(ctx, 'decorator'),
       `import { SetMetadata } from 'bunavel';
@@ -18,6 +19,7 @@ export const ${key} = Symbol('${kebab}');
 export const ${pascal} = (...args: string[]) => SetMetadata(${key}, args);
 `,
     );
+
     return {};
   },
 };

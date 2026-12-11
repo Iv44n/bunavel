@@ -25,6 +25,7 @@ import { OpenApiModule } from 'bunavel/openapi';
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -37,8 +38,10 @@ async function make(
   @Module({ controllers: controllers as never, imports: imports as never })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   setup(app);
   apps.push(app);
+
   return app;
 }
 
@@ -62,6 +65,7 @@ describe('option validation', () => {
     const app = await make([]);
     const uri = (defaultVersion: unknown) =>
       app.enableVersioning({ type: 'uri', defaultVersion } as VersioningOptions);
+
     expect(() => uri([])).toThrow(
       /enableVersioning\(\{ defaultVersion \}\): the version list is empty/,
     );
@@ -72,14 +76,17 @@ describe('option validation', () => {
 
   test('prefixes and versions must be URL-safe path text', async () => {
     const app = await make([]);
+
     for (const bad of ['a b', 'a?b', 'a#b', 'a%20b', '.', '..', 'api/..'])
       expect(() => app.setGlobalPrefix(bad)).toThrow(/use a literal path of URL-safe text/);
+
     for (const bad of ['.', '..', 'a b', 'a?', '%41'])
       expect(() => Version(bad)).toThrow(/must be VERSION_NEUTRAL or text/);
   });
 
   test('a bare RouterModule import names the fix', async () => {
     const app = await make([], () => {}, [RouterModule]);
+
     await expect(app.init()).rejects.toThrow(
       /RouterModule must be imported as RouterModule.register\(\[...routes\]\)/,
     );
@@ -99,11 +106,13 @@ describe('a literal versioned path over a param route', () => {
           status: r.status,
           body: r.status === 200 ? await r.json() : undefined,
         }));
+
       expect(await as('2')).toEqual({ status: 200, body: { route: 'me' } });
       expect(await as('1')).toEqual({ status: 200, body: { route: 'find', id: 'me' } });
       expect((await as('3')).status).toBe(404);
       const server = await listenLocal(app);
       const res = await fetch(new URL('/users/me', server.url), { headers: { 'x-v': '1' } });
+
       expect(await res.json()).toEqual({ route: 'find', id: 'me' });
     });
   }
@@ -113,9 +122,12 @@ describe('module middleware under a RouterModule path', () => {
   test("a module's patterns cover its tree path, with the prefix and versions", async () => {
     const tag = (ctx: Context, next: Next) => {
       const res = next() as Response;
+
       res.headers.set('x-auth', 'checked');
+
       return res;
     };
+
     @Controller('admin')
     class Admin {
       @Get()
@@ -139,6 +151,7 @@ describe('module middleware under a RouterModule path', () => {
       [AdminModule, RouterModule.register([{ path: 'internal', module: AdminModule }])],
     );
     const res = await app.handle('/api/v1/internal/admin');
+
     expect(await res.text()).toBe('admin');
     expect(res.headers.get('x-auth')).toBe('checked');
   });
@@ -161,13 +174,17 @@ describe('a custom extractor that fails', () => {
         a.useGlobalFilters(new BrokenFilter());
         a.use((ctx: Context, next: Next) => {
           const res = next() as Response;
+
           res.headers.set('x-global', '1');
+
           return res;
         });
       },
       [LoggerModule.forRoot(testLoggerOptions())],
     );
+
     await app.init();
+
     return { app, logs: captureLogs(app.get(Logger)) };
   }
 
@@ -176,6 +193,7 @@ describe('a custom extractor that fails', () => {
       throw new Broken('no version for you');
     });
     const res = await app.handle('/users/1');
+
     expect(res.status).toBe(418);
     expect(await res.json()).toEqual({ broken: true });
     expect(res.headers.get('x-global')).toBe('1');
@@ -187,6 +205,7 @@ describe('a custom extractor that fails', () => {
       throw new Error('extractor bug');
     });
     const res = await app.handle('/users/1');
+
     expect(res.status).toBe(500);
     expect(res.headers.get('x-global')).toBe('1');
     expect(logs.find('GET /users/1 500')?.level).toBe('error');
@@ -194,6 +213,7 @@ describe('a custom extractor that fails', () => {
 
   test('numbers are versions; other values are the extractor’s bug', async () => {
     const { app } = await start((req) => (req.url.endsWith('/1') ? 1 : { v: 1 }));
+
     expect(await (await app.handle('/users/1')).json()).toEqual({ route: 'find', id: '1' });
     expect((await app.handle('/users/2')).status).toBe(500);
   });
@@ -214,6 +234,7 @@ describe('@Cors() across versions', () => {
       two() {}
     }
     const app = await make([C], (a) => a.enableVersioning({ type: 'header', header: 'x-v' }));
+
     await expect(app.init()).rejects.toThrow(
       /GET \/c: C.two and C.one serve versions of one route with different @Cors\(\) settings/,
     );
@@ -235,6 +256,7 @@ describe('@Cors() across versions', () => {
       }
     }
     const app = await make([C], (a) => a.enableVersioning({ type: 'header', header: 'x-v' }));
+
     expect(await (await app.handle('/c', { headers: { 'x-v': '2' } })).text()).toBe('2');
   });
 });
@@ -250,13 +272,16 @@ describe('OpenAPI operation ids', () => {
       }
     }
     const app = await make([P], (a) => a.enableVersioning({ type: 'uri' }));
+
     expect(OpenApiModule.createDocument(app).paths['/v1.1/p']!.get!.operationId).toBe(
       'P_list_v1_1',
     );
     const seen: unknown[] = [];
+
     OpenApiModule.createDocument(app, {
       operationIdFactory: (c, h, m, v) => {
         seen.push(v);
+
         return `${c}${h}${m}`;
       },
     });

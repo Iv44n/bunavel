@@ -38,12 +38,15 @@ const statusOf = (err: unknown): object => toGrpcStatus(err);
 /** Answers a unary or client-streaming call: the first response, or the error. */
 function unaryReply(call: GrpcServerCall, callback: GrpcCallback): ReplyFn {
   let answered = false;
+
   return (out: WritePacket) => {
     if (answered) return;
+
     if ('err' in out) callback(statusOf(out.err));
     else if ('response' in out) callback(isNil(out.response) ? NULL_RESPONSE : null, out.response);
     else if (out.isDisposed) callback(NO_RESPONSE);
     else return;
+
     answered = true;
   };
 }
@@ -53,26 +56,31 @@ function streamReply(call: WritableCall): ReplyFn {
   return (out: WritePacket) => {
     // After a cancel grpc-js refuses the write, and the handler's stream is closed.
     if ('err' in out) return void call.emit('error', statusOf(out.err));
+
     if ('response' in out && isNil(out.response)) {
       call.emit('error', NULL_RESPONSE);
       // Stops the handler's stream: the call is over.
       throw new ReplyClosedError();
     }
+
     if ('response' in out && !call.write(out.response))
       return new Promise<void>((resolve, reject) => {
         const onDrain = () => {
           call.off('cancelled', onCancel);
           resolve();
         };
+
         const onCancel = () => {
           call.off('drain', onDrain);
           reject(new ReplyClosedError());
         };
+
         call.once('drain', onDrain);
         call.once('cancelled', onCancel);
       }).then(() => {
         if (out.isDisposed) call.end();
       });
+
     if (out.isDisposed) call.end();
   };
 }
@@ -85,10 +93,13 @@ function streamReply(call: WritableCall): ReplyFn {
 function passThroughReply(call: WritableCall, callback: GrpcCallback | undefined): ReplyFn {
   return (out: WritePacket) => {
     if (call.cancelled) return;
+
     if (!callback) {
       if ('err' in out) call.emit('error', statusOf(out.err));
+
       return;
     }
+
     if ('err' in out) callback(statusOf(out.err));
     else if ('response' in out && out.response !== undefined) callback(null, out.response);
   };
@@ -105,26 +116,34 @@ export function implementMethod(
   streaming: GrpcMethodStreamingType,
 ): (call: GrpcServerCall, callback?: GrpcCallback) => void {
   const makeMetadata = (): GrpcMetadata => new env.grpc.Metadata();
+
   return (call, callback) => {
     if (call.cancelled) return;
+
     let answer = callback;
+
     if (streaming === GrpcMethodStreamingType.PT_STREAMING && callback) {
       // Once: the handler may answer through it, and an error it ends with after that is dropped.
       let answered = false;
+
       answer = (error, response) => {
         if (answered) return;
+
         answered = true;
         callback(error, response);
       };
     }
+
     // Aborted when the client cancels (or its deadline passes): the handler can stop, and the
     // server stops waiting for it.
     const abort = new AbortController();
+
     call.on('cancelled', () => abort.abort(new Error('The client cancelled the call')));
     const own = streaming === GrpcMethodStreamingType.PT_STREAMING ? answer : undefined;
     const context = () => new GrpcContext(call, method.path, own, makeMetadata, abort.signal);
     let data: unknown;
     let reply: ReplyFn;
+
     if (streaming === GrpcMethodStreamingType.PT_STREAMING) {
       data = call;
       reply = passThroughReply(call as WritableCall, method.responseStream ? undefined : answer);
@@ -132,6 +151,7 @@ export function implementMethod(
       data = method.requestStream ? requestsOf(call) : call.request;
       reply = method.responseStream ? streamReply(call as WritableCall) : unaryReply(call, answer!);
     }
+
     env.dispatcher.dispatch(
       { pattern: route, data, id: env.nextId() },
       context,

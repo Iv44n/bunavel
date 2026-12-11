@@ -23,6 +23,7 @@ import { gql } from './fixtures/graphql';
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -30,9 +31,12 @@ afterEach(async () => {
 // Bad input is a plain error; an HttpException answers as it would on a field.
 const checkEmail = (v: unknown): string => {
   if (v === 'http@refused') throw new BadRequestException('not on the list');
+
   if (typeof v !== 'string' || !v.includes('@')) throw new TypeError('Not an email address');
+
   return v;
 };
+
 const Email = new GraphQLScalarType({
   name: 'Email',
   serialize: (v) => String(v),
@@ -63,7 +67,9 @@ class Outer {
 }
 
 const log: string[] = [];
+
 let entered = () => {};
+
 let release = () => {};
 
 @Resolver()
@@ -102,6 +108,7 @@ class R {
   async slow() {
     entered();
     await new Promise<void>((resolve) => (release = resolve));
+
     return 'late';
   }
 
@@ -110,12 +117,14 @@ class R {
     entered();
     await new Promise<void>((resolve) => (release = resolve));
     log.push('first');
+
     return 'first';
   }
 
   @Mutation(() => String)
   second() {
     log.push('second');
+
     return 'second';
   }
 }
@@ -136,9 +145,12 @@ async function create() {
   })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
   const reported = mock((_error: unknown) => {});
+
   app.onUnhandledError = reported;
+
   return { app, reported };
 }
 
@@ -168,11 +180,14 @@ describe('variable errors', () => {
       })),
       ...(await errors('query ($c: Color!) { color(c: $c) }', { c: secret })),
     ];
+
     expect(sent).toHaveLength(4);
+
     for (const message of sent) {
       expect(message).not.toContain('secret');
       expect(message).toStartWith('Variable "$');
     }
+
     expect(sent[0]).toContain('Int cannot represent non-integer value');
     // 16: at "o.inner.n"; 17: at .inner.n
     expect(sent[1]).toMatch(/at "?o?\.inner\.n"?/);
@@ -184,10 +199,13 @@ describe('variable errors', () => {
     const { app, reported } = await create();
     const byVariable = (await gql(app, 'query ($e: Email!) { mail(e: $e) }', { e: 'nope' })).body;
     const byLiteral = (await gql(app, '{ mail(e: "nope") }')).body;
+
     for (const body of [byVariable, byLiteral])
       expect(body.errors![0].message).toContain('Not an email address');
+
     expect(byVariable.errors![0].message).toStartWith('Variable "$e"');
     const wrapped = (await gql(app, 'query ($w: Wrapped!) { wrapped(w: $w) }', { w: 'x' })).body;
+
     expect(wrapped.errors![0].message).toContain('public message');
     expect(JSON.stringify(wrapped)).not.toContain('db secret');
     expect(reported).not.toHaveBeenCalled();
@@ -197,6 +215,7 @@ describe('variable errors', () => {
     const { app, reported } = await create();
     const query = 'query ($e: Email!) { mail(e: $e) }';
     const refused = (await gql(app, query, { e: 'http@refused' })).body.errors![0];
+
     expect(refused).toMatchObject({
       message: 'not on the list',
       extensions: { code: 'BAD_REQUEST', status: 400 },
@@ -207,6 +226,7 @@ describe('variable errors', () => {
   test("an app validation rule's message is sent as it is", async () => {
     const { app } = await create();
     const { body } = await gql(app, '{ flagged: mail(e: "a@b") }');
+
     expect(body.errors![0].message).toBe(OWN_MESSAGE);
   });
 });
@@ -214,6 +234,7 @@ describe('variable errors', () => {
 describe('a client that leaves', () => {
   test('stops a mutation before its next field (graphql 16 at a checkpoint)', async () => {
     const { app, reported } = await create();
+
     log.length = 0;
     const ready = new Promise<void>((resolve) => (entered = resolve));
     const client = new AbortController();
@@ -225,10 +246,12 @@ describe('a client that leaves', () => {
         signal: client.signal,
       })
       .catch(() => undefined);
+
     await ready;
     client.abort();
     release();
     const res = await pending;
+
     await Bun.sleep(10);
     expect(log).toEqual(['first']);
     expect(res?.status ?? 499).toBe(499);
@@ -245,6 +268,7 @@ describe('a client that leaves', () => {
       retryAttempts: 0,
       lazy: true,
     });
+
     void client
       .iterate({ query: '{ slow }' })
       .next()

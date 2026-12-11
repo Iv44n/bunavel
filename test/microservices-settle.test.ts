@@ -97,11 +97,13 @@ async function dispatch(packet: object, reply: (p: WritePacket) => unknown = () 
   const calls: DispatchResult[] = [];
   const replies: WritePacket[] = [];
   let repliesAtSettle = -1;
+
   dispatcher.dispatch(
     packet,
     () => ({}),
     (p) => {
       replies.push(p);
+
       return reply(p) as void;
     },
     (result) => {
@@ -110,6 +112,7 @@ async function dispatch(packet: object, reply: (p: WritePacket) => unknown = () 
     },
   );
   await Bun.sleep(30);
+
   return { calls, replies, repliesAtSettle };
 }
 
@@ -119,10 +122,13 @@ const result = (handled: boolean, internalError = false, rejected = false, faile
   rejected,
   failed,
 });
+
 /** The result without its `error` (checked on its own). */
 const shape = (r: DispatchResult) => {
   const rest = { ...r };
+
   delete rest.error;
+
   return rest;
 };
 
@@ -151,6 +157,7 @@ describe('dispatch(..., settle)', () => {
     ['no event handler', { pattern: 'nope' }, result(false)],
   ])('%s', async (_name, packet, expected) => {
     const { calls, replies, repliesAtSettle } = await dispatch(packet);
+
     expect(calls.map(shape)).toEqual([expected]);
     // Settled after the last reply was written.
     expect(repliesAtSettle).toBe(replies.length);
@@ -160,18 +167,23 @@ describe('dispatch(..., settle)', () => {
     const { calls } = await dispatch({ pattern: 'throw', id: '1' }, () =>
       Promise.reject(new Error('write failed')),
     );
+
     expect(calls.map(shape)).toEqual([result(true, true, false, true)]);
   });
 
   test('a failure carries the error as thrown, before serialization', async () => {
     const thrown = (await dispatch({ pattern: 'throw', id: '1' })).calls[0]!;
+
     expect(thrown.error).toBeInstanceOf(Error);
     expect((thrown.error as Error).message).toBe('x');
     const rpc = (await dispatch({ pattern: 'rpc', id: '1' })).calls[0]!;
+
     expect(rpc.error).toBeInstanceOf(RpcException);
     const midway = (await dispatch({ pattern: 'stream-err', id: '1' })).calls[0]!;
+
     expect((midway.error as Error).message).toBe('mid');
     const event = (await dispatch({ pattern: 'ev' })).calls[0]!;
+
     expect((event.error as Error).message).toBe('e2');
     expect('error' in (await dispatch({ pattern: 'ok', id: '1' })).calls[0]!).toBe(false);
   });
@@ -213,6 +225,7 @@ const inspectThrows = () =>
       },
     },
   );
+
 @Controller()
 class Uninspectable {
   @MessagePattern('proxy')
@@ -230,14 +243,17 @@ class FragileModule {}
 describe('settle when error reporting itself throws', () => {
   let fragile: MicroserviceApplication;
   let probe: MessageDispatcher;
+
   beforeAll(async () => {
     fragile = await Bunavel.createMicroservice(FragileModule, {
       strategy: { ...strategy, listen: async (d) => void (probe = d) },
     });
     fragile.logger = captureLogs().logger;
+
     fragile.onUnhandledError = () => {
       throw new Error('error reporter down');
     };
+
     await fragile.listen();
   });
   afterAll(() => fragile.close());
@@ -252,6 +268,7 @@ describe('settle when error reporting itself throws', () => {
     const consoleError = spyOn(console, 'error').mockImplementation(() => {});
     const calls: DispatchResult[] = [];
     const sent: WritePacket[] = [];
+
     probe.dispatch(
       packet,
       () => ({}),
@@ -261,9 +278,12 @@ describe('settle when error reporting itself throws', () => {
     await Bun.sleep(30);
     // What the throwing onUnhandledError couldn't report goes to the console, with its own error.
     const logged = consoleError.mock.calls.map((args) => args.map(String).join(' '));
+
     consoleError.mockRestore();
     expect(logged.length).toBeGreaterThan(0);
+
     for (const line of logged) expect(line).toContain('error reporter down');
+
     // Failed too, with the error it ended with.
     expect(calls.map(shape)).toEqual([result(true, true, false, true)]);
     expect(calls[0]!.error).toBeDefined();

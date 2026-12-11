@@ -5,6 +5,7 @@ import { within } from './utils/within.util';
 
 export async function drain(host: QueueHost): Promise<void> {
   const state = host.state;
+
   await state.registering?.catch(() => {});
   await Promise.all([...state.workers.values()].map((w) => closeWorker(host, w)));
   await Promise.all(
@@ -37,23 +38,33 @@ async function closeWorker(
     },
   );
   let idleSince: number | undefined;
+
   // oxlint-disable-next-line eslint/no-unmodified-loop-condition -- set when close() settles
   while (!closed) {
     const left = deadline - Date.now();
+
     if (left <= 0) break;
+
     if (inflight.size > 0) {
       idleSince = undefined;
       await Promise.race([closing, within(Promise.allSettled(inflight), left)]);
       continue;
     }
+
     // Nothing running: BullMQ is fetching, starting a job or recording a result.
     idleSince ??= Date.now();
+
     if (Date.now() - idleSince >= FINALIZE_GRACE) break;
+
     await within(closing, Math.min(POLL_MS, left));
   }
+
   disconnect();
+
   if (closed) return;
+
   const cut = inflight.size;
+
   if (cut > 0) {
     host
       .logger(config)

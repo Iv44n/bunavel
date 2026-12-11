@@ -44,7 +44,9 @@ class Odd {
   @MessagePattern('cycle')
   cycle() {
     const a: Record<string, unknown> = {};
+
     a.self = a;
+
     return a;
   }
   @MessagePattern('hang')
@@ -67,21 +69,26 @@ async function startWith(options: Record<string, unknown>, drainTimeout?: number
     drainTimeout,
   });
   const logs = captureLogs();
+
   app.logger = logs.logger;
   await app.listen();
+
   return { app, logs, close: () => app.close() };
 }
 
 describe('receive-side limits', () => {
   test('a frame left incomplete past incompleteMessageTimeout closes the connection', async () => {
     const { app, logs, close } = await startWith({ incompleteMessageTimeout: 100 });
+
     try {
       const peer = await rawConnection(app.port!);
+
       peer.write('100#{"pattern":"ec');
       await until(() => peer.closed, 2000);
       expect(logs.warnings.some((w) => w.includes('incompleteMessageTimeout'))).toBe(true);
       // An idle connection between frames is fine.
       const idle = await rawConnection(app.port!);
+
       await Bun.sleep(250);
       expect(idle.closed).toBe(false);
     } finally {
@@ -91,13 +98,17 @@ describe('receive-side limits', () => {
 
   test('a frame trickling in past messageReceiveTimeout closes the connection', async () => {
     const { app, logs, close } = await startWith({ messageReceiveTimeout: 300 });
+
     try {
       const peer = await rawConnection(app.port!);
+
       peer.write('1000#');
+
       for (let i = 0; i < 20 && !peer.closed; i++) {
         peer.write('{');
         await Bun.sleep(50);
       }
+
       expect(peer.closed).toBe(true);
       expect(logs.warnings.some((w) => w.includes('messageReceiveTimeout'))).toBe(true);
     } finally {
@@ -107,11 +118,14 @@ describe('receive-side limits', () => {
 
   test('maxConnections refuses connections past the limit', async () => {
     const { app, logs, close } = await startWith({ maxConnections: 1 });
+
     try {
       const first = await rawConnection(app.port!);
       // Closed on arrival: the connect itself may fail with ECONNRESET.
       const second = await rawConnection(app.port!).catch(() => null);
+
       if (second) await until(() => second.closed);
+
       expect(first.closed).toBe(false);
       expect(logs.warnings.some((w) => w.includes('maxConnections (1)'))).toBe(true);
       first.write(encodeFrame({ pattern: 'echo', data: 'still served', id: '1' }));
@@ -127,8 +141,10 @@ describe('receive-side limits', () => {
     const frame = new TextEncoder().encode(`999998#"${'a'.repeat(999_996)}"`);
     const out: unknown[] = [];
     const started = performance.now();
+
     for (let i = 0; i < frame.length; i++)
       decoder.push(frame.subarray(i, i + 1), (m) => void out.push(m));
+
     expect(performance.now() - started).toBeLessThan(5000);
     expect(out).toEqual(['a'.repeat(999_996)]);
   });
@@ -138,14 +154,17 @@ describe('replies and peers', () => {
   test('a reply JSON cannot encode sends the internal-error reply, logged', async () => {
     const { port, logs } = await startTcp(OddModule);
     const client = tcpClient(port, 2000);
+
     for (const pattern of ['bigint', 'cycle']) {
       const error = (await client
         .send(pattern, null)
         .toPromise()
         .catch((e: unknown) => e)) as RpcException;
+
       expect(error).toBeInstanceOf(RpcException);
       expect(error.getError()).toEqual({ status: 'error', message: 'Internal server error' });
     }
+
     expect(logs.errors.map((e) => e.message)).toEqual([
       'Could not reply to "bigint"',
       'Could not reply to "cycle"',
@@ -161,11 +180,13 @@ describe('replies and peers', () => {
         data(socket: Socket<undefined>, chunk) {
           decoder.push(chunk, (message) => {
             const { id } = message as { id: string };
+
             socket.write(encodeFrame({ err: null, response: 42, isDisposed: true, id }));
           });
         },
       },
     });
+
     try {
       // The fake server speaks the 'nest' wire's framing.
       const client = createClient({
@@ -174,6 +195,7 @@ describe('replies and peers', () => {
         options: { host: '127.0.0.1', port: server.port },
         timeout: 1000,
       });
+
       expect(await client.send('x', 1)).toBe(42);
       await client.close();
     } finally {
@@ -195,6 +217,7 @@ describe('replies and peers', () => {
     class M {}
     const { port } = await startTcp(M);
     const it = tcpClient(port).send('two', null)[Symbol.asyncIterator]();
+
     expect(await Promise.all([it.next(), it.next(), it.next()])).toEqual([
       { done: false, value: 1 },
       { done: false, value: 2 },
@@ -205,16 +228,21 @@ describe('replies and peers', () => {
   test('events that arrive while the server drains are still handled', async () => {
     const { app, logs, close } = await startWith({}, 500);
     const client = tcpClient(app.port!, 10_000);
+
     hangs = 0;
     events.length = 0;
     const hung = client
       .send('hang', null)
       .toPromise()
       .catch((e: unknown) => e);
+
     await until(() => hangs === 1);
     const closing = close();
+
     await Bun.sleep(50);
+
     for (let i = 0; i < 3; i++) await client.emit('event', i);
+
     await closing;
     expect(events).toEqual([0, 1, 2]);
     await hung;
@@ -228,11 +256,13 @@ describe('TLS', () => {
       transport: Transport.TCP,
       options: { host: '127.0.0.1', port: 0, tls: true },
     }).catch((e: unknown) => e);
+
     expect((error as Error).message).toContain('`tls: true` gives the server no certificate');
   });
 
   const openssl = Bun.which('openssl');
   const dir = mkdtempSync(join(tmpdir(), 'bunavel-ms-tls-'));
+
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const haveCerts =
     openssl !== null &&
@@ -261,11 +291,13 @@ describe('TLS', () => {
   test.skipIf(!haveCerts)('request–response over TLS; a client must trust the CA', async () => {
     const pem = (name: string) => readFileSync(join(dir, name), 'utf8');
     const { app, close } = await startWith({ tls: { key: pem('key.pem'), cert: pem('cert.pem') } });
+
     try {
       const trusted = createClient({
         transport: Transport.TCP,
         options: { host: '127.0.0.1', port: app.port!, tls: { ca: pem('cert.pem') } },
       });
+
       expect(await trusted.send('echo', 'over tls')).toBe('over tls');
       await trusted.close();
       const untrusted = createClient({
@@ -273,6 +305,7 @@ describe('TLS', () => {
         options: { host: '127.0.0.1', port: app.port!, tls: true },
         timeout: 1000,
       });
+
       expect(
         await untrusted
           .send('echo', 1)
@@ -289,6 +322,7 @@ describe('TLS', () => {
 describe('pattern limits', () => {
   const keys = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, 1]));
   let deep: Record<string, unknown> = { leaf: 1 };
+
   for (let i = 0; i < 6; i++) deep = { d: deep };
 
   test('a part past a limit becomes a marker', () => {
@@ -300,6 +334,7 @@ describe('pattern limits', () => {
     expect(patternToRoute({ a: 'v'.repeat(5000) })).toBe('{"a":[VALUE_TOO_LONG]}');
     expect(patternToRoute(deep)).toBe('{"d":{"d":{"d":{"d":{"d":{"d":[MAX_DEPTH_REACHED]}}}}}}');
     const total = { a: keys(20), b: keys(20), c: keys(20), d: keys(20), e: keys(20), f: keys(1) };
+
     expect(patternToRoute(total)).toBe('[TOO_MANY_KEYS]');
     // A string value can't spell a marker: values are quoted, markers are not.
     expect(patternToRoute({ a: '[VALUE_TOO_LONG]' })).toBe('{"a":"[VALUE_TOO_LONG]"}');
@@ -318,6 +353,7 @@ describe('pattern limits', () => {
       .send(keys(30), null)
       .toPromise()
       .catch((e: unknown) => e)) as RpcException;
+
     expect(error).toBeInstanceOf(RpcException);
   });
 });
@@ -331,6 +367,7 @@ describe('without bunavel/microservices loaded', () => {
       },
     );
     const out = run.stdout.toString();
+
     expect(out).toContain(
       "connectMicroservice() needs the microservices package: import 'bunavel/microservices'",
     );
@@ -343,6 +380,7 @@ describe('without bunavel/microservices loaded', () => {
       [process.execPath, join(import.meta.dir, 'fixtures/microservices-two-http.ts')],
       { stderr: 'pipe' },
     );
+
     expect(run.stderr.toString()).toBe('');
     expect(run.stdout.toString()).toBe('hybrid: 42\nstandalone: 2\n');
     expect(run.exitCode).toBe(0);

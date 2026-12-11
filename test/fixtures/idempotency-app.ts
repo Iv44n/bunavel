@@ -30,7 +30,9 @@ export const t = { runs: 0, gate: undefined as Promise<void> | undefined };
 class AsUser {
   canActivate(ctx: Context) {
     const id = ctx.req.headers.get('x-user');
+
     if (id) ctx.user = { id } as never;
+
     return true;
   }
 }
@@ -62,9 +64,12 @@ class Payments {
   @Idempotent()
   async create(ctx: Ctx<'/'>) {
     t.runs++;
+
     if (t.gate) await t.gate;
+
     ctx.status(201).header('location', `/pay/${t.runs}`).header('x-run', String(t.runs));
     ctx.cookies.set('seen', String(t.runs));
+
     return { run: t.runs, body: await ctx.readBody() };
   }
   @Post('/required')
@@ -76,12 +81,14 @@ class Payments {
   @Idempotent()
   fail() {
     if (++t.runs === 1) throw new Error('boom');
+
     return { run: t.runs };
   }
   @Post('/five')
   @Idempotent()
   five(ctx: Ctx<'/five'>) {
     ctx.status(++t.runs === 1 ? 503 : 200);
+
     return { run: t.runs };
   }
   @Post('/refused')
@@ -93,6 +100,7 @@ class Payments {
   @Idempotent({ fingerprint: false })
   status(ctx: Ctx<'/status/:code'>) {
     if (++t.runs === 1) throw new HttpException(Number(ctx.params.code), 'not now');
+
     return { run: t.runs };
   }
   @Post('/invalid', { body: z.object({ amount: z.number() }) })
@@ -104,6 +112,7 @@ class Payments {
   @Idempotent()
   stream() {
     const n = ++t.runs;
+
     return new ReadableStream({
       start(c) {
         c.enqueue(new TextEncoder().encode(`run ${n}`));
@@ -115,13 +124,16 @@ class Payments {
   @Idempotent()
   big() {
     t.runs++;
+
     return 'x'.repeat(4096);
   }
   @Post('/wait')
   @Idempotent({ inFlight: { wait: 2000, interval: 5 } })
   async waits() {
     t.runs++;
+
     if (t.gate) await t.gate;
+
     return { run: t.runs };
   }
   @Post('/scoped')
@@ -154,6 +166,7 @@ class Payments {
   @Idempotent()
   async raw(ctx: Ctx<'/raw'>) {
     t.runs++;
+
     return { text: await ctx.req.text() };
   }
   @Post('/slow')
@@ -161,6 +174,7 @@ class Payments {
   @Idempotent()
   async slow() {
     await sleep(100);
+
     return { run: ++t.runs };
   }
   @Post('/flaky')
@@ -168,6 +182,7 @@ class Payments {
   @Idempotent()
   flaky() {
     if (++t.runs === 1) throw new Error('transient');
+
     return { run: t.runs };
   }
   @Post('/flaky-inner')
@@ -175,6 +190,7 @@ class Payments {
   @UseInterceptors(RetryOnce)
   flakyInner() {
     if (++t.runs === 1) throw new Error('transient');
+
     return { run: t.runs };
   }
   @Post('/slow-outer')
@@ -182,6 +198,7 @@ class Payments {
   @UseInterceptors(Timeout)
   async slowOuter() {
     await sleep(100);
+
     return { run: ++t.runs };
   }
   @Post('/slow-fail')
@@ -217,13 +234,16 @@ class Payments {
   @UseInterceptors(RetryOnce)
   async flakyText(ctx: Ctx<'/flaky-text'>) {
     const body = await ctx.readBody();
+
     if (++t.runs === 1) throw new Error('transient');
+
     return { run: t.runs, body };
   }
   @Post('/gzipped')
   @Idempotent()
   gzipped() {
     t.runs++;
+
     return new Response(Bun.gzipSync('hello hello hello'), {
       status: 201,
       statusText: 'Made It',
@@ -252,6 +272,7 @@ class Global {
 export function slowStore(): IdempotencyStore {
   const inner = new MemoryIdempotencyStore({ sweepInterval: 0 });
   const later = <T>(fn: () => Promise<T>) => Bun.sleep(2).then(fn);
+
   return {
     claim: (k, f, l) => later(() => inner.claim(k, f, l)),
     get: (k) => later(() => inner.get(k)),
@@ -267,6 +288,7 @@ export const apps: Application[] = [];
 export async function cleanup(): Promise<void> {
   t.runs = 0;
   t.gate = undefined;
+
   while (apps.length) await apps.pop()!.close();
 }
 
@@ -280,8 +302,10 @@ export async function make(
   })
   class M {}
   const app = await Bunavel.create(M);
+
   setup?.(app);
   apps.push(app);
+
   return app;
 }
 

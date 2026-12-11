@@ -14,15 +14,20 @@ import { checkVersionValue } from '../utils/check-version';
  */
 export function Version(version: VersionValue) {
   checkVersionValue(version, '@Version()');
+
   return (_target: unknown, ctx: ClassDecoratorContext | ClassMethodDecoratorContext): void => {
     if (ctx.kind === 'class') {
       ctx.metadata[VERSION] = version;
+
       return;
     }
+
     if (!Object.hasOwn(ctx.metadata, METHOD_VERSIONS)) {
       const inherited = ctx.metadata[METHOD_VERSIONS] as Map<string | symbol, VersionValue>;
+
       ctx.metadata[METHOD_VERSIONS] = new Map(inherited);
     }
+
     (ctx.metadata[METHOD_VERSIONS] as Map<string | symbol, VersionValue>).set(ctx.name, version);
   };
 }

@@ -23,17 +23,20 @@ export class Cache {
 
   private bump(key: string): void {
     const gen = this.generations.get(key);
+
     if (gen !== undefined) this.generations.set(key, gen + 1);
   }
 
   async get<T>(key: string): Promise<T | undefined> {
     const raw = await this.store.get(this.k(key));
+
     return raw === null ? undefined : (JSON.parse(raw) as T);
   }
 
   /** `undefined` cannot be cached (JSON has no undefined); store `null` instead. */
   async set<T>(key: string, value: T, ttlSeconds = this.defaultTtl): Promise<void> {
     if (value === undefined) throw new TypeError(`Cache.set(${key}): cannot cache undefined`);
+
     assertTtl(ttlSeconds, `Cache.set(${key})`);
     this.bump(key);
     await this.store.set(this.k(key), JSON.stringify(value), ttlSeconds);
@@ -41,6 +44,7 @@ export class Cache {
 
   del(key: string): Promise<boolean> {
     this.bump(key);
+
     return this.store.del(this.k(key));
   }
 
@@ -61,23 +65,32 @@ export class Cache {
     } catch (error) {
       return Promise.reject(error);
     }
+
     const pending = this.inflight.get(key);
+
     if (pending) return pending as Promise<T>;
+
     this.generations.set(key, 0);
     // Shared by every caller: outside the first caller's call, so its abort fails none of them.
     const run = runOutsideCall(async () => {
       const hit = await this.get<T>(key);
+
       if (hit !== undefined) return hit;
+
       const value = await fn();
+
       if (value !== undefined && this.generations.get(key) === 0) {
         await this.store.set(this.k(key), JSON.stringify(value), ttlSeconds);
       }
+
       return value;
     }).finally(() => {
       this.inflight.delete(key);
       this.generations.delete(key);
     });
+
     this.inflight.set(key, run);
+
     return run;
   }
 

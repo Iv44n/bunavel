@@ -58,11 +58,13 @@ class Svc {
   @MessagePattern(t('slow'))
   async slow(ms: number) {
     await Bun.sleep(ms);
+
     return ms;
   }
   @MessagePattern(t('meta'))
   meta(_: unknown, ctx: MqttContext) {
     const packet = ctx.getPacket();
+
     return { qos: packet.qos, metadata: ctx.getMetadata() ?? null };
   }
   @MessagePattern(t('qos1'), { extras: { qos: 1 } })
@@ -93,10 +95,13 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
   test('request–response, object patterns, streams, errors and events', async () => {
     await startMqtt();
     const client = mqttClient();
+
     expect(await client.send(t('sum'), [1, 2, 3])).toEqual({ sum: 6, topic: t('sum') });
     expect(await client.send({ cmd: t('obj') }, { é: '🚀' })).toEqual({ é: '🚀' });
     const seen: number[] = [];
+
     for await (const n of client.send<number>(t('count'), 3)) seen.push(n);
+
     expect(seen).toEqual([0, 1, 2]);
     expect(((await errorOf(client.send(t('fail'), null))) as RpcException).getError()).toEqual({
       code: 'NOPE',
@@ -108,6 +113,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     const many = await Promise.all(
       Array.from({ length: 200 }, (_, i) => client.send<{ sum: number }>(t('sum'), [i, 1])),
     );
+
     expect(many.every((r, i) => r.sum === i + 1)).toBe(true);
     events.length = 0;
     await client.emit(t('event'), { n: 1 });
@@ -119,6 +125,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     await startMqtt();
     const peer = await raw();
     const replies = await collect(peer, `${t('sum')}/reply`);
+
     await peer.publishAsync(
       t('sum'),
       JSON.stringify({ pattern: t('sum'), data: [2, 2], id: 'wire-1' }),
@@ -131,6 +138,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     });
     // An object pattern's topic is its JSON, keys sorted.
     const objReplies = await collect(peer, `{"cmd":"${t('obj')}"}/reply`);
+
     await peer.publishAsync(
       `{"cmd":"${t('obj')}"}`,
       JSON.stringify({ pattern: { cmd: t('obj') }, data: 1, id: 2 }),
@@ -149,6 +157,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
   test('a topic holding a wildcard or too long is refused before anything is published', async () => {
     await startMqtt();
     const client = mqttClient();
+
     expect(String(await errorOf(client.send(t('dev/+/state'), null)))).toContain(
       'is not a topic name',
     );
@@ -164,6 +173,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
   test('records: QoS and MQTT 5 user properties, both ways', async () => {
     await startMqtt({ protocolVersion: 5 });
     const client = mqttClient({ protocolVersion: 5, userProperties: { tenant: 'acme', v: '1' } });
+
     // With JSON the native wire's marker is in the envelope: the properties are the caller's.
     expect(await client.send(t('meta'), null)).toEqual({
       qos: 0,
@@ -174,6 +184,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
       .setQoS(1)
       .setProperties({ userProperties: { v: '2', multi: ['a', 'b'] } })
       .build();
+
     // The server subscribes with QoS 0, so the broker delivers at most that.
     expect(await client.send(t('meta'), record)).toEqual({
       qos: 0,
@@ -183,6 +194,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     expect(await client.send(t('record'), 'abc')).toBe('ABC');
     const peer = await raw(5);
     const replies = await collect(peer, `${t('record')}/reply`);
+
     await peer.publishAsync(
       t('record'),
       JSON.stringify({ pattern: t('record'), data: 'x', id: 1 }),
@@ -192,6 +204,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     expect(replies[0]!.packet.qos).toBe(1);
     expect(replies[0]!.packet.properties?.userProperties).toEqual({ 'x-served-by': 'svc' });
     const built = new MqttRecordBuilder(1).setRetain(true).setDup(false).setData(2).build();
+
     expect(built).toBeInstanceOf(MqttRecord);
     expect([built.data, built.options]).toEqual([2, { retain: true, dup: false }]);
   });
@@ -200,6 +213,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     await startMqtt({ protocolVersion: 5, subscribeOptions: { qos: 1 } });
     const client = mqttClient({ protocolVersion: 5 });
     const record = new MqttRecordBuilder(null).setQoS(1).build();
+
     expect(await client.send(t('meta'), record)).toEqual({ qos: 1, metadata: null });
   });
 
@@ -207,6 +221,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     await startMqtt();
     const client = mqttClient();
     const record = new MqttRecordBuilder(null).setQoS(1).build();
+
     // Subscribed with QoS 1 (the server's default is 0), so a QoS 1 message arrives as one.
     expect(await client.send(t('qos1'), record)).toBe(1);
     // Native with JSON: no MQTT 5 properties (the marker is in the envelope).
@@ -217,10 +232,12 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     const { app } = await startMqtt();
     const client = mqttClient();
     const slow = client.send(t('slow'), 150).toPromise();
+
     await Bun.sleep(50);
     await app.close();
     expect(await slow).toBe(150);
     const pending = errorOf(client.send(t('slow'), 5000).toPromise());
+
     await Bun.sleep(20);
     await client.close();
     expect(await pending).toBeInstanceOf(RpcConnectionError);
@@ -237,6 +254,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
     })
     class AppModule {}
     const app: Application = await Bunavel.create(AppModule);
+
     track(app);
     await app.init();
     const result = await app.get(HealthCheckService).check([
@@ -248,6 +266,7 @@ describe.skipIf(!MQTT_URL)('MQTT transport', () => {
         options: { url: 'mqtt://127.0.0.1:1', reconnectPeriod: 0 },
       }),
     ]);
+
     expect(result.status).toBe('error');
     expect(Object.keys(result.info ?? {}).sort()).toEqual(['microservice', 'microservice:SVC']);
     expect(Object.keys(result.error ?? {})).toEqual(['gone']);

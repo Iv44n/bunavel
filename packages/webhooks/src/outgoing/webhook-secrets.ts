@@ -30,8 +30,10 @@ export class WebhookSecrets {
   /** The keys that sign for an endpoint now: its secret, plus the old one during an overlap. */
   async signingKeys(row: EndpointRow, now: number): Promise<Uint8Array[]> {
     const keys = [secretKey(await this.open(row.id, row.secret))];
+
     if (row.previousSecret !== null && (row.previousSecretExpiresAt ?? 0) > now)
       keys.push(secretKey(await this.open(row.id, row.previousSecret)));
+
     return keys;
   }
 }

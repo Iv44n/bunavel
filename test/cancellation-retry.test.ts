@@ -30,6 +30,7 @@ import {
 } from 'bunavel/resilience';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -42,8 +43,11 @@ async function boot(controllers: Class[], providers: Class[] = [], imports: unkn
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
+
   app.onUnhandledError = () => {}; // late errors of the abandoned work
+
   return app;
 }
 
@@ -60,6 +64,7 @@ test("aborts aren't breaker failures; a genuine failure after the deadline is", 
     async aborted() {
       // As a driver given the call's signal does: it rejects with the abort's reason.
       const signal = callSignal()!;
+
       await new Promise((_, reject) =>
         signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
       );
@@ -85,8 +90,11 @@ test("aborts aren't breaker failures; a genuine failure after the deadline is", 
   }
   const app = await boot([B], [Upstream]);
   const breakers = app.get(ResilienceService);
+
   for (let i = 0; i < 5; i++) expect((await app.handle('/b/aborted')).status).toBe(503);
+
   for (let i = 0; i < 3; i++) expect((await app.handle('/b/failing')).status).toBe(503);
+
   await Bun.sleep(40);
   expect(breakers.circuitBreaker('aborted')?.state).toBe('closed');
   expect(breakers.circuitBreaker('failing')?.state).toBe('open');
@@ -95,6 +103,7 @@ test("aborts aren't breaker failures; a genuine failure after the deadline is", 
 test('no retry starts once the call was aborted, during the backoff or on retryOnResult', async () => {
   let failing = 0;
   let empty = 0;
+
   @Injectable()
   class Upstream {
     @Retry({ attempts: 3, backoff: () => 40 })
@@ -110,6 +119,7 @@ test('no retry starts once the call was aborted, during the backoff or on retryO
         .execute(async () => {
           empty++;
           await Bun.sleep(25);
+
           return [];
         });
     }
@@ -128,6 +138,7 @@ test('no retry starts once the call was aborted, during the backoff or on retryO
     }
   }
   const app = await boot([R], [Upstream]);
+
   expect((await app.handle('/r/fails')).status).toBe(503);
   expect((await app.handle('/r/empty')).status).toBe(503);
   await Bun.sleep(120);
@@ -138,6 +149,7 @@ test('no retry starts once the call was aborted, during the backoff or on retryO
 test('a timed-out retry attempt is aborted while the next one runs', async () => {
   const seen: boolean[] = [];
   let attempts = 0;
+
   @Controller('/t')
   class T {
     @Get('/')
@@ -147,12 +159,15 @@ test('a timed-out retry attempt is aborted while the next one runs', async () =>
       if (++attempts === 1) {
         await Bun.sleep(40);
         seen.push(ctx.signal.aborted);
+
         return 'first';
       }
+
       return 'second';
     }
   }
   const app = await boot([T]);
+
   expect(await (await app.handle('/t')).text()).toBe('second');
   await Bun.sleep(50);
   expect(seen).toEqual([true]);
@@ -160,6 +175,7 @@ test('a timed-out retry attempt is aborted while the next one runs', async () =>
 
 test("a @Subscription's generator steps run in its call", async () => {
   const seen: boolean[] = [];
+
   @Resolver()
   class Ticks {
     @Query(() => String)
@@ -180,6 +196,7 @@ test("a @Subscription's generator steps run in its call", async () => {
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
     body: JSON.stringify({ query: 'subscription { ticks }' }),
   });
+
   expect(await res.text()).toContain('"ticks":2');
   expect(seen).toEqual([true, true, true]);
 });
@@ -195,20 +212,24 @@ test("a handler's @Timeout builds no attempt signal while nothing times out", as
     }
   }
   const app = await boot([Fast]);
+
   await app.handle('/fast'); // warm up
   const Native = globalThis.AbortController;
   let built = 0;
+
   globalThis.AbortController = class extends Native {
     constructor() {
       super();
       built++;
     }
   };
+
   try {
     expect(await (await app.handle('/fast')).text()).toBe('fast');
   } finally {
     globalThis.AbortController = Native;
   }
+
   // The request's own (a resilient route reads ctx.signal as its attempts' parent); none for
   // the handler's invocation or its attempt.
   expect(built).toBeLessThanOrEqual(1);

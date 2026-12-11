@@ -3,5 +3,6 @@ export function basePathOf(options: unknown): string {
     typeof options === 'object' && options !== null && 'basePath' in options
       ? options.basePath
       : undefined;
+
   return typeof basePath === 'string' && basePath !== '' ? basePath : '/api/auth';
 }

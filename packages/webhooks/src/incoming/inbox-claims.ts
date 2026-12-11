@@ -41,17 +41,23 @@ export class InboxClaims {
       await sql`
         delete from ${this.table(sql)}
          where consumer = ${name} and message_id = ${id} and processed_at <= ${token - staleMs}`;
+
       return this.store.dialect.insertInbox(sql, this.store.names, name, id, sql`${token}`);
     });
     let done: boolean;
+
     try {
       done = await this.inbox.has(consumer, id);
     } catch (error) {
       if (fresh) await this.release(consumer, id, [token]).catch(() => {});
+
       throw error;
     }
+
     if (fresh && done) await this.release(consumer, id, [token]);
+
     if (done) return { state: 'done' };
+
     return fresh ? { state: 'claimed', token } : { state: 'busy' };
   }
 
@@ -69,6 +75,7 @@ export class InboxClaims {
   ): Promise<number | undefined> {
     const name = InboxClaims.consumer(consumer);
     let failure: unknown;
+
     try {
       const n = await this.store.exec(async (sql) =>
         changed(
@@ -77,27 +84,35 @@ export class InboxClaims {
              where consumer = ${name} and message_id = ${id} and processed_at in ${sql([...owned])}`,
         ),
       );
+
       if (n > 0) return next;
     } catch (error) {
       failure = error;
     }
+
     const current = await this.store.exec(async (sql) => {
       const [row] = await sql<Array<{ t: unknown }>>`
         select processed_at as t from ${this.table(sql)}
          where consumer = ${name} and message_id = ${id}`;
+
       return row === undefined ? undefined : Number(row.t);
     });
+
     if (current === next) return next;
+
     if (current !== undefined && owned.includes(current)) {
       if (failure !== undefined) throw failure; // still ours; try again next time
+
       return current;
     }
+
     return undefined;
   }
 
   /** Delete the claim if it is still this owner's (its token is one of `owned`). */
   async release(consumer: string, id: string, owned: readonly number[]): Promise<void> {
     const name = InboxClaims.consumer(consumer);
+
     await this.store.exec(async (sql) => {
       await sql`
         delete from ${this.table(sql)}
@@ -152,11 +167,15 @@ export class HeldClaim {
       this.warn(
         `incoming webhook ${this.id} is still being handled after maxProcessing; its claim is left to expire`,
       );
+
       return;
     }
+
     const next = Math.max(Date.now(), ...this.owned.map((t) => t + 1));
+
     try {
       const held = await this.claims.renew(this.consumer, this.id, this.owned, next);
+
       if (held !== undefined) this.owned = [held];
       else {
         this.stop();
@@ -178,9 +197,11 @@ export class HeldClaim {
 
   async release(): Promise<void> {
     if (this.released) return;
+
     this.released = true;
     this.stop();
     await this.renewing;
+
     try {
       await this.claims.release(this.consumer, this.id, this.owned);
     } catch (error) {

@@ -30,6 +30,7 @@ export function createWebSocketHandler(
   /** Sockets upgraded with upgradeRaw(), which handle their own frames. */
   const rawOpen = new Set<ServerWebSocket<SocketData>>();
   let closing = false;
+
   const rawCall = (where: string, fn: () => void) => {
     try {
       fn();
@@ -37,6 +38,7 @@ export function createWebSocketHandler(
       onUnhandled(e, `a WebSocket ${where} handler`);
     }
   };
+
   const bunLimit = gateways.length
     ? Math.max(...gateways.map((g) => g.maxPayloadLength))
     : undefined;
@@ -49,27 +51,35 @@ export function createWebSocketHandler(
 
   const opened = (ws: ServerWebSocket<SocketData>): void => {
     const raw = ws.data.raw;
+
     if (raw) {
       if (closing) {
         // Never opened for its handler, but it may hold resources (a request scope): its
         // close runs now, since Bun's close event won't reach it (it isn't in rawOpen).
         ws.close(1001, 'Server shutting down');
         rawCall('close', () => raw.close(ws, 1001, 'Server shutting down'));
+
         return;
       }
+
       rawOpen.add(ws);
       rawCall('open', () => raw.open(ws));
+
       return;
     }
+
     // An upgrade that finished after shutdown began (e.g. behind a slow async guard):
     // close without ever "connecting", so no handleConnection/handleDisconnect pair fires.
     if (closing) {
       void ws.data.scope?.end();
       ws.close(1001, 'Server shutting down');
+
       return;
     }
+
     const client = new WsClient(ws, namespaces[ws.data.gateway]!);
     const gw = gateways[ws.data.gateway]!;
+
     if (gw.prepare) {
       try {
         gw.prepare(client);
@@ -77,17 +87,22 @@ export function createWebSocketHandler(
         // Never connected: close() then just ends the scope.
         onUnhandled(e, `${gw.name} (building the connection's instance)`);
         ws.close(1011, 'Internal error');
+
         return;
       }
     }
+
     ws.data.client = client;
     open.add(client);
     // The namespace's own topic: emits to every client of the gateway.
     ws.subscribe(gw.path);
     timers[ws.data.gateway]?.add(client);
+
     if (!gw.onConnect) return;
+
     try {
       const r = gw.onConnect(client);
+
       if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleConnection`));
     } catch (e) {
       onUnhandled(e, `${gw.name}.handleConnection`);
@@ -96,30 +111,40 @@ export function createWebSocketHandler(
 
   const closed = (ws: ServerWebSocket<SocketData>, code: number, reason: string): void => {
     const raw = ws.data.raw;
+
     if (raw) {
       if (rawOpen.delete(ws)) rawCall('close', () => raw.close(ws, code, reason));
+
       return;
     }
+
     const client = ws.data.client;
     // A request-scoped gateway's instances live until here (after handleDisconnect), and
     // past it while its messages' work is held.
     const scope = ws.data.scope;
     const endScope = () => endConnectionScope(held, client, scope);
+
     if (!client || !open.delete(client)) return endScope();
+
     // Its messages' calls abort: handlers still running stop at their next checkpoint.
     client._close(code);
     timers[ws.data.gateway]?.delete(client);
     const gw = gateways[ws.data.gateway]!;
+
     if (!gw.onDisconnect) return endScope();
+
     try {
       const r = gw.onDisconnect(client, code, reason);
+
       if (r instanceof Promise) {
         r.catch((e) => onUnhandled(e, `${gw.name}.handleDisconnect`)).finally(endScope);
+
         return;
       }
     } catch (e) {
       onUnhandled(e, `${gw.name}.handleDisconnect`);
     }
+
     endScope();
   };
 
@@ -134,15 +159,21 @@ export function createWebSocketHandler(
     },
     message(ws: ServerWebSocket<SocketData>, raw: string | Buffer) {
       const own = ws.data.raw;
+
       if (own) {
         rawCall('message', () => own.message(ws, raw));
+
         return;
       }
+
       const client = ws.data.client;
+
       if (!client) return;
+
       client._pingSince = undefined;
       client._idle = 0;
       const gw = gateways[ws.data.gateway]!;
+
       // Bun already enforces the largest limit; only measure for gateways with a smaller one.
       if (
         gw.maxPayloadLength < bunLimit! &&
@@ -155,23 +186,33 @@ export function createWebSocketHandler(
           ),
         );
         ws.close(1009, 'Message too big');
+
         return;
       }
+
       const msg = parseInbound(raw);
+
       if (msg === undefined || msg === BAD_ID) {
         ws.send(exceptionFrame({ status: 'error', message: msg ?? MALFORMED }, undefined));
+
         return;
       }
+
       const compiled = gw.handlers.get(msg.event);
+
       if (!compiled) {
         ws.send(
           exceptionFrame({ status: 'error', message: `Unknown event "${msg.event}"` }, msg.id),
         );
+
         return;
       }
+
       const ctx = new WsContext(client, msg.event, msg.data, msg.id, server, compiled.info);
+
       // Messages share their connection's scope.
       if (compiled.scoped) ctx._scope = ws.data.scope;
+
       // Each message runs as the current call: services it reaches see its signal.
       runInCall(ctx, compiled.dispatch);
     },
@@ -184,18 +225,26 @@ export function createWebSocketHandler(
 
   handler.drain = (ws: ServerWebSocket<SocketData>) => {
     const raw = ws.data.raw;
+
     if (raw) {
       if (raw.drain) rawCall('drain', () => raw.drain!(ws));
+
       return;
     }
+
     const client = ws.data.client;
+
     if (!client) return;
+
     // Streamed replies waiting on backpressure go on.
     client._drain();
     const gw = gateways[ws.data.gateway]!;
+
     if (!gw.onDrain) return;
+
     try {
       const r = gw.onDrain(client);
+
       if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleDrain`));
     } catch (e) {
       onUnhandled(e, `${gw.name}.handleDrain`);
@@ -205,6 +254,7 @@ export function createWebSocketHandler(
   if (anyHeartbeat) {
     handler.pong = (ws: ServerWebSocket<SocketData>) => {
       const client = ws.data.client;
+
       if (client) client._pingSince = undefined;
     };
   }
@@ -216,8 +266,11 @@ export function createWebSocketHandler(
     },
     closeAll(code, reason) {
       closing = true;
+
       for (const t of timers) t?.stop();
+
       for (const client of open) client.close(code, reason);
+
       for (const ws of rawOpen) ws.close(code, reason);
     },
   };

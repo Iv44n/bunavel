@@ -19,6 +19,7 @@ function typeDecorator(
 ): ClassDecorator {
   const name = typeof nameOrOptions === 'string' ? nameOrOptions : undefined;
   const options = (typeof nameOrOptions === 'object' ? nameOrOptions : maybeOptions) ?? {};
+
   return (target, ctx) => {
     ctx.metadata[TYPE_DEF] = {
       kind,
@@ -28,6 +29,7 @@ function typeDecorator(
       isAbstract: options.isAbstract,
       resolveType: options.resolveType,
     } satisfies TypeDef;
+
     if (kind === 'object') objectTypeClasses.add(target);
   };
 }
@@ -41,6 +43,7 @@ function typeDecorator(
  */
 export function ObjectType(options?: ObjectTypeOptions): ClassDecorator;
 export function ObjectType(name: string, options?: ObjectTypeOptions): ClassDecorator;
+
 export function ObjectType(
   nameOrOptions?: string | ObjectTypeOptions,
   options?: ObjectTypeOptions,
@@ -51,6 +54,7 @@ export function ObjectType(
 /** An input object type, for arguments: `@Args('input', () => NewRecipe)`. */
 export function InputType(options?: InputTypeOptions): ClassDecorator;
 export function InputType(name: string, options?: InputTypeOptions): ClassDecorator;
+
 export function InputType(nameOrOptions?: string | InputTypeOptions, options?: InputTypeOptions) {
   return typeDecorator('input', nameOrOptions, options);
 }
@@ -70,6 +74,7 @@ export function ArgsType(): ClassDecorator {
  */
 export function InterfaceType(options?: InterfaceTypeOptions): ClassDecorator;
 export function InterfaceType(name: string, options?: InterfaceTypeOptions): ClassDecorator;
+
 export function InterfaceType(
   nameOrOptions?: string | InterfaceTypeOptions,
   options?: InterfaceTypeOptions,
@@ -80,6 +85,8 @@ export function InterfaceType(
 /** The class's own type declaration (a subclass doesn't inherit its parent's kind). */
 export function getTypeDef(target: Function): TypeDef | undefined {
   const meta = target[Symbol.metadata];
+
   if (!meta || !Object.hasOwn(meta, TYPE_DEF)) return undefined;
+
   return readMeta<TypeDef>(target, TYPE_DEF);
 }

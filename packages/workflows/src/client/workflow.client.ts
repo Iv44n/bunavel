@@ -59,6 +59,7 @@ export class WorkflowClient {
     const ex =
       options.transaction === undefined ? undefined : this.executor(options.transaction, 'start()');
     const { id, created } = await this.engine.create(workflow, input, options, ex);
+
     return { id, created, result: (o?: ResultOptions) => this.result<OutputOf<W>>(id, o) };
   }
 
@@ -70,6 +71,7 @@ export class WorkflowClient {
     wait: ResultOptions = {},
   ): Promise<OutputOf<W>> {
     const handle = await this.start(workflow, input, options);
+
     return handle.result(wait);
   }
 
@@ -79,16 +81,23 @@ export class WorkflowClient {
       options.timeout === undefined ? undefined : toMs(options.timeout, 'result() timeout');
     const until = timeoutMs === undefined ? Infinity : performance.now() + timeoutMs;
     let interval = 5;
+
     for (;;) {
       options.signal?.throwIfAborted();
       const rec = await this.store.getInstance(id);
+
       if (!rec) throw new WorkflowNotFoundError(id);
+
       if (isFinal(rec.status)) {
         if (rec.status === 'completed') return rec.output as O;
+
         throw new WorkflowFailedError(id, rec.status, rec.error);
       }
+
       const left = until - performance.now();
+
       if (left <= 0) throw new WorkflowResultTimeoutError(id, timeoutMs!);
+
       await this.engine.waitLocal(id, Math.min(interval, left), options.signal);
       interval = Math.min(interval * 2, 250);
     }
@@ -109,9 +118,12 @@ export class WorkflowClient {
     const instanceId = typeof target === 'string' ? target : 'id' in target ? target.id : undefined;
     const key =
       typeof target === 'object' && 'key' in target ? checkKey(target.key, 'signal key') : null;
+
     if (instanceId === undefined && key === null)
       throw new TypeError('signal(): target must be an id or { key }');
+
     if (instanceId !== undefined) checkId(instanceId, 'signal target id');
+
     const id = options.id === undefined ? Bun.randomUUIDv7() : checkId(options.id, 'signal id');
     const ex =
       options.transaction === undefined
@@ -131,7 +143,9 @@ export class WorkflowClient {
       now,
       ex,
     );
+
     if (created && !ex) this.engine.notify();
+
     return { id, created };
   }
 
@@ -164,12 +178,16 @@ export class WorkflowClient {
       this.engine.clock.now(),
       timeoutMs,
     );
+
     if (r.kind === 'missing') throw new WorkflowNotFoundError(id);
+
     if (r.kind === 'refused') throw new WorkflowStateError(id, r.status, 'retry');
+
     if (r.kind === 'child-busy')
       throw new WorkflowError(
         `can't retry workflow instance "${id}": its descendant "${r.childId}" is still running or unwinding (compensating, or its cancel is pending); retry once it ends`,
       );
+
     this.engine.events.emit({ type: 'workflow-retried', id, workflow: r.name });
     this.engine.notify();
   }
@@ -177,11 +195,16 @@ export class WorkflowClient {
   /** Delete an instance and its journal. An unfinished one needs `force`. */
   async delete(id: string, options: { force?: boolean } = {}): Promise<boolean> {
     const rec = await this.store.getInstance(id);
+
     if (!rec) return false;
+
     if (!isFinal(rec.status) && !options.force)
       throw new WorkflowStateError(id, rec.status, 'delete');
+
     const deleted = await this.store.admin.delete(id);
+
     if (deleted) this.engine.events.emit({ type: 'workflow-deleted', id, workflow: rec.name });
+
     return deleted;
   }
 
@@ -191,11 +214,16 @@ export class WorkflowClient {
     options: { journal?: boolean; children?: boolean } = {},
   ): Promise<WorkflowInstanceInfo> {
     const rec = await this.store.getInstance(id);
+
     if (!rec) throw new WorkflowNotFoundError(id);
+
     const info: { -readonly [K in keyof WorkflowInstanceInfo]: WorkflowInstanceInfo[K] } =
       toInfo(rec);
+
     if (options.journal) info.journal = (await this.store.journal.load(id)).map(toJournalInfo);
+
     if (options.children) info.children = (await this.store.admin.children(id)).map(toInfo);
+
     return info;
   }
 
@@ -203,11 +231,15 @@ export class WorkflowClient {
   async list(query: WorkflowListQuery = {}): Promise<WorkflowListPage> {
     const limit = Math.min(query.limit ?? 50, 500);
     let cursor: { createdAt: number; id: string } | undefined;
+
     if (query.cursor !== undefined) {
       const i = query.cursor.indexOf(':');
+
       cursor = { createdAt: Number(query.cursor.slice(0, i)), id: query.cursor.slice(i + 1) };
+
       if (i < 1 || !Number.isFinite(cursor.createdAt)) throw new TypeError('list(): bad cursor');
     }
+
     const statuses =
       query.status === undefined ? undefined : ([] as WorkflowStatus[]).concat(query.status);
     const rows = await this.store.admin.list({
@@ -220,6 +252,7 @@ export class WorkflowClient {
     });
     const page = rows.slice(0, limit);
     const last = page.at(-1);
+
     return {
       items: page.map(toInfo),
       nextCursor: rows.length > limit && last ? `${last.createdAt}:${last.id}` : undefined,
@@ -238,12 +271,15 @@ export class WorkflowClient {
         ? FINAL_STATUSES
         : ([] as WorkflowStatus[]).concat(options.status);
     const bad = statuses.find((s) => !isFinal(s));
+
     if (bad) throw new TypeError(`purge(): status must be final, got ${bad}`);
+
     return this.store.admin.purge(before, statuses);
   }
 
   private executor(tx: unknown, where: string) {
     if (this.store.memory) throw new WorkflowTransactionRequiredError(where, 'memory');
+
     return executorFor(tx, where);
   }
 }

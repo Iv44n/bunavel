@@ -26,12 +26,14 @@ export const tenant = new AsyncLocalStorage<string>();
 class Guard implements CanActivate<RpcContext> {
   canActivate() {
     log.push('guard');
+
     return true;
   }
 }
 class Around implements Interceptor<RpcContext> {
   async intercept(_ctx: RpcContext, next: InterceptorNext) {
     log.push('interceptor');
+
     return next();
   }
 }
@@ -53,6 +55,7 @@ class Handlers {
   async who() {
     log.push('handler');
     await Bun.sleep(1);
+
     return { tenant: this.tenancy.current() ?? null };
   }
 
@@ -76,6 +79,8 @@ export class HandlersModule {}
 export const step = (name: string) => async (_ctx: RpcContext, next: PreRequestNext) => {
   log.push(`${name}>`);
   const out = await next();
+
   log.push(`<${name}`);
+
   return out;
 };

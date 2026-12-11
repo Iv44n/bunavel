@@ -46,7 +46,9 @@ export class Mailer {
   async prepare(message: MailMessage): Promise<PreparedMessage> {
     const prepared = await prepareMessage(message, this.config.from, this.config.render);
     const issues = this.config.transports.flatMap((t) => t.validate?.(prepared) ?? []);
+
     if (issues.length > 0) throw new MailValidationError(issues);
+
     return prepared;
   }
 
@@ -58,6 +60,7 @@ export class Mailer {
     options.signal?.throwIfAborted();
     const key = idempotencyKeyOf(options);
     const prepared = await this.prepare(message);
+
     return deliver(this.config, prepared, key, options);
   }
 
@@ -81,19 +84,24 @@ export class Mailer {
    */
   async queue(message: MailMessage, options: QueueMailOptions = {}): Promise<QueuedMail> {
     const link = this[QUEUE];
+
     if (!link)
       throw new MailError(
         'mailer.queue() needs a queue: MailModule.forRoot({ ..., queue: {} }) with QueueModule.forRoot() (@bunavel/queue)',
       );
+
     const idempotencyKey = idempotencyKeyOf(options);
     const prepared = await this.prepare(message);
     const total = prepared.attachments.reduce((n, a) => n + a.content.byteLength, 0);
+
     if (total > link.maxAttachmentBytes)
       throw new MailValidationError([
         `attachments: ${total} bytes is over the ${link.maxAttachmentBytes}-byte limit for queued mail ` +
           '(MailModule queue.maxAttachmentBytes). Store large files and link to them, or send() directly',
       ]);
+
     const job = await link.add('send', toJobData(prepared, idempotencyKey), options.jobOptions);
+
     return { jobId: job.id, idempotencyKey };
   }
 
@@ -105,8 +113,10 @@ export class Mailer {
   ): Promise<SendResult> {
     const prepared = await this.prepare(data.message);
     const options: InternalSendOptions = { ...(signal ? { signal } : {}), track };
+
     if (data.unknownTransport === undefined || this.config.fallbackOnUnknown)
       return deliver(this.config, prepared, data.idempotencyKey, options);
+
     // An earlier attempt may have been delivered by that transport: sending through another
     // one now could deliver twice, so this attempt stays on it (and doesn't fall back).
     const from = this.config.transports.findIndex((t) => t.name === data.unknownTransport);
@@ -115,6 +125,7 @@ export class Mailer {
       `an earlier attempt${data.unknownAt ? ` at ${new Date(data.unknownAt).toISOString()}` : ''} may have been delivered`,
       { retryable: false, delivery: 'unknown', code: 'earlier_unknown' },
     );
+
     if (from < 0)
       throw sendError(this.config, [
         new MailTransportError(
@@ -124,6 +135,7 @@ export class Mailer {
           { retryable: false, delivery: 'unknown', code: 'earlier_unknown' },
         ),
       ]);
+
     return deliver(this.config, prepared, data.idempotencyKey, options, from, [earlier]);
   }
 

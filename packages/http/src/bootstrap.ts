@@ -19,6 +19,7 @@ export async function bootstrap(
   afterScan?: () => void,
 ): Promise<ModuleRef> {
   const shutdown = new AbortController();
+
   await container.scan({
     module: BunavelCoreModule,
     global: true,
@@ -32,17 +33,22 @@ export async function bootstrap(
     exports: [WsServer, ErrorMappers, GlobalEnhancers, SHUTDOWN_SIGNAL, SHUTDOWN_CONTROLLER],
   });
   const rootRef = await container.scan(root);
+
   // Before anything is built (the testing module checks its overrides here).
   afterScan?.();
   await container.init();
+
   // Controllers are instantiated eagerly so their onModuleInit runs with providers'
   // (request-scoped ones are built per request instead).
   for (const m of container.modules) for (const c of m.controllers) m.bindingOnce(c);
+
   // Every module class is instantiated and gets lifecycle hooks, in dependency order (imports
   // initialize first and are destroyed last).
   for (const m of container.modules) singleton(m, m.type, 'Module');
+
   await container.runHook('onModuleInit');
   // From here, a transient fetched outside a request (app.get) belongs to the caller.
   container.trackTransients = false;
+
   return rootRef;
 }

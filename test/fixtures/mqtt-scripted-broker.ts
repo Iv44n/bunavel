@@ -55,14 +55,19 @@ export function scriptedBroker(version: 4 | 5, tls?: TLSOptions): ScriptedBroker
           drop: () => s.terminate(),
         };
         const parser = mqttPacket.parser({ protocolVersion: version });
+
         parser.on('packet', (p) => {
           const packet = p as Packet;
+
           broker.received.push({ n: conn.n, packet });
+
           if (packet.cmd === 'connect') {
             broker.current = conn;
             const ack = broker.connack(conn.n);
+
             if (ack) conn.send(ack);
           } else if (packet.cmd === 'pingreq') conn.send({ cmd: 'pingresp' });
+
           broker.onPacket(conn, packet);
         });
         s.data = { conn, parser };
@@ -73,7 +78,9 @@ export function scriptedBroker(version: 4 | 5, tls?: TLSOptions): ScriptedBroker
       },
     },
   });
+
   broker.url = `${tls ? 'mqtts' : 'mqtt'}://127.0.0.1:${server.port}`;
+
   return broker;
 }
 

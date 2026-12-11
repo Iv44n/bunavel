@@ -7,6 +7,7 @@ import { RequestAbandoned } from './start-request';
 function systemOf(transport: ClientTransport): string {
   const name = transport.constructor?.name ?? '';
   const base = name.replace(/ClientTransport$|Client$/, '').toLowerCase();
+
   return base === 'rmq' ? 'rabbitmq' : base === 'inprocess' ? 'in_process' : base || 'unknown';
 }
 
@@ -21,6 +22,7 @@ export function beginClientCall(
   event: boolean,
 ): { call: ObservedCall; headers: Record<string, string> } | undefined {
   if (!instrumentation?.active) return undefined;
+
   const call = instrumentation.begin({
     kind: event ? 'producer' : 'client',
     op: event ? 'event' : 'rpc',
@@ -31,9 +33,13 @@ export function beginClientCall(
       'messaging.operation.type': 'send',
     },
   });
+
   if (!call) return undefined;
+
   const headers: Record<string, string> = {};
+
   instrumentation.inject((k, v) => void (headers[k] = v), call);
+
   return { call, headers };
 }
 
@@ -49,6 +55,7 @@ export function endingSink<R>(sink: ReplySink<R>, call: ObservedCall): ReplySink
         call.setAttribute('bunavel.reply.abandoned', true);
         call.end();
       } else call.end({ error });
+
       sink.error(error);
     },
     complete: () => {

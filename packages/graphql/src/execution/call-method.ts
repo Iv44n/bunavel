@@ -14,7 +14,9 @@ function unwrap(result: StandardSchemaV1.Result<unknown>, prefix: string | undef
     throw new ValidationException(
       result.issues.map((issue) => {
         const path = (issue.path ?? []).map((p) => String(typeof p === 'object' ? p.key : p));
+
         if (prefix !== undefined) path.unshift(prefix);
+
         return {
           in: 'args' as const,
           path: path.join('.'),
@@ -23,12 +25,14 @@ function unwrap(result: StandardSchemaV1.Result<unknown>, prefix: string | undef
       }),
     );
   }
+
   return result.value;
 }
 
 function validator(schema: StandardSchemaV1, prefix: string | undefined) {
   return (value: unknown): unknown => {
     const result = schema['~standard'].validate(value);
+
     return result instanceof Promise
       ? result.then((r) => unwrap(r, prefix))
       : unwrap(result, prefix);
@@ -41,19 +45,25 @@ function paramFn(p: ParamDef): ParamFn {
       return (ctx) => ctx.parent;
     case 'info':
       return (ctx) => ctx.info;
+
     case 'context': {
       const key = p.key;
+
       return key === undefined
         ? (ctx) => ctx.context
         : (ctx) => (ctx.context as unknown as Record<string, unknown>)[key];
     }
+
     case 'args': {
       const name = p.name;
       const read: ParamFn =
         name === undefined ? (ctx) => ({ ...ctx.args }) : (ctx) => ctx.args[name];
       const schema = p.options.schema;
+
       if (!schema) return read;
+
       const validate = validator(schema, name);
+
       return (ctx) => validate(read(ctx));
     }
   }
@@ -71,22 +81,31 @@ export function callMethod(
   params: ParamDef[],
 ): GqlStep {
   const shape = (binding.scoped ? cls.prototype : binding.instance) as Instance;
+
   if (typeof shape[key] !== 'function') throw new Error(`${cls.name}.${key} is not a method`);
+
   const instanceOf: (ctx: GqlExecutionContext) => Instance = binding.scoped
     ? (ctx) => binding.get(scopeOf(ctx))
     : () => binding.instance;
   // Once a resilient method exists, the resolver call is marked (see markHandler).
   const marked = handlerMarksWanted();
+
   const invoke = (ctx: GqlExecutionContext, values: unknown[]): unknown => {
     const instance = instanceOf(ctx);
     const fn = instance[key] as (...args: unknown[]) => unknown;
+
     if (marked) markHandler(ctx, instance, key);
+
     return fn.apply(instance, values);
   };
+
   if (params.length === 0) return (ctx) => invoke(ctx, [ctx]);
+
   const fns = params.map(paramFn);
+
   return (ctx) => {
     const values = fns.map((fn) => fn(ctx));
+
     return values.some((v) => v instanceof Promise)
       ? Promise.all(values).then((resolved) => invoke(ctx, resolved))
       : invoke(ctx, values);

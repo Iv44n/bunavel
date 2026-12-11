@@ -8,6 +8,7 @@ import type { RpcStep } from './pipeline.types';
 export { resolvePreRequestHooks } from './resolve-pre-request-hooks';
 
 type InContext = <R>(fn: () => R) => R;
+
 const noop = () => {};
 
 /**
@@ -20,6 +21,7 @@ function inHookContext(value: unknown, run: InContext): unknown {
     return {
       [Symbol.asyncIterator]() {
         const it = run(() => value[Symbol.asyncIterator]());
+
         return {
           next: (arg?: unknown) => run(() => it.next(arg)),
           return: (arg?: unknown) =>
@@ -30,11 +32,13 @@ function inHookContext(value: unknown, run: InContext): unknown {
       },
     };
   }
+
   if (isSubscribable(value))
     return {
       subscribe: (...args: unknown[]) =>
         run(() => (value.subscribe as (...a: unknown[]) => unknown).apply(value, args)),
     };
+
   return value;
 }
 
@@ -46,32 +50,42 @@ function inHookContext(value: unknown, run: InContext): unknown {
  */
 export function withPreRequestHooks(hooks: readonly PreRequestHookFn[], inner: RpcStep): RpcStep {
   if (hooks.length === 0) return inner;
+
   const step = (ctx: RpcContext, i: number): unknown => {
     ctx.throwIfAborted();
+
     if (i === hooks.length) return inner(ctx);
+
     // 0: next() not called; 1: the rest is running; 2: it rejected; 3: it resolved (`result`).
     let state: 0 | 1 | 2 | 3 = 0;
     let rest: Promise<unknown> | undefined;
     let result: unknown;
+
     const next = (): Promise<unknown> => {
       if (state !== 0) {
         const again = Promise.reject(
           new Error('next() was called more than once in a pre-request hook'),
         );
+
         again.catch(noop);
+
         return again;
       }
+
       state = 1;
       const run = AsyncLocalStorage.snapshot() as InContext;
       let base: Promise<unknown>;
+
       try {
         base = Promise.resolve(step(ctx, i + 1));
       } catch (error) {
         base = Promise.reject(error);
       }
+
       rest = base.then(
         (value) => {
           state = 3;
+
           return (result = inHookContext(value, run));
         },
         (error: unknown) => {
@@ -81,17 +95,24 @@ export function withPreRequestHooks(hooks: readonly PreRequestHookFn[], inner: R
       );
       // Whoever awaits it handles the error; a hook that didn't still gets it through settle.
       rest.catch(noop);
+
       return rest;
     };
+
     const settle = (value: unknown): unknown => {
       if (state === 0) return value;
+
       // The rest's result counts, whether the hook returned it or not. If the rest failed and
       // the hook still returned, it handled the error: what it returned answers.
       if (state === 3) return result;
+
       return state === 2 ? value : rest;
     };
+
     const out = hooks[i]!(ctx, next);
+
     return isThenable(out) ? Promise.resolve(out).then(settle) : settle(out);
   };
+
   return (ctx) => step(ctx, 0);
 }

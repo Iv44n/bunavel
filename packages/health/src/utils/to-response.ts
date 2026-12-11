@@ -4,11 +4,13 @@ import type { HealthCheckResult } from '../interfaces/health-check-result.interf
 export function toResponse(result: HealthCheckResult, head = false): Response {
   const status = result.status === 'ok' ? 200 : 503;
   const headers = { 'cache-control': 'no-store' };
+
   if (head)
     return new Response(null, {
       status,
       headers: { ...headers, 'content-type': 'application/json' },
     });
+
   return Response.json(result, { status, headers });
 }
 

@@ -13,7 +13,9 @@ import { toMs } from '../utils/to-ms';
 export function LeaderElection(key: string, options: { ttl?: Duration } = {}) {
   if (typeof key !== 'string' || key === '')
     throw new TypeError(`@LeaderElection: key must be a non-empty string, got ${String(key)}`);
+
   const ttl = options.ttl === undefined ? undefined : toMs(options.ttl, '@LeaderElection ttl');
+
   return <C extends abstract new (...args: never[]) => LeaderHooks>(
     _target: C,
     ctx: ClassDecoratorContext<C>,

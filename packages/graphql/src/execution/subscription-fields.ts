@@ -18,10 +18,12 @@ export function filterIterable<T>(
   keep: (value: T) => boolean | Promise<boolean>,
 ): AsyncIterableIterator<T> {
   const it = source[Symbol.asyncIterator]();
+
   return {
     async next() {
       for (;;) {
         const result = await it.next();
+
         if (result.done || (await keep(result.value))) return result;
       }
     },
@@ -30,6 +32,7 @@ export function filterIterable<T>(
     },
     async throw(error?: unknown) {
       if (it.throw) return it.throw(error);
+
       throw error;
     },
     [Symbol.asyncIterator]() {
@@ -57,31 +60,42 @@ export function subscriptionConfig(
       throw new TypeError(
         `${where}: a @Subscription method must return an AsyncIterable (got ${typeof value})`,
       );
+
     return value;
   };
+
   const filter = options.filter;
+
   const subscribe: GraphQLFieldResolver<unknown, unknown> = (parent, args, context, info) => {
     const { call, out } = run(parent, args, context, info);
+
     const wrap = (value: unknown) => {
       const source = check(value);
       // The client left while guards or interceptors ran: nothing will ever return it.
       // graphql 17 aborts its own signal (a WebSocket operation's); 16 has only the call's.
       const signal = executionSignal(info);
+
       if (signal ? signal.aborted : call.aborted) {
         void Promise.resolve(source[Symbol.asyncIterator]().return?.()).catch(() => {});
+
         if (!signal) call.throwIfAborted();
+
         throw signal?.reason instanceof Error
           ? signal.reason
           : new Error('The operation was aborted');
       }
+
       const events = filter
         ? filterIterable(source, (payload) => filter(payload, args, context as GraphQLContext))
         : source;
+
       // graphql-js pulls the events outside the call: each step runs in it again.
       return iterateInCall(call, events);
     };
+
     return out instanceof Promise ? out.then(wrap) : wrap(out);
   };
+
   const custom = options.resolve;
   const resolveEvent: GraphQLFieldResolver<unknown, unknown> = custom
     ? (payload, args, context, info) => custom(payload, args, context as GraphQLContext, info)
@@ -89,10 +103,13 @@ export function subscriptionConfig(
         typeof payload === 'object' && payload !== null && Object.hasOwn(payload, name)
           ? (payload as Record<string, unknown>)[name]
           : payload;
+
   // Each event is resolved with fresh loaders, so no value is cached for the subscription's life.
   const resolve: GraphQLFieldResolver<unknown, unknown> = (payload, args, context, info) => {
     (context as { [RESET_LOADERS]?: () => void })[RESET_LOADERS]?.();
+
     return resolveEvent(payload, args, context, info);
   };
+
   return { subscribe, resolve };
 }

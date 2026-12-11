@@ -14,9 +14,12 @@ import { RolesGuard } from '../guards/roles.guard';
  */
 export function Roles(...roles: [Role, ...Role[]]) {
   if (roles.length === 0) throw new Error('@Roles() needs at least one role');
+
   const guard = class extends RolesGuard {
     readonly roles = roles;
   };
+
   Object.defineProperty(guard, 'name', { value: `Roles(${roles.join(', ')})` });
+
   return UseGuards(guard);
 }

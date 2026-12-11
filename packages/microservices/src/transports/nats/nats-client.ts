@@ -82,12 +82,14 @@ export class NatsClientTransport implements ClientTransport {
    */
   unwrap(): NatsConnection {
     if (!this.nc) throw new Error('NATS: not connected yet (call connect() first)');
+
     return this.nc;
   }
 
   /** Connect, or check the connection is up: rejects with RpcConnectionError during an outage. */
   async connect(): Promise<void> {
     await this.connection();
+
     if (!this.up) throw new RpcConnectionError('The NATS connection is down; reconnecting');
   }
 
@@ -95,12 +97,15 @@ export class NatsClientTransport implements ClientTransport {
     // Serialized first: a BigInt or a cycle throws JSON's TypeError now, connected or not.
     const message = encodeOutgoing(packet, this.wire.codec, marksEnvelope(this.wire));
     const entry: Pending = { handler, id: packet.id, message, sent: false };
+
     this.pending.set(packet.id, entry);
     this.connection().then(
       (nc) => {
         // Timed out or cancelled while connecting.
         if (this.pending.get(packet.id) !== entry || entry.sent) return;
+
         if (this.up) return this.publish(nc, entry);
+
         try {
           this.held.request(entry);
         } catch (error) {
@@ -110,6 +115,7 @@ export class NatsClientTransport implements ClientTransport {
       },
       (error: unknown) => {
         if (this.pending.get(packet.id) !== entry) return;
+
         this.pending.delete(packet.id);
         handler.fail(publishError(error));
       },
@@ -118,17 +124,22 @@ export class NatsClientTransport implements ClientTransport {
 
   cancel(id: string): void {
     const entry = this.pending.get(id);
+
     this.pending.delete(id);
+
     if (entry && !entry.sent) this.held.forget(entry);
   }
 
   /** A ControlPacket to the subject the server named (dropped while disconnected). */
   control(packet: ControlPacket, to: { address?: string }): void {
     const nc = this.nc;
+
     if (!to.address || !nc || !this.up) return;
+
     try {
       const headers = markNats(this.nats!, undefined, markOf(this.wire));
       const control = marksEnvelope(this.wire) ? markEnvelope(packet) : packet;
+
       nc.publish(to.address, ownBytes(this.wire.codec.encode(control)), { headers });
     } catch {}
   }
@@ -143,17 +154,21 @@ export class NatsClientTransport implements ClientTransport {
     const message = encodeOutgoing(packet, this.wire.codec, marksEnvelope(this.wire));
     const epoch = this.epoch;
     const nc = await this.connection();
+
     // close() ran while connecting: don't hold it for a reconnect that won't come.
     if (epoch !== this.epoch) throw new RpcConnectionError('Client closed');
+
     if (!this.up) {
       // Published by reconnected(), in order with held requests.
       return this.held.event(message);
     }
+
     try {
       nc.publish(message.pattern, message.body, { headers: this.headersOf(message) });
     } catch (error) {
       throw publishError(error);
     }
+
     return this.flushes.after(nc, message.body.length)?.catch((error: unknown) => {
       throw publishError(error);
     });
@@ -162,15 +177,18 @@ export class NatsClientTransport implements ClientTransport {
   async close(): Promise<void> {
     this.epoch++;
     const nc = this.nc ?? (await this.connecting?.catch(() => undefined));
+
     this.nc = undefined;
     this.connecting = undefined;
     this.up = false;
     this.failAll(new RpcConnectionError('Client closed'));
+
     if (nc && !nc.isClosed()) await nc.close().catch(() => {});
   }
 
   private publish(nc: NatsConnection, entry: Pending): void {
     const { id, message } = entry;
+
     try {
       nc.publish(message.pattern, message.body, {
         reply: `${this.inbox}.${id}`,
@@ -186,22 +204,32 @@ export class NatsClientTransport implements ClientTransport {
   /** The client's headers, then a NatsRecord's on top, then the native wire's marker. */
   private headersOf(message: Encoded): NatsHeaders | undefined {
     const headers = toNatsHeaders(this.nats!, message.headers, this.options.headers);
+
     return markNats(this.nats!, headers, markOf(this.wire));
   }
 
   private onReply(nc: NatsConnection, error: Error | null, msg: NatsMsg): void {
     if (error) return this.inboxFailed(nc, error);
+
     const id = msg.subject.slice(this.inbox.length + 1);
     const entry = this.pending.get(id);
+
     if (!entry) return;
+
     const read = readInbox(this.wire, msg, id, entry.message.pattern);
+
     if (!read) return;
+
     if ('error' in read) {
       this.pending.delete(id);
+
       return entry.handler.fail(read.error);
     }
+
     const { packet } = read;
+
     if (packet.isDisposed || packet.err) this.pending.delete(id);
+
     entry.handler.packet(packet);
   }
 
@@ -211,6 +239,7 @@ export class NatsClientTransport implements ClientTransport {
    */
   private inboxFailed(nc: NatsConnection, error: Error): void {
     if (this.nc !== nc) return;
+
     this.nc = undefined;
     this.up = false;
     this.failAll(
@@ -224,13 +253,16 @@ export class NatsClientTransport implements ClientTransport {
   private failAll(error: Error): void {
     this.flushes.abort(error);
     const entries = [...this.pending.values()];
+
     this.pending.clear();
     this.held.rejectAll(error);
+
     for (const entry of entries) entry.handler.fail(error);
   }
 
   private connection(): Promise<NatsConnection> {
     if (this.nc) return Promise.resolve(this.nc);
+
     return (this.connecting ??= this.open().finally(() => {
       this.connecting = undefined;
     }));
@@ -240,6 +272,7 @@ export class NatsClientTransport implements ClientTransport {
     const epoch = this.epoch;
     const nats = (this.nats = await loadNats());
     let nc: NatsConnection;
+
     try {
       nc = await openNats(this.options);
     } catch (error) {
@@ -247,15 +280,18 @@ export class NatsClientTransport implements ClientTransport {
         cause: error,
       });
     }
+
     if (epoch !== this.epoch) {
       await nc.close().catch(() => {});
       throw new RpcConnectionError('Client closed');
     }
+
     this.inbox = nats.createInbox(this.options.inboxPrefix);
     nc.subscribe(`${this.inbox}.*`, { callback: (error, msg) => this.onReply(nc, error, msg) });
     this.nc = nc;
     this.up = true;
     void this.watch(nc);
+
     return nc;
   }
 
@@ -263,12 +299,14 @@ export class NatsClientTransport implements ClientTransport {
     try {
       for await (const status of nc.status()) {
         if (this.nc !== nc) return;
+
         if (status.type === 'disconnect') this.up = false;
         else if (status.type === 'reconnect') this.reconnected(nc);
       }
     } catch {
       // The iterator ends with the connection either way.
     }
+
     // Closed for good (maxReconnectAttempts), not by close(): start over on the next use.
     if (this.nc === nc) {
       this.nc = undefined;

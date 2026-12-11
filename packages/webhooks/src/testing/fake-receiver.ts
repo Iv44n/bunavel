@@ -25,8 +25,7 @@ export interface SentWebhook {
 
 /** What the fake answers: a status, or a full reply. */
 export type FakeReply =
-  | number
-  | { status: number; headers?: Record<string, string>; body?: string };
+  number | { status: number; headers?: Record<string, string>; body?: string };
 
 /**
  * A webhook receiver for tests. As a transport (`WebhooksModule.forRoot({ transport: fake })`)
@@ -47,6 +46,7 @@ export class FakeWebhookReceiver implements WebhookTransport {
   respondWith(...replies: [(sent: SentWebhook) => FakeReply] | FakeReply[]): this {
     if (typeof replies[0] === 'function') this.fallback = replies[0];
     else this.queue.push(...(replies as FakeReply[]));
+
     return this;
   }
 
@@ -73,9 +73,11 @@ export class FakeWebhookReceiver implements WebhookTransport {
       port: 0,
       fetch: async (req) => {
         const reply = await this.receive(req.url, req.headers, await req.text());
+
         return new Response(reply.body || null, { status: reply.status, headers: reply.headers });
       },
     });
+
     return `http://127.0.0.1:${this.server.port}${path}`;
   }
 
@@ -86,13 +88,16 @@ export class FakeWebhookReceiver implements WebhookTransport {
 
   private receive(url: string, headers: Headers, body: string): WebhookResponse {
     const flat: Record<string, string> = {};
+
     headers.forEach((v, k) => (flat[k] = v));
     let parsed: { type?: unknown; data?: unknown } | undefined;
+
     try {
       parsed = JSON.parse(body) as typeof parsed;
     } catch {
       parsed = undefined;
     }
+
     const sent: SentWebhook = {
       url,
       headers: flat,
@@ -108,17 +113,20 @@ export class FakeWebhookReceiver implements WebhookTransport {
             now: Date.now(),
             header: undefined,
           });
+
           return true;
         } catch {
           return false;
         }
       },
     };
+
     this.sent.push(sent);
     const pick =
       this.queue.shift() ??
       (typeof this.fallback === 'function' ? this.fallback(sent) : this.fallback);
     const reply = typeof pick === 'number' ? { status: pick } : pick;
+
     return { status: reply.status, headers: new Headers(reply.headers), body: reply.body ?? '' };
   }
 }

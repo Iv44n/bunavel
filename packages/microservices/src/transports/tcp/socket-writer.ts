@@ -12,6 +12,7 @@ const encoder = new TextEncoder();
  * stream, or one from a producer slower than this, goes out on the microtask.
  */
 const MAX_HOLD_MS = 1;
+
 /**
  * A frame (not a stream item) this long, written while nothing waits, goes out at once: one
  * more write costs less than holding the peer's work behind ours until the microtask.
@@ -107,28 +108,40 @@ export class SocketWriter {
    */
   write(frame: string | Uint8Array, more = false): boolean {
     if (this.closed || this.overflows(frame.length)) return false;
+
     if (!more && frame.length >= WRITE_THROUGH && this.idle) return this.writeThrough('', frame);
+
     this.pending.push(frame);
     this.pendingChars += frame.length;
     const backlogged = this.buffered > this.highWaterMark;
+
     if (backlogged) this.wasBacklogged = true;
+
     let hold = false;
+
     if (more) {
       const now = performance.now();
+
       if (this.turn !== undefined) hold = now - this.heldSince < MAX_HOLD_MS;
       else if (now - this.lastMore < MAX_HOLD_MS) {
         hold = true;
         this.heldSince = now;
       }
+
       this.lastMore = now;
     }
+
     if (this.scheduled) return true;
+
     if (hold && !backlogged) {
       this.turn ??= setImmediate(this.flushTurn);
+
       return true;
     }
+
     this.scheduled = true;
     queueMicrotask(() => this.flush());
+
     return true;
   }
 
@@ -138,15 +151,20 @@ export class SocketWriter {
    */
   writeFrame(json: string, more = false): boolean {
     const header = `${json.length}#`;
+
     if (more || json.length < WRITE_THROUGH || !this.idle) return this.write(header + json, more);
+
     if (this.closed || this.overflows(header.length + json.length)) return false;
+
     return this.writeThrough(header, json);
   }
 
   /** Resolves once the writer isn't backlogged (or is closed). */
   writable(): Promise<void> {
     if (!this.backlogged) return Promise.resolve();
+
     this.wasBacklogged = true;
+
     return new Promise((resolve) => this.writableWaiters.push(resolve));
   }
 
@@ -154,31 +172,40 @@ export class SocketWriter {
   flushed(): Promise<void> {
     if (this.closed)
       return this.lostUnsent ? Promise.reject(new WriterClosedError()) : Promise.resolve();
+
     if (this.sent) return Promise.resolve();
+
     return new Promise((resolve, reject) => this.flushWaiters.push({ resolve, reject }));
   }
 
   /** The socket can take more (Bun's `drain` handler). */
   drain(): void {
     if (this.closed) return;
+
     this.queue.send();
+
     if (this.queuedBytes === 0 && this.pending.length > 0 && !this.scheduled) this.flush();
+
     this.settle();
   }
 
   /** The socket closed: drop what's queued; flushed() waiters fail if any was, or `lost`. */
   close(lost = false): void {
     if (this.closed) return;
+
     const unsent = (this.lostUnsent = lost || this.queuedBytes > 0 || this.pending.length > 0);
+
     this.closed = true;
     clearImmediate(this.turn);
     this.turn = undefined;
     this.pending = [];
     this.pendingChars = 0;
     this.queue.clear();
+
     for (const w of this.flushWaiters.splice(0))
       if (unsent) w.reject(new WriterClosedError());
       else w.resolve();
+
     for (const wake of this.writableWaiters.splice(0)) wake();
   }
 
@@ -194,6 +221,7 @@ export class SocketWriter {
 
   private readonly flushTurn = (): void => {
     this.turn = undefined;
+
     if (!this.scheduled) this.flush();
   };
 
@@ -201,7 +229,9 @@ export class SocketWriter {
     this.scheduled = false;
     clearImmediate(this.turn);
     this.turn = undefined;
+
     if (this.closed) return;
+
     this.writePending();
     this.settle();
   }
@@ -209,9 +239,12 @@ export class SocketWriter {
   /** Past maxSendBuffer with `chars` more: the writer is closed and onOverflow told. */
   private overflows(chars: number): boolean {
     const bytes = this.buffered + chars;
+
     if (this.maxSendBuffer <= 0 || bytes <= this.maxSendBuffer) return false;
+
     this.close(true);
     this.options.onOverflow?.(bytes);
+
     return true;
   }
 
@@ -223,22 +256,32 @@ export class SocketWriter {
    */
   private writeThrough(head: string, text: string | Uint8Array): boolean {
     if (head) this.send(head);
+
     if (!this.closed) this.put(text);
+
     if (this.closed) return false;
+
     if (this.backlogged) this.wasBacklogged = true;
+
     this.scheduled = true;
     queueMicrotask(() => this.flush());
+
     return true;
   }
 
   /** put() the frames waiting, joined (as text, or as bytes when any is bytes). */
   private writePending(): void {
     if (this.pending.length === 0) return;
+
     const frames = this.pending;
+
     this.pending = [];
     this.pendingChars = 0;
+
     if (frames.length === 1) return this.put(frames[0]!);
+
     if (frames.every((f) => typeof f === 'string')) return this.put(frames.join(''));
+
     this.put(Buffer.concat(frames.map((f) => (typeof f === 'string' ? encoder.encode(f) : f))));
   }
 
@@ -252,34 +295,45 @@ export class SocketWriter {
   /** Hand `frame` to the socket (text as UTF-8); queue the bytes it didn't take. */
   private send(frame: string | Uint8Array): void {
     if (typeof frame !== 'string') return this.sendBytes(frame);
+
     const text = frame;
     const wrote = this.socket.write(text);
+
     if (wrote < 0) return this.close(true);
+
     if (wrote > 0) this.lastSent = Date.now();
+
     // write() counts bytes and text.length UTF-16 units, each at least one byte: fewer bytes
     // than units is a partial write, at least as many needs the byte length to tell.
     if (wrote >= text.length && wrote === Buffer.byteLength(text, 'utf8')) return;
+
     for (const chunk of utf8Remainder(text, wrote)) if (chunk.length > 0) this.queue.push(chunk);
   }
 
   private sendBytes(bytes: Uint8Array): void {
     const wrote = this.socket.write(bytes);
+
     if (wrote < 0) return this.close(true);
+
     if (wrote > 0) this.lastSent = Date.now();
+
     if (wrote < bytes.length) this.queue.push(bytes.subarray(wrote));
   }
 
   /** Wake whoever waits for the backlog to clear, or for everything to be sent. */
   private settle(): void {
     if (this.closed) return;
+
     if (this.backlogged) this.wasBacklogged = true;
     else {
       for (const wake of this.writableWaiters.splice(0)) wake();
+
       if (this.wasBacklogged) {
         this.wasBacklogged = false;
         this.options.onWritable?.();
       }
     }
+
     if (this.sent) for (const w of this.flushWaiters.splice(0)) w.resolve();
   }
 }

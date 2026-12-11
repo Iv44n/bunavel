@@ -17,12 +17,15 @@ export interface InngestPublisherOptions {
  */
 export function inngestPublisher(options: InngestPublisherOptions = {}): OutboxPublisherFactory {
   const { name, data } = options;
+
   return {
     kind: 'inngest',
     async create(resolve) {
       const { Inngest } = await loadInngest();
       const client = resolve(Inngest);
+
       if (!client) throw new Error('inngestPublisher: InngestModule is not registered');
+
       return {
         async publish(message) {
           await client.send({

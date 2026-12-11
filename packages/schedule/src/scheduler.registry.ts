@@ -21,7 +21,9 @@ export class SchedulerRegistry {
 
   get(name: string): ScheduledJob {
     const job = this.jobs.get(name);
+
     if (!job) throw new Error(`No scheduled job named "${name}"`);
+
     return job;
   }
 
@@ -59,6 +61,7 @@ export class SchedulerRegistry {
   /** Stop and remove a job. */
   delete(name: string): boolean {
     this.jobs.get(name)?.stop();
+
     return this.jobs.delete(name);
   }
 
@@ -75,7 +78,9 @@ export class SchedulerRegistry {
   async beforeApplicationShutdown(): Promise<void> {
     this.stopAll();
     const running = this.list().filter((j) => j.running);
+
     if (running.length === 0) return;
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<'timeout'>((resolve) => {
       // setTimeout clamps delays above 2^31-1 ms (and Infinity) to ~1 ms: treat those as "wait forever".
@@ -87,9 +92,12 @@ export class SchedulerRegistry {
       Promise.all(running.map((j) => j.idle())).then(() => 'done' as const),
       timedOut,
     ]);
+
     clearTimeout(timer);
+
     if (result === 'timeout') {
       const still = running.filter((j) => j.running).map((j) => j.name);
+
       this.logger.warn(
         `shutdown timed out after ${this.shutdownTimeout}ms; still running: ${still.join(', ')}`,
       );
@@ -99,7 +107,9 @@ export class SchedulerRegistry {
   private add(job: ScheduledJob): ScheduledJob {
     if (this.jobs.has(job.name))
       throw new Error(`A scheduled job named "${job.name}" already exists`);
+
     this.jobs.set(job.name, job);
+
     return job;
   }
 }

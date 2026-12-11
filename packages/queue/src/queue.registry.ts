@@ -37,7 +37,9 @@ export class QueueRegistry {
   constructor() {
     const container = this.moduleRef.container;
     let state = states.get(container);
+
     if (!state) states.set(container, (state = new QueueState()));
+
     this.state = state;
     this.host = {
       moduleRef: this.moduleRef,
@@ -86,7 +88,9 @@ export class QueueRegistry {
    */
   register(): Promise<void> {
     const state = this.state;
+
     if (state.closing || state.draining) return Promise.reject(new Error('QueueModule: closed'));
+
     // Detached: workers and their connections keep the async context they start in.
     return (state.registering ??= runDetached(() => discoverAndStart(this.host)).catch(
       async (error: unknown) => {
@@ -106,11 +110,13 @@ export class QueueRegistry {
   async pruneSchedulers(configKey?: string): Promise<string[]> {
     if (!this.registered)
       throw new Error('QueueRegistry.pruneSchedulers(): call it after register()');
+
     return prune(this.host, this.config(configKey, 'QueueRegistry.pruneSchedulers()'));
   }
 
   async onApplicationBootstrap(): Promise<void> {
     for (const config of this.configs()) if (config.manualRegistration) return;
+
     await this.register();
   }
 
@@ -129,11 +135,14 @@ export class QueueRegistry {
   /** @internal */
   addConfig(config: ResolvedQueueConfig): ResolvedQueueConfig {
     const existing = this.state.configs.get(config.key);
+
     if (existing && existing !== config)
       throw new Error(
         `QueueModule.forRoot(): config "${config.key}" is registered twice. Give one a configKey.`,
       );
+
     this.state.configs.set(config.key, config);
+
     return config;
   }
 
@@ -149,21 +158,26 @@ export class QueueRegistry {
       ...queueOptions
     } = options;
     const existing = this.state.queues.get(name);
+
     if (existing) {
       // Registered by several modules: one Queue, if the registrations agree.
       if (existing.config !== config || existing.prefix !== prefix)
         throw new Error(
           `QueueModule.registerQueue(): queue "${name}" is registered twice with different configs or prefixes`,
         );
+
       if (jobs && existing.jobs && jobs !== existing.jobs)
         throw new Error(
           `QueueModule.registerQueue(): queue "${name}" is registered twice with different job schemas. ` +
             'Declare them once with defineQueue() and register that.',
         );
+
       if (jobs && !existing.jobs)
         this.state.queues.set(name, { ...existing, jobs: Object.freeze({ ...jobs }) });
+
       return existing.queue;
     }
+
     const opened = this.connect(config, 'queue', client);
     const opts: QueueOptions = {
       ...queueOptions,
@@ -179,6 +193,7 @@ export class QueueRegistry {
       () => new Queue(name, opts),
       (factory) => new Queue(name, opts, factory),
     );
+
     queue.on('error', (error) => this.logger(config).error(`queue "${name}" error`, error));
     // Jobs carry the trace context and request id of the code that adds them.
     carryContext(queue, () => instrumentationOf(this.moduleRef));
@@ -191,8 +206,10 @@ export class QueueRegistry {
       jobs: jobs ? Object.freeze({ ...jobs }) : undefined,
       close: opened.close,
     };
+
     // Recorded before the check, so a failed check still closes it on shutdown.
     this.state.queues.set(name, entry);
+
     if (config.verifyConnection) {
       try {
         await withTimeout(queue.waitUntilReady(), config.healthTimeout);
@@ -204,6 +221,7 @@ export class QueueRegistry {
         );
       }
     }
+
     return queue;
   }
 
@@ -215,6 +233,7 @@ export class QueueRegistry {
   ): FlowProducer {
     if (this.state.flows.has(name))
       throw new Error(`QueueModule.registerFlowProducer(): "${name}" is registered twice`);
+
     const opened = this.connect(config, 'flow', options.client);
     const opts = {
       prefix: options.prefix ?? config.prefix,
@@ -225,17 +244,21 @@ export class QueueRegistry {
       () => new FlowProducer(opts),
       (factory) => new FlowProducer(opts, factory),
     );
+
     producer.on('error', (error) =>
       this.logger(config).error(`flow producer "${name}" error`, error),
     );
     this.state.flows.set(name, { component: producer, disconnect: opened.close });
+
     return producer;
   }
 
   /** Close a queue QueueModule made and forget it. */
   private async dropQueue(name: string): Promise<void> {
     const entry = this.state.queues.get(name);
+
     if (!entry) return;
+
     this.state.queues.delete(name);
     await within(entry.queue.close(), CLOSE_GRACE);
     entry.close();
@@ -249,11 +272,13 @@ export class QueueRegistry {
 
   private config(key: string | undefined, where: string): ResolvedQueueConfig {
     const config = this.state.configs.get(key ?? 'default');
+
     if (!config)
       throw new Error(
         `${where}: no QueueModule config ${key ? `"${key}"` : '(default)'}. ` +
           `Register it with QueueModule.forRoot(${key ? `{ configKey: '${key}' }` : ''}).`,
       );
+
     return config;
   }
 
@@ -263,6 +288,7 @@ export class QueueRegistry {
 
   private connect(config: ResolvedQueueConfig, component: QueueComponent, client?: QueueClient) {
     if (config.backendFactory) return { connection: config.connection, close: () => {} };
+
     return openConnection(
       client ?? config.client ?? DEFAULT_CLIENTS[component],
       config.connection as QueueConnectionOptions,
@@ -273,6 +299,7 @@ export class QueueRegistry {
   private safely(config: ResolvedQueueConfig, where: string, fn: () => unknown): void {
     try {
       const out = fn();
+
       if (out instanceof Promise)
         out.catch((error: unknown) => this.logger(config).error(`${where} failed`, error));
     } catch (error) {
@@ -285,6 +312,7 @@ export class QueueRegistry {
   private async closeAll(): Promise<void> {
     await this.beforeApplicationShutdown();
     const state = this.state;
+
     await Promise.all([
       ...[...state.queues.keys()].map((name) => this.dropQueue(name)),
       ...[...state.flows.values()].map(async ({ component, disconnect }) => {

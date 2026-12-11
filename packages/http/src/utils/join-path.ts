@@ -3,5 +3,6 @@ export function joinPath(...parts: string[]): string {
     .flatMap((p) => p.split('/'))
     .filter(Boolean)
     .join('/');
+
   return `/${joined}`;
 }

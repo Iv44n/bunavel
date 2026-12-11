@@ -61,12 +61,14 @@ export class KafkaReplyConsumer {
   subscribe(): Promise<void> {
     this.subscribed = this.subscribed.catch(() => {}).then(() => this.consume());
     this.subscribed.catch(() => {});
+
     return this.subscribed;
   }
 
   /** Resolves once subscribed and no rebalance is in progress. */
   async ready(): Promise<void> {
     await this.subscribed;
+
     while (this.settling) await this.settling.done;
   }
 
@@ -74,15 +76,19 @@ export class KafkaReplyConsumer {
     this.closed = true;
     this.settle();
     const stream = this.stream;
+
     this.stream = undefined;
     await stream?.close().catch(() => {});
   }
 
   private async consume(): Promise<void> {
     const previous = this.stream;
+
     this.stream = undefined;
     await previous?.close().catch(() => {});
+
     if (this.closed || this.topics.size === 0) return;
+
     const before = this.epoch;
     const stream = await this.consumer.consume({
       topics: [...this.topics],
@@ -90,22 +96,29 @@ export class KafkaReplyConsumer {
       mode: 'committed',
       fallbackMode: 'latest',
     });
+
     if (this.closed) return void (await stream.close().catch(() => {}));
+
     this.stream = stream;
     stream.on('data', (message) => this.hooks.message(message));
     stream.on('error', (error) => {
       if (this.stream !== stream) return;
+
       this.stream = undefined;
       this.hooks.failed(error);
+
       if (!this.closed) void this.subscribe();
     });
+
     // Already in the group with these topics: no join event comes.
     if (this.epoch === before) this.joined(this.consumer.assignments ?? []);
+
     while (this.settling) await this.settling.done;
   }
 
   private joined(assignments: GroupAssignment[]): void {
     const epoch = ++this.epoch;
+
     this.unsettle();
     this.lowest = lowestPartitions(assignments);
     this.hooks.assigned(assignments);
@@ -121,7 +134,9 @@ export class KafkaReplyConsumer {
    */
   private async seed(assignments: GroupAssignment[]): Promise<void> {
     const mine = assignments.filter((a) => this.topics.has(a.topic) && a.partitions.length > 0);
+
     if (mine.length === 0) return;
+
     try {
       const committed = await this.consumer.listCommittedOffsets({ topics: mine });
       const missing = mine.flatMap(({ topic, partitions }) =>
@@ -129,14 +144,18 @@ export class KafkaReplyConsumer {
           .filter((p) => (committed.get(topic)?.[p] ?? -1n) < 0n)
           .map((partition) => ({ topic, partition })),
       );
+
       if (missing.length === 0) return;
+
       const ends = await this.consumer.listOffsets({
         topics: [...new Set(missing.map((m) => m.topic))],
       });
       const offsets = missing.flatMap(({ topic, partition }) => {
         const offset = ends.get(topic)?.[partition];
+
         return offset === undefined ? [] : [{ topic, partition, offset, leaderEpoch: -1 }];
       });
+
       if (offsets.length > 0) await this.consumer.commit({ offsets });
     } catch (error) {
       this.hooks.warn(
@@ -147,13 +166,16 @@ export class KafkaReplyConsumer {
 
   private unsettle(): void {
     if (this.settling) return;
+
     let resolve!: () => void;
     const done = new Promise<void>((r) => (resolve = r));
+
     this.settling = { done, resolve };
   }
 
   private settle(): void {
     const settling = this.settling;
+
     this.settling = undefined;
     settling?.resolve();
   }

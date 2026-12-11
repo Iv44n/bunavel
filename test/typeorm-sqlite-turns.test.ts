@@ -27,6 +27,7 @@ import { DataSource, TreeRepository, type Repository } from 'typeorm';
 
 // SQLite (bun:sqlite) has one connection: turns, timeouts, and what the shim refuses.
 const dir = mkdtempSync(join(tmpdir(), 'bunavel-typeorm-turns-'));
+
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 let files = 0;
 const file = () => join(dir, `db-${++files}.sqlite`);
@@ -63,12 +64,15 @@ class People {
 }
 
 const apps: Application[] = [];
+
 async function boot(imports: unknown[], providers: Class[] = []): Promise<Application> {
   @Module({ imports: imports as Class[], providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
@@ -100,11 +104,14 @@ describe('TypeORM on bun:sqlite: turns on the one connection', () => {
     });
     const more = (async () => {
       await sleep(5);
+
       return people.save(person('during'));
     })();
     const results = await Promise.allSettled([plain, tx, more]);
+
     expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
     const nicks = (await people.find({ order: { nick: 'ASC' } })).map((p) => p.nick);
+
     expect(nicks).toEqual(['during', 'p1', 'p2', 'p3']);
   });
 
@@ -117,6 +124,7 @@ describe('TypeORM on bun:sqlite: turns on the one connection', () => {
             await people.save(person(`t${i}a`));
             await sleep(1);
             await people.save(person(`t${i}b`));
+
             if (i % 2) throw new Error('rollback');
           })
         : people.save([person(`s${i}a`), person(`s${i}b`)]),
@@ -128,12 +136,14 @@ describe('TypeORM on bun:sqlite: turns on the one connection', () => {
         : [],
     );
     const nicks = (await people.find()).map((p) => p.nick).sort();
+
     expect(nicks).toEqual(expected.sort());
   });
 
   test('withTransaction inside withoutTransaction inside a transaction throws', async () => {
     const app = await boot([root(), feature], [People]);
     const { host } = app.get(People);
+
     await host.withTransaction(async () => {
       await expect(
         host.withoutTransaction(() => host.withTransaction(async () => {})),
@@ -150,6 +160,7 @@ describe('TypeORM on bun:sqlite: turns on the one connection', () => {
       await people.save(person('first'));
       await stuck.promise;
     });
+
     await sleep(5);
     await expect(host.withTransaction(async () => {})).rejects.toBeInstanceOf(AcquireTimeoutError);
     await expect(people.save(person('outside'))).rejects.toBeInstanceOf(AcquireTimeoutError);
@@ -167,6 +178,7 @@ describe('TypeORM on bun:sqlite: turns on the one connection', () => {
         return this.save(person(nick));
       },
     });
+
     await host
       .withTransaction(async () => {
         await custom.add('ext');
@@ -182,15 +194,19 @@ describe('TypeORM on bun:sqlite: entities and registration', () => {
     const app = await boot([root(), feature], [People]);
     const { people, nodes } = app.get(People);
     const boss = await people.save(person('boss'));
+
     await people.save({ ...person('ada'), boss });
     const ada = await people.findOneByOrFail({ nick: 'ada' });
+
     expect(ada.name).toEqual({ first: 'ada', last: 'x' });
     expect(ada.bossId).toBe(boss.id);
     await expect(people.save(person('ada'))).rejects.toThrow(/UNIQUE/);
     expect(nodes).toBeInstanceOf(TreeRepository);
     const top = await nodes.save({ label: 'top' });
+
     await nodes.save({ label: 'leaf', parent: top });
     const trees = await (nodes as TreeRepository<Node>).findTrees();
+
     expect(trees.map((t) => [t.label, t.children.map((c) => c.label)])).toEqual([
       ['top', ['leaf']],
     ]);
@@ -199,9 +215,11 @@ describe('TypeORM on bun:sqlite: entities and registration', () => {
   test('autoLoadEntities: an entities map is kept; each app gets its own forFeature() entities', async () => {
     const a = await boot([root({ entities: { Node } }), TypeOrmModule.forFeature([Person])]);
     const tables = (ds: DataSource) => ds.entityMetadatas.map((m) => m.tableName).sort();
+
     expect(tables(a.get(DataSource))).toContain('tt_nodes');
     expect(tables(a.get(DataSource))).toContain('tt_people');
     const b = await boot([root()]);
+
     expect(tables(b.get(DataSource))).toEqual([]);
   });
 
@@ -212,10 +230,13 @@ describe('TypeORM on bun:sqlite: entities and registration', () => {
         useFactory: () => ({ type: 'better-sqlite3', database: file() }),
         dataSourceFactory: (options) => {
           const ds = new DataSource(options);
+
           built.push(ds);
+
           return ds;
         },
       });
+
     await expect(boot([tracked(), tracked()])).rejects.toThrow(/registered twice/);
     await expect(
       boot([
@@ -234,6 +255,7 @@ describe('TypeORM on bun:sqlite: entities and registration', () => {
 
   test('BunSqliteDriver refuses several statements in one prepare, and the SQLCipher key', async () => {
     const db = new BunSqliteDriver(':memory:');
+
     expect(() => db.prepare('select 1; select 2')).toThrow(/more than one statement/);
     expect(db.prepare("select ';' as s; -- trailing comment").all()).toEqual([{ s: ';' }]);
     db.exec('create table t (a); create table u (b)'); // exec runs several
@@ -251,6 +273,7 @@ describe('TypeORM on bun:sqlite: entities and registration', () => {
       }),
     ]);
     const health = app.get(HealthCheckService);
+
     expect((await health.check([typeormCheck({ query: 'select 2' })])).status).toBe('ok');
     expect((await health.check([typeormCheck({ query: 'select nope' })])).status).toBe('error');
     expect(app.get(getDataSourceToken())).toBe(app.get(getTransactionHostToken()).dataSource);

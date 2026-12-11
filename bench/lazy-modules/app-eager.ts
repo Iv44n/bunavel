@@ -9,8 +9,11 @@ class AppModule {}
 
 const ctx = await Bunavel.createApplicationContext(AppModule, { logger: false });
 const ready = performance.now();
+
 if (process.argv[2] === 'report') ctx.get(ReportsService).build();
 else ctx.get(Greeter).greet('cli');
+
 const done = performance.now();
+
 await ctx.close();
 console.log(JSON.stringify({ ready, done }));

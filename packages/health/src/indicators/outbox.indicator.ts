@@ -17,8 +17,10 @@ export interface OutboxCheckOptions extends IndicatorOptions {
 
 function limit(where: string, name: string, value: unknown): number | undefined {
   if (value === undefined) return undefined;
+
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
     throw new Error(`${where}: ${name} must be a number >= 0, got ${String(value)}`);
+
   return value;
 }
 
@@ -34,21 +36,28 @@ export function outboxCheck(options: OutboxCheckOptions = {}): HealthIndicator {
   const maxAge = limit(where, 'maxOldestPendingAgeMs', options.maxOldestPendingAgeMs);
   const maxLag = limit(where, 'maxLagMs', options.maxLagMs);
   const maxDead = limit(where, 'maxDead', options.maxDead);
+
   return defineIndicator(where, 'outbox', options, async (ctx) => {
     const { Outbox } = await loadOutbox();
     const outbox = required(ctx.resolve(Outbox), 'OutboxModule');
     const stats = await outbox.stats();
     const data: HealthData = { ...stats };
     const over: string[] = [];
+
     if (maxBacklog !== undefined && stats.pending > maxBacklog)
       over.push(`backlog ${stats.pending} > ${maxBacklog}`);
+
     if (maxAge !== undefined && (stats.oldestPendingAgeMs ?? 0) > maxAge)
       over.push(`oldest pending ${stats.oldestPendingAgeMs}ms > ${maxAge}ms`);
+
     if (maxLag !== undefined && stats.lagMs > maxLag)
       over.push(`lag ${stats.lagMs}ms > ${maxLag}ms`);
+
     if (maxDead !== undefined && stats.dead > maxDead)
       over.push(`dead letters ${stats.dead} > ${maxDead}`);
+
     if (over.length > 0) throw new HealthCheckError(over.join('; '), data);
+
     return data;
   });
 }

@@ -13,19 +13,26 @@ export class HandlerRegistry {
   add(route: string, handler: CompiledHandler, extras?: Record<string, unknown>): void {
     // Every handler of a route shares its subscription: their extras are merged.
     if (extras) this.extrasByRoute.set(route, { ...this.extrasByRoute.get(route), ...extras });
+
     let entry = this.byRoute.get(route);
+
     if (!entry) this.byRoute.set(route, (entry = { message: undefined, events: [] }));
+
     if (handler.kind === 'event') {
       entry.events.push(handler);
+
       return;
     }
+
     if (entry.message) {
       const a = entry.message.info;
       const b = handler.info;
+
       throw new Error(
         `Duplicate @MessagePattern('${route}'): ${a.controller.name}.${a.handler} and ${b.controller.name}.${b.handler}`,
       );
     }
+
     entry.message = handler;
   }
 

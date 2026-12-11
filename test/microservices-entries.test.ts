@@ -8,12 +8,16 @@ import { REPO, tempDir } from './fixtures/cli-harness';
 
 // Scripts live in a temp folder whose node_modules links to the repo's, so `bunavel` resolves.
 const { dir, cleanup } = tempDir('bunavel-ms-entries-');
+
 afterAll(cleanup);
 symlinkSync(join(REPO, 'node_modules'), join(dir, 'node_modules'));
 let files = 0;
+
 const script = (source: string) => {
   const file = join(dir, `script-${files++}.ts`);
+
   writeFileSync(file, source);
+
   return file;
 };
 
@@ -24,6 +28,7 @@ function run(source: string) {
     stdout: 'pipe',
     stderr: 'pipe',
   });
+
   return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
 }
 
@@ -36,15 +41,21 @@ async function bundledPackages(source: string): Promise<string[]> {
     metafile: true,
     throw: false,
   });
+
   expect(result.success, result.logs.map(String).join('\n')).toBe(true);
   const inputs = result.metafile?.inputs ?? {};
   const names = new Set<string>();
+
   for (const input of Object.keys(inputs)) {
     const at = input.lastIndexOf('node_modules/');
+
     if (at < 0) continue;
+
     const parts = input.slice(at + 'node_modules/'.length).split('/');
+
     names.add(parts[0]!.startsWith('@') ? `${parts[0]}/${parts[1]}` : parts[0]!);
   }
+
   return [...names].sort();
 }
 
@@ -64,12 +75,15 @@ describe('transport entries', () => {
       "import { createClient, Transport } from 'bunavel/microservices';\n" +
         'createClient({ transport: Transport.TCP, options: { port: 1 } });\n',
     );
+
     for (const peer of PEERS) expect(pkgs).not.toContain(peer);
   });
 
   test('a transport entry bundles its own peer and no other', async () => {
     const pkgs = await bundledPackages("import 'bunavel/microservices/kafka';\n");
+
     expect(pkgs).toContain('@platformatic/kafka');
+
     for (const peer of PEERS.filter((p) => p !== '@platformatic/kafka'))
       expect(pkgs).not.toContain(peer);
   });
@@ -79,6 +93,7 @@ describe('transport entries', () => {
       "import { createClient, Transport } from 'bunavel/microservices';\n" +
         'createClient({ transport: Transport.KAFKA, options: {} });\n',
     );
+
     expect(client.code).not.toBe(0);
     expect(client.out).toContain(
       "The KAFKA transport isn't loaded. Import its entry once, before creating the client: " +
@@ -90,6 +105,7 @@ describe('transport entries', () => {
         '@Module({})\nclass AppModule {}\n' +
         'await Bunavel.createMicroservice(AppModule, { transport: Transport.NATS, options: {} });\n',
     );
+
     expect(server.out).toContain(
       "The NATS transport isn't loaded. Import its entry once, before creating the microservice: " +
         "import '@bunavel/microservices/nats'",
@@ -105,6 +121,7 @@ describe('transport entries', () => {
         "const grpc = createClient({ transport: Transport.GRPC, options: { package: 'p', protoPath: 'x.proto' } });\n" +
         'console.log(kafka instanceof ClientProxy, grpc instanceof ClientGrpc, typeof KafkaClientTransport);\n',
     );
+
     expect(r.out.trim()).toBe('true true function');
   });
 
@@ -115,6 +132,7 @@ describe('transport entries', () => {
         'for (const t of [Transport.REDIS, Transport.NATS, Transport.RMQ, Transport.MQTT]) createClient({ transport: t } as never);\n' +
         "try { createClient({ transport: 'SMOKE' } as never); } catch (e) { console.log((e as Error).message); }\n",
     );
+
     expect(r.out.trim()).toBe('Unknown client transport: SMOKE');
   });
 
@@ -123,6 +141,7 @@ describe('transport entries', () => {
       "import { createClient } from 'bunavel/microservices';\n" +
         "try { createClient({ transport: 'constructor' } as never); } catch (e) { console.log((e as Error).message); }\n",
     );
+
     expect(r.out.trim()).toBe('Unknown client transport: constructor');
   });
 
@@ -133,6 +152,7 @@ describe('transport entries', () => {
         "try { microserviceCheck({ transport: 'KAFKA', options: {} }); console.log('no error'); }\n" +
         'catch (e) { console.log((e as Error).message); }\n',
     );
+
     expect(missing.out.trim()).toBe(
       "microserviceCheck(): The KAFKA transport isn't loaded. Import its entry once, before creating " +
         "the client: import '@bunavel/microservices/kafka' (or 'bunavel/microservices/kafka'). " +
@@ -145,6 +165,7 @@ describe('transport entries', () => {
         "microserviceCheck({ transport: 'TCP', options: {} });\n" +
         "console.log('ok');\n",
     );
+
     expect(imported.out.trim()).toBe('ok');
   });
 });

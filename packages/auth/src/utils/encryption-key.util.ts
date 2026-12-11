@@ -31,23 +31,31 @@ export function parseKeyMaterial(material: KeyMaterial, where = 'key'): Uint8Arr
       throw new TypeError(
         `Encryption: ${where} must be ${KEY_LENGTH} bytes (got ${material.byteLength})`,
       );
+
     return new Uint8Array(material);
   }
+
   if (typeof material !== 'string')
     throw new TypeError(`Encryption: ${where} must be a string or a Uint8Array`);
+
   let text = material.trim();
   // A prefix names the one encoding to read; without one, 64 hex characters are hex.
   let allow: 'hex' | 'base64' | 'any' = 'any';
+
   if (text.startsWith('hex:')) [allow, text] = ['hex', text.slice(4)];
   else if (text.startsWith('base64:')) [allow, text] = ['base64', text.slice(7)];
+
   let bytes: Uint8Array | undefined;
+
   if (allow !== 'base64' && HEX_KEY.test(text)) bytes = Buffer.from(text, 'hex');
   else if (allow !== 'hex' && (BASE64.test(text) || BASE64URL.test(text.replace(/=+$/, ''))))
     bytes = Buffer.from(text.replace(/=+$/, ''), BASE64.test(text) ? 'base64' : 'base64url');
+
   if (!bytes || bytes.byteLength !== KEY_LENGTH)
     throw new TypeError(
       `Encryption: ${where} must be ${KEY_LENGTH} bytes, as base64, base64url or 64 hex characters (generateKey(), or openssl rand -base64 32)`,
     );
+
   return new Uint8Array(bytes);
 }
 
@@ -59,14 +67,18 @@ export function keyFingerprint(bytes: Uint8Array): string {
 /** @internal An EncryptionKey (or bare material) checked and decoded. */
 export function parseKey(input: KeyMaterial | EncryptionKey, where = 'key'): ParsedKey {
   const entry = typeof input === 'string' || input instanceof Uint8Array ? { key: input } : input;
+
   if (typeof entry !== 'object' || entry === null)
     throw new TypeError(`Encryption: ${where} must be a key or { id, key }`);
+
   const bytes = parseKeyMaterial(entry.key, where);
   const id = entry.id ?? keyFingerprint(bytes);
+
   if (typeof id !== 'string' || !KEY_ID.test(id))
     throw new TypeError(
       `Encryption: ${where}'s id must be 1 to 64 letters, digits, '_' or '-' (got ${JSON.stringify(id)})`,
     );
+
   return { id, bytes };
 }
 
@@ -89,9 +101,13 @@ export function generateKey(encoding: KeyEncoding = 'base64'): string {
 export function deriveKey(secret: string | Uint8Array, options: DeriveKeyOptions = {}): Uint8Array {
   if (typeof secret !== 'string' && !(secret instanceof Uint8Array))
     throw new TypeError('Encryption: deriveKey() takes a string or a Uint8Array secret');
+
   const ikm = toBytes(secret);
+
   if (ikm.byteLength === 0) throw new TypeError('Encryption: deriveKey() needs a non-empty secret');
+
   const salt = options.salt === undefined ? new Uint8Array(0) : toBytes(options.salt);
+
   return new Uint8Array(hkdfSync('sha256', ikm, salt, toBytes(options.info ?? ''), KEY_LENGTH));
 }
 
@@ -106,14 +122,19 @@ export function deriveKeyFromPassphrase(
 ): Uint8Array {
   if (typeof passphrase !== 'string' || passphrase === '')
     throw new TypeError('Encryption: deriveKeyFromPassphrase() needs a non-empty passphrase');
+
   const s = toBytes(salt);
+
   if (s.byteLength < 16)
     throw new TypeError('Encryption: deriveKeyFromPassphrase() needs a salt of at least 16 bytes');
+
   const N = options.cost ?? 2 ** 15;
+
   if (!Number.isSafeInteger(N) || N < 2 ** 14 || !Number.isInteger(Math.log2(N)))
     throw new RangeError(
       'Encryption: deriveKeyFromPassphrase() cost must be a power of 2, at least 2^14',
     );
+
   return new Uint8Array(
     scryptSync(passphrase, s, KEY_LENGTH, { N, r: 8, p: 1, maxmem: 256 * N * 8 + 1024 * 1024 }),
   );
@@ -122,9 +143,11 @@ export function deriveKeyFromPassphrase(
 /** The bytes to compare, or undefined for ill-formed text (it never equals anything). */
 function comparable(value: string | Uint8Array, side: string): Uint8Array | undefined {
   if (value instanceof Uint8Array) return value;
+
   // A wrong type is the caller's bug, not input: say so.
   if (typeof value !== 'string')
     throw new TypeError(`safeEqual(): ${side} must be a string or a Uint8Array`);
+
   // A lone surrogate would encode as U+FFFD, making two different strings compare equal.
   return value.isWellFormed() ? encoder.encode(value) : undefined;
 }
@@ -137,15 +160,21 @@ function comparable(value: string | Uint8Array, side: string): Uint8Array | unde
 export function safeEqual(a: string | Uint8Array, b: string | Uint8Array): boolean {
   const x = comparable(a, 'the first argument');
   const y = comparable(b, 'the second argument');
+
   if (x === undefined || y === undefined) {
     const some = x ?? y ?? EMPTY;
+
     timingSafeEqual(some, some);
+
     return false;
   }
+
   // Compared even when lengths differ, so the time doesn't say how far a guess got.
   if (x.byteLength !== y.byteLength) {
     timingSafeEqual(x, x);
+
     return false;
   }
+
   return timingSafeEqual(x, y);
 }

@@ -26,11 +26,14 @@ export class UnhandledExceptionBus {
   subscribe(listener: Listener): Unsubscribe {
     if (typeof listener !== 'function')
       throw new TypeError('UnhandledExceptionBus.subscribe() takes a function');
+
     this.listeners = [...this.listeners, listener];
     const off = (() => {
       this.listeners = this.listeners.filter((l) => l !== listener);
     }) as Unsubscribe;
+
     off.unsubscribe = off;
+
     return off;
   }
 
@@ -47,13 +50,17 @@ export class UnhandledExceptionBus {
   /** Reports an exception: to every subscriber, or to the logger if there is none. */
   publish(info: UnhandledExceptionInfo): void {
     const listeners = this.listeners;
+
     if (listeners.length === 0) {
       this.log(`unhandled exception in ${info.handler} (${info.source})`, info.exception);
+
       return;
     }
+
     for (const listener of listeners) {
       try {
         const result = listener(info);
+
         if (result instanceof Promise) {
           result.catch((error: unknown) => this.subscriberFailed(error));
         }

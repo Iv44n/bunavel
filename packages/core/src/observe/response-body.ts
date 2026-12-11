@@ -7,7 +7,9 @@
  */
 export function bodyKind(res: Response): 'memory' | 'file' | 'other' {
   const text = Bun.inspect(res);
+
   if (text.includes('\n  FileRef (')) return 'file';
+
   return /\n {2}Blob \(/.test(text) ? 'memory' : 'other';
 }
 
@@ -23,7 +25,9 @@ export function probeResponse(res: Response): {
 } {
   const probe = res.clone() as Response;
   const kind = bodyKind(probe);
+
   if (kind === 'other') void probe.body?.cancel().catch(() => {});
+
   return { kind, probe };
 }
 

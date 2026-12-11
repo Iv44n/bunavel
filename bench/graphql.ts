@@ -44,6 +44,7 @@ const scenarios: Scenario[] = [
 ];
 
 const NEST = `${import.meta.dir}/servers/graphql/nest`;
+
 type Cmd = { cmd: string[]; cwd: string; env?: Record<string, string> };
 const nest = (runtime: 'bun' | 'node', driver: string): Cmd => ({
   cmd: runtime === 'bun' ? ['bun', 'main.ts'] : ['node', 'dist/main.js'],
@@ -86,6 +87,7 @@ type Row = {
 };
 const passes: Row[][] = [];
 const failed: Array<{ run: number; server: string; scenario?: string; error: string }> = [];
+
 console.log(
   `graphql · load generator: ${oha ? 'oha' : `built-in (${CLIENTS} procs × ${CONNS} conns)`} · ${SECONDS}s per scenario · ${RUNS} run(s)\n`,
 );
@@ -93,24 +95,34 @@ console.log(
 const lineup = Object.entries(servers).filter(
   ([name]) => !only || only.some((o) => name.startsWith(o)),
 );
+
 requireLineup(lineup, only);
+
 // Pass k starts at the k-th server, so a drift of the machine during a pass doesn't always
 // land on the same servers.
 for (let pass = 1; pass <= RUNS; pass++) {
   if (RUNS > 1) console.log(`--- run ${pass} of ${RUNS}`);
+
   const rows: Row[] = [];
+
   passes.push(rows);
+
   for (const [name, cfg] of rotate(lineup, pass - 1)) {
     await waitIdle(name);
+
     try {
       await assertPortFree(`${BASE}/health`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+
       console.error(`${name}: FAILED: ${message}`);
+
       for (const s of scenarios)
         failed.push({ run: pass, server: name, scenario: s.name, error: message });
+
       continue;
     }
+
     const proc = Bun.spawn(cfg.cmd, {
       cwd: cfg.cwd,
       env: { ...process.env, ...cfg.env, PORT: String(PORT), NODE_ENV: 'production' },
@@ -118,13 +130,17 @@ for (let pass = 1; pass <= RUNS; pass++) {
       stderr: 'inherit',
     });
     let next = 0;
+
     try {
       await waitUp(`${BASE}/health`);
+
       for (; next < scenarios.length; next++) {
         const s = scenarios[next]!;
+
         await check(BASE, name, s, {});
         await measure(BASE, s, 1, {}); // warm-up (JIT)
         const r = await awake(() => measure(BASE, s, SECONDS, {}));
+
         assertAlive(proc, name);
         rows.push({ server: name, scenario: s.name, ...r });
         console.log(
@@ -133,7 +149,9 @@ for (let pass = 1; pass <= RUNS; pass++) {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+
       console.error(`${name}: FAILED: ${message}`);
+
       for (const [i, s] of scenarios.entries())
         if (i >= next)
           failed.push({
@@ -151,26 +169,35 @@ for (let pass = 1; pass <= RUNS; pass++) {
 
 // Median req/s per cell over the runs (latencies and errors from the run closest to it).
 const rows = aggregate(passes.flat());
+
 reportNoisy(rows);
 
 /** The version of `pkg` that an import of it from `base` (a directory) loads. */
 function resolvedVersion(pkg: string, base: string): string | null {
   let dir: string;
+
   try {
     dir = dirname(Bun.resolveSync(pkg, base));
   } catch {
     return null;
   }
+
   // Up from the entry file to the package's own package.json (exports may hide it).
   for (; dir !== dirname(dir); dir = dirname(dir)) {
     const file = `${dir}/package.json`;
+
     if (!existsSync(file)) continue;
+
     const json = JSON.parse(readFileSync(file, 'utf8')) as { name?: string; version?: string };
+
     if (json.name === pkg) return json.version ?? null;
   }
+
   return null;
 }
+
 const SERVERS = `${import.meta.dir}/servers/graphql`;
+
 /** graphql-js under bunavel/graphql: it resolves graphql from the bunavel package, not bench/. */
 const dirOf = (pkg: string, base: string) => {
   try {
@@ -179,6 +206,7 @@ const dirOf = (pkg: string, base: string) => {
     return base;
   }
 };
+
 const bunavelGraphql = dirOf('bunavel/graphql', SERVERS);
 const yogaDir = dirOf('graphql-yoga', SERVERS);
 const nestDir = dirOf('@nestjs/graphql', NEST);
@@ -204,6 +232,7 @@ const file = resultsFile(process.env.RESULTS ?? `${import.meta.dir}/results-grap
   rows: rows.length,
   failed: failed.length,
 });
+
 await Bun.write(
   file,
   JSON.stringify(
@@ -235,6 +264,8 @@ await Bun.write(
     2,
   ),
 );
+
 if (failed.length > 0) process.exitCode = 1;
+
 if (file.endsWith('.partial.json'))
   console.error(`results in ${file} (filtered, empty or failed run)`);

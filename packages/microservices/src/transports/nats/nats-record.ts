@@ -22,11 +22,13 @@ export class NatsRecordBuilder<TData = unknown, THeaders = Record<string, string
 
   setHeaders(headers: THeaders): this {
     this.headers = headers;
+
     return this;
   }
 
   setData(data: TData): this {
     this.data = data;
+
     return this;
   }
 

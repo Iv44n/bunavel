@@ -22,6 +22,7 @@ export class LocksModule {
   static forRoot(options: LocksModuleOptions = {}): DynamicModule {
     // Validated now, so a bad option fails where forRoot() is called.
     const resolved = resolveOptions(options);
+
     return LocksModule.build({ useFactory: () => resolved });
   }
 
@@ -29,6 +30,7 @@ export class LocksModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => LocksModuleOptions | Promise<LocksModuleOptions>;
+
     return {
       ...LocksModule.build({
         inject: options.inject,

@@ -56,9 +56,12 @@ export class Shelter {
   @Transactional()
   async adopt(catName: string, ownerName: string, fail = false) {
     const [owner] = await this.owners.create([{ name: ownerName }]);
+
     await this.cats.create([{ name: catName, owner: owner!._id }]);
     await this.owners.updateOne({ _id: owner!._id }, { $inc: { cats: 1 } });
+
     if (fail) throw new Error('adoption refused');
+
     return owner!;
   }
 

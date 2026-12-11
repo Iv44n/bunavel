@@ -18,6 +18,7 @@ import index from './fixtures/fullstack/index.html';
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -52,8 +53,10 @@ async function make(
     }
   }
   const app = await Bunavel.create(AppModule);
+
   setup(app);
   apps.push(app);
+
   return app;
 }
 
@@ -62,6 +65,7 @@ describe('WsServer.of() with a global prefix', () => {
     const app = await make((a) => a.setGlobalPrefix('api'), [], [Live]);
     const ws = app.get(WsServer);
     const early = ws.of('/live'); // before routes compiled: resolved on first use
+
     await app.init();
     expect(ws.of('/live').path).toBe('/api/live');
     expect(ws.of('/api/live')).toBe(ws.of('live'));
@@ -69,12 +73,15 @@ describe('WsServer.of() with a global prefix', () => {
     expect(() => ws.of('/nope')).toThrow(/WsServer.of\('\/nope'\): no gateway serves \/nope/);
     const server = await listenLocal(app, { reusePort: false });
     const url = new URL('/api/live', server.url);
+
     url.protocol = 'ws:';
     const socket = new WebSocket(url);
+
     await new Promise((resolve) => (socket.onopen = resolve));
     const got = new Promise<string>(
       (resolve) => (socket.onmessage = (e) => resolve(String(e.data))),
     );
+
     early.emit('notice', { hi: 1 });
     expect(JSON.parse(await got)).toMatchObject({ event: 'notice', data: { hi: 1 } });
     socket.close();
@@ -83,6 +90,7 @@ describe('WsServer.of() with a global prefix', () => {
   test('a lazy namespace for a path no gateway serves throws once routes compiled', async () => {
     const app = await make((a) => a.setGlobalPrefix('api'), [], [Live]);
     const stray = app.get(WsServer).of('/elsewhere');
+
     await app.init();
     expect(() => stray.emit('x')).toThrow(/no gateway serves \/elsewhere/);
   });
@@ -99,8 +107,10 @@ describe('single-page apps under URI versioning', () => {
     );
     const server = await listenLocal(plain);
     const at = (p: string) => fetch(new URL(p, server.url));
+
     expect((await at('/v1/users/1')).status).toBe(200);
     const miss = await at('/v1/nothing');
+
     expect(miss.status).toBe(404);
     expect(await miss.json()).toMatchObject({ statusCode: 404 });
     // An unknown version without a global prefix is a client route (see the README).
@@ -116,6 +126,7 @@ describe('single-page apps under URI versioning', () => {
     );
     const s2 = await listenLocal(prefixed);
     const unknown = await fetch(new URL('/api/v9/users/1', s2.url));
+
     expect(unknown.status).toBe(404);
     expect(await unknown.json()).toMatchObject({ statusCode: 404 });
   });
@@ -126,7 +137,9 @@ describe('the no-match warning', () => {
     const mark = (ctx: Context, next: Next) => next();
     const warn = console.warn;
     const warnings: string[] = [];
+
     console.warn = (m: string) => void warnings.push(m);
+
     try {
       const app = await make(
         (a) => {
@@ -141,10 +154,12 @@ describe('the no-match warning', () => {
             .exclude('/api/v1/users/:id')
             .forRoutes('users/:id', '/api/v1/users/:id', 'ghosts'),
       );
+
       await app.init();
     } finally {
       console.warn = warn;
     }
+
     expect(warnings.filter((w) => w.includes('matches no routes'))).toEqual([
       "[bunavel] AppModule: middleware forRoutes('ghosts') matches no routes",
     ]);

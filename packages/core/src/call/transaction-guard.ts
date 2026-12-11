@@ -11,6 +11,8 @@ export async function guardTransaction<R>(
 ): Promise<R> {
   call?.throwIfAborted();
   const result = await fn();
+
   call?.throwIfAborted();
+
   return result;
 }

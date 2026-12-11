@@ -20,18 +20,24 @@ export const helpCommand: Command = {
   examples: [{ command: 'bunavel help generate', description: 'Options and schematics' }],
   async run({ positionals }) {
     const [name] = positionals;
+
     if (!name) {
       log.info(formatRootHelp([...HEADERS], cliVersion()));
+
       return 0;
     }
+
     const header = findHeader(name);
+
     if (!header) {
       throw new UsageError(
         `Unknown command "${name}".${didYouMean(name, commandWords())}`,
         'Run "bunavel --help" for the list of commands.',
       );
     }
+
     log.info(formatCommandHelp(await loadCommand(header)));
+
     return 0;
   },
 };

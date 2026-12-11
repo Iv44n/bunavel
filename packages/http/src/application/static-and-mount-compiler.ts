@@ -33,6 +33,7 @@ export class StaticAndMountCompiler {
       const shadows = Object.entries(routes).filter(
         ([key, slot]) => /^\/\*\w*$/.test(key) && (slot.GET || slot.HEAD),
       );
+
       for (const [key, slot] of Object.entries(routes)) {
         if (/^\/:\w+$/.test(key) && (slot.GET || slot.HEAD)) {
           console.warn(
@@ -40,26 +41,32 @@ export class StaticAndMountCompiler {
           );
         }
       }
+
       if (shadows.length > 0) {
         throw new Error(
           `useStaticAssets('${d.dir}'): a GET '/*' route (or a root mount) would shadow every file. ` +
             "Give the static files a prefix, e.g. { prefix: '/assets' }",
         );
       }
+
       this.registry.record(
         { method: 'GET', path: '/*', controller: 'static', handler: d.dir },
         { kind: 'static' },
       );
+
       return;
     }
+
     // A broader GET wildcard ('/api/*' over '/api/files') would never see misses under the
     // prefix: Bun prefers the longer static route.
     // Read once, outside the loop: a compiled build reads these fields through a lookup.
     const statics = this.config.statics;
+
     for (const [key, s] of Object.entries(routes)) {
       const base = key.replace(/\/\*\w*$/, '');
       // '/*' itself is fine (Bun prefers the longer '/assets/*'), as are other static dirs.
       const own = statics.some((o) => o.key === key);
+
       if (
         base !== key &&
         base !== '' &&
@@ -73,11 +80,14 @@ export class StaticAndMountCompiler {
         );
       }
     }
+
     const slot = (routes[d.key] ??= {});
+
     // Only GET and HEAD are claimed: a POST route under the same prefix can coexist.
     if (slot.GET || slot.HEAD) {
       throw new Error(`useStaticAssets('${d.dir}'): GET '${d.key}' is already a route`);
     }
+
     const serve = this.statics.get(d);
     const info: RouteInfo = {
       controller: serveStatic,
@@ -87,28 +97,35 @@ export class StaticAndMountCompiler {
       metadata: appMetadata(this.config),
       app: this.config.app,
     };
+
     // A miss falls back like any unmatched GET (root-prefix files, then the 404), with or
     // without middleware.
     // Read at request time, so compile order doesn't matter.
     const last = (ctx: Context): Response | Promise<Response> => {
       const out = serve(ctx.req);
+
       return out instanceof Promise
         ? out.then((res) => res ?? this.fallback.notFoundLast(ctx))
         : (out ?? this.fallback.notFoundLast(ctx));
     };
+
     const shape = { methods: ['GET', 'HEAD'], template: d.key, controller: undefined };
+
     const plain: BunHandler = (req, server) => {
       // A cached file is answered synchronously: no promise per request.
       const out = serve(req);
+
       return out instanceof Promise
         ? out.then((res) => res ?? this.fallback.notFoundRoute(req, server))
         : (out ?? this.fallback.notFoundRoute(req, server));
     };
+
     // { middleware: false }: the files skip catch-all middleware (a miss still gets the 404
     // handling); middleware aimed at their paths still runs.
     const handler: BunHandler = d.middleware
       ? (this.fallback.withMiddleware(shape, info, last, false) ?? plain)
       : this.fallback.withoutCatchAll(shape, info, last, plain);
+
     // Files served from JavaScript are observed like routes (an access line, a span, metrics);
     // files Bun serves natively never reach JavaScript.
     slot.GET = slot.HEAD = observeHandler(handler, this.config.instrumentation, d.key);
@@ -118,6 +135,7 @@ export class StaticAndMountCompiler {
     );
     // The bare prefix redirects to the directory, as a subdirectory does.
     const bare = (routes[d.prefix] ??= {});
+
     if (!bare.GET && !bare.HEAD) {
       const redirect = (ctx: Context) =>
         new Response(null, {
@@ -128,6 +146,7 @@ export class StaticAndMountCompiler {
       const bareShape = { ...shape, template: d.prefix };
       const plainRedirect: BunHandler = (req, server) =>
         redirect(contextWithId(req, server, bareInfo));
+
       // Observed like the files: the redirect gets an access line too.
       bare.GET = bare.HEAD = observeHandler(
         d.middleware
@@ -146,15 +165,19 @@ export class StaticAndMountCompiler {
         `Invalid mount path '${m.path}' (by ${m.owner}): use a literal path like '/api/auth', or '/' to serve everything`,
       );
     }
+
     const base = m.path === '/' ? '' : m.path.replace(/\/$/, '');
+
     const run = (req: Request, server: Parameters<BunHandler>[1], ctx?: Context) => {
       try {
         const out = m.fetch(req, server, ctx);
+
         return out instanceof Promise ? out.catch(uncaught) : out;
       } catch (error) {
         return uncaught(error);
       }
     };
+
     const plain: BunHandler = (req, server) => run(req, server);
     const upgrade = m.upgrade;
     const controller = m.controller ?? m.fetch;
@@ -169,13 +192,16 @@ export class StaticAndMountCompiler {
         : [base, `${base}/*`];
     // Read once, outside the loop: a compiled build reads these fields through a lookup.
     const fallback = this.fallback;
+
     for (const path of paths) {
       const slot = (routes[path] ??= {});
+
       for (const method of methods) {
         if (slot[method])
           throw new Error(
             `Duplicate route ${method} ${path} (mount by ${m.owner} conflicts with an existing route)`,
           );
+
         const info: RouteInfo = {
           controller,
           handler: 'fetch',
@@ -196,6 +222,7 @@ export class StaticAndMountCompiler {
           m.observe === false
             ? handler
             : observeHandler(handler, this.config.instrumentation, path);
+
         slot[method] =
           upgrade && method === 'GET'
             ? (req, server) =>
@@ -204,6 +231,7 @@ export class StaticAndMountCompiler {
                   : observed(req, server)
             : observed;
       }
+
       this.registry.record(
         { method: '*', path, controller: m.owner, handler: 'fetch' },
         { kind: 'mount', controller: m.controller },
@@ -220,6 +248,7 @@ function upgradeOrFail(
 ): ReturnType<BunHandler> {
   try {
     const out = upgrade(req, server);
+
     return out instanceof Promise ? out.catch(uncaught) : out;
   } catch (error) {
     return uncaught(error);

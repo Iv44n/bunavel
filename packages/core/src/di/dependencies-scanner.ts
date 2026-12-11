@@ -29,9 +29,11 @@ export class DependenciesScanner {
   /** Drops modules a failed lazy load scanned, so a retry reads them afresh. */
   forget(refs: ReadonlySet<ModuleRef>): void {
     for (const [key, ref] of this.byKey) if (refs.has(ref)) this.byKey.delete(key);
+
     const drop = <T>(list: T[], has: (item: T) => boolean) => {
       for (let i = list.length - 1; i >= 0; i--) if (has(list[i]!)) list.splice(i, 1);
     };
+
     drop(this.globals, (g) => refs.has(g));
     drop(this.container.modules, (m) => refs.has(m));
   }
@@ -42,15 +44,18 @@ export class DependenciesScanner {
     created: ModuleRef[] | undefined,
   ): Promise<ModuleRef> {
     const existing = this.byKey.get(entry);
+
     if (existing) return existing;
 
     const type = isDynamicModule(entry) ? entry.module : entry;
     const staticOpts = getModuleOptions(type);
+
     if (!staticOpts && !isDynamicModule(entry)) {
       throw new Error(
         `${type.name} is not a module. Did you forget @Module()? (path: ${[...path, type.name].join(' → ')})`,
       );
     }
+
     const dyn = isDynamicModule(entry) ? entry : undefined;
     const opts = {
       imports: [...(staticOpts?.imports ?? []), ...(dyn?.imports ?? [])],
@@ -61,18 +66,23 @@ export class DependenciesScanner {
     };
 
     const ref = new ModuleRef(type, this.container, opts.global);
+
     this.byKey.set(entry, ref);
     created?.push(ref);
+
     if (ref.global) this.globals.push(ref);
 
     // Imports an override swapped, with the type they replaced: `exports: [Original]` then
     // re-exports the replacement. Per module, since overrides match one dynamic module object.
     const swappedFrom = new Map<ModuleRef, Class>();
+
     for (const imp of opts.imports) {
       const original = await imp;
       const resolved = await this.testing.substitute(imp);
       const imported = await this.scanModule(resolved, [...path, type.name], created);
+
       ref.imports.push(imported);
+
       if (resolved !== original) {
         swappedFrom.set(imported, isDynamicModule(original) ? original.module : original);
       }
@@ -81,8 +91,10 @@ export class DependenciesScanner {
     for (const p of opts.providers) {
       const token = providerToken(p);
       const { provider, scope } = this.testing.registration(token, p);
+
       ref.records.set(token, createRecord(token, provider, ref, scope));
     }
+
     ref.controllers.push(...opts.controllers);
 
     for (const e of opts.exports) {
@@ -93,6 +105,7 @@ export class DependenciesScanner {
         ? this.testing.exportReplacement(e, exported)
         : undefined;
       const value = replacement === undefined ? exported : await replacement;
+
       if (
         isDynamicModule(value) ||
         (typeof value === 'function' && getModuleOptions(value as Class))
@@ -109,11 +122,14 @@ export class DependenciesScanner {
             : i.type === value || swappedFrom.get(i) === value,
         );
         const fallback = this.byKey.get(key);
+
         if (matches.length === 0 && fallback) matches.push(fallback);
+
         if (matches.length === 0)
           throw new Error(
             `${ref.name} exports module ${tokenNameOf(value)} which it does not import`,
           );
+
         ref.exportedModules.push(...matches);
       } else {
         ref.exportedTokens.add(value as Token);
@@ -121,6 +137,7 @@ export class DependenciesScanner {
     }
 
     this.container.modules.push(ref);
+
     return ref;
   }
 
@@ -132,9 +149,12 @@ export class DependenciesScanner {
   findGlobal(token: Token, from: ModuleRef): ProviderRecord | undefined {
     for (const g of this.globals) {
       if (g === from) continue;
+
       const r = g.findExported(token, new Set());
+
       if (r) return r;
     }
+
     return undefined;
   }
 }

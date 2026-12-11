@@ -21,6 +21,7 @@ const TARGETS = [
   ['MySQL', process.env.TEST_MYSQL_URL],
   ['MariaDB', process.env.TEST_MARIADB_URL],
 ] as const;
+
 for (const [label, url] of TARGETS)
   if (process.env.TEST_REQUIRE_SERVICES && !url)
     throw new Error(
@@ -36,11 +37,15 @@ const tables: Array<{ url: string; names: string[] }> = [];
 
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
+
   for (const { url, names } of tables.splice(0)) {
     const admin = new SQL({ url, max: 1 });
+
     for (const t of names) await admin.unsafe(`drop table if exists \`${t}\``);
+
     await admin.close();
   }
+
   while (clients.length) await clients.pop()!.close();
 });
 
@@ -48,15 +53,21 @@ for (const [label, url] of TARGETS)
   describe.skipIf(!url)(`outbox on ${label}`, () => {
     const client = (max = 5): SQL => {
       const sql = new SQL({ url: url!, max });
+
       clients.push(sql);
+
       return sql;
     };
+
     const names = () => {
       const table = `ob_${run}_${++seq}`;
       const inboxTable = `ib_${run}_${seq}`;
+
       tables.push({ url: url!, names: [table, `${table}_keys`, inboxTable] });
+
       return { table, inboxTable };
     };
+
     const boot = async (options: OutboxModuleOptions, max = 5) => {
       @Module({
         imports: [
@@ -70,8 +81,10 @@ for (const [label, url] of TARGETS)
       })
       class AppModule {}
       const app = await Bunavel.create(AppModule);
+
       apps.push(app);
       await app.init();
+
       return app;
     };
 
@@ -79,6 +92,7 @@ for (const [label, url] of TARGETS)
       const seen: OutboxMessage[] = [];
       const app = await boot({ ...names(), publishers: { fn: (m) => void seen.push(m) } });
       const outbox = app.get(Outbox);
+
       await outbox.transaction((tx) =>
         outbox.add(tx, { topic: 't', key: 'k', payload: { n: 1 }, headers: { h: 'x' } }),
       );
@@ -108,6 +122,7 @@ for (const [label, url] of TARGETS)
         ),
       );
       const outbox = relays[0]!.get(Outbox);
+
       for (let n = 0; n < 8; n++)
         await outbox.transaction((tx) =>
           outbox.add(
@@ -115,7 +130,9 @@ for (const [label, url] of TARGETS)
             Array.from({ length: 15 }, (_, k) => ({ topic: 't', key: `k${k}`, payload: { n } })),
           ),
         );
+
       const errors: unknown[] = [];
+
       await Promise.all(
         relays.map(async (app) => {
           for (let idle = 0; idle < 4;) {
@@ -124,6 +141,7 @@ for (const [label, url] of TARGETS)
             } catch (error) {
               errors.push(error);
             }
+
             if (idle) await Bun.sleep(10);
           }
         }),
@@ -132,6 +150,7 @@ for (const [label, url] of TARGETS)
       expect(log).toHaveLength(120);
       expect(new Set(log.map((l) => l.id)).size).toBe(120);
       const last = new Map<string, number>();
+
       for (const l of log) {
         expect(l.n).toBeGreaterThan(last.get(l.key) ?? -1);
         last.set(l.key, l.n);
@@ -144,12 +163,14 @@ for (const [label, url] of TARGETS)
       const outbox = app.get(Outbox);
       const errors: unknown[] = [];
       const committed: number[] = [];
+
       for (let round = 0; round < 12; round++)
         await Promise.all(
           Array.from({ length: 8 }, (_, i) =>
             outbox
               .transaction(async (tx) => {
                 const key = round % 3 === 0 ? `fresh-${round}` : 'hot';
+
                 await outbox.add(tx, { topic: 't', key, payload: round * 8 + i });
                 await Bun.sleep(2);
                 committed.push(round * 8 + i);
@@ -157,17 +178,22 @@ for (const [label, url] of TARGETS)
               .catch((error: unknown) => void errors.push(error)),
           ),
         );
+
       expect(errors).toEqual([]);
       const sql = app.get(OutboxStore).sql;
       const rows = await sql<Array<{ payload: string; message_key: string }>>`
         select payload, message_key from ${sql(nm.table)} order by seq`;
+
       expect(rows).toHaveLength(96);
       // A key's messages are numbered (seq) in the order their transactions committed.
       const hot = (list: number[]) => list.filter((p) => Math.floor(p / 8) % 3 !== 0);
+
       expect(hot(rows.map((r) => Number(r.payload)))).toEqual(hot(committed));
+
       // Key-lock rows nobody has pending are swept with retention.
       for (let idle = 0; idle < 2;)
         idle = (await app.get(OutboxRelay).runOnce()).claimed ? 0 : idle + 1;
+
       expect((await app.get(OutboxRelay).sweep()).keys).toBe(5);
     }, 60_000);
 
@@ -198,6 +224,7 @@ for (const [label, url] of TARGETS)
         }
       });
       const outbox = relays[0]!.get(Outbox);
+
       await Promise.all(
         Array.from({ length: 6 }, async (_, w) => {
           for (let i = 0; i < 25; i++)
@@ -209,7 +236,9 @@ for (const [label, url] of TARGETS)
             );
         }),
       );
+
       for (let i = 0; i < 200 && published.size < 300; i++) await Bun.sleep(25);
+
       stop.abort();
       await Promise.all(loops);
       expect(claimErrors).toEqual([]);
@@ -220,6 +249,7 @@ for (const [label, url] of TARGETS)
       const seen: string[] = [];
       const app = await boot({ ...names(), publishers: { fn: (m) => void seen.push(m.id) } });
       const outbox = app.get(Outbox);
+
       await outbox.transaction((tx) =>
         outbox.add(tx, [
           { id: 'Order-1', topic: 't', key: 'K', payload: 1 },
@@ -229,6 +259,7 @@ for (const [label, url] of TARGETS)
       expect((await app.get(OutboxRelay).runOnce()).published).toBe(2);
       expect(seen.sort()).toEqual(['Order-1', 'order-1']);
       const inbox = app.get(OutboxInbox);
+
       expect(await inbox.record('c', 'msg-1')).toBe(true);
       expect(await inbox.record('c', 'MSG-1')).toBe(true);
       expect(await inbox.record('C', 'msg-1')).toBe(true);
@@ -250,6 +281,7 @@ for (const [label, url] of TARGETS)
           ),
         ),
       );
+
       expect(ran).toBe(1);
       expect(results.filter((r) => !r.duplicate)).toHaveLength(1);
     }, 30_000);

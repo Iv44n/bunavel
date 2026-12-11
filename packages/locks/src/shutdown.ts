@@ -18,7 +18,9 @@ export async function waitForRunning(
     Promise.allSettled(running).then(() => 'done' as const),
     timedOut,
   ]);
+
   cancel?.();
+
   if (result === 'timeout')
     logger.warn(
       `shutdown: ${running.size} lock-decorated call(s) still running after ${shutdownTimeout}ms; releasing their locks`,

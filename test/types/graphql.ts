@@ -39,6 +39,7 @@ class Writer {
 // A union's ref carries the TypeScript type of its values.
 const Result = createUnionType({ name: 'Result', types: () => [Book, Writer] as const });
 const typed: UnionRef<Book | Writer> = Result;
+
 void typed;
 
 // Guards, interceptors and filters written for resolvers fit the shared decorators.
@@ -81,11 +82,13 @@ export class BookResolver {
 
   async load(context: GraphQLContext): Promise<string> {
     const book: Book = await context.loader(this.byId).load('b1');
+
     return book.id;
   }
 }
 
 const pubSub = new PubSub<{ added: Book; removed: { id: string } }>();
+
 pubSub.publish('added', { id: '1', tags: [] });
 // @ts-expect-error: the payload must match the event map
 pubSub.publish('removed', { title: 'x' });

@@ -44,6 +44,7 @@ function standardRequest(
 function referenceHeaders(timestamp = Math.floor(Date.now() / 1000), body: string = PAYLOAD) {
   const key = Buffer.from(SECRET.slice('whsec_'.length), 'base64');
   const sig = createHmac('sha256', key).update(`${MSG_ID}.${timestamp}.${body}`).digest('base64');
+
   return {
     'webhook-id': MSG_ID,
     'webhook-timestamp': String(timestamp),
@@ -63,6 +64,7 @@ describe('Standard Webhooks signing', () => {
 
   test('signs a binary (non-UTF-8) payload byte for byte, as the published vector', () => {
     const binary = Uint8Array.from({ length: 256 }, (_, i) => i);
+
     expect(signStandard(keys, MSG_ID, SIGNED_AT, binary)).toBe(
       'v1,sEcZ042G8Crqgxbybb3y0eDxQR3TcfYsk11I1XULhSI=',
     );
@@ -78,6 +80,7 @@ describe('Standard Webhooks signing', () => {
   test('several keys give space-separated signatures (a rotation overlap)', () => {
     const other = secretKey(generateSecret());
     const header = signStandard([keys[0]!, other], MSG_ID, SIGNED_AT, PAYLOAD);
+
     expect(header.split(' ')).toHaveLength(2);
     expect(header.split(' ')[0]).toBe('v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=');
   });
@@ -85,6 +88,7 @@ describe('Standard Webhooks signing', () => {
   test('verifies a valid signature and returns id and timestamp', () => {
     const headers = referenceHeaders();
     const out = scheme.verify(standardRequest(PAYLOAD, headers), keys, ctx());
+
     expect(out.id).toBe(MSG_ID);
     expect(out.timestamp?.getTime()).toBe(Number(headers['webhook-timestamp']) * 1000);
   });
@@ -94,19 +98,23 @@ describe('Standard Webhooks signing', () => {
       fn();
     } catch (error) {
       if (error instanceof WebhookVerificationError) return error.reason;
+
       throw error;
     }
+
     return undefined;
   };
 
   test('missing headers, a bad timestamp and an id with "." are refused', () => {
     for (const drop of ['webhook-id', 'webhook-timestamp', 'webhook-signature']) {
       const headers: Record<string, string> = referenceHeaders();
+
       delete headers[drop];
       expect(reason(() => scheme.verify(standardRequest(PAYLOAD, headers), keys, ctx()))).toBe(
         'missing-header',
       );
     }
+
     expect(
       reason(() =>
         scheme.verify(
@@ -129,6 +137,7 @@ describe('Standard Webhooks signing', () => {
 
   test('invalid, partial, empty and unknown-version signatures fail', () => {
     const good = referenceHeaders();
+
     for (const sig of [
       'v1,dawfeoifkpqwoekfpqoekf',
       good['webhook-signature'].slice(0, -4),
@@ -155,6 +164,7 @@ describe('Standard Webhooks signing', () => {
       'garbage',
       good['webhook-signature'],
     ].join(' ');
+
     expect(
       scheme.verify(standardRequest(PAYLOAD, { ...good, 'webhook-signature': sig }), keys, ctx())
         .id,
@@ -173,6 +183,7 @@ describe('Standard Webhooks signing', () => {
     const now = Date.now();
     const old = Math.floor(now / 1000) - 5 * 60 - 1;
     const future = Math.floor(now / 1000) + 5 * 60 + 1;
+
     for (const ts of [old, future])
       expect(
         reason(() => scheme.verify(standardRequest(PAYLOAD, referenceHeaders(ts)), keys, ctx(now))),
@@ -181,6 +192,7 @@ describe('Standard Webhooks signing', () => {
 
   test('any one of several receiver secrets matching passes', () => {
     const rotated = [secretKey(generateSecret()), keys[0]!];
+
     expect(scheme.verify(standardRequest(PAYLOAD, referenceHeaders()), rotated, ctx()).id).toBe(
       MSG_ID,
     );
@@ -193,6 +205,7 @@ describe('Standard Webhooks signing', () => {
       payload: { a: 1 },
       id: 'msg_1',
     });
+
     expect(scheme.verify(standardRequest(body, headers), keys, ctx()).id).toBe('msg_1');
   });
 });
@@ -211,6 +224,7 @@ describe('Stripe-style signing', () => {
     const t = Math.floor(Date.now() / 1000);
     const req = standardRequest(body, { 'stripe-signature': reference(t) });
     const out = scheme.verify(req, keys, ctx());
+
     expect(out.timestamp?.getTime()).toBe(t * 1000);
     expect(scheme.idFromPayload(JSON.parse(body))).toBe('evt_1');
   });
@@ -218,12 +232,14 @@ describe('Stripe-style signing', () => {
   test('signWebhook() matches the reference byte for byte', () => {
     const at = new Date(1_700_000_000_000);
     const signed = signWebhook({ scheme: 'stripe', secret, payload: body, timestamp: at });
+
     expect(signed.headers['stripe-signature']).toBe(reference(1_700_000_000));
   });
 
   test('several v1 entries: one matching passes; a custom header name works', () => {
     const t = Math.floor(Date.now() / 1000);
     const value = `t=${t},v1=${'0'.repeat(64)},${reference(t).split(',')[1]}`;
+
     expect(() =>
       scheme.verify(
         standardRequest(body, { 'x-carrier-sig': value }),
@@ -235,6 +251,7 @@ describe('Stripe-style signing', () => {
 
   test('tampered, expired and malformed headers fail with their reason', () => {
     const t = Math.floor(Date.now() / 1000);
+
     const check = (headers: Record<string, string>, payload = body) => {
       try {
         scheme.verify(standardRequest(payload, headers), keys, ctx());
@@ -242,6 +259,7 @@ describe('Stripe-style signing', () => {
         return (e as WebhookVerificationError).reason;
       }
     };
+
     expect(check({ 'stripe-signature': reference(t) }, `${body} `)).toBe('invalid-signature');
     expect(check({ 'stripe-signature': reference(t - 301) })).toBe('timestamp-out-of-tolerance');
     expect(check({ 'stripe-signature': `v1=${'a'.repeat(64)}` })).toBe('invalid-header');
@@ -261,6 +279,7 @@ describe('GitHub signing', () => {
         'sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17',
       'x-github-delivery': '72d3162e-cc78-11e3-81ab-4c9367dc0958',
     });
+
     expect(scheme.verify(req, keys, ctx())).toEqual({});
     expect(scheme.idFromPayload(null, req)).toBe('72d3162e-cc78-11e3-81ab-4c9367dc0958');
   });
@@ -278,11 +297,13 @@ describe('GitHub signing', () => {
         return (e as WebhookVerificationError).reason;
       }
     });
+
     expect(reasons).toEqual(['invalid-signature', 'invalid-header', 'missing-header']);
   });
 
   test('signWebhook() output verifies', () => {
     const signed = signWebhook({ scheme: 'github', secret: 's', payload: { zen: 'ok' }, id: 'd1' });
+
     expect(() =>
       scheme.verify(standardRequest(signed.body, signed.headers), [scheme.key('s')], ctx()),
     ).not.toThrow();
@@ -294,12 +315,14 @@ describe('custom schemes', () => {
     verify({ headers, body }: IncomingWebhookRequest, keys: readonly Uint8Array[]) {
       const sent = headers.get('x-acme') ?? this.fail('missing-header');
       const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+
       if (
         !keys.some((k) =>
           WebhookSignatureScheme.matches(sent, hex(WebhookSignatureScheme.hmac('sha512', k, body))),
         )
       )
         this.fail('invalid-signature');
+
       return { id: headers.get('x-acme-id') ?? undefined };
     }
   }
@@ -308,6 +331,7 @@ describe('custom schemes', () => {
     const scheme = new AcmeScheme();
     const key = scheme.key('k');
     const sig = createHmac('sha512', 'k').update('{}').digest('hex');
+
     expect(
       scheme.verify(standardRequest('{}', { 'x-acme': sig, 'x-acme-id': 'a1' }), [key]).id,
     ).toBe('a1');

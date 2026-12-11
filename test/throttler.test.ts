@@ -35,6 +35,7 @@ import { listenLocal } from './fixtures/listen';
 /** A clock the test moves by hand. */
 function clock(start = 1_000_000) {
   let now = start;
+
   return {
     now: () => now,
     advance: (ms: number) => {
@@ -81,7 +82,9 @@ async function makeApp(
   })
   class M {}
   const app = await Bunavel.create(M);
+
   app.useGlobalGuards(guard as typeof ThrottlerGuard);
+
   return app;
 }
 
@@ -98,6 +101,7 @@ describe('ThrottlerGuard (memory store)', () => {
       trustProxy: 1,
     });
     const first = await app.handle('/a', from('1.1.1.1'));
+
     expect(first.status).toBe(200);
     expect(first.headers.get('ratelimit-limit')).toBe('2');
     expect(first.headers.get('ratelimit-remaining')).toBe('1');
@@ -106,11 +110,13 @@ describe('ThrottlerGuard (memory store)', () => {
 
     c.advance(4_000);
     const second = await app.handle('/a', from('1.1.1.1'));
+
     expect(second.status).toBe(200);
     expect(second.headers.get('ratelimit-remaining')).toBe('0');
     expect(second.headers.get('ratelimit-reset')).toBe('6');
 
     const third = await app.handle('/a', from('1.1.1.1'));
+
     expect(third.status).toBe(429);
     expect(await third.json()).toEqual({ statusCode: 429, message: 'Too Many Requests' });
     expect(third.headers.get('retry-after')).toBe('6');
@@ -120,6 +126,7 @@ describe('ThrottlerGuard (memory store)', () => {
     // The window started at the first request: 10 s later it's a fresh one.
     c.advance(6_000);
     const fresh = await app.handle('/a', from('1.1.1.1'));
+
     expect(fresh.status).toBe(200);
     expect(fresh.headers.get('ratelimit-remaining')).toBe('1');
   });
@@ -130,6 +137,7 @@ describe('ThrottlerGuard (memory store)', () => {
       storage: new MemoryThrottlerStorage({ now: clock().now }),
       trustProxy: 1,
     });
+
     expect((await app.handle('/a', from('1.1.1.1'))).status).toBe(200);
     expect((await app.handle('/a', from('1.1.1.1'))).status).toBe(429);
     expect((await app.handle('/a', from('2.2.2.2'))).status).toBe(200);
@@ -142,6 +150,7 @@ describe('ThrottlerGuard (memory store)', () => {
       storage: new MemoryThrottlerStorage(),
     });
     const res = await app.handle('/a/raw');
+
     expect(await res.text()).toBe('raw');
     expect(res.headers.get('x-own')).toBe('1');
     expect(res.headers.get('ratelimit-remaining')).toBe('4');
@@ -155,8 +164,10 @@ describe('ThrottlerGuard (memory store)', () => {
       errorMessage: 'Slow down',
     });
     const ok = await app.handle('/a');
+
     expect(ok.headers.get('ratelimit-limit')).toBeNull();
     const limited = await app.handle('/a');
+
     expect(limited.status).toBe(429);
     expect(((await limited.json()) as { message: string }).message).toBe('Slow down');
     expect(limited.headers.get('retry-after')).toBe('60');
@@ -168,12 +179,16 @@ describe('ThrottlerGuard (memory store)', () => {
       throttlers: [{ limit: 3, ttl: minutes(1) }],
       storage: new MemoryThrottlerStorage(),
     });
+
     expect((await app.handle('/a/strict')).status).toBe(200);
     const limited = await app.handle('/a/strict');
+
     expect(limited.status).toBe(429);
     expect(limited.headers.get('ratelimit-limit')).toBe('1');
+
     for (let i = 0; i < 10; i++) {
       const res = await app.handle('/a/free');
+
       expect(res.status).toBe(200);
       expect(res.headers.get('ratelimit-limit')).toBeNull();
     }
@@ -189,12 +204,14 @@ describe('ThrottlerGuard (memory store)', () => {
       storage: new MemoryThrottlerStorage({ now: c.now }),
     });
     const r1 = await app.handle('/a');
+
     expect(r1.headers.get('ratelimit-policy')).toBe('2;w=1, 3;w=60');
     // short: 1 left (1 s); long: 2 left (60 s) → short is closer to running out.
     expect(r1.headers.get('ratelimit-limit')).toBe('2');
     expect(r1.headers.get('ratelimit-remaining')).toBe('1');
     c.advance(1_000);
     const r2 = await app.handle('/a');
+
     // short: new window, 1 left; long: 1 left but resets later → long.
     expect(r2.headers.get('ratelimit-limit')).toBe('3');
     expect(r2.headers.get('ratelimit-remaining')).toBe('1');
@@ -202,6 +219,7 @@ describe('ThrottlerGuard (memory store)', () => {
     expect((await app.handle('/a')).status).toBe(200);
     c.advance(1_000);
     const blocked = await app.handle('/a');
+
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get('retry-after')).toBe('57');
   });
@@ -248,8 +266,10 @@ describe('ThrottlerGuard (memory store)', () => {
       [Named, Skipped],
     );
     const a = await app.handle('/n/a');
+
     expect(a.headers.get('ratelimit-policy')).toBe('1;w=1'); // long skipped by the class
     const b = await app.handle('/n/b');
+
     expect(b.headers.get('ratelimit-policy')).toBe('2;w=1, 100;w=60');
     expect((await app.handle('/s/off')).headers.get('ratelimit-policy')).toBeNull();
     expect((await app.handle('/s/on')).headers.get('ratelimit-policy')).toBe('10;w=1, 100;w=60');
@@ -274,11 +294,13 @@ describe('ThrottlerGuard (memory store)', () => {
     );
     const pro = from('9.9.9.9', { 'x-plan': 'pro' });
     const res = await app.handle('/plan', pro);
+
     expect(res.headers.get('ratelimit-limit')).toBe('3');
     expect((await app.handle('/plan', pro)).status).toBe(200);
     expect((await app.handle('/plan', pro)).status).toBe(200);
     expect((await app.handle('/plan', pro)).status).toBe(429);
     const free = from('8.8.8.8');
+
     expect((await app.handle('/plan', free)).headers.get('ratelimit-limit')).toBe('1');
     expect((await app.handle('/plan', free)).status).toBe(429);
   });
@@ -292,10 +314,13 @@ describe('ThrottlerGuard (memory store)', () => {
       storage: new MemoryThrottlerStorage(),
       skipIf: (ctx) => ctx.headers.get('x-internal') === '1',
     });
+
     for (let i = 0; i < 5; i++) {
       expect((await app.handle('/a', { headers: { 'x-internal': '1' } })).status).toBe(200);
     }
+
     const r = await app.handle('/a', { headers: { 'x-skip-a': '1' } });
+
     expect(r.headers.get('ratelimit-policy')).toBe('2;w=60');
     expect((await app.handle('/a')).status).toBe(200); // a: 1st hit; b: 2nd
     expect((await app.handle('/a', { headers: { 'x-skip-a': '1' } })).status).toBe(429); // b: 3rd
@@ -307,6 +332,7 @@ describe('ThrottlerGuard (memory store)', () => {
       storage: new MemoryThrottlerStorage(),
       getTracker: (ctx) => ctx.headers.get('x-user') ?? undefined,
     });
+
     expect((await app.handle('/a', { headers: { 'x-user': 'u1' } })).status).toBe(200);
     expect((await app.handle('/a', { headers: { 'x-user': 'u1' } })).status).toBe(429);
     expect((await app.handle('/a', { headers: { 'x-user': 'u2' } })).status).toBe(200);
@@ -321,19 +347,23 @@ describe('ThrottlerGuard (memory store)', () => {
       storage: new MemoryThrottlerStorage(),
       getTracker: async (ctx) => ctx.headers.get('x-user') ?? undefined,
     });
+
     expect((await app.handle('/a', { headers: { 'x-user': 'u1' } })).status).toBe(200);
     expect((await app.handle('/a', { headers: { 'x-user': 'u1' } })).status).toBe(429);
   });
 
   test('subclassing ThrottlerGuard overrides getTracker and generateKey', async () => {
     const keys: string[] = [];
+
     class KeyedGuard extends ThrottlerGuard {
       protected override getTracker(ctx: Context) {
         return ctx.headers.get('x-api-key') ?? super.getTracker(ctx);
       }
       protected override generateKey(ctx: Context, tracker: string, name: string) {
         const key = `${name}:${tracker}`; // one budget across all routes
+
         keys.push(key);
+
         return key;
       }
     }
@@ -343,6 +373,7 @@ describe('ThrottlerGuard (memory store)', () => {
       KeyedGuard,
     );
     const key = { headers: { 'x-api-key': 'k1' } };
+
     expect((await app.handle('/a', key)).status).toBe(200);
     expect((await app.handle('/a/raw', key)).status).toBe(200);
     expect((await app.handle('/a', key)).status).toBe(429);
@@ -354,6 +385,7 @@ describe('ThrottlerGuard (memory store)', () => {
       throttlers: [{ limit: 1, ttl: minutes(1) }],
       storage: new MemoryThrottlerStorage(),
     });
+
     await app.init();
     const guard = app.get(ThrottlerGuard);
     const route = {
@@ -373,6 +405,7 @@ describe('ThrottlerGuard (memory store)', () => {
         return this;
       },
     } as unknown as Context;
+
     expect(guard.canActivate(fake)).toBe(true);
     expect(() => guard.canActivate(fake)).toThrow(ThrottlerException);
   });
@@ -388,8 +421,10 @@ describe('ThrottlerGuard (memory store)', () => {
       throttlers: [{ limit: 0, ttl: minutes(1) }],
       storage: new MemoryThrottlerStorage(),
     });
+
     app.useGlobalFilters(Shape);
     const res = await app.handle('/a');
+
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({ error: 429 });
   });
@@ -409,6 +444,7 @@ describe('ThrottlerGuard (memory store)', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     expect((await app.handle('/guarded')).status).toBe(200);
     expect((await app.handle('/guarded')).status).toBe(429);
     expect((await app.handle('/a')).status).toBe(200);
@@ -425,6 +461,7 @@ describe('ThrottlerGuard (memory store)', () => {
       }
     }
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
+
     try {
       const app = await makeApp(
         {
@@ -433,9 +470,11 @@ describe('ThrottlerGuard (memory store)', () => {
         },
         [Typo],
       );
+
       await app.handle('/typo');
       await app.handle('/typo');
       const calls = warn.mock.calls.filter((c) => String(c[0]).includes("'shrot'"));
+
       expect(calls.length).toBe(1);
     } finally {
       warn.mockRestore();
@@ -444,9 +483,11 @@ describe('ThrottlerGuard (memory store)', () => {
 
   test('a custom storage is used as given, sync or async', async () => {
     const seen: Array<[string, number]> = [];
+
     class Spy implements ThrottlerStorage {
       async increment(key: string, ttl: number): Promise<ThrottlerRecord> {
         seen.push([key, ttl]);
+
         return { totalHits: seen.length, timeToExpire: ttl };
       }
     }
@@ -455,6 +496,7 @@ describe('ThrottlerGuard (memory store)', () => {
       storage: new Spy(),
       trustProxy: 1,
     });
+
     expect((await app.handle('/a', from('3.3.3.3'))).status).toBe(200);
     expect((await app.handle('/a', from('3.3.3.3'))).status).toBe(429);
     expect(seen[0]).toEqual(['default:GET:/a:3.3.3.3', 5000]);
@@ -462,18 +504,22 @@ describe('ThrottlerGuard (memory store)', () => {
 
   test('keys by the real socket address over listen(), with IPv4-mapped addresses unmapped', async () => {
     const keys: string[] = [];
+
     class Spy implements ThrottlerStorage {
       increment(key: string, ttl: number): ThrottlerRecord {
         keys.push(key);
+
         return { totalHits: 1, timeToExpire: ttl };
       }
     }
     const app = await makeApp({ throttlers: [{ limit: 5, ttl: 1000 }], storage: new Spy() });
     const server = await listenLocal(app);
+
     try {
       const res = await fetch(`http://127.0.0.1:${server.port}/a`, {
         headers: { 'x-forwarded-for': '6.6.6.6' }, // ignored: trustProxy is off
       });
+
       expect(res.status).toBe(200);
       expect(keys).toEqual(['default:GET:/a:127.0.0.1']);
     } finally {
@@ -483,6 +529,7 @@ describe('ThrottlerGuard (memory store)', () => {
 
   test('forRootAsync builds options from injected providers', async () => {
     const store = new MemoryThrottlerStorage();
+
     @Module({
       imports: [
         ThrottlerModule.forRootAsync({
@@ -493,6 +540,7 @@ describe('ThrottlerGuard (memory store)', () => {
     })
     class M {}
     const app = await Test.createTestingModule(M).compile();
+
     app.useGlobalGuards(ThrottlerGuard);
     expect(app.get(ThrottlerStorage)).toBe(store);
     expect((await app.handle('/a')).status).toBe(200);
@@ -547,6 +595,7 @@ describe('ThrottlerGuard (memory store)', () => {
       [NamedClassSkip, NamedClassKeep, AllClassSkip, AllClassKeep],
     );
     const policy = async (path: string) => (await app.handle(path)).headers.get('ratelimit-policy');
+
     // Class skips 'short', method re-enables everything.
     expect(await policy('/p1')).toBe('10;w=1, 100;w=60');
     // Class keeps 'short', method skips everything.
@@ -559,6 +608,7 @@ describe('ThrottlerGuard (memory store)', () => {
 
   test('a limit function that returns an invalid value fails closed with a 500', async () => {
     let value: unknown;
+
     @Controller('/bad-limit')
     class BadLimit {
       @Get('/')
@@ -572,11 +622,14 @@ describe('ThrottlerGuard (memory store)', () => {
       [BadLimit],
     );
     const logged: unknown[] = [];
+
     app.onUnhandledError = (e) => logged.push(e);
+
     for (const bad of [undefined, Number.NaN, -1, 1.5, '5', Infinity]) {
       value = bad;
       expect((await app.handle('/bad-limit')).status).toBe(500);
     }
+
     expect(String(logged[0])).toContain('expected an integer >= 0');
     value = 0; // allowed: blocks everything
     expect((await app.handle('/bad-limit')).status).toBe(429);
@@ -587,6 +640,7 @@ describe('ThrottlerGuard (memory store)', () => {
   test('rejects bad options at boot', () => {
     const bad = (o: Parameters<typeof ThrottlerModule.forRoot>[0]) => () =>
       ThrottlerModule.forRoot(o) as DynamicModule;
+
     expect(bad([])).toThrow(/at least one throttler/);
     expect(bad([{ limit: 1, ttl: 0 }])).toThrow(/ttl/);
     expect(bad([{ limit: -1, ttl: 10 }])).toThrow(/limit/);
@@ -608,6 +662,7 @@ describe('MemoryThrottlerStorage', () => {
   test('counts per key in fixed windows', () => {
     const c = clock();
     const store = new MemoryThrottlerStorage({ now: c.now });
+
     expect(store.increment('k', 1000)).toEqual({ totalHits: 1, timeToExpire: 1000 });
     c.advance(400);
     expect(store.increment('k', 1000)).toEqual({ totalHits: 2, timeToExpire: 600 });
@@ -619,7 +674,9 @@ describe('MemoryThrottlerStorage', () => {
   test('drops expired windows as new ones start', () => {
     const c = clock();
     const store = new MemoryThrottlerStorage({ now: c.now });
+
     for (let i = 0; i < 100; i++) store.increment(`k${i}`, 1000);
+
     expect(store.size).toBe(100);
     c.advance(1000);
     store.increment('fresh', 1000);
@@ -629,6 +686,7 @@ describe('MemoryThrottlerStorage', () => {
   test('with mixed ttls, expired windows go before live ones at capacity', () => {
     const c = clock();
     const store = new MemoryThrottlerStorage({ maxKeys: 3, now: c.now });
+
     store.increment('long', 60_000);
     store.increment('long', 60_000);
     store.increment('s1', 1_000);
@@ -643,6 +701,7 @@ describe('MemoryThrottlerStorage', () => {
   test('at capacity with every window live, the one that started earliest goes first', () => {
     const c = clock();
     const store = new MemoryThrottlerStorage({ maxKeys: 2, now: c.now });
+
     store.increment('long', 60_000);
     c.advance(10);
     store.increment('short', 1_000);
@@ -657,9 +716,12 @@ describe('MemoryThrottlerStorage', () => {
   test('the window being counted is never the one evicted (burst limits still fire at capacity)', () => {
     const c = clock();
     const store = new MemoryThrottlerStorage({ maxKeys: 3, now: c.now });
+
     for (const k of ['a', 'b', 'c']) store.increment(`long:${k}`, 3_600_000);
+
     c.advance(10);
     const hits = [1, 2, 3, 4, 5].map(() => store.increment('short:a', 1_000).totalHits);
+
     expect(hits).toEqual([1, 2, 3, 4, 5]);
     expect(store.size).toBe(3);
     // Short windows don't just evict each other: the oldest long window made room.
@@ -672,8 +734,11 @@ describe('MemoryThrottlerStorage', () => {
   test('stays fast with many live windows (amortized O(1) per new window)', () => {
     const store = new MemoryThrottlerStorage(); // default maxKeys: 100_000
     const start = performance.now();
+
     for (let i = 0; i < 200_000; i++) store.increment(`k${i}`, 60_000);
+
     const evicting = performance.now() - start;
+
     expect(store.size).toBe(100_000);
     // Generous bound: about 60 ms on a laptop; the old Map-iterator version took seconds.
     expect(evicting).toBeLessThan(1_500);
@@ -681,14 +746,18 @@ describe('MemoryThrottlerStorage', () => {
     let n = 0;
     const expiring = new MemoryThrottlerStorage({ now: () => (n += 10) });
     const t = performance.now();
+
     for (let i = 0; i < 200_000; i++) expiring.increment(`k${i}`, 1_000);
+
     expect(performance.now() - t).toBeLessThan(1_500);
     expect(expiring.size).toBeLessThanOrEqual(101);
   });
 
   test('never holds more than maxKeys', () => {
     const store = new MemoryThrottlerStorage({ maxKeys: 10, now: clock().now });
+
     for (let i = 0; i < 1000; i++) store.increment(`k${i}`, 60_000);
+
     expect(store.size).toBe(10);
     // The newest survive; the oldest were evicted (their counts restart).
     expect(store.increment('k999', 60_000).totalHits).toBe(2);
@@ -728,11 +797,13 @@ describe('client IP', () => {
 
   test('ignores proxy headers unless trustProxy is set', () => {
     const ctx = ctxFor({ 'x-forwarded-for': '6.6.6.6', 'cf-connecting-ip': '7.7.7.7' });
+
     expect(clientIp(ctx)).toBe('10.0.0.9');
   });
 
   test('trustProxy: n takes the n-th X-Forwarded-For entry from the right', () => {
     const xff = { 'x-forwarded-for': 'spoofed, 1.2.3.4, 10.0.0.2' };
+
     expect(clientIp(ctxFor(xff), { trustProxy: 1 })).toBe('10.0.0.2');
     expect(clientIp(ctxFor(xff), { trustProxy: true })).toBe('10.0.0.2');
     expect(clientIp(ctxFor(xff), { trustProxy: 2 })).toBe('1.2.3.4');
@@ -750,6 +821,7 @@ describe('client IP', () => {
 
   test('forwarded values lose their port and must parse as an IP address', () => {
     const one = (v: string) => clientIp(ctxFor({ 'x-forwarded-for': v }), { trustProxy: 1 });
+
     expect(one('1.2.3.4:8080')).toBe('1.2.3.4');
     expect(one('[2001:db8::1]:443')).toBe('2001:db8::/64');
     expect(one('[2001:db8::1]')).toBe('2001:db8::/64');
@@ -759,6 +831,7 @@ describe('client IP', () => {
         ipv6Subnet: false,
       }),
     ).toBe('2001:db8::1');
+
     for (const bad of [
       '1.2.3',
       '1.2.3.256',
@@ -773,6 +846,7 @@ describe('client IP', () => {
     ]) {
       expect(one(bad)).toBe('10.0.0.9');
     }
+
     expect(
       clientIp(ctxFor({ 'cf-connecting-ip': 'garbage' }), {
         trustProxy: { header: 'cf-connecting-ip' },
@@ -782,6 +856,7 @@ describe('client IP', () => {
 
   test('trustProxy: { header } reads a single-value CDN header', () => {
     const opts = { trustProxy: { header: 'cf-connecting-ip' } };
+
     expect(clientIp(ctxFor({ 'cf-connecting-ip': ' 7.7.7.7 ' }), opts)).toBe('7.7.7.7');
     expect(clientIp(ctxFor({}), opts)).toBe('10.0.0.9');
   });
@@ -796,11 +871,13 @@ describe('RedisThrottlerStorage timeouts', () => {
     const stalled = { send: () => new Promise<never>(() => {}) } as unknown as RedisClient;
     const store = new RedisThrottlerStorage(stalled, { timeout: 50 });
     const start = performance.now();
+
     await expect(store.increment('k', 1000)).rejects.toThrow(/no reply from Redis within 50ms/);
     expect(performance.now() - start).toBeLessThan(500);
 
     const app = await makeApp({ throttlers: [{ limit: 5, ttl: 1000 }], storage: store });
     const logged: unknown[] = [];
+
     app.onUnhandledError = (e) => logged.push(e);
     expect((await app.handle('/a')).status).toBe(500);
     expect(logged.length).toBe(1);
@@ -808,9 +885,11 @@ describe('RedisThrottlerStorage timeouts', () => {
 
   test('an unreachable Redis also fails within the timeout', async () => {
     const down = new RedisClient('redis://127.0.0.1:1', { connectionTimeout: 60_000 });
+
     try {
       const store = new RedisThrottlerStorage(down, { timeout: 100 });
       const start = performance.now();
+
       await expect(store.increment('k', 1000)).rejects.toThrow();
       expect(performance.now() - start).toBeLessThan(1000);
     } finally {
@@ -822,6 +901,7 @@ describe('RedisThrottlerStorage timeouts', () => {
     const quick = {
       send: async () => [1, 1000],
     } as unknown as RedisClient;
+
     expect(await new RedisThrottlerStorage(quick, { timeout: 0 }).increment('k', 1000)).toEqual({
       totalHits: 1,
       timeToExpire: 1000,
@@ -831,6 +911,7 @@ describe('RedisThrottlerStorage timeouts', () => {
 });
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !REDIS_URL)
   throw new Error('TEST_REDIS_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -839,19 +920,24 @@ describe.skipIf(!REDIS_URL)('RedisThrottlerStorage against a real Redis', () => 
 
   test('counts atomically under concurrency and sets the expiry once', async () => {
     const client = new RedisClient(REDIS_URL);
+
     try {
       const store = new RedisThrottlerStorage(client, { prefix });
       const results = await Promise.all(
         Array.from({ length: 50 }, () => store.increment('burst', 10_000)),
       );
+
       expect(results.map((r) => r.totalHits).sort((a, b) => a - b)).toEqual(
         Array.from({ length: 50 }, (_, i) => i + 1),
       );
+
       for (const r of results) {
         expect(r.timeToExpire).toBeGreaterThan(9_000);
         expect(r.timeToExpire).toBeLessThanOrEqual(10_000);
       }
+
       const pttl = Number(await client.send('PTTL', [`${prefix}burst`]));
+
       expect(pttl).toBeGreaterThan(9_000);
     } finally {
       client.close();
@@ -860,8 +946,10 @@ describe.skipIf(!REDIS_URL)('RedisThrottlerStorage against a real Redis', () => 
 
   test('a window ends after its ttl', async () => {
     const client = new RedisClient(REDIS_URL);
+
     try {
       const store = new RedisThrottlerStorage(client, { prefix });
+
       expect((await store.increment('short', 50)).totalHits).toBe(1);
       expect((await store.increment('short', 50)).totalHits).toBe(2);
       await Bun.sleep(80);
@@ -873,8 +961,10 @@ describe.skipIf(!REDIS_URL)('RedisThrottlerStorage against a real Redis', () => 
 
   test('reloads the script after SCRIPT FLUSH (NOSCRIPT → EVAL)', async () => {
     const client = new RedisClient(REDIS_URL);
+
     try {
       const store = new RedisThrottlerStorage(client, { prefix });
+
       await store.increment('flush', 10_000);
       await client.send('SCRIPT', ['FLUSH']);
       expect((await store.increment('flush', 10_000)).totalHits).toBe(2);
@@ -902,16 +992,22 @@ describe.skipIf(!REDIS_URL)('RedisThrottlerStorage against a real Redis', () => 
       })
       class M {}
       const app = await Bunavel.create(M);
+
       app.useGlobalGuards(ThrottlerGuard);
+
       return app;
     };
+
     const [one, two] = [await boot(), await boot()];
+
     try {
       expect((await one.handle('/a', from('4.4.4.4'))).status).toBe(200);
       expect((await two.handle('/a', from('4.4.4.4'))).status).toBe(200);
       const third = await one.handle('/a', from('4.4.4.4'));
+
       expect(third.headers.get('ratelimit-remaining')).toBe('0');
       const fourth = await two.handle('/a', from('4.4.4.4'));
+
       expect(fourth.status).toBe(429);
       expect(Number(fourth.headers.get('retry-after'))).toBeGreaterThan(50);
     } finally {

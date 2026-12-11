@@ -39,6 +39,7 @@ interface Connection {
 /** Stop a connection's writer and timers. */
 function stop(conn: Connection | undefined): void {
   if (!conn) return;
+
   conn.writer.close();
   conn.watch.stop();
   clearTimeout(conn.stall);
@@ -74,6 +75,7 @@ export class TcpServerTransport implements ServerTransport {
     wire: WireOptions = {},
   ) {
     this.wire = resolveWire(wire, 'TCP');
+
     if (options.tls === true)
       throw new Error(
         'TCP microservice: `tls: true` gives the server no certificate; pass Bun TLS options ({ key, cert })',
@@ -109,54 +111,73 @@ export class TcpServerTransport implements ServerTransport {
       stop(socket.data);
       socket.terminate();
     };
+
     /** The send queue is backlogged: give the peer writeStallTimeout to catch up. */
     const watchStall = (socket: Socket<Connection | undefined>) => {
       const conn = socket.data;
+
       if (!conn || conn.stall || stallTimeout <= 0) return;
+
       const armedAt = Date.now();
+
       // Pushed back while the socket keeps taking bytes: only a peer that takes nothing at
       // all for writeStallTimeout is dropped, however slowly the others drain a big reply.
       const check = () => {
         conn.stall = undefined;
+
         if (conn.writer.isClosed) return;
+
         const quiet = Date.now() - Math.max(armedAt, conn.writer.lastSentAt);
+
         if (quiet < stallTimeout) return arm(stallTimeout - quiet);
+
         fail(
           socket,
           `the peer took none of the ${conn.writer.buffered} bytes queued for it for ${stallTimeout}ms (writeStallTimeout)`,
         );
       };
+
       const arm = (ms: number) => {
         conn.stall = setTimeout(check, ms);
         conn.stall.unref?.();
       };
+
       arm(stallTimeout);
     };
+
     /** Dispatch the frames buffered for a connection, until its writer is backlogged. */
     const pump = (socket: Socket<Connection | undefined>) => {
       const conn = socket.data;
+
       if (!conn || conn.writer.isClosed) return;
+
       let completed = false;
+
       try {
         conn.decoder.read((message) => {
           completed = true;
+
           try {
             dispatcher.dispatch(message, conn.context, conn.reply, undefined, undefined, conn);
           } catch (error) {
             // Contained to that packet, as in-process: the frames after it are still served.
             logger.error(`TCP: dispatching a message from ${socket.remoteAddress} failed`, error);
           }
+
           return !conn.writer.backlogged;
         });
       } catch (error) {
         if (!(error instanceof FrameError)) throw error;
+
         return fail(socket, error.message);
       }
+
       if (conn.writer.backlogged && !conn.paused) {
         conn.paused = true;
         socket.pause();
         watchStall(socket);
       }
+
       conn.watch.update(conn.decoder.hasBuffered, conn.paused, completed);
     };
 
@@ -170,16 +191,20 @@ export class TcpServerTransport implements ServerTransport {
         open: (socket) => {
           if (options.maxConnections !== undefined && sockets.size >= options.maxConnections) {
             const now = Date.now();
+
             if (now - this.lastRefuseWarning >= REFUSE_WARN_INTERVAL) {
               this.lastRefuseWarning = now;
               logger.warn(
                 `TCP: refusing connections past maxConnections (${options.maxConnections})`,
               );
             }
+
             socket.data = undefined;
             socket.terminate();
+
             return;
           }
+
           sockets.add(socket);
           const writer = new SocketWriter(socket, {
             maxSendBuffer: options.maxSendBuffer,
@@ -190,15 +215,20 @@ export class TcpServerTransport implements ServerTransport {
               ),
             onWritable: () => {
               const conn = socket.data;
+
               if (!conn) return;
+
               clearTimeout(conn.stall);
               conn.stall = undefined;
+
               if (!conn.paused) return;
+
               conn.paused = false;
               socket.resume();
               pump(socket);
             },
           });
+
           socket.data = {
             decoder: new ServerFraming(this.wire, maxLength, writer, (reason) => {
               logger.warn(`TCP: refused a connection from ${socket.remoteAddress}: ${reason}`);
@@ -219,23 +249,31 @@ export class TcpServerTransport implements ServerTransport {
             reply: (packet) => {
               // A stream's items (all but its last packet) are joined into fewer writes.
               const more = packet.isDisposed !== true;
+
               if (!socket.data!.decoder.write(packet, more)) throw new ReplyClosedError();
+
               if (!writer.backlogged) return;
+
               watchStall(socket);
+
               return writer.writable();
             },
           };
         },
         data: (socket, chunk) => {
           const conn = socket.data;
+
           if (!conn || conn.writer.isClosed) return;
+
           conn.decoder.push(chunk as Uint8Array);
+
           if (!conn.paused) pump(socket);
         },
         drain: (socket) => socket.data?.writer.drain(),
         close: (socket) => {
           sockets.delete(socket);
           stop(socket.data);
+
           // Its streamed replies stop, even one held waiting for the peer's credit.
           if (socket.data) dispatcher.release?.(socket.data);
         },
@@ -254,20 +292,25 @@ export class TcpServerTransport implements ServerTransport {
   /** Flush what's queued (a second at most), then close every connection. */
   async close(): Promise<void> {
     const sockets = [...this.sockets];
+
     // A peer that stopped reading can't hold shutdown.
     await withTimeout(
       Promise.all(sockets.map((s) => s.data?.writer.flushed().catch(() => {}))),
       CLOSE_FLUSH_TIMEOUT,
       undefined,
     );
+
     for (const socket of sockets) {
       const writer = socket.data?.writer;
       const unsent = writer !== undefined && writer.buffered > 0;
+
       stop(socket.data);
+
       // What's still queued would only hold the FIN behind it.
       if (unsent) socket.terminate();
       else socket.end();
     }
+
     this.listener?.stop(true);
     this.listener = undefined;
   }

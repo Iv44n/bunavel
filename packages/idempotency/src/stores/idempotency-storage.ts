@@ -18,8 +18,11 @@ export class IdempotencyStorage {
 
   private build(): IdempotencyStore {
     const s = this.options.store;
+
     if (s === undefined) return new MemoryIdempotencyStore();
+
     if (!isFactory(s)) return s;
+
     return s.create((token) => inject(token, { optional: true }) ?? undefined);
   }
 

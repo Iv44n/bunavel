@@ -46,6 +46,7 @@ class Handlers {
   async slow() {
     await Bun.sleep(60);
     log.push('handler done');
+
     return 'late';
   }
 
@@ -73,6 +74,7 @@ class Handlers {
 class HandlersModule {}
 
 const apps: MicroserviceApplication[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -87,11 +89,14 @@ async function start(drainTimeout?: number) {
   };
   const app = await Bunavel.createMicroservice(HandlersModule, { strategy, drainTimeout });
   const logs = captureLogs();
+
   app.logger = logs.logger;
   await app.listen();
+
   const dispatch = (packet: object) => {
     const replies: WritePacket[] = [];
     const settled: DispatchResult[] = [];
+
     dispatcher.dispatch(
       packet,
       () => ({}),
@@ -101,8 +106,10 @@ async function start(drainTimeout?: number) {
         settled.push(result);
       },
     );
+
     return { replies, settled };
   };
+
   return { app, logs, dispatch };
 }
 
@@ -110,6 +117,7 @@ test('reply and settle go at once; a drain waits for the abandoned handler', asy
   log.length = 0;
   const { app, logs, dispatch } = await start();
   const { replies, settled } = dispatch({ pattern: 'slow', id: '1', data: null });
+
   await until(() => replies.length > 0 && settled.length > 0);
   expect(replies[0]).toMatchObject({ err: { message: 'The call was aborted' } });
   expect(settled[0]).toMatchObject({ handled: true, internalError: true, rejected: false });
@@ -122,10 +130,13 @@ test('reply and settle go at once; a drain waits for the abandoned handler', asy
 test('a handler that ignores the abort is released after drainTimeout, with a warning', async () => {
   log.length = 0;
   const { app, logs, dispatch } = await start(40);
+
   apps.push(app);
   const { settled } = dispatch({ pattern: 'hung', id: '1', data: null });
+
   await until(() => settled.length > 0);
   const started = performance.now();
+
   await until(() => logs.warnings.length > 0);
   expect(performance.now() - started).toBeLessThan(200);
   expect(logs.warnings[0]).toContain('MESSAGE hung: work an abort left running is still going');
@@ -134,8 +145,10 @@ test('a handler that ignores the abort is released after drainTimeout, with a wa
 
 test('an aborted event is an internal error, logged as a warning', async () => {
   const { app, logs, dispatch } = await start();
+
   apps.push(app);
   const { settled } = dispatch({ pattern: 'slow-event', data: null });
+
   await until(() => settled.length > 0);
   expect(settled[0]).toMatchObject({ handled: true, internalError: true, rejected: false });
   expect(logs.warnings).toEqual([
@@ -146,8 +159,10 @@ test('an aborted event is an internal error, logged as a warning', async () => {
 
 test('an already-aborted next() signal answers as an abort, not a logged internal error', async () => {
   const { app, logs, dispatch } = await start();
+
   apps.push(app);
   const { replies } = dispatch({ pattern: 'aborted', id: '1', data: null });
+
   await until(() => replies.length > 0);
   expect(replies[0]).toMatchObject({ err: { message: 'The call was aborted' } });
   expect(logs.errors).toEqual([]);

@@ -31,6 +31,7 @@ function copy(path: string) {
 function setDrizzle(path: string) {
   const file = join(dir, path);
   const pkg = JSON.parse(readFileSync(file, 'utf8')) as { devDependencies: Record<string, string> };
+
   pkg.devDependencies['drizzle-orm'] = version;
   writeFileSync(file, JSON.stringify(pkg, null, 2));
 }
@@ -52,9 +53,12 @@ async function sh(
     killSignal: 'SIGKILL',
   });
   const code = await child.exited;
+
   if (child.signalCode)
     console.error(`${cmd.join(' ')}: killed by ${child.signalCode} (timeout ${timeout}ms)`);
+
   child = undefined;
+
   return code;
 }
 
@@ -71,6 +75,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
   });
 
 let code = 1;
+
 try {
   for (const p of [
     'package.json',
@@ -81,17 +86,21 @@ try {
     ...SUITES,
   ])
     copy(p);
+
   setDrizzle('package.json');
   setDrizzle('packages/drizzle/package.json');
   code = await sh(['bun', 'install'], 180_000);
+
   if (code === 0) {
     const installed = JSON.parse(
       readFileSync(join(dir, 'node_modules/drizzle-orm/package.json'), 'utf8'),
     ) as { version: string };
+
     console.log(`drizzle-orm ${installed.version} in ${dir}`);
     code = await sh(['bun', 'test', ...SUITES], 240_000, { EXPECT_DRIZZLE_V1: '1' });
   }
 } finally {
   cleanup();
 }
+
 process.exit(code);

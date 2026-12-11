@@ -16,6 +16,7 @@ export function routeVersions(
   versioning: VersioningOptions | undefined,
 ): Array<string | undefined> {
   const declared = getRouteVersion(controller, key) ?? getControllerVersion(controller);
+
   if (!versioning) {
     if (declared !== undefined) {
       throw new Error(
@@ -23,22 +24,29 @@ export function routeVersions(
           "call app.enableVersioning({ type: 'uri' }) (or 'header', 'media-type', 'custom') before listen(), init() or handle()",
       );
     }
+
     return [undefined];
   }
+
   const value = declared ?? versioning.defaultVersion;
+
   if (value === undefined) return [undefined];
+
   return [...new Set(versionList(value).map((v) => (v === VERSION_NEUTRAL ? undefined : v)))];
 }
 
 /** The versions requests naming none are served as (defaultVersion, without VERSION_NEUTRAL). */
 export function defaultRequestVersions(versioning: VersioningOptions): string[] {
   if (versioning.defaultVersion === undefined) return [];
+
   return versionList(versioning.defaultVersion).filter((v): v is string => v !== VERSION_NEUTRAL);
 }
 
 /** The URI segment of a version ('2' → 'v2'), or '' for an unversioned route. */
 export function uriSegment(versioning: VersioningOptions, version: string | undefined): string {
   if (versioning.type !== 'uri' || version === undefined) return '';
+
   const prefix = versioning.prefix === false ? '' : (versioning.prefix ?? DEFAULT_URI_PREFIX);
+
   return `${prefix}${version}`;
 }

@@ -77,11 +77,15 @@ export class StandaloneApplicationContext extends ApplicationContext {
   private endScopes(): Promise<void> | undefined {
     this.scopesEnded = true;
     const pending: Promise<void>[] = [];
+
     for (const scope of this.scopes) {
       const ended = scope.end();
+
       if (ended) pending.push(ended);
     }
+
     this.scopes.clear();
+
     return pending.length > 0 ? Promise.all(pending).then(() => {}) : undefined;
   }
 }

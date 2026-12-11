@@ -23,6 +23,7 @@ const exports = [THROTTLER_OPTIONS, ThrottlerStorage, ThrottlerGuard];
 export class ThrottlerModule {
   static forRoot(options: ThrottlerModuleOptions | ThrottlerOptions[]): DynamicModule {
     const resolved = resolveOptions(options);
+
     return {
       module: ThrottlerModule,
       global: true,
@@ -51,6 +52,7 @@ export class ThrottlerModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => Awaitable<ThrottlerModuleOptions | ThrottlerOptions[]>;
+
     return {
       module: ThrottlerModule,
       global: true,

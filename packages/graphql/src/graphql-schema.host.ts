@@ -46,26 +46,33 @@ export class GraphQLSchemaHost {
         'The GraphQL schema is built when the app initializes: call app.init(), listen() or handle() first',
       );
     }
+
     return this.built;
   }
 
   /** Whether WebSocket subscriptions are served (on by default when there is a Subscription type). */
   get subscriptionsEnabled(): boolean {
     const option = this.options.subscriptions;
+
     if (option === false) return false;
+
     return option !== undefined || this.schema.getSubscriptionType() != null;
   }
 
   async onApplicationBootstrap(): Promise<void> {
     if (this.built) return;
+
     checkGraphQLVersion();
     const container = this.moduleRef.container;
     const before = container.instantiated.length;
     const explored = this.explorer.explore();
+
     // Enhancers built for resolvers only (not for any route) missed the app's lifecycle
     // hooks, which already ran: give them theirs, as route enhancers get them.
     for (const enhancer of explored.enhancers) container.track(enhancer);
+
     const fresh = container.instantiated.slice(before);
+
     await runHook(fresh, 'onModuleInit');
     await runHook(fresh, 'onApplicationBootstrap');
     const options = this.options;
@@ -73,18 +80,27 @@ export class GraphQLSchemaHost {
     let schema = schemaFirst
       ? buildSchemaFirst(await loadTypeDefs(options), explored, options)
       : buildCodeFirstSchema(explored, options);
+
     if (options.sortSchema) schema = lexicographicSortSchema(schema);
+
     if (options.transformSchema) schema = options.transformSchema(schema);
+
     // Fail boot on an invalid schema, rather than every request later.
     assertValidSchema(schema);
     const rules: ValidationRule[] = [];
+
     if (options.maxDepth !== undefined) rules.push(depthLimit(options.maxDepth));
+
     if (options.maxComplexity !== undefined) rules.push(complexityLimit(options.maxComplexity));
+
     if (!(options.introspection ?? !production())) rules.push(NoSchemaIntrospectionCustomRule);
+
     rules.push(...(options.validationRules ?? []));
     this.built = new GraphQLEngine(schema, options, this.globals, explored.scoped, rules);
+
     if (options.autoSchemaFile && !schemaFirst) {
       const file = options.autoSchemaFile === true ? 'schema.gql' : options.autoSchemaFile;
+
       await writeIfChanged(file, printSchema(schema));
     }
   }
@@ -94,6 +110,7 @@ export class GraphQLSchemaHost {
 async function runHook(instances: unknown[], hook: string): Promise<void> {
   for (const instance of instances) {
     const fn = (instance as Record<string, unknown> | null)?.[hook];
+
     if (typeof fn === 'function') await fn.call(instance);
   }
 }
@@ -102,6 +119,8 @@ async function runHook(instances: unknown[], hook: string): Promise<void> {
 async function writeIfChanged(path: string, content: string): Promise<void> {
   const file = Bun.file(path);
   const text = `${content}\n`;
+
   if ((await file.exists()) && (await file.text()) === text) return;
+
   await Bun.write(path, text);
 }

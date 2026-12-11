@@ -9,6 +9,7 @@ import { type EnhancerDecorator, enhancer } from './enhancer.decorator';
  */
 export function UseGuards(...guards: Enhancer<CanActivate>[]): EnhancerDecorator;
 export function UseGuards(...guards: Enhancer<AnyGuard>[]): EnhancerDecorator;
+
 export function UseGuards(...guards: Enhancer<AnyGuard>[]): EnhancerDecorator {
   return enhancer('guard', guards);
 }

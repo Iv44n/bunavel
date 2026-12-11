@@ -104,6 +104,7 @@ class UsersController {
   @Post('/')
   async create(ctx: Ctx<'/'>) {
     ctx.status(201);
+
     return { created: await ctx.readBody(), q: ctx.query.tag ?? null };
   }
 }
@@ -120,9 +121,11 @@ const authed = { authorization: 'secret' };
 describe('Test.createTestingModule', () => {
   test('compiles a module class; the result is the app (get, handle)', async () => {
     const app = await Test.createTestingModule(AppModule).compile();
+
     expect(app).toBeInstanceOf(TestingModule);
     expect(app.get(Users).find('1')).toEqual({ id: '1', source: 'db', at: 'real-time' });
     const res = await app.handle(new Request('http://localhost/users/1', { headers: authed }));
+
     expect(await res.json()).toEqual({
       stamped: 'real',
       data: { id: '1', source: 'db', at: 'real-time' },
@@ -136,6 +139,7 @@ describe('Test.createTestingModule', () => {
       imports: [InfraModule],
       providers: [Users, Clock],
     }).compile();
+
     expect(app.get(Users).find('2').source).toBe('db');
     await app.close();
   });
@@ -151,6 +155,7 @@ describe('overrideProvider', () => {
       .overrideProvider(Repo)
       .useValue({ find: (id: string) => ({ id, source: 'fake' }) })
       .compile();
+
     expect(app.get(Users).find('3')).toEqual({ id: '3', source: 'fake', at: 'real-time' });
     expect(app.get(Repo).find('x').source).toBe('fake');
   });
@@ -165,6 +170,7 @@ describe('overrideProvider', () => {
       .overrideProvider(Clock)
       .useClass(FrozenClock)
       .compile();
+
     expect(app.get(Clock)).toBeInstanceOf(FrozenClock);
     expect(app.get(Users).find('4').at).toBe('frozen');
   });
@@ -177,6 +183,7 @@ describe('overrideProvider', () => {
         factory: async (clock, repo) => `${clock.now()}/${repo.find('z').source}`,
       })
       .compile();
+
     expect(app.get(GREETING)).toBe('real-time/db');
   });
 
@@ -185,6 +192,7 @@ describe('overrideProvider', () => {
       .overrideProvider(GREETING)
       .useFactory(() => 'from factory')
       .compile();
+
     expect(app.get(GREETING)).toBe('from factory');
   });
 
@@ -193,6 +201,7 @@ describe('overrideProvider', () => {
       .overrideProvider(AuthGuard)
       .useFactory(() => ({ canActivate: () => true }))
       .compile();
+
     await expect(app.init()).rejects.toThrow('Use useValue() or useClass()');
   });
 });
@@ -203,14 +212,17 @@ describe('overrideGuard / overrideInterceptor / overrideFilter', () => {
       .overrideGuard(AuthGuard)
       .useValue({ canActivate: () => true })
       .compile();
+
     await request(app).get('/users/5').expect(200);
   });
 
   test('overrideGuard replaces a global guard class and a guard registered as a provider', async () => {
     let checks = 0;
+
     class AllowAll implements CanActivate {
       canActivate() {
         checks++;
+
         return true;
       }
     }
@@ -227,6 +239,7 @@ describe('overrideGuard / overrideInterceptor / overrideFilter', () => {
       .overrideGuard(AuthGuard)
       .useClass(AllowAll)
       .compile();
+
     app.useGlobalGuards(AuthGuard);
     await request(app).get('/open').expect(200, 'ok');
     expect(checks).toBe(1);
@@ -248,6 +261,7 @@ describe('overrideGuard / overrideInterceptor / overrideFilter', () => {
     const body = await request(app).get('/users/6').set(authed).expect(200).json<{
       stamped: string;
     }>();
+
     expect(body.stamped).toBe('fake');
     await request(app).get('/users/boom/now').set(authed).expect(409, { filter: 'fake' });
   });
@@ -266,11 +280,13 @@ describe('overrideModule', () => {
       .overrideModule(DataModule)
       .useModule(MemoryDataModule)
       .compile();
+
     expect(app.get(Users).find('7').source).toBe('memory');
   });
 
   test('a dynamic module is matched by reference', async () => {
     const LABEL = new InjectionToken<string>('LABEL');
+
     @Module({})
     class LabelModule {
       static forRoot(label: string): DynamicModule {
@@ -282,6 +298,7 @@ describe('overrideModule', () => {
       }
     }
     const registered = LabelModule.forRoot('prod');
+
     @Module({ imports: [registered], exports: [LabelModule] })
     class Feature {}
     @Module({ imports: [Feature] })
@@ -291,6 +308,7 @@ describe('overrideModule', () => {
       .overrideModule(registered)
       .useModule(LabelModule.forRoot('test'))
       .compile();
+
     expect(swapped.get(LABEL)).toBe('test');
 
     // A new forRoot() object is a different module: compile() says so instead of ignoring it.
@@ -317,6 +335,7 @@ describe('overrideModule', () => {
       .overrideModule(registered)
       .useModule(OtherLabelModule)
       .compile();
+
     expect(other.get(LABEL)).toBe('other');
   });
 });
@@ -328,6 +347,7 @@ describe('useMocker', () => {
     }
   }
   const API_KEY = new InjectionToken<string>('API_KEY');
+
   class Signup {
     readonly mailer = inject(Mailer);
     readonly key = inject(API_KEY);
@@ -342,11 +362,14 @@ describe('useMocker', () => {
     const app = await Test.createTestingModule({ providers: [Signup] })
       .useMocker((token) => {
         asked.push(token);
+
         if (token === Mailer) return { send: (to: string) => `mocked ${to}` };
+
         if (token === API_KEY) return 'k_test';
       })
       .compile();
     const signup = app.get(Signup);
+
     expect(signup.run()).toBe('mocked ada@example.com');
     expect(signup.key).toBe('k_test');
     expect(signup.optional).toBeUndefined(); // optional injections are not mocked
@@ -361,17 +384,20 @@ describe('useMocker', () => {
     })
       .useMocker((token) => (token === API_KEY ? 'mock' : undefined))
       .compile();
+
     expect(app.get(OUT)).toBe('key=mock');
 
     const failing = Test.createTestingModule({ providers: [Signup] })
       .useMocker(() => undefined)
       .compile();
+
     await expect(failing).rejects.toThrow('Cannot resolve Mailer');
   });
 });
 
 describe('resolve() for scoped providers', () => {
   let destroyed = 0;
+
   @Injectable({ scope: Scope.REQUEST })
   class RequestInfo {
     readonly id = Math.random();
@@ -394,6 +420,7 @@ describe('resolve() for scoped providers', () => {
     const app = await Test.createTestingModule(M).compile();
     const a = app.resolve(RequestInfo);
     const b = app.resolve(RequestInfo);
+
     expect(a).not.toBe(b);
     expect(app.resolve(Temp)).not.toBe(app.resolve(Temp));
 
@@ -401,6 +428,7 @@ describe('resolve() for scoped providers', () => {
       req: new Request('http://x', { headers: { 'x-tenant': 't1' } }),
     });
     const shared = app.resolve(UsesInfo, scope);
+
     expect(app.resolve(RequestInfo, scope)).toBe(shared.info);
     expect(shared.info.tenant).toBe('t1');
     await scope.end();
@@ -419,6 +447,7 @@ describe('resolve() for scoped providers', () => {
       .overrideProvider(RequestInfo)
       .useClass(FakeInfo as unknown as typeof RequestInfo)
       .compile();
+
     expect(app.resolve(UsesInfo).info).toBeInstanceOf(FakeInfo);
     expect(() => app.get(UsesInfo)).toThrow('request-scoped');
   });
@@ -440,6 +469,7 @@ describe('request()', () => {
       .expect(201, { created: { name: 'Ada' }, q: 'new' })
       .expect('content-type', /json/)
       .expect((r) => expect(r.ok).toBe(true));
+
     expect(res.body).toEqual({ created: { name: 'Ada' }, q: 'new' });
     expect(res.text).toBe(JSON.stringify(res.body));
 
@@ -456,6 +486,7 @@ describe('request()', () => {
         () => undefined,
         (e: unknown) => e as Error,
       );
+
     expect(error?.message).toContain('GET /users/1?x=1: expected status 200, got 403');
     expect(error?.stack).toContain('testing.test.ts');
 
@@ -467,11 +498,13 @@ describe('request()', () => {
         () => undefined,
         (e: unknown) => (e as Error).message,
       );
+
     expect(header).toContain('expected header x-missing "v", got null');
   });
 
   test('works with an app from Bunavel.create() too', async () => {
     const app = await Bunavel.create(AppModule);
+
     await request(app).get('/users/1').expect(403);
   });
 });
@@ -479,6 +512,7 @@ describe('request()', () => {
 describe('lifecycle and isolation', () => {
   test('hooks run as in a real app: compile → onModuleInit, init → bootstrap, close → shutdown', async () => {
     const log: string[] = [];
+
     class Resource {
       onModuleInit() {
         log.push('init');
@@ -499,6 +533,7 @@ describe('lifecycle and isolation', () => {
     @Module({ providers: [Resource] })
     class M {}
     const app = await Test.createTestingModule(M).compile();
+
     expect(log).toEqual(['init']);
     await app.init();
     expect(log).toEqual(['init', 'bootstrap']);
@@ -508,15 +543,18 @@ describe('lifecycle and isolation', () => {
 
   test('await using closes the module at the end of the block', async () => {
     let closed = false;
+
     class Res {
       onApplicationShutdown() {
         closed = true;
       }
     }
+
     {
       await using app = await Test.createTestingModule({ providers: [Res] }).compile();
       expect(app.get(Res)).toBeInstanceOf(Res);
     }
+
     expect(closed).toBe(true);
   });
 
@@ -528,6 +566,7 @@ describe('lifecycle and isolation', () => {
       .useValue({ find: (id: string) => ({ id, source: 'fake' }) })
       .compile();
     const again = await Test.createTestingModule(AppModule).compile();
+
     expect(real.get(Users).find('1').source).toBe('db');
     expect(fake.get(Users).find('1').source).toBe('fake');
     expect(again.get(Users)).not.toBe(real.get(Users));
@@ -541,6 +580,7 @@ describe('lifecycle and isolation', () => {
       .overrideProvider(Repo)
       .useValue({ find: (id: string) => ({ id, source: 'fake' }) })
       .compile();
+
     expect(helper(app, Users).find('1').source).toBe('fake');
   });
 
@@ -553,6 +593,7 @@ describe('lifecycle and isolation', () => {
       }
     }
     const app = await Test.createTestingModule({ controllers: [E] }).compile();
+
     await request(app).get('/e').expect(422);
   });
 });
@@ -560,6 +601,7 @@ describe('lifecycle and isolation', () => {
 describe('typing', () => {
   test('override values and classes are checked against the token', () => {
     const builder = Test.createTestingModule(AppModule);
+
     builder.overrideProvider(GREETING).useValue('ok');
     // @ts-expect-error a number is not a string
     builder.overrideProvider(GREETING).useValue(1);
@@ -596,6 +638,7 @@ describe('review fixes', () => {
   test('an override of one dynamic module leaves sibling registrations of its class exportable', async () => {
     const ROOT_OPT = new InjectionToken<string>('ROOT_OPT');
     const FEATURE = new InjectionToken<string>('FEATURE');
+
     @Module({})
     class Cfg {
       static forRoot(): DynamicModule {
@@ -616,6 +659,7 @@ describe('review fixes', () => {
     @Module({ providers: [{ provide: ROOT_OPT, useValue: 'fake' }], exports: [ROOT_OPT] })
     class FakeCfg {}
     const root = Cfg.forRoot();
+
     @Module({ imports: [Cfg.forFeature()], exports: [Cfg] })
     class Feature {}
     @Module({ imports: [root, Feature], exports: [Cfg] })
@@ -624,12 +668,14 @@ describe('review fixes', () => {
       .overrideModule(root)
       .useModule(FakeCfg)
       .compile();
+
     expect(app.get(ROOT_OPT)).toBe('fake');
     expect(app.get(FEATURE)).toBe('feature');
 
     // Two instances of one class in two modules, only one swapped.
     const A = new InjectionToken<string>('A');
     const B = new InjectionToken<string>('B');
+
     @Module({})
     class Feat {
       static of(t: InjectionToken<string>, v: string): DynamicModule {
@@ -639,6 +685,7 @@ describe('review fixes', () => {
     @Module({ providers: [{ provide: A, useValue: 'fakeA' }], exports: [A] })
     class FakeA {}
     const fa = Feat.of(A, 'a');
+
     @Module({ imports: [fa], exports: [Feat] })
     class X {}
     @Module({ imports: [Feat.of(B, 'b')], exports: [Feat] })
@@ -646,12 +693,14 @@ describe('review fixes', () => {
     @Module({ imports: [X, Y] })
     class R {}
     const two = await Test.createTestingModule(R).overrideModule(fa).useModule(FakeA).compile();
+
     expect([two.get(A), two.get(B)]).toEqual(['fakeA', 'b']);
   });
 
   test('a sent request refuses expect(), set(), send() and query()', async () => {
     const app = await Test.createTestingModule(AppModule).compile();
     const r = request(app).get('/users/1').expect(403);
+
     await r;
     expect(() => r.expect(500)).toThrow('.expect() was called after the request was sent');
     expect(() => r.set('a', 'b')).toThrow('.set() was called after');
@@ -661,12 +710,14 @@ describe('review fixes', () => {
 
   test('optional injections never see mocks, and enhancer classes are never mocked', async () => {
     const T = new InjectionToken<string>('T');
+
     class First {
       readonly v = inject(T);
     }
     class Second {
       readonly v = inject(T, { optional: true });
     }
+
     for (const providers of [
       [First, Second],
       [Second, First],
@@ -674,11 +725,13 @@ describe('review fixes', () => {
       const app = await Test.createTestingModule({ providers })
         .useMocker(() => 'MOCK')
         .compile();
+
       expect(app.get(First).v).toBe('MOCK');
       expect(app.get(Second).v).toBeUndefined();
     }
 
     let built = 0;
+
     class Gate implements CanActivate {
       constructor() {
         built++;
@@ -698,6 +751,7 @@ describe('review fixes', () => {
     const app = await Test.createTestingModule({ controllers: [G] })
       .useMocker(() => ({ canActivate: () => false }))
       .compile();
+
     expect(app.get(Gate)).toEqual({ canActivate: expect.any(Function) }); // a missing token: mocked
     await request(app).get('/g').expect(200, 'ok'); // the guard itself is still built for real
     expect(built).toBe(1);
@@ -710,7 +764,9 @@ describe('review fixes', () => {
     const app = await Test.createTestingModule({ providers: [Clock, PerRequest] })
       .useMocker((t) => (t === MISSING ? 'mocked' : undefined))
       .compile();
+
     for (let i = 0; i < 100; i++) app.resolve(Clock);
+
     expect(app.resolve(MISSING)).toBe('mocked');
     expect(app['scopes'].length).toBe(0);
     app.resolve(PerRequest);
@@ -729,6 +785,7 @@ describe('review fixes', () => {
         (e: unknown) => e as Error,
       );
     const frame = error?.stack?.split('\n').find((l) => l.trim().startsWith('at '));
+
     expect(frame).toContain('testing.test.ts');
   });
 
@@ -747,11 +804,13 @@ describe('review fixes', () => {
       cookies(ctx: Ctx<'/cookies'>) {
         ctx.cookies.set('a', '1');
         ctx.cookies.set('session', 'xyz');
+
         return 'ok';
       }
     }
     const app = await Test.createTestingModule({ controllers: [Edge] }).compile();
     const noBody: unknown = undefined;
+
     await request(app).post('/edge/echo').expect(200, noBody); // no body assertion
     await request(app).post('/edge/echo').send(undefined).expect(200, { type: null });
     await expect(request(app).get('/edge/empty').expect(204).json()).rejects.toThrow(
@@ -768,11 +827,13 @@ describe('review fixes', () => {
         () => '',
         (e: unknown) => (e as Error).message,
       );
+
     expect(miss).toContain('expected a set-cookie /^nope=/');
   });
 
   test('overrides that match nothing: tokens fail compile(), unused classes warn at close()', async () => {
     const NOWHERE = new InjectionToken<string>('NOWHERE');
+
     await expect(
       Test.createTestingModule(AppModule).overrideProvider(NOWHERE).useValue('x').compile(),
     ).rejects.toThrow('overrideProvider(InjectionToken(NOWHERE)) matched no provider');
@@ -781,6 +842,7 @@ describe('review fixes', () => {
     const warn = spyOn(console, 'warn').mockImplementation((msg: string) => {
       warnings.push(msg);
     });
+
     try {
       class Unused {}
       const app = await Test.createTestingModule(AppModule)
@@ -789,6 +851,7 @@ describe('review fixes', () => {
         .overrideGuard(AuthGuard) // used only through @UseGuards(): counts once routes compile
         .useValue({ canActivate: () => true })
         .compile();
+
       await request(app).get('/users/1').expect(200);
       expect(warnings).toEqual([]);
       await app.close();
@@ -822,11 +885,13 @@ describe('review fixes', () => {
       }
     }
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
+
     try {
       const app = await Test.createTestingModule({ providers: [Factory], controllers: [C] })
         .overrideProvider(Lazy)
         .useClass(FakeLazy)
         .compile();
+
       await request(app).get('/lazy').expect(200, 'fake');
       await app.close();
       expect(warn).not.toHaveBeenCalled();
@@ -837,17 +902,20 @@ describe('review fixes', () => {
 
   test('a promise-keyed module override also applies where the same promise is exported', async () => {
     const K = new InjectionToken<string>('K');
+
     @Module({ providers: [{ provide: K, useValue: 'real' }], exports: [K] })
     class Cfg {}
     @Module({ providers: [{ provide: K, useValue: 'fake' }], exports: [K] })
     class FakeCfg {}
     const p = Promise.resolve<DynamicModule>({ module: Cfg });
+
     @Module({ imports: [p], exports: [p] })
     class Middle {}
     @Module({ imports: [Middle] })
     class Root {}
     expect((await Bunavel.create(Root)).get(K)).toBe('real');
     const app = await Test.createTestingModule(Root).overrideModule(p).useModule(FakeCfg).compile();
+
     expect(app.get(K)).toBe('fake');
   });
 });

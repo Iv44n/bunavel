@@ -5,10 +5,12 @@
  */
 export function parseSetCookie(line: string): Bun.Cookie {
   const cookie = Bun.Cookie.parse(line);
+
   try {
     cookie.value = decodeURIComponent(cookie.value);
   } catch {
     // Not valid percent-encoding: keep it as-is.
   }
+
   return cookie;
 }

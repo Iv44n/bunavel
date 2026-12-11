@@ -59,6 +59,7 @@ export const trace = {
     options: { kind?: SpanKind; attributes?: Attributes } = {},
   ): Span | undefined {
     const tracer = telemetryOf(currentInstrumentation())?.tracer;
+
     return tracer?.startSpan(
       name,
       options.kind ?? SpanKind.INTERNAL,
@@ -74,6 +75,7 @@ export const trace = {
       carrier instanceof Headers
         ? (k: string, v: string) => carrier.set(k, v)
         : (k: string, v: string) => void (carrier[k] = v);
+
     currentInstrumentation()?.inject(set);
   },
 

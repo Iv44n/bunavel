@@ -15,6 +15,7 @@ function shouldRetry(
   parent: AbortSignal | undefined,
 ): boolean {
   if (parent?.aborted || currentCall()?.aborted || isRejection(error)) return false;
+
   return retry.retryIf ? retry.retryIf(error, attempt) : !isClientError(error);
 }
 
@@ -33,9 +34,12 @@ export async function runStages<T>(
   canRetry?: () => boolean,
 ): Promise<T> {
   const retry = s.retry;
+
   if (!retry || retry.attempts === 1) return attemptOnce(s, hooks, fn, 1, parent, source);
+
   for (let attempt = 1; ; attempt++) {
     let result: T;
+
     try {
       result = await attemptOnce(s, hooks, fn, attempt, parent, source);
     } catch (error) {
@@ -45,9 +49,11 @@ export async function runStages<T>(
         (canRetry !== undefined && !canRetry())
       )
         throw error;
+
       await backoff(s, hooks, retry, attempt, error, parent, source);
       continue;
     }
+
     if (
       retry.retryOnResult !== undefined &&
       attempt < retry.attempts &&
@@ -58,6 +64,7 @@ export async function runStages<T>(
       await backoff(s, hooks, retry, attempt, undefined, parent, source);
       continue;
     }
+
     return result;
   }
 }
@@ -72,7 +79,9 @@ function backoff(
   source: string | undefined,
 ): Promise<void> {
   const delayMs = retry.delay(attempt, error);
+
   hooks.emit({ type: 'retry', policy: s.label, source, attempt, delayMs, error });
+
   // The wait ends when the caller's signal or the call it runs in aborts.
   return sleep(delayMs, parent, currentCall());
 }

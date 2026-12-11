@@ -20,15 +20,23 @@ export class LogObserver implements CallObserver {
 
   start(call: ObservedCall): void {
     const rid = this.requestId;
+
     if (!rid || call.kind === 'client' || call.kind === 'producer') return;
+
     const entry = call.kind === 'server' || call.kind === 'consumer';
+
     if (!entry && call.parent !== undefined) return;
+
     let id: string | undefined;
+
     if (entry && (rid.trustIncoming ?? call.op !== 'http')) {
       const incoming = call.carrier?.get(rid.header);
+
       if (incoming && rid.validate(incoming)) id = incoming;
     }
+
     call.requestId = id ?? call.requestId ?? rid.generate(epochMs(call.startNs));
+
     if (rid.echo && call.op === 'http')
       (call.responseHeaders ??= []).push([rid.header, call.requestId]);
   }

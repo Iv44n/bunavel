@@ -2,6 +2,7 @@ import type { Scenario } from './harness';
 
 /** The original scenarios: routing, validation, guards, policies, filters, middleware, static files, limits, scopes. */
 const auth = { authorization: 'Bearer t1' };
+
 export const coreScenarios: Scenario[] = [
   { name: 'GET /health (text)', method: 'GET', path: '/health', expect: 200 },
   { name: 'GET /users/:id (json)', method: 'GET', path: '/users/42', expect: 200 },

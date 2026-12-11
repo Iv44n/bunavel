@@ -42,6 +42,7 @@ const NAMES = ['key.pem', 'cert.pem', 'other-key.pem', 'other-cert.pem'] as cons
 const files = made
   ? Object.fromEntries(NAMES.map((name) => [name, readFileSync(join(dir, name), 'utf8')]))
   : undefined;
+
 rmSync(dir, { recursive: true, force: true });
 
 export const haveCerts = files !== undefined;

@@ -56,11 +56,7 @@ export interface SqlResultSet {
 }
 
 export type IsolationLevel =
-  | 'READ UNCOMMITTED'
-  | 'READ COMMITTED'
-  | 'REPEATABLE READ'
-  | 'SNAPSHOT'
-  | 'SERIALIZABLE';
+  'READ UNCOMMITTED' | 'READ COMMITTED' | 'REPEATABLE READ' | 'SNAPSHOT' | 'SERIALIZABLE';
 
 /** What Prisma reads from a failed query: `{ kind, ... }`, Prisma's `MappedError`. */
 export type MappedError = { kind: string } & Record<string, unknown>;

@@ -7,8 +7,11 @@ const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,47}$/;
 /** The dialect of a Bun SQL client, from the adapter its URL or options chose. */
 export function dialectOf(sql: SQL, where: string): SqlDialectName {
   const adapter = (sql as { options?: { adapter?: string } }).options?.adapter ?? 'postgres';
+
   if (adapter === 'mariadb' || adapter === 'mysql') return 'mysql';
+
   if (adapter === 'postgres' || adapter === 'sqlite') return adapter;
+
   throw new TypeError(`${where}: unsupported Bun.sql adapter "${adapter}"`);
 }
 
@@ -16,15 +19,18 @@ export function dialectOf(sql: SQL, where: string): SqlDialectName {
 export function checkTable(dialect: SqlDialectName, table: string, where: string): string[] {
   const parts = typeof table === 'string' ? table.split('.') : [];
   const max = dialect === 'postgres' ? 2 : 1;
+
   if (parts.length < 1 || parts.length > max || !parts.every((p) => IDENT.test(p)))
     throw new TypeError(
       `${where}: table must be ${max === 2 ? '"name" or "schema.name"' : '"name"'} (letters, digits, _), got ${String(table)}`,
     );
+
   return parts;
 }
 
 export const quote = (dialect: SqlDialectName, parts: string[]): string => {
   const q = dialect === 'mysql' ? '`' : '"';
+
   return parts.map((p) => `${q}${p}${q}`).join('.');
 };
 
@@ -39,6 +45,7 @@ export function idempotencyDdl(dialect: SqlDialectName, table: string): string[]
   const bytes = dialect === 'postgres' ? 'bytea' : mysql ? 'longblob' : 'blob';
   const key = mysql ? 'varchar(64) collate utf8mb4_bin' : 'varchar(64)';
   const tail = mysql ? ' engine=InnoDB default charset=utf8mb4' : '';
+
   return [
     `create table if not exists ${t} (
   idem_key ${key} not null primary key,
@@ -68,6 +75,7 @@ export function idempotencySchemaSql(
     throw new TypeError(
       `idempotencySchemaSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
     );
+
   return idempotencyDdl(dialect, options.table ?? 'idempotency_keys')
     .map((s) => `${s};`)
     .join('\n');

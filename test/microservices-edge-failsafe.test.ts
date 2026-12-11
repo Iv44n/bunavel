@@ -68,6 +68,7 @@ describe.each(CORE_TRANSPORTS)('%s', (transport) => {
       },
     });
     const c = client(2000);
+
     expect(await outcome(() => c.send(p('bigint'), null))).toEqual(INTERNAL);
     expect(await c.send(p('echo'), 'next')).toBe('next');
   });
@@ -77,9 +78,11 @@ describe.each(TRANSPORTS)('%s', (transport) => {
   test('an error whose every inspection throws is an Internal server error; close() doesn’t wait', async () => {
     const { app, client } = await startOver(transport, FragileModule, { drainTimeout: 60_000 });
     const c = client(2000);
+
     expect(await outcome(() => c.send(p('proxy'), null))).toEqual(INTERNAL);
     expect(await c.send(p('echo'), 'next')).toBe('next');
     const started = Date.now();
+
     await app.close();
     expect(Date.now() - started).toBeLessThan(5000);
   });
@@ -90,6 +93,7 @@ const ALL: TransportName[] = ['TCP', 'IN_PROCESS', 'REDIS', 'NATS', 'RMQ'];
 /** Options of a client of `name` whose server or broker isn't there. */
 function unreachable(name: TransportName) {
   const port = freePort();
+
   switch (name) {
     case 'REDIS':
       return { transport: Transport.REDIS, options: { url: `redis://127.0.0.1:${port}` } };
@@ -113,11 +117,13 @@ describe('client input checked before connecting', () => {
         createClient({ ...unreachable(name), timeout: 500 } as Parameters<typeof createClient>[0]),
       );
       const cycle: Record<string, unknown> = {};
+
       cycle.self = cycle;
       const kinds = await Promise.all([
         outcome(() => c.send(p('echo'), 1n)),
         outcome(() => c.emit(p('echo'), cycle)),
       ]);
+
       for (const k of kinds) expect(k).toMatchObject({ error: 'TypeError' });
     },
   );
@@ -129,6 +135,7 @@ describe('client input checked before connecting', () => {
     const c = track(
       createClient({ ...options, timeout: 2000 } as Parameters<typeof createClient>[0]),
     );
+
     expect(await outcome(() => c.send(p('echo'), 1))).toMatchObject({
       error: 'RpcConnectionError',
     });

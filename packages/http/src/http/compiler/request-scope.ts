@@ -18,16 +18,19 @@ export function withScope(
 ): Response | Promise<Response> {
   const scope = (ctx._scope = new RequestScope(ctx));
   let out: Response | Promise<Response>;
+
   try {
     out = run(ctx);
   } catch (error) {
     finish(ctx, scope, undefined, held);
     throw error;
   }
+
   if (out instanceof Promise) {
     return out.then(
       (res) => {
         finish(ctx, scope, res, held);
+
         return res;
       },
       (error: unknown) => {
@@ -36,7 +39,9 @@ export function withScope(
       },
     );
   }
+
   finish(ctx, scope, out, held);
+
   return out;
 }
 
@@ -47,6 +52,7 @@ function finish(
   held: HeldScopes,
 ): void {
   if (!ctx._call) return endScope(scope, res);
+
   held.endWhenSettled(ctx, () => endScope(scope, res));
 }
 
@@ -66,18 +72,22 @@ export function scopedStream(value: unknown, ctx: Context): { source: SseSource;
   const isSync =
     typeof source !== 'string' &&
     typeof (source as Partial<Iterable<unknown>>)?.[Symbol.iterator] === 'function';
+
   // HEAD, invalid sources and a client that already left (Bun won't read the body, and the
   // abort event has fired) end the scope as usual, in withScope.
   if (!scope || ctx.req.method === 'HEAD' || (!isAsync && !isSync) || ctx.req.signal.aborted) {
     return { source, owns: false };
   }
+
   let ended = false;
+
   const end = () => {
     if (!ended) {
       ended = true;
       void scope.end();
     }
   };
+
   // A response dropped before Bun reads it never starts the source: the client's abort ends it.
   ctx.req.signal.addEventListener('abort', end, { once: true });
   const wrapped: SseSource = {
@@ -85,11 +95,14 @@ export function scopedStream(value: unknown, ctx: Context): { source: SseSource;
       const it: AsyncIterator<unknown> | Iterator<unknown> = isAsync
         ? (source as AsyncIterable<unknown>)[Symbol.asyncIterator]()
         : (source as Iterable<unknown>)[Symbol.iterator]();
+
       return {
         async next() {
           try {
             const result = await it.next();
+
             if (result.done) end();
+
             return result;
           } catch (error) {
             end();
@@ -106,6 +119,7 @@ export function scopedStream(value: unknown, ctx: Context): { source: SseSource;
       };
     },
   };
+
   return { source: wrapped, owns: true };
 }
 
@@ -116,10 +130,13 @@ export function scopedStream(value: unknown, ctx: Context): { source: SseSource;
  */
 function endScope(scope: RequestScope, res: Response | undefined): void {
   if (scope.detached) return;
+
   const owner = streaming.get(scope);
+
   // The SSE Response itself, or middleware's re-wrap of the same stream (new Response(res.body)).
   if (res !== undefined && owner !== undefined && (owner === res || owner.body === res.body))
     return;
+
   // end() never rejects: hook errors are logged.
   void scope.end();
 }

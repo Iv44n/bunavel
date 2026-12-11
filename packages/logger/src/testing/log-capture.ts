@@ -7,7 +7,9 @@ type Match = string | RegExp | ((record: LogRecord) => boolean);
 
 function matcher(match: Match): (r: LogRecord) => boolean {
   if (typeof match === 'function') return match;
+
   if (typeof match === 'string') return (r) => r.msg.includes(match);
+
   return (r) => match.test(r.msg);
 }
 
@@ -24,6 +26,7 @@ export class LogCapture {
 
   constructor(private readonly logger: Logger) {
     const tap = (rec: LogRecord) => void this.records.push(rec);
+
     logger.core.taps.add(tap);
     this.untap = () => logger.core.taps.delete(tap);
   }
@@ -76,6 +79,7 @@ export function createTestLogger(options: LoggerModuleOptions = {}): {
     ...options,
     destination: options.destination ?? { write: () => {} },
   });
+
   return { logger, logs: captureLogs(logger) };
 }
 

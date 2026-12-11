@@ -58,11 +58,15 @@ export type AddressVerdict =
 /** The IPv4 address an IPv6 address carries (mapped, compatible, NAT64, 6to4), if any. */
 function embeddedV4(ip: IpBytes): IpBytes | undefined {
   if (ip.length !== 16) return undefined;
+
   // IPv4-compatible (::a.b.c.d, deprecated) only when a.b.c.d isn't 0.x.x.x, so :: and ::1
   // stay themselves.
   if (inCidr(ip, MAPPED) || (inCidr(ip, COMPAT) && ip[12] !== 0)) return ip.slice(12);
+
   if (NAT64.some((c) => inCidr(ip, c))) return ip.slice(12);
+
   if (inCidr(ip, SIX_TO_FOUR)) return ip.slice(2, 6);
+
   return undefined;
 }
 
@@ -80,20 +84,28 @@ export class AddressPolicy {
 
   check(address: string): AddressVerdict {
     const ip = parseIp(address);
+
     if (!ip) return { allowed: false, reason: 'not-an-ip' };
+
     return this.checkBytes(ip);
   }
 
   private checkBytes(ip: IpBytes): AddressVerdict {
     const v4 = embeddedV4(ip);
+
     if (v4) return this.checkBytes(v4);
+
     if (ALWAYS.some((c) => inCidr(ip, c)))
       return { allowed: false, reason: 'metadata-or-reserved' };
+
     const nonPublic =
       NON_PUBLIC.some((c) => inCidr(ip, c)) || (ip.length === 16 && !inCidr(ip, GLOBAL_V6));
+
     if (!nonPublic) return { allowed: true };
+
     if (this.options.allowPrivateNetworks || this.allowed.some((c) => inCidr(ip, c)))
       return { allowed: true };
+
     return { allowed: false, reason: 'private-network' };
   }
 }

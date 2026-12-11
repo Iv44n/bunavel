@@ -84,6 +84,7 @@ describe('the address policy', () => {
       allowPrivateNetworks: false,
       allowedAddresses: ['10.1.2.0/24', '169.254.0.0/16'],
     });
+
     expect(p.check('10.1.2.9')).toEqual({ allowed: true });
     expect(p.check('10.1.3.9')).toMatchObject({ allowed: false });
     expect(p.check('169.254.169.254')).toMatchObject({
@@ -100,13 +101,16 @@ describe('the address policy', () => {
 });
 
 const servers: Server<unknown>[] = [];
+
 afterEach(async () => {
   while (servers.length) await servers.pop()!.stop(true);
 });
 
 function serve(fetch: (req: Request) => Response | Promise<Response>): number {
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch });
+
   servers.push(server);
+
   return server.port!;
 }
 
@@ -130,6 +134,7 @@ describe('HttpWebhookTransport', () => {
     } catch (error) {
       return error;
     }
+
     return undefined;
   };
 
@@ -139,6 +144,7 @@ describe('HttpWebhookTransport', () => {
       allowPrivateNetworks: false,
       allowedAddresses: [],
     });
+
     for (const url of [
       'http://example.com/hook',
       'https://user:pw@example.com/hook',
@@ -158,6 +164,7 @@ describe('HttpWebhookTransport', () => {
     let connected = false;
     const port = serve(() => {
       connected = true;
+
       return new Response('ok');
     });
     const t = new HttpWebhookTransport({
@@ -167,6 +174,7 @@ describe('HttpWebhookTransport', () => {
       lookup: async () => [{ address: '93.184.215.14' }, { address: '127.0.0.1' }],
     });
     const error = await blockedSend(t, `http://hooks.example.test:${port}/`);
+
     expect(error).toBeInstanceOf(WebhookDestinationBlockedError);
     expect((error as WebhookDestinationBlockedError).address).toBe('127.0.0.1');
     expect(connected).toBe(false);
@@ -177,6 +185,7 @@ describe('HttpWebhookTransport', () => {
       allowedAddresses: [],
       lookup: async () => [{ address: 'fd00:ec2::254' }],
     });
+
     expect(await blockedSend(meta, 'http://evil.example.test/')).toBeInstanceOf(
       WebhookDestinationBlockedError,
     );
@@ -186,6 +195,7 @@ describe('HttpWebhookTransport', () => {
     const seen: string[] = [];
     const port = serve((req) => {
       seen.push(req.headers.get('host')!);
+
       return new Response('pong');
     });
     const answers = [[{ address: '127.0.0.1' }], [{ address: '169.254.169.254' }]];
@@ -197,6 +207,7 @@ describe('HttpWebhookTransport', () => {
       lookup: async () => answers[Math.min(lookups++, 1)]!,
     });
     const res = await t.send(request(`http://rebind.example.test:${port}/hook`), opts());
+
     expect(res.status).toBe(200);
     expect(res.body).toBe('pong');
     expect(lookups).toBe(1); // one resolution, checked, then dialled by IP
@@ -211,6 +222,7 @@ describe('HttpWebhookTransport', () => {
     let followed = false;
     const target = serve(() => {
       followed = true;
+
       return new Response('secret');
     });
     const port = serve(() => Response.redirect(`http://127.0.0.1:${target}/`, 302));
@@ -220,6 +232,7 @@ describe('HttpWebhookTransport', () => {
       allowedAddresses: [],
     });
     const res = await t.send(request(`http://127.0.0.1:${port}/`), opts());
+
     expect(res.status).toBe(302);
     expect(followed).toBe(false);
   });
@@ -232,16 +245,19 @@ describe('HttpWebhookTransport', () => {
       allowedAddresses: [],
     });
     const res = await t.send(request(`http://127.0.0.1:${port}/`), opts());
+
     expect(res.body).toBe('x'.repeat(16));
   });
 
   test('the IPv6 loopback is dialled in brackets when allowed', async () => {
     let server: Server<unknown>;
+
     try {
       server = Bun.serve({ hostname: '::1', port: 0, fetch: () => new Response('six') });
     } catch {
       return; // no IPv6 loopback on this host
     }
+
     servers.push(server);
     const t = new HttpWebhookTransport({
       allowHttp: true,
@@ -249,6 +265,7 @@ describe('HttpWebhookTransport', () => {
       allowedAddresses: [],
     });
     const res = await t.send(request(`http://[::1]:${server.port}/`), opts());
+
     expect(res.body).toBe('six');
   });
 
@@ -259,9 +276,12 @@ describe('HttpWebhookTransport', () => {
       allowPrivateNetworks: false,
       allowedAddresses: [],
     });
+
     expect(policy.check('https://hooks.example.com/a?b=1')).toBe('https://hooks.example.com/a?b=1');
+
     for (const url of ['https://example.com/#frag', 'https://10.0.0.1/', 'notaurl', ''])
       expect(() => policy.check(url)).toThrow(InvalidWebhookEndpointError);
+
     expect(new InvalidWebhookEndpointError('x').status).toBe(400);
   });
 });

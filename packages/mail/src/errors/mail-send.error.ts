@@ -29,6 +29,7 @@ export class MailSendError extends MailError {
   ) {
     const last = failures.at(-1)!;
     const tries = failures.length === 1 ? '' : ` (${failures.length} attempts)`;
+
     super(`Mail not sent${tries}: ${last.message}`, { cause: last });
     this.transport = last.transport;
     this.status = last.status;

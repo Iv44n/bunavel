@@ -27,8 +27,10 @@ interface Seen {
 /** A plain `mqtt` client recording what arrives on `filter`, decoded (tilde's `~` taken off). */
 async function spy(filter: string, protocolVersion: 4 | 5 = 5) {
   const raw = await mqtt.connectAsync(MQTT_URL!, { protocolVersion });
+
   opened.push({ close: () => raw.endAsync() });
   const seen: Seen[] = [];
+
   raw.on('message', (topic, payload, packet) =>
     seen.push({
       topic,
@@ -37,6 +39,7 @@ async function spy(filter: string, protocolVersion: 4 | 5 = 5) {
     }),
   );
   await raw.subscribeAsync(filter);
+
   return { raw, seen };
 }
 
@@ -48,7 +51,9 @@ function client(protocolVersion: 4 | 5, kind: 'bunavel' | 'mqtt.js', codec?: typ
     options: { url: MQTT_URL, protocolVersion, client: kind },
     timeout: 3000,
   } as ClientOptions);
+
   opened.push(proxy);
+
   return proxy;
 }
 
@@ -61,10 +66,12 @@ describe.skipIf(!MQTT_URL)('the MQTT native envelope', () => {
         await start('MQTT', { wire: 'native', options: { url: MQTT_URL, protocolVersion } });
         const requests = await spy(P('echo'), protocolVersion);
         const replies = await spy('b/r/#', protocolVersion);
+
         expect(await client(protocolVersion, kind).send(P('echo'), 7)).toEqual({ echoed: 7 });
         await until(() => requests.seen.length === 1 && replies.seen.length === 1, 3000);
         const [request] = requests.seen;
         const [reply] = replies.seen;
+
         expect(reply!.topic).toMatch(REPLY);
         // With JSON the marker holds it, and no MQTT 5 property goes.
         expect(request!.value.bv).toBe(reply!.topic);
@@ -81,12 +88,15 @@ describe.skipIf(!MQTT_URL)('the MQTT native envelope', () => {
   for (const kind of ['bunavel', 'mqtt.js'] as const)
     test(`with another codec over MQTT 5 the Response Topic names it too (${kind})`, async () => {
       const options = { url: MQTT_URL, protocolVersion: 5 };
+
       await start('MQTT', { wire: 'native', codec: tilde, options });
       const requests = await spy(P('echo'));
       const replies = await spy('b/r/#');
+
       expect(await client(5, kind, tilde).send(P('echo'), 3)).toEqual({ echoed: 3 });
       await until(() => requests.seen.length === 1 && replies.seen.length === 1, 3000);
       const [request] = requests.seen;
+
       // Both: a broker drops the Response Topic for a server subscribed over 3.1.1.
       expect(request!.value.bv).toBe(replies.seen[0]!.topic);
       expect(request!.responseTopic).toBe(replies.seen[0]!.topic);
@@ -100,6 +110,7 @@ describe.skipIf(!MQTT_URL)('the MQTT native envelope', () => {
   for (const kind of ['bunavel', 'mqtt.js'] as const)
     test(`another codec over MQTT 5, to a server on 3.1.1, is answered (${kind})`, async () => {
       const options = { url: MQTT_URL, protocolVersion: 4 };
+
       await start('MQTT', { wire: 'native', codec: tilde, options });
       expect(await client(5, kind, tilde).send(P('echo'), 4)).toEqual({ echoed: 4 });
     });
@@ -107,8 +118,10 @@ describe.skipIf(!MQTT_URL)('the MQTT native envelope', () => {
   test('a request with only the marker (no reply topic) gets no reply', async () => {
     const app = await start('MQTT', { wire: 'native' });
     const raw = await mqtt.connectAsync(MQTT_URL!);
+
     opened.push({ close: () => raw.endAsync() });
     const envelope = { pattern: P('echo'), data: 2, id: 'x', bv: 1, replyTo: 'b/r/abcdefgh' };
+
     await raw.publishAsync(P('echo'), JSON.stringify(envelope));
     await until(() => app.logs.warnings.some((w) => w.includes('"b/r/"')), 3000);
   });
@@ -120,8 +133,10 @@ describe.skipIf(!MQTT_URL)('the MQTT native envelope', () => {
     });
     const evil = await spy('evil/#');
     const raw = await mqtt.connectAsync(MQTT_URL!, { protocolVersion: 5 });
+
     opened.push({ close: () => raw.endAsync() });
     const envelope = { pattern: P('echo'), data: 1, id: '1', bv: 1 };
+
     await raw.publishAsync(P('echo'), JSON.stringify(envelope), {
       properties: { responseTopic: 'evil/topic' },
     });
@@ -132,11 +147,13 @@ describe.skipIf(!MQTT_URL)('the MQTT native envelope', () => {
 
   test('a # filter over the reply topics does not take the unmarked replies for events', async () => {
     const seen: unknown[] = [];
+
     @Controller()
     class All {
       @MessagePattern(`${ns}/#`)
       all(data: unknown) {
         seen.push(data);
+
         return 'ok';
       }
     }
@@ -148,9 +165,11 @@ describe.skipIf(!MQTT_URL)('the MQTT native envelope', () => {
       wire: 'native',
       options,
     } as MicroserviceOptions);
+
     opened.push(app);
     await app.listen();
     const proxy = createClient({ transport: 'MQTT', wire: 'native', options, timeout: 3000 });
+
     opened.push(proxy);
     // Its reply comes on `${ns}/r/<id>`, which `${ns}/#` matches too.
     expect(await proxy.send(`${ns}/job`, 1)).toBe('ok');

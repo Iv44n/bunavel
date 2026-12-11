@@ -25,7 +25,9 @@ export function detectShell(
     .pop()!
     .replace(/\.exe$/i, '')
     .toLowerCase();
+
   if (name === 'pwsh' || name === 'powershell') return 'powershell';
+
   return (SHELLS as readonly string[]).includes(name) ? (name as Shell) : undefined;
 }
 
@@ -46,13 +48,16 @@ type Env = Record<string, string | undefined>;
 function askPowerShell(env: Env): string | undefined {
   for (const exe of ['pwsh', 'powershell']) {
     if (!Bun.which(exe, { PATH: env.PATH ?? '' })) continue;
+
     const proc = Bun.spawnSync(
       [exe, '-NoProfile', '-NonInteractive', '-Command', '$PROFILE.CurrentUserCurrentHost'],
       { env, timeout: 10_000 },
     );
     const file = proc.stdout.toString().trim();
+
     if (proc.exitCode === 0 && isAbsolute(file)) return file;
   }
+
   return undefined;
 }
 
@@ -67,9 +72,12 @@ export function installTarget(
   platform: string = process.platform,
 ): { file: string | undefined; line: string } {
   const home = env.HOME || env.USERPROFILE || homedir();
+
   if (!home) throw new CliError("Can't find your home folder (HOME isn't set).");
+
   const line = INSTALL_LINES[shell];
   const config = env.XDG_CONFIG_HOME || join(home, '.config');
+
   switch (shell) {
     case 'bash':
       return { file: join(home, '.bashrc'), line };
@@ -77,9 +85,12 @@ export function installTarget(
       return { file: join(env.ZDOTDIR || home, '.zshrc'), line };
     case 'fish':
       return { file: join(config, 'fish', 'config.fish'), line };
+
     case 'powershell': {
       const asked = askPowerShell(env);
+
       if (asked || platform === 'win32') return { file: asked, line };
+
       // PowerShell's default profile path on macOS and Linux.
       return { file: join(config, 'powershell', 'Microsoft.PowerShell_profile.ps1'), line };
     }

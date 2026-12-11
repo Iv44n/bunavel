@@ -21,16 +21,20 @@ export interface SqlCheckOptions extends IndicatorOptions {
 export function sqlCheck(options: SqlCheckOptions = {}): HealthIndicator {
   const { connection, client } = options;
   const name = connection ? `sql:${connection}` : 'sql';
+
   return defineIndicator('sqlCheck()', name, options, async (ctx) => {
     const sql = client ?? (await sqlClient(ctx, connection));
     const query = sql`select 1`;
+
     // Block body, not `() => query.cancel()`: cancel() returns the query, which then
     // rejects, and Bun 1.4.5 prints a rejected promise returned from an event listener as an
     // error (even though it's handled below) and makes the process exit with code 1.
     const onAbort = () => {
       query.cancel();
     };
+
     ctx.signal.addEventListener('abort', onAbort, { once: true });
+
     try {
       await query;
     } finally {
@@ -41,6 +45,7 @@ export function sqlCheck(options: SqlCheckOptions = {}): HealthIndicator {
 
 async function sqlClient(ctx: HealthCheckContext, connection: string | undefined): Promise<SQL> {
   const { SqlModule } = await loadSql();
+
   return required(
     ctx.resolve(SqlModule.token(connection)),
     `SqlModule connection "${connection ?? 'default'}"`,

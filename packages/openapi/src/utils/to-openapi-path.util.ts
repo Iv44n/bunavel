@@ -8,6 +8,7 @@ export function toOpenApiPath(path: string): {
   const out = segments.map((seg, i) => {
     let name: string;
     let wildcard = false;
+
     if (seg.startsWith('*') && i === segments.length - 1) {
       name = seg.slice(1) || 'wildcard';
       wildcard = true;
@@ -17,9 +18,13 @@ export function toOpenApiPath(path: string): {
     } else {
       return seg;
     }
+
     while (params.some((p) => p.name === name)) name = `${name}_`;
+
     params.push({ name, wildcard });
+
     return `{${name}}`;
   });
+
   return { path: out.join('/') || '/', params };
 }

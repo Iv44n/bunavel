@@ -25,8 +25,10 @@ import {
 } from './fixtures/microservices-helpers';
 
 const apps: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0).reverse()) await app.close().catch(() => {});
+
   await closeAll();
 });
 
@@ -56,11 +58,13 @@ class Edge {
 class EdgeModule {}
 
 const seen = { count: 0, last: -1, outOfOrder: 0 };
+
 @Controller()
 class Sink {
   @EventPattern('tick')
   tick(n: number) {
     if (n !== seen.last + 1) seen.outOfOrder++;
+
     seen.last = n;
     seen.count++;
   }
@@ -81,11 +85,14 @@ describe('the event loop keeps turning', () => {
     flag = false;
     const { bus } = await startInProcess(EdgeModule);
     const client = inProcessClient(bus);
+
     setTimeout(() => (flag = true), 30);
     const started = Date.now();
     let polls = 0;
+
     // Without turns of the event loop the timer never fires; give up rather than hang.
     while (!(await client.send<boolean>('flag', null)) && polls < 3_000_000) polls++;
+
     expect(flag).toBe(true);
     expect(Date.now() - started).toBeLessThan(2000);
   });
@@ -95,12 +102,15 @@ describe('the event loop keeps turning', () => {
     const client = inProcessClient(bus);
     const started = Date.now();
     const timer = { firedAt: -1 };
+
     setTimeout(() => (timer.firedAt = Date.now() - started), 20);
+
     // 300 KiB replies: counted by packets alone, ~1000 of them (well over 100 ms) would pass
     // before the event loop turned.
     while (timer.firedAt === -1 && Date.now() - started < 2000) {
       await client.send('big', 300 * 1024);
     }
+
     expect(timer.firedAt).toBeGreaterThanOrEqual(19);
     expect(timer.firedAt).toBeLessThan(80);
   });
@@ -112,13 +122,17 @@ describe('emit() backpressure', () => {
     const { bus } = await startInProcess(SinkModule);
     const client = inProcessClient(bus);
     const total = 2_000_000;
+
     Bun.gc(true);
     const before = process.memoryUsage.rss();
     let peak = before;
+
     for (let i = 0; i < total; i++) {
       await client.emit('tick', i);
+
       if ((i & 0xffff) === 0) peak = Math.max(peak, process.memoryUsage.rss());
     }
+
     await until(() => seen.count === total, 10_000);
     peak = Math.max(peak, process.memoryUsage.rss());
     expect(seen.count).toBe(total);
@@ -137,6 +151,7 @@ describe('hybrid shutdown', () => {
       @Get('/')
       async go() {
         await Bun.sleep(100);
+
         return { total: await this.orders.send('echo', 5) };
       }
     }
@@ -151,11 +166,13 @@ describe('hybrid shutdown', () => {
     })
     class AppModule {}
     const app: Application = await Bunavel.create(AppModule);
+
     apps.push(app);
     app.connectMicroservice({ transport: Transport.IN_PROCESS, options: { name: 'hybrid-close' } });
     await app.startAllMicroservices();
     const server = await listenLocal(app);
     const pending = fetch(`http://127.0.0.1:${server.port}/checkout`).then((r) => r.json());
+
     await Bun.sleep(30);
     await app.close();
     expect(await pending).toEqual({ total: 5 });
@@ -173,6 +190,7 @@ describe('AsyncLocalStorage', () => {
         als.run('caller', () => client.send('store', null).toPromise()),
       ]);
     const overTcp = await ask(tcpClient(tcp.port));
+
     expect(overTcp).toEqual(['listen-ctx', 'listen-ctx']);
     expect(await ask(inProcessClient(local.bus))).toEqual(overTcp);
   });
@@ -185,6 +203,7 @@ describe('AsyncLocalStorage', () => {
         stderr: 'pipe',
       },
     );
+
     expect(await child.exited).toBe(0);
     expect(await new Response(child.stdout).text()).toBe('null\n');
   });
@@ -203,6 +222,7 @@ describe('size limits', () => {
           ? { host: '127.0.0.1', port: 0, maxBufferSize }
           : { name: bus, maxBufferSize },
     } as Parameters<typeof Bunavel.createMicroservice>[1]);
+
     app.logger = captureLogs().logger;
     apps.push(app);
     await app.listen();
@@ -214,12 +234,15 @@ describe('size limits', () => {
           ? { host: '127.0.0.1', port: app.port!, maxBufferSize }
           : { name: bus, maxBufferSize },
     } as Parameters<typeof createClient>[0]);
+
     apps.push(client);
+
     return client;
   }
 
   async function run(kind: 'TCP' | 'IN_PROCESS') {
     const client = await pair(kind, 1000);
+
     return {
       fits: await outcome(() => client.send('echo', 'x'.repeat(900))),
       bigRequest: await outcome(() => client.send('echo', 'x'.repeat(1000))),
@@ -230,6 +253,7 @@ describe('size limits', () => {
 
   test('oversized requests and replies fail as they do over TCP', async () => {
     const overTcp = await run('TCP');
+
     expect(overTcp.bigRequest).toEqual({
       error: 'RpcConnectionError',
       message: 'Connection closed',
@@ -246,6 +270,7 @@ describe('size limits', () => {
     const err = await outcome(() =>
       inProcessClient(bus).send('echo', 'x'.repeat(16 * 1024 * 1024)),
     );
+
     expect(err).toEqual({ error: 'RpcConnectionError', message: 'Connection closed' });
   });
 });
@@ -261,6 +286,7 @@ describe('a throwing logger', () => {
       };
     });
     const client = inProcessClient(bus);
+
     await client.emit('no-such', 1);
     await Bun.sleep(10);
     expect(await client.send('echo', 1)).toBe(1);

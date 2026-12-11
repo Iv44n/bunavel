@@ -49,8 +49,10 @@ export function proxyFor(
 ): ClientProxy | undefined {
   for (const proxy of proxies) {
     const made = proxy(transport, options);
+
     if (made) return made;
   }
+
   return undefined;
 }
 
@@ -81,12 +83,17 @@ export function transportProblem(
   side: 'microservice' | 'client',
 ): string | undefined {
   if (transport === Transport.TCP || transport === Transport.IN_PROCESS) return undefined;
+
   if (factories.has(transport as Transport)) return undefined;
+
   const entry = entryOf(transport);
+
   if (entry === undefined) {
     const what = side === 'client' ? 'client transport' : 'microservice transport';
+
     return `Unknown ${what}: ${String(transport)}`;
   }
+
   return (
     `The ${String(transport)} transport isn't loaded. Import its entry once, before creating the ` +
     `${side}: import '@bunavel/microservices/${entry}' (or 'bunavel/microservices/${entry}'). ` +
@@ -103,6 +110,8 @@ export function transportFactory(
   side: 'microservice' | 'client',
 ): TransportFactory {
   const factory = factories.get(transport as Transport);
+
   if (factory) return factory;
+
   throw new Error(transportProblem(transport, side));
 }

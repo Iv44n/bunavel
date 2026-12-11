@@ -32,7 +32,9 @@ export interface TransactionFrame {
 /** Whether the outermost transaction the frame is in has ended. */
 function rootEnded(frame: TransactionFrame): boolean {
   let f = frame;
+
   while (f.parent) f = f.parent;
+
   return f.done;
 }
 
@@ -42,7 +44,9 @@ function rootEnded(frame: TransactionFrame): boolean {
  */
 function liveFrame(frame: TransactionFrame): TransactionFrame | undefined {
   let live: TransactionFrame | undefined = frame;
+
   for (let f: TransactionFrame | undefined = frame; f; f = f.parent) if (f.done) live = f.parent;
+
   return live;
 }
 
@@ -88,6 +92,7 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
     private readonly options: TransactionHostOptions = {},
   ) {
     const client = (db as DrizzleDatabase).$client;
+
     if (clientKind(client) === 'bun-sqlite')
       this.sqlite = sqliteTransactionsFor(client as Database);
   }
@@ -108,7 +113,9 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
    */
   get sql(): SQL {
     const frame = this.live();
+
     if (!frame) throw new NoTransactionError(this.name, 'host.sql');
+
     return bunSqlOf(frame.tx);
   }
 
@@ -123,6 +130,7 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
     b?: () => R | Promise<R>,
   ): Promise<R> {
     const [options, fn] = typeof a === 'function' ? [{}, a] : [a, b!];
+
     return this.run(options as TransactionOptions, fn);
   }
 
@@ -134,7 +142,9 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
    */
   withoutTransaction<R>(fn: () => R): R {
     const frame = this.live();
+
     if (!frame || !this.sqlite) return this.als.exit(fn);
+
     // Refuses transactions only while the outermost one is open: once it ends, work left
     // running here sees no frame at all.
     return this.als.run(
@@ -151,16 +161,21 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
    */
   async afterCommit(fn: () => unknown): Promise<void> {
     const frame = this.als.getStore();
+
     if (!frame || frame.suspended) return void (await fn());
+
     const live = liveFrame(frame);
+
     if (!live)
       throw new TransactionFinishedError(this.name, 'afterCommit() was called after it ended');
+
     live.hooks.push(fn);
   }
 
   /** The frame of the transaction in progress, if any (not ended, not suspended). */
   private live(): TransactionFrame | undefined {
     const frame = this.als.getStore();
+
     return frame && !frame.suspended ? liveFrame(frame) : undefined;
   }
 
@@ -169,30 +184,45 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
     // answer to the call. Joined to a transaction already open, it still ends with that one.
     if (options.cancellable === false && currentCall() !== undefined)
       return runOutsideCallKeepingMark(() => this.run(options, fn));
+
     const store = this.als.getStore();
+
     // Left over from a transaction that ended: start clean, so this call (and its
     // afterCommit callbacks) don't see that frame.
     if (store && rootEnded(store)) return this.als.exit(() => this.run(options, fn));
+
     if (store?.suspended) throw this.sqliteNested('a transaction inside withoutTransaction()');
+
     const current = this.live();
     const propagation = options.propagation ?? 'required';
+
     if (current && propagation !== 'requiresNew' && options.config !== undefined)
       throw new TypeError(
         `DrizzleTransactionHost(${this.name}): config applies only when a transaction starts;` +
           ` this one ${propagation === 'nested' ? 'is a savepoint in' : 'joins'} the one in progress`,
       );
+
     // The call it runs in: checked before the work starts and before the commit.
     const call = currentCall();
+
     call?.throwIfAborted();
+
     if (current && propagation === 'required') return fn();
+
     if (current && propagation === 'nested') return this.savepoint(current, fn, call);
+
     if (current && this.sqlite) throw this.sqliteNested('requiresNew inside a transaction');
+
     const frame: TransactionFrame = { tx: undefined, hooks: [], done: false };
+
     const enter = (tx: unknown) => {
       frame.tx = tx;
+
       return this.als.run(frame, () => guardTransaction(call, fn));
     };
+
     let result: unknown;
+
     try {
       result = this.sqlite
         ? await this.sqlite.begin(this.db, enter, options.config, {
@@ -207,8 +237,10 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
     } finally {
       frame.done = true;
     }
+
     // After the commit, whatever the call does now: they run outside it.
     await runOutsideCall(() => runHooks(frame.hooks));
+
     return result as R;
   }
 
@@ -218,15 +250,20 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
     call: CallScope | undefined,
   ): Promise<R> {
     const frame: TransactionFrame = { tx: undefined, hooks: [], done: false, parent };
+
     const enter = (tx: unknown) => {
       frame.tx = tx;
+
       return this.als.run(frame, () => guardTransaction(call, fn));
     };
+
     try {
       const result = this.sqlite
         ? await this.sqlite.savepoint(parent.tx, enter)
         : await (parent.tx as { transaction: Begin }).transaction(enter);
+
       parent.hooks.push(...frame.hooks); // released: its callbacks wait for the outer commit
+
       return result as R;
     } finally {
       frame.done = true;

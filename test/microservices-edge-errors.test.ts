@@ -48,14 +48,20 @@ class CatchAll implements ExceptionFilter<unknown, RpcContext> {
 
 const cyclicError = () => {
   const e = new Error('cyclic') as Error & { self?: unknown };
+
   e.self = e;
+
   return e;
 };
+
 const cyclicObject = () => {
   const o: Record<string, unknown> = { code: 'CYCLE' };
+
   o.self = o;
+
   return o;
 };
+
 const big = 'x'.repeat(1024 * 1024);
 
 @Controller()
@@ -175,10 +181,12 @@ describe.each(TRANSPORTS)('%s', (transport) => {
     const { client, logs } = await startOver(transport, ThrowersModule);
     const c = client(5000);
     const results: Record<string, unknown> = {};
+
     for (const name of Object.keys(expected))
       results[name] = await outcome(() =>
         c.send(p(name), name === 'validated-stream' ? { n: 'x' } : null),
       );
+
     // NATS's default max_payload is 1 MiB: the huge error can't be published, so the server
     // answers Internal server error instead, as for any reply it can't send.
     expect(results).toEqual(
@@ -202,6 +210,7 @@ describe.each(TRANSPORTS)('%s', (transport) => {
     });
     const c = client(2000);
     const consoleError = spyOn(console, 'error').mockImplementation(() => {});
+
     try {
       expect(await outcome(() => c.send(p('cyclic'), null))).toEqual(INTERNAL);
       // What it couldn't report went to the console instead.
@@ -209,9 +218,11 @@ describe.each(TRANSPORTS)('%s', (transport) => {
     } finally {
       consoleError.mockRestore();
     }
+
     expect(await outcome(() => c.send(p('echo'), 'next'))).toEqual({ ok: 'next' });
     // Nothing is left counted in flight: close() doesn't wait out the 60s drainTimeout.
     const started = Date.now();
+
     await app.close();
     expect(Date.now() - started).toBeLessThan(5000);
   });
@@ -234,8 +245,10 @@ describe.each(TRANSPORTS)('%s', (transport) => {
       drainTimeout: 60_000,
       setup: (a) => a.useGlobalFilters(new CatchAll()),
     });
+
     expect(await outcome(() => client(2000).send(p('sneaky'), null))).toEqual(INTERNAL);
     const started = Date.now();
+
     await app.close();
     expect(Date.now() - started).toBeLessThan(5000);
   });
@@ -244,13 +257,16 @@ describe.each(TRANSPORTS)('%s', (transport) => {
     const { client } = await startOver(transport, ThrowersModule);
     const c = client(2000);
     const cycle: Record<string, unknown> = {};
+
     cycle.self = cycle;
     const kinds = await Promise.all([
       outcome(() => c.send(p('echo'), 1n)),
       outcome(() => c.send(p('echo'), cycle)),
       outcome(() => c.emit(p('echo'), 1n)),
     ]);
+
     for (const k of kinds) expect(k).toMatchObject({ error: 'TypeError' });
+
     // The client still works afterwards.
     expect(await c.send(p('echo'), 'fine')).toBe('fine');
   });

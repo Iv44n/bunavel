@@ -39,16 +39,22 @@ export class SendQueue {
       const chunk = this.queue[this.head]!;
       const rest = this.offset === 0 ? chunk : chunk.subarray(this.offset);
       const wrote = this.socket.write(rest);
+
       if (wrote < 0) return this.onClosed();
+
       if (wrote > 0) this.onSent();
+
       this.bytes -= Math.max(wrote, 0);
+
       if (wrote < rest.length) {
         this.offset += wrote;
         break;
       }
+
       this.queue[this.head++] = undefined as never;
       this.offset = 0;
     }
+
     if (this.head === this.queue.length) {
       this.queue = [];
       this.head = 0;

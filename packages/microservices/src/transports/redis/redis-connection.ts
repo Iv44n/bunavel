@@ -48,12 +48,15 @@ async function loadRedis(): Promise<RedisPackage> {
 /** `url`, else one built from host/port/username/password/db, else Bun's default. */
 export function redisUrl(options: RedisTransportOptions): string {
   if (options.url) return options.url;
+
   if (!options.host && !options.port)
     return process.env.REDIS_URL ?? process.env.VALKEY_URL ?? REDIS_DEFAULT_URL;
+
   const auth = options.password
     ? `${encodeURIComponent(options.username ?? '')}:${encodeURIComponent(options.password)}@`
     : '';
   const db = options.db ? `/${options.db}` : '';
+
   return `redis://${auth}${options.host ?? 'localhost'}:${options.port ?? 6379}${db}`;
 }
 
@@ -70,17 +73,22 @@ export async function openRedis(
   signal?: AbortSignal,
 ): Promise<RedisConnection> {
   const { RedisPubSub, RedisModule } = await loadRedis();
+
   signal?.throwIfAborted();
+
   if (options.connection !== undefined) {
     const name = options.connection === 'default' ? undefined : options.connection;
     const pubsub = resolve?.(RedisModule.pubsub(name));
     const client = resolve?.(RedisModule.token(name));
+
     if (!pubsub || !client)
       throw new Error(
         `${label}: RedisModule connection "${options.connection}" is not registered (RedisModule.forRoot())`,
       );
+
     return { pubsub, client, owned: false, release: async () => {} };
   }
+
   const {
     url: _url,
     host: _host,
@@ -94,7 +102,9 @@ export async function openRedis(
   const client = new RedisClient(redisUrl(options), clientOptions);
   // Closing the client rejects its connect() at once.
   const abort = () => client.close();
+
   signal?.addEventListener('abort', abort, { once: true });
+
   try {
     // Connected now, so an unreachable Redis fails here rather than on the first publish.
     await client.connect();
@@ -105,7 +115,9 @@ export async function openRedis(
   } finally {
     signal?.removeEventListener('abort', abort);
   }
+
   const pubsub = new RedisPubSub(label, client);
+
   return {
     pubsub,
     client,

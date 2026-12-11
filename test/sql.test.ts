@@ -5,6 +5,7 @@ import { Sql, SqlModule } from 'bunavel/sql';
 import { listenLocal } from './fixtures/listen';
 
 const PG_URL = process.env.TEST_PG_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !PG_URL)
   throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -30,10 +31,12 @@ describe('SqlModule (sqlite :memory:)', () => {
     class M {}
     const app = await Bunavel.create(M);
     const repo = app.get(TodoRepo);
+
     await repo.init();
     await repo.add(1, 'write tests');
 
     const sql = app.get(Sql);
+
     await expect(
       sql.begin(async (tx) => {
         await tx`insert into todos (id, title) values (2, 'rolled back')`;
@@ -52,6 +55,7 @@ describe('SqlModule (sqlite :memory:)', () => {
 
   test('named connections are separate', async () => {
     const ANALYTICS = SqlModule.token('analytics');
+
     @Module({
       imports: [
         SqlModule.forRoot({ adapter: 'sqlite', filename: ':memory:' }),
@@ -60,8 +64,10 @@ describe('SqlModule (sqlite :memory:)', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     await app.get(Sql)`create table a (x int)`;
     const rows = await app.get(ANALYTICS)`select name from sqlite_master where type = 'table'`;
+
     expect(rows).toEqual([]);
     await app.close();
   });
@@ -83,6 +89,7 @@ describe('SqlModule (sqlite :memory:)', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     expect(await app.get(Sql)`select 1 as one`).toEqual([{ one: 1 }]);
     await app.close();
   });
@@ -100,6 +107,7 @@ describe('SqlModule (sqlite :memory:)', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     expect(app.get(SqlModule.manager()).closeTimeout).toBe(2);
     expect(app.get(SqlModule.manager('async')).closeTimeout).toBe(9);
     expect(app.get(SqlModule.manager('defaulted')).closeTimeout).toBe(5);
@@ -129,9 +137,11 @@ describe.skipIf(!PG_URL)('SqlModule (postgres via TEST_PG_URL)', () => {
 
     @Post('/', { body: CreateTodo })
     async create(ctx: Ctx<'/', { body: typeof CreateTodo }>) {
-      const [row] =
-        await this.sql`insert into bunavel_todos ${this.sql(ctx.body)} returning id, title`;
+      const [row] = await this
+        .sql`insert into bunavel_todos ${this.sql(ctx.body)} returning id, title`;
+
       ctx.status(201);
+
       return row;
     }
 
@@ -150,6 +160,7 @@ describe.skipIf(!PG_URL)('SqlModule (postgres via TEST_PG_URL)', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     await app.get(
       Sql,
     )`create temp table bunavel_todos (id serial primary key, title text not null)`;
@@ -160,6 +171,7 @@ describe.skipIf(!PG_URL)('SqlModule (postgres via TEST_PG_URL)', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ title: 'ship bunavel' }),
     });
+
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({ id: 1, title: 'ship bunavel' });
     expect(await (await fetch(new URL('/todos', server.url))).json()).toEqual([

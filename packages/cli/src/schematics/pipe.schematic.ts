@@ -12,6 +12,7 @@ export const pipeSchematic: Schematic = {
   run(ctx) {
     const { kebab, pascal } = ctx.names;
     const name = `${pascal}Pipe`;
+
     writeWithSpec(
       ctx,
       'pipe',
@@ -41,6 +42,7 @@ describe('${name}', () => {
 });
 `,
     );
+
     return {};
   },
 };

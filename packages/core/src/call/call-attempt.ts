@@ -63,7 +63,9 @@ export function holderOf(call: AbortableCall): CallAbort {
  */
 export function abortFor(owner: AbortableCall, call: CallAbort): CallAbort {
   if (!call.attempts) return call;
+
   const current = currentCall();
+
   return current instanceof CallAttempt && current.owner === owner ? current.abort : call;
 }
 

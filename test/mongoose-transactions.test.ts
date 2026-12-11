@@ -16,6 +16,7 @@ import {
  *   TEST_MONGO_URL=mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true
  */
 const MONGO_URL = process.env.TEST_MONGO_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !MONGO_URL)
   throw new Error('TEST_MONGO_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -23,6 +24,7 @@ const run = Bun.randomUUIDv7().replaceAll('-', '').slice(-10);
 const DB = `bunavel_tx_${run}`;
 const LOGS = `bunavel_txlogs_${run}`;
 const Item = new mongoose.Schema({ x: Number, tag: String });
+
 type ItemModel = Model<{ x: number; tag?: string }>;
 const apps: Application[] = [];
 
@@ -30,8 +32,10 @@ async function boot(imports: unknown[], providers: Class[] = []): Promise<Applic
   @Module({ imports: imports as Class[], providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
@@ -43,7 +47,9 @@ const items = () => [
 /** A driver error the transaction is retried for. */
 function transient(): Error {
   const error = new mongoose.mongo.MongoServerError({ message: 'simulated transient error' });
+
   error.addErrorLabel('TransientTransactionError');
+
   return error;
 }
 
@@ -53,6 +59,7 @@ class Logs {
   @Transactional('logs')
   async write(tag: string, fail = false) {
     await this.items.create([{ x: 1, tag }]);
+
     if (fail) throw new Error('abort');
   }
 }
@@ -61,22 +68,28 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
   afterEach(async () => {
     while (apps.length) {
       const app = apps.pop()!;
+
       for (const name of [undefined, 'logs']) {
         let connection: Connection | undefined;
+
         try {
           connection = app.get(getConnectionToken(name));
         } catch {
           continue; // not registered in this app
         }
+
         if (connection.readyState === 1) await connection.db!.dropDatabase();
       }
+
       await app.close();
     }
   });
 
   afterAll(async () => {
     const connection = await mongoose.createConnection(MONGO_URL!).asPromise();
+
     for (const db of [DB, LOGS]) await connection.useDb(db).dropDatabase();
+
     await connection.destroy();
   });
 
@@ -84,18 +97,23 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
     const app = await boot(items());
     const model = app.get(getModelToken<ItemModel>('Item'));
     const host = app.get(getTransactionHostToken());
+
     await model.createCollection();
     const loaded = await model.create({ x: 0, tag: 'loaded' });
+
     loaded.x = 2;
     const fresh = new model({ x: 9, tag: 'fresh' });
     let attempts = 0;
     const fired: number[] = [];
+
     await host.withTransaction(async () => {
       attempts++;
       const attempt = attempts;
+
       await host.afterCommit(() => void fired.push(attempt)); // the retried attempt's is dropped
       await loaded.save();
       await fresh.save();
+
       if (attempts === 1) throw transient();
     });
     expect(attempts).toBe(2);
@@ -111,13 +129,16 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
     const app = await boot(items());
     const model = app.get(getModelToken<ItemModel>('Item'));
     const host = app.get(getTransactionHostToken());
+
     await model.createCollection();
     const ended = Promise.withResolvers<void>();
     let late!: Promise<unknown>;
+
     await host.withTransaction(async () => {
       late = (async () => {
         await ended.promise;
         await model.create([{ x: 1, tag: 'late' }]); // the ended session would throw
+
         return [host.isTransactionActive(), host.session];
       })();
     });
@@ -131,6 +152,7 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
     const app = await boot(items());
     const model = app.get(getModelToken<ItemModel>('Item'));
     const host = app.get(getTransactionHostToken());
+
     await model.createCollection();
     await host
       .withTransaction(async () => {
@@ -144,6 +166,7 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
       .catch(() => {});
     expect((await model.find()).map((d) => d.tag)).toEqual(['out']);
     let fired = false;
+
     await host.withTransaction(async () => {
       await model.create([{ x: 1, tag: 'aborted' }]);
       await host.afterCommit(() => void (fired = true));
@@ -157,8 +180,10 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
     const app = await boot(items());
     const model = app.get(getModelToken<ItemModel>('Item'));
     const host = app.get(getTransactionHostToken());
+
     await model.createCollection();
     let fired = false;
+
     await host.withTransaction(async () => {
       await model.create([{ x: 1, tag: 'committed' }]);
       await host.afterCommit(() => void (fired = true));
@@ -167,12 +192,15 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
     expect(fired).toBe(true);
     const ended = Promise.withResolvers<void>();
     let late!: Promise<unknown>;
+
     await host.withTransaction(async () => {
       late = (async () => {
         await ended.promise;
+
         // The frame it was started in has ended: this is a transaction of its own.
         return host.withTransaction(async () => {
           await model.create([{ x: 1, tag: 'late tx' }]);
+
           return host.session?.inTransaction();
         });
       })();
@@ -187,10 +215,12 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
     const model = app.get(getModelToken<ItemModel>('Item'));
     const host = app.get(getTransactionHostToken());
     const connection = app.get(getConnectionToken());
+
     await model.createCollection();
     const stored = async (id: unknown) => (await model.findById(id).lean())?.x;
     // A no-op save() attaches the document to the transaction without writing (so no lock).
     const outside = await model.create({ x: 0, tag: 'outside' });
+
     await host
       .withTransaction(async () => {
         await outside.save();
@@ -204,6 +234,7 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
     expect(await stored(outside._id)).toBe(2);
     // The same with a transaction of its own (requiresNew) that commits.
     const separate = await model.create({ x: 0, tag: 'separate' });
+
     await host
       .withTransaction(async () => {
         await separate.save();
@@ -218,6 +249,7 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
     // A session the caller set on the document is theirs: the host transaction leaves it.
     const own = await model.create({ x: 0, tag: 'own' });
     const session = await connection.startSession();
+
     try {
       own.$session(session);
       await host
@@ -233,8 +265,10 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
       own.$session(null);
       await session.endSession();
     }
+
     // save({ session: null }) inside a transaction stays out of it.
     const out = new model({ x: 5, tag: 'out' });
+
     await host
       .withTransaction(async () => {
         await out.save({ session: null });
@@ -252,6 +286,7 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
       async () =>
         (host.session as unknown as { transaction: { options: unknown } }).transaction.options,
     );
+
     expect(concern).toMatchObject({
       writeConcern: { w: 'majority' },
       readConcern: { level: 'snapshot' },
@@ -273,6 +308,7 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
       [Logs],
     );
     const logs = app.get(Logs);
+
     await logs.items.createCollection();
     await logs.write('kept');
     await expect(logs.write('dropped', true)).rejects.toThrow('abort');
@@ -285,11 +321,14 @@ describe.skipIf(!MONGO_URL)('MongooseTransactionHost (TEST_MONGO_URL)', () => {
     const connection = app.get(getConnectionToken());
     const command = connection.db!.command.bind(connection.db!);
     let seen: unknown;
+
     connection.db!.command = ((cmd: object, options?: { signal?: AbortSignal }) => {
       seen = options?.signal;
+
       return command(cmd, options);
     }) as never;
     const signal = new AbortController().signal;
+
     await app.get(getConnectionManagerToken()).ping(signal);
     expect(seen).toBe(signal);
   });

@@ -31,6 +31,7 @@ const BACKENDS = [
   ['MySQL', process.env.TEST_MYSQL_URL],
   ['MariaDB', process.env.TEST_MARIADB_URL],
 ] as const;
+
 for (const [label, url] of BACKENDS.slice(1))
   if (process.env.TEST_REQUIRE_SERVICES && !url)
     throw new Error(
@@ -54,15 +55,20 @@ const TABLES = [
 
 afterEach(async () => {
   await closeWorkflowApps();
+
   while (clients.length) await clients.pop()!.close();
+
   for (const { url, prefix } of prefixes.splice(0)) {
     const admin = new SQL(url);
+
     for (const t of TABLES) await admin.unsafe(`drop table if exists ${prefix}${t}`);
+
     await admin.close();
   }
 });
 afterAll(async () => {
   while (clients.length) await clients.pop()!.close();
+
   rmSync(`${dir}-db.sqlite`, { force: true });
 });
 
@@ -70,9 +76,11 @@ afterAll(async () => {
 class Basic implements WorkflowRunner<{ n: number }, number> {
   async run(ctx: WorkflowContext, input: { n: number }) {
     const a = await ctx.step('double', () => input.n * 2);
+
     await ctx.sleep('nap', '1m');
     const s = await ctx.waitForSignal<number>('add');
     const [b, c] = await Promise.all([ctx.step('p1', () => a + 1), ctx.step('p2', () => a + 2)]);
+
     return b + c + (s ?? 0);
   }
 }
@@ -81,22 +89,29 @@ for (const [label, url] of BACKENDS)
   describe.skipIf(!url)(`workflows on ${label}`, () => {
     const client = () => {
       const sql = new SQL({ url: url!, max: 4 });
+
       clients.push(sql);
+
       return sql;
     };
+
     const store = (
       extra: Partial<Exclude<WorkflowsModuleOptions['store'], 'memory' | undefined>> = {},
     ) => {
       const prefix = `wf${run}_${++seq}_`;
+
       prefixes.push({ url: url!, prefix });
+
       return { sql: client(), tablePrefix: prefix, ...extra };
     };
+
     const boot = (providers: unknown[], options: WorkflowsModuleOptions) =>
       bootWorkflows(providers as never, options);
 
     test('migrates, runs steps, a sleep, a signal and parallel steps', async () => {
       const { client: wf, worker, clock } = await boot([Basic], { store: store() });
       const { id } = await wf.start(Basic, { n: 5 });
+
       await worker.drain();
       clock.advance('1m');
       await worker.drain();
@@ -104,6 +119,7 @@ for (const [label, url] of BACKENDS)
       await worker.drain();
       expect(await wf.result(id)).toBe(11 + 12 + 100);
       const s = await wf.getStatus(id, { journal: true });
+
       expect(s.journal!.map((e) => e.name)).toEqual(['double', 'nap', 'signal:add', 'p1', 'p2']);
     });
 
@@ -112,9 +128,11 @@ for (const [label, url] of BACKENDS)
       const clock = new ManualWorkflowClock();
       const first = await boot([Basic], { store: shared, clock });
       const { id } = await first.client.start(Basic, { n: 1 });
+
       await first.worker.drain();
       await first.app.close();
       const second = await boot([Basic], { store: { ...shared, sql: client() }, clock });
+
       clock.advance('1m');
       await second.worker.drain();
       await second.client.signal(id, 'add', 0);
@@ -126,6 +144,7 @@ for (const [label, url] of BACKENDS)
       const opts = store();
       const { client: wf, worker } = await boot([Basic], { store: opts });
       const sql = opts.sql;
+
       await sql
         .begin(async (tx) => {
           await wf.start(Basic, { n: 1 }, { id: 'rolled-back', transaction: tx });
@@ -148,6 +167,7 @@ for (const [label, url] of BACKENDS)
         .catch(() => {});
       const [row] =
         await opts.sql`select count(*) as n from ${opts.sql(`${opts.tablePrefix}signals`)}`;
+
       expect(Number(row.n)).toBe(0);
     });
 
@@ -156,6 +176,7 @@ for (const [label, url] of BACKENDS)
         const opts = store();
         const { client: wf } = await boot([Basic], { store: opts });
         const db = drizzle({ client: opts.sql });
+
         await db.transaction(async (tx) => {
           await wf.start(Basic, { n: 1 }, { id: 'drizzle', transaction: tx });
         });
@@ -172,7 +193,9 @@ for (const [label, url] of BACKENDS)
           database: u.pathname.slice(1),
           ...(label === 'MySQL' ? { ssl: { rejectUnauthorized: false } } : {}),
         });
+
         await ds.initialize();
+
         try {
           await ds.transaction(async (manager) => {
             await wf.start(Basic, { n: 1 }, { id: 'typeorm', transaction: manager });
@@ -189,6 +212,7 @@ for (const [label, url] of BACKENDS)
         } finally {
           await ds.destroy();
         }
+
         expect((await wf.getStatus('drizzle')).status).toBe('pending');
         expect((await wf.getStatus('typeorm')).status).toBe('pending');
         expect(wf.getStatus('typeorm-rolled-back')).rejects.toThrow('no workflow instance');
@@ -200,6 +224,7 @@ for (const [label, url] of BACKENDS)
         const opts = store();
         const { client: wf } = await boot([Basic], { store: opts });
         const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url! }) });
+
         try {
           await prisma.$transaction(async (tx) => {
             await wf.start(Basic, { n: 1 }, { id: 'prisma', transaction: tx });
@@ -216,6 +241,7 @@ for (const [label, url] of BACKENDS)
         } finally {
           await prisma.$disconnect();
         }
+
         expect((await wf.getStatus('prisma')).status).toBe('pending');
         expect(wf.getStatus('prisma-rolled-back')).rejects.toThrow('no workflow instance');
       }, 30_000);
@@ -224,14 +250,18 @@ for (const [label, url] of BACKENDS)
       const shared = store();
       const clock = new ManualWorkflowClock();
       const ran: string[] = [];
+
       @Workflow('takeover')
       class Takeover implements WorkflowRunner<void, string> {
         async run(ctx: WorkflowContext) {
           await ctx.step('first', () => void ran.push('first'));
+
           return ctx.step('stuck', async () => {
             ran.push('stuck');
+
             // The first worker hangs here for good (it ignores its signal, like a dead process).
             if (ran.filter((r) => r === 'stuck').length === 1) await new Promise(() => {});
+
             return 'taken over';
           });
         }
@@ -244,8 +274,11 @@ for (const [label, url] of BACKENDS)
         worker: workerOpts,
       });
       const { id } = await a.client.start(Takeover, undefined);
+
       void a.worker.drain();
+
       while (!ran.includes('stuck')) await Bun.sleep(5);
+
       await b.worker.drain();
       expect(b.worker.busy).toBe(0);
       expect((await b.client.getStatus(id)).status).toBe('running'); // a still holds the lease
@@ -261,6 +294,7 @@ for (const [label, url] of BACKENDS)
       const shared = store();
       let running = 0;
       let peak = 0;
+
       @Workflow('shared-limit', { concurrency: { limit: 2 } })
       class SharedLimit implements WorkflowRunner<void, void> {
         async run(ctx: WorkflowContext) {
@@ -277,7 +311,9 @@ for (const [label, url] of BACKENDS)
         store: { ...shared, sql: client() },
         worker: workerOpts,
       });
+
       for (let i = 0; i < 8; i++) await a.client.start(SharedLimit, undefined);
+
       await Promise.all([a.worker.drain(), b.worker.drain(), a.worker.drain(), b.worker.drain()]);
       await a.worker.drain();
       expect(peak).toBe(2);
@@ -288,6 +324,7 @@ for (const [label, url] of BACKENDS)
       const shared = store();
       let aborted = false;
       let started = false;
+
       @Workflow('drained')
       class Drained implements WorkflowRunner<void, string> {
         async run(ctx: WorkflowContext) {
@@ -296,6 +333,7 @@ for (const [label, url] of BACKENDS)
             ({ signal }) =>
               new Promise<string>((resolve, reject) => {
                 if (aborted) return resolve('second run');
+
                 started = true;
                 signal.addEventListener('abort', () => {
                   aborted = true;
@@ -311,11 +349,14 @@ for (const [label, url] of BACKENDS)
       });
       const { id } = await a.client.start(Drained, undefined);
       const hasStarted = () => started;
+
       while (!hasStarted()) await Bun.sleep(5);
+
       await a.app.close();
       expect(aborted).toBe(true);
       const b = await boot([Drained], { store: { ...shared, sql: client() } });
       const s = await b.client.getStatus(id, { journal: true });
+
       expect([s.status, s.journal!.length]).toEqual(['running', 0]); // not charged an attempt
       await b.worker.drain();
       expect(await b.client.result(id)).toBe('second run');
@@ -329,15 +370,19 @@ for (const [label, url] of BACKENDS)
           store: { ...shared, sql: client() },
           clock: worker.clock,
         });
+
         await Bun.sleep(50); // the worker's first round ran and it is now idle for a minute
         const t0 = performance.now();
         const { id } = await api.client.start(Basic, { n: 1 });
+
         while ((await api.client.getStatus(id)).status !== 'suspended') await Bun.sleep(5);
+
         expect(performance.now() - t0).toBeLessThan(2000);
       });
 
     test('rate limits, priority, keyed signals and a schedule', async () => {
       const order: string[] = [];
+
       @Workflow('sql-rated', { rateLimit: { max: 2, duration: '1m' } })
       class Rated implements WorkflowRunner<string, void> {
         async run(ctx: WorkflowContext, name: string) {
@@ -358,6 +403,7 @@ for (const [label, url] of BACKENDS)
         store: store(),
         worker: { autoStart: false, concurrency: 1 },
       });
+
       await wf.start(Rated, 'p9', { priority: 9 });
       await wf.start(Rated, 'p1', { priority: 1 });
       await wf.start(Rated, 'p5', { priority: 5 });
@@ -368,6 +414,7 @@ for (const [label, url] of BACKENDS)
       expect(order).toEqual(['p1', 'p5', 'p9']);
 
       const k = await wf.start(Keyed, 'order-7');
+
       await worker.drain();
       await wf.signal({ key: 'order-7' }, 'paid', { amount: 7 });
       await worker.drain();
@@ -399,12 +446,16 @@ for (const [label, url] of BACKENDS)
         const other = client();
         const created = opts.sql.begin(async (tx) => {
           if (label === 'Postgres') await tx`set transaction isolation level read committed`;
+
           await tx`select count(*) as n from ${tx(`${opts.tablePrefix}instances`)}`; // snapshot taken
           // Another connection starts the same id and commits.
           const { client: wf2 } = await boot([Basic], { store: { ...opts, sql: other } });
+
           expect((await wf2.start(Basic, { n: 1 }, { id: 'rr' })).created).toBe(true);
+
           return (await wf.start(Basic, { n: 1 }, { id: 'rr', transaction: tx })).created;
         });
+
         // MariaDB with innodb_snapshot_isolation (on by default since 11.6; older servers lack it)
         // refuses a write to a row changed after the transaction's snapshot: the app's
         // transaction fails, to be retried.
@@ -422,6 +473,7 @@ for (const [label, url] of BACKENDS)
           }
         }
         const { client: wf, worker } = await boot([Locks], { store: store() });
+
         await wf.start(Locks, 'a');
         await worker.drain();
         await wf.signal({ key: 'a' }, 'go', 1);
@@ -433,15 +485,19 @@ for (const [label, url] of BACKENDS)
     test('migrate: false checks the schema; migrationSql() creates it', async () => {
       const opts = store({ migrate: false });
       const missing = await boot([Basic], { store: opts }).catch((e) => e);
+
       expect(missing).toBeInstanceOf(WorkflowSchemaError);
       const dialect = label === 'SQLite' ? 'sqlite' : label === 'Postgres' ? 'postgres' : 'mysql';
       const ddl = SqlWorkflowStore.migrationSql(dialect, { tablePrefix: opts.tablePrefix });
+
       for (const statement of ddl
         .split(';\n')
         .map((s) => s.replace(/;$/, ''))
         .filter(Boolean))
         await opts.sql.unsafe(statement);
+
       const { client: wf, worker } = await boot([Basic], { store: { ...opts, sql: client() } });
+
       await wf.start(Basic, { n: 1 });
       await worker.drain();
       expect((await wf.list()).items[0]!.status).toBe('suspended');

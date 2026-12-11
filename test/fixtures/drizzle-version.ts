@@ -11,6 +11,7 @@ export const DRIZZLE_V1: boolean = await import('drizzle-orm/bun-sql/mysql').the
   () => true,
   () => false,
 );
+
 if (process.env.EXPECT_DRIZZLE_V1 && !DRIZZLE_V1)
   throw new Error('EXPECT_DRIZZLE_V1 is set, but the drizzle-orm loaded is not v1');
 
@@ -19,9 +20,11 @@ export async function relational<S extends Record<string, unknown>>(
   schema: S,
 ): Promise<{ schema: S }> {
   if (!DRIZZLE_V1) return { schema };
+
   const { defineRelations } = (await import('drizzle-orm')) as unknown as {
     defineRelations(schema: S): unknown;
   };
+
   return { relations: defineRelations(schema) } as unknown as { schema: S };
 }
 

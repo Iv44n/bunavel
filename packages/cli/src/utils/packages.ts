@@ -19,7 +19,9 @@ export interface PackageJson {
 
 export function readPackageJson(dir: string): PackageJson | undefined {
   const file = join(dir, 'package.json');
+
   if (!existsSync(file)) return undefined;
+
   try {
     return JSON.parse(readFileSync(file, 'utf8')) as PackageJson;
   } catch {
@@ -33,15 +35,19 @@ export function readPackageJson(dir: string): PackageJson | undefined {
  */
 export function findPackage(name: string, from: string): PackageInfo | undefined {
   let entry: string;
+
   try {
     entry = Bun.resolveSync(name, from);
   } catch {
     return undefined;
   }
+
   for (let dir = dirname(entry); dirname(dir) !== dir; dir = dirname(dir)) {
     const json = readPackageJson(dir);
+
     if (json?.name === name) return { name, version: json.version ?? '?', dir, json };
   }
+
   return undefined;
 }
 
@@ -49,6 +55,7 @@ export function findPackage(name: string, from: string): PackageInfo | undefined
 export function resolves(spec: string, from: string): boolean {
   try {
     Bun.resolveSync(spec, from);
+
     return true;
   } catch {
     return false;
@@ -61,19 +68,27 @@ export function resolves(spec: string, from: string): boolean {
  */
 export function bunavelPackages(root: string): PackageInfo[] {
   const found = new Map<string, PackageInfo>();
+
   const add = (name: string, from: string) => {
     if (found.has(name)) return;
+
     const info = findPackage(name, from);
+
     if (!info) return;
+
     found.set(name, info);
+
     for (const dep of Object.keys(info.json.dependencies ?? {})) {
       if (dep.startsWith('@bunavel/')) add(dep, info.dir);
     }
   };
+
   add('bunavel', root);
   const pkg = readPackageJson(root);
+
   for (const dep of Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies })) {
     if (dep.startsWith('@bunavel/')) add(dep, root);
   }
+
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }

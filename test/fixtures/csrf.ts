@@ -21,6 +21,7 @@ export class Forms {
   @Get('/form')
   form(ctx: Ctx<'/form'>) {
     ctx.header('content-type', 'text/html');
+
     return `<form method="post">${csrfField(ctx)}</form>`;
   }
   @Get('/token')
@@ -56,6 +57,7 @@ export async function app(options?: CsrfOptions): Promise<Application> {
   @Module({ controllers: [Forms, Open] })
   class M {}
   const a = await Bunavel.create(M);
+
   return a.useCsrf(options);
 }
 

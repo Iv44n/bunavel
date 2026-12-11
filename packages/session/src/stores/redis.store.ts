@@ -55,6 +55,7 @@ export class RedisSessionStore implements SessionStore {
     options: RedisSessionStoreOptions = {},
   ) {
     this.prefix = options.prefix ?? 'bunavel:session:';
+
     if (typeof this.prefix !== 'string')
       throw new TypeError(`redisStore: prefix must be a string, got ${String(options.prefix)}`);
   }
@@ -62,6 +63,7 @@ export class RedisSessionStore implements SessionStore {
   /** Boot check: PING, so a bad URL fails the boot rather than the first request. */
   async init(): Promise<void> {
     const reply = await this.client.send('PING', []);
+
     if (reply !== 'PONG') throw new Error(`redisStore: PING answered ${JSON.stringify(reply)}`);
   }
 
@@ -70,12 +72,15 @@ export class RedisSessionStore implements SessionStore {
       string | null
     >;
     const [d, s] = reply ?? [];
+
     if (typeof d !== 'string') return undefined;
+
     return { ...(JSON.parse(d) as Omit<SessionRecord, 'lastSeen'>), lastSeen: Number(s) };
   }
 
   async create(id: string, record: SessionRecord, ttl: number): Promise<void> {
     const { lastSeen, ...rest } = record;
+
     await this.run(SCRIPTS.create, this.key(id), [JSON.stringify(rest), String(lastSeen), ms(ttl)]);
   }
 
@@ -91,11 +96,13 @@ export class RedisSessionStore implements SessionStore {
       String(lastSeen),
       ms(ttl),
     ]);
+
     return Number(reply) === 1;
   }
 
   async touch(id: string, lastSeen: number, ttl: number): Promise<boolean> {
     const reply = await this.run(SCRIPTS.touch, this.key(id), [String(lastSeen), ms(ttl)]);
+
     return Number(reply) === 1;
   }
 
@@ -112,6 +119,7 @@ export class RedisSessionStore implements SessionStore {
       return await this.client.send('EVALSHA', [s.sha, '1', key, ...args]);
     } catch (error) {
       if (!String((error as Error)?.message).startsWith('NOSCRIPT')) throw error;
+
       return this.client.send('EVAL', [s.source, '1', key, ...args]);
     }
   }
@@ -123,14 +131,17 @@ export class RedisSessionStore implements SessionStore {
  */
 export function redisStore(options: RedisSessionStoreFactoryOptions = {}): SessionStoreFactory {
   const { client, connection, ...storeOptions } = options;
+
   return {
     kind: 'redis',
     create(resolve) {
       const c = client ?? resolve(RedisModule.token(connection));
+
       if (!c && connection !== undefined)
         throw new Error(
           `redisStore: no RedisModule connection named "${connection}"; register it with RedisModule.forRoot({ name: '${connection}', ... })`,
         );
+
       return new RedisSessionStore(c ?? defaultRedis, storeOptions);
     },
   };

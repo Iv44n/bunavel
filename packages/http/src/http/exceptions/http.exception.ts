@@ -26,6 +26,7 @@ export class HttpException extends Error {
       typeof this.body === 'string'
         ? { statusCode: this.status, message: this.body }
         : { statusCode: this.status, ...this.body };
+
     return Response.json(payload, { status: this.status, headers: this.headers });
   }
 }

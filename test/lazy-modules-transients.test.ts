@@ -14,6 +14,7 @@ import {
 } from 'bunavel';
 
 const log: string[] = [];
+
 afterEach(() => {
   log.length = 0;
 });
@@ -63,6 +64,7 @@ describe("LazyModuleLoader: transients are the load's", () => {
 
   test("a factory's inject list, torn down when the load fails", async () => {
     const VIA = new InjectionToken<{ inner: Inner }>('VIA');
+
     class Breaks {
       readonly via = inject(VIA);
       onModuleInit() {
@@ -93,6 +95,7 @@ describe("LazyModuleLoader: transients are the load's", () => {
     @Module({ providers: [Fetches] })
     class Lazy {}
     const ctx = await boot();
+
     await ctx.get(LazyModuleLoader).load(() => Lazy);
     expect(log).toEqual([
       'Fetches.onModuleInit',

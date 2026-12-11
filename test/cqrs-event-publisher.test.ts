@@ -12,12 +12,16 @@ import {
 } from 'bunavel/cqrs';
 
 const apps: Application[] = [];
+
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -47,6 +51,7 @@ class Account extends AggregateRoot<AccountEvent> {
   }
   deposit(amount: number) {
     if (amount <= 0) throw new Error('positive amounts only');
+
     this.apply(new Deposited(this.id, amount));
   }
   onOpened(e: Opened) {
@@ -89,10 +94,12 @@ describe('EventPublisher', () => {
     private readonly bank = inject(Bank);
     async execute({ id, owner }: OpenAccount) {
       const account = this.publisher.mergeObjectContext(new Account(id));
+
       account.open(owner);
       account.deposit(10);
       this.bank.accounts.set(id, account);
       await account.commit(); // resolves once LedgerHandler handled both events
+
       return account;
     }
   }
@@ -106,6 +113,7 @@ describe('EventPublisher', () => {
   test('mergeObjectContext: commit() publishes the recorded events, in order, once', async () => {
     const app = await start(M);
     const account = await app.get(CommandBus).execute(new OpenAccount('a1', 'ann'));
+
     expect(account).toBeInstanceOf(Account);
     expect(account.balance).toBe(10);
     expect(Ledger.entries).toEqual(['open:ann', 'deposit:10']);
@@ -116,8 +124,10 @@ describe('EventPublisher', () => {
   test('mergeClassContext: every instance publishes; the class keeps its name and identity', async () => {
     const app = await start(M);
     const Merged = app.get(EventPublisher).mergeClassContext(Account);
+
     expect(Merged.name).toBe('Account');
     const account = new Merged('a2');
+
     expect(account).toBeInstanceOf(Account);
     account.open('bob');
     expect(Ledger.entries).toEqual([]); // recorded, not published yet
@@ -129,6 +139,7 @@ describe('EventPublisher', () => {
   test('mergeObjectContext adds nothing enumerable: keys, JSON and clones see only state', async () => {
     const app = await start(M);
     const account = app.get(EventPublisher).mergeObjectContext(new Account('a5'));
+
     expect(Object.keys(account).toSorted()).toEqual(['balance', 'id', 'owner']);
     expect(JSON.parse(JSON.stringify(account))).toEqual({ id: 'a5', owner: '', balance: 0 });
     expect(Object.hasOwn(account, 'publish')).toBe(true); // still merged
@@ -138,6 +149,7 @@ describe('EventPublisher', () => {
   test('autoCommit publishes each event as it is applied', async () => {
     const app = await start(M);
     const account = app.get(EventPublisher).mergeObjectContext(new Account('a3'));
+
     account.autoCommit = true;
     expect(account.autoCommit).toBe(true);
     account.deposit(4);
@@ -160,6 +172,7 @@ describe('EventPublisher', () => {
       }
     }
     const errors: unknown[] = [];
+
     @Module({
       imports: [CqrsModule.forRoot({ logger: { error: (_m, e) => errors.push(e) } })],
       providers: [BadHandler],
@@ -167,6 +180,7 @@ describe('EventPublisher', () => {
     class N {}
     const app = await start(N);
     const thing = app.get(EventPublisher).mergeObjectContext(new Thing());
+
     thing.break();
     expect(await thing.commit()).toBeUndefined();
     expect((errors[0] as Error).message).toBe('handler down');
@@ -175,6 +189,7 @@ describe('EventPublisher', () => {
   test('a domain rule that throws leaves nothing recorded for that call', async () => {
     const app = await start(M);
     const account = app.get(EventPublisher).mergeObjectContext(new Account('a4'));
+
     expect(() => account.deposit(-1)).toThrow('positive amounts only');
     expect(account.getUncommittedEvents()).toEqual([]);
     await account.commit();

@@ -50,6 +50,7 @@ const seen: string[] = [];
 const logging: Interceptor<GqlExecutionContext> = {
   async intercept(ctx, next) {
     seen.push(`${ctx.route.method} ${ctx.route.path}`);
+
     return next();
   },
 };
@@ -69,7 +70,9 @@ class ChatResolver {
   @Args('text', () => String)
   send(room: string, text: string): Message {
     const message = { room, text };
+
     this.chat.pubSub.publish('messageAdded', { messageAdded: message });
+
     return message;
   }
 
@@ -97,6 +100,7 @@ class ChatResolver {
 let app: Application;
 let url: string;
 const clients: Client[] = [];
+
 beforeAll(async () => {
   @Module({
     imports: [
@@ -111,10 +115,12 @@ beforeAll(async () => {
   class AppModule {}
   app = await Bunavel.create(AppModule);
   const server = await listenLocal(app);
+
   url = `ws://${server.hostname}:${server.port}/graphql`;
 });
 afterAll(async () => {
   for (const c of clients) await c.dispose();
+
   await app.close();
 });
 
@@ -126,14 +132,18 @@ const client = (connectionParams?: Record<string, unknown>) => {
     retryAttempts: 0,
     lazy: true,
   });
+
   clients.push(c);
+
   return c;
 };
 
 const until = async (check: () => boolean, ms = 2000) => {
   const end = Date.now() + ms;
+
   while (!check()) {
     if (Date.now() > end) throw new Error('timed out');
+
     await Bun.sleep(5);
   }
 };
@@ -146,6 +156,7 @@ describe('graphql-ws over Bun WebSocket', () => {
       query: 'subscription { messageAdded(room: "a") { room text } }',
     });
     const first = it.next();
+
     await until(() => chat.pubSub.subscriberCount('messageAdded') === 1);
     await fetch(url.replace('ws:', 'http:'), {
       method: 'POST',
@@ -167,19 +178,23 @@ describe('graphql-ws over Bun WebSocket', () => {
     const c = client();
     const ticks = c.iterate<{ tick: number }>({ query: 'subscription { tick }' });
     const next = ticks.next();
+
     await until(() => chat.pubSub.subscriberCount('tick') === 1);
     chat.pubSub.publish('tick', 4);
     expect((await next).value).toEqual({ data: { tick: 40 } });
     await ticks.return?.();
     const values: number[] = [];
+
     for await (const r of c.iterate<{ countdown: number }>({ query: 'subscription { countdown }' }))
       values.push(r.data!.countdown);
+
     expect(values).toEqual([3, 2, 1]);
   });
 
   test('queries and connectionParams over the socket', async () => {
     const c = client({ token: 'ada' });
     const it = c.iterate<{ hello: string }>({ query: '{ hello }' });
+
     expect((await it.next()).value).toEqual({ data: { hello: 'hello ada' } });
   });
 
@@ -187,6 +202,7 @@ describe('graphql-ws over Bun WebSocket', () => {
     const c = client({ token: 'guest' });
     const it = c.iterate({ query: 'subscription { messageAdded(room: "a") { text } }' });
     const r = await it.next();
+
     expect(r.value).toEqual({
       errors: [
         {
@@ -201,6 +217,7 @@ describe('graphql-ws over Bun WebSocket', () => {
 
   test('validation errors come back as an Error message', async () => {
     const c = client();
+
     await expect(c.iterate({ query: 'subscription { nope }' }).next()).rejects.toEqual([
       expect.objectContaining({ message: expect.stringContaining('Cannot query field "nope"') }),
     ]);
@@ -214,17 +231,20 @@ describe('graphql-ws over Bun WebSocket', () => {
       retryAttempts: 0,
       lazy: true,
     });
+
     clients.push(c);
     const error = await c
       .iterate({ query: '{ hello }' })
       .next()
       .catch((e: unknown) => e);
+
     expect((error as CloseEvent).code).toBe(4403);
   });
 
   test('a socket without the graphql-transport-ws subprotocol is closed with 4406', async () => {
     const ws = new WebSocket(url);
     const closed = new Promise<CloseEvent>((resolve) => ws.addEventListener('close', resolve));
+
     expect((await closed).code).toBe(4406);
   });
 
@@ -238,6 +258,7 @@ describe('graphql-ws over Bun WebSocket', () => {
         'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
       },
     });
+
     expect(res.status).toBe(403);
   });
 });
@@ -249,8 +270,10 @@ describe('subscriptions over Server-Sent Events', () => {
       headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
       body: JSON.stringify({ query: 'subscription { countdown }' }),
     });
+
     expect(res.headers.get('content-type')).toBe('text/event-stream');
     const text = await res.text();
+
     expect(text).toContain('event: next\ndata: {"data":{"countdown":3}}');
     expect(text).toContain('event: next\ndata: {"data":{"countdown":1}}');
     expect(text.trimEnd()).toEndWith('event: complete\ndata:');
@@ -263,12 +286,14 @@ describe('subscriptions over Server-Sent Events', () => {
       body: JSON.stringify({ query: '{ hello }' }),
     });
     const text = await res.text();
+
     expect(text).toContain('event: next\ndata: {"data":{"hello":"hello http"}}');
     const plain = await app.handle('/graphql', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ query: 'subscription { countdown }' }),
     });
+
     expect(plain.status).toBe(400);
     expect(
       ((await plain.json()) as { errors: Array<{ message: string }> }).errors[0]!.message,
@@ -285,10 +310,12 @@ describe('subscriptions over Server-Sent Events', () => {
       signal: abort.signal,
     });
     const reader = res.body!.getReader();
+
     await reader.read();
     await until(() => chat.pubSub.subscriberCount('tick') === 1);
     chat.pubSub.publish('tick', 1);
     const chunk = new TextDecoder().decode((await reader.read()).value);
+
     expect(chunk).toContain('{"data":{"tick":10}}');
     abort.abort();
     await until(() => chat.pubSub.subscriberCount('tick') === 0);
@@ -306,6 +333,7 @@ describe('without subscriptions', () => {
     @Module({ imports: [GraphQLModule.forRoot()], providers: [R] })
     class M {}
     const a = await Bunavel.create(M);
+
     try {
       const server = await listenLocal(a);
       const res = await fetch(`http://${server.hostname}:${server.port}/graphql`, {
@@ -316,6 +344,7 @@ describe('without subscriptions', () => {
           'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
         },
       });
+
       expect(res.status).toBe(400);
     } finally {
       await a.close();
@@ -334,6 +363,7 @@ describe('without subscriptions', () => {
     });
     const it = c.iterate({ query: 'subscription { tick }' });
     const pending = it.next().catch((e: unknown) => e);
+
     await until(() => a.get(Chat).pubSub.subscriberCount('tick') === 1);
     await a.close();
     expect(((await pending) as CloseEvent).code).toBe(1001);

@@ -8,6 +8,7 @@ import { captureLogs, testLoggerOptions } from 'bunavel/logger/testing';
 import { isSecretKey, redactText } from '../packages/core/src/internal';
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
 });
@@ -21,6 +22,7 @@ function lines(options: Parameters<typeof Logger.create>[0] = {}) {
     destination: { write: (c: string) => void out.push(c) },
   });
   const raw = () => out.join('').trim().split('\n').filter(Boolean);
+
   return { logger, raw, json: () => raw().map((l) => JSON.parse(l) as Record<string, unknown>) };
 }
 
@@ -46,9 +48,11 @@ async function start(options = {}, setup?: (app: Application) => void) {
   @Module({ imports: [LoggerModule.forRoot(testLoggerOptions(options))], controllers: [R] })
   class M {}
   const app = await Bunavel.create(M);
+
   opened.push(app);
   setup?.(app);
   await app.init();
+
   return app;
 }
 
@@ -58,15 +62,19 @@ describe('echoed ids over a real server', () => {
     const server = await app.listen({ port: 0, hostname: '127.0.0.1' });
     const at = (p: string) => fetch(`http://127.0.0.1:${server.port}${p}`);
     const text = await at('/r/text');
+
     expect(text.headers.get('content-type')).toBe('text/plain;charset=utf-8');
     expect(text.headers.get('x-request-id')).not.toBeNull();
     expect(await text.text()).toBe('plain text');
+
     for (let i = 0; i < 2; i++) {
       const again = await at('/r/shared');
+
       expect(again.status).toBe(200);
       expect(again.headers.get('content-type')).toBe('text/plain;charset=utf-8');
       expect(await again.text()).toBe('shared text');
     }
+
     expect((await at('/r/json')).headers.get('content-type')).toContain('application/json');
   });
 });
@@ -107,6 +115,7 @@ describe('credential redaction', () => {
 
   test('every credential key, and none of the data keys', () => {
     for (const k of keys) expect(`${k}: ${isSecretKey(k)}`).toBe(`${k}: true`);
+
     for (const k of dataKeys) expect(`${k}: ${isSecretKey(k)}`).toBe(`${k}: false`);
   });
 
@@ -125,10 +134,13 @@ describe('credential redaction', () => {
       '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----',
     ];
     const { logger, json } = lines();
+
     for (const v of values) logger.info(`using ${v} now`, { note: v });
+
     for (const [i, l] of json().entries()) {
       expect(JSON.stringify(l)).not.toContain(values[i]!.slice(0, 16));
     }
+
     expect(
       redactText(
         'connect failed: DefaultEndpointsProtocol=https;AccountName=a;AccountKey=abc123SECRETxyz==;',
@@ -139,7 +151,9 @@ describe('credential redaction', () => {
 
   test('a redacted text is never remembered, a clean one still is', () => {
     const { logger, json } = lines();
+
     for (let i = 0; i < 2; i++) logger.info('token ghp_abcdefghijklmnopqrstuvwxyz0123456789');
+
     expect(json().every((l) => !String(l.msg).includes('ghp_'))).toBe(true);
   });
 });
@@ -147,13 +161,16 @@ describe('credential redaction', () => {
 describe('no duplicate keys', () => {
   const dupes = (line: string) => {
     const keys = [...line.matchAll(/"([^"]+)":/g)].map((m) => m[1]);
+
     return keys.filter((k, i) => keys.indexOf(k) !== i);
   };
 
   test('requestId, traceId and spanId from fields or bindings are renamed', () => {
     for (const viaTap of [false, true]) {
       const { logger, raw, json } = lines();
+
       if (viaTap) captureLogs(logger);
+
       logger.child({ traceId: 'b' }).info('m', { requestId: 'a', spanId: 'c' });
       expect(dupes(raw()[0]!)).toEqual([]);
       expect(json()[0]).toMatchObject({ _requestId: 'a', _traceId: 'b', _spanId: 'c' });
@@ -162,14 +179,19 @@ describe('no duplicate keys', () => {
 
   test('a binding the line also writes is kept as _name, the same on both paths', () => {
     const out: string[] = [];
+
     for (const viaTap of [false, true]) {
       const { logger, raw } = lines();
+
       if (viaTap) captureLogs(logger);
+
       logger.child({ n: 1 }).info('m', { n: 2 });
       expect(dupes(raw()[0]!)).toEqual([]);
       const { time: _t, ...rest } = JSON.parse(raw()[0]!);
+
       out.push(JSON.stringify(rest));
     }
+
     expect(out[0]).toBe(out[1]);
     expect(JSON.parse(out[0]!)).toMatchObject({ n: 2, _n: 1 });
   });
@@ -181,8 +203,10 @@ describe('no duplicate keys', () => {
       destination: { write: (s: string) => void out.push(s) },
       buffer: false,
     });
+
     await app.handle('/r/json');
     const line = out.join('').trim().split('\n').at(-1)!;
+
     expect(dupes(line)).toEqual([]);
     expect(JSON.parse(line)).toMatchObject({
       path: '/r/json',
@@ -196,9 +220,11 @@ describe('no duplicate keys', () => {
 describe('format and colours follow the destination', () => {
   test('a writable that is a terminal gets pretty colours; one that is not gets JSON', () => {
     const tty = Logger.create({ destination: { write: () => {}, isTTY: true } as never });
+
     expect(tty.core.options.format).toBe('pretty');
     expect(tty.core.options.colors).toBe(!process.env.NO_COLOR);
     const plain = Logger.create({ destination: { write: () => {} } });
+
     expect(plain.core.options.format).toBe('json');
     expect(plain.core.options.colors).toBe(false);
   });
@@ -210,6 +236,7 @@ describe('ctx.requestId outside routes', () => {
     const app = await start({}, (a) => {
       a.use((ctx, next) => {
         const res = next();
+
         return res instanceof Promise
           ? res.then((r) => withId(r, ctx.requestId))
           : withId(res, ctx.requestId);
@@ -218,8 +245,10 @@ describe('ctx.requestId outside routes', () => {
     });
     const logs = captureLogs(app.get(Logger));
     const body = await (await app.handle('/m')).text();
+
     expect(body).toBe(logs.find('GET /m 200')!.fields.requestId as string);
     const missing = await app.handle('/nope');
+
     expect(missing.headers.get('x-seen')).toBe(
       logs.find('GET /nope 404')!.fields.requestId as string,
     );
@@ -228,6 +257,8 @@ describe('ctx.requestId outside routes', () => {
 
 function withId(res: Response, id: string | undefined): Response {
   const headers = new Headers(res.headers);
+
   headers.set('x-seen', id ?? 'none');
+
   return new Response(res.body, { status: res.status, headers });
 }

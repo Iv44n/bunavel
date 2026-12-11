@@ -7,6 +7,7 @@ export function getOnly(respond: () => Response): (req: Request) => Response {
         { status: 405, headers: { allow: 'GET, HEAD' } },
       );
     }
+
     return respond();
   };
 }

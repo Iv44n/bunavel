@@ -20,13 +20,16 @@ export function currentAttempt(): AttemptContext {
         'of a method with a resilience decorator (or of an execute() callback), before any await.',
     );
   }
+
   return active;
 }
 
 /** @internal Runs `fn` with `ctx` as the current attempt (synchronously). */
 export function invoke<T>(fn: (ctx: AttemptContext) => T | PromiseLike<T>, ctx: AttemptContext) {
   const prev = active;
+
   active = ctx;
+
   try {
     return fn(ctx);
   } finally {

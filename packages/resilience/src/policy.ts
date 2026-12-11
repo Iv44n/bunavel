@@ -27,12 +27,16 @@ export class Policy {
     options: ExecuteOptions<T> = {},
   ): Promise<T> {
     const source = options.source;
+
     if (!options.fallback) return runStages(this.stages, this.hooks, fn, options.signal, source);
+
     try {
       return await runStages(this.stages, this.hooks, fn, options.signal, source);
     } catch (error) {
       if (!shouldFallBack(error, options.fallbackIf, options.signal)) throw error;
+
       this.hooks.emit({ type: 'fallback', policy: this.name, source, error });
+
       return options.fallback(error);
     }
   }

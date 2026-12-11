@@ -43,7 +43,9 @@ class Greeter {
 class RpcAuth implements CanActivate<RpcContext> {
   canActivate(ctx: RpcContext) {
     const locale = (ctx.data as { userLocale?: string }).userLocale;
+
     if (locale) ctx.user = { locale } as never;
+
     return true;
   }
 }
@@ -56,13 +58,16 @@ class Rpc {
   @UseGuards(RpcAuth)
   async hello() {
     await Bun.sleep(1);
+
     return this.greeter.hello();
   }
 }
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   await closeAll();
+
   while (apps.length) await apps.pop()!.close();
 });
 
@@ -91,6 +96,7 @@ describe('i18n call-context propagation', () => {
       client.send('hello', {}).toPromise(),
       client.send('hello', { lang: 'de', userLocale: 'fr-CA' }).toPromise(),
     ]);
+
     expect(answers).toEqual(['Bonjour', 'Hallo', 'Hello', 'Bonjour']);
   });
 
@@ -101,10 +107,12 @@ describe('i18n call-context propagation', () => {
       @SubscribeMessage('hello')
       async hello() {
         await Promise.resolve();
+
         return this.greeter.hello();
       }
     }
     const fromData = (ctx: object) => ((ctx as WsCtx).data as { lang?: string } | undefined)?.lang;
+
     @Module({
       imports: [
         I18nModule.forRoot({
@@ -117,12 +125,14 @@ describe('i18n call-context propagation', () => {
     })
     class Root {}
     const app = await Bunavel.create(Root);
+
     apps.push(app);
     const url = (await listenLocal(app)).url;
     const byQuery = await connectWs(new URL('/g?lang=de', url));
     const byHeader = await connectWs(new URL('/g', url), {
       headers: { 'accept-language': 'fr-FR' },
     });
+
     expect(await byQuery.request('hello', {})).toBe('Hallo');
     expect(await byHeader.request('hello', {})).toBe('Bonjour');
     // Each message resolves on its own: one can ask for another language.
@@ -140,6 +150,7 @@ describe('i18n call-context propagation', () => {
       @UseLanguage((job: { data: { lang?: string; name: string } }) => job.data.lang)
       async process(job: { data: { lang?: string; name: string } }) {
         await Bun.sleep(1);
+
         return this.i18n.t('job', { args: { name: job.data.name } });
       }
     }
@@ -149,6 +160,7 @@ describe('i18n call-context propagation', () => {
     })
     class Root {}
     const ctx = await Bunavel.createApplicationContext(Root);
+
     try {
       const jobs = ctx.get(Jobs);
       const i18n = ctx.get(I18nService);
@@ -159,13 +171,16 @@ describe('i18n call-context propagation', () => {
         jobs.process({ data: { lang: 'de', name: 'Bob' } }),
         jobs.process({ data: { name: 'Cy' } }),
       ]);
+
       expect(done).toEqual(['Tâche faite pour Ada', 'Auftrag erledigt für Bob', 'Job done for Cy']);
       // runInLanguage nests, and reaches through awaits.
       const nested = await runInLanguage('de', async () => {
         await Bun.sleep(1);
         const inner = await runInLanguage('fr', async () => t('hi'));
+
         return [t('hi'), inner];
       });
+
       expect(nested).toEqual(['Hallo', 'Bonjour']);
       expect(t('hi')).toBe('Hello');
     } finally {
@@ -190,6 +205,7 @@ describe('i18n call-context propagation', () => {
     })
     class Root {}
     const { bus } = await startInProcess(Root);
+
     expect(await inProcessClient(bus).send('x', { lang: 'fr' }).toPromise()).toEqual([
       'Bonjour',
       'Hallo',

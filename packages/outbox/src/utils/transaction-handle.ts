@@ -10,7 +10,10 @@ import { isTransaction } from './is-transaction';
  */
 export function transactionHandle(tx: unknown, where: string): SQL {
   const sql = unwrapSql(tx);
+
   if (sql && isTransaction(sql)) return sql;
+
   if (sql) throw new OutboxTransactionRequiredError(where, sql === tx ? 'connection' : 'database');
+
   throw new OutboxTransactionRequiredError(where, 'unknown');
 }

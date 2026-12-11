@@ -24,8 +24,10 @@ afterAll(() => {
 
 async function waitFor(check: () => boolean, ms: number): Promise<void> {
   const until = Date.now() + ms;
+
   while (!check()) {
     if (Date.now() > until) throw new Error('timed out');
+
     await Bun.sleep(20);
   }
 }
@@ -38,12 +40,14 @@ for (const [label, url] of TARGETS)
       const env = { ...process.env, WF_DB: url!, WF_LOG: logFile, WF_PREFIX: prefix };
       const lines = () =>
         existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n') : [];
+
       try {
         const first = Bun.spawn(['bun', `${import.meta.dir}/fixtures/workflows-crash-worker.ts`], {
           env: { ...env, WF_HANG: '1', WF_START: '1' },
           stdout: 'ignore',
           stderr: 'inherit',
         });
+
         await waitFor(() => lines().includes('two-start'), 20_000);
         first.kill(9);
         await first.exited;
@@ -54,12 +58,14 @@ for (const [label, url] of TARGETS)
           stderr: 'inherit',
         });
         const out = await new Response(second.stdout).text();
+
         expect(await second.exited).toBe(0);
         expect(out).toContain('DONE finished');
         expect(lines()).toEqual(['one', 'two-start', 'two-start', 'three']);
       } finally {
         rmSync(logFile, { force: true });
         const admin = new SQL(url!);
+
         for (const t of [
           'instances',
           'journal',
@@ -71,6 +77,7 @@ for (const [label, url] of TARGETS)
           'migrations',
         ])
           await admin.unsafe(`drop table if exists ${prefix}${t}`);
+
         await admin.close();
       }
     }, 60_000);

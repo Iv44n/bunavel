@@ -79,7 +79,9 @@ export class RedisClientTransport implements ClientTransport {
   /** Connect, or check the connection is up: rejects with RpcConnectionError if Redis isn't. */
   async connect(): Promise<void> {
     const conn = await this.connection();
+
     if (conn.client.connected) return;
+
     try {
       await conn.client.connect();
     } catch (error) {
@@ -93,6 +95,7 @@ export class RedisClientTransport implements ClientTransport {
     // Serialized first, as TCP encodes its frame: a BigInt or a cycle throws JSON's TypeError
     // now, not an RpcConnectionError once connected.
     const json = this.codec.encode(packet);
+
     this.routes.set(packet.id, handler);
     this.publishRequest(packet, json).catch((error: unknown) => {
       if (this.forget(packet.id))
@@ -113,7 +116,9 @@ export class RedisClientTransport implements ClientTransport {
   /** A ControlPacket to the server's own channel, the address it named (best effort). */
   control(packet: ControlPacket, to: { address?: string }): void {
     const conn = this.conn;
+
     if (!conn || !to.address) return;
+
     try {
       conn.pubsub.publish(to.address, this.codec.encode(packet)).catch(() => {});
     } catch {}
@@ -122,6 +127,7 @@ export class RedisClientTransport implements ClientTransport {
   async emit(packet: OutgoingEvent): Promise<void> {
     const json = this.codec.encode(packet);
     const conn = await this.connection();
+
     try {
       await conn.pubsub.publish(packet.pattern, json);
     } catch (error) {
@@ -133,16 +139,20 @@ export class RedisClientTransport implements ClientTransport {
 
   async close(): Promise<void> {
     const conn = this.conn;
+
     this.conn = undefined;
     this.connecting = undefined;
     // A connect still in progress is given up (and released if it completes regardless).
     this.abortConnect?.abort();
     this.abortConnect = undefined;
     const subscriptions = [...this.channels.values()];
+
     this.channels.clear();
     this.republisher.close();
     this.failAll(new RpcConnectionError('Client closed'));
+
     if (!conn) return;
+
     // A borrowed connection stays open: leave its subscriber as it was.
     if (!conn.owned)
       await Promise.all(
@@ -155,7 +165,9 @@ export class RedisClientTransport implements ClientTransport {
             .catch(() => {}),
         ),
       );
+
     if (conn.owned) conn.client.onconnect = null;
+
     this.offReconnect?.();
     this.offReconnect = undefined;
     await conn.release();
@@ -168,21 +180,30 @@ export class RedisClientTransport implements ClientTransport {
    */
   private async publishRequest(packet: OutgoingRequest, json: string): Promise<void> {
     const conn = await this.connection();
+
     await this.listenForReplies(conn, packet.pattern);
     const alive = () => this.routes.has(packet.id);
+
     for (let again = false; ; again = true) {
       await conn.pubsub.ready?.();
+
       // Timed out, cancelled or closed meanwhile.
       if (!alive()) return;
+
       // Tracked once Redis took it, not before: one queued during an outage goes out after
       // the reconnect, and failing it then would make a retrying caller run it twice.
       const receivers = await conn.pubsub.publish(packet.pattern, json);
+
       if (!alive()) return;
+
       if (receivers > 0 || !this.republisher.active) {
         if (again && receivers > 0) this.republisher.delivered(packet.pattern);
+
         this.published.add(packet.id);
+
         return;
       }
+
       if (!(await this.republisher.wait(packet.pattern, alive))) return;
     }
   }
@@ -190,9 +211,13 @@ export class RedisClientTransport implements ClientTransport {
   /** PUBSUB: a subscriber of `pattern` by name, or pattern subscriptions that may match it. */
   private async serverMayListen(pattern: string): Promise<'yes' | 'maybe' | 'no'> {
     const client = this.conn?.client;
+
     if (!client) return 'no';
+
     const [, subscribers] = (await client.send('PUBSUB', ['NUMSUB', pattern])) as [string, number];
+
     if (Number(subscribers) > 0) return 'yes';
+
     return Number(await client.send('PUBSUB', ['NUMPAT'])) > 0 ? 'maybe' : 'no';
   }
 
@@ -200,6 +225,7 @@ export class RedisClientTransport implements ClientTransport {
   private async detectCluster(conn: RedisConnection): Promise<void> {
     try {
       const info = String(await conn.client.send('INFO', ['cluster']));
+
       this.republisher.clustered = /cluster_enabled:1/.test(info);
     } catch {
       this.republisher.clustered = true;
@@ -208,39 +234,50 @@ export class RedisClientTransport implements ClientTransport {
 
   private forget(id: string): boolean {
     this.published.delete(id);
+
     return this.routes.delete(id);
   }
 
   private listenForReplies(conn: RedisConnection, pattern: string): Promise<Unsubscribe> {
     const channel = replyChannel(pattern);
     let subscribed = this.channels.get(channel);
+
     if (!subscribed) {
       subscribed = conn.pubsub.subscribe(channel, (message) => this.onReply(message));
       // A failed SUBSCRIBE is retried by the next request.
       subscribed.catch(() => this.channels.delete(channel));
       this.channels.set(channel, subscribed);
     }
+
     return subscribed;
   }
 
   private onReply(message: string): void {
     let packet: WritePacket;
+
     try {
       packet = this.codec.decode(message) as WritePacket;
     } catch {
       return;
     }
+
     if (typeof packet !== 'object' || packet === null || typeof packet.id !== 'string') return;
+
     const handler = this.routes.get(packet.id);
+
     if (!handler) return;
+
     if (packet.isDisposed || packet.err) this.forget(packet.id);
+
     handler.packet(packet);
   }
 
   private failAll(error: Error): void {
     const handlers = [...this.routes.values()];
+
     this.routes.clear();
     this.published.clear();
+
     for (const handler of handlers) handler.fail(error);
   }
 
@@ -249,6 +286,7 @@ export class RedisClientTransport implements ClientTransport {
     // Deleting the current item while iterating a Set is safe.
     for (const id of this.published) {
       const handler = this.routes.get(id);
+
       this.forget(id);
       handler?.fail(error);
     }
@@ -256,8 +294,11 @@ export class RedisClientTransport implements ClientTransport {
 
   private connection(): Promise<RedisConnection> {
     if (this.conn) return Promise.resolve(this.conn);
+
     if (this.connecting) return this.connecting;
+
     const abort = (this.abortConnect = new AbortController());
+
     return (this.connecting = openRedis(
       this.options,
       this.resolve,
@@ -266,22 +307,28 @@ export class RedisClientTransport implements ClientTransport {
     ).then(
       async (conn) => {
         await this.detectCluster(conn);
+
         if (abort.signal.aborted) {
           // close() was called while connecting.
           conn.release().catch(() => {});
           throw new RpcConnectionError('Client closed');
         }
+
         if (this.abortConnect === abort) this.abortConnect = undefined;
+
         this.conn = conn;
         this.republisher.connected();
+
         // Bun calls onconnect when it reconnects; it has no callback for the drop itself.
         if (conn.owned) conn.client.onconnect = () => this.republisher.connected();
+
         // Replies come on the subscriber: what was published while it was away is lost.
         this.offReconnect = conn.pubsub.onReconnect?.(() =>
           this.failPublished(
             new RpcConnectionError('The Redis connection was lost; the reply may have been missed'),
           ),
         );
+
         return conn;
       },
       (error: unknown) => {
@@ -289,7 +336,9 @@ export class RedisClientTransport implements ClientTransport {
           this.abortConnect = undefined;
           this.connecting = undefined;
         }
+
         if (abort.signal.aborted) throw new RpcConnectionError('Client closed');
+
         throw new RpcConnectionError(`Could not connect to Redis: ${(error as Error).message}`, {
           cause: error,
         });

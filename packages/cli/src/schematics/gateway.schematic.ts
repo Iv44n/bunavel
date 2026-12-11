@@ -24,6 +24,7 @@ export class ${className} {
 `,
       providerSpec(className, `${kebab}.gateway`),
     );
+
     return { register: [register(className, path, 'providers')] };
   },
 };

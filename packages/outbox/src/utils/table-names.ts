@@ -19,11 +19,13 @@ export interface TableNames {
 function parts(what: string, name: string, dialect: OutboxDialectName): string[] {
   const list = typeof name === 'string' ? name.split('.') : [];
   const max = dialect === 'sqlite' ? 1 : 2;
+
   if (list.length < 1 || list.length > max || !list.every((p) => IDENT.test(p) && p.length <= 48)) {
     throw new Error(
       `OutboxModule: ${what} must be ${max === 2 ? '"name" or "schema.name"' : '"name"'} (letters, digits, _), got ${String(name)}`,
     );
   }
+
   return list;
 }
 
@@ -39,6 +41,7 @@ export function tableNames(
   const m = parts('table', messages, dialect);
   const i = parts('inboxTable', inbox, dialect);
   const q = dialect === 'mysql' ? '`' : '"';
+
   return {
     messages,
     inbox,

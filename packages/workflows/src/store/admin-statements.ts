@@ -21,18 +21,26 @@ export class AdminStatements {
   async list(q: InstanceQuery): Promise<InstanceRecord[]> {
     const rows = await this.store.exec((sql) => {
       const where = [sql`1 = 1`];
+
       if (q.workflow !== undefined) where.push(sql`name = ${q.workflow}`);
+
       if (q.statuses?.length) where.push(sql`status in ${sql(q.statuses)}`);
+
       if (q.version !== undefined) where.push(sql`version = ${q.version}`);
+
       if (q.parentId !== undefined) where.push(sql`parent_id = ${q.parentId}`);
+
       if (q.cursor)
         where.push(
           sql`(created_at < ${q.cursor.createdAt} or (created_at = ${q.cursor.createdAt} and id < ${q.cursor.id}))`,
         );
+
       const clause = where.reduce((a, b) => sql`${a} and ${b}`);
+
       return sql`select * from ${sql(this.store.names.instances)} where ${clause}
         order by created_at desc, id desc limit ${q.limit}`;
     });
+
     return [...rows].map(decodeInstance);
   }
 
@@ -41,6 +49,7 @@ export class AdminStatements {
       (sql) => sql`select * from ${sql(this.store.names.instances)} where parent_id = ${parentId}
         order by created_at, id`,
     );
+
     return [...rows].map(decodeInstance);
   }
 
@@ -51,9 +60,11 @@ export class AdminStatements {
 
   private async deleteOne(tx: SQL, id: string): Promise<boolean> {
     const n = this.store.names;
+
     await tx`delete from ${tx(n.journal)} where instance_id = ${id}`;
     await tx`delete from ${tx(n.signals)} where target = ${`i:${id}`}`;
     await tx`delete from ${tx(n.waits)} where instance_id = ${id}`;
+
     return changed(await tx`delete from ${tx(n.instances)} where id = ${id}`) > 0;
   }
 
@@ -69,6 +80,7 @@ export class AdminStatements {
   ): Promise<{ instances: number; signals: number; rateLimits: number; locks: number }> {
     const n = this.store.names;
     let instances = 0;
+
     for (;;) {
       const ids = (
         await this.store.exec(
@@ -80,7 +92,9 @@ export class AdminStatements {
           limit 500`,
         )
       ).map((r: { id: string }) => r.id);
+
       if (ids.length === 0) break;
+
       await this.store.transaction(async (tx) => {
         // Checked again under lock: one retried meanwhile is no longer finished.
         const still = (
@@ -88,14 +102,18 @@ export class AdminStatements {
             where id in ${tx(ids)} and status in ${tx([...statuses])} and finished_at < ${before}
             ${tx.unsafe(this.store.dialect.forUpdate)}`
         ).map((r: { id: string }) => r.id);
+
         if (still.length === 0) return;
+
         await tx`delete from ${tx(n.journal)} where instance_id in ${tx(still)}`;
         await tx`delete from ${tx(n.waits)} where instance_id in ${tx(still)}`;
         await tx`delete from ${tx(n.signals)} where target in ${tx(still.map((id: string) => `i:${id}`))}`;
         instances += changed(await tx`delete from ${tx(n.instances)} where id in ${tx(still)}`);
       });
+
       if (ids.length < 500) break;
     }
+
     const signals = changed(
       await this.store.exec(
         (sql) => sql`delete from ${sql(n.signals)} where created_at < ${before}
@@ -111,19 +129,24 @@ export class AdminStatements {
       const keys = (
         await tx`select lock_key from ${tx(n.locks)} limit 1000 ${tx.unsafe(this.store.dialect.skipLocked)}`
       ).map((r: { lock_key: string }) => r.lock_key);
+
       if (keys.length === 0) return 0;
+
       return changed(await tx`delete from ${tx(n.locks)} where lock_key in ${tx(keys)}`);
     });
+
     return { instances, signals, rateLimits, locks };
   }
 
   /** The earliest time an unleased instance of these workflows comes due (tests' clock jumps). */
   async nextDue(workflows: string[]): Promise<number | undefined> {
     if (workflows.length === 0) return undefined;
+
     const [row] = await this.store.exec(
       (sql) => sql`select min(available_at) as at from ${sql(this.store.names.instances)}
         where available_at is not null and name in ${sql(workflows)}`,
     );
+
     return opt(row?.at);
   }
 }

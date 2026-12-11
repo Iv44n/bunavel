@@ -85,6 +85,7 @@ class ScopedGuard implements CanActivate {
   private readonly info = inject(RequestInfo);
   canActivate(): boolean {
     this.info.seen.push('guard');
+
     return this.info.id !== 'deny';
   }
 }
@@ -94,6 +95,7 @@ class ScopedInterceptor implements Interceptor {
   async intercept(_ctx: Context, next: () => Promise<unknown>) {
     this.info.seen.push('interceptor');
     const out = await next();
+
     return { ...(out as object), interceptedFor: this.info.id };
   }
 }
@@ -114,6 +116,7 @@ class ScopedMiddleware implements Middleware {
     this.info.seen.push('middleware');
     const tag = (res: Response) => (res.headers.set('x-middleware-saw', this.info.id), res);
     const res = next();
+
     return res instanceof Promise ? res.then(tag) : tag(res);
   }
 }
@@ -134,6 +137,7 @@ class ScopedController {
   @Get('/')
   get() {
     this.info.seen.push('handler');
+
     return {
       greeting: this.greeter.greet(),
       sameInstance: this.greeter.info === this.info,
@@ -147,7 +151,9 @@ class ScopedController {
     // Overlapping requests interleave here.
     await sleep(Math.random() * 20);
     const before = this.info.id;
+
     await sleep(Math.random() * 20);
+
     return { id: this.info.id, before, greeting: this.greeter.greet() };
   }
 
@@ -184,15 +190,18 @@ const get = (app: Application, path: string, id?: string) =>
 
 describe('Scope.REQUEST', () => {
   let app: Application;
+
   beforeAll(async () => {
     app = await Bunavel.create(ScopedModule);
   });
 
   test('one instance per request, shared by middleware, guards, interceptors and the handler', async () => {
     const res = await get(app, '/scoped', 'a');
+
     expect(res.status).toBe(200);
     expect(res.headers.get('x-middleware-saw')).toBe('a');
     const body = (await res.json()) as Record<string, unknown>;
+
     expect(body).toMatchObject({
       greeting: 'hello a',
       sameInstance: true,
@@ -200,12 +209,14 @@ describe('Scope.REQUEST', () => {
       interceptedFor: 'a',
     });
     const again = (await (await get(app, '/scoped', 'b')).json()) as { n: number };
+
     expect(again.n).not.toBe(body.n);
   });
 
   test('request-scoped controllers are built per request; singletons they inject are not', async () => {
     const before = ScopedController.created;
     const counters = Counter.created;
+
     await get(app, '/scoped', 'x');
     await get(app, '/scoped', 'y');
     expect(ScopedController.created - before).toBe(2);
@@ -218,6 +229,7 @@ describe('Scope.REQUEST', () => {
 
   test('request-scoped exception filter keeps its @Catch() types and gets the same instance', async () => {
     const res = await get(app, '/scoped/boom', 'f');
+
     expect(res.status).toBe(418);
     expect(await res.json()).toMatchObject({ filteredFor: 'f' });
   });
@@ -227,6 +239,7 @@ describe('Scope.REQUEST', () => {
     const results = await Promise.all(
       ids.map(async (id) => (await (await get(app, '/scoped/slow', id)).json()) as object),
     );
+
     results.forEach((r, i) =>
       expect(r).toEqual({
         id: ids[i],
@@ -255,6 +268,7 @@ describe('Scope.REQUEST', () => {
   test('app.resolve() builds request-scoped providers in a scope you control', async () => {
     const scope = new RequestScope({ headers: new Headers({ 'x-id': 'manual' }) });
     const greeter = app.resolve(Greeter, scope);
+
     expect(greeter.greet()).toBe('hello manual');
     expect(app.resolve(RequestInfo, scope)).toBe(greeter.info);
     expect(app.resolve(Greeter, scope)).toBe(greeter);
@@ -277,9 +291,12 @@ describe('Scope.REQUEST', () => {
 
 describe('zero cost for routes without request-scoped providers', () => {
   const server = {} as Server<unknown>;
+
   const call = (app: Application, path: string) => {
     const req = new Request(`http://localhost${path}`) as BunRequest;
+
     Object.defineProperty(req, 'params', { value: {} });
+
     return app.routes()[path]!.GET!(req, server);
   };
 
@@ -298,6 +315,7 @@ describe('zero cost for routes without request-scoped providers', () => {
   test('an app without scoped providers: sync route stays synchronous, no scope field on Context', async () => {
     const app = await Bunavel.create(PlainApp);
     const out = call(app, '/sync');
+
     expect(out).toBeInstanceOf(Response);
     expect(await (out as Response).json()).toEqual({ scoped: false, keys: false });
   });
@@ -307,6 +325,7 @@ describe('zero cost for routes without request-scoped providers', () => {
     class Mixed {}
     const app = await Bunavel.create(Mixed);
     const plain = call(app, '/sync');
+
     expect(plain).toBeInstanceOf(Response);
     expect(await (plain as Response).json()).toEqual({ scoped: false, keys: false });
   });
@@ -324,6 +343,7 @@ describe('zero cost for routes without request-scoped providers', () => {
     class ScopedSyncApp {}
     const scopedApp = await Bunavel.create(ScopedSyncApp);
     const out = call(scopedApp, '/scoped-sync');
+
     expect(out).toBeInstanceOf(Response);
     expect(await (out as Response).json()).toEqual({ id: 'none', scoped: true });
   });
@@ -349,6 +369,7 @@ describe('REQUEST token', () => {
       app.handle('/tenant', { headers: { 'x-tenant': 'acme' } }),
       app.handle('/tenant', { headers: { 'x-tenant': 'globex' } }),
     ]);
+
     expect(((await a.json()) as { id: string }).id).toBe('acme');
     expect(((await b.json()) as { id: string }).id).toBe('globex');
     expect(() => app.get(Tenant)).toThrow(
@@ -372,6 +393,7 @@ describe('REQUEST token', () => {
     @Module({ providers: [Holder], controllers: [C] })
     class M {}
     const app = await Bunavel.create(M);
+
     expect(await (await app.handle('/ctx')).json()).toEqual({ same: true });
   });
 });
@@ -402,6 +424,7 @@ describe('Scope.TRANSIENT', () => {
     const a = app.get(A);
     const b = app.get(B);
     const all = new Set([a.logger, b.logger, b.second]);
+
     expect(all.size).toBe(3);
     expect(app.get(A)).toBe(a); // A itself is still a singleton
     expect(app.get(Logger)).not.toBe(app.get(Logger));
@@ -445,6 +468,7 @@ describe('Scope.TRANSIENT', () => {
     const two = (await (await app.handle('/t', { headers: { 'x-id': '2' } })).json()) as {
       plainN: number;
     };
+
     expect(one).toMatchObject({ ids: ['1', '1'], distinct: true });
     expect(two.plainN).not.toBe(one.plainN);
     expect(RequestLogger.destroyed).toBe(4);
@@ -455,6 +479,7 @@ describe('Scope.TRANSIENT', () => {
 describe('lifecycle', () => {
   test('request instances get no app lifecycle hooks; onRequestDestroy runs dependents first, async ok, errors isolated', async () => {
     const log: string[] = [];
+
     @Injectable({ scope: Scope.REQUEST })
     class Db implements OnRequestDestroy {
       onModuleInit() {
@@ -482,15 +507,18 @@ describe('lifecycle', () => {
       @Get('/')
       get() {
         log.push('handler');
+
         return 'ok';
       }
     }
     @Module({ providers: [Db, Repo], controllers: [C] })
     class M {}
     const error = spyOn(console, 'error').mockImplementation(() => {});
+
     try {
       const app = await Bunavel.create(M);
       const res = await app.handle('/l');
+
       expect(await res.text()).toBe('ok');
       await sleep(5);
       expect(log).toEqual(['handler', 'repo:destroy', 'db:destroy']);
@@ -521,6 +549,7 @@ describe('lifecycle', () => {
     @Module({ providers: [RequestInfo, ScopedMount] })
     class WithMount {}
     const app = await Bunavel.create(WithMount);
+
     await expect(app.handle('/mounted')).rejects.toThrow(
       /Mount ScopedMount can't be request-scoped \(it injects RequestInfo\)/,
     );
@@ -546,8 +575,11 @@ describe('lifecycle', () => {
     @Module({ providers: [X, Y], controllers: [C] })
     class M {}
     const app = await Bunavel.create(M);
+
     app.onUnhandledError = () => {};
+
     const res = await app.handle('/c');
+
     expect(res.status).toBe(500);
     expect(() => app.resolve(X, new RequestScope())).toThrow(
       /Circular dependency detected: .*X → Y → X/,
@@ -561,6 +593,7 @@ describe('factory and alias providers', () => {
 
   test('request-scoped factories run per request with REQUEST injected; aliases follow', async () => {
     let calls = 0;
+
     @Controller('/f')
     class C {
       readonly tenant = inject(TENANT);
@@ -584,6 +617,7 @@ describe('factory and alias providers', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     expect(await (await app.handle('/f', { headers: { 'x-tenant': 'one' } })).json()).toEqual({
       id: 'one',
       same: true,
@@ -616,6 +650,7 @@ describe('factory and alias providers', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     expect(await (await app.handle('/f2', { headers: { 'x-tenant': 'z' } })).json()).toEqual({
       id: 'z',
     });
@@ -637,6 +672,7 @@ describe('factory and alias providers', () => {
     class M {}
     const app = await Bunavel.create(M);
     let error: unknown;
+
     app.onUnhandledError = (e) => (error = e);
     expect((await app.handle('/f3')).status).toBe(500);
     expect(String(error)).toContain('must be synchronous');
@@ -662,6 +698,7 @@ describe('testing: overrideProvider', () => {
       n: number;
     };
     const b = (await (await get(app, '/scoped', 'ignored')).json()) as { n: number };
+
     expect(a.greeting).toBe('hello fake');
     expect(b.n).toBe(a.n + 1);
   });
@@ -675,6 +712,7 @@ describe('testing: overrideProvider', () => {
       .compile();
     const a = (await (await get(app, '/scoped')).json()) as { n: number };
     const b = (await (await get(app, '/scoped')).json()) as { n: number };
+
     expect(b.n).toBe(a.n);
     // Greeter no longer depends on anything request-scoped, so it is a singleton again.
     expect(app.get(Greeter).greet()).toBe('hello fake');
@@ -686,6 +724,7 @@ describe('testing: overrideProvider', () => {
       .overrideProvider(RequestInfo)
       .useValue(value as unknown as RequestInfo)
       .compile();
+
     expect(byValue.get(RequestInfo)).toBe(value as unknown as RequestInfo);
     expect(byValue.get(Greeter).greet()).toBe('hello value');
 
@@ -694,6 +733,7 @@ describe('testing: overrideProvider', () => {
       .overrideProvider(RequestInfo)
       .useFactory(() => ({ id: `f${++calls}`, n: calls, seen: [] }) as unknown as RequestInfo)
       .compile();
+
     expect(
       ((await (await get(byFactory, '/scoped')).json()) as { greeting: string }).greeting,
     ).toBe('hello f1');
@@ -721,9 +761,11 @@ describe('middleware', () => {
     }
     const app = await Bunavel.create(M);
     const a = await app.handle('/sel/a', { headers: { 'x-id': 'a' } });
+
     expect(a.headers.get('x-middleware-saw')).toBe('a');
     expect(await a.json()).toEqual({ seen: ['middleware'] });
     const b = await app.handle('/sel/b', { headers: { 'x-id': 'b' } });
+
     expect(b.headers.get('x-middleware-saw')).toBeNull();
     expect(await b.json()).toEqual({ seen: [] });
   });
@@ -739,10 +781,13 @@ describe('middleware', () => {
     @Module({ providers: [RequestInfo], controllers: [C] })
     class M {}
     const app = await Bunavel.create(M);
+
     app.use(ScopedMiddleware);
     const ok = await app.handle('/m', { headers: { 'x-id': 'r' } });
+
     expect(ok.headers.get('x-middleware-saw')).toBe('r');
     const missing = await app.handle('/nope', { headers: { 'x-id': 'n' } });
+
     expect(missing.status).toBe(404);
     expect(missing.headers.get('x-middleware-saw')).toBe('n');
   });
@@ -765,6 +810,7 @@ class ConnectionGuard implements CanActivate {
   private readonly connection = inject(Connection);
   canActivate() {
     this.connection.checkedByGuard = true;
+
     return this.connection.user !== 'banned';
   }
 }
@@ -794,6 +840,7 @@ class WsModule {}
 describe('request-scoped WebSocket gateways (one scope per connection)', () => {
   let app: Application;
   let base: URL;
+
   beforeAll(async () => {
     app = await Bunavel.create(WsModule);
     base = (await listenLocal(app)).url;
@@ -804,18 +851,23 @@ describe('request-scoped WebSocket gateways (one scope per connection)', () => {
   const connect = (user: string) =>
     new Promise<{ ws: WebSocket; next: () => Promise<Msg> }>((resolve, reject) => {
       const url = new URL(`/scoped-ws?user=${user}`, base);
+
       url.protocol = 'ws:';
       const ws = new WebSocket(url);
       const queue: Msg[] = [];
       const waiters: Array<(m: Msg) => void> = [];
+
       ws.onmessage = (e) => {
         const m = JSON.parse(String(e.data)) as Msg;
         const w = waiters.shift();
+
         if (w) w(m);
         else queue.push(m);
       };
+
       const next = () =>
         new Promise<Msg>((r) => (queue.length ? r(queue.shift()!) : waiters.push(r)));
+
       ws.onopen = () => resolve({ ws, next });
       ws.onerror = () => reject(new Error('connection failed'));
     });
@@ -823,9 +875,12 @@ describe('request-scoped WebSocket gateways (one scope per connection)', () => {
   test('each connection has its own instances, shared with the upgrade guard, kept across messages, destroyed on close', async () => {
     const a = await connect('ada');
     const b = await connect('bob');
+
     expect(await a.next()).toEqual({ event: 'hello', data: { user: 'ada', guard: true } });
     expect(await b.next()).toEqual({ event: 'hello', data: { user: 'bob', guard: true } });
+
     for (const _ of [1, 2]) a.ws.send(JSON.stringify({ event: 'count' }));
+
     b.ws.send(JSON.stringify({ event: 'count' }));
     expect(await a.next()).toEqual({ event: 'count', data: { user: 'ada', messages: 1 } });
     expect(await a.next()).toEqual({ event: 'count', data: { user: 'ada', messages: 2 } });
@@ -834,13 +889,17 @@ describe('request-scoped WebSocket gateways (one scope per connection)', () => {
 
     Connection.destroyed.length = 0;
     a.ws.close();
+
     for (let i = 0; i < 50 && Connection.destroyed.length === 0; i++) await sleep(5);
+
     expect(Connection.destroyed).toEqual(['ada']);
     expect(
       [...ScopedGateway.instances].find((g) => g.connection.user === 'ada')!.disconnected,
     ).toBe(true);
     b.ws.close();
+
     for (let i = 0; i < 50 && Connection.destroyed.length === 1; i++) await sleep(5);
+
     expect(Connection.destroyed).toEqual(['ada', 'bob']);
   });
 
@@ -863,6 +922,7 @@ describe('discovery of non-singleton providers', () => {
     @Module({ imports: [ScheduleModule.forRoot()], providers: [RequestInfo, Jobs] })
     class M {}
     const app = await Bunavel.create(M);
+
     await expect(app.init()).rejects.toThrow(
       /Jobs\.tick is a scheduled job, but Jobs is request-scoped \(it injects RequestInfo\)/,
     );
@@ -878,6 +938,7 @@ describe('discovery of non-singleton providers', () => {
     @Module({ imports: [ScheduleModule.forRoot()], providers: [Nightly] })
     class M {}
     const app = await Bunavel.create(M);
+
     await expect(app.init()).rejects.toThrow(/Nightly is transient/);
     await app.close();
   });
@@ -896,6 +957,7 @@ describe('discovery of non-singleton providers', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     await expect(app.init()).rejects.toThrow(/Policy 'doc' \(DocPolicy\) is request-scoped/);
     await app.close();
   });
@@ -908,6 +970,7 @@ describe('request-scoped instances are checked on the instance, not the prototyp
       use = (_ctx: Context, next: Next) => {
         const res = next();
         const tag = (r: Response) => (r.headers.set('x-arrow', this.info.id), r);
+
         return res instanceof Promise ? res.then(tag) : tag(res);
       };
     }
@@ -921,8 +984,10 @@ describe('request-scoped instances are checked on the instance, not the prototyp
     @Module({ providers: [RequestInfo], controllers: [C] })
     class M {}
     const app = await Bunavel.create(M);
+
     app.use(ArrowMiddleware);
     const res = await app.handle('/arrow', { headers: { 'x-id': 'arrow' } });
+
     expect(res.status).toBe(200);
     expect(res.headers.get('x-arrow')).toBe('arrow');
   });
@@ -932,6 +997,7 @@ describe('transient lifetimes', () => {
   test('transients fetched after boot are not tracked; boot-time ones are', async () => {
     let inits = 0;
     let destroys = 0;
+
     @Injectable({ scope: Scope.TRANSIENT })
     class T {
       onModuleInit() {
@@ -947,8 +1013,11 @@ describe('transient lifetimes', () => {
     @Module({ providers: [T, Owner] })
     class M {}
     const app = await Bunavel.create(M);
+
     await app.init();
+
     for (let i = 0; i < 1000; i++) app.get(T);
+
     await app.close();
     expect(inits).toBe(1); // Owner's
     expect(destroys).toBe(1);
@@ -956,6 +1025,7 @@ describe('transient lifetimes', () => {
 
   test('a transient controller is built once, not once at boot and again for routes', async () => {
     let built = 0;
+
     @Injectable({ scope: Scope.TRANSIENT })
     @Controller('/tc')
     class C {
@@ -970,6 +1040,7 @@ describe('transient lifetimes', () => {
     @Module({ controllers: [C] })
     class M {}
     const app = await Bunavel.create(M);
+
     await app.handle('/tc');
     await app.handle('/tc');
     expect(built).toBe(1);
@@ -1002,6 +1073,7 @@ describe('factories', () => {
     class M {}
     const app = await Bunavel.create(M);
     const scope = new RequestScope({ headers: new Headers({ 'x-id': 'fx' }) });
+
     expect(app.resolve(TOKEN, scope)).toBe('id:fx');
   });
 });
@@ -1039,6 +1111,7 @@ describe('per-connection gateways: build and lifetime', () => {
 
   let app: Application;
   let base: URL;
+
   beforeAll(async () => {
     app = await Bunavel.create(M);
     base = (await listenLocal(app)).url;
@@ -1047,7 +1120,9 @@ describe('per-connection gateways: build and lifetime', () => {
 
   const open = (path: string) => {
     const url = new URL(path, base);
+
     url.protocol = 'ws:';
+
     return new WebSocket(url);
   };
 
@@ -1055,14 +1130,18 @@ describe('per-connection gateways: build and lifetime', () => {
     const before = TransientGateway.built;
     const ws = open('/transient-ws?user=t');
     const messages: Array<{ event: string; data: { n: number } }> = [];
+
     ws.onmessage = (e) => messages.push(JSON.parse(String(e.data)));
     await new Promise((r) => (ws.onopen = r));
     ws.send(JSON.stringify({ event: 'who' }));
     ws.send(JSON.stringify({ event: 'who' }));
+
     for (let i = 0; i < 50 && messages.length < 3; i++) await sleep(5);
+
     expect(TransientGateway.built - before).toBe(1);
     expect(TransientGateway.connected).toBe(1);
     const n = messages[0]!.data.n;
+
     expect(messages.map((m) => m.data.n)).toEqual([n, n, n]);
     ws.close();
   });
@@ -1070,11 +1149,15 @@ describe('per-connection gateways: build and lifetime', () => {
   test('a gateway that fails to build closes the socket and ends its scope', async () => {
     Connection.destroyed.length = 0;
     const error = spyOn(console, 'error').mockImplementation(() => {});
+
     try {
       const ws = open('/broken-ws?user=broken');
       const code = await new Promise<number>((r) => (ws.onclose = (e) => r(e.code)));
+
       expect(code).toBe(1011);
+
       for (let i = 0; i < 50 && !Connection.destroyed.includes('broken'); i++) await sleep(5);
+
       expect(Connection.destroyed).toContain('broken');
     } finally {
       error.mockRestore();
@@ -1108,27 +1191,34 @@ describe('scoped routes with uploads, body limits and SSE', () => {
   test('files and maxBodySize work on a request-scoped controller', async () => {
     const app = await Bunavel.create(M);
     const form = new FormData();
+
     form.set('doc', new File(['hello'], 'a.txt', { type: 'text/plain' }));
     const ok = await app.handle('/scoped-io/upload', {
       method: 'POST',
       body: form,
       headers: { 'x-id': 'up' },
     });
+
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ id: 'up', name: 'a.txt', size: 5 });
 
     const big = new FormData();
+
     big.set('doc', new File(['x'.repeat(5000)], 'big.txt'));
     const tooBig = await app.handle('/scoped-io/upload', { method: 'POST', body: big });
+
     expect(tooBig.status).toBe(413);
   });
 
   test('@Sse on a request-scoped controller keeps its scope until the stream ends', async () => {
     const app = await Bunavel.create(M);
+
     RequestInfo.destroyed.length = 0;
     const res = await app.handle('/scoped-io/events', { headers: { 'x-id': 'ev' } });
+
     expect(res.headers.get('content-type')).toBe('text/event-stream');
     const text = await res.text();
+
     expect(text).toContain('data: ev\n');
     expect(text).toContain('data: ev:false\n');
     expect(RequestInfo.destroyed).toEqual(['ev']);
@@ -1137,6 +1227,7 @@ describe('scoped routes with uploads, body limits and SSE', () => {
       method: 'HEAD',
       headers: { 'x-id': 'head' },
     });
+
     expect(head.status).toBe(200);
     // HEAD never runs the handler, so the controller (and RequestInfo) isn't even built.
     expect(RequestInfo.destroyed).toEqual(['ev']);
@@ -1145,6 +1236,7 @@ describe('scoped routes with uploads, body limits and SSE', () => {
 
 describe('scoped @Sse(): the scope ends exactly once, whatever happens to the stream', () => {
   const ended: string[] = [];
+
   @Injectable({ scope: Scope.REQUEST })
   class StreamInfo implements OnRequestDestroy {
     readonly id = new URL(inject(REQUEST).req.url).searchParams.get('id') ?? 'none';
@@ -1156,6 +1248,7 @@ describe('scoped @Sse(): the scope ends exactly once, whatever happens to the st
     readonly info = inject(StreamInfo);
     async canActivate() {
       await sleep(100);
+
       return true;
     }
   }
@@ -1199,6 +1292,7 @@ describe('scoped @Sse(): the scope ends exactly once, whatever happens to the st
       consumer
         .apply(async (_ctx: Context, next: Next) => {
           await next();
+
           return new Response('replaced');
         })
         .forRoutes('/once/replaced');
@@ -1207,9 +1301,12 @@ describe('scoped @Sse(): the scope ends exactly once, whatever happens to the st
 
   let app: Application;
   let port: number;
+
   beforeAll(async () => {
     app = await Bunavel.create(M);
+
     app.onUnhandledError = () => {};
+
     port = (await listenLocal(app)).port!;
   });
   afterAll(() => app.close());
@@ -1225,10 +1322,13 @@ describe('scoped @Sse(): the scope ends exactly once, whatever happens to the st
         }, ms);
       });
     });
+
   const settle = async (id: string, ms = 1000) => {
     for (let i = 0; i < ms / 10 && !ended.includes(id); i++) await sleep(10);
+
     await sleep(30); // a second end() would land here
   };
+
   const url = (path: string) => `http://${LOOPBACK}:${port}${path}`;
 
   test('a stream read to the end', async () => {
@@ -1285,12 +1385,15 @@ describe('throttling alongside request scope', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     app.useGlobalGuards(ThrottlerGuard);
     RequestInfo.destroyed.length = 0;
     const statuses = [];
+
     for (const id of ['t1', 't2', 't3']) {
       statuses.push((await app.handle('/limited', { headers: { 'x-id': id } })).status);
     }
+
     expect(statuses).toEqual([200, 200, 429]);
     // The rejected request never reached the handler, so its controller wasn't built.
     expect(RequestInfo.destroyed).toEqual(['t1', 't2']);
@@ -1311,9 +1414,11 @@ describe('throttling alongside request scope', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     app.useGlobalGuards(TenantThrottler);
     const hit = async (id: string) =>
       (await app.handle('/limited', { headers: { 'x-id': id } })).status;
+
     expect(await hit('a')).toBe(200);
     expect(await hit('b')).toBe(200); // another tenant, another bucket
     expect(await hit('a')).toBe(429);

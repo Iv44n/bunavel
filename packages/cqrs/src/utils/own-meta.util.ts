@@ -7,6 +7,8 @@ import '@bunavel/core/internal';
 export function ownMeta<T>(target: Function, key: symbol): T | undefined {
   // An undecorated subclass has no metadata of its own: it reads its parent's statically.
   if (!Object.hasOwn(target, Symbol.metadata)) return undefined;
+
   const meta = target[Symbol.metadata];
+
   return meta && Object.hasOwn(meta, key) ? (meta[key] as T) : undefined;
 }

@@ -25,11 +25,13 @@ export class RmqRecordBuilder<T = unknown> {
 
   setOptions(options: Record<string, unknown>): this {
     this.options = options;
+
     return this;
   }
 
   setData(data: T): this {
     this.data = data;
+
     return this;
   }
 
@@ -44,7 +46,9 @@ export function unwrapRecord<P extends object>(
   field: 'data' | 'response',
 ): { packet: P; options: Record<string, unknown> | undefined } {
   const value = (packet as Record<string, unknown>)[field];
+
   if (!(value instanceof RmqRecord)) return { packet, options: undefined };
+
   return { packet: { ...packet, [field]: value.data }, options: value.options };
 }
 
@@ -64,5 +68,6 @@ export function encodeOutgoing(
   marked = false,
 ): Encoded {
   const { packet: body, options } = unwrapRecord(packet, 'data');
+
   return { content: toBuffer(codec.encode(marked ? markEnvelope(body) : body)), options };
 }

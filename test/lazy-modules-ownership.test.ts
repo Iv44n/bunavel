@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { Bunavel, InjectionToken, LazyModuleLoader, Module, ModuleRef, inject } from 'bunavel';
 
 const log: string[] = [];
+
 afterEach(() => {
   log.length = 0;
 });
@@ -26,6 +27,7 @@ function logged(name: string) {
 const gate = () => {
   let open!: () => void;
   const opened = new Promise<void>((r) => (open = r));
+
   return { open, opened };
 };
 
@@ -51,6 +53,7 @@ describe('LazyModuleLoader: what a failed load tears down', () => {
     const VALUE = new InjectionToken<Db>('VALUE');
     const FACTORY = new InjectionToken<Db>('FACTORY');
     let bootDb: Db | undefined;
+
     class Breaks {
       onModuleInit() {
         throw new Error('breaks');
@@ -68,10 +71,12 @@ describe('LazyModuleLoader: what a failed load tears down', () => {
     class Root {}
 
     const ctx = await Bunavel.createApplicationContext(Root, { logger: false });
+
     bootDb = ctx.get(Db);
     @Module({ providers: [{ provide: VALUE, useValue: bootDb }, Breaks] })
     class LazyValue {}
     const loader = ctx.get(LazyModuleLoader);
+
     await expect(loader.load(() => Lazy)).rejects.toThrow('breaks');
     await expect(loader.load(() => LazyValue)).rejects.toThrow('breaks');
     expect(log).toEqual(['Db built', 'Db.onModuleInit']);
@@ -111,6 +116,7 @@ describe('LazyModuleLoader: loads fired and forgotten', () => {
     const qGate = gate();
     let heavyGotK = false;
     let qGotHeavy = false;
+
     class K extends logged('K') {}
     @Module({ providers: [K] })
     class KModule {}
@@ -146,9 +152,11 @@ describe('LazyModuleLoader: loads fired and forgotten', () => {
 
     await using ctx = await Bunavel.createApplicationContext(EmptyRoot, { logger: false });
     const loader = ctx.get(LazyModuleLoader);
+
     await loader.load(() => PModule); // Heavy now runs in P's queue
     const q = loader.load(() => QModule);
     const k = loader.load(() => KModule); // queued behind Q
+
     await Bun.sleep(5);
     heavyGate.open(); // Heavy waits for K
     await Bun.sleep(5);
@@ -159,6 +167,7 @@ describe('LazyModuleLoader: loads fired and forgotten', () => {
 
   test('a load fired and forgotten is no cycle: its hook may await the load that fired it', async () => {
     const release = gate();
+
     class LoadsA {
       got: ModuleRef | undefined;
       private readonly loader = inject(LazyModuleLoader);
@@ -181,11 +190,13 @@ describe('LazyModuleLoader: loads fired and forgotten', () => {
     await using ctx = await Bunavel.createApplicationContext(EmptyRoot, { logger: false });
     const loader = ctx.get(LazyModuleLoader);
     const a = loader.load(() => AModule);
+
     await Bun.sleep(10);
     release.open();
     const ref = await within(a);
     // B's hook gets A once A is done: no "circular" error, no hang.
     const b = await within(loader.load(() => BModule));
+
     expect(b.get(LoadsA)!.got).toBe(ref);
   });
 });
@@ -200,6 +211,7 @@ describe('LazyModuleLoader: what a finished load hands out', () => {
     @Module({ providers: [Shared], exports: [Shared] })
     class SharedModule {}
     let nested: ModuleRef | undefined;
+
     class LoadsShared {
       private readonly loader = inject(LazyModuleLoader);
       async onModuleInit() {
@@ -218,8 +230,10 @@ describe('LazyModuleLoader: what a finished load hands out', () => {
 
     await using ctx = await Bunavel.createApplicationContext(Root, { logger: false });
     const loader = ctx.get(LazyModuleLoader);
+
     await expect(loader.load(() => Parent)).rejects.toThrow('parent breaks');
     const again = await loader.load(() => SharedModule);
+
     expect(again).toBe(nested!);
     expect(ctx.get(Probe).ref.container.modules).toContain(again);
     expect(again.get(Shared)!.ok()).toBe('ok');

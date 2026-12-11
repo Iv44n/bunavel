@@ -14,9 +14,13 @@ export const DIALECTS: Record<WorkflowDialectName, WorkflowDialect> = {
 /** The dialect of a Bun SQL client, from the adapter its URL or options chose. */
 export function dialectOf(sql: SQL): WorkflowDialect {
   const adapter = (sql as { options?: { adapter?: string } }).options?.adapter ?? 'postgres';
+
   if (adapter === 'mariadb') return mysqlDialect;
+
   const dialect = DIALECTS[adapter as WorkflowDialectName];
+
   if (!dialect) throw new Error(`WorkflowsModule: unsupported Bun.sql adapter "${adapter}"`);
+
   return dialect;
 }
 
@@ -27,10 +31,13 @@ export function resolveSql(
   fromModule: SQL | undefined,
 ): SQL {
   if (explicit) return explicit;
+
   if (fromModule) return fromModule;
+
   if (connection !== undefined)
     throw new Error(
       `WorkflowsModule: no SqlModule connection named "${connection}"; register it with SqlModule.forRoot({ name: '${connection}', ... })`,
     );
+
   return defaultSql;
 }

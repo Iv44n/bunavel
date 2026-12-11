@@ -51,6 +51,7 @@ export interface StreamsConfig {
 
 export function streamsConfig(option: boolean | RedisStreamsOptions | undefined): StreamsConfig {
   const o = typeof option === 'object' && option !== null ? option : {};
+
   return {
     prefix: o.prefix ?? DEFAULT_STREAMS_PREFIX,
     group: o.group ?? DEFAULT_STREAMS_GROUP,
@@ -79,8 +80,11 @@ export const isReplyChannel = (prefix: string, channel: unknown): channel is str
 export function fieldsOf(raw: unknown): Record<string, string> {
   // No prototype: a field named `__proto__` is kept, and none reads as an inherited one.
   const out: Record<string, string> = Object.create(null);
+
   if (!Array.isArray(raw)) return out;
+
   for (let i = 0; i + 1 < raw.length; i += 2) out[String(raw[i])] = String(raw[i + 1]);
+
   return out;
 }
 
@@ -90,6 +94,7 @@ export function fieldsOf(raw: unknown): Record<string, string> {
  */
 export async function refuseCluster(client: RedisClient): Promise<void> {
   const info = String(await client.send('INFO', ['cluster']));
+
   if (/cluster_enabled:1/.test(info))
     throw new WireOptionsError(
       "REDIS: `streams` needs a non-clustered Redis (Bun's Redis client doesn't support Redis Cluster); leave `streams` off to use pub/sub",
@@ -99,8 +104,10 @@ export async function refuseCluster(client: RedisClient): Promise<void> {
 /** The wire of a streams transport: the native one, with a text codec (entries are text). */
 export function streamsWire(wire: WireOptions<TextCodec>): ResolvedWire & { codec: TextCodec } {
   const resolved = resolveWire({ wire: 'native', ...wire }, 'REDIS');
+
   if (resolved.wire !== 'native')
     throw new WireOptionsError("REDIS: `streams` needs wire: 'native'");
+
   return { wire: resolved.wire, codec: textCodec(resolved, 'REDIS') };
 }
 
@@ -113,6 +120,7 @@ export async function hasAckDel(client: RedisClient): Promise<boolean> {
   const [major = 0, minor = 0] = (/redis_version:(\d+)\.(\d+)/.exec(info) ?? [])
     .slice(1)
     .map(Number);
+
   return major > 8 || (major === 8 && minor >= 2);
 }
 
@@ -136,6 +144,8 @@ export const ackEntry = (
 export function compareIds(a: string, b: string): number {
   const [am = 0n, as = 0n] = a.split('-').map((part) => (/^\d+$/.test(part) ? BigInt(part) : 0n));
   const [bm = 0n, bs = 0n] = b.split('-').map((part) => (/^\d+$/.test(part) ? BigInt(part) : 0n));
+
   if (am !== bm) return am < bm ? -1 : 1;
+
   return as === bs ? 0 : as < bs ? -1 : 1;
 }

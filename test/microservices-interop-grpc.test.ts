@@ -48,6 +48,7 @@ class HeroMirror {
   @GrpcMethod('HeroService')
   findOne(data: { id: number }, ctx: GrpcContext) {
     ctx.sendMetadata({ 'x-served-by': 'heroes' });
+
     return { id: data.id, name: `hero-${data.id}` };
   }
   @GrpcMethod('HeroService')
@@ -57,7 +58,9 @@ class HeroMirror {
   @GrpcStreamMethod('HeroService')
   async sum(requests: AsyncIterable<{ id: number }>) {
     let id = 0;
+
     for await (const r of requests) id += r.id;
+
     return { id, name: 'sum' };
   }
   @GrpcStreamMethod('HeroService')
@@ -107,6 +110,7 @@ const expected = {
 };
 
 const cleanup: Array<() => unknown> = [];
+
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
@@ -114,7 +118,9 @@ afterEach(async () => {
 const freePort = () => {
   const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
   const port = s.port;
+
   s.stop(true);
+
   return port;
 };
 
@@ -129,8 +135,11 @@ async function runNestClient(port: number): Promise<unknown> {
     new Response(child.stderr).text(),
     child.exited,
   ]);
+
   if (code !== 0) throw new Error(`Reference client failed (${code}): ${err}`);
+
   const line = out.split('\n').find((l) => l.startsWith('RESULT '));
+
   return JSON.parse(line!.slice('RESULT '.length));
 }
 
@@ -140,16 +149,20 @@ async function startNestServer(port: number): Promise<void> {
     stdout: 'pipe',
     stderr: 'pipe',
   });
+
   cleanup.push(async () => {
     child.kill('SIGTERM');
     await child.exited;
   });
   const reader = child.stdout.getReader();
   let out = '';
+
   while (!out.includes('READY')) {
     const { value, done } = await reader.read();
+
     if (done)
       throw new Error(`Reference server exited: ${await new Response(child.stderr).text()}`);
+
     out += new TextDecoder().decode(value);
   }
 }
@@ -159,9 +172,11 @@ async function runBunavelClient(port: number): Promise<unknown> {
     transport: Transport.GRPC,
     options: { url: `127.0.0.1:${port}`, package: 'hero', protoPath },
   });
+
   cleanup.push(() => client.close());
   const heroes = client.getService<HeroService>('HeroService');
   const out: Record<string, unknown> = {};
+
   const settle = async (name: string, fn: () => Promise<unknown>) => {
     try {
       out[name] = { ok: await fn() };
@@ -169,31 +184,42 @@ async function runBunavelClient(port: number): Promise<unknown> {
       out[name] = { err: e instanceof RpcException ? e.getError() : String(e) };
     }
   };
+
   const ids = async (stream: ReplyStream<Hero>) => {
     const seen: number[] = [];
+
     for await (const h of stream) seen.push(h.id);
+
     return seen;
   };
+
   await settle('findOne', () => heroes.findOne({ id: 7 }).toPromise());
   await settle('list', () => ids(heroes.list({ id: 3 })));
   await settle('sum', () => heroes.sum([{ id: 1 }, { id: 2 }, { id: 3 }]).toPromise());
   await settle('chat', () => ids(heroes.chat([{ id: 1 }, { id: 5 }])));
+
   for (const name of ['fail', 'failString', 'crash'] as const)
     await settle(name, () => heroes[name]({ id: 1 }).toPromise());
+
   await settle('unicode', () => heroes.unicode({ id: 1, name: 'héllo' }).toPromise());
   const md = new Metadata();
+
   md.set('x-tenant', 'acme');
   await settle('meta', () => heroes.meta({ id: 2 }, md).toPromise());
   await settle('missing', () => heroes.missing({ id: 1 }).toPromise());
   const raw = client.getClientByServiceName<Record<string, Function>>('HeroService');
+
   out.headers = await new Promise((resolve) => {
     const call = raw.FindOne!.call(raw, { id: 1 }, () => {});
+
     call.on('metadata', (m: Metadata) => resolve(m.get('x-served-by')));
   });
   const many = await Promise.all(
     Array.from({ length: 200 }, (_, i) => heroes.findOne({ id: i }).toPromise()),
   );
+
   out.many = many.every((h, i) => h.id === i);
+
   return out;
 }
 
@@ -203,6 +229,7 @@ describe.skipIf(!NEST_DIR)('gRPC interop with the reference implementation', () 
       transport: Transport.GRPC,
       options: { url: '127.0.0.1:0', package: 'hero', protoPath },
     });
+
     app.logger = captureLogs().logger;
     cleanup.push(() => app.close());
     await app.listen();
@@ -211,6 +238,7 @@ describe.skipIf(!NEST_DIR)('gRPC interop with the reference implementation', () 
 
   test('a bunavel client calls a reference server', async () => {
     const port = freePort();
+
     await startNestServer(port);
     expect(await runBunavelClient(port)).toEqual(expected);
   });

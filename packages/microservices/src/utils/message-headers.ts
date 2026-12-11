@@ -3,33 +3,50 @@ import type { Carrier } from '@bunavel/core/internal';
 /** A header value as text: strings, numbers, booleans, bytes; the first of a list. */
 function text(value: unknown): string | undefined {
   const first = Array.isArray(value) ? value[0] : value;
+
   if (typeof first === 'string') return first;
+
   if (typeof first === 'number' || typeof first === 'boolean' || typeof first === 'bigint')
     return String(first);
+
   if (first instanceof Uint8Array) return Buffer.from(first).toString();
+
   return undefined;
 }
 
 /** `key` in a plain record, its case ignored (an exact match first). */
 function pick(record: Record<string, unknown> | undefined, key: string): string | undefined {
   if (!record) return undefined;
+
   const exact = text(record[key]);
+
   if (exact !== undefined) return exact;
+
   const lower = key.toLowerCase();
+
   for (const k of Object.keys(record)) if (k.toLowerCase() === lower) return text(record[k]);
+
   return undefined;
 }
 
 /** `key` in a headers object with get() (NATS' MsgHdrs, gRPC Metadata), its case ignored. */
 function pickFrom(headers: unknown, key: string): string | undefined {
   if (!headers || typeof headers !== 'object') return undefined;
+
   const h = headers as { get?(k: string): unknown; keys?(): Iterable<string> };
+
   if (typeof h.get !== 'function') return pick(headers as Record<string, unknown>, key);
+
   const direct = text(h.get(key));
+
   if (direct) return direct;
+
   if (typeof h.keys !== 'function') return undefined;
+
   const lower = key.toLowerCase();
+
   for (const k of h.keys()) if (k.toLowerCase() === lower) return text(h.get(k)) || undefined;
+
   return undefined;
 }
 
@@ -40,11 +57,15 @@ function nativeHeader(transport: object, key: string): string | undefined {
     getMetadata?(): unknown;
     getMessage?(): { headers?: Record<string, unknown> } | undefined;
   };
+
   try {
     if (typeof t.getHeaders === 'function') return pickFrom(t.getHeaders(), key);
+
     if (typeof t.getMetadata === 'function') return pickFrom(t.getMetadata(), key);
+
     if (typeof t.getMessage === 'function') return pick(t.getMessage()?.headers, key);
   } catch {}
+
   return undefined;
 }
 
@@ -60,6 +81,7 @@ const own = (headers: unknown) =>
  */
 export function messageCarrier(headers: unknown, transport: object): Carrier {
   const fields = own(headers);
+
   return { get: (key) => pick(fields, key) ?? nativeHeader(transport, key) };
 }
 

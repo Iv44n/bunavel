@@ -16,6 +16,7 @@ export async function releaseHeld(
   within: number,
 ): Promise<void> {
   const cap = new Promise<void>((done) => setTimeout(done, within).unref?.());
+
   await Promise.race([release(client, group, consumer, entries, idle), cap]);
 }
 
@@ -27,7 +28,9 @@ async function release(
   idle: number,
 ): Promise<void> {
   const byKey = new Map<string, string[]>();
+
   for (const { key, id } of entries) byKey.set(key, [...(byKey.get(key) ?? []), id]);
+
   for (const [key, ids] of byKey)
     await client
       ?.send('XCLAIM', [

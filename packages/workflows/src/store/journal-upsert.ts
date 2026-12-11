@@ -26,6 +26,7 @@ const KEEP = "state <> 'pending'";
 /** The upsert tail that leaves a finished entry as it is. */
 export function upsertTail(store: SqlWorkflowStore): string {
   const n = store.names;
+
   return store.dialect.upsertTail(
     'instance_id, kind, name',
     JOURNAL_COLUMNS,
@@ -62,6 +63,7 @@ const PG_TYPES: Record<string, string> = {
 /** A select-list placeholder for column `c` (cast on Postgres). */
 export function selectParam(store: SqlWorkflowStore, n: number, c: string): string {
   const p = store.dialect.placeholder(n);
+
   return store.dialect.name === 'postgres' ? `${p}::${PG_TYPES[c] ?? 'text'}` : p;
 }
 
@@ -80,12 +82,16 @@ export async function readBack(
   const n = store.names;
   const [held] =
     await sql`select 1 as held from ${sql(n.instances)} where id = ${id} and locked_by = ${token}`;
+
   if (!held) return undefined;
+
   const rows = (await sql`select * from ${sql(n.journal)} where instance_id = ${id}
     and name in ${sql([...new Set(entries.map((e) => e.name))])}`) as Row[];
   const byKey = new Map(rows.map((r) => [keyOf(r.kind, r.name), r]));
+
   return entries.map((e) => {
     const row = byKey.get(keyOf(e.kind, e.name));
+
     return row ? decodeJournal(row) : e;
   });
 }
@@ -107,9 +113,11 @@ export async function consumeInOne(
   now: number,
 ): Promise<'taken' | 'lost' | 'fenced'> {
   let text = consumeTexts.get(store);
+
   if (!text) {
     const n = store.names;
     const values = INSERT_COLUMNS.map((c, i) => selectParam(store, i + 6, c)).join(', ');
+
     text = `with f as (
         select 1 from ${n.quote(n.instances)} where id = $1 and locked_by = $2 for share
       ), s as (
@@ -126,9 +134,12 @@ export async function consumeInOne(
         (select count(*) from j) as journaled`;
     consumeTexts.set(store, text);
   }
+
   const row = encodeJournal(instanceId, entry);
   const params = [instanceId, token, now, s.target, s.id, ...INSERT_COLUMNS.map((c) => row[c])];
   const [r] = await sql.unsafe(text, params as never[]);
+
   if (Number(r?.held) === 0) return 'fenced';
+
   return Number(r?.taken) === 0 ? 'lost' : 'taken';
 }

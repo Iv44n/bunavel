@@ -23,7 +23,9 @@ async function boot(imports: unknown[], providers: Class[] = []): Promise<Applic
   @Module({ imports: imports as Class[], providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
+
   return app;
 }
 
@@ -34,6 +36,7 @@ afterEach(async () => {
 describe('@Schema, @Prop and SchemaFactory', () => {
   test('the schema of a class is built from @Prop() and @Schema()', () => {
     const own = Object.keys(CatSchema.paths).filter((p) => p !== '__v' && p !== '_id');
+
     expect(own.sort()).toEqual(['age', 'name', 'owner', 'tags']);
     expect(CatSchema.get('collection')).toBe('bunavel_cats');
     expect(CatSchema.path('name').isRequired).toBe(true);
@@ -49,6 +52,7 @@ describe('@Schema, @Prop and SchemaFactory', () => {
       @Prop({ type: { street: String } }) address?: { street: string };
     }
     const schema = SchemaFactory.createForClass(Child);
+
     expect(schema.path('code').instance).toBe('Number');
     expect(schema.path('code').isRequired).toBeFalsy();
     expect(schema.path('address').instance).toBe('Embedded');
@@ -99,6 +103,7 @@ describe('MongooseModule registration (lazy, no server)', () => {
       [Zoo],
     );
     const { animals, dogs } = app.get(Zoo);
+
     expect(animals.discriminators?.Dog).toBe(dogs);
     expect(new dogs({ name: 'rex', barks: true }).get('kind')).toBe('Dog');
   });
@@ -107,6 +112,7 @@ describe('MongooseModule registration (lazy, no server)', () => {
     const withDog = [
       { name: 'Animal', schema: animal, discriminators: [{ name: 'Dog', schema: dog }] },
     ];
+
     for (const order of [
       [
         MongooseModule.forFeature([{ name: 'Animal', schema: animal }]),
@@ -121,6 +127,7 @@ describe('MongooseModule registration (lazy, no server)', () => {
         [MongooseModule.forRoot(NOWHERE, lazy()), ...order, MongooseModule.forFeature(withDog)],
         [Zoo],
       );
+
       expect(app.get(Zoo).animals.discriminators?.Dog).toBe(app.get(Zoo).dogs);
       await app.close();
       apps.pop();
@@ -139,13 +146,16 @@ describe('MongooseModule registration (lazy, no server)', () => {
     })
     class ZooModule {}
     const app = await boot([MongooseModule.forRoot(NOWHERE, lazy()), ZooModule]);
+
     expect(app.get(Zoo).dogs.modelName).toBe('Dog');
   });
 
   test('a model is compiled once per connection; another schema under its name warns', async () => {
     const warnings: string[] = [];
     const onWarning = (w: Error) => void warnings.push(w.message);
+
     process.on('warning', onWarning);
+
     try {
       const first = new mongoose.Schema({ a: String });
       const app = await boot([
@@ -155,6 +165,7 @@ describe('MongooseModule registration (lazy, no server)', () => {
         MongooseModule.forFeature([{ name: 'Thing', schema: new mongoose.Schema({ b: Number }) }]),
       ]);
       const model = app.get(getModelToken<Model<unknown>>('Thing'));
+
       expect(model.collection.collectionName).toBe('things_here');
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(warnings.some((w) => /"Thing" is already compiled/.test(w))).toBe(true);
@@ -165,6 +176,7 @@ describe('MongooseModule registration (lazy, no server)', () => {
 
   test('connectionFactory sees the connection; transactionAsyncLocalStorage: false adds no plugin', async () => {
     const seen: string[] = [];
+
     @Injectable()
     class Options implements MongooseOptionsFactory {
       createMongooseOptions() {
@@ -173,6 +185,7 @@ describe('MongooseModule registration (lazy, no server)', () => {
           ...lazy({ transactionAsyncLocalStorage: false }),
           connectionFactory: (c: mongoose.Connection, name: string) => {
             seen.push(name);
+
             return c;
           },
         };
@@ -182,15 +195,18 @@ describe('MongooseModule registration (lazy, no server)', () => {
       MongooseModule.forRootAsync({ connectionName: 'x', useClass: Options }),
     ]);
     const connection = app.get(getConnectionToken('x'));
+
     expect(seen).toEqual(['x']);
     expect(connection.plugins.length).toBe(0);
     const withPlugin = await boot([MongooseModule.forRoot(NOWHERE, lazy())]);
+
     expect(withPlugin.get(getConnectionToken()).plugins.length).toBe(1);
   });
 
   test('retryAttempts retries, and each failed attempt is closed; a throwing factory too', async () => {
     const before = mongoose.connections.length;
     let factories = 0;
+
     await expect(
       boot([
         MongooseModule.forRoot(NOWHERE, {
@@ -220,9 +236,11 @@ describe('MongooseModule registration (lazy, no server)', () => {
       MongooseModule.forRoot(NOWHERE, lazy({ retryDelay: 20 })),
       HealthModule.forRoot({ cacheTtl: 0, details: true, logger: false }),
     ]);
+
     await new Promise((resolve) => setTimeout(resolve, 200)); // past serverSelectionTimeoutMS
     expect(app.get(getConnectionToken()).readyState).not.toBe(1);
     const down = await app.get(HealthCheckService).check([mongooseCheck()]);
+
     expect(down.status).toBe('error');
     expect(JSON.stringify(down.error)).toContain('not connected');
   });

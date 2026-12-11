@@ -37,21 +37,27 @@ async function serve(
     }
   }
   const pub = fixture();
+
   mkdirSync(join(pub, 'private'));
   writeFileSync(join(pub, 'private', 'x.txt'), 'private');
   const app = await Bunavel.create(AppModule);
+
   if (options.global) app.use(requestId());
+
   app.useStaticAssets(pub, { prefix: options.prefix ?? '/static', middleware: options.middleware });
   const server = await listenLocal(app);
   const at = (path: string, init?: RequestInit) => fetch(new URL(path, server.url), init);
+
   /** Status, and whether JavaScript served it (natively served files never call Bun.file()). */
   const probe = async (path: string, method = 'GET') => {
     let status = 0;
     const calls = await jsCalls(async () => {
       status = (await at(path, { method })).status;
     });
+
     return { status, native: calls === 0 };
   };
+
   return { app, pub, at, probe };
 }
 
@@ -69,11 +75,14 @@ describe('middleware is decided per file', () => {
       ],
       ['/static/priv%61te/*', '/static/private/x.txt', '/static/app.js'],
     ];
+
     for (const middleware of [false, undefined]) {
       for (const [target, guarded, sibling] of cases) {
         const { app, probe } = await serve((c) => c.apply(deny).forRoutes(target), { middleware });
+
         try {
           const label = { target, middleware };
+
           expect({ ...label, status: (await probe(guarded)).status }).toEqual({
             ...label,
             status: 401,
@@ -95,6 +104,7 @@ describe('middleware is decided per file', () => {
       (c) => c.apply(deny).forRoutes({ path: '/static/private/*', method: 'HEAD' as never }),
       { middleware: false },
     );
+
     try {
       expect((await probe('/static/private/x.txt', 'HEAD')).status).toBe(401);
       expect(await probe('/static/private/x.txt')).toEqual({ status: 200, native: true });
@@ -128,9 +138,11 @@ describe('middleware is decided per file', () => {
         [(c) => c.apply(deny).forRoutes('/api/*'), '/', undefined, true],
         [(c) => c.apply(deny).forRoutes(Api), '/', undefined, true],
       ];
+
     for (const [n, [configure, prefix, middleware, guardsApi]] of layouts.entries()) {
       const { app, probe, at } = await serve(configure, { prefix, middleware });
       const base = prefix === '/' ? '' : prefix;
+
       try {
         for (const path of [`${base}/private/x.txt`, `${base}/app.js`]) {
           expect({ n, path, ...(await probe(path)) }).toEqual({
@@ -140,6 +152,7 @@ describe('middleware is decided per file', () => {
             native: true,
           });
         }
+
         expect({ n, api: (await at('/api/me')).status }).toEqual({ n, api: guardsApi ? 401 : 200 });
       } finally {
         await app.close();
@@ -153,6 +166,7 @@ describe('middleware is decided per file', () => {
       middleware: false,
       global: true,
     });
+
     try {
       expect((await probe('/private/x.txt')).status).toBe(401);
       expect(await probe('/app.js')).toEqual({ status: 200, native: true });
@@ -163,6 +177,7 @@ describe('middleware is decided per file', () => {
 
   test('without the option, app.use() middleware keeps every file in JavaScript', async () => {
     const { app, probe, at } = await serve(() => {}, { global: true });
+
     try {
       expect(await probe('/static/app.js')).toEqual({ status: 200, native: false });
       expect((await at('/static/app.js')).headers.get('x-request-id')).not.toBeNull();
@@ -178,6 +193,7 @@ describe('middleware is decided per file', () => {
         middleware: false,
       },
     );
+
     try {
       await watching(pub, at);
       writeFileSync(join(pub, 'private', 'later.txt'), 'later');
@@ -201,19 +217,24 @@ describe('root directories are tried in order', () => {
       [false, false],
       [true, true],
     ];
+
     for (const native of [true, false]) {
       for (const [a, b] of orders) {
         for (const auth of [false, true]) {
           const [dirA, dirB] = [fixture(), fixture()];
+
           writeFileSync(join(dirA, 'same.txt'), 'A');
           writeFileSync(join(dirB, 'same.txt'), 'B');
           @Module({})
           class AppModule {}
           const app = await Bunavel.create(AppModule);
+
           if (auth) app.use(deny);
+
           app.useStaticAssets(dirA, { middleware: a, native });
           app.useStaticAssets(dirB, { middleware: b, native });
           const server = await listenLocal(app);
+
           try {
             const label = { native, a, b, auth };
             const want = auth && a ? '401 denied' : '200 A';
@@ -223,6 +244,7 @@ describe('root directories are tried in order', () => {
               await show(await fetch(new URL('/s%61me.txt', server.url))),
               await show(await app.handle('/same.txt')),
             ];
+
             expect({ ...label, got }).toEqual({ ...label, got: [want, want, want] });
           } finally {
             await app.close();
@@ -234,15 +256,18 @@ describe('root directories are tried in order', () => {
 
   test("a later directory doesn't go native over an earlier one's symlink", async () => {
     const [dirA, dirB] = [fixture(), fixture()];
+
     // dirA's data.json is a symlink (served by JavaScript); dirB's becomes a regular file.
     unlinkSync(join(dirB, 'data.json'));
     writeFileSync(join(dirB, 'data.json'), 'B');
     @Module({})
     class AppModule {}
     const app = await Bunavel.create(AppModule);
+
     app.useStaticAssets(dirA);
     app.useStaticAssets(dirB);
     const server = await listenLocal(app);
+
     try {
       expect(await (await fetch(new URL('/data.json', server.url))).text()).toBe('{}');
     } finally {

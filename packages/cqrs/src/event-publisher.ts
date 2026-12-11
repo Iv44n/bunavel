@@ -14,6 +14,7 @@ export class EventPublisher {
   /** Makes this aggregate instance publish through the EventBus. Returns the same object. */
   mergeObjectContext<T extends Mergeable>(object: T): T {
     const bus = this.eventBus;
+
     // Non-enumerable: Object.keys(), JSON and spreads see only the aggregate's state.
     Object.defineProperties(object, {
       publish: { value: (event: IEvent) => bus.publish(event), writable: true, configurable: true },
@@ -23,6 +24,7 @@ export class EventPublisher {
         configurable: true,
       },
     });
+
     return object;
   }
 
@@ -33,6 +35,7 @@ export class EventPublisher {
   mergeClassContext<T extends AggregateClass>(metatype: T): T {
     if (typeof metatype !== 'function')
       throw new TypeError('mergeClassContext() takes an AggregateRoot subclass');
+
     const bus = this.eventBus;
     const Base = metatype as unknown as new (...args: unknown[]) => AggregateRoot<never>;
     const Merged = class extends Base {
@@ -43,7 +46,9 @@ export class EventPublisher {
         return bus.publishAll(events);
       }
     };
+
     Object.defineProperty(Merged, 'name', { value: metatype.name });
+
     return Merged as unknown as T;
   }
 }

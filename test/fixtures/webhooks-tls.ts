@@ -14,11 +14,15 @@ export interface TestCerts {
  */
 export function makeCerts(hostname: string): TestCerts | undefined {
   if (!Bun.which('openssl')) return undefined;
+
   const dir = mkdtempSync(join(tmpdir(), 'bunavel-webhooks-tls-'));
+
   const run = (...args: string[]) => {
     const r = Bun.spawnSync(['openssl', ...args], { cwd: dir, stderr: 'pipe' });
+
     if (r.exitCode !== 0) throw new Error(`openssl ${args[0]} failed: ${r.stderr.toString()}`);
   };
+
   try {
     run(
       'req',
@@ -66,6 +70,7 @@ export function makeCerts(hostname: string): TestCerts | undefined {
       'ext.cnf',
     );
     const read = (f: string) => readFileSync(join(dir, f), 'utf8');
+
     return { ca: read('ca.pem'), cert: read('server.pem'), key: read('server.key') };
   } catch {
     return undefined;

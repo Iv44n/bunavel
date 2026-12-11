@@ -42,37 +42,50 @@ async function buildOne(
   const project = resolveProject(loaded, name);
   const entry = requireEntry(project, loaded);
   const plan = buildPlan(loaded, project, entry, flags);
+
   // A Bun without the compiler ignores `compile.aot` and builds a JIT executable: ask first.
   if (plan.merged.aot) requireAot('--aot');
   else if (plan.merged.trim) requireAot('--trim');
+
   const rel = (p: string) => relative(loaded.root, p);
   // Stale chunks next to a fresh bundle confuse; only the default dist folder is cleaned, never
   // a folder the user named (it could hold anything).
   const defaultOutdir = (flags.outdir ?? project.build.outdir) === undefined;
+
   if (!plan.options.compile && defaultOutdir)
     await rm(plan.output, { recursive: true, force: true });
+
   const started = performance.now();
   let result: Awaited<ReturnType<typeof Bun.build>>;
+
   try {
     result = await Bun.build(plan.options);
   } catch (error) {
     throw new CliError(`Build of ${project.name} failed: ${(error as Error).message}`);
   }
+
   const ms = (performance.now() - started).toFixed(0);
   const kind = plan.merged.explain;
   const explained = kind ? splitExplain(result.logs, kind) : undefined;
+
   for (const message of explained?.logs ?? result.logs) {
     (message.level === 'error' ? log.error : log.warn)(String(message));
   }
+
   if (!result.success) {
     const hint = plan.merged.aot ? aotFailureHint(result.logs.map(String)) : undefined;
+
     if (hint) log.error(hint);
+
     log.error(`Build of ${project.name} failed.`);
+
     return false;
   }
+
   if (plan.options.compile)
     log.info(`  ${rel(plan.output)}  ${c.dim(kb(Bun.file(plan.output).size))}`);
   else for (const out of result.outputs) log.info(`  ${rel(out.path)}  ${c.dim(kb(out.size))}`);
+
   if (plan.externalized.size) {
     log.info(
       c.dim(
@@ -80,16 +93,25 @@ async function buildOne(
       ),
     );
   }
+
   const assets = await copyAssets(project.root, project.build.assets ?? [], plan.outdir);
+
   if (assets.length)
     log.info(c.dim(`  copied ${assets.length} asset file(s) to ${rel(plan.outdir)}`));
+
   const how = plan.merged.aot ? 'AOT executable' : plan.options.compile ? 'executable' : 'bundle';
+
   log.success(`Built ${project.name} (${how}) in ${ms} ms → ${rel(plan.output)}`);
+
   if (!explained) return true;
+
   // The report of this build itself (compile.aotExplain): JSON lines go to stdout alone.
   if (!isJsonExplain(plan.merged.explain)) log.info(c.dim(`  explain (${plan.merged.explain}):`));
+
   const json = isJsonExplain(kind);
+
   for (const line of explained.report) log.data(json ? attributed(line, project.name) : line);
+
   return true;
 }
 
@@ -236,15 +258,21 @@ export const buildCommand: Command = {
           .filter(([, p]) => p.type === 'app')
           .map(([n]) => n)
       : [positionals[0]];
+
     if (values.all && names.length === 0)
       throw new CliError('--all builds the apps of a monorepo; this project has no projects map.');
+
     if (values.all && flags.outdir)
       throw new CliError('--outdir and --all would write every app to one folder.');
+
     // A JSON report stays parseable: everything else goes to stderr meanwhile.
     const restore = isJsonExplain(flags.explain) ? progressToStderr() : undefined;
+
     try {
       let ok = true;
+
       for (const name of names) ok = (await buildOne(loaded, name, flags)) && ok;
+
       return ok ? 0 : 1;
     } finally {
       restore?.();

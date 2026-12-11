@@ -10,8 +10,11 @@ export function restoreError(serialized: SerializedError): Error {
   const error = new Error(serialized.message, {
     cause: serialized.cause ? restoreError(serialized.cause) : undefined,
   });
+
   error.name = serialized.name;
+
   if (serialized.stack) error.stack = serialized.stack;
+
   return error;
 }
 

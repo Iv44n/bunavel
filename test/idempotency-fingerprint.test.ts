@@ -13,24 +13,30 @@ afterEach(cleanup);
 
 const form = (values: string[], file?: string) => {
   const f = new FormData();
+
   for (const v of values) f.append('a', v);
+
   if (file !== undefined) f.append('f', new File([file], 'x.bin'));
+
   return f;
 };
 
 describe('idempotency fingerprints', () => {
   test('every value of a repeated form field counts, in order', async () => {
     const app = await make();
+
     expect((await send(app, '/pay/text', 'f', form(['1', '2']))).status).toBe(200);
     expect((await send(app, '/pay/text', 'f', form(['9', '2']))).status).toBe(422);
     expect((await send(app, '/pay/text', 'f', form(['2', '1']))).status).toBe(422);
     const same = await send(app, '/pay/text', 'f', form(['1', '2']));
+
     // A new multipart boundary, the same fields: the same request.
     expect(same.headers.get('idempotent-replayed')).toBe('true');
   });
 
   test('files count by content, not just size', async () => {
     const app = await make();
+
     await send(app, '/pay/text', 'f', form(['1'], 'AAAA'));
     expect((await send(app, '/pay/text', 'f', form(['1'], 'BBBB'))).status).toBe(422);
   });
@@ -38,22 +44,27 @@ describe('idempotency fingerprints', () => {
   test('urlencoded repeats and binary bodies', async () => {
     const app = await make();
     const url = { 'content-type': 'application/x-www-form-urlencoded' };
+
     await send(app, '/pay/text', 'u', 'a=1&a=2', url);
     expect((await send(app, '/pay/text', 'u', 'a=7&a=2', url)).status).toBe(422);
     const bin = { 'content-type': 'application/octet-stream' };
+
     await send(app, '/pay/text', 'b', new Uint8Array([0xff, 1, 2]), bin);
     expect((await send(app, '/pay/text', 'b', new Uint8Array([0xfe, 1, 2]), bin)).status).toBe(422);
     const same = await send(app, '/pay/text', 'b', new Uint8Array([0xff, 1, 2]), bin);
+
     expect(same.headers.get('idempotent-replayed')).toBe('true');
   });
 
   test('the body stays readable for a handler reading ctx.req directly', async () => {
     const app = await make();
     const text = { 'content-type': 'text/plain' };
+
     expect(await (await send(app, '/pay/raw', 'r', 'hello', text)).json()).toEqual({
       text: 'hello',
     });
     const json = { 'content-type': 'application/json' };
+
     expect(await (await send(app, '/pay/raw', 'j', '{"a":1}', json)).json()).toEqual({
       text: '{"a":1}',
     });
@@ -67,6 +78,7 @@ describe('idempotency fingerprints', () => {
       async a(ctx: Ctx<'/parsed-then-raw'>) {
         const body = await ctx.readBody();
         const raw = await ctx.req.text().catch((e: Error) => `ERR ${e.name}`);
+
         return { body, raw, cached: ctx.bodyCached };
       }
       @Post('/raw-then-parsed')
@@ -74,6 +86,7 @@ describe('idempotency fingerprints', () => {
       async b(ctx: Ctx<'/raw-then-parsed'>) {
         const raw = await ctx.req.text();
         const body = await ctx.readBody().catch((e: Error) => `ERR ${e.name}`);
+
         return { body, raw };
       }
     }
@@ -92,9 +105,11 @@ describe('idempotency fingerprints', () => {
           body: '{"b":1,"a":2}',
         })
         .then((r) => r.json());
+
     try {
       for (const path of ['/s/parsed-then-raw', '/s/raw-then-parsed'])
         expect(await call(path, true)).toEqual(await call(path, false));
+
       expect(await call('/s/parsed-then-raw', true)).toEqual({
         body: { b: 1, a: 2 },
         raw: 'ERR TypeError',
@@ -112,6 +127,7 @@ describe('idempotency fingerprints', () => {
   test('@Retry knows a keyed handler that read ctx.req directly cannot run again', async () => {
     class Upstream extends Error {}
     let runs = 0;
+
     @Controller('/r')
     class Retried {
       @Post('/')
@@ -133,13 +149,16 @@ describe('idempotency fingerprints', () => {
     class M {}
     const app = await Bunavel.create(M);
     const errors: unknown[] = [];
+
     app.onUnhandledError = (e: unknown) => void errors.push(e);
+
     try {
       const res = await app.handle('/r', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'idempotency-key': 'r1' },
         body: '{"a":1}',
       });
+
       expect(res.status).toBe(500);
       expect(runs).toBe(1);
       expect(errors.map((e) => (e as Error).message)).toEqual(['upstream down']);
@@ -150,6 +169,7 @@ describe('idempotency fingerprints', () => {
 
   test('fingerprint: false never replays across routes', async () => {
     const app = await make();
+
     await post(app, '/pay/a', 'x');
     expect(await (await post(app, '/pay/b', 'x')).json()).toEqual({ route: 'b', run: 2 });
   });
@@ -157,6 +177,7 @@ describe('idempotency fingerprints', () => {
   test('a keyed body over maxRequestBodySize answers 413, without running', async () => {
     const app = await make({ maxRequestBodySize: 16 });
     const res = await post(app, '/pay/text', 'o', { pad: 'y'.repeat(100) });
+
     expect(res.status).toBe(413);
     expect(res.headers.get('content-type')).toBe('application/problem+json');
     expect(t.runs).toBe(0);
@@ -193,14 +214,18 @@ describe('idempotency fingerprints', () => {
 describe('the memory store', () => {
   test('never evicts a pending claim', async () => {
     const s = new MemoryIdempotencyStore({ maxKeys: 2, sweepInterval: 0 });
+
     for (const k of ['A', 'B', 'C']) expect((await s.claim(k, 'f', 60_000)).claimed).toBe(true);
+
     expect((await s.claim('A', 'f', 60_000)).claimed).toBe(false);
   });
 
   test('finished responses go least recently used first, by count and by bytes', async () => {
     const s = new MemoryIdempotencyStore({ maxKeys: 2, maxBytes: 1000, sweepInterval: 0 });
+
     const done = async (k: string, size: number) => {
       const c = (await s.claim(k, 'f', 60_000)) as { token: string };
+
       await s.complete(
         k,
         c.token,
@@ -208,6 +233,7 @@ describe('the memory store', () => {
         60_000,
       );
     };
+
     await done('a', 10);
     await done('b', 10);
     await s.get('a'); // a is the most recently used now
@@ -220,15 +246,21 @@ describe('the memory store', () => {
 
   test('stays bounded over many keys, keeping a key read between writes', async () => {
     const s = new MemoryIdempotencyStore({ maxKeys: 50, sweepInterval: 0 });
+
     const done = async (k: string) => {
       const c = (await s.claim(k, 'f', 60_000)) as { token: string };
+
       await s.complete(k, c.token, { status: 200, headers: [], body: new Uint8Array(1) }, 60_000);
     };
+
     await done('hot');
+
     for (let i = 0; i < 5000; i++) {
       await done(`k${i}`);
+
       if (i % 10 === 0) await s.get('hot');
     }
+
     expect(s.size).toBe(50);
     expect(await s.get('hot')).toBeDefined();
     expect(await s.get('k0')).toBeUndefined();
@@ -237,10 +269,13 @@ describe('the memory store', () => {
 
   test('a key swept or expired while queued is not evicted twice', async () => {
     const s = new MemoryIdempotencyStore({ maxKeys: 2, sweepInterval: 0 });
+
     const done = async (k: string, ttl: number) => {
       const c = (await s.claim(k, 'f', 60_000)) as { token: string };
+
       await s.complete(k, c.token, { status: 200, headers: [], body: new Uint8Array(1) }, ttl);
     };
+
     await done('short', 5);
     await done('b', 60_000);
     await Bun.sleep(10);
@@ -254,6 +289,7 @@ describe('the memory store', () => {
 
   test('expired keys are swept', async () => {
     const s = new MemoryIdempotencyStore({ sweepInterval: 0 });
+
     await s.claim('x', 'f', 10);
     await Bun.sleep(20);
     s.sweep();

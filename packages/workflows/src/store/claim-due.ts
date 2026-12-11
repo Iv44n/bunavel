@@ -6,11 +6,14 @@ import type { SqlWorkflowStore } from './sql-workflow-store';
 /** @internal The claimed workflows (and versions), and the ids left out. */
 export function claimFilter(sql: SQL, req: ClaimRequest): SQL.Query<unknown> {
   let filter = sql``;
+
   req.workflows.forEach((w, i) => {
     const one = sql`(name = ${w.name} and version in ${sql(w.versions)})`;
+
     filter = i === 0 ? one : sql`${filter} or ${one}`;
   });
   const exclude = req.exclude?.length ? sql`and id not in ${sql(req.exclude)}` : sql``;
+
   return sql`(${filter}) ${exclude}`;
 }
 
@@ -29,10 +32,13 @@ export function dueRows(
 ): SQL.Query<unknown> {
   const t = sql(store.names.instances);
   const live = sql`(locked_until is null or locked_until <= ${now}) and ${where}`;
+
   if (priorities === undefined)
     return sql`from ${t} where available_at is not null and available_at <= ${now} and ${live}
       order by coalesce(priority, 0), available_at, id`;
+
   const index = sql.unsafe(store.names.index('instances_claim_idx'));
+
   return sql`from ${t} force index (${index})
     where claim_priority in ${sql(priorities)} and available_at <= ${now} and ${live}
     order by claim_priority, available_at, id`;
@@ -70,6 +76,7 @@ export async function eachPriority(
   let taken = await run((sql) => pick(sql, [0], max));
   const t = store.names.instances;
   const due = store.names.index('instances_due_idx');
+
   for (let from = 1, scan = 0; taken < max && scan < MAX_PRIORITY_SCANS; scan++) {
     const room = max - taken;
     // The priorities of the next `room * PRIORITY_WINDOW` claimable rows (a bounded sort, no list
@@ -82,13 +89,19 @@ export async function eachPriority(
           and (locked_until is null or locked_until <= ${now}) and ${where(sql)}
         order by claim_priority limit ${window}`,
     )) as Array<{ p: unknown }>;
+
     if (rows.length === 0) break;
+
     const listed = [...new Set(rows.map((r) => num(r.p)))];
+
     taken += await run((sql) => pick(sql, listed, room));
+
     // Fewer rows than the window: that was every claimable row there is.
     if (rows.length < window) break;
+
     // Still short: other claims hold the rest of these priorities. Go on past them.
     from = listed.at(-1)! + 1;
   }
+
   return taken;
 }

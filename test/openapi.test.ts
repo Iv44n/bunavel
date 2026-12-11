@@ -61,12 +61,17 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 /** Resolve a local JSON pointer ('#/components/schemas/User') in the document. */
 function resolvePointer(doc: unknown, ref: string): unknown {
   if (!ref.startsWith('#/')) return undefined;
+
   let at: unknown = doc;
+
   for (const raw of ref.slice(2).split('/')) {
     const key = decodeURIComponent(raw).replaceAll('~1', '/').replaceAll('~0', '~');
+
     if (!isRecord(at)) return undefined;
+
     at = at[key];
   }
+
   return at;
 }
 
@@ -78,6 +83,7 @@ function collectRefs(value: unknown, out: string[] = []): string[] {
       else collectRefs(v, out);
     }
   }
+
   return out;
 }
 
@@ -92,87 +98,122 @@ const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'tr
 function validateOpenApi31(doc: OpenApiDocument): string[] {
   const errors: string[] = [];
   const json: unknown = JSON.parse(JSON.stringify(doc));
+
   if (!/^3\.1\.\d+$/.test(doc.openapi)) errors.push(`openapi: ${doc.openapi}`);
+
   if (typeof doc.info?.title !== 'string') errors.push('info.title missing');
+
   if (typeof doc.info?.version !== 'string') errors.push('info.version missing');
+
   if (!isRecord(doc.paths)) errors.push('paths missing');
+
   const operationIds = new Set<string>();
+
   for (const [path, item] of Object.entries(doc.paths)) {
     if (!path.startsWith('/')) errors.push(`path '${path}' must start with /`);
+
     const templated = [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]!);
+
     for (const [key, value] of Object.entries(item)) {
       if (!METHODS.includes(key)) continue;
+
       const op = value as OperationObject;
       const where = `${key.toUpperCase()} ${path}`;
+
       if (op.operationId) {
         if (operationIds.has(op.operationId))
           errors.push(`duplicate operationId ${op.operationId}`);
+
         operationIds.add(op.operationId);
       }
+
       if (!isRecord(op.responses) || Object.keys(op.responses).length === 0) {
         errors.push(`${where}: no responses`);
       }
+
       for (const [status, res] of Object.entries(op.responses ?? {})) {
         if (!/^([1-5]\d\d|[1-5]XX|default)$/.test(status))
           errors.push(`${where}: status ${status}`);
+
         if (!('$ref' in res) && typeof res.description !== 'string') {
           errors.push(`${where}: response ${status} has no description`);
         }
       }
+
       const params = (op.parameters ?? []).filter((p): p is ParameterObject => !('$ref' in p));
       const seen = new Set<string>();
+
       for (const p of params) {
         const id = `${p.in}:${p.name}`;
+
         if (seen.has(id)) errors.push(`${where}: duplicate parameter ${id}`);
+
         seen.add(id);
+
         if (!['path', 'query', 'header', 'cookie'].includes(p.in))
           errors.push(`${where}: in ${p.in}`);
+
         if (p.in === 'path' && p.required !== true)
           errors.push(`${where}: path ${p.name} not required`);
+
         if (p.in === 'path' && !templated.includes(p.name)) {
           errors.push(`${where}: path parameter ${p.name} not in the path`);
         }
+
         if (!p.schema) errors.push(`${where}: parameter ${p.name} has no schema`);
       }
+
       for (const name of templated) {
         if (!params.some((p) => p.in === 'path' && p.name === name)) {
           errors.push(`${where}: {${name}} has no path parameter`);
         }
       }
+
       if (op.requestBody && !('$ref' in op.requestBody) && !isRecord(op.requestBody.content)) {
         errors.push(`${where}: requestBody without content`);
       }
     }
   }
+
   for (const ref of collectRefs(json)) {
     if (resolvePointer(json, ref) === undefined) errors.push(`unresolved $ref ${ref}`);
   }
+
   const text = JSON.stringify(json);
+
   if (text.includes('"$defs"')) errors.push('leftover $defs');
+
   if (text.includes('"$schema"')) errors.push('leftover $schema');
+
   for (const name of Object.keys(doc.components?.schemas ?? {})) {
     if (!/^[\w.-]+$/.test(name)) errors.push(`bad component name ${name}`);
   }
+
   return errors;
 }
 
 const op = (doc: OpenApiDocument, method: string, path: string): OperationObject => {
   const found = (doc.paths[path] as Record<string, OperationObject> | undefined)?.[method];
+
   if (!found) throw new Error(`no ${method} ${path} in ${Object.keys(doc.paths).join(', ')}`);
+
   return found;
 };
+
 const params = (o: OperationObject) => (o.parameters ?? []) as ParameterObject[];
 const body = (o: OperationObject) => o.requestBody as RequestBodyObject;
 const response = (o: OperationObject, status: string) => o.responses[status] as ResponseObject;
 
 let warnings: string[] = [];
 let warnSpy: ReturnType<typeof spyOn> | undefined;
+
 function captureWarnings() {
   warnings = [];
   warnSpy = spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
     warnings.push(args.map(String).join(' '));
   });
 }
+
 afterEach(() => {
   warnSpy?.mockRestore();
   warnSpy = undefined;
@@ -287,16 +328,20 @@ class Chat {}
 class AppModule {}
 
 const dirs: string[] = [];
+
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
 async function appDocument(options: Parameters<typeof createDocument>[1] = {}) {
   const app = await Bunavel.create(AppModule);
+
   app.mount('/legacy', () => new Response('legacy'));
   const dir = mkdtempSync(join(tmpdir(), 'bunavel-openapi-'));
+
   dirs.push(dir);
   app.useStaticAssets(dir, { prefix: '/assets' });
+
   return { app, doc: createDocument(app, options) };
 }
 
@@ -323,6 +368,7 @@ describe('paths', () => {
     const { app } = await appDocument();
     const defs = app.routeDefinitions();
     const find = defs.find((d) => d.path === '/users/:id' && d.method === 'GET')!;
+
     expect(find).toMatchObject({
       kind: 'controller',
       controller: UsersController,
@@ -331,6 +377,7 @@ describe('paths', () => {
       guards: [],
     });
     const kinds = (kind: string) => defs.filter((d) => d.kind === kind).map((d) => d.path);
+
     expect(kinds('mount')).toEqual(['/legacy', '/legacy/*', '/webhooks', '/webhooks/*']);
     expect(kinds('static')).toEqual(['/assets/*']);
     expect(kinds('gateway')).toEqual(['/ws']);
@@ -341,6 +388,7 @@ describe('paths', () => {
 
   test('documents controller routes only: no mounts, static files, gateways or excluded routes', async () => {
     const { app, doc } = await appDocument();
+
     expect(Object.keys(doc.paths).sort()).toEqual([
       '/files/named/{rest}',
       '/files/range/{to}',
@@ -352,6 +400,7 @@ describe('paths', () => {
     ]);
     // ...though they are all real routes.
     const listed = app.routeList().map((r) => r.path);
+
     expect(listed).toEqual(
       expect.arrayContaining([
         '/webhooks',
@@ -368,6 +417,7 @@ describe('paths', () => {
 
   test('wildcards become a described path parameter', async () => {
     const { doc } = await appDocument();
+
     expect(params(op(doc, 'get', '/files/{wildcard}'))).toEqual([
       {
         name: 'wildcard',
@@ -382,6 +432,7 @@ describe('paths', () => {
 
   test('path parameters without a schema are required strings', async () => {
     const { doc } = await appDocument();
+
     expect(params(op(doc, 'patch', '/users/{orgId}/members/{id}'))).toEqual([
       { name: 'orgId', in: 'path', required: true, schema: { type: 'string' } },
       { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
@@ -393,12 +444,14 @@ describe('schemas', () => {
   test('query schema properties become query parameters', async () => {
     const { doc } = await appDocument();
     const list = params(op(doc, 'get', '/users'));
+
     expect(list.map((p) => [p.name, p.in, p.required])).toEqual([
       ['page', 'query', false],
       ['q', 'query', true],
       ['old', 'query', false],
     ]);
     const page = list[0]!;
+
     expect(page.description).toBe('Page number');
     expect(page.schema).toMatchObject({ type: 'integer', minimum: 1 });
     expect(list[2]!.deprecated).toBe(true);
@@ -407,6 +460,7 @@ describe('schemas', () => {
   test('params and headers schemas; the spec-ignored Authorization header is skipped', async () => {
     const { doc } = await appDocument();
     const find = params(op(doc, 'get', '/users/{id}'));
+
     expect(find.map((p) => [p.name, p.in, p.required])).toEqual([
       ['id', 'path', true],
       ['x-tenant', 'header', true],
@@ -422,8 +476,10 @@ describe('schemas', () => {
   test('request bodies use the input schema, with named schemas hoisted into components', async () => {
     const { doc } = await appDocument();
     const create = body(op(doc, 'post', '/users'));
+
     expect(create.required).toBe(true);
     const schema = create.content['application/json']!.schema!;
+
     expect(schema).toEqual({
       type: 'object',
       properties: {
@@ -449,6 +505,7 @@ describe('schemas', () => {
     class IoModule {}
     const doc = createDocument(await Bunavel.create(IoModule));
     const o = op(doc, 'post', '/io');
+
     expect(body(o).content['application/json']!.schema).toEqual({
       $ref: '#/components/schemas/User',
     });
@@ -456,6 +513,7 @@ describe('schemas', () => {
       $ref: '#/components/schemas/UserOutput',
     });
     const schemas = doc.components!.schemas!;
+
     // zod's output: defaults make 'tags' required, and objects are closed.
     expect(schemas.User!.required).toEqual(['id', 'name']);
     expect(schemas.UserOutput!.required).toEqual(['id', 'name', 'tags']);
@@ -465,6 +523,7 @@ describe('schemas', () => {
   test('isArray wraps the response schema', async () => {
     const { doc } = await appDocument();
     const res = response(op(doc, 'get', '/users'), '200');
+
     expect(res.description).toBe('A page of users');
     // Only used in responses here, so the output shape has the plain name...
     expect(res.content!['application/json']!.schema).toEqual({
@@ -473,6 +532,7 @@ describe('schemas', () => {
     });
     // ...while Address is also a request input, which keeps the plain name.
     const user = doc.components!.schemas!.User as { properties: Record<string, unknown> };
+
     expect(user.properties.address).toEqual({ $ref: '#/components/schemas/AddressOutput' });
   });
 
@@ -485,6 +545,7 @@ describe('schemas', () => {
       },
     });
     const Tree = z.object({ root: NodeSchema });
+
     @Controller('/tree')
     class TreeController {
       @Post('/', { body: NodeSchema })
@@ -495,6 +556,7 @@ describe('schemas', () => {
     @Module({ controllers: [TreeController] })
     class TreeModule {}
     const doc = createDocument(await Bunavel.create(TreeModule));
+
     expect(body(op(doc, 'post', '/tree')).content['application/json']!.schema).toEqual({
       $ref: '#/components/schemas/TreeControllerNodeBody',
     });
@@ -506,6 +568,7 @@ describe('schemas', () => {
 
   test('a query schema that is not a plain object is one form-exploded parameter', async () => {
     const Either = z.union([z.object({ a: z.string() }), z.object({ b: z.string() })]);
+
     @Controller('/u')
     class U {
       @Get('/', { query: Either })
@@ -514,6 +577,7 @@ describe('schemas', () => {
     @Module({ controllers: [U] })
     class UModule {}
     const doc = createDocument(await Bunavel.create(UModule));
+
     expect(params(op(doc, 'get', '/u'))).toEqual([
       {
         name: 'query',
@@ -530,6 +594,7 @@ describe('schemas', () => {
     const plain: StandardSchemaV1<unknown, string> = {
       '~standard': { version: 1, vendor: 'handmade', validate: (v) => ({ value: String(v) }) },
     };
+
     @Controller('/c')
     class C {
       @Post('/', { body: plain })
@@ -540,6 +605,7 @@ describe('schemas', () => {
     class CModule {}
     const doc = createDocument(await Bunavel.create(CModule));
     const o = op(doc, 'post', '/c');
+
     expect(body(o).content['application/json']!.schema).toEqual({});
     expect(response(o, '200').content!['application/json']!.schema).toEqual({});
     expect(warnings).toHaveLength(2);
@@ -551,6 +617,7 @@ describe('schemas', () => {
     const plain: StandardSchemaV1<unknown, string> = {
       '~standard': { version: 1, vendor: 'handmade', validate: (v) => ({ value: String(v) }) },
     };
+
     @Controller('/c')
     class C {
       @Post('/', { body: plain, query: z.object({ n: z.string() }) })
@@ -562,12 +629,14 @@ describe('schemas', () => {
     const doc = createDocument(await Bunavel.create(CModule), {
       schemaConverter: (schema, { io }) => {
         seen.push(`${schema['~standard'].vendor}:${io}`);
+
         return schema['~standard'].vendor === 'handmade'
           ? { $schema: 'http://json-schema.org/draft-07/schema#', type: 'string', definitions: {} }
           : undefined;
       },
     });
     const o = op(doc, 'post', '/c');
+
     expect(body(o).content['application/json']!.schema).toEqual({ type: 'string' });
     expect(params(o)[0]!.schema).toEqual({ type: 'string' });
     expect(seen.sort()).toEqual(['handmade:input', 'zod:input']);
@@ -584,6 +653,7 @@ describe('schemas', () => {
     const doc = createDocument(await Bunavel.create(DModule), {
       libraryOptions: { unrepresentable: 'any' },
     });
+
     expect(body(op(doc, 'post', '/d')).content['application/json']!.schema).toMatchObject({
       properties: { at: {} },
     });
@@ -592,6 +662,7 @@ describe('schemas', () => {
   test('same-named different schemas get distinct component names', async () => {
     const A = z.object({ a: z.string() }).meta({ id: 'Thing' });
     const B = z.object({ b: z.number() }).meta({ id: 'Thing' });
+
     @Controller('/t')
     class T {
       @Post('/a', { body: A })
@@ -605,6 +676,7 @@ describe('schemas', () => {
     class TModule {}
     const doc = createDocument(await Bunavel.create(TModule));
     const ref = (path: string) => body(op(doc, 'post', path)).content['application/json']!.schema;
+
     expect(ref('/t/a')).toEqual({ $ref: '#/components/schemas/Thing' });
     expect(ref('/t/b')).toEqual({ $ref: '#/components/schemas/Thing2' });
     expect(ref('/t/a2')).toEqual({ $ref: '#/components/schemas/Thing' });
@@ -615,11 +687,13 @@ describe('operations and decorators', () => {
   test('operationIds, tags, summaries, descriptions and deprecation', async () => {
     const { doc } = await appDocument();
     const find = op(doc, 'get', '/users/{id}');
+
     expect(find.operationId).toBe('UsersController_find');
     expect(find.summary).toBe('Find a user');
     expect(find.description).toBe('By id.');
     expect(find.tags).toEqual(['Users']);
     const replace = op(doc, 'put', '/users/{id}');
+
     expect(replace.operationId).toBe('replaceUser');
     expect(replace.deprecated).toBe(true);
     expect(op(doc, 'get', '/files/{wildcard}').tags).toEqual(['Storage']);
@@ -630,6 +704,7 @@ describe('operations and decorators', () => {
   test('responses: declared statuses, default descriptions, and a 200 when none succeed', async () => {
     const { doc } = await appDocument();
     const find = op(doc, 'get', '/users/{id}');
+
     expect(response(find, '404')).toEqual({ description: 'Not Found' });
     expect(response(op(doc, 'post', '/users'), '201').description).toBe('Created');
     expect(Object.keys(op(doc, 'delete', '/users/{id}').responses)).toEqual(['204']);
@@ -656,6 +731,7 @@ describe('operations and decorators', () => {
     class RModule {}
     const doc = createDocument(await Bunavel.create(RModule));
     const a = op(doc, 'get', '/r/a');
+
     expect(a.responses).toEqual({
       '500': { description: 'Boom' },
       default: {
@@ -664,6 +740,7 @@ describe('operations and decorators', () => {
       },
     });
     const b = op(doc, 'get', '/r/b');
+
     expect(response(b, '500')).toEqual({
       description: 'Specific',
       headers: { 'x-id': { schema: { type: 'string' } } },
@@ -697,6 +774,7 @@ describe('operations and decorators', () => {
     captureWarnings();
     const doc = createDocument(await Bunavel.create(PModule));
     const o = op(doc, 'post', '/p/{id}');
+
     expect(params(o)).toEqual([
       {
         name: 'id',
@@ -751,6 +829,7 @@ describe('operations and decorators', () => {
     const doc = createDocument(await Bunavel.create(ABModule), {
       operationIdFactory: (_controller, handler) => handler,
     });
+
     expect(op(doc, 'get', '/a').operationId).toBe('list');
     expect(op(doc, 'get', '/b').operationId).toBe('list_2');
     expect(validateOpenApi31(doc)).toEqual([]);
@@ -769,6 +848,7 @@ describe('operations and decorators', () => {
       components: { schemas: { Extra: { type: 'string' } } },
       externalDocs: { url: 'https://example.com/docs' },
     });
+
     expect(doc.info).toEqual({ title: 'Cats', version: '2.0.0', description: 'Cat API' });
     expect(doc.servers).toEqual([{ url: 'https://api.example.com' }]);
     expect(doc.tags![0]).toEqual({ name: 'Users', description: 'People' });
@@ -780,24 +860,29 @@ describe('operations and decorators', () => {
 
   test('validation routes document a 400 with the issues shape', async () => {
     const { doc } = await appDocument();
+
     expect(op(doc, 'post', '/users').responses['400']).toEqual({
       $ref: '#/components/responses/ValidationError',
     });
     expect(op(doc, 'put', '/users/{id}').responses['400']).toBeUndefined();
     const res = doc.components!.responses!.ValidationError as ResponseObject;
+
     expect(res.description).toBe('Bad Request');
     const schema = doc.components!.schemas!.ValidationError as JsonSchema;
+
     expect(Object.keys(schema.properties as object)).toEqual(['statusCode', 'message', 'issues']);
   });
 
   test('errorResponses: false leaves them out', async () => {
     const { doc } = await appDocument({ errorResponses: false });
+
     expect(op(doc, 'post', '/users').responses['400']).toBeUndefined();
     expect(doc.components?.responses).toBeUndefined();
   });
 
   test('the whole document is well-formed OpenAPI 3.1', async () => {
     const { doc } = await appDocument();
+
     expect(doc.openapi).toBe('3.1.0');
     expect(doc.info).toEqual({ title: 'API', version: '1.0.0' });
     expect(validateOpenApi31(doc)).toEqual([]);
@@ -820,6 +905,7 @@ describe('operations and decorators', () => {
         },
       },
     };
+
     expect(validateOpenApi31(broken)).toEqual([
       'openapi: 3.0.3',
       'GET /a/{id}: {id} has no path parameter',
@@ -878,6 +964,7 @@ describe('security', () => {
 
   test('guarded routes get the default requirement; open and @Public() routes none', async () => {
     const doc = createDocument(await Bunavel.create(SecModule), options);
+
     expect(op(doc, 'get', '/sec/open').security).toBeUndefined();
     expect(op(doc, 'get', '/sec/me').security).toEqual([{ session: [] }]);
     expect(op(doc, 'get', '/sec/admin').security).toEqual([{ session: [] }]);
@@ -888,6 +975,7 @@ describe('security', () => {
 
   test('declared requirements win; several are alternatives; @ApiBearerAuth defines its scheme', async () => {
     const doc = createDocument(await Bunavel.create(SecModule), options);
+
     expect(op(doc, 'get', '/sec/token').security).toEqual([{ bearer: [] }]);
     expect(op(doc, 'get', '/sec/either').security).toEqual(
       expect.arrayContaining([{ cookie: [] }, { apiKey: ['read'] }]),
@@ -900,6 +988,7 @@ describe('security', () => {
   test('guards document 403, security requirements 401', async () => {
     const doc = createDocument(await Bunavel.create(SecModule), options);
     const codes = (path: string) => Object.keys(op(doc, 'get', path).responses).sort();
+
     expect(codes('/sec/open')).toEqual(['200']);
     expect(codes('/sec/me')).toEqual(['200', '401', '403']);
     expect(codes('/sec/public')).toEqual(['200']);
@@ -913,8 +1002,10 @@ describe('security', () => {
   test('global guards count, and an undefined scheme is warned about', async () => {
     captureWarnings();
     const app = await Bunavel.create(SecModule);
+
     app.useGlobalGuards(AuthGuard);
     const doc = createDocument(app, { security: [{ missing: [] }] });
+
     expect(op(doc, 'get', '/sec/open').security).toEqual([{ missing: [] }]);
     expect(warnings.join()).toContain("security scheme 'missing' is used but not defined");
   });
@@ -925,9 +1016,11 @@ describe('serving', () => {
     const app = await Bunavel.create(AppModule);
     const handle = OpenApiModule.setup(app, { info: { title: 'Cats <API>', version: '1' } });
     const res = await app.handle('/openapi.json');
+
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8');
     const served = (await res.json()) as OpenApiDocument;
+
     expect(served).toEqual(JSON.parse(JSON.stringify(handle.document())));
     expect(served.info.title).toBe('Cats <API>');
     expect(Object.keys(served.paths)).not.toContain('/openapi.json');
@@ -935,9 +1028,11 @@ describe('serving', () => {
     expect(validateOpenApi31(served)).toEqual([]);
 
     const page = await app.handle('/docs');
+
     expect(page.status).toBe(200);
     expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8');
     const html = await page.text();
+
     expect(html).toContain('<title>Cats &#60;API&#62;</title>');
     expect(html).toContain('https://cdn.jsdelivr.net/npm/@scalar/api-reference@1');
     expect(html).toContain(`Scalar.createApiReference('#app', { url: "/openapi.json" })`);
@@ -945,17 +1040,20 @@ describe('serving', () => {
 
   test('only GET/HEAD on the exact paths', async () => {
     const app = await Bunavel.create(AppModule);
+
     OpenApiModule.setup(app);
     expect((await app.handle('/openapi.json', { method: 'POST' })).status).toBe(405);
     expect((await app.handle('/openapi.json/x')).status).toBe(404);
     expect((await app.handle('/docs/x')).status).toBe(404);
     const head = await app.handle('/openapi.json', { method: 'HEAD' });
+
     expect(head.status).toBe(200);
     expect(await head.text()).toBe('');
   });
 
   test('Swagger UI, custom paths and URLs, and transform', async () => {
     const app = await Bunavel.create(AppModule);
+
     OpenApiModule.setup(app, {
       path: '/api/spec.json',
       docs: {
@@ -967,8 +1065,10 @@ describe('serving', () => {
       transform: (doc) => ({ ...doc, info: { ...doc.info, version: '9' } }),
     });
     const served = (await (await app.handle('/api/spec.json')).json()) as OpenApiDocument;
+
     expect(served.info.version).toBe('9');
     const html = await (await app.handle('/api/docs')).text();
+
     expect(html).toContain('https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js');
     expect(html).toContain('https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css');
     expect(html).toContain(
@@ -979,14 +1079,17 @@ describe('serving', () => {
 
   test('the spec URL is escaped for the inline script', async () => {
     const app = await Bunavel.create(AppModule);
+
     OpenApiModule.setup(app, { docs: { specUrl: '/x</script><script>alert(1)//' } });
     const html = await (await app.handle('/docs')).text();
+
     expect(html).not.toContain('</script><script>alert');
     expect(html).toContain('\\u003c/script>');
   });
 
   test('docs: false serves only the JSON', async () => {
     const app = await Bunavel.create(AppModule);
+
     OpenApiModule.setup(app, { docs: false });
     expect((await app.handle('/openapi.json')).status).toBe(200);
     expect((await app.handle('/docs')).status).toBe(404);
@@ -994,6 +1097,7 @@ describe('serving', () => {
 
   test('misuse fails loudly', async () => {
     const app = await Bunavel.create(AppModule);
+
     expect(() => OpenApiModule.setup(app, { path: 'openapi.json' })).toThrow(/invalid path/);
     expect(() => OpenApiModule.setup(app, { path: '/' })).toThrow(/invalid path/);
     expect(() => OpenApiModule.setup(app, { path: '/x', docs: { path: '/x' } })).toThrow(/share/);
@@ -1003,24 +1107,32 @@ describe('serving', () => {
 
   test('app.use() middleware runs on the served document (CORS, say)', async () => {
     const app = await Bunavel.create(AppModule);
+
     app.use(async (_ctx, next) => {
       const res = await next();
+
       res.headers.set('access-control-allow-origin', '*');
+
       return res;
     });
     OpenApiModule.setup(app);
     const res = await app.handle('/openapi.json');
+
     expect(res.headers.get('access-control-allow-origin')).toBe('*');
   });
 
   test('served by a real Bun server', async () => {
     const app = await Bunavel.create(AppModule);
+
     OpenApiModule.setup(app);
     const server = await listenLocal(app);
+
     try {
       const res = await fetch(new URL('/openapi.json', server.url));
+
       expect(res.status).toBe(200);
       const doc = (await res.json()) as OpenApiDocument;
+
       expect(doc.paths['/users/{id}']).toBeDefined();
       expect((await fetch(new URL('/docs', server.url))).status).toBe(200);
     } finally {
@@ -1031,14 +1143,19 @@ describe('serving', () => {
   test('the document can be written to a file for SDK generation', async () => {
     const { doc } = await appDocument();
     const dir = mkdtempSync(join(tmpdir(), 'bunavel-openapi-out-'));
+
     dirs.push(dir);
     const file = join(dir, 'openapi.json');
+
     await Bun.write(file, JSON.stringify(doc, null, 2));
     const back = (await Bun.file(file).json()) as OpenApiDocument;
+
     expect(back).toEqual(JSON.parse(JSON.stringify(doc)));
     const refs = collectRefs(back) as string[];
+
     expect(refs.every((r) => r.startsWith('#/components/'))).toBe(true);
     const ref: ReferenceObject = { $ref: refs[0]! };
+
     expect(resolvePointer(back, ref.$ref)).toBeDefined();
   });
 });
@@ -1068,6 +1185,7 @@ describe('edge cases', () => {
       c() {}
     }
     const many: Function[] = [Nodes];
+
     for (let i = 0; i < 150; i++) {
       @Controller(`/many${i}`)
       class Many {
@@ -1077,14 +1195,17 @@ describe('edge cases', () => {
       }
       many.push(Many);
     }
+
     @Module({ controllers: many as never[] })
     class NodesModule {}
     const doc = createDocument(await Bunavel.create(NodesModule));
+
     expect(Object.keys(doc.components!.schemas!).filter((n) => n.startsWith('Node'))).toEqual([
       'Node',
       'NodeOutput',
     ]);
     const output = doc.components!.schemas!.NodeOutput as { properties: { kids: unknown } };
+
     expect(output.properties.kids).toEqual({
       type: 'array',
       items: { $ref: '#/components/schemas/NodeOutput' },
@@ -1101,6 +1222,7 @@ describe('edge cases', () => {
       })
       .meta({ id: 'Named' });
     const Root: z.ZodType = z.object({ child: Named });
+
     @Controller('/root')
     class RootController {
       @Post('/', { body: Root })
@@ -1109,6 +1231,7 @@ describe('edge cases', () => {
     @Module({ controllers: [RootController] })
     class RootModule {}
     const doc = createDocument(await Bunavel.create(RootModule));
+
     expect(body(op(doc, 'post', '/root')).content['application/json']!.schema).toEqual({
       $ref: '#/components/schemas/RootControllerPostBody',
     });
@@ -1121,10 +1244,13 @@ describe('edge cases', () => {
 
   test('deeply nested named schemas used as input and output leave no dangling refs', async () => {
     let level: z.ZodType = z.object({ v: z.string().default('x') }).meta({ id: 'L0' });
+
     for (let i = 1; i <= 12; i++) {
       level = z.object({ next: level, d: z.number().default(1) }).meta({ id: `L${i}` });
     }
+
     const Top = level;
+
     @Controller('/deep')
     class Deep {
       @Post('/', { body: Top })
@@ -1139,6 +1265,7 @@ describe('edge cases', () => {
     const doc = createDocument(await Bunavel.create(DeepModule));
     const names = Object.keys(doc.components!.schemas!).filter((n) => /^L\d/.test(n));
     const expected = Array.from({ length: 13 }, (_, i) => [`L${i}`, `L${i}Output`]).flat();
+
     expect(names.sort()).toEqual(expected.sort());
     expect(validateOpenApi31(doc)).toEqual([]);
   });
@@ -1155,6 +1282,7 @@ describe('edge cases', () => {
     const doc = createDocument(await Bunavel.create(RawModule), {
       components: { schemas: { Extra: { type: 'string' } } },
     });
+
     expect(response(op(doc, 'get', '/raw'), '200').content!['application/json']!.schema).toEqual({
       type: 'array',
       items: { $ref: '#/components/schemas/Extra' },
@@ -1174,6 +1302,7 @@ describe('edge cases', () => {
     class HModule {}
     captureWarnings();
     const doc = createDocument(await Bunavel.create(HModule));
+
     expect(params(op(doc, 'post', '/h'))).toEqual([
       {
         name: 'x-api-key',
@@ -1199,6 +1328,7 @@ describe('edge cases', () => {
     class DtModule {}
     captureWarnings();
     const doc = createDocument(await Bunavel.create(DtModule));
+
     expect(op(doc, 'get', '/dt').parameters).toBeUndefined();
     expect(warnings).toHaveLength(2);
     expect(warnings[0]).toContain('GET /dt query: zod could not describe the input');
@@ -1227,12 +1357,15 @@ describe('edge cases', () => {
       securitySchemes: { apiKey: { type: 'apiKey', in: 'header', name: 'x-api-key' } },
     });
     const open = op(doc, 'get', '/pub/open');
+
     expect(open.security).toBeUndefined();
     expect(Object.keys(open.responses)).toEqual(['200']);
     const token = op(doc, 'get', '/pub/token');
+
     expect(token.security).toEqual([{ apiKey: [] }]);
     expect(Object.keys(token.responses).sort()).toEqual(['200', '401']);
     const closed = op(doc, 'get', '/pub/closed');
+
     expect(closed.security).toEqual([{ bearer: [] }]);
     expect(Object.keys(closed.responses).sort()).toEqual(['200', '401', '403']);
   });
@@ -1249,6 +1382,7 @@ describe('edge cases', () => {
     @Module({ controllers: [P] })
     class PModule {}
     const doc = createDocument(await Bunavel.create(PModule));
+
     expect(Object.keys(doc.paths)).toEqual(['/p/{id}']);
     expect(params(op(doc, 'post', '/p/{id}'))).toEqual([
       {
@@ -1272,6 +1406,7 @@ describe('edge cases', () => {
     class LiveModule {}
     const app = await Bunavel.create(LiveModule);
     const gateway = app.routeDefinitions().find((d) => d.kind === 'gateway')!;
+
     expect(gateway.metadata.get('role')).toBe('admin');
     expect(gateway.metadata.get(Symbol.for('bunavel:auth:public'))).toBe(true);
   });
@@ -1296,12 +1431,14 @@ describe('edge cases', () => {
     @Module({ controllers: [F, G] })
     class FModule {}
     const doc = createDocument(await Bunavel.create(FModule));
+
     expect(op(doc, 'get', '/f/{name}').operationId).toBe('F_one');
     expect(op(doc, 'get', '/f/{wildcard}').operationId).toBe('F_rest');
     expect(op(doc, 'post', '/f/{wildcard}').operationId).toBe('F_post');
     // '/g/:name' and '/g/*name' both convert to '/g/{name}': the second is renamed.
     expect(op(doc, 'get', '/g/{name}').operationId).toBe('G_one');
     const rest = op(doc, 'get', '/g/{name_}');
+
     expect(rest.operationId).toBe('G_rest');
     expect(params(rest).map((p) => p.name)).toEqual(['name_']);
     expect(validateOpenApi31(doc)).toEqual([]);
@@ -1328,6 +1465,7 @@ describe('edge cases', () => {
     class EModule {}
     captureWarnings();
     const doc = createDocument(await Bunavel.create(EModule));
+
     expect(Object.keys(doc.paths['/e/{id}']!).sort()).toEqual(['delete', 'get', 'post']);
     expect(op(doc, 'get', '/e/{id}').operationId).toBe('E_a');
     // GET is taken on '/e/{id}', so GET /e/:slug keeps its own (equivalent) template.
@@ -1338,9 +1476,11 @@ describe('edge cases', () => {
 
   test('exact mounts serve the path and path/ only; the rest is the app’s', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bunavel-openapi-static-'));
+
     dirs.push(dir);
     await Bun.write(join(dir, 'docs', 'guide.txt'), 'guide');
     const app = await Bunavel.create(AppModule);
+
     app.useStaticAssets(dir);
     app.mount('/x', () => new Response('x'), { exact: true });
     OpenApiModule.setup(app);
@@ -1348,11 +1488,13 @@ describe('edge cases', () => {
     expect(await (await app.handle('/x/')).text()).toBe('x');
     expect((await app.handle('/x/y')).status).toBe(404);
     const slash = await app.handle('/docs/');
+
     expect(slash.status).toBe(200);
     expect(slash.headers.get('content-type')).toBe('text/html; charset=utf-8');
     // Root static files under the docs path are still served; unknown paths get the app's 404.
     expect(await (await app.handle('/docs/guide.txt')).text()).toBe('guide');
     const missing = await app.handle('/docs/nope');
+
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({ statusCode: 404, message: 'Not Found' });
     expect(
@@ -1365,6 +1507,7 @@ describe('edge cases', () => {
 
   test('paths the URL parser would rewrite are refused', async () => {
     const app = await Bunavel.create(AppModule);
+
     for (const path of ['/my docs', '/a/../b', '/a/./b', '/café', '/a%zz']) {
       expect(() => OpenApiModule.setup(app, { docs: { path } })).toThrow(/invalid docs path/);
     }

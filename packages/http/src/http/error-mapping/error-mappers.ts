@@ -15,6 +15,7 @@ export class ErrorMappers {
       if (typeof m !== 'function')
         throw new TypeError('ErrorMappers.add(): expected mapper functions');
     }
+
     this.list.push(...mappers);
   }
 

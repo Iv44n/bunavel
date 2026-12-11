@@ -16,7 +16,9 @@ export function activate(app: object, runtime: I18nRuntime): void {
 /** @internal */
 export function deactivate(app: object, runtime: I18nRuntime): void {
   if (byApp.get(app) === runtime) byApp.delete(app);
+
   const at = newest.lastIndexOf(runtime);
+
   if (at !== -1) newest.splice(at, 1);
 }
 
@@ -27,6 +29,8 @@ export function deactivate(app: object, runtime: I18nRuntime): void {
 export function runtimeFor(call: object | undefined = currentCall()): I18nRuntime {
   const app = call === undefined ? undefined : appOfCall(call);
   const runtime = (app && byApp.get(app)) || newest.at(-1);
+
   if (!runtime) throw new Error('i18n: I18nModule is not registered (or its app was closed)');
+
   return runtime;
 }

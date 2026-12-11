@@ -43,12 +43,15 @@ function nameOf(call: ObservedCall): string {
       return `${call.op} ${call.name}`;
     case 'cqrs.event':
       return `event ${call.name}`;
+
     case 'http': {
       const route = call.attributes['http.route'];
+
       return typeof route === 'string'
         ? `${call.attributes['http.request.method']} ${route}`
         : call.name;
     }
+
     default:
       return call.name;
   }
@@ -72,13 +75,16 @@ export class SpanObserver implements CallObserver {
 
   start(call: ObservedCall): void {
     if (!this.ops.has(call.op)) return;
+
     // A sampler that never samples needs no parent to decide: no span, no ids, no header
     // read, until something logs or propagates the call (see resolveUnsampled).
     if (this.tracer.sampler.constant === false) {
       call.span = UNSAMPLED;
       call.traceResolver = resolveUnsampled;
+
       return;
     }
+
     const parent: SpanContext | undefined =
       (isEntry(call) ? incoming(call) : undefined) ?? contextOf(call.parent);
     const span = this.tracer.startSpan(
@@ -88,28 +94,38 @@ export class SpanObserver implements CallObserver {
       call.startNs,
       call.attributes,
     );
+
     call.span = span;
     call.setTrace(span.traceId, span.spanId);
     // Only a span that records reads the request's path and user agent.
     const http = span.isRecording() ? httpDetails(call) : undefined;
+
     if (http) span.setAttributes({ 'url.path': http.path, 'user_agent.original': http.userAgent });
   }
 
   end(call: ObservedCall, result: CallEnd): void {
     const span = call.span;
+
     if (!(span instanceof Span)) return;
+
     if (span.isRecording()) {
       if (call.name !== span.name && call.op === 'span') span.updateName(call.name);
+
       // Attributes set while it ran (start() copied those it began with).
       if (call.attributesChanged) span.setAttributes(call.attributes);
+
       if (result.attributes) span.setAttributes(result.attributes);
+
       const status = result.status;
+
       if (status !== undefined && (call.op === 'http' || call.op === 'fetch'))
         span.setAttribute('http.response.status_code', status);
+
       const error = result.error ?? call.error;
       const badStatus =
         status !== undefined &&
         ((call.op === 'http' && status >= 500) || (call.op === 'fetch' && status >= 400));
+
       if (error !== undefined) {
         span.recordException(error);
         span.setAttribute(
@@ -127,13 +143,17 @@ export class SpanObserver implements CallObserver {
         span.setStatus(SpanStatusCode.ERROR);
       }
     }
+
     span.end(call.startNs + Math.max(call.durationNs, 0));
   }
 
   inject(call: ObservedCall, set: (key: string, value: string) => void): void {
     const ctx = contextOf(call);
+
     if (!ctx) return;
+
     set(TRACEPARENT_HEADER, formatTraceparent(ctx));
+
     if (ctx.traceState) set(TRACESTATE_HEADER, ctx.traceState);
   }
 }

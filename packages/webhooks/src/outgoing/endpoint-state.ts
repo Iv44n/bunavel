@@ -23,13 +23,17 @@ export async function disableEndpoint(
     pausedUntil: null,
     updatedAt: now,
   };
+
   if (failingSince !== undefined) {
     if (!(await store.updateEndpointIf(row.id, { failingSince, enabled: true }, patch))) return;
   } else {
     const current = await store.getEndpoint(row.id);
+
     if (!current || !current.enabled) return;
+
     await store.updateEndpoint(row.id, patch);
   }
+
   await store.failPending(row.id, 'endpoint-disabled', now);
   events.emit({ type: 'endpoint-disabled', endpointId: row.id, tenant: row.tenant, reason });
 }

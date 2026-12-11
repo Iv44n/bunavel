@@ -8,9 +8,12 @@ export const DEFAULT_CONNECTION = 'default';
 
 function tokenCache<T>(label: string): (name?: string) => InjectionToken<T> {
   const tokens = new Map<string, InjectionToken<T>>();
+
   return (name = DEFAULT_CONNECTION) => {
     let t = tokens.get(name);
+
     if (!t) tokens.set(name, (t = new InjectionToken<T>(`${label}(${name})`)));
+
     return t;
   };
 }
@@ -48,11 +51,13 @@ export function getModelToken<M = Model<unknown>>(
 ): InjectionToken<M> {
   const key = `${connection ?? DEFAULT_CONNECTION}\u0000${model}`;
   let token = modelTokens.get(key);
+
   if (!token)
     modelTokens.set(
       key,
       (token = new InjectionToken(`MongooseModel(${model}, ${connection ?? DEFAULT_CONNECTION})`)),
     );
+
   return token as unknown as InjectionToken<M>;
 }
 

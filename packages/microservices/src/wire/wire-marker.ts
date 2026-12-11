@@ -35,11 +35,13 @@ export function readMarker(
   owner: string,
 ): Reading {
   if (version === undefined || version === null) return NEST;
+
   if (String(version) !== WIRE_VERSION)
     return {
       kind: 'refused',
       reason: `${owner}: a message of native wire version ${String(version)}; this side speaks version ${WIRE_VERSION}`,
     };
+
   if (
     contentType !== undefined &&
     contentType !== null &&
@@ -49,6 +51,7 @@ export function readMarker(
       kind: 'refused',
       reason: `${owner}: a message encoded as "${String(contentType)}"; this side's codec "${codec.name}" reads "${codec.contentType}"`,
     };
+
   return { kind: 'native', codec };
 }
 
@@ -86,14 +89,19 @@ export const markEnvelope = <T extends object>(packet: T): T & { bv: 1 } => ({
  */
 export function readEnvelope(wire: { wire: string }, reading: Readable, value: unknown): Readable {
   if (wire.wire !== 'native' || reading.kind !== 'nest') return reading;
+
   return takeEnvelopeMark(value) ? { kind: 'native', codec: reading.codec } : reading;
 }
 
 /** Whether a decoded message carries the envelope marker; it is taken off (in place). */
 function takeEnvelopeMark(value: unknown): boolean {
   if (typeof value !== 'object' || value === null) return false;
+
   const record = value as Record<string, unknown>;
+
   if (record[ENVELOPE_MARK] !== 1) return false;
+
   delete record[ENVELOPE_MARK];
+
   return true;
 }

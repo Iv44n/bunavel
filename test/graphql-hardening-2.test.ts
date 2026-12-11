@@ -22,6 +22,7 @@ import { gql } from './fixtures/graphql';
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -30,7 +31,9 @@ async function create(providers: Function[], options: GraphQLModuleOptions = {})
   @Module({ imports: [GraphQLModule.forRoot(options)], providers: providers as never[] })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
+
   return app;
 }
 
@@ -71,6 +74,7 @@ describe('limits', () => {
     const app = await create([LeafResolver], { maxDepth: 5 });
     const started = performance.now();
     const { body } = await gql(app, `{ leaf { ...F0 } } ${frags}`);
+
     expect(performance.now() - started).toBeLessThan(500);
     expect(body).toEqual({ data: { leaf: { id: 'l' } } });
   });
@@ -85,18 +89,22 @@ describe('WebSocket failures', () => {
         throw new Error('formatter broke');
       },
     });
+
     app.onUnhandledError = () => {};
+
     const server = await listenLocal(app);
     const client = createClient({
       url: `ws://${server.hostname}:${server.port}/graphql`,
       webSocketImpl: WebSocket,
       retryAttempts: 0,
     });
+
     try {
       const error = await client
         .iterate({ query: '{ badDate }' })
         .next()
         .catch((e: unknown) => e);
+
       expect((error as CloseEvent).code).toBe(4500);
     } finally {
       await client.dispose();
@@ -107,10 +115,13 @@ describe('WebSocket failures', () => {
 describe('DateTime', () => {
   test('errors never echo the value', async () => {
     const app = await create([LeafResolver]);
+
     app.onUnhandledError = () => {};
+
     const out = await gql(app, '{ badDate }', undefined, {}, '/graphql');
     const input = await gql(app, 'query ($at: DateTime!) { at(at: $at) }', { at: 'secret-input' });
     const sent = JSON.stringify([out.body, input.body]);
+
     expect(sent).not.toContain('secret-value');
     expect(sent).not.toContain('secret-input');
   });
@@ -118,6 +129,7 @@ describe('DateTime', () => {
   test('only real ISO 8601 date-times with a time zone are accepted', async () => {
     const app = await create([LeafResolver]);
     const at = (value: string) => gql(app, 'query ($at: DateTime!) { at(at: $at) }', { at: value });
+
     for (const bad of [
       '2026-13-45T99:99Z',
       '2026-02-30T00:00:00Z',
@@ -127,6 +139,7 @@ describe('DateTime', () => {
     ]) {
       expect((await at(bad)).body.errors?.[0]?.message).toContain('DateTime must be an ISO 8601');
     }
+
     expect((await at('2024-02-29T23:59:59.5+02:00')).body.data).toEqual({
       at: '2024-02-29T21:59:59.500Z',
     });
@@ -164,6 +177,7 @@ describe('mapped types and @HideField', () => {
 
   test('PickType keeps getters; PartialType keeps nullable list items', async () => {
     const app = await create([R]);
+
     expect((await gql(app, '{ person { full } }')).body.data).toEqual({
       person: { full: 'Ada Lovelace' },
     });
@@ -177,6 +191,7 @@ describe('mapped types and @HideField', () => {
       @HideField('lats')
       @ObjectType()
       class Hidden extends Person {}
+
       return Hidden;
     }).toThrow("@HideField('lats'): no inherited @Field named 'lats' to hide");
   });
@@ -185,8 +200,10 @@ describe('mapped types and @HideField', () => {
 describe('body limit behind middleware', () => {
   test('a declared Content-Length over maxBodySize is refused even after middleware read it', async () => {
     const app = await create([LeafResolver], { maxBodySize: '1kb' });
+
     app.use(async (ctx: HttpContext, next) => {
       await ctx.readBody();
+
       return next();
     });
     const body = JSON.stringify({ query: `{ leaf { id } } # ${'x'.repeat(2000)}` });
@@ -195,6 +212,7 @@ describe('body limit behind middleware', () => {
       headers: { 'content-type': 'application/json', 'content-length': String(body.length) },
       body,
     });
+
     expect(res.status).toBe(413);
   });
 });
@@ -210,17 +228,21 @@ describe('bodies with a declared length', () => {
         body,
       });
     const ok = await send(JSON.stringify({ query: '{ leaf { id } }' }));
+
     expect(await ok.json()).toEqual({ data: { leaf: { id: 'l' } } });
     const bad = await send('{"query":');
+
     expect(bad.status).toBe(400);
     expect(await bad.json()).toEqual({ errors: [{ message: 'Malformed request body' }] });
     const big = await send(JSON.stringify({ query: `{ leaf { id } } # ${'x'.repeat(2000)}` }));
+
     expect(big.status).toBe(413);
   });
 
   test('a body longer than it declares, built in process, still meets maxBodySize', async () => {
     const app = await create([LeafResolver], { maxBodySize: '1kb' });
     const big = JSON.stringify({ query: `{ leaf { id } } # ${'x'.repeat(5000)}` });
+
     for (const body of [big, new Response(big).body]) {
       const res = await app.handle('/graphql', {
         method: 'POST',
@@ -228,6 +250,7 @@ describe('bodies with a declared length', () => {
         body,
         duplex: 'half',
       } as RequestInit);
+
       expect(res.status).toBe(413);
     }
   });

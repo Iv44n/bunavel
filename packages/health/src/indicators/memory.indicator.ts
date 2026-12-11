@@ -20,21 +20,26 @@ export function memoryCheck(options: MemoryCheckOptions): HealthIndicator {
     options?.heapUsed === undefined ? undefined : parseBytes('memoryCheck()', options.heapUsed);
   const rssLimit =
     options?.rss === undefined ? undefined : parseBytes('memoryCheck()', options.rss);
+
   if (heapLimit === undefined && rssLimit === undefined)
     throw new Error('memoryCheck(): set `heapUsed`, `rss`, or both');
+
   return defineIndicator('memoryCheck()', 'memory', options, () => {
     const usage = process.memoryUsage();
     const data: HealthData = { heapUsed: usage.heapUsed, rss: usage.rss };
+
     if (heapLimit !== undefined && usage.heapUsed > heapLimit)
       throw new HealthCheckError(
         `heapUsed ${formatBytes(usage.heapUsed)} is over ${formatBytes(heapLimit)}`,
         data,
       );
+
     if (rssLimit !== undefined && usage.rss > rssLimit)
       throw new HealthCheckError(
         `rss ${formatBytes(usage.rss)} is over ${formatBytes(rssLimit)}`,
         data,
       );
+
     return data;
   });
 }

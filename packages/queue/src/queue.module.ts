@@ -27,6 +27,7 @@ export class QueueModule {
     const key = opts.configKey ?? 'default';
     // Validated now, so a bad option fails where forRoot() is called.
     const config = resolveConfig(key, opts);
+
     return QueueModule.root(key, {
       inject: [QueueRegistry],
       useFactory: (registry: QueueRegistry) => registry.addConfig(config),
@@ -43,6 +44,7 @@ export class QueueModule {
       useFactory: async (registry: QueueRegistry, ...deps: unknown[]) =>
         registry.addConfig(resolveConfig(key, await factory(...deps))),
     });
+
     return { ...module, imports: options.imports };
   }
 
@@ -54,6 +56,7 @@ export class QueueModule {
     },
   ): DynamicModule {
     const token = configToken(key);
+
     return {
       module: QueueModule,
       global: true,
@@ -69,7 +72,9 @@ export class QueueModule {
    */
   static registerQueue(...queues: Array<RegisterQueueOptions | QueueDefinition>): DynamicModule {
     if (queues.length === 0) throw new Error('QueueModule.registerQueue(): no queue given');
+
     const providers = createQueueProviders(queues);
+
     return {
       module: QueueModule,
       providers,
@@ -81,7 +86,9 @@ export class QueueModule {
   static registerFlowProducer(...producers: RegisterFlowProducerOptions[]): DynamicModule {
     if (producers.length === 0)
       throw new Error('QueueModule.registerFlowProducer(): no flow producer given');
+
     const providers = createFlowProducerProviders(producers);
+
     return {
       module: QueueModule,
       providers,

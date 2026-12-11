@@ -94,6 +94,7 @@ export function loadMqtt(): Promise<MqttPackage> {
     try {
       // @ts-ignore optional peer, may not be installed
       const pkg = (await import('mqtt')) as Partial<MqttPackage> & { default?: MqttPackage };
+
       return typeof pkg.connect === 'function' ? (pkg as MqttPackage) : pkg.default!;
     } catch (error) {
       throw new Error('The MQTT transport needs mqtt: bun add mqtt', { cause: error });
@@ -107,8 +108,10 @@ export function loadMqtt(): Promise<MqttPackage> {
 /** The MQTT client a transport uses: `options.client`, else MQTT_CLIENT, else `'bunavel'`. */
 export function clientKind(options: MqttTransportOptions): MqttClientKind {
   const kind = options.client ?? process.env.MQTT_CLIENT ?? 'bunavel';
+
   if (kind !== 'bunavel' && kind !== 'mqtt.js')
     throw new Error(`MQTT: client "${kind}" (expected 'bunavel' or 'mqtt.js')`);
+
   return kind;
 }
 
@@ -134,12 +137,15 @@ export async function openMqtt(
   } = options;
   const given = url ?? process.env.MQTT_URL;
   const merged = withSessionExpiry({ ...defaults, ...connectOptions });
+
   // No URL: bunavel's client reads `protocol`, `host` and `port`, else mqtt://localhost:1883.
   // It connects once firstConnect() has its listeners on (manualConnect), so a connect that
   // fails at once (bad TLS material) is seen.
   if (kind === 'bunavel')
     return new BunavelMqttClient(given ?? '', { ...merged, manualConnect: true });
+
   const mqtt = await loadMqtt();
+
   return mqtt.connect(given ?? MQTT_DEFAULT_URL, merged);
 }
 
@@ -154,27 +160,34 @@ export function firstConnect(
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let failed = 0;
+
     const done = () => {
       client.off('connect', onConnect);
       client.off('close', onClose);
       client.off('end', onEnd);
     };
+
     const onConnect = () => {
       done();
       resolve();
     };
+
     const onClose = () => {
       if (attempts < 0 || ++failed < attempts) return;
+
       done();
       reject(lastError() ?? new Error('the connection closed'));
     };
+
     const onEnd = () => {
       done();
       reject(new Error('the client was closed before it connected'));
     };
+
     client.on('connect', onConnect);
     client.on('close', onClose);
     client.on('end', onEnd);
+
     // A client made with manualConnect starts now, its listeners on.
     if (client.options.manualConnect === true) client.connect?.();
   });
@@ -190,10 +203,12 @@ export async function endClient(
   timeout = CLOSE_FLUSH_TIMEOUT,
 ): Promise<void> {
   const ended = client.endAsync(force).catch(() => {});
+
   if (!force && (await bounded(ended, timeout)) === TIMED_OUT)
     // `mqtt` ends once nothing waits for an acknowledgement: give up waiting (a second
     // endAsync() would return at once without ending anything).
     client.emit('outgoingEmpty');
+
   // A broker gone silent may never close its end after the DISCONNECT: drop the socket.
   if ((await bounded(ended, timeout / 2)) === TIMED_OUT) client.stream?.destroy();
 }
@@ -203,6 +218,7 @@ const TIMED_OUT = Symbol('timed out');
 /** `promise`, or TIMED_OUT once `ms` passed. */
 export async function bounded<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+
   try {
     return await Promise.race([
       promise,

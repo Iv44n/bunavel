@@ -9,6 +9,7 @@ import { dirname } from 'node:path';
  * `instanceof` checks hold.
  */
 const graphql16 = Bun.resolveSync('graphql16', import.meta.dir);
+
 if (!(await import(graphql16)).version.startsWith('16.'))
   throw new Error(`graphql16 resolves to ${graphql16}, which is not graphql 16`);
 
@@ -28,6 +29,8 @@ plugin({
 
 // The swap took: what the code imports as `graphql` is 16 (the tests read the env too).
 const { version } = await import('graphql');
+
 if (!version.startsWith('16.'))
   throw new Error(`graphql16 preload: 'graphql' still loads graphql ${version}`);
+
 process.env.BUNAVEL_TEST_GRAPHQL = '16';

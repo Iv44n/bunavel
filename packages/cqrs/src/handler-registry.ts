@@ -24,12 +24,14 @@ export class HandlerRegistry {
   /** Throws DuplicateHandlerError if `type` has a handler already. */
   register(type: Function, entry: HandlerEntry): void {
     const existing = this.handlers.get(type);
+
     if (existing) {
       throw new DuplicateHandlerError(this.kind, nameOf(type), [
         `${existing.label} (in ${existing.module})`,
         `${entry.label} (in ${entry.module})`,
       ]);
     }
+
     this.handlers.set(type, entry);
   }
 
@@ -43,15 +45,20 @@ export class HandlerRegistry {
    */
   dispatch(message: object, options: ExecuteOptions | undefined): Promise<unknown> {
     let entry: HandlerEntry | undefined;
+
     try {
       throwIfCallAborted();
       const type = messageClassOf(message, this.kind);
+
       entry = this.handlers.get(type);
+
       if (!entry) throw this.notFound(nameOf(type));
     } catch (error) {
       return Promise.reject(error);
     }
+
     const name = entry.label;
+
     return observe(
       this.instrumentation,
       () => ({

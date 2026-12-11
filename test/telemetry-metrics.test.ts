@@ -24,8 +24,10 @@ import { OtlpCollector, waitFor } from './fixtures/otlp-collector';
 
 const apps: Application[] = [];
 const stops: Array<() => unknown> = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
+
   for (const stop of stops.splice(0)) await stop();
 });
 
@@ -56,6 +58,7 @@ class MetricsRoutes {
   @Get('/users/:id')
   user() {
     this.orders.add(1, { region: 'eu' });
+
     return { ok: true };
   }
   @Get('/fail')
@@ -76,6 +79,7 @@ let healthy = true;
 
 async function start(metrics: MetricsOptions = {}, spans?: InMemorySpanExporter) {
   const bus = `metrics-${crypto.randomUUID().slice(0, 8)}`;
+
   @Module({
     imports: [
       TelemetryModule.forRoot({
@@ -99,9 +103,11 @@ async function start(metrics: MetricsOptions = {}, spans?: InMemorySpanExporter)
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   app.connectMicroservice({ transport: Transport.IN_PROCESS, options: { name: bus } });
   await app.startAllMicroservices();
+
   return app;
 }
 
@@ -110,14 +116,17 @@ describe('an app on /metrics', () => {
     const spans = new InMemorySpanExporter();
     const app = await start({ prometheus: true }, spans);
     const logs = captureLogs(app.get(Logger));
+
     await app.handle('/m/users/1');
     await app.handle('/m/users/2');
     await app.handle('/m/fail');
     await app.handle('/m/cmd');
     await app.handle('/m/sum');
     const res = await app.handle('/metrics');
+
     expect(res.headers.get('content-type')).toContain('text/plain; version=0.0.4');
     const text = await res.text();
+
     // Labels in sorted key order (a series doesn't depend on the order attributes were given).
     expect(text).toMatch(
       /http_server_request_duration_seconds_count\{http_request_method="GET",http_response_status_code="200",http_route="\/m\/users\/:id",url_scheme="http"\} 2/,
@@ -157,40 +166,50 @@ describe('an app on /metrics', () => {
 
   test('a custom path, a port of its own, or none', async () => {
     const a = await start({ prometheus: { path: '/_prom' } });
+
     expect((await a.handle('/_prom')).status).toBe(200);
     expect((await a.handle('/metrics')).status).toBe(404);
     const b = await start({ prometheus: { port: 0, hostname: '127.0.0.1' } });
+
     await b.init();
     const port = b.get(Telemetry).metricsPort;
     const scraped = await fetch(`http://127.0.0.1:${port}/metrics`);
+
     expect(await scraped.text()).toContain('process_uptime_seconds');
     expect((await b.handle('/metrics')).status).toBe(404);
     const c = await start({ prometheus: false });
+
     expect((await c.handle('/metrics')).status).toBe(404);
     // Off unless asked for: the endpoint has no authentication.
     const d = await start({});
+
     expect((await d.handle('/metrics')).status).toBe(404);
   });
 
   test('OTLP metrics on an interval, and once more on close()', async () => {
     const collector = new OtlpCollector().start();
+
     stops.push(() => collector.stop());
     const app = await start({
       exporter: { endpoint: collector.url },
       interval: 50,
       prometheus: false,
     });
+
     await app.init();
     await app.handle('/m/users/1');
     await waitFor(() => collector.received.length > 0);
     const n = collector.received.length;
+
     await apps.pop()!.close();
     expect(collector.received.length).toBe(n + 1);
     const last = collector.received.at(-1)!;
+
     expect(last.path).toBe('/v1/metrics');
     const names = ((last.json!.resourceMetrics as any[])[0].scopeMetrics[0].metrics as any[]).map(
       (m) => m.name,
     );
+
     expect(names).toContain('http.server.request.duration');
   });
 });

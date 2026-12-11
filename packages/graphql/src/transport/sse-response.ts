@@ -19,6 +19,7 @@ export function sseResponse(
   });
   const complete: SseMessage = { event: 'complete', data: '' };
   let finished = false;
+
   const finish = () => {
     if (!finished) {
       finished = true;
@@ -27,19 +28,25 @@ export function sseResponse(
   };
 
   let source: AsyncIterable<SseMessage>;
+
   if (outcome.kind === 'result') {
     const messages = [next(outcome.result), complete];
+
     source = {
       [Symbol.asyncIterator]: () => {
         let i = 0;
+
         return {
           next: async () => {
             if (i < messages.length) return { done: false, value: messages[i++]! };
+
             finish();
+
             return { done: true, value: undefined };
           },
           return: async () => {
             finish();
+
             return { done: true, value: undefined };
           },
         };
@@ -49,41 +56,53 @@ export function sseResponse(
     const it = outcome.stream[Symbol.asyncIterator]();
     // 'open' → (a last next, then) 'complete' sent → 'done'.
     let state: 'open' | 'completing' | 'done' = 'open';
+
     source = {
       [Symbol.asyncIterator]: () => ({
         next: async (): Promise<IteratorResult<SseMessage>> => {
           if (state === 'completing') {
             state = 'done';
+
             return { done: false, value: complete };
           }
+
           if (state === 'done') {
             finish();
+
             return { done: true, value: undefined };
           }
+
           try {
             const r = await it.next();
+
             if (!r.done) return { done: false, value: next(r.value) };
+
             state = 'done';
+
             return { done: false, value: complete };
           } catch (error) {
             // A failing source ends the operation like a field error would: a (masked,
             // reported) error result, then complete, so the client isn't left waiting.
             state = 'completing';
+
             return { done: false, value: next({ errors: [engine.toGraphQLError(error)] }) };
           }
         },
         // Called as soon as the client goes away, even while next() waits for an event.
         return: async (): Promise<IteratorResult<SseMessage>> => {
           state = 'done';
+
           try {
             await it.return?.();
           } finally {
             finish();
           }
+
           return { done: true, value: undefined };
         },
       }),
     };
   }
+
   return sse(http, source, {}, (error) => engine.reportError(error, http));
 }

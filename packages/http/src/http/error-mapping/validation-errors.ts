@@ -6,8 +6,11 @@ type Issue = { message: string; path?: ReadonlyArray<PropertyKey | { key: Proper
 
 function issuesOf(error: unknown): Issue[] | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
+
   const issues = (error as { issues?: unknown }).issues;
+
   if (!Array.isArray(issues) || issues.length === 0) return undefined;
+
   const ok = issues.every(
     (i: unknown) =>
       typeof i === 'object' &&
@@ -16,6 +19,7 @@ function issuesOf(error: unknown): Issue[] | undefined {
       ((i as { path?: unknown }).path === undefined ||
         Array.isArray((i as { path?: unknown }).path)),
   );
+
   return ok ? (issues as Issue[]) : undefined;
 }
 
@@ -29,8 +33,11 @@ function issuesOf(error: unknown): Issue[] | undefined {
 export function validationErrors(): ErrorMapper {
   return (error) => {
     if (error instanceof HttpException) return undefined;
+
     const issues = issuesOf(error);
+
     if (!issues) return undefined;
+
     return new BadRequestException(
       {
         message: 'Validation failed',

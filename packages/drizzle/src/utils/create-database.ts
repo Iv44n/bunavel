@@ -21,8 +21,10 @@ export async function createDatabase(
   name: string,
 ): Promise<DrizzleDatabase> {
   const db = await build(options, borrowed, `DrizzleModule(${name})`);
+
   if (options.db === undefined && clientKind(db.$client) === 'bun-sqlite')
     guardSqliteTransaction(db, name);
+
   return db;
 }
 
@@ -32,26 +34,37 @@ async function build(
   where: string,
 ): Promise<DrizzleDatabase> {
   const closeTimeout = options.closeTimeout ?? 5;
+
   if (options.db) {
     markOwnership(options.db, { owned: options.autoCloseConnection ?? false, closeTimeout });
+
     return options.db;
   }
+
   const config = driverConfig(options);
+
   if (options.connection !== undefined) {
     const db = await openOwned(options, config, where);
+
     markOwnership(db, { owned: options.autoCloseConnection ?? true, closeTimeout });
+
     return db;
   }
+
   const client = options.sql !== undefined ? borrowed : options.client;
+
   if (!client)
     throw new Error(
       `${where}: sql must be given to forRootAsync() itself, not returned by its factory` +
         ' (the @bunavel/sql connection is injected before the factory runs)',
     );
+
   const driver = await driverFor(options.drizzle, client, where);
   const db = construct(driver, { ...config, client }, where);
   const owned = options.sql === undefined && (options.autoCloseConnection ?? false);
+
   markOwnership(db, { owned, closeTimeout });
+
   return db;
 }
 
@@ -62,6 +75,7 @@ async function openOwned(
 ): Promise<DrizzleDatabase> {
   let db: DrizzleDatabase;
   let client: unknown;
+
   if (options.drizzle) {
     // The driver opens its own client, the way it reads `connection`.
     db = (options.drizzle as unknown as Driver)({ ...config, connection: options.connection });
@@ -69,6 +83,7 @@ async function openOwned(
   } else {
     // No driver given: open Bun.sql, whose URL picks the adapter, and its driver with it.
     client = await openSql(options.connection!);
+
     try {
       db = construct(await driverFor(undefined, client, where), { ...config, client }, where);
     } catch (error) {
@@ -76,6 +91,7 @@ async function openOwned(
       throw error;
     }
   }
+
   if (options.verifyConnection !== false) {
     try {
       await pingClient(client);
@@ -86,6 +102,7 @@ async function openOwned(
       });
     }
   }
+
   return db;
 }
 
@@ -96,9 +113,13 @@ async function openOwned(
  */
 async function openSql(connection: string | SQL.Options): Promise<SQL> {
   const sql = new SQL(connection as SQL.Options);
+
   if (clientKind(sql) !== 'sqlite') return sql;
+
   if (typeof connection === 'object' && 'safeIntegers' in connection) return sql;
+
   await sql.close();
+
   return typeof connection === 'string'
     ? new SQL(connection, { safeIntegers: true })
     : new SQL({ ...connection, safeIntegers: true } as SQL.Options);
@@ -117,6 +138,7 @@ function construct(
     const hint = /safeIntegers/.test(message)
       ? " Set safeIntegers: true where the client is created (SqlModule.forRoot({ adapter: 'sqlite', ..., safeIntegers: true }) for `sql`)."
       : '';
+
     throw new Error(`${where}: drizzle() refused the client: ${message}${hint}`, { cause: error });
   }
 }
@@ -132,7 +154,9 @@ async function driverFor(
 /** The options Drizzle's `drizzle()` takes, without unset keys. */
 function driverConfig(options: DrizzleModuleOptions): Record<string, unknown> {
   const config: Record<string, unknown> = { ...options.config };
+
   for (const key of ['schema', 'relations', 'logger', 'casing'] as const)
     if (options[key] !== undefined) config[key] = options[key];
+
   return config;
 }

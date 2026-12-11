@@ -25,10 +25,13 @@ describe('pre-request hooks', () => {
       options: { host: '127.0.0.1', port: 0 },
       preRequestHooks: [step('a')],
     });
+
     app.registerPreRequestHook(step('b'), step('c'));
     await app.listen();
+
     try {
       const client = tcpClient(app.port!);
+
       expect(await client.send('who', null)).toEqual({ tenant: null });
       expect(log).toEqual(['a>', 'b>', 'c>', 'guard', 'interceptor', 'handler', '<c', '<b', '<a']);
       log.length = 0;
@@ -55,6 +58,7 @@ describe('pre-request hooks', () => {
       app.registerPreRequestHook((ctx, next) => tenant.run(ctx.header('x-tenant') ?? 'none', next)),
     );
     const client = inProcessClient(bus);
+
     expect(await client.send('who', null, { headers: { 'x-tenant': 'acme' } })).toEqual({
       tenant: 'acme',
     });
@@ -68,6 +72,7 @@ describe('pre-request hooks', () => {
     const { port } = await startTcp(HandlersModule, (app) =>
       app.registerPreRequestHook((ctx, next) => tenant.run(ctx.header('x-tenant') ?? 'none', next)),
     );
+
     expect(await tcpClient(port).send('who', null, { headers: { 'x-tenant': 'tcp' } })).toEqual({
       tenant: 'tcp',
     });
@@ -77,9 +82,11 @@ describe('pre-request hooks', () => {
     const { bus } = await startInProcess(HandlersModule, (app) =>
       app.registerPreRequestHook(step('outer'), (ctx) => {
         log.push(`cached ${ctx.pattern}`);
+
         return { tenant: 'from cache' };
       }),
     );
+
     expect(await inProcessClient(bus).send('who', null)).toEqual({ tenant: 'from cache' });
     expect(log).toEqual(['outer>', 'cached who', '<outer']);
   });
@@ -98,6 +105,7 @@ describe('pre-request hooks', () => {
       @MessagePattern('guarded')
       guarded() {
         log.push('handler');
+
         return 'ok';
       }
     }
@@ -107,10 +115,12 @@ describe('pre-request hooks', () => {
     const { bus } = await startInProcess(FilteredModule, (app) =>
       app.registerPreRequestHook((ctx, next) => {
         if (ctx.header('x-key') !== 'secret') throw new RpcException('no key');
+
         return next();
       }),
     );
     const client = inProcessClient(bus);
+
     await expect(client.send('guarded', null).toPromise()).rejects.toMatchObject({
       error: { refused: 'no key' },
     });
@@ -138,9 +148,12 @@ describe('pre-request hooks', () => {
       app.registerPreRequestHook(async (ctx, next) => {
         if (ctx.pattern === 'fine') {
           const first = await next();
+
           await next().catch((error: unknown) => errors.push(error));
+
           return first;
         }
+
         try {
           return await next();
         } catch {
@@ -149,6 +162,7 @@ describe('pre-request hooks', () => {
       }),
     );
     const client = inProcessClient(bus);
+
     expect(await client.send('boom', null)).toBe('recovered');
     expect(await client.send('fine', null)).toBe('fine');
     expect(String(errors[0])).toContain('next() was called more than once');
@@ -160,16 +174,19 @@ describe('pre-request hooks', () => {
         await next();
       }),
     );
+
     expect(await inProcessClient(bus).send('who', null)).toEqual({ tenant: null });
   });
 
   test('a hybrid app registers them on the microservice it connects', async () => {
     const http = await Bunavel.create(HandlersModule);
     const bus = `bus-${crypto.randomUUID()}`;
+
     http
       .connectMicroservice({ transport: Transport.IN_PROCESS, options: { name: bus } })
       .registerPreRequestHook((_ctx, next) => tenant.run('hybrid', next));
     await http.startAllMicroservices();
+
     try {
       expect(await inProcessClient(bus).send('who', null)).toEqual({ tenant: 'hybrid' });
     } finally {
@@ -179,6 +196,7 @@ describe('pre-request hooks', () => {
 
   test('registering after start is refused; a bad hook fails start', async () => {
     const { app } = await startInProcess(HandlersModule);
+
     expect(() => app.registerPreRequestHook(step('late'))).toThrow(
       'registerPreRequestHook() must be called before the microservice starts',
     );
@@ -187,6 +205,7 @@ describe('pre-request hooks', () => {
       options: { name: `bus-${crypto.randomUUID()}` },
       preRequestHooks: [42 as never],
     });
+
     await expect(bad.listen()).rejects.toThrow('Pre-request hook #1 must be a function');
     await bad.close();
   });

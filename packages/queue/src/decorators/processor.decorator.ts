@@ -18,7 +18,9 @@ import { queueNameOf } from '../utils/queue-name-of.util';
  */
 export function Processor(queue: QueueRef, options: ProcessorOptions = {}) {
   const name = queueNameOf(queue);
+
   checkQueueName(name, '@Processor');
+
   return (_target: Class, ctx: ClassDecoratorContext) => {
     ctx.metadata[PROCESSOR] = { queue: name, options } satisfies ProcessorDef;
   };

@@ -17,6 +17,7 @@ class U {
   stream(ctx: Ctx<'/sse/stream'>) {
     // The documented way to keep one long request open past idleTimeout.
     ctx.server.timeout(ctx.req, 0);
+
     return 'streaming';
   }
 }
@@ -42,6 +43,7 @@ describe('HTTP server', () => {
   test('listen() leaves reusePort off unless asked', async () => {
     const app = await Bunavel.create(AppModule);
     const server = await app.listen({ port: 0 });
+
     try {
       // Without reusePort a second bind on the same port fails, even on macOS.
       expect(() => Bun.serve({ port: server.port, fetch: () => new Response('') })).toThrow();
@@ -62,6 +64,7 @@ describe('HTTP server', () => {
     `;
     // PORT=0 asks for any free port; an ignored $PORT would bind 3000 instead.
     const env: Record<string, string | undefined> = { ...process.env, PORT: '0' };
+
     delete env.BUN_PORT;
     delete env.NODE_PORT;
     const child = Bun.spawn([process.execPath, '-e', script], {
@@ -77,6 +80,7 @@ describe('HTTP server', () => {
       child.exited,
     ]);
     const port = Number(out);
+
     // stderr is included so a failure shows why; warnings alone don't fail the test.
     expect({ code, ok: port > 0 && port !== 3000, err }).toMatchObject({ code: 0, ok: true });
   });
@@ -85,6 +89,7 @@ describe('HTTP server', () => {
     const served = await Bunavel.create(AppModule);
     const server = await listenLocal(served);
     const inProcess = await Bunavel.create(AppModule);
+
     try {
       for (const id of [
         '%ff',
@@ -110,6 +115,7 @@ describe('HTTP server', () => {
         const path = `/u/${id}`;
         const real = (await (await fetch(new URL(path, server.url))).json()) as { id: string };
         const mine = (await (await inProcess.handle(path)).json()) as { id: string };
+
         expect({ path, ...mine }).toEqual({ path, ...real });
       }
     } finally {
@@ -120,6 +126,7 @@ describe('HTTP server', () => {
   test('ctx.server.timeout() works under app.handle() (no-op)', async () => {
     const app = await Bunavel.create(AppModule);
     const res = await app.handle('/u/sse/stream');
+
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('streaming');
   });
@@ -135,6 +142,7 @@ describe('WebSocket Origin policy', () => {
   // 426 = passed the checks (app.handle can't upgrade); 403 = rejected before upgrading.
   test("'same-origin' compares scheme, host and port", async () => {
     const app = await Bunavel.create(AppModule);
+
     expect(await upgrade(app, '/ws-same', { origin: 'https://evil.example' })).toBe(403);
     expect(await upgrade(app, '/ws-same', { origin: 'http://api.example.com' })).toBe(426);
     expect(await upgrade(app, '/ws-same', { origin: 'http://API.example.com:80' })).toBe(426);
@@ -147,11 +155,14 @@ describe('WebSocket Origin policy', () => {
   test("'same-origin' uses Bun's normalized request URL on a live server", async () => {
     const app = await Bunavel.create(AppModule);
     const server = await listenLocal(app);
+
     try {
       const at = (origin: string, host: string) =>
         fetch(new URL('/ws-same', server.url), { headers: { origin, host } }).then((r) => r.status);
+
       expect(await at('http://example.com', 'Example.COM:80')).toBe(426); // passed the origin check; not a real handshake
       expect(await at('https://evil.example', 'example.com')).toBe(403);
+
       // A Host that doesn't parse as a URL is denied, not a 500.
       for (const host of ['a.com:99999', '[::1', 'a b', 'user@a.com'])
         expect(await at('http://a.com', host)).toBe(403);
@@ -163,9 +174,11 @@ describe('WebSocket Origin policy', () => {
   test("the default ('same-host') matches Origin's host to the Host header, any scheme", async () => {
     const app = await Bunavel.create(AppModule);
     const server = await listenLocal(app);
+
     try {
       const at = (headers: Record<string, string>) =>
         fetch(new URL('/ws-default', server.url), { headers }).then((r) => r.status);
+
       expect(await at({ origin: 'http://app.example.com', host: 'app.example.com' })).toBe(426);
       // Behind a proxy terminating TLS: https origin, plain-HTTP request with the same Host.
       expect(await at({ origin: 'https://app.example.com', host: 'App.Example.com:443' })).toBe(
@@ -196,12 +209,14 @@ describe('WebSocket Origin policy', () => {
 
   test("'same-host' uses the URL's host for in-process requests without a Host header", async () => {
     const app = await Bunavel.create(AppModule);
+
     expect(await upgrade(app, '/ws-default', { origin: 'http://api.example.com' })).toBe(426);
     expect(await upgrade(app, '/ws-default', { origin: 'http://evil.example' })).toBe(403);
   });
 
   test('an allowlist matches normalized origins exactly', async () => {
     const app = await Bunavel.create(AppModule);
+
     expect(await upgrade(app, '/ws-list', { origin: 'https://app.example.com' })).toBe(426);
     expect(await upgrade(app, '/ws-list', { origin: 'https://APP.example.com' })).toBe(426);
     expect(await upgrade(app, '/ws-list', { origin: 'https://app.example.com.evil' })).toBe(403);
@@ -212,6 +227,7 @@ describe('WebSocket Origin policy', () => {
 
   test('a function policy allows only on true; a thenable result denies', async () => {
     const app = await Bunavel.create(AppModule);
+
     expect(await upgrade(app, '/ws-fn', { origin: 'https://app.example.com' })).toBe(426);
     expect(await upgrade(app, '/ws-fn', { origin: 'https://evil.example' })).toBe(403);
     expect(await upgrade(app, '/ws-async', { origin: 'https://app.example.com' })).toBe(403);
@@ -219,12 +235,14 @@ describe('WebSocket Origin policy', () => {
 
   test('an allowlist changed after decoration is re-validated at boot', async () => {
     const origins = ['https://app.example.com'];
+
     @WebSocketGateway('/ws-late', { origin: origins })
     class Late {}
     origins.push('app.example.com'); // no scheme: would parse to nothing
     @Module({ providers: [Late] })
     class M {}
     const app = await Bunavel.create(M);
+
     await expect(app.handle('/ws-late')).rejects.toThrow(/exact http\(s\) origin/);
   });
 
@@ -232,6 +250,7 @@ describe('WebSocket Origin policy', () => {
     expect(() => WebSocketGateway('/x', { origin: 'https://app.example.com' as never })).toThrow(
       /origin must be/,
     );
+
     for (const entry of [
       'not a url',
       'app.example.com',
@@ -258,6 +277,7 @@ describe('Schedule', () => {
     @Module({ imports: [ScheduleModule.forRoot()], providers: [Jobs] })
     class M {}
     const app = await Bunavel.create(M);
+
     await expect(app.init()).rejects.toThrow(/never fires/);
     await app.close().catch(() => {});
   });
@@ -272,11 +292,13 @@ describe('Redis', () => {
       fakeClient(() => new Promise(() => {})),
       50,
     );
+
     expect(await manager.check()).toMatchObject({ status: 'down', error: 'timed out after 50ms' });
   });
 
   test('healthTimeout 0 or Infinity disables the limit', async () => {
     const slow = fakeClient(() => Bun.sleep(30).then(() => 'PONG'));
+
     expect(await new RedisConnectionManager('t', slow, 0).check()).toMatchObject({ status: 'up' });
     expect(await new RedisConnectionManager('t', slow, Infinity).check()).toMatchObject({
       status: 'up',
@@ -295,6 +317,7 @@ describe('Redis', () => {
           Number.NaN,
         ),
     ).toThrow(/healthTimeout must be/);
+
     for (const healthTimeout of [Number.NaN, -1]) {
       @Module({ imports: [RedisModule.forRoot({ url: 'redis://127.0.0.1:1', healthTimeout })] })
       class M {}
@@ -306,6 +329,7 @@ describe('Redis', () => {
     @Module({ imports: [RedisModule.forRoot({ url: 'redis://127.0.0.1:1', healthTimeout: 300 })] })
     class M {}
     const start = performance.now();
+
     await expect(Bunavel.create(M)).rejects.toThrow(/could not connect.*timed out after 300ms/);
     expect(performance.now() - start).toBeLessThan(2000);
   });

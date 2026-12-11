@@ -19,13 +19,19 @@ export function resolveRetry(
     backoff: backoffOf(undefined, `${what}.backoff`, BACKOFF_DEFAULTS),
     retryIf: undefined,
   };
+
   if (input === undefined) return base;
+
   if (input === false) return { ...base, attempts: 1 };
+
   if (typeof input === 'number') return { ...base, attempts: toCount(input, `${what}`, 1) };
+
   if (typeof input !== 'object' || input === null)
     throw new TypeError(`${what} must be options, a number of attempts or false`);
+
   if (input.retryIf !== undefined && typeof input.retryIf !== 'function')
     throw new TypeError(`${what}.retryIf must be a function`);
+
   return {
     attempts: toCount(input.attempts, `${what}.attempts`, base.attempts),
     backoff:

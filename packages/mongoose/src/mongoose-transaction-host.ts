@@ -66,6 +66,7 @@ export class MongooseTransactionHost {
     b?: () => R | Promise<R>,
   ): Promise<R> {
     const [options, fn] = typeof a === 'function' ? [{}, a] : [a, b!];
+
     return this.run(options, fn);
   }
 
@@ -79,6 +80,7 @@ export class MongooseTransactionHost {
         transactionAsyncLocalStorage?: { exit<T>(fn: () => T): T };
       }
     ).transactionAsyncLocalStorage;
+
     return this.als.exit(() => (mongooseAls ? mongooseAls.exit(fn) : fn()));
   }
 
@@ -89,14 +91,18 @@ export class MongooseTransactionHost {
    */
   async afterCommit(fn: () => unknown): Promise<void> {
     const frame = this.als.getStore();
+
     if (!frame) return void (await fn());
+
     if (frame.done)
       throw new TransactionFinishedError(this.name, 'afterCommit() was called after it ended');
+
     frame.hooks.push(fn);
   }
 
   private live(): TransactionFrame | undefined {
     const frame = this.als.getStore();
+
     return frame && !frame.done ? frame : undefined;
   }
 
@@ -105,60 +111,80 @@ export class MongooseTransactionHost {
     // answer to the call. Joined to a transaction already open, it still ends with that one.
     if (options.cancellable === false && currentCall() !== undefined)
       return runOutsideCallKeepingMark(() => this.run(options, fn));
+
     const store = this.als.getStore();
+
     if (store?.done) return this.als.exit(() => this.run(options, fn));
+
     const propagation = options.propagation ?? 'required';
     // The call it runs in: checked before the work starts and before the commit.
     const call = currentCall();
+
     call?.throwIfAborted();
+
     if (store && propagation === 'required') {
       if (options.options !== undefined)
         throw new TypeError(
           `MongooseTransactionHost(${this.name}): options apply only when a transaction starts;` +
             ' this one joins the one in progress',
         );
+
       return fn();
     }
+
     if (propagation !== 'required' && propagation !== 'requiresNew')
       throw new TypeError(
         `MongooseTransactionHost(${this.name}): propagation "${String(propagation)}" is not` +
           " supported (MongoDB has no savepoints): use 'required' or 'requiresNew'",
       );
+
     const frame: TransactionFrame = { session: undefined, hooks: [], done: false };
     // Mongoose's own stores, one per attempt: emptied at the end, so work left running sees
     // no session (instead of the ended one).
     const stores: MongooseStore[] = [];
     let result: R;
+
     try {
       result = (await this.connection.transaction((session) => {
         frame.session = session;
         frame.hooks = []; // a retried attempt starts over
         frame.aborted = false;
+
         return this.als.run(frame, async () => {
           const mongooseStore = storeOf(this.connection);
+
           if (mongooseStore) stores.push(mongooseStore);
+
           const value = await fn();
+
           // The call was aborted meanwhile: throwing makes the driver abort the transaction.
           call?.throwIfAborted();
           // Aborted by hand (an `abortTransaction()` of the caller's); a commit of its own
           // still runs the afterCommit callbacks.
           const state = (session as unknown as { transaction?: { state?: string } }).transaction
             ?.state;
+
           frame.aborted = state === 'TRANSACTION_ABORTED';
+
           return value;
         });
       }, options.options)) as R;
     } catch (error) {
       if (STANDALONE.test((error as Error)?.message ?? ''))
         throw new TransactionsUnsupportedError(this.name, error);
+
       throw error;
     } finally {
       frame.done = true;
+
       for (const ended of stores) ended.session = null;
+
       detachSession(frame.session);
     }
+
     // After the commit, whatever the call does now: they run outside it.
     if (!frame.aborted) await runOutsideCall(() => runHooks(frame.hooks));
+
     return result;
   }
 }

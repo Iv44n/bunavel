@@ -41,19 +41,24 @@ export function tableNames(
     throw new TypeError(
       `WorkflowsModule: store.tablePrefix must be letters, digits and _ (not starting with a digit), got ${String(prefix)}`,
     );
+
   if (prefix.length > 40)
     throw new RangeError('WorkflowsModule: store.tablePrefix must be at most 40 characters');
+
   if (schema !== undefined) {
     if (dialect !== 'postgres')
       throw new TypeError('WorkflowsModule: store.schema applies to Postgres only');
+
     if (!IDENT.test(schema) || schema.length > 63)
       throw new TypeError(`WorkflowsModule: store.schema must be an identifier, got ${schema}`);
   }
+
   const q = dialect === 'mysql' ? '`' : '"';
   const qualify = (t: string) => (schema ? `${schema}.${prefix}${t}` : `${prefix}${t}`);
   const [instances, journal, signals, waits, schedules, rateLimits, locks, migrations] = TABLES.map(
     qualify,
   ) as [string, string, string, string, string, string, string, string];
+
   return {
     instances,
     journal,

@@ -15,6 +15,7 @@ import { validateOptions } from './utils/validate-options';
 export class HealthModule {
   static forRoot(options: HealthModuleOptions = {}): DynamicModule {
     validateOptions(options);
+
     return {
       module: HealthModule,
       global: true,

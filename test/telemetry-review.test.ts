@@ -21,6 +21,7 @@ import { encodeSpansJson } from '../packages/telemetry/src/export/otlp-span-json
 import { encodeSpansProto } from '../packages/telemetry/src/export/otlp-proto';
 
 const dir = mkdtempSync(join(tmpdir(), 'bunavel-telemetry-review-'));
+
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function span(attributes: SpanData['attributes'] = {}): SpanData {
@@ -64,14 +65,19 @@ describe('flush deadlines', () => {
       },
       (_e, n) => void errors.push(n),
     );
+
     for (let i = 0; i < 2048; i++) processor.onEnd(span());
+
     await Bun.sleep(5); // the first batch is in flight
     let started = performance.now();
+
     await processor.forceFlush(150);
     expect(performance.now() - started).toBeLessThan(400);
     expect(processor.stats.failed).toBe(2048);
     expect(errors.reduce((a, b) => a + b, 0)).toBe(2048);
+
     for (let i = 0; i < 10; i++) processor.onEnd(span());
+
     started = performance.now();
     await processor.shutdown(100);
     expect(performance.now() - started).toBeLessThan(350);
@@ -88,6 +94,7 @@ describe('encoding', () => {
         (a: { key: string; value: unknown }) => [a.key, a.value],
       ),
     );
+
     expect(values).toEqual({
       big: { doubleValue: 1e21 },
       max: { intValue: String(Number.MAX_SAFE_INTEGER) },
@@ -114,6 +121,7 @@ class C {
 
 async function start(setup?: (app: Awaited<ReturnType<typeof Bunavel.create>>) => void) {
   const exporter = new InMemorySpanExporter();
+
   @Module({
     imports: [TelemetryModule.forRoot({ tracing: { exporter, openTelemetryApi: false } })],
     controllers: [C],
@@ -121,14 +129,17 @@ async function start(setup?: (app: Awaited<ReturnType<typeof Bunavel.create>>) =
   })
   class M {}
   const app = await Bunavel.create(M);
+
   setup?.(app);
   await app.init();
+
   return { app, exporter };
 }
 
 describe('spans', () => {
   test('@Span() names a subclass call after the subclass', async () => {
     const { app, exporter } = await start();
+
     try {
       app.get(Derived).work();
       app.get(Base).work();
@@ -146,20 +157,27 @@ describe('spans', () => {
 
   test('requests to a server started inside a span start traces of their own', async () => {
     const { app, exporter } = await start();
+
     try {
       let port = 0;
+
       await trace.startActiveSpan('bootstrap', async () => {
         port = (await app.listen({ port: 0, hostname: '127.0.0.1' })).port ?? 0;
       });
+
       for (let i = 0; i < 2; i++) await fetch(`http://127.0.0.1:${port}/c/x`);
+
       await app.get(Telemetry).forceFlush();
       const boot = exporter.spans.find((s) => s.name === 'bootstrap')!;
       const requests = exporter.spans.filter((s) => s.name === 'GET /c/x');
+
       expect(requests).toHaveLength(2);
+
       for (const r of requests) {
         expect(r.parentSpanId).toBeUndefined();
         expect(r.traceId).not.toBe(boot.traceId);
       }
+
       expect(requests[0]!.traceId).not.toBe(requests[1]!.traceId);
     } finally {
       await app.close();
@@ -169,6 +187,7 @@ describe('spans', () => {
   test('static files served from JavaScript get a server span', async () => {
     await Bun.write(join(dir, 'a.txt'), 'hi');
     const { app, exporter } = await start((a) => a.useStaticAssets(dir, { prefix: '/assets' }));
+
     try {
       expect((await app.handle('/assets/a.txt')).status).toBe(200);
       await app.get(Telemetry).forceFlush();

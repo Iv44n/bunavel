@@ -13,6 +13,7 @@ import { FrameError } from './frame-decoder';
  */
 export const PREAMBLE = Uint8Array.of(0x00, 0x42, 0x4e, 0x56, 0x01);
 const MAGIC_LENGTH = 4;
+
 /** The native wire version, the preamble's last byte. */
 export const NATIVE_VERSION = 1;
 /** Longest header: a kind digit, 10 length digits and the `:`. */
@@ -43,12 +44,14 @@ export const takes = (side: 'server' | 'client', kind: number): boolean =>
 /** The kind of a packet a client sends: a request, an event, or a stream's control. */
 export function clientKind(packet: { pattern?: unknown; id?: unknown }): FrameKind {
   if (packet.pattern === undefined) return FrameKind.CONTROL;
+
   return packet.id === undefined ? FrameKind.EVENT : FrameKind.REQUEST;
 }
 
 /** The kind of a reply packet: an error, a stream's last packet, or one of its items. */
 export function replyKind(packet: { err?: unknown; isDisposed?: unknown }): FrameKind {
   if (packet.err !== undefined && packet.err !== null) return FrameKind.ERROR;
+
   return packet.isDisposed === true ? FrameKind.END : FrameKind.ITEM;
 }
 
@@ -64,15 +67,19 @@ export function encodeNativeFrame(
   kind: FrameKind,
   payload: string | Uint8Array,
 ): string | Uint8Array;
+
 export function encodeNativeFrame(
   kind: FrameKind,
   payload: string | Uint8Array,
 ): string | Uint8Array {
   if (typeof payload === 'string') return `${kind}${Buffer.byteLength(payload)}:${payload}`;
+
   const header = encoder.encode(`${kind}${payload.length}:`);
   const frame = new Uint8Array(header.length + payload.length);
+
   frame.set(header);
   frame.set(payload, header.length);
+
   return frame;
 }
 
@@ -108,6 +115,7 @@ export class NativeFrameDecoder {
     onFrame?: (kind: number, bytes: Uint8Array, start: number, end: number) => boolean | void,
   ): void {
     this.append(chunk);
+
     if (onFrame) this.read(onFrame);
   }
 
@@ -120,29 +128,43 @@ export class NativeFrameDecoder {
   ): void {
     try {
       if (!this.preambleRead && !this.readPreamble()) return;
+
       while (this.end > this.start) {
         const buffer = this.buffer;
         const at = this.start;
         const kind = buffer[at]! - ZERO;
+
         if (kind < 0 || kind > 9) throw new FrameError('Corrupted frame header');
+
         let length = 0;
         let i = at + 1;
+
         for (; i < this.end && buffer[i] !== COLON; i++) {
           const digit = buffer[i]! - ZERO;
+
           if (digit < 0 || digit > 9 || i - at >= MAX_HEADER)
             throw new FrameError('Corrupted frame header');
+
           length = length * 10 + digit;
         }
+
         if (i >= this.end) {
           if (i - at >= MAX_HEADER) throw new FrameError('Corrupted frame header');
+
           return;
         }
+
         if (i === at + 1) throw new FrameError('Corrupted frame header');
+
         if (length > this.maxLength)
           throw new FrameError(`Frame of ${length} bytes exceeds ${this.maxLength}`);
+
         const from = i + 1;
+
         if (this.end - from < length) return;
+
         this.start = from + length;
+
         if (onFrame(kind, buffer, from, from + length) === false) return;
       }
     } catch (error) {
@@ -154,17 +176,23 @@ export class NativeFrameDecoder {
 
   private readPreamble(): boolean {
     const have = Math.min(this.end - this.start, PREAMBLE.length);
+
     for (let i = 0; i < Math.min(have, MAGIC_LENGTH); i++)
       if (this.buffer[this.start + i] !== PREAMBLE[i])
         throw new FrameError('Not the native wire: bad preamble');
+
     if (have < PREAMBLE.length) return false;
+
     const version = this.buffer[this.start + MAGIC_LENGTH]!;
+
     if (version !== NATIVE_VERSION)
       throw new FrameError(
         `Native wire version ${version}; this side speaks version ${NATIVE_VERSION}`,
       );
+
     this.start += PREAMBLE.length;
     this.preambleRead = true;
+
     return true;
   }
 
@@ -177,28 +205,36 @@ export class NativeFrameDecoder {
       this.borrowed = true;
       this.start = 0;
       this.end = chunk.length;
+
       return;
     }
+
     if (this.borrowed) {
       // The rest of a borrowed chunk is copied before another is appended to it.
       const rest = this.buffer.subarray(this.start, this.end);
+
       this.buffer = Buffer.allocUnsafe(Math.max(rest.length + chunk.length, MIN_BUFFER));
       this.buffer.set(rest);
       this.borrowed = false;
       this.start = 0;
       this.end = rest.length;
     }
+
     if (this.end + chunk.length > this.buffer.length) {
       const used = this.end - this.start;
       const need = used + chunk.length;
+
       if (need > this.buffer.length) {
         const next = Buffer.allocUnsafe(Math.max(need, this.buffer.length * 2, MIN_BUFFER));
+
         next.set(this.buffer.subarray(this.start, this.end));
         this.buffer = next;
       } else this.buffer.copyWithin(0, this.start, this.end);
+
       this.start = 0;
       this.end = used;
     }
+
     this.buffer.set(chunk, this.end);
     this.end += chunk.length;
   }

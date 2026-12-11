@@ -69,6 +69,7 @@ export class WebhookWorker {
   get batch(): number {
     const { batchSize, concurrency, lease } = this.options.worker;
     const perLane = Math.max(1, Math.floor((lease * 0.8) / this.options.delivery.timeout));
+
     return Math.min(batchSize, concurrency * perLane);
   }
 
@@ -91,19 +92,24 @@ export class WebhookWorker {
       leaseLost: 0,
     };
     let next = 0;
+
     const lane = async () => {
       let first = true;
+
       while (next < rows.length) {
         const row = rows[next++]!;
         // A send that could outlive the lease (another worker would then send it too) is handed
         // back uncharged, due now. A lane's first row only needs the whole lease (boot checks
         // timeout <= 80% of it), so a slow claim still makes progress; later rows keep the margin.
         const late = Date.now() + timeout > (first ? claimedAt + lease : leaseEnd);
+
         first = false;
+
         if (this.stopper?.signal.aborted || late) {
           result.released += await this.store.releaseDeliveries([row.id], token, Date.now());
           continue;
         }
+
         try {
           result[await this.attempt.run(row, token, this.inFlight.signal)]++;
         } catch (error) {
@@ -112,30 +118,40 @@ export class WebhookWorker {
           this.options.logger.error(`webhook delivery ${row.id} could not be processed`, error);
           const now = Date.now();
           const later = now + retryDelay(this.options.retry, row.attempts, undefined);
+
           await this.store.releaseDeliveries([row.id], token, now, later, true).catch(() => 0);
         }
       }
     };
+
     await Promise.all(Array.from({ length: Math.min(concurrency, rows.length) }, lane));
+
     return result;
   }
 
   /** Start the loop (bootstrap does). Idempotent. */
   start(): void {
     if (this.loop) return;
+
     const stopper = new AbortController();
+
     this.stopper = stopper;
+
     // A stop() that gave up waiting aborted the last one; requests of this run need a live one.
     if (this.inFlight.signal.aborted) this.inFlight = new AbortController();
+
     this.loop = this.lead(stopper.signal);
   }
 
   /** Stop claiming, wait up to `shutdownTimeout` for requests in flight, then abort them. */
   async stop(): Promise<void> {
     const stopper = this.stopper;
+
     if (!stopper) return;
+
     stopper.abort();
     const loop = this.loop;
+
     if (loop && !(await settleWithin(loop, this.options.worker.shutdownTimeout))) {
       this.options.logger.warn(
         'webhook requests still in flight at shutdown; aborting them (they are retried)',
@@ -143,15 +159,19 @@ export class WebhookWorker {
       this.inFlight.abort(new Error('the application is shutting down'));
       await settleWithin(loop, 1000);
     }
+
     this.loop = undefined;
   }
 
   private async lead(signal: AbortSignal): Promise<void> {
     const { pollInterval } = this.options.worker;
+
     while (!signal.aborted) {
       let full = false;
+
       try {
         const round = await this.runOnce();
+
         full = round.claimed >= this.batch && round.released < round.claimed;
       } catch (error) {
         this.options.logger.error(
@@ -159,14 +179,18 @@ export class WebhookWorker {
           error,
         );
       }
+
       if (signal.aborted) break;
+
       if (!full) await this.wakeup.wait(pollInterval, signal);
     }
   }
 
   onApplicationBootstrap(): void {
     if (!this.options.outgoing || !this.options.worker.enabled) return;
+
     if (this.shutdownSignal?.aborted) return;
+
     this.start();
     this.shutdownSignal?.addEventListener('abort', () => this.stopper?.abort(), { once: true });
   }

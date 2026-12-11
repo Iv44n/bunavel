@@ -21,18 +21,23 @@ export class BunSqlQueryable {
 
   async queryRaw(query: SqlQuery): Promise<SqlResultSet> {
     let rows: unknown[][];
+
     try {
       const args = this.args(query);
+
       rows = await this.sql.unsafe(castJsonText(query.sql, args), args).values();
     } catch (error) {
       rethrow(error);
     }
+
     // Bun.sql sets `columns` (name and type OID) on a Postgres result, even with no rows.
     const columns = ((rows as { columns?: Column[] | null }).columns ?? []) as Column[];
     const oids = columns.map((c) => c.type);
     const columnTypes = oids.map(columnTypeOf);
+
     for (const row of rows)
       for (let i = 0; i < oids.length; i++) row[i] = normalizeValue(oids[i]!, row[i]);
+
     return { columnNames: columns.map((c) => c.name), columnTypes, rows };
   }
 
@@ -40,6 +45,7 @@ export class BunSqlQueryable {
     try {
       const args = this.args(query);
       const result = await this.sql.unsafe(castJsonText(query.sql, args), args);
+
       return (result as { count?: number }).count ?? 0;
     } catch (error) {
       rethrow(error);
@@ -51,6 +57,7 @@ export class BunSqlQueryable {
       json: (value) => this.sql.json(value),
       array: (values, type) => this.sql.array(values, type),
     };
+
     return query.args.map((arg, i) => mapArg(arg, query.argTypes[i], bind));
   }
 }

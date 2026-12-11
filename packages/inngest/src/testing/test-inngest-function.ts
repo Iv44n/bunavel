@@ -36,13 +36,16 @@ export async function testInngestFunction<T = unknown>(
   const engine = createInngestTestEngine(app, id, options);
   const restore = quietStepErrors(app.get(InngestRegistry).get(id));
   let out: Awaited<ReturnType<InngestTestEngine['execute']>>;
+
   try {
     out = await engine.execute();
   } finally {
     restore();
   }
+
   const recorder = recorders.get(engine)!;
   const calls = recorder.byCtx.get(out.ctx) ?? recorder.last;
+
   return {
     result: out.result as T | undefined,
     error: out.error,

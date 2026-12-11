@@ -32,6 +32,7 @@ export async function moveDead(
   const { client, config, consumer, logger } = ctx;
   const { group, claimIdle, maxDeliveries } = config;
   let ids: Array<string | null> | null;
+
   try {
     ids = (await client.send('XCLAIM', [
       key,
@@ -43,14 +44,19 @@ export async function moveDead(
     ])) as Array<string | null> | null;
   } catch (error) {
     if (!isRefused(error)) throw error;
+
     return refused(error);
   }
+
   let failed = 0;
   let first: { id: string; error: unknown } | undefined;
+
   for (const claimed of ids ?? []) {
     if (claimed === null) continue;
+
     const id = String(claimed);
     const deliveries = spent.get(id) ?? maxDeliveries;
+
     try {
       // One deleted meanwhile (trimmed) is acked quietly.
       if (await deadLetter(ctx, key, route, id, deliveries))
@@ -62,6 +68,7 @@ export async function moveDead(
       first ??= { id, error };
     }
   }
+
   if (first)
     logger.error(
       `REDIS: could not move ${failed} ${failed === 1 ? 'entry' : 'entries'} of "${key}" to its dead stream (first: ${first.id})`,
@@ -85,8 +92,10 @@ async function deadLetter(
   const entries = (await client.send('XRANGE', [key, id, id])) as Array<[string, unknown]> | null;
   const fields = entries?.[0]?.[1];
   const copied = Array.isArray(fields);
+
   if (copied) {
     const extra = ['dead-from', key, 'dead-id', id, 'deliveries', String(deliveries)];
+
     await client.send('XADD', [
       deadKey(prefix, route),
       'MAXLEN',
@@ -97,6 +106,8 @@ async function deadLetter(
       ...extra,
     ]);
   }
+
   await ackEntry(client, ackDel, key, group, id);
+
   return copied;
 }

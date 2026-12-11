@@ -27,6 +27,7 @@ function str(value: unknown): string | undefined {
 
 function err(value: unknown): SerializedError | undefined {
   const parsed = fromJson(value);
+
   return isSerializedError(parsed) ? parsed : undefined;
 }
 

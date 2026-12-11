@@ -36,18 +36,24 @@ const WIRED: readonly string[] = [
  */
 export function resolveWire(options: WireSource, owner: string): ResolvedWire {
   const wire = options.wire ?? DEFAULT_WIRE;
+
   if (!isWire(wire))
     throw new WireOptionsError(`${owner}: unknown wire ${show(wire)}; use 'native' or 'nest'`);
+
   const codec = options.codec ?? undefined;
+
   if (codec === undefined) return { wire, codec: jsonCodec };
+
   if (!isCodec(codec))
     throw new WireOptionsError(
       `${owner}: a codec needs a name, a contentType, a binary flag, and encode() and decode() methods`,
     );
+
   if (wire === 'nest')
     throw new WireOptionsError(
       `${owner}: a codec needs wire: 'native'; wire 'nest' is the JSON format of @nestjs/microservices`,
     );
+
   return { wire, codec };
 }
 
@@ -68,27 +74,38 @@ export function wireOf(
 ): ResolvedWire | undefined {
   if (side === 'server' ? 'strategy' in options : 'customClass' in options) {
     refuseWire(options, 'a custom transport');
+
     return undefined;
   }
+
   const transport = options.transport;
+
   if (transport === Transport.GRPC || transport === Transport.IN_PROCESS) {
     refuseWire(options, transport);
+
     return undefined;
   }
+
   if (typeof transport !== 'string' || !WIRED.includes(transport)) return undefined;
+
   const resolved = checkCarrier(resolveWire(options, transport), transport);
+
   if (transport === Transport.REDIS) refuseStreams(options, resolved);
+
   return resolved;
 }
 
 /** Redis `streams` need the native wire, and can't go with `wildcards` (a pub/sub glob). */
 function refuseStreams(options: { options?: unknown }, { wire }: ResolvedWire): void {
   const redis = (options.options ?? {}) as { streams?: unknown; wildcards?: unknown };
+
   if (!redis.streams) return;
+
   if (wire === 'nest')
     throw new WireOptionsError(
       "REDIS: `streams` needs wire: 'native'; the 'nest' wire is pub/sub, as @nestjs/microservices speaks it",
     );
+
   if (redis.wildcards)
     throw new WireOptionsError(
       "REDIS: `streams` and `wildcards` don't go together: wildcards are pub/sub globs",
@@ -106,7 +123,9 @@ const isWire = (value: unknown): value is Wire => WIRES.includes(value as Wire);
 function isCodec(value: unknown): value is Codec {
   // A plain object, or a class whose members are static.
   if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false;
+
   const codec = value as unknown as Record<string, unknown>;
+
   return (
     typeof codec.name === 'string' &&
     codec.name !== '' &&
@@ -121,7 +140,9 @@ function isCodec(value: unknown): value is Codec {
 /** A wrong value in an error: strings quoted, other primitives as written, objects by type. */
 function show(value: unknown): string {
   if (typeof value === 'string') return `"${value}"`;
+
   if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint')
     return String(value);
+
   return `(${typeof value})`;
 }

@@ -15,6 +15,7 @@ class Slow {
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 await app.init();
 app.enableShutdownHooks();
 console.log('READY');

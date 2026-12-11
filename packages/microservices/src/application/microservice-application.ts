@@ -22,6 +22,7 @@ export class MicroserviceApplication extends ApplicationContext {
   /** @internal Built by `Bunavel.createMicroservice()`. */
   constructor(container: Container, root: ModuleRef, options: MicroserviceOptions) {
     const microservice = new Microservice(container, root, options);
+
     super(container, root, {
       prepare: () => {},
       // close()'s server step; normally a no-op by then, the server closed in onApplicationShutdown.
@@ -55,22 +56,26 @@ export class MicroserviceApplication extends ApplicationContext {
 
   useGlobalGuards(...guards: Enhancer<AnyGuard>[]): this {
     this.microservice.useGlobalGuards(...guards);
+
     return this;
   }
 
   useGlobalInterceptors(...interceptors: Enhancer<AnyInterceptor>[]): this {
     this.microservice.useGlobalInterceptors(...interceptors);
+
     return this;
   }
 
   useGlobalFilters(...filters: Enhancer<AnyExceptionFilter>[]): this {
     this.microservice.useGlobalFilters(...filters);
+
     return this;
   }
 
   /** Run `hooks` before guards on every message and event (see Microservice.registerPreRequestHook). */
   registerPreRequestHook(...hooks: PreRequestHook[]): this {
     this.microservice.registerPreRequestHook(...hooks);
+
     return this;
   }
 

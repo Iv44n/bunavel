@@ -46,11 +46,13 @@ class Edge {
   }
   @MessagePattern('tCyclic') tCyclic() {
     const e = new Error('c') as Error & { self?: unknown };
+
     e.self = e;
     throw e;
   }
   @MessagePattern('rpcCyclic') rpcCyclic() {
     const o: Record<string, unknown> = { a: 1 };
+
     o.self = o;
     throw new RpcException(o);
   }
@@ -133,13 +135,16 @@ const SENTINEL = { pattern: 'echo', id: 'sentinel', data: 'sentinel' };
 /** Send `input`, then a sentinel request; what came back before it, and if the connection lived. */
 async function probe(port: number, input: string | Uint8Array) {
   const conn = await rawConnection(port);
+
   conn.write(input);
   conn.write(frame(SENTINEL));
   const answered = () =>
     conn.frames.some((f) => (f as { id?: unknown }).id === 'sentinel') || conn.closed;
+
   await waitFor(answered, 3000, 'the sentinel reply or a closed connection');
   conn.end();
   const frames = conn.frames.filter((f) => (f as { id?: unknown }).id !== 'sentinel');
+
   return { frames, survived: frames.length < conn.frames.length };
 }
 
@@ -150,6 +155,7 @@ async function startNest(port: number) {
     stdout: 'pipe',
     stderr: 'pipe',
   });
+
   track({
     close: async () => {
       child.kill('SIGTERM');
@@ -158,10 +164,13 @@ async function startNest(port: number) {
   });
   const reader = child.stdout.getReader();
   let out = '';
+
   while (!out.includes('READY')) {
     const { value, done } = await reader.read();
+
     if (done)
       throw new Error(`The reference server exited: ${await new Response(child.stderr).text()}`);
+
     out += new TextDecoder().decode(value);
   }
 }
@@ -171,21 +180,25 @@ describe.skipIf(!NEST_DIR)(
   () => {
     test('every probe gets the same replies, and the connection lives or dies alike', async () => {
       const nestPort = freePort();
+
       await startNest(nestPort);
       const app = await Bunavel.createMicroservice(EdgeModule, {
         transport: Transport.TCP,
         wire: 'nest',
         options: { host: '127.0.0.1', port: 0 },
       });
+
       app.logger = captureLogs().logger;
       track(app);
       await app.listen();
       const ours: Record<string, unknown> = {};
       const nest: Record<string, unknown> = {};
+
       for (const [name, input] of Object.entries(PROBES)) {
         ours[name] = await probe(app.port!, input);
         nest[name] = await probe(nestPort, input);
       }
+
       expect(ours).toEqual(nest);
     }, 30_000);
   },

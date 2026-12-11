@@ -18,15 +18,20 @@ type Handler<This, P> = (this: This, payload: P, context: OutboxHandlerContext<P
 export function OnOutboxMessage<P = unknown>(topic: string, options: OnOutboxMessageOptions) {
   if (typeof topic !== 'string' || topic === '')
     throw new TypeError(`@OnOutboxMessage: topic must be a non-empty string, got ${String(topic)}`);
+
   if (typeof options !== 'object' || options === null)
     throw new TypeError('@OnOutboxMessage: options { consumer } are required');
+
   const { consumer, inbox = true } = options;
+
   if (typeof consumer !== 'string' || consumer === '' || consumer.length > MAX_NAME_LENGTH)
     throw new TypeError(
       `@OnOutboxMessage("${topic}"): consumer must be a non-empty string of at most ${MAX_NAME_LENGTH} characters`,
     );
+
   if (typeof inbox !== 'boolean')
     throw new TypeError(`@OnOutboxMessage("${topic}"): inbox must be a boolean`);
+
   return <This>(
     _value: Handler<This, P>,
     ctx: ClassMethodDecoratorContext<This, Handler<This, P>>,
@@ -37,11 +42,14 @@ export function OnOutboxMessage<P = unknown>(topic: string, options: OnOutboxMes
         `@OnOutboxMessage can't be used on ${ctx.static ? 'static' : 'private'} method ${String(ctx.name)}: ` +
           'handlers are public instance methods',
       );
+
     const defs = ownList<HandlerDef>(ctx.metadata, HANDLERS);
+
     if (defs.some((d) => d.topic === topic && d.consumer === consumer && d.owner === ctx.metadata))
       throw new TypeError(
         `@OnOutboxMessage("${topic}", { consumer: "${consumer}" }) is declared twice on one class`,
       );
+
     defs.push({ key: ctx.name, topic, consumer, inbox, owner: ctx.metadata });
   };
 }

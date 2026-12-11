@@ -6,7 +6,9 @@ const channels = new Map<IdempotencyEventType, Channel>();
 /** The `node:diagnostics_channel` channel of one event type: `bunavel:idempotency:<type>`. */
 export function idempotencyChannel(type: IdempotencyEventType): Channel {
   let c = channels.get(type);
+
   if (!c) channels.set(type, (c = channel(`bunavel:idempotency:${type}`)));
+
   return c;
 }
 
@@ -20,6 +22,7 @@ export function emit(
   build: () => Omit<IdempotencyEvent, 'type'>,
 ): void {
   const c = idempotencyChannel(type);
+
   if (!onEvent && !c.hasSubscribers) {
     if (
       type === 'store-failed' ||
@@ -28,12 +31,17 @@ export function emit(
       type === 'abandoned'
     ) {
       const e = build();
+
       console.error(`[bunavel] idempotency: ${e.reason ?? 'store failed'}`, e.error);
     }
+
     return;
   }
+
   const event = { type, ...build() };
+
   if (c.hasSubscribers) c.publish(event);
+
   try {
     onEvent?.(event);
   } catch (error) {

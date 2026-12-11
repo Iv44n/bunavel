@@ -43,10 +43,14 @@ export class Outbox {
     const tx = transactionHandle(transaction, 'Outbox.add');
     const list = Array.isArray(messages) ? messages : [messages as OutboxMessageInput];
     const rows = list.map(buildRow);
+
     if (rows.length === 0) return [];
+
     await this.store.insert(tx, rows);
+
     if (this.store.dialect.supportsListen && this.options.relay.listen !== false)
       await tx.notify(this.options.relay.channel);
+
     return rows.map((r) => r.id);
   }
 
@@ -56,7 +60,9 @@ export class Outbox {
    */
   async transaction<T>(fn: (tx: OutboxTransaction) => T | Promise<T>): Promise<T> {
     const result = await this.store.sql.begin(async (tx) => fn(tx));
+
     this.notify();
+
     return result as T;
   }
 

@@ -73,23 +73,31 @@ export function decodePacket(
 ): IncomingPacket {
   const type = first >> 4;
   const cur = new InCursor(buf, start, end);
+
   switch (type) {
     case 3:
       return decodePublish(first, cur, v5);
     case 4:
     case 5:
     case 6:
+
     case 7: {
       const messageId = cur.u16();
       const reasonCode = v5 && cur.left > 0 ? cur.u8() : 0;
       const properties = v5 && cur.left > 0 ? readProperties(cur) : undefined;
+
       done(cur);
+
       return { cmd: ACKS[type - 4]!, messageId, reasonCode, properties };
     }
+
     case 2: {
       const flags = cur.u8();
+
       if (flags & 0xfe) throw new MqttProtocolError('a malformed CONNACK (flags)');
+
       const code = cur.u8();
+
       // A 3.1.1 CONNACK (no properties) to an MQTT 5 CONNECT: a broker refusing version 5.
       if (v5 && cur.left === 0)
         return {
@@ -99,8 +107,11 @@ export function decodePacket(
           returnCode: code,
           v311: true,
         };
+
       const properties = v5 ? readProperties(cur) : undefined;
+
       done(cur);
+
       return {
         cmd: 'connack',
         sessionPresent: (flags & 1) === 1,
@@ -109,28 +120,41 @@ export function decodePacket(
         properties,
       };
     }
+
     case 9:
+
     case 11: {
       const messageId = cur.u16();
       const properties = v5 ? readProperties(cur) : undefined;
       const granted: number[] = [];
+
       while (cur.left > 0) granted.push(cur.u8());
+
       if (type === 9 && granted.length === 0)
         throw new MqttProtocolError('a malformed SUBACK (no reason codes)');
+
       return { cmd: type === 9 ? 'suback' : 'unsuback', messageId, granted, properties };
     }
+
     case 13:
       done(cur);
+
       return { cmd: 'pingresp' };
+
     case 14: {
       if (!v5) throw new MqttProtocolError('a DISCONNECT from the broker over MQTT 3.1.1');
+
       const reasonCode = cur.left > 0 ? cur.u8() : 0;
       const properties = cur.left > 0 ? readProperties(cur) : undefined;
+
       done(cur);
+
       return { cmd: 'disconnect', reasonCode, properties };
     }
+
     case 15:
       if (!v5) throw new MqttProtocolError('an AUTH packet over MQTT 3.1.1');
+
       return { cmd: 'auth' };
     default:
       throw new MqttProtocolError(`a packet of type ${type}, which only a client sends`, 0x82);
@@ -141,11 +165,15 @@ function decodePublish(first: number, cur: InCursor, v5: boolean): PublishPacket
   const qos = ((first >> 1) & 3) as 0 | 1 | 2;
   const topic = cur.str();
   let messageId: number | undefined;
+
   if (qos > 0) {
     messageId = cur.u16();
+
     if (messageId === 0) throw new MqttProtocolError('a malformed PUBLISH (packet id 0)');
   }
+
   const properties = v5 ? readProperties(cur) : undefined;
+
   return {
     cmd: 'publish',
     topic,

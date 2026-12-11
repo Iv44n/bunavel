@@ -25,6 +25,7 @@ async function referenceServer(kind: string, target: string, queue = '') {
     stdout: 'pipe',
     stderr: 'pipe',
   });
+
   track({
     close: async () => {
       child.kill('SIGTERM');
@@ -32,24 +33,34 @@ async function referenceServer(kind: string, target: string, queue = '') {
     },
   });
   const output: string[] = [];
+
   void (async () => {
     const decoder = new TextDecoder();
+
     for await (const chunk of child.stderr) output.push(decoder.decode(chunk));
   })();
+
   const reader = child.stdout.getReader();
   let printed = '';
+
   while (!printed.includes('READY')) {
     const { value, done } = await reader.read();
+
     if (done) throw new Error(`Reference server exited: ${output.join('')}`);
+
     printed += new TextDecoder().decode(value);
   }
+
   void (async () => {
     for (;;) {
       const { value, done } = await reader.read();
+
       if (done) return;
+
       output.push(new TextDecoder().decode(value));
     }
   })();
+
   return output;
 }
 
@@ -63,6 +74,7 @@ const kinds: Array<{ kind: Kind; enabled: boolean }> = [
 
 async function start(kind: Kind): Promise<{ client: ClientProxy; output: string[] }> {
   const queue = `bunavel-stream-interop-${crypto.randomUUID().slice(0, 8)}`;
+
   if (kind === 'tcp') {
     const port = freePort();
     const output = await referenceServer('tcp', String(port));
@@ -71,10 +83,13 @@ async function start(kind: Kind): Promise<{ client: ClientProxy; output: string[
       wire: 'nest',
       options: { host: '127.0.0.1', port },
     });
+
     return { client: track(client), output };
   }
+
   if (kind === 'redis') {
     const output = await referenceServer('redis', REDIS_URL!);
+
     return {
       client: track(
         createClient({ transport: Transport.REDIS, wire: 'nest', options: { url: REDIS_URL } }),
@@ -82,8 +97,10 @@ async function start(kind: Kind): Promise<{ client: ClientProxy; output: string[
       output,
     };
   }
+
   if (kind === 'nats') {
     const output = await referenceServer('nats', NATS_URL!);
+
     return {
       client: track(
         createClient({ transport: Transport.NATS, wire: 'nest', options: { servers: NATS_URL } }),
@@ -91,7 +108,9 @@ async function start(kind: Kind): Promise<{ client: ClientProxy; output: string[
       output,
     };
   }
+
   const output = await referenceServer('rmq', RMQ_URL!, queue);
+
   return {
     client: track(
       createClient({
@@ -110,18 +129,24 @@ describe.skipIf(!NEST_DIR)('paced streams with a reference server', () => {
       test('breaking out of its stream sends it nothing; the client stays usable', async () => {
         const { client, output } = await start(kind);
         const taken: number[] = [];
+
         for await (const n of client.send<number>('stream', 50)) {
           taken.push(n);
+
           if (taken.length === 2) break;
         }
+
         expect(taken).toEqual([0, 1]);
         expect(await client.send('obj', { a: 1 })).toEqual({ echoed: { a: 1 } });
         // A slow reader still gets every item (the reference server doesn't pace).
         const all: number[] = [];
+
         for await (const n of client.send<number>('stream', 300)) {
           all.push(n);
+
           if (all.length % 10 === 0) await Bun.sleep(5);
         }
+
         expect(all).toEqual(Array.from({ length: 300 }, (_, i) => i));
         await Bun.sleep(100);
         expect(output.join('')).not.toMatch(/error/i);

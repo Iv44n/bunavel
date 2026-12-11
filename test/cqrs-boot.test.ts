@@ -21,6 +21,7 @@ import {
 } from 'bunavel/cqrs';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -42,6 +43,7 @@ describe('boot errors', () => {
     class M {}
 
     const error = await Bunavel.create(M).catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(DuplicateHandlerError);
     expect((error as Error).message).toContain('Command Dup has more than one handler');
     expect((error as Error).message).toContain('Second.execute (in Other)');
@@ -98,6 +100,7 @@ describe('boot errors', () => {
     @Module({ imports: [CqrsModule.forRoot({ shutdownTimeout: -1 })] })
     class M {}
     const app = Bunavel.create(M);
+
     await expect(app).rejects.toThrow('shutdownTimeout must be a number >= 0');
   });
 });
@@ -116,6 +119,7 @@ describe('boot errors stick', () => {
 
   test('a duplicate found by an early dispatch that is caught still fails boot', async () => {
     let caught: unknown;
+
     class Early {
       private readonly bus = inject(CommandBus);
       async onModuleInit() {
@@ -127,6 +131,7 @@ describe('boot errors stick', () => {
     @Module({ imports: [EarlyModule, CqrsModule.forRoot()], providers: [First, Second] })
     class M {}
     const bootError = await Bunavel.create(M).catch((e: unknown) => e);
+
     expect(bootError).toBe(caught); // the first error, not a second attempt's
     expect((bootError as Error).message).toContain(
       'First.execute (in M) and Second.execute (in M)',
@@ -140,6 +145,7 @@ describe('boot errors stick', () => {
       s = (events: EventStream) => events.map(() => undefined);
     }
     let caught: unknown;
+
     class Early {
       private readonly bus = inject(CommandBus);
       async onModuleInit() {
@@ -151,6 +157,7 @@ describe('boot errors stick', () => {
     @Module({ imports: [EarlyModule, CqrsModule.forRoot()], providers: [First, ScopedSaga] })
     class M {}
     const bootError = await Bunavel.create(M).catch((e: unknown) => e);
+
     expect(bootError).toBe(caught);
     expect((bootError as Error).message).toContain('@Saga on ScopedSaga.s, but ScopedSaga is');
     expect(bootError).not.toBeInstanceOf(DuplicateHandlerError);
@@ -176,6 +183,7 @@ describe('boot errors stick', () => {
 
   test('every later dispatch rethrows the boot error', async () => {
     let bus: CommandBus | undefined;
+
     class Grab {
       constructor() {
         bus = inject(CommandBus);
@@ -184,6 +192,7 @@ describe('boot errors stick', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [Grab, First, Second] })
     class M {}
     const bootError = await Bunavel.create(M).catch((e: unknown) => e);
+
     expect(bootError).toBeInstanceOf(DuplicateHandlerError);
     // The same error, not a new attempt over a half-filled registry.
     expect(await bus!.execute(new Other()).catch((e: unknown) => e)).toBe(bootError);
@@ -191,6 +200,7 @@ describe('boot errors stick', () => {
 
   test('a dispatch from a constructor is refused; handlers built later still register', async () => {
     let early: unknown;
+
     class Ctor {
       constructor() {
         early = inject(CommandBus)
@@ -201,6 +211,7 @@ describe('boot errors stick', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [Ctor, First] })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     expect(((await early) as Error).message).toContain(
       'dispatched while providers are still being built',
@@ -211,6 +222,7 @@ describe('boot errors stick', () => {
   test('the refusal holds even before the CQRS providers finished building', async () => {
     let published: unknown;
     let executed: unknown;
+
     class Ctor {
       constructor() {
         try {
@@ -218,6 +230,7 @@ describe('boot errors stick', () => {
         } catch (e) {
           published = e;
         }
+
         executed = inject(CommandBus)
           .execute(new Dup())
           .catch((e: unknown) => e);
@@ -229,6 +242,7 @@ describe('boot errors stick', () => {
     @Module({ imports: [Early, CqrsModule.forRoot()], providers: [First] })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     expect((published as Error).message).toContain('still being built');
     expect(((await executed) as Error).message).toContain('still being built');
@@ -238,6 +252,7 @@ describe('boot errors stick', () => {
     const SYNC = new InjectionToken<{ result: Promise<unknown> }>('SYNC');
     const ASYNC = new InjectionToken<unknown>('ASYNC');
     const SLOW = new InjectionToken<object>('SLOW');
+
     @Module({
       imports: [CqrsModule.forRoot()],
       providers: [
@@ -253,6 +268,7 @@ describe('boot errors stick', () => {
           inject: [CommandBus],
           useFactory: async (bus: CommandBus) => {
             await Bun.sleep(1);
+
             return bus.execute(new Dup()).catch((e: unknown) => e);
           },
         },
@@ -261,6 +277,7 @@ describe('boot errors stick', () => {
           provide: SLOW,
           useFactory: async () => {
             await Bun.sleep(20);
+
             return new First();
           },
         },
@@ -268,6 +285,7 @@ describe('boot errors stick', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     expect(((await app.get(SYNC).result) as Error).message).toContain('still being built');
     expect((app.get(ASYNC) as Error).message).toContain('still being built');
@@ -291,6 +309,7 @@ describe('boot errors stick', () => {
     @Module({ imports: [CqrsModule.forRoot(), Feature] })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     expect(await app.get(CommandBus).execute(new Dup())).toBeUndefined();
   });

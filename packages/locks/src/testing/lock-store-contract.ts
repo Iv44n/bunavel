@@ -20,19 +20,24 @@ export function lockStoreContract(
 ): LockStoreContractCase[] {
   const callers = options.callers ?? 16;
   const ttl = options.expiryTtl ?? 200;
+
   if (!Number.isInteger(callers) || callers < 2)
     throw new RangeError(`lockStoreContract: callers must be an integer >= 2, got ${callers}`);
+
   const run = Bun.randomUUIDv7();
   let n = 0;
   const key = (label: string) => `contract:${run}:${++n}:${label}`;
   const owner = (label: string) => `owner:${run}:${label}`;
+
   const token = (r: { acquired: boolean; fencingToken?: number }, what: string): number => {
     check(r.acquired, `${what}: expected acquire() to succeed, got ${JSON.stringify(r)}`);
     const t = r.fencingToken;
+
     check(
       typeof t === 'number' && Number.isSafeInteger(t) && t > 0,
       `${what}: fencing token must be a positive safe integer, got ${String(t)}`,
     );
+
     return t;
   };
 
@@ -41,6 +46,7 @@ export function lockStoreContract(
       name: 'acquires a free key with a positive fencing token',
       async run() {
         const store = await create();
+
         token(await store.acquire(key('free'), owner('a'), LONG), 'free key');
       },
     },
@@ -49,10 +55,13 @@ export function lockStoreContract(
       async run() {
         const store = await create();
         const k = key('held');
+
         token(await store.acquire(k, owner('a'), LONG), 'first acquire');
         const other = await store.acquire(k, owner('b'), LONG);
+
         check(!other.acquired, `a held key was granted to another owner: ${JSON.stringify(other)}`);
         const again = await store.acquire(k, owner('a'), LONG);
+
         check(
           !again.acquired,
           'acquire() is not re-entrant: a held key must be refused to its owner too',
@@ -65,11 +74,13 @@ export function lockStoreContract(
         const store = await create();
         const k = key('release');
         const t1 = token(await store.acquire(k, owner('a'), LONG), 'first acquire');
+
         check(
           (await store.release(k, owner('a'))) === true,
           'release() by the owner must return true',
         );
         const t2 = token(await store.acquire(k, owner('b'), LONG), 'acquire after release');
+
         check(t2 > t1, `tokens must grow: got ${t1} then ${t2}`);
         check(
           (await store.release(k, owner('a'))) === false,
@@ -82,6 +93,7 @@ export function lockStoreContract(
       async run() {
         const store = await create();
         const k = key('foreign');
+
         token(await store.acquire(k, owner('a'), LONG), 'acquire');
         check(
           (await store.release(k, owner('b'))) === false,
@@ -105,6 +117,7 @@ export function lockStoreContract(
       name: 'renew and release of an unknown key return false',
       async run() {
         const store = await create();
+
         check(
           (await store.renew(key('none'), owner('a'), LONG)) === false,
           'renew() of an unknown key must return false',
@@ -121,6 +134,7 @@ export function lockStoreContract(
         const store = await create();
         const k = key('expiry');
         const t1 = token(await store.acquire(k, owner('a'), ttl), 'acquire');
+
         check(
           !(await store.acquire(k, owner('b'), LONG)).acquired,
           'the key was free before its ttl',
@@ -131,6 +145,7 @@ export function lockStoreContract(
           'renew() succeeded after the lease expired',
         );
         const t2 = token(await store.acquire(k, owner('b'), LONG), 'acquire after expiry');
+
         check(t2 > t1, `tokens must grow across expiry: got ${t1} then ${t2}`);
         check(
           (await store.release(k, owner('a'))) === false,
@@ -147,11 +162,14 @@ export function lockStoreContract(
       async run() {
         const store = await create();
         const k = key('renew');
+
         token(await store.acquire(k, owner('a'), ttl), 'acquire');
+
         for (let i = 0; i < 4; i++) {
           await sleep(ttl / 2);
           check((await store.renew(k, owner('a'), ttl)) === true, `renewal ${i + 1} was refused`);
         }
+
         check(!(await store.acquire(k, owner('b'), LONG)).acquired, 'a renewed lease was taken');
       },
     },
@@ -160,9 +178,11 @@ export function lockStoreContract(
       async run() {
         const store = await create();
         let last = 0;
+
         for (let i = 0; i < 10; i++) {
           const k = key(`seq-${i % 3}`);
           const t = token(await store.acquire(k, owner(`o${i}`), LONG), `acquire ${i}`);
+
           check(t > last, `token ${t} after ${last}`);
           last = t;
           await store.release(k, owner(`o${i}`));
@@ -174,6 +194,7 @@ export function lockStoreContract(
       async run() {
         const store = await create();
         const k = key('long-ttl');
+
         token(await store.acquire(k, owner('a'), 2 ** 33), 'acquire with ttl 2^33 ms');
         check((await store.renew(k, owner('a'), 2 ** 33)) === true, 'renew with ttl 2^33 ms');
         check(!(await store.acquire(k, owner('b'), LONG)).acquired, 'a long lease was free');
@@ -202,6 +223,7 @@ export function lockStoreContract(
           '*',
           'a\nb',
         ];
+
         for (const v of variants)
           token(
             await store.acquire(base + v, owner(`v${v}`), LONG),
@@ -222,6 +244,7 @@ export function lockStoreContract(
             Array.from({ length: callers }, (_, i) => store.acquire(k, owner(`r${i}`), LONG)),
           );
           const winners = results.filter((r) => r.acquired);
+
           check(winners.length === 1, `${winners.length} of ${callers} concurrent acquirers won`);
         },
       },
@@ -231,11 +254,13 @@ export function lockStoreContract(
           const store = await create();
           const k = key('race-expired');
           const t1 = token(await store.acquire(k, owner('first'), ttl), 'first acquire');
+
           await sleep(ttl * 2);
           const results = await Promise.all(
             Array.from({ length: callers }, (_, i) => store.acquire(k, owner(`r${i}`), LONG)),
           );
           const winners = results.filter((r) => r.acquired);
+
           check(
             winners.length === 1,
             `${winners.length} of ${callers} concurrent acquirers won an expired key`,
@@ -256,6 +281,7 @@ export function lockStoreContract(
             ),
           );
           const tokens = results.map((r, i) => token(r, `distinct key ${i}`));
+
           check(new Set(tokens).size === tokens.length, `duplicate tokens: ${tokens.join(', ')}`);
         },
       },
@@ -264,17 +290,21 @@ export function lockStoreContract(
         async run() {
           const store = await create();
           const k = key('handover');
+
           token(await store.acquire(k, owner('a'), LONG), 'acquire');
           const [released, ...results] = await Promise.all([
             store.release(k, owner('a')),
             ...Array.from({ length: callers }, (_, i) => store.acquire(k, owner(`h${i}`), LONG)),
           ]);
+
           check(released === true, 'release() by the owner must return true');
           const winners = results.filter((r) => (r as { acquired: boolean }).acquired);
+
           check(winners.length <= 1, `${winners.length} acquirers won one key`);
         },
       },
     );
   }
+
   return cases;
 }

@@ -13,7 +13,9 @@ export function resolveRateLimit(
 ): ResolvedRateLimit {
   checkObject(input, what);
   const intervalMs = toMs(input.interval ?? defaults.interval, `${what}.interval`);
+
   if (intervalMs <= 0) throw new RangeError(`${what}.interval must be > 0`);
+
   return {
     name: input.name ?? name,
     config: {

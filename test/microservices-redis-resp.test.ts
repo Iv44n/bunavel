@@ -24,9 +24,12 @@ afterEach(closeEdge);
 
 const REDIS_URL = process.env.TEST_REDIS_URL;
 const bytes = (text: string) => new TextEncoder().encode(text);
+
 const readAll = (reader: RespReader, text: string | Uint8Array) => {
   const out: RespValue[] = [];
+
   reader.push(typeof text === 'string' ? bytes(text) : text, (v) => out.push(v));
+
   return out;
 };
 
@@ -52,21 +55,27 @@ describe('RESP reader', () => {
   test('frames split at every byte (a UTF-8 character too)', () => {
     const out: RespValue[] = [];
     const reader = new RespReader(1024);
+
     for (const byte of bytes(frames)) reader.push(new Uint8Array([byte]), (v) => out.push(v));
+
     expect(out).toEqual(expected);
     expect(reader.buffered).toBe(0);
   });
 
   test('frames split at random points', () => {
     const all = bytes(frames.repeat(50));
+
     for (let run = 0; run < 20; run++) {
       const out: RespValue[] = [];
       const reader = new RespReader(1024);
+
       for (let at = 0; at < all.length;) {
         const next = Math.min(all.length, at + 1 + Math.floor(Math.random() * 40));
+
         reader.push(all.subarray(at, next), (v) => out.push(v));
         at = next;
       }
+
       expect(out.length).toBe(expected.length * 50);
       expect(out.slice(-expected.length)).toEqual(expected);
     }
@@ -76,8 +85,10 @@ describe('RESP reader', () => {
     const reader = new RespReader(200);
     const big = `*4\r\n$8\r\npmessage\r\n$3\r\na.*\r\n$3\r\na.b\r\n$100\r\n${'x'.repeat(100)}\r\n`;
     const out: RespValue[] = [];
+
     for (const part of [big.slice(0, 50), big.slice(50, 90), big.slice(90), '+OK\r\n'])
       reader.push(bytes(part), (v) => out.push(v));
+
     expect(out).toEqual([['pmessage', 'a.*', 'a.b', new RespOversized(100)], 'OK']);
     // Nothing of it was kept.
     expect(reader.buffered).toBe(0);
@@ -86,6 +97,7 @@ describe('RESP reader', () => {
   test('the bulk strings of one frame are bounded in all, not one by one', () => {
     const reader = new RespReader(60);
     const out = readAll(reader, '*3\r\n$6\r\naaaaaa\r\n$6\r\nbbbbbb\r\n$2\r\ncc\r\n');
+
     expect(out).toEqual([['aaaaaa', new RespOversized(6), new RespOversized(2)]]);
     // The next frame starts afresh.
     expect(readAll(reader, '$8\r\nbbbbbbbb\r\n')).toEqual(['bbbbbbbb']);
@@ -94,6 +106,7 @@ describe('RESP reader', () => {
   test('bulk strings kept in one frame may add up to the budget exactly, not a byte more', () => {
     // Lines cost their bytes and 16 each: *2 (20), $10 (21) + 10, $10 (21) + 10 = 82.
     const frame = `*2\r\n$10\r\n${'a'.repeat(10)}\r\n$10\r\n${'b'.repeat(10)}\r\n`;
+
     expect(readAll(new RespReader(82), frame)).toEqual([['a'.repeat(10), 'b'.repeat(10)]]);
     expect(readAll(new RespReader(81), frame)).toEqual([['a'.repeat(10), new RespOversized(10)]]);
   });
@@ -105,11 +118,13 @@ describe('RESP reader', () => {
   test('lines and elements count against a frame’s budget, not only bulk strings', () => {
     // Many simple strings in nested arrays: nothing to skip, so past the budget is an error.
     const inner = `*1000\r\n${'+aaaaaaaaaaaaaaaa\r\n'.repeat(1000)}`;
+
     expect(() => readAll(new RespReader(1024), `*100\r\n${inner.repeat(100)}`)).toThrow(
       'a reply over 1024',
     );
     // The same within budget is read.
     const read = readAll(new RespReader(64 << 20), `*100\r\n${inner.repeat(100)}`);
+
     expect((read[0] as RespValue[]).length).toBe(100);
   });
 
@@ -133,7 +148,9 @@ describe('RESP reader', () => {
     const reader = new RespReader(1 << 20);
     const out: RespValue[] = [];
     const started = performance.now();
+
     for (const byte of bytes(many)) reader.push(new Uint8Array([byte]), (v) => out.push(v));
+
     expect((out[0] as RespValue[]).length).toBe(1000);
     expect(performance.now() - started).toBeLessThan(500);
   });
@@ -197,13 +214,16 @@ describe('Redis URLs for the pattern subscriber', () => {
     const message = (url: string) => {
       try {
         connectionTarget(url, undefined);
+
         return '';
       } catch (error) {
         return (error as Error).message;
       }
     };
+
     for (const url of ['http://u:hunter2@h', 'redis://u:hunter2@h/x', 'redis://u:hunter2@[bad'])
       expect(message(url)).not.toContain('hunter2');
+
     expect(message('http://h')).toContain('redis://');
     expect(message('redis://h/x')).toContain('database number');
   });
@@ -235,6 +255,7 @@ describe('glob matching', () => {
     ['g.??', 'g.é', true],
     ['g.?', 'g.é', false],
   ];
+
   test('a range with a byte from 0x80 up is unsure: Redis builds disagree on it', () => {
     // `é` is 0xC3 0xA9: the range is `a` to 0xC3, which is -61 where `char` is signed.
     expect(globMatchOnAnyRedis('h.[a-é]', 'h.x')).toBe('unsure');
@@ -246,14 +267,17 @@ describe('glob matching', () => {
     const ends = ['a', 'z', 'é', '😀', ']', '^'];
     const texts = ['a', 'z', 'é', '😀', 'x', ']', 'ÿ'];
     let unsure = 0;
+
     for (let i = 0; i < 2000; i++) {
       const extra = random(2) ? ends[random(ends.length)] : '';
       const pattern = `[${extra}${ends[random(ends.length)]}-${ends[random(ends.length)]}]`;
       const text = texts[random(texts.length)]!;
       const result = globMatchOnAnyRedis(pattern, text);
+
       if (result === 'unsure') unsure++;
       else expect(result).toBe(globMatch(pattern, text));
     }
+
     expect(unsure).toBeGreaterThan(0);
   });
 
@@ -264,25 +288,31 @@ describe('glob matching', () => {
   test.skipIf(!REDIS_URL)('agrees with Redis on random patterns and channels', async () => {
     const client = new RedisClient(REDIS_URL!);
     const pub = { client };
+
     track({ close: async () => client.close() });
     const alphabet = ['a', 'b', '.', '*', '?', '[', ']', '^', '-', '\\'];
     const pick = (n: number, from: string[]) =>
       Array.from({ length: n }, () => from[Math.floor(Math.random() * from.length)]).join('');
     const prefix = `glob${crypto.randomUUID().slice(0, 6)}:`;
+
     for (let round = 0; round < 10; round++) {
       const sub = new RedisClient(REDIS_URL!);
       const pattern = prefix + pick(1 + Math.floor(Math.random() * 6), alphabet);
+
       await sub.send('PSUBSCRIBE', [pattern]);
+
       for (let i = 0; i < 30; i++) {
         const channel =
           prefix + pick(Math.floor(Math.random() * 6), ['a', 'b', '.', '*', '?', '[']);
         const delivered = (await pub.client.publish(channel, 'x')) > 0;
+
         expect([pattern, channel, globMatch(pattern, channel)]).toEqual([
           pattern,
           channel,
           delivered,
         ]);
       }
+
       sub.close();
     }
   });
@@ -293,6 +323,7 @@ describe('glob matching', () => {
     async () => {
       const redis = new RedisClient(REDIS_URL!);
       const prefix = `globk${crypto.randomUUID().slice(0, 6)}:`;
+
       track({ close: async () => redis.close() });
       let seed = 7;
       const random = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
@@ -305,30 +336,39 @@ describe('glob matching', () => {
         ],
         [['a', 'é', '😀', 'z'], ['a', 'é', '😀', '*', '?', '[', ']', '-', 'z', '^'], 3, 400],
       ];
+
       for (const [textAlphabet, patternAlphabet, length, rounds] of alphabets) {
         let texts = [''];
         const all: string[] = [];
+
         for (let l = 0; l < length; l++) {
           texts = texts.flatMap((t) => textAlphabet.map((a) => t + a));
           all.push(...texts);
         }
+
         await redis.send(
           'MSET',
           all.flatMap((t) => [prefix + t, '1']),
         );
         const mismatches: string[] = [];
+
         for (let r = 0; r < rounds; r++) {
           let pattern = '';
+
           for (let i = 1 + random(6); i > 0; i--)
             pattern += patternAlphabet[random(patternAlphabet.length)];
+
           const keys = new Set((await redis.send('KEYS', [prefix + pattern])) as string[]);
+
           for (const t of all) {
             // A non-ASCII range depends on the Redis build: 'unsure' is right on any.
             const ours = globMatchOnAnyRedis(pattern, t);
+
             if (ours !== 'unsure' && ours !== keys.has(prefix + t))
               mismatches.push(`${JSON.stringify(pattern)} ${JSON.stringify(t)}`);
           }
         }
+
         await redis.send(
           'DEL',
           all.map((t) => prefix + t),

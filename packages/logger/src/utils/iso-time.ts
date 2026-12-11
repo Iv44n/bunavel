@@ -7,5 +7,6 @@ export function isoTime(ms: number): string {
     lastMs = ms;
     lastIso = new Date(ms).toISOString();
   }
+
   return lastIso;
 }

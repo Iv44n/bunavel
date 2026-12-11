@@ -41,20 +41,27 @@ export class HeldScopes {
   endWhenSettled(ctx: HeldCall, end: () => void, after = 'ending its request scope anyway'): void {
     const ms = ctx._call ? this.timeout() : 0;
     const waiting = waitHeld(ctx._call, ms);
+
     if (!waiting) return end();
+
     let ended = false;
+
     const once = () => {
       if (ended) return;
+
       ended = true;
       this.pending.delete(held);
       end();
     };
+
     const done = waiting.then((timedOut) => {
       // Not when close() already ended it (endAll() warned then).
       if (timedOut && !ended) warn(ctx, `is still going after ${heldWorkCap(ms)}ms`, after);
+
       once();
     });
     const held: Held = { ctx, end: once, done, after };
+
     this.pending.add(held);
   }
 
@@ -64,6 +71,7 @@ export class HeldScopes {
    */
   async idle(ms: number): Promise<void> {
     if (this.pending.size === 0 || ms <= 0) return;
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     const all = (async () => {
       while (this.pending.size > 0) await Promise.allSettled([...this.pending].map((h) => h.done));
@@ -73,6 +81,7 @@ export class HeldScopes {
     const timedOut = new Promise<void>((resolve) => {
       if (bounded) timer = setTimeout(resolve, ms);
     });
+
     await (bounded ? Promise.race([all, timedOut]) : all);
     clearTimeout(timer);
   }

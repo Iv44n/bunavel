@@ -16,6 +16,7 @@ export function UploadedFile<const O extends SingleFileOptions = {}>(
   options?: O,
 ): FileRule<'one', RequiredOf<O>> {
   const rule = baseRule(options, 'UploadedFile');
+
   return { ...rule, many: false, optional: options?.optional === true, minCount: 0, maxCount: 1 };
 }
 
@@ -26,6 +27,7 @@ export function UploadedFile<const O extends SingleFileOptions = {}>(
 export function UploadedFiles(options?: MultipleFilesOptions): FileRule<'many', true> {
   const rule = baseRule(options, 'UploadedFiles');
   const { maxCount, minCount = 0 } = options ?? {};
+
   for (const [name, n] of [
     ['maxCount', maxCount],
     ['minCount', minCount],
@@ -33,24 +35,31 @@ export function UploadedFiles(options?: MultipleFilesOptions): FileRule<'many', 
     if (n !== undefined && (!Number.isInteger(n) || n < 0))
       throw new TypeError(`UploadedFiles(): ${name} must be a non-negative integer`);
   }
+
   if (maxCount !== undefined && minCount > maxCount)
     throw new TypeError('UploadedFiles(): minCount is larger than maxCount');
+
   return { ...rule, many: true, optional: minCount === 0, minCount, maxCount };
 }
 
 function baseRule(options: FileOptions | undefined, where: string) {
   const types = options?.types?.map((t) => {
     const type = t.trim().toLowerCase();
+
     if (!/^[a-z0-9!#$&^_.+-]+\/(?:\*|[a-z0-9!#$&^_.+-]+)$/.test(type) && type !== '*/*')
       throw new TypeError(`${where}(): '${t}' is not a MIME type (use 'image/png' or 'image/*')`);
+
     return type;
   });
   const extensions = options?.extensions?.map((e) => {
     const ext = e.trim().toLowerCase().replace(/^\./, '');
+
     if (ext === '' || ext.includes('.') || ext.includes('/'))
       throw new TypeError(`${where}(): '${e}' is not a file extension (use '.png')`);
+
     return `.${ext}`;
   });
+
   return {
     maxSize: options?.maxSize === undefined ? undefined : parseSize(options.maxSize, where),
     types,

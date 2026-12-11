@@ -13,7 +13,9 @@ function anyValueJson(raw: AttributeValue): string | undefined {
   // Defensive: a value that slipped past setAttribute() (an event's or link's attributes,
   // an exporter fed by hand) is normalised, or left out, never thrown on.
   const v = attributeValue(raw);
+
   if (v === undefined) return undefined;
+
   switch (typeof v) {
     case 'string':
       return `{"stringValue":${quote(v)}}`;
@@ -31,37 +33,53 @@ function anyValueJson(raw: AttributeValue): string | undefined {
 
 /** Attribute keys, quoted once (they are few and repeat on every span). */
 const keys = new Map<string, string>();
+
 function keyJson(key: string): string {
   let q = keys.get(key);
+
   if (q === undefined) {
     q = `{"key":${quote(key)},"value":`;
+
     if (keys.size < 10_000) keys.set(key, q);
   }
+
   return q;
 }
 
 /** Attributes as an OTLP JSON KeyValue list, written directly. */
 export function attributesJson(attributes: SpanAttributes | undefined): string {
   let out = '';
+
   if (attributes)
     for (const key in attributes) {
       const value = attributes[key];
+
       if (value === undefined) continue;
+
       const json = anyValueJson(value);
+
       if (json === undefined) continue;
+
       if (out) out += ',';
+
       out += `${keyJson(key)}${json}}`;
     }
+
   return `[${out}]`;
 }
 
 function spanJson(s: SpanData): string {
   let out = `{"traceId":"${s.traceId}","spanId":"${s.spanId}"`;
+
   if (s.parentSpanId) out += `,"parentSpanId":"${s.parentSpanId}"`;
+
   if (s.traceState) out += `,"traceState":${quote(s.traceState)}`;
+
   out += `,"name":${quote(s.name)},"kind":${s.kind},"startTimeUnixNano":"${toUnixNano(s.startNs, s.originMs)}","endTimeUnixNano":"${toUnixNano(s.endNs, s.originMs)}"`;
   out += `,"attributes":${attributesJson(s.attributes)}`;
+
   if (s.droppedAttributes) out += `,"droppedAttributesCount":${s.droppedAttributes}`;
+
   if (s.events.length) {
     out += `,"events":[${s.events
       .map(
@@ -70,7 +88,9 @@ function spanJson(s: SpanData): string {
       )
       .join(',')}]`;
   }
+
   if (s.droppedEvents) out += `,"droppedEventsCount":${s.droppedEvents}`;
+
   if (s.links.length) {
     out += `,"links":[${s.links
       .map(
@@ -79,9 +99,11 @@ function spanJson(s: SpanData): string {
       )
       .join(',')}]`;
   }
+
   const status = s.status.message
     ? `{"code":${s.status.code},"message":${quote(s.status.message)}}`
     : `{"code":${s.status.code}}`;
+
   return `${out},"status":${status},"flags":${spanFlags(s)}}`;
 }
 
@@ -92,6 +114,8 @@ function spanJson(s: SpanData): string {
  */
 export function encodeSpansJson(spans: readonly SpanData[], resource: KeyValue[]): string {
   let body = '';
+
   for (let i = 0; i < spans.length; i++) body += (i ? ',' : '') + spanJson(spans[i]!);
+
   return `{"resourceSpans":[{"resource":{"attributes":${JSON.stringify(resource)}},"scopeSpans":[{"scope":${JSON.stringify(TELEMETRY_SCOPE)},"spans":[${body}]}]}]}`;
 }

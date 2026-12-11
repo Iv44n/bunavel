@@ -5,5 +5,6 @@ import { decorator } from './resilience.wrapper';
 export function Resilience(preset: string): ResilienceDecorator {
   if (typeof preset !== 'string' || preset === '')
     throw new TypeError('@Resilience: preset name must be a non-empty string');
+
   return decorator('preset', preset);
 }

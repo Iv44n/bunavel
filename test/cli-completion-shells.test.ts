@@ -7,6 +7,7 @@ import { SCRIPTS } from '../packages/cli/src/completion/shells';
 import { BIN, tempDir } from './fixtures/cli-harness';
 
 const { dir, cleanup } = tempDir('bunavel-complete-bash-');
+
 afterAll(cleanup);
 
 const bin = join(dir, 'bin');
@@ -35,14 +36,18 @@ function compWords(line: string, breaks: string): string[] {
   const words: string[] = [];
   let word = '';
   let quote = '';
+
   const flush = () => {
     words.push(word);
     word = '';
   };
+
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
+
     if (quote) {
       word += ch;
+
       if (ch === quote) quote = '';
     } else if (ch === '"' || ch === "'") {
       word += ch;
@@ -52,11 +57,14 @@ function compWords(line: string, breaks: string): string[] {
       if (word) flush();
     } else if (breaks.includes(ch)) {
       if (word) flush();
+
       word = ch;
       flush();
     } else word += ch;
   }
+
   if (word || /\s$/.test(line) || words.length === 0) words.push(word);
+
   return words;
 }
 
@@ -84,7 +92,9 @@ printf '%s\\n' "\${COMPREPLY[@]}"`;
     cwd,
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
   });
+
   expect(proc.stderr.toString()).toBe('');
+
   return proc.stdout.toString().split('\n').filter(Boolean);
 }
 
@@ -101,11 +111,13 @@ describe.skipIf(!Bun.which('bash'))('bash completion function', () => {
     expect(tab('bunavel build --sourcemap=')).toEqual(['none', 'linked', 'external', 'inline']);
     expect(tab('bunavel build --sourcemap ')).toEqual(['none', 'linked', 'external', 'inline']);
     const noEquals = BREAKS.replace('=', '');
+
     expect(tab('bunavel build --sourcemap=ext', { breaks: noEquals })).toEqual([
       '--sourcemap=external',
     ]);
     // Bash 3.2: one COMP_WORDS piece, but readline still replaces only the part after `=`.
     const bash32 = { split: BREAKS.replace('=', '').replace(':', ''), cwd: proj };
+
     expect(tab('bunavel build --sourcemap=ext', bash32)).toEqual(['external']);
     expect(tab('bunavel start --env-file=alp', bash32)).toEqual(['alpha.env']);
     // A quote after the `=` still sets the escaping.
@@ -121,6 +133,7 @@ describe.skipIf(!Bun.which('bash'))('bash completion function', () => {
 
   test('file names are listed escaped by the script, folders with a slash', () => {
     const files = ['env.local', 'envs/'];
+
     expect(tab('bunavel start --env-file env', { cwd: proj })).toEqual(files);
     expect(tab('bunavel start --env-file=env', { cwd: proj })).toEqual(files);
     expect(tab('bunavel start -- e', { cwd: proj })).toEqual(files);
@@ -155,7 +168,9 @@ function interactive(argv: string[], steps: [string, number][], env: Record<stri
   const proc = Bun.spawnSync(['python3', join(import.meta.dir, 'fixtures', 'pty-run.py')], {
     stdin: new TextEncoder().encode(JSON.stringify(spec)),
   });
+
   expect(proc.exitCode).toBe(0);
+
   return (JSON.parse(proc.stdout.toString()) as string[]).join('');
 }
 
@@ -174,6 +189,7 @@ describe.skipIf(!existsSync('/bin/bash') || !hasPty)('bash on a terminal', () =>
       ['bunavel start --env-file $\t', 2],
       ['\x01true \n', 1.5],
     ]);
+
     expect(existsSync(join(proj, 'pwned'))).toBe(false);
     expect(screen).toContain('\\$\\(touch\\ pwned\\).env');
   }, 20_000);
@@ -188,12 +204,15 @@ describe.skipIf(!existsSync('/bin/bash') || !hasPty)('bash on a terminal', () =>
         [typed, 2],
         ['\x01true \n', 1.5],
       ]);
+
     expect(run("bunavel start --env-file 'i\t")).toContain("'i'\\'';touch pwned5;'\\''.env'");
     expect(run("bunavel build --outdir 'k\t")).toContain("'k'\\'';touch pwned9;'\\''dir/");
     const bang = run('bunavel start --env-file "ban\t');
+
     expect(bang).toContain(`"bang"'!'"x.env"`);
     expect(bang).not.toContain('event not found');
     const leading = run('bunavel start --env-file "!\t');
+
     expect(leading).toContain(`""'!'""'!'".env"`);
     expect(leading).not.toContain('event not found');
     expect(existsSync(join(proj, 'pwned5'))).toBe(false);
@@ -202,6 +221,7 @@ describe.skipIf(!existsSync('/bin/bash') || !hasPty)('bash on a terminal', () =>
 
   test('a value after = (one COMP_WORDS piece on bash 3.2)', () => {
     const sourcemap = bash([['bunavel build --sourcemap=l\t', 2]]);
+
     expect(sourcemap).toContain('--sourcemap=linked');
     expect(sourcemap).not.toContain('--sourcemap=--sourcemap');
     expect(bash([['bunavel start --env-file=alp\t', 2]])).toContain('--env-file=alpha.env');
@@ -212,6 +232,7 @@ describe.skipIf(!existsSync('/bin/bash') || !hasPty)('bash on a terminal', () =>
         [typed, 2],
         ['\x01true \n', 1.5],
       ]);
+
     expect(run("bunavel start --env-file='i\t")).toContain(
       "--env-file='i'\\'';touch pwned5;'\\''.env'",
     );
@@ -223,6 +244,7 @@ describe.skipIf(!existsSync('/bin/bash') || !hasPty)('bash on a terminal', () =>
 
 describe.skipIf(!Bun.which('zsh') || !hasPty)('zsh on a terminal', () => {
   const zdot = join(dir, 'zdot');
+
   beforeAll(() => {
     mkdirSync(zdot, { recursive: true });
     writeFileSync(

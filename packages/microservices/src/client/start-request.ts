@@ -75,38 +75,49 @@ export function startRequest<R>(
   /** The consumer waits for a value (none queued), since this time. */
   let waitingSince = 0;
   let lastArrival = 0;
+
   const stopResending = () => {
     clearTimeout(resendTimer);
     resendTimer = undefined;
   };
+
   // The consumer is let go once told the end (a lingering request may outlive it).
   const fail = (error: unknown) => {
     const to = sink;
+
     sink = DEAD_SINK;
     to.error(error);
   };
+
   const complete = () => {
     const to = sink;
+
     sink = DEAD_SINK;
     to.complete();
   };
+
   const settle = () => {
     settled = true;
     clearTimeout(timer);
     stopResending();
     signal?.removeEventListener('abort', onAbort);
   };
+
   const forget = () => {
     if (lingerTimer) {
       clearTimeout(lingerTimer);
       lingerTimer = undefined;
       lingering--;
     }
+
     transport.cancel(id);
   };
+
   const abandon = (error: unknown) => {
     if (settled) return;
+
     settle();
+
     if (pacing?.isPaced) {
       forget();
       pacing.cancel();
@@ -116,77 +127,105 @@ export function startRequest<R>(
       lingerTimer = setTimeout(forget, LINGER);
       lingerTimer.unref?.();
     } else forget();
+
     fail(error);
   };
+
   const onAbort = () => abandon(signal!.reason);
+
   const arm = () => {
     if (!hasTimer(timeout)) return;
+
     clearTimeout(timer);
     timer = setTimeout(
       () => abandon(new RpcTimeoutError(route, timeout, transport.timeoutHint?.(id))),
       timeout,
     );
   };
+
   const disarm = () => {
     clearTimeout(timer);
     timer = undefined;
   };
+
   // One timer while the consumer waits, not one per wait: it checks when it fires.
   const resendLater = (delay: number) => {
     resendTimer = setTimeout(() => {
       resendTimer = undefined;
+
       if (settled || waitingSince === 0) return;
+
       const quiet = Date.now() - Math.max(lastArrival, waitingSince);
+
       if (quiet < delay) return resendLater(delay - quiet);
+
       pacing!.resend();
       resendLater(Math.min(delay * 2, MAX_RESEND_DELAY));
     }, delay);
   };
+
   if (signal?.aborted) {
     fail(signal.reason);
+
     return { abandon: () => {} };
   }
+
   signal?.addEventListener('abort', onAbort, { once: true });
   arm();
   const handler: ReplyHandler = {
     packet: (packet: WritePacket) => {
       if (settled) {
         if (!lingerTimer) return;
+
         // A late reply to a request given up: stop a pacing server, then forget it.
         if (packet.flow === true || typeof packet.flow === 'string') {
           pacing!.arrived(packet);
           pacing!.cancel();
           forget();
         } else if (packet.isDisposed || packet.err) forget();
+
         return;
       }
+
       if (resendTimer) lastArrival = Date.now();
+
       // A falsy err (null, 0, "") is no error.
       if (packet.err) {
         settle();
+
         return fail(toError(packet.err));
       }
+
       if (packet.isDisposed) {
         pacing?.arrived(packet);
         settle();
+
         if (packet.response !== undefined) sink.next(packet.response as R);
+
         return complete();
       }
+
       // Held by the consumer, not the server: no timeout until it reads on.
       if (pacing?.arrived(packet)) disarm();
       else arm();
+
       sink.next(packet.response as R);
     },
     fail: (error: Error) => {
       if (settled) return forget();
+
       settle();
       fail(error);
     },
   };
+
   try {
     const request: OutgoingRequest = { pattern: route, data, id };
+
     if (pacing) request.credit = options.credit;
+
     if (options.headers) request.headers = options.headers;
+
     transport.send(request, handler, hasTimer(timeout) ? { timeout } : {});
   } catch (error) {
     // Data JSON can't hold (a BigInt, a cycle): reject now, and clear the timer.
@@ -194,18 +233,23 @@ export function startRequest<R>(
     forget();
     fail(error);
   }
+
   return {
     abandon: () => abandon(new RequestAbandoned()),
     pulled: () => {
       waitingSince = 0;
+
       if (!settled && pacing?.pulled()) arm();
     },
     waiting: () => {
       if (settled || !pacing?.isPaced) return;
+
       // The consumer waits: the timeout runs, and a credit that may have been lost is sent
       // again if nothing comes.
       waitingSince = Date.now();
+
       if (!timer) arm();
+
       if (!resendTimer) resendLater(STREAM_CREDIT_RESEND);
     },
   };

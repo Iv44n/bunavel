@@ -11,6 +11,7 @@ const utf8 = Buffer.prototype.toString as (
   start: number,
   end: number,
 ) => string;
+
 import { FrameError } from './frame-decoder';
 import { encodeNativeFrame, FrameKind, frameBytes, PREAMBLE } from './native-frames';
 
@@ -27,27 +28,34 @@ export interface Hello {
 export function opening(hello: Hello): Uint8Array {
   const frame = frameBytes(encodeNativeFrame(FrameKind.HELLO, JSON.stringify(hello)));
   const out = new Uint8Array(PREAMBLE.length + frame.length);
+
   out.set(PREAMBLE);
   out.set(frame, PREAMBLE.length);
+
   return out;
 }
 
 /** A hello frame's payload. Throws FrameError on one that isn't a hello. */
 export function readHello(kind: number, payload: Uint8Array): Hello {
   if (kind !== FrameKind.HELLO) throw new FrameError('Expected the hello frame first');
+
   let hello: unknown;
+
   try {
     hello = decodeBytes(jsonCodec, payload);
   } catch {
     throw new FrameError('Invalid JSON in the hello frame');
   }
+
   if (typeof hello !== 'object' || hello === null) throw new FrameError('Invalid hello frame');
+
   return hello as Hello;
 }
 
 /** Why a client's hello can't be served with `codec`, if it can't. */
 export function refuseHello(hello: Hello, codec: Codec): string | undefined {
   if (hello.codec === codec.contentType) return undefined;
+
   return `TCP: the client encodes as "${String(hello.codec)}"; this server's codec "${codec.name}" reads "${codec.contentType}"`;
 }
 
@@ -64,9 +72,11 @@ export function decodePayload(
   try {
     // A copy: the read buffer is reused.
     if (codec.binary) return codec.decode(Uint8Array.prototype.slice.call(bytes, start, end));
+
     // Text straight out of the read buffer, through Buffer's UTF-8 slice (a Buffer of the
     // chunk isn't made: Bun would create its ArrayBuffer).
     const text = utf8.call(bytes, 'utf8', start, end);
+
     return codec.decode(codec === jsonCodec && text.charCodeAt(0) === BOM ? text.slice(1) : text);
   } catch {
     throw new FrameError(`Invalid ${codecLabel(codec).replaceAll('"', '')} in frame`);
@@ -86,7 +96,9 @@ export class HelloWait {
   /** The server answered (`error`: it refused), or the connection failed first. */
   settle(error?: Error): void {
     if (this.settled) return;
+
     this.settled = true;
+
     if (error) this.done.reject(error);
     else this.done.resolve();
   }
@@ -94,6 +106,7 @@ export class HelloWait {
   /** Rejects with unanswered() when no hello comes within `ms`. */
   async wait(ms: number): Promise<void> {
     const timedOut = Symbol('timeout');
+
     if ((await withTimeout(this.done.promise, ms, timedOut)) === timedOut) {
       this.settle(this.unanswered());
       await this.done.promise;

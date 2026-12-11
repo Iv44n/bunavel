@@ -13,6 +13,7 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export async function defaultAppName(tree: Tree, root: string): Promise<string> {
   const pkg = await readJson(tree, join(root, 'package.json'));
   const name = typeof pkg?.name === 'string' ? pkg.name.replace(/^@[^/]+\//, '') : basename(root);
+
   return kebab(name) || 'app';
 }
 
@@ -27,33 +28,43 @@ export async function ensureMonorepo(
   loaded: LoadedConfig,
 ): Promise<{ config: BunavelConfig; converted?: string; notes: string[] }> {
   const { root, config } = loaded;
+
   if (config.monorepo || config.projects) {
     return { config: structuredClone({ ...config, monorepo: true }), notes: [] };
   }
+
   const sourceRoot = config.sourceRoot ?? DEFAULT_SOURCE_ROOT;
   const src = join(root, sourceRoot);
+
   if (!tree.isDirectory(src)) {
     throw new CliError(
       `Can't convert to a monorepo: ${sourceRoot}/ not found. Conversion needs the standard layout (src/main.ts).`,
     );
   }
+
   if (sourceRoot.includes('/') || sourceRoot.includes('\\')) {
     throw new CliError(
       `Can't convert to a monorepo: sourceRoot "${sourceRoot}" is nested; move it to the root first.`,
     );
   }
+
   if (tree.exists(join(root, APPS_DIR))) {
     throw new CliError(`Can't convert to a monorepo: ${APPS_DIR}/ already exists.`);
   }
+
   const name = await defaultAppName(tree, root);
   const appRoot = `${APPS_DIR}/${name}`;
+
   tree.move(src, join(root, appRoot, 'src'));
+
   if (tree.isDirectory(join(root, 'test')))
     tree.move(join(root, 'test'), join(root, appRoot, 'test'));
+
   tree.create(join(root, appRoot, 'tsconfig.app.json'), projectTsconfigJson());
 
   const tsconfigPath = join(root, 'tsconfig.json');
   const tsconfig = await readJson(tree, tsconfigPath);
+
   if (tsconfig) {
     const include = Array.isArray(tsconfig.include) ? (tsconfig.include as string[]) : [];
     const kept = include.filter(
@@ -63,29 +74,36 @@ export async function ensureMonorepo(
         !p.startsWith(`${sourceRoot}/`) &&
         !p.startsWith('test/'),
     );
+
     tsconfig.include = [...new Set([APPS_DIR, LIBS_DIR, ...kept])];
     // `paths` into the moved folders follow them: `./src/shared/*` → `./apps/<name>/src/shared/*`.
     const options = tsconfig.compilerOptions as Record<string, unknown> | undefined;
     const paths = options?.paths as Record<string, unknown> | undefined;
+
     if (paths) {
       const moved = new RegExp(`^(\\./)?(${escapeRe(sourceRoot)}|test)(/|$)`);
+
       for (const [key, targets] of Object.entries(paths)) {
         if (!Array.isArray(targets)) continue;
+
         paths[key] = targets.map((t: unknown) =>
           typeof t === 'string' && moved.test(t) ? `./${appRoot}/${t.replace(/^\.\//, '')}` : t,
         );
       }
     }
+
     await writeJson(tree, tsconfigPath, tsconfig);
   }
 
   const pkgPath = join(root, 'package.json');
   const pkg = await readJson(tree, pkgPath);
   const scripts = pkg?.scripts as Record<string, string> | undefined;
+
   if (pkg && scripts?.['start:prod'] === 'bun dist/main.js') {
     scripts['start:prod'] = `bun dist/${appRoot}/main.js`;
     await writeJson(tree, pkgPath, pkg);
   }
+
   const stale = Object.entries(scripts ?? {})
     .filter(([, cmd]) => new RegExp(`(^|[\\s'"=./])(${escapeRe(sourceRoot)}|test)/`).test(cmd))
     .map(([script]) => script);
@@ -97,8 +115,10 @@ export async function ensureMonorepo(
 
   const { entryFile } = config;
   const rest = { ...config };
+
   delete rest.sourceRoot;
   delete rest.entryFile;
+
   return {
     converted: name,
     notes,

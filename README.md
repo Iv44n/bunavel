@@ -3348,8 +3348,8 @@ Every package depends only on `@bunavel/core` (`@bunavel/auth`, `@bunavel/openap
 bun run prisma:generate   # before bun test and bun run typecheck (and after editing test/fixtures/prisma/schema.prisma): the Prisma suites' client
 bun test            # behaviour + DI tests
 bun run typecheck   # also enforces the @ts-expect-error handler-typing checks
-bun run lint        # oxlint (CI denies warnings)
-bun run fmt         # oxfmt; CI runs bun run fmt:check
+bun run lint        # oxlint (CI denies warnings); bun run lint:padding checks blank lines between statements
+bun run fmt         # bun fmt; CI runs bun run fmt:check
 bun run dev         # examples/basic
 bun install && cd bench && bun install && bun run.ts   # raw Bun / bunavel / elysia / hono / nest (node, fastify, express)
 SUITE=features bun run.ts                              # HTTP features: compression, CORS, security headers, CSRF, signed cookies, sessions, versions, prefix, idempotency, SSE, uploads, access logs, tracing, everything on

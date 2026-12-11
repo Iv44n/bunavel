@@ -8,6 +8,7 @@ export const interceptorSchematic: Schematic = {
   run(ctx) {
     const { kebab, pascal } = ctx.names;
     const className = `${pascal}Interceptor`;
+
     writeWithSpec(
       ctx,
       'interceptor',
@@ -24,6 +25,7 @@ export class ${className} implements Interceptor {
 `,
       definedSpec(className, `${kebab}.interceptor`),
     );
+
     return {
       notes: [
         `Use it with @UseInterceptors(${className}), or app.useGlobalInterceptors(${className}).`,

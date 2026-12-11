@@ -23,6 +23,7 @@ import { buildPlan } from '../packages/cli/src/utils/build-plan';
 import { runCli, tempDir } from './fixtures/cli-harness';
 
 const { dir: root, cleanup } = tempDir('bunavel-cli-aot-');
+
 afterAll(cleanup);
 mkdirSync(join(root, 'src'), { recursive: true });
 writeFileSync(join(root, 'package.json'), '{}');
@@ -40,18 +41,21 @@ const project = (build: ResolvedProject['build'] = {}): ResolvedProject => ({
 });
 const plan = (flags: BuildFlags, build?: ResolvedProject['build']) =>
   buildPlan(loaded, project(build), entry, flags);
+
 const refused = (flags: BuildFlags, build?: ResolvedProject['build']) => {
   try {
     plan(flags, build);
   } catch (error) {
     return (error as Error).message;
   }
+
   throw new Error('expected an error');
 };
 
 describe('buildPlan with --aot', () => {
   test('implies --compile and adds compile.aot', () => {
     const { options, output } = plan({ aot: true });
+
     expect(options.compile as AotCompileOptions).toEqual({
       outfile: join(root, 'dist', 'demo'),
       aot: true,
@@ -69,6 +73,7 @@ describe('buildPlan with --aot', () => {
       aotRecordOrder: true,
       trim: true,
     });
+
     expect(options.compile as AotCompileOptions).toEqual({
       outfile: join(root, 'dist', 'demo'),
       aot: true,
@@ -103,6 +108,7 @@ describe('buildPlan with --aot', () => {
 
   test('refuses cross-compiling, but takes this machine as a target', () => {
     const other = hostTarget() === 'bun-linux-x64' ? 'bun-windows-x64' : 'bun-linux-x64';
+
     expect(refused({ aot: true, target: other })).toContain(
       `--aot builds only for the machine it runs on (${hostTarget()}), not ${other}`,
     );
@@ -125,6 +131,7 @@ describe('buildPlan with --aot', () => {
 
   test('--aot-harden takes only the names Bun knows', () => {
     const flags = { aot: true, aotHarden: ['proof-check'] } as unknown as BuildFlags;
+
     expect(refused(flags)).toBe(
       '--aot-harden takes proof-checks, ignore-told-ranges (got "proof-check").',
     );
@@ -140,8 +147,10 @@ describe('config fields', () => {
       aotRecordOrder: false,
       trim: true,
     };
+
     expect(validateConfig({ build }, 'bunavel.json').build).toEqual(build);
     let message = '';
+
     try {
       validateConfig(
         { build: { aot: 'yes', aotHarden: ['fast'], aotOrder: ['../x'], trim: 1 } },
@@ -150,6 +159,7 @@ describe('config fields', () => {
     } catch (error) {
       message = (error as Error).message;
     }
+
     expect(message).toContain('build.aot must be true or false (got "yes")');
     expect(message).toContain(
       "build.aotHarden must list only 'proof-checks', 'ignore-told-ranges' (got [\"fast\"])",
@@ -162,6 +172,7 @@ describe('config fields', () => {
 describe('--explain', () => {
   test('asks the build itself for the report (compile.aotExplain), not a second build', () => {
     const { options } = plan({ aot: true, explain: 'guards-json' });
+
     expect(options.compile as AotCompileOptions).toMatchObject({
       aot: true,
       aotExplain: 'guards-json',
@@ -176,6 +187,7 @@ describe('--explain', () => {
       { level: 'warning', message: 'a warning' },
       { level: 'verbose', message: '{"rank":2}' },
     ];
+
     expect(splitExplain(logs, 'json')).toEqual({
       report: ['{"rank":1}', '{"rank":2}'],
       logs: [{ level: 'warning', message: 'a warning' }],
@@ -188,6 +200,7 @@ describe('--explain', () => {
       message: "TS100058: the pattern of this regular expression isn't a constant",
       position: { file: 'src/a.ts', line: 3, column: 7 },
     };
+
     expect(splitExplain([ts], 'text')).toEqual({
       report: [
         "note: TS100058: the pattern of this regular expression isn't a constant (src/a.ts:3:7)",
@@ -215,9 +228,11 @@ describe('a Bun without the compiler', () => {
 
   test.skipIf(bunSupportsAot())('bunavel build --aot refuses before building', async () => {
     const r = await runCli(['build', '--aot'], root);
+
     expect(r.code).toBe(1);
     expect(r.err).toContain(`--aot needs a Bun that compiles ahead of time`);
     const trim = await runCli(['build', '--compile', '--trim'], root);
+
     expect(trim.err).toContain('--trim needs a Bun that compiles ahead of time');
   });
 });

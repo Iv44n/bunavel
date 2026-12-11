@@ -40,6 +40,7 @@ for (const { name, codec, enabled } of transports)
         codec,
         timeout: 3000,
       } as ClientOptions);
+
       opened.push(client);
       // Both encoded at once, while the client connects: a codec that reuses its buffer
       // (`tagged`) would leave the first one holding the second's bytes, were they not copied.
@@ -47,6 +48,7 @@ for (const { name, codec, enabled } of transports)
         client.send(P('echo'), 1),
         client.send(P('echo'), 'a longer second request'),
       ]);
+
       expect([first, second]).toEqual([{ echoed: 1 }, { echoed: 'a longer second request' }]);
     },
   );
@@ -57,8 +59,10 @@ const muteControl: TextCodec = {
   name: 'mute-control',
   encode: (value) => {
     const packet = value as Record<string, unknown>;
+
     if (!('pattern' in packet) && ('credit' in packet || 'isDisposed' in packet))
       throw new Error('no control');
+
     return tilde.encode(value);
   },
 };
@@ -77,9 +81,12 @@ for (const name of ['REDIS'] as const)
         codec: muteControl,
         timeout: 5000,
       } as ClientOptions);
+
       opened.push(client);
       const items: number[] = [];
+
       for await (const n of client.send<number>(P('count'), 10, { credit: 2 })) items.push(n);
+
       expect(items).toEqual(Array.from({ length: 10 }, (_, i) => i));
     },
     10_000,
@@ -105,9 +112,11 @@ describe.skipIf(!RMQ_URL)('a codec over RabbitMQ', () => {
       codec: deaf,
       timeout: 5000,
     });
+
     opened.push(client);
     const began = Date.now();
     const error = await Promise.resolve(client.send(P('echo'), 1)).catch((e: unknown) => e);
+
     expect((error as Error).message).toBe('RMQ: received a reply that is not "deaf"');
     expect(Date.now() - began).toBeLessThan(2000);
   });
@@ -121,6 +130,7 @@ describe.skipIf(!RMQ_URL)('a codec over RabbitMQ', () => {
       noAck: false,
       queueOptions: { durable: true, arguments: { 'x-expires': 10_000 } },
     };
+
     const serve = async (wire: Partial<MicroserviceOptions>) => {
       const app = await Bunavel.createMicroservice(CodecModule, {
         transport: 'RMQ',
@@ -128,11 +138,14 @@ describe.skipIf(!RMQ_URL)('a codec over RabbitMQ', () => {
         ...wire,
       } as MicroserviceOptions);
       const logs = captureLogs();
+
       app.logger = logs.logger;
       opened.push(app);
       await app.listen();
+
       return { app, logs };
     };
+
     const first = await serve({ wire: 'native', codec: tilde });
     // Marked as `tilde`, but not tilde: the server can't decode it.
     const broken: TextCodec = {
@@ -146,6 +159,7 @@ describe.skipIf(!RMQ_URL)('a codec over RabbitMQ', () => {
       wire: 'native',
       codec: broken,
     } as ClientOptions);
+
     opened.push(client);
     events.length = 0;
     await client.emit(P('seen'), 'once');

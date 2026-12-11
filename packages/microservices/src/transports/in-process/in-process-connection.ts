@@ -50,19 +50,26 @@ export class InProcessConnection {
     private readonly client: InProcessClientEnd,
   ) {
     const bus = server.bus;
+
     this.context = (pattern) => new InProcessContext(bus, pattern);
+
     this.reply = (packet) => {
       // Serialized first, as TCP does: a BigInt or a cycle throws ReplySerializationError.
       const json = serializeReply(packet);
+
       if (this.closedBy) throw new ReplyClosedError();
+
       this.client.onReply(json);
       // A stream whose source never waits on I/O would otherwise run on microtasks alone,
       // starving timers (the caller's timeout) and I/O. TCP pauses at its high-water mark;
       // this lets the event loop turn there.
       charge(json.length);
       this.unyielded += json.length;
+
       if (this.unyielded < DEFAULT_HIGH_WATER_MARK) return;
+
       this.unyielded = 0;
+
       return yieldToEventLoop();
     };
   }
@@ -85,6 +92,7 @@ export class InProcessConnection {
   /** The client closes: later replies throw ReplyClosedError. */
   closeFromClient(): void {
     if (this.closedBy) return;
+
     this.closedBy = 'client';
     this.server.detach(this);
   }
@@ -92,6 +100,7 @@ export class InProcessConnection {
   /** The server closes: the client fails the requests in flight. */
   closeFromServer(message: string): void {
     if (this.closedBy) return;
+
     this.closedBy = 'server';
     this.client.lost(this, message);
   }

@@ -3,6 +3,7 @@ import type { Names } from '../../utils/names';
 /** Files of a CRUD resource, following the repo's validation convention: zod schemas in route options. */
 export const resourceFiles = (n: Names) => {
   const { kebab, pascal, camel, singularPascal: S, singularKebab: s } = n;
+
   return {
     module: `import { Module } from 'bunavel';
 import { ${pascal}Controller } from './${kebab}.controller';

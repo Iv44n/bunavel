@@ -13,6 +13,7 @@ export const BROKERS: Array<{ name: string; url: string }> = (
   .filter(Boolean)
   .map((pair) => {
     const at = pair.indexOf('=');
+
     return { name: pair.slice(0, at), url: pair.slice(at + 1) };
   });
 
@@ -39,11 +40,15 @@ export interface Watched {
 export function open(url: string, options: Record<string, unknown> = {}): Watched {
   const client = new BunavelMqttClient(url, { reconnectPeriod: 50, ...options });
   const w: Watched = { client, messages: [], errors: [], events: [] };
+
   client.on('message', (_t, _p, packet) => w.messages.push(packet as PublishPacket));
   client.on('error', (e) => w.errors.push(e));
+
   for (const e of ['connect', 'offline', 'close', 'reconnect'] as const)
     client.on(e, () => w.events.push(e));
+
   opened.push({ close: () => client.endAsync(true) });
+
   return w;
 }
 
@@ -53,7 +58,9 @@ export async function connected(
   options: Record<string, unknown> = {},
 ): Promise<Watched> {
   const w = open(url, options);
+
   await next(w.client, 'connect');
+
   return w;
 }
 
@@ -61,6 +68,7 @@ export async function connected(
 export function next<T = unknown>(client: BunavelMqttClient, event: string, ms = 5000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`no ${event} within ${ms}ms`)), ms);
+
     client.once(event, (value: T) => {
       clearTimeout(timer);
       resolve(value);
@@ -89,8 +97,10 @@ export const publish = (
 
 export async function until(check: () => boolean, ms = 5000): Promise<void> {
   const end = Date.now() + ms;
+
   while (!check()) {
     if (Date.now() > end) throw new Error(`condition not met within ${ms}ms`);
+
     await Bun.sleep(10);
   }
 }
@@ -99,7 +109,9 @@ export async function until(check: () => boolean, ms = 5000): Promise<void> {
 export async function proxyTo(url: string) {
   const { hostname, port } = new URL(url);
   const p = await tcpProxy(hostname, Number(port || 1883));
+
   opened.push({ close: async () => p.stop() });
+
   return p;
 }
 

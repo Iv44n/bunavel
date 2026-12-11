@@ -61,9 +61,12 @@ export function createWsUpgrade(
         variables: payload.variables,
         operationName: payload.operationName,
       });
+
       if (!planned.ok) return planned.errors;
+
       try {
         const context = await engine.context(ctx.extra.http, ctx.connectionParams ?? undefined);
+
         return planned.args(context, ctx.extra.signal);
       } catch (error) {
         // The `context` option threw: an Error message for this operation (mapped, masked).
@@ -78,6 +81,7 @@ export function createWsUpgrade(
   return (req, bunServer) => {
     if (allowOrigin && !allowOrigin(req))
       return new Response('Origin not allowed', { status: 403 });
+
     const offered = (req.headers.get('sec-websocket-protocol') ?? '')
       .split(',')
       .map((p) => p.trim());
@@ -108,14 +112,18 @@ export function createWsUpgrade(
       message(ws, data) {
         // Bun's own limit is the largest of every socket's; this endpoint's applies here.
         const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+
         if (size > engine.maxBodySize) {
           ws.close(1009, 'Message too big');
+
           return;
         }
+
         deliver?.(typeof data === 'string' ? data : data.toString()).catch((error: unknown) => {
           // The connection closed mid-operation (graphql 17 rejects the aborted execution):
           // nobody is waiting, and nothing went wrong.
           if (abort.signal.aborted) return;
+
           // Never leave the client waiting on an operation that will not answer.
           report(error);
           ws.close(4500, 'Internal server error');
@@ -130,6 +138,7 @@ export function createWsUpgrade(
             try {
               abort.abort();
             } catch {}
+
             // Work an aborted resolver left running holds the upgrade request's scope.
             if (scope) engine.held.endWhenSettled(http, () => void scope.end());
             else engine.held.track(http); // close() still waits for that work
@@ -137,8 +146,11 @@ export function createWsUpgrade(
       },
     };
     const headers = protocol ? { 'sec-websocket-protocol': protocol } : undefined;
+
     if (upgradeRaw(bunServer, req, handler, headers)) return undefined;
+
     void scope?.end();
+
     return new Response('Expected a WebSocket upgrade', { status: 426 });
   };
 }

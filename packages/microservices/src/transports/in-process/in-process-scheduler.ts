@@ -22,7 +22,9 @@ function flush(): void {
   sinceTurn = 0;
   bytesSinceTurn = 0;
   const batch = delivered;
+
   delivered = undefined;
+
   // Sends made while flushing go on microtasks, which run after this loop: order holds.
   for (const deliver of deferred.splice(0)) {
     try {
@@ -34,6 +36,7 @@ function flush(): void {
       });
     }
   }
+
   batch?.resolve();
 }
 
@@ -54,12 +57,17 @@ export function charge(size: number): void {
  */
 export function schedule(deliver: () => void, size = 0): Promise<void> | undefined {
   bytesSinceTurn += size;
+
   // Behind anything already deferred, so packets keep their order.
   if (deferred.length > 0 || ++sinceTurn > TURN_BUDGET || bytesSinceTurn > TURN_BYTES) {
     deferred.push(deliver);
+
     if (deferred.length === 1) setImmediate(flush);
+
     return (delivered ??= Promise.withResolvers<void>()).promise;
   }
+
   queueMicrotask(deliver);
+
   return undefined;
 }

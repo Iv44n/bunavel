@@ -8,6 +8,7 @@ class Slow {
   @MessagePattern('slow')
   async slow(ms: number) {
     await Bun.sleep(ms);
+
     return `slept ${ms}`;
   }
 }
@@ -20,6 +21,7 @@ const app = await Bunavel.createMicroservice(AppModule, {
   options: { host: '127.0.0.1', port: 0 },
   drainTimeout: Number(process.env.DRAIN_TIMEOUT ?? 10_000),
 });
+
 app.enableShutdownHooks();
 await app.listen();
 console.log(`READY ${app.port}`);

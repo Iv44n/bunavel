@@ -35,9 +35,11 @@ export class EventStream<T = IEvent> implements AsyncIterable<T> {
     ...types: C
   ): EventStream<InstanceType<C[number]>> {
     if (types.length === 0) throw new TypeError('ofType() needs at least one class');
+
     for (const type of types) {
       if (typeof type !== 'function') throw new TypeError('ofType() takes classes');
     }
+
     return this.filter((event): event is T & InstanceType<C[number]> =>
       types.some((type) => event instanceof type),
     );

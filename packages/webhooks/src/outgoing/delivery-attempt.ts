@@ -54,6 +54,7 @@ export class DeliveryAttempt {
 
   async run(row: DeliveryRow, token: string, abort: AbortSignal): Promise<AttemptResult> {
     const now = Date.now();
+
     // Claimed past its last attempt: earlier attempts ran but their results weren't recorded
     // (the lease expired, or the write failed). Stop rather than send forever.
     if (row.attempts > this.options.retry.attempts)
@@ -65,16 +66,23 @@ export class DeliveryAttempt {
         undefined,
         now,
       );
+
     const endpoint = await this.store.getEndpoint(row.endpointId);
+
     if (!endpoint)
       return this.fail(row, token, 'endpoint-deleted', 'the endpoint was deleted', undefined, now);
+
     if (!endpoint.enabled)
       return this.fail(row, token, 'endpoint-disabled', 'the endpoint is disabled', undefined, now);
+
     if (endpoint.pausedUntil !== null && endpoint.pausedUntil > now) {
       const n = await this.store.releaseDeliveries([row.id], token, now, endpoint.pausedUntil);
+
       return n > 0 ? 'released' : 'leaseLost';
     }
+
     const message = await this.store.getMessage(row.messageId);
+
     if (!message)
       return this.fail(row, token, 'rejected', 'the message was pruned', undefined, now);
 
@@ -82,6 +90,7 @@ export class DeliveryAttempt {
     let response: WebhookResponse | undefined;
     let error: unknown;
     const timeout = AbortSignal.timeout(this.options.delivery.timeout);
+
     try {
       const keys = await this.secrets.signingKeys(endpoint, started);
       const headers = {
@@ -89,6 +98,7 @@ export class DeliveryAttempt {
         'user-agent': this.options.delivery.userAgent,
         ...standardHeaders(keys, message.id, Math.floor(started / 1000), message.body),
       };
+
       response = await this.transport.send(
         {
           url: endpoint.url,
@@ -112,13 +122,17 @@ export class DeliveryAttempt {
           ? new WebhookDeliveryTimeoutError(this.options.delivery.timeout)
           : e;
     }
+
     const finished = Date.now();
+
     // Shutdown aborted it mid-request: not the receiver's fault, so hand it back uncharged
     // and due now instead of counting a failed attempt (which could exhaust or disable).
     if (response === undefined && abort.aborted) {
       const n = await this.store.releaseDeliveries([row.id], token, finished);
+
       return n > 0 ? 'released' : 'leaseLost';
     }
+
     const durationMs = finished - started;
     const ok = response !== undefined && response.status >= 200 && response.status < 300;
     const n = (await this.store.listAttempts(row.id)).length + 1;
@@ -142,8 +156,10 @@ export class DeliveryAttempt {
         failureReason: null,
         completedAt: finished,
       };
+
       if (!(await this.store.completeAttempt(row.id, token, update, attempt, finished)))
         return 'leaseLost';
+
       await this.markHealthy(endpoint.id, finished);
       this.events.emit({
         type: 'delivered',
@@ -152,11 +168,13 @@ export class DeliveryAttempt {
         attempt: row.attempts,
         durationMs,
       });
+
       return 'delivered';
     }
 
     const status = response?.status;
     const reason = attempt.error!;
+
     if (error instanceof WebhookDestinationBlockedError) {
       this.events.emit({
         type: 'destination-blocked',
@@ -165,21 +183,31 @@ export class DeliveryAttempt {
         reason: error.reason,
         address: error.address,
       });
+
       return this.fail(row, token, 'destination-blocked', reason, undefined, finished, attempt);
     }
+
     if (status === 410) {
       const result = await this.fail(row, token, 'rejected', reason, status, finished, attempt);
+
       await disableEndpoint(this.store, this.events, endpoint, 'gone', finished);
+
       return result;
     }
+
     const retryable =
       !(error instanceof NonRetryableWebhookError) && this.retryIf(response, error, row.attempts);
+
     if (!retryable) return this.fail(row, token, 'rejected', reason, status, finished, attempt);
+
     if (row.attempts >= this.options.retry.attempts) {
       const result = await this.fail(row, token, 'exhausted', reason, status, finished, attempt);
+
       await this.markFailing(endpoint, finished);
+
       return result;
     }
+
     const retryAfter = response
       ? parseRetryAfter(response.headers.get('retry-after'), finished)
       : undefined;
@@ -192,17 +220,21 @@ export class DeliveryAttempt {
       failureReason: null,
       completedAt: null,
     };
+
     if (!(await this.store.completeAttempt(row.id, token, update, attempt, finished)))
       return 'leaseLost';
+
     if (status !== undefined && PAUSE_STATUSES.has(status)) {
       // Pause the endpoint for what it asked (Retry-After), else briefly; this delivery's own
       // backoff can be hours late in its schedule and mustn't hold the others. An existing
       // longer pause is kept.
       const until = finished + pauseFor(this.options.retry, row.attempts, retryAfter);
       const current = (await this.store.getEndpoint(endpoint.id))?.pausedUntil ?? 0;
+
       if (until > current)
         await this.store.updateEndpoint(endpoint.id, { pausedUntil: until, updatedAt: finished });
     }
+
     this.events.emit({
       type: 'retry-scheduled',
       delivery: toDelivery({ ...row, ...update, updatedAt: finished }),
@@ -212,6 +244,7 @@ export class DeliveryAttempt {
       delayMs,
     });
     await this.markFailing(endpoint, finished);
+
     return 'retried';
   }
 
@@ -223,15 +256,20 @@ export class DeliveryAttempt {
   private async markHealthy(id: string, now: number): Promise<void> {
     for (let attempt = 0; attempt < 3; attempt++) {
       const fresh = await this.store.getEndpoint(id);
+
       if (!fresh) return;
+
       const clearPause = fresh.pausedUntil !== null && fresh.pausedUntil <= now;
+
       if (fresh.failingSince === null && !clearPause) return;
+
       const expected = { failingSince: fresh.failingSince, pausedUntil: fresh.pausedUntil };
       const patch = {
         failingSince: null,
         ...(clearPause ? { pausedUntil: null } : {}),
         updatedAt: now,
       };
+
       if (await this.store.updateEndpointIf(id, expected, patch)) return;
     }
   }
@@ -242,6 +280,7 @@ export class DeliveryAttempt {
       return this.options.retry.retryIf?.(response, error, attempt) ?? true;
     } catch (thrown) {
       this.options.logger.error('retry.retryIf threw; retrying the delivery', thrown);
+
       return true;
     }
   }
@@ -253,12 +292,17 @@ export class DeliveryAttempt {
    */
   private async markFailing(endpoint: EndpointRow, now: number): Promise<void> {
     const fresh = await this.store.getEndpoint(endpoint.id);
+
     if (!fresh || !fresh.enabled) return;
+
     if (fresh.failingSince === null) {
       await this.store.updateEndpointIf(endpoint.id, { failingSince: null }, { failingSince: now });
+
       return;
     }
+
     const limit = this.options.disableEndpointAfter;
+
     if (limit !== undefined && now - fresh.failingSince >= limit)
       await disableEndpoint(this.store, this.events, fresh, 'failing', now, fresh.failingSince);
   }
@@ -280,8 +324,10 @@ export class DeliveryAttempt {
       failureReason: reason,
       completedAt: now,
     };
+
     if (!(await this.store.completeAttempt(row.id, token, update, attempt, now)))
       return 'leaseLost';
+
     this.events.emit({
       type: 'delivery-failed',
       delivery: toDelivery({ ...row, ...update, updatedAt: now }),
@@ -290,6 +336,7 @@ export class DeliveryAttempt {
       attempt: row.attempts,
       reason,
     });
+
     return 'failed';
   }
 }

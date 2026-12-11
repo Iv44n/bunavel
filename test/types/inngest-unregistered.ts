@@ -13,6 +13,7 @@ export class Untyped {
   @InngestFunction({ id: 'u', triggers: { event: 'free/form' } })
   u({ event }: InngestContext<{ event: 'free/form' }>) {
     const name: 'free/form' | 'inngest/function.invoked' = event.name;
+
     return [name, event.data.anything];
   }
 

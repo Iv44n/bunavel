@@ -24,6 +24,7 @@ export function assertClaimTimings<T extends Pick<StreamsConfig, 'claimIdle' | '
     throw new Error(
       `REDIS: streams.claimInterval (${config.claimInterval} ms) times ${JITTER_MAX} (its jitter) must be below streams.claimIdle (${config.claimIdle} ms), or entries still running get claimed and run again`,
     );
+
   return config;
 }
 
@@ -33,13 +34,17 @@ export class RunningEntries {
 
   add(key: string, id: string): void {
     let ids = this.byKey.get(key);
+
     if (!ids) this.byKey.set(key, (ids = new Set()));
+
     ids.add(id);
   }
 
   delete(key: string, id: string): void {
     const ids = this.byKey.get(key);
+
     if (!ids?.delete(id)) return;
+
     if (ids.size === 0) this.byKey.delete(key);
   }
 
@@ -110,8 +115,10 @@ export class StreamsReclaimer {
   async pass(): Promise<void> {
     for (const { key, route } of this.keys) {
       if (this.stopped) return;
+
       // On its own: refused (an ACL), it mustn't stop the rest of the pass.
       await this.refresh(key).catch((error: unknown) => this.refreshFailed(key, error));
+
       try {
         await this.reclaim(key, route);
         await this.dropIdleConsumers(key);
@@ -124,8 +131,10 @@ export class StreamsReclaimer {
 
   private schedule(): void {
     if (this.stopped) return;
+
     const { claimInterval } = this.config;
     const delay = claimInterval * (2 - JITTER_MAX + Math.random() * 2 * (JITTER_MAX - 1));
+
     this.timer = setTimeout(() => {
       this.running = this.pass().finally(() => {
         this.running = undefined;
@@ -139,8 +148,11 @@ export class StreamsReclaimer {
   private async refresh(key: string): Promise<void> {
     const client = this.client();
     const ids = this.ownEntries.of(key);
+
     if (!client || ids.length === 0) return;
+
     const { group } = this.config;
+
     for (let i = 0; i < ids.length; i += PER_PASS)
       await client.send('XCLAIM', [
         key,
@@ -172,7 +184,9 @@ export class StreamsReclaimer {
   private warnAtMost(kind: 'refresh' | 'claim', key: string, message: string): void {
     const now = Date.now();
     const slot = `${kind} ${key}`;
+
     if (now - (this.warnedAt.get(slot) ?? Number.NEGATIVE_INFINITY) < WARN_INTERVAL) return;
+
     this.warnedAt.set(slot, now);
     this.logger.warn(message);
   }
@@ -186,7 +200,9 @@ export class StreamsReclaimer {
    */
   private async reclaim(key: string, route: string): Promise<void> {
     const client = this.client();
+
     if (!client) return;
+
     const { group, claimIdle, maxDeliveries } = this.config;
     const pending = (await client.send('XPENDING', [
       key,
@@ -199,17 +215,23 @@ export class StreamsReclaimer {
     ])) as Array<[string, string, number, number]> | null;
     const claimable: string[] = [];
     const spent = new Map<string, number>();
+
     for (const [id, , , deliveries] of pending ?? []) {
       // One this server runs is neither run twice nor dead-lettered mid-run.
       if (this.ownEntries.has(key, id)) continue;
+
       if (deliveries >= maxDeliveries) spent.set(id, deliveries);
       else claimable.push(id);
     }
+
     // An XCLAIM the ACL refuses is warned about and the pass goes on; other errors are logged.
     const refused = (error: unknown) => this.claimFailed(key, error);
+
     if (claimable.length > 0) await this.claim(client, key, route, claimable, refused);
+
     const { ackDel, consumer, logger } = this;
     const ctx = { client, config: this.config, consumer, ackDel, logger };
+
     if (spent.size > 0) await moveDead(ctx, key, route, spent, refused);
   }
 
@@ -227,6 +249,7 @@ export class StreamsReclaimer {
   ): Promise<void> {
     const { group, claimIdle } = this.config;
     let claimed: Array<[string, unknown] | null> | null;
+
     try {
       claimed = (await client.send('XCLAIM', [
         key,
@@ -237,11 +260,15 @@ export class StreamsReclaimer {
       ])) as typeof claimed;
     } catch (error) {
       if (!isRefused(error)) throw error;
+
       return refused(error);
     }
+
     for (const entry of claimed ?? []) {
       if (!entry) continue;
+
       this.logger.warn(`REDIS: entry ${entry[0]} of "${key}" was pending too long: run again here`);
+
       try {
         this.run(route, key, entry[0], fieldsOf(entry[1]));
       } catch (error) {
@@ -253,31 +280,43 @@ export class StreamsReclaimer {
 
   private async dropIdleConsumers(key: string): Promise<void> {
     const client = this.client();
+
     if (!client) return;
+
     const { group } = this.config;
     const consumers = (await client.send('XINFO', ['CONSUMERS', key, group])) as Array<
       Record<string, unknown>
     >;
+
     for (const consumer of consumers ?? []) {
       const name = String(consumer.name);
+
       if (name === this.consumer || Number(consumer.pending) > 0) continue;
+
       if (Number(consumer.idle) < this.idleConsumer) continue;
+
       await client.send('XGROUP', ['DELCONSUMER', key, group, name]);
     }
   }
 
   private async checkLag(key: string): Promise<void> {
     const client = this.client();
+
     if (!client) return;
+
     const { group, maxLength } = this.config;
     const groups = (await client.send('XINFO', ['GROUPS', key])) as Array<Record<string, unknown>>;
     const mine = (groups ?? []).find((g) => g.name === group);
     const lag = Number(mine?.lag);
+
     if (!Number.isFinite(lag) || lag < maxLength * 0.8) {
       this.lagWarned.delete(key);
+
       return;
     }
+
     if (this.lagWarned.has(key)) return;
+
     this.lagWarned.add(key);
     this.logger.warn(
       `REDIS: group "${group}" of "${key}" is ${lag} entries behind, near the stream's maxLength (${maxLength}): trimming will lose entries nobody read`,

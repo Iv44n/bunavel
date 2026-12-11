@@ -29,12 +29,15 @@ export function decodeClaimed(
   journal: Row[] | undefined,
 ): ClaimedInstance[] {
   const byId = new Map<string, Row[]>();
+
   for (const row of journal ?? []) {
     const id = String(row.instance_id);
     const list = byId.get(id);
+
     if (list) list.push(row);
     else byId.set(id, [row]);
   }
+
   return rows.map(({ id, token, decode }) => {
     try {
       return { record: decode(), journal: (byId.get(id) ?? []).map(decodeJournal) };

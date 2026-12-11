@@ -15,7 +15,9 @@ export function resolveModuleOptions(
 ): ResolvedResilienceOptions {
   if (typeof input !== 'object' || input === null)
     throw new TypeError('ResilienceModule: options must be an object');
+
   const defaults = input.defaults ?? {};
+
   // Defaults are checked through a stage that uses them, so bad values fail here, at boot.
   checkPolicyOptions(
     {
@@ -28,14 +30,17 @@ export function resolveModuleOptions(
     'ResilienceModule defaults',
   );
   const presets: Record<string, PolicyOptions> = {};
+
   for (const [name, preset] of Object.entries(input.presets ?? {})) {
     checkPolicyOptions(preset, defaults, `ResilienceModule preset '${name}'`);
     presets[name] = preset;
   }
+
   const logger =
     input.logger === false
       ? undefined
       : (input.logger ?? appLogger('bunavel:resilience', consoleLogger));
+
   return {
     defaults,
     presets: Object.freeze(presets),

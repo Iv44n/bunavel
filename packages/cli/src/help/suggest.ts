@@ -19,15 +19,19 @@ export function editDistance(a: string, b: string): number {
   const d: number[][] = Array.from({ length: a.length + 1 }, (_row, i) =>
     Array.from({ length: b.length + 1 }, (_cell, j) => (i === 0 ? j : j === 0 ? i : 0)),
   );
+
   for (let i = 1; i <= a.length; i++) {
     for (let j = 1; j <= b.length; j++) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
       let best = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + cost);
+
       if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
         best = Math.min(best, d[i - 2]![j - 2]! + 1);
+
       d[i]![j] = best;
     }
   }
+
   return d[a.length]![b.length]!;
 }
 
@@ -38,23 +42,32 @@ export function editDistance(a: string, b: string): number {
 export function suggestSimilar(word: string, candidates: Iterable<string>): string[] {
   const strip = (s: string) => s.replace(/^-+/, '').toLowerCase();
   const target = strip(word);
+
   if (!target) return [];
+
   const unique = [...new Set(candidates)].filter((c) => strip(c).length > 1);
   const prefixed = unique.filter((c) => strip(c).startsWith(target) && strip(c) !== target);
+
   if (target.length >= 2 && prefixed.length === 1) return prefixed;
+
   let best = Infinity;
   let similar: string[] = [];
+
   for (const candidate of unique) {
     const plain = strip(candidate);
     const distance = editDistance(target, plain);
     const length = Math.max(target.length, plain.length);
+
     if (distance > allowedEdits(target, plain)) continue;
+
     if ((length - distance) / length <= MIN_SIMILARITY) continue;
+
     if (distance < best) {
       best = distance;
       similar = [candidate];
     } else if (distance === best) similar.push(candidate);
   }
+
   return similar.sort((a, b) => a.localeCompare(b));
 }
 
@@ -64,7 +77,10 @@ export function suggestSimilar(word: string, candidates: Iterable<string>): stri
 export function didYouMean(word: string, candidates: Iterable<string>): string {
   const similar = suggestSimilar(word, candidates);
   const show = (s: string) => (s.startsWith('-') ? s : `"${s}"`);
+
   if (similar.length === 0) return '';
+
   if (similar.length === 1) return ` Did you mean ${show(similar[0]!)}?`;
+
   return ` Did you mean one of ${similar.map(show).join(', ')}?`;
 }

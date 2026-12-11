@@ -82,8 +82,10 @@ export class SqlIdempotencyStore implements IdempotencyStore {
   private async setUp(): Promise<void> {
     if (this.dialect === 'sqlite') {
       const [row] = await this.sql<Array<{ timeout: number }>>`pragma busy_timeout`;
+
       if (!row || Number(row.timeout) === 0) await this.sql`pragma busy_timeout = 5000`;
     }
+
     if (this.migrate) {
       for (const s of idempotencyDdl(this.dialect, this.table)) await this.sql.unsafe(s);
     } else {
@@ -96,6 +98,7 @@ export class SqlIdempotencyStore implements IdempotencyStore {
         );
       }
     }
+
     if (this.pruneInterval > 0) {
       this.timer = setInterval(() => {
         this.prune().catch((error: unknown) =>
@@ -119,15 +122,21 @@ export class SqlIdempotencyStore implements IdempotencyStore {
   async claim(key: string, fingerprint: string, lockMs: number): Promise<ClaimResult> {
     const t = this.t();
     const lock = Math.ceil(lockMs);
+
     for (let attempt = 0; attempt < 5; attempt++) {
       const token = crypto.randomUUID();
+
       if (await this.insert(key, fingerprint, token, lock)) return { claimed: true, token };
+
       const [row] = await this.sql<Row[]>`
         select fingerprint, state, token, status, status_text, headers, body,
                case when expires_at > ${this.now()} then 1 else 0 end as live
           from ${t} where idem_key = ${key}`;
+
       if (!row) continue; // released or pruned meanwhile
+
       if (Number(row.live) === 1) return { claimed: false, record: recordOf(row) };
+
       // Expired: take it over, only if nobody changed it since it was read.
       const r = await this.sql`
         update ${t} set fingerprint = ${fingerprint}, state = 'pending', token = ${token},
@@ -135,8 +144,10 @@ export class SqlIdempotencyStore implements IdempotencyStore {
                headers = null, body = null, created_at = ${this.now()}
          where idem_key = ${key} and token = ${row.token} and state = ${row.state}
            and expires_at <= ${this.now()}`;
+
       if (affected(r) === 1) return { claimed: true, token };
     }
+
     throw new Error('sqlStore: the key kept changing while it was claimed');
   }
 
@@ -147,6 +158,7 @@ export class SqlIdempotencyStore implements IdempotencyStore {
     lock: number,
   ): Promise<boolean> {
     const t = this.t();
+
     if (this.dialect === 'mysql') {
       // A no-op update on a duplicate affects 0 rows, an insert 1 (and unlike an ignoring
       // insert, other errors still throw).
@@ -154,12 +166,15 @@ export class SqlIdempotencyStore implements IdempotencyStore {
         insert into ${t} (idem_key, fingerprint, state, token, expires_at, created_at)
         values (${key}, ${fingerprint}, 'pending', ${token}, ${this.now()} + ${lock}, ${this.now()})
         on duplicate key update idem_key = idem_key`;
+
       return affected(r) === 1;
     }
+
     const rows = await this.sql`
       insert into ${t} (idem_key, fingerprint, state, token, expires_at, created_at)
       values (${key}, ${fingerprint}, 'pending', ${token}, ${this.now()} + ${lock}, ${this.now()})
       on conflict (idem_key) do nothing returning 1 as ok`;
+
     return rows.length === 1;
   }
 
@@ -167,6 +182,7 @@ export class SqlIdempotencyStore implements IdempotencyStore {
     const [row] = await this.sql<Row[]>`
       select fingerprint, state, token, status, status_text, headers, body
         from ${this.t()} where idem_key = ${key} and expires_at > ${this.now()}`;
+
     return row ? recordOf(row) : undefined;
   }
 
@@ -183,12 +199,14 @@ export class SqlIdempotencyStore implements IdempotencyStore {
              expires_at = ${this.now()} + ${Math.ceil(ttl)}
        where idem_key = ${key} and token = ${token} and state = 'pending'
          and expires_at > ${this.now()}`;
+
     return affected(r) === 1;
   }
 
   async release(key: string, token: string): Promise<boolean> {
     const r = await this.sql`
       delete from ${this.t()} where idem_key = ${key} and token = ${token} and state = 'pending'`;
+
     return affected(r) === 1;
   }
 
@@ -197,13 +215,17 @@ export class SqlIdempotencyStore implements IdempotencyStore {
       update ${this.t()} set expires_at = ${this.now()} + ${Math.ceil(lockMs)}
        where idem_key = ${key} and token = ${token} and state = 'pending'
          and expires_at > ${this.now()}`;
+
     if (affected(r) === 1) return true;
+
     if (this.dialect !== 'mysql') return false;
+
     // MySQL counts changed rows: a renewal within the same millisecond changes nothing.
     const rows = await this.sql`
       select 1 as ok from ${this.t()}
        where idem_key = ${key} and token = ${token} and state = 'pending'
          and expires_at > ${this.now()}`;
+
     return rows.length === 1;
   }
 
@@ -219,6 +241,7 @@ export class SqlIdempotencyStore implements IdempotencyStore {
 
 function recordOf(row: Row): IdempotencyRecord {
   if (row.state === 'pending') return { state: 'pending', fingerprint: row.fingerprint };
+
   return {
     state: 'done',
     fingerprint: row.fingerprint,
@@ -237,16 +260,19 @@ function recordOf(row: Row): IdempotencyRecord {
  */
 export function sqlStore(options: SqlIdempotencyStoreFactoryOptions = {}): IdempotencyStoreFactory {
   const { sql, connection, ...storeOptions } = options;
+
   return {
     kind: 'sql',
     create(resolve) {
       const client = sql ?? resolve(SqlModule.token(connection));
+
       if (!client)
         throw new Error(
           connection === undefined
             ? 'sqlStore: no Bun SQL client: pass sql, or register SqlModule'
             : `sqlStore: no SqlModule connection named "${connection}"; register it with SqlModule.forRoot({ name: '${connection}', ... })`,
         );
+
       return new SqlIdempotencyStore(client, storeOptions);
     },
   };

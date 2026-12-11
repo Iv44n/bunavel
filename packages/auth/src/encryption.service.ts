@@ -33,21 +33,27 @@ export class Encryption {
   constructor(options: EncryptionOptions) {
     if (!options || !Array.isArray(options.keys) || options.keys.length === 0)
       throw new TypeError('Encryption: keys must list at least one key');
+
     options.keys.forEach((entry, i) => {
       const key = parseKey(entry, `keys[${i}]`);
+
       if (this.keys.has(key.id))
         throw new TypeError(`Encryption: two keys have the id '${key.id}'`);
+
       this.keys.set(key.id, key);
     });
     const current =
       options.current === undefined
         ? this.keys.values().next().value
         : this.keys.get(options.current);
+
     if (!current)
       throw new TypeError(
         `Encryption: current is '${options.current}', which isn't among the keys' ids`,
       );
+
     this.current = current;
+
     // Keyed once, copied per hash (an HMAC hasher can't be reused after digest()). Its own
     // key, never derived from the encryption keys: rotating those mustn't change the hashes.
     if (options.hashKey !== undefined)
@@ -65,12 +71,14 @@ export class Encryption {
       throw new TypeError(
         'Encryption: encrypt() takes a string or a Uint8Array (encryptJson() for values)',
       );
+
     return seal(this.current, toBytes(data), aadOf(options));
   }
 
   /** The text in a token from encrypt(). Throws EncryptionError (see its `code`). */
   decrypt(token: string, options?: EncryptOptions): string {
     const bytes = this.decryptBytes(token, options);
+
     try {
       return decoder.decode(bytes);
     } catch {
@@ -85,20 +93,25 @@ export class Encryption {
   decryptBytes(token: string, options?: EncryptOptions): Uint8Array {
     const parts = parseToken(token);
     const key = this.keys.get(parts.keyId);
+
     if (!key)
       throw new EncryptionError(
         'unknown_key',
         `the token was encrypted with key '${parts.keyId}', which isn't configured`,
       );
+
     const out = open(parts, key, aadOf(options));
+
     return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
   }
 
   /** JSON.stringify(value), encrypted. */
   encryptJson(value: unknown, options?: EncryptOptions): string {
     const text = JSON.stringify(value);
+
     if (text === undefined)
       throw new TypeError('Encryption: encryptJson() got a value JSON cannot hold');
+
     return this.encrypt(text, options);
   }
 
@@ -106,25 +119,32 @@ export class Encryption {
   decryptJson<T = unknown>(token: string, options?: DecryptJsonOptions<T>): T {
     const text = this.decrypt(token, options);
     let value: unknown;
+
     try {
       value = JSON.parse(text);
     } catch {
       // No cause: the parser's message quotes the plaintext.
       throw new EncryptionError('invalid_content', 'the token decrypted, but not to JSON');
     }
+
     const schema = options?.schema;
+
     if (!schema) return value as T;
+
     const result = schema['~standard'].validate(value);
+
     if (result instanceof Promise) {
       result.catch(() => {});
       throw new TypeError('Encryption: decryptJson() needs a synchronous schema');
     }
+
     // Only where it failed: issue messages may quote the decrypted values.
     if (result.issues)
       throw new EncryptionError(
         'invalid_content',
         `the decrypted value failed its schema (${issueCount(result.issues)})`,
       );
+
     return result.value;
   }
 
@@ -139,7 +159,9 @@ export class Encryption {
    */
   reencrypt(token: string, options?: EncryptOptions): string {
     const bytes = this.decryptBytes(token, options);
+
     if (!this.needsReencrypt(token)) return token;
+
     return seal(this.current, bytes, aadOf(options));
   }
 
@@ -154,11 +176,15 @@ export class Encryption {
       throw new Error(
         "Encryption: hash() needs a hashKey (EncryptionModule.forRoot({ keys, hashKey })), e.g. deriveKey(secret, { info: 'blind-index' }); it must stay the same across key rotations",
       );
+
     if (typeof value !== 'string' && !(value instanceof Uint8Array))
       throw new TypeError('Encryption: hash() takes a string or a Uint8Array');
+
     const context = options?.context ?? '';
+
     if (typeof context !== 'string' || context.includes('\u0000'))
       throw new TypeError('Encryption: hash() context must be a string without NUL characters');
+
     // Always the context (maybe empty) and a NUL first: no (context, value) pair reads as another.
     return this.hasher.copy().update(context).update('\u0000').update(value).digest('base64url');
   }
@@ -171,8 +197,11 @@ function issueCount(issues: ReadonlyArray<StandardSchemaV1.Issue>): string {
 
 function aadOf(options: EncryptOptions | undefined): Uint8Array | undefined {
   const aad = options?.aad;
+
   if (aad === undefined) return undefined;
+
   if (typeof aad !== 'string' && !(aad instanceof Uint8Array))
     throw new TypeError('Encryption: aad must be a string or a Uint8Array');
+
   return toBytes(aad);
 }

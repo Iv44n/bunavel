@@ -76,6 +76,7 @@ class ProjectsController {
   @Get('/probe')
   async probe(ctx: Ctx<'/probe'>) {
     const perms = this.perms;
+
     return {
       active: await perms.has(ctx, { project: ['delete'] }),
       empty: await perms.has(ctx, { project: ['delete'] }, { organizationId: '' }),
@@ -92,6 +93,7 @@ class ProjectsController {
   @Delete('/:ownerId')
   async remove(ctx: Ctx<'/:ownerId'>) {
     await this.gate.authorize(ctx, 'project.remove', { id: 'p1', ownerId: ctx.params.ownerId });
+
     return 'removed';
   }
 
@@ -99,6 +101,7 @@ class ProjectsController {
   session(ctx: Ctx<'/session'>) {
     // Typed from Register.session: the organization and admin plugins' fields.
     const session = currentSession(ctx);
+
     return {
       activeOrganizationId: session?.activeOrganizationId ?? null,
       impersonatedBy: session?.impersonatedBy ?? null,
@@ -119,6 +122,7 @@ type Who = { id: string; cookie: string };
 
 async function setup() {
   const auth = await createAuth();
+
   @Module({
     imports: [BetterAuthModule.forRoot({ auth })],
     providers: [ProjectPolicy],
@@ -126,6 +130,7 @@ async function setup() {
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   app.useGlobalGuards(AuthGuard);
 
   const signUp = async (email: string): Promise<Who> => {
@@ -135,15 +140,19 @@ async function setup() {
       body: JSON.stringify({ email, password: 'password123', name: email }),
     });
     const { user } = (await res.json()) as { user: { id: string } };
+
     return { id: user.id, cookie: cookieOf(res) };
   };
+
   const ada = await signUp('ada@x.io'); // creates the org → owner, and it becomes her active org
   const bob = await signUp('bob@x.io'); // added as a plain member
   const org = (await auth.api.createOrganization({
     headers: headersOf(ada),
     body: { name: 'Acme', slug: 'acme' },
   }))!;
+
   await auth.api.addMember({ body: { organizationId: org.id, userId: bob.id, role: 'member' } });
+
   return { auth, app, ada, bob, org };
 }
 
@@ -159,6 +168,7 @@ const call = (app: Application, path: string, method: string, who?: Who) =>
 describe('Better Auth roles: static access control', () => {
   test('org permissions come from the member role in the active organization', async () => {
     const { app, ada, bob, org, auth } = await setup();
+
     expect(await call(app, '/projects', 'POST')).toBe(401);
     expect(await call(app, '/projects', 'PATCH', ada)).toBe(200); // owner
     // Bob is a member but has no active organization yet: denied, not an error.
@@ -173,21 +183,25 @@ describe('Better Auth roles: static access control', () => {
 
   test('an empty explicit organization denies instead of falling back to the active one', async () => {
     const { app, ada, org } = await setup();
+
     // Ada owns her active org, so a fallback to it would wrongly allow.
     expect(await call(app, '/projects/scoped', 'POST', ada)).toBe(403);
     expect(await call(app, `/projects/scoped?org=${org.id}`, 'POST', ada)).toBe(200);
     const res = await app.handle('/projects/probe', { headers: { cookie: ada.cookie } });
+
     expect(await res.json()).toEqual({ active: true, empty: false });
   });
 
   test('an explicit organization from the request is checked for membership', async () => {
     const { app, ada, bob, org } = await setup();
+
     expect(await call(app, `/projects/in/${org.id}`, 'POST', bob)).toBe(200);
     expect(await call(app, '/projects/in/someone-elses-org', 'POST', ada)).toBe(403);
   });
 
   test('role changes apply on the next request', async () => {
     const { app, auth, ada, bob, org } = await setup();
+
     await auth.api.setActiveOrganization({
       headers: headersOf(bob),
       body: { organizationId: org.id },
@@ -198,6 +212,7 @@ describe('Better Auth roles: static access control', () => {
       query: { organizationId: org.id },
     });
     const memberId = full!.members.find((m) => m.userId === bob.id)!.id;
+
     await auth.api.updateMemberRole({
       headers: headersOf(ada),
       body: { organizationId: org.id, memberId, role: 'admin' },
@@ -210,7 +225,9 @@ describe('Better Auth roles: error mapping', () => {
   test('a malformed permissions body surfaces as a 500, not a silent 403', async () => {
     const { app, ada } = await setup();
     const original = console.error;
+
     console.error = () => {};
+
     try {
       // { project: 'delete' } (a string, not an array) fails Better Auth's body validation.
       expect(await call(app, '/projects/malformed', 'GET', ada)).toBe(500);
@@ -223,6 +240,7 @@ describe('Better Auth roles: error mapping', () => {
 describe('Better Auth roles: dynamic access control', () => {
   test('a role created at runtime through the mounted API grants its permissions', async () => {
     const { app, auth, ada, bob, org } = await setup();
+
     await auth.api.setActiveOrganization({
       headers: headersOf(bob),
       body: { organizationId: org.id },
@@ -238,6 +256,7 @@ describe('Better Auth roles: dynamic access control', () => {
         permission: { project: ['update'] },
       }),
     });
+
     expect(created.status).toBe(200);
 
     const full = await auth.api.getFullOrganization({
@@ -245,6 +264,7 @@ describe('Better Auth roles: dynamic access control', () => {
       query: { organizationId: org.id },
     });
     const memberId = full!.members.find((m) => m.userId === bob.id)!.id;
+
     await auth.api.updateMemberRole({
       headers: headersOf(ada),
       body: { organizationId: org.id, memberId, role: 'editor' },
@@ -262,6 +282,7 @@ describe('Better Auth roles: dynamic access control', () => {
         data: { permission: { project: ['update', 'create'] } },
       }),
     });
+
     expect(updated.status).toBe(200);
     expect(await call(app, '/projects', 'POST', bob)).toBe(200);
   });
@@ -270,8 +291,10 @@ describe('Better Auth roles: dynamic access control', () => {
 describe('Better Auth roles: admin plugin', () => {
   test('app-wide permissions follow user.role, and a promotion applies at once', async () => {
     const { app, auth, ada } = await setup();
+
     expect(await call(app, '/admin/users', 'GET', ada)).toBe(403);
     const context = await auth.$context;
+
     await context.internalAdapter.updateUser(ada.id, { role: 'admin' });
     expect(await call(app, '/admin/users', 'GET', ada)).toBe(200);
   });
@@ -279,6 +302,7 @@ describe('Better Auth roles: admin plugin', () => {
   test('banned users lose their sessions', async () => {
     const { app, auth, ada, bob } = await setup();
     const context = await auth.$context;
+
     await context.internalAdapter.updateUser(ada.id, { role: 'admin' });
     await auth.api.banUser({ headers: headersOf(ada), body: { userId: bob.id } });
     expect(await call(app, '/projects', 'POST', bob)).toBe(401);
@@ -288,6 +312,7 @@ describe('Better Auth roles: admin plugin', () => {
 describe('Better Auth roles: policies and sessions', () => {
   test('a policy combines ownership with an org permission', async () => {
     const { app, auth, ada, bob, org } = await setup();
+
     await auth.api.setActiveOrganization({
       headers: headersOf(bob),
       body: { organizationId: org.id },
@@ -300,11 +325,13 @@ describe('Better Auth roles: policies and sessions', () => {
   test('currentSession exposes the active organization', async () => {
     const { app, ada, org } = await setup();
     const res = await app.handle('/projects/session', { headers: { cookie: ada.cookie } });
+
     expect(await res.json()).toEqual({ activeOrganizationId: org.id, impersonatedBy: null });
   });
 
   test('BetterAuthPermissions refuses a plain object it cannot tie to a request', async () => {
     const { app } = await setup();
+
     await expect(
       app.get(BetterAuthPermissions).has({ id: 'x', email: 'x' }, { project: ['create'] }),
     ).rejects.toThrow(/pass the request ctx/);
@@ -313,6 +340,7 @@ describe('Better Auth roles: policies and sessions', () => {
   test('forRootAsync resolves the instance from DI and exposes BETTER_AUTH', async () => {
     const auth = await createAuth();
     const AUTH = new InjectionToken<TestAuth>('AUTH');
+
     @Injectable()
     class Holder {
       readonly auth = inject(BETTER_AUTH);
@@ -331,6 +359,7 @@ describe('Better Auth roles: policies and sessions', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     expect(app.get(Holder).auth).toBe(auth);
     expect((await app.handle('/api/auth/ok')).status).toBe(200);
   });

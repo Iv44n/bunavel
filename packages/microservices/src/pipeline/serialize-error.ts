@@ -15,18 +15,25 @@ const unknown = () => ({ status: 'error', message: UNKNOWN_EXCEPTION_MESSAGE });
 export function serializeError(error: unknown, onUnknown: (error: unknown) => void): unknown {
   if (error instanceof RpcException) {
     const err = error.getError();
+
     // An Error inside would be sent with its enumerable fields (request configs, secrets).
     if (err instanceof Error) {
       onUnknown(err);
+
       return unknown();
     }
+
     return typeof err === 'object' && err !== null ? err : { status: 'error', message: err };
   }
+
   if (error instanceof HttpException) {
     const body = typeof error.body === 'string' ? { message: error.body } : error.body;
+
     // The body first: it can't replace `status` or `statusCode`.
     return { ...body, status: 'error', statusCode: error.status };
   }
+
   onUnknown(error);
+
   return unknown();
 }

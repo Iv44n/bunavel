@@ -36,8 +36,10 @@ for (const { name, url } of BROKERS)
       test('a broker gone silent is noticed by keep-alive, and the client reconnects', async () => {
         const p = await proxyTo(url);
         const c = await connected(p.url('mqtt'), { protocolVersion, keepalive: 1 });
+
         p.hold();
         const started = Date.now();
+
         await until(() => c.errors.some((e) => e.message === 'Keepalive timeout'), 4000);
         // A PINGREQ after a quiet second, then a second for its PINGRESP.
         expect(Date.now() - started).toBeLessThan(3500);
@@ -50,9 +52,11 @@ for (const { name, url } of BROKERS)
       test('after a reconnect: subscriptions made again, queued messages sent in order', async () => {
         const ns = namespace();
         const watcher = await connected(url, { protocolVersion });
+
         await subscribe(watcher.client, `${ns}/out`, { qos: 1 });
         const p = await proxyTo(url);
         const c = await connected(p.url('mqtt'), { protocolVersion });
+
         await subscribe(c.client, `${ns}/in`, { qos: 1 });
         p.stop();
         await until(() => !c.client.connected);
@@ -61,6 +65,7 @@ for (const { name, url } of BROKERS)
           publish(c.client, `${ns}/out`, 'q2', { qos: 1 }),
           publish(c.client, `${ns}/out`, 'q3', { qos: 2 }),
         ];
+
         await Bun.sleep(150);
         expect(watcher.messages).toEqual([]);
         p.start();
@@ -76,9 +81,11 @@ for (const { name, url } of BROKERS)
 
       test('a refused subscription reports its reason code; a malformed filter is refused before it goes', async () => {
         const c = await connected(url, { protocolVersion });
+
         if (name.startsWith('emqx')) {
           // EMQX's default authorization denies `#` to clients not on localhost.
           const error = await errorOf(subscribe(c.client, '#'));
+
           expect(error?.code).toBe(v === 5 ? 0x87 : 0x80);
           expect(error?.message).toBe(
             v === 5 ? 'Subscribe error: Not authorized' : 'Subscribe error: Unspecified error',
@@ -86,8 +93,10 @@ for (const { name, url } of BROKERS)
           // The connection stays up.
           await publish(c.client, `${namespace()}/still`, 'up', { qos: 1 });
         }
+
         // Checked as mqtt.js checks it: the broker would drop the connection over it.
         const error = await errorOf(subscribe(c.client, 'a/#/b'));
+
         expect(error?.message).toBe('Invalid topic a/#/b');
         await publish(c.client, `${namespace()}/still`, 'up', { qos: 1 });
         expect(c.events).not.toContain('close');
@@ -95,7 +104,9 @@ for (const { name, url } of BROKERS)
 
       test('a refused connection reports its reason code and is not retried by default', async () => {
         const c = open(url, { protocolVersion, clientId: '', clean: false });
+
         await until(() => c.events.includes('close') || c.events.includes('connect'));
+
         if (v === 4 || name.startsWith('emqx')) {
           expect(c.errors[0]?.code).toBe(v === 5 ? 0x85 : 2);
           expect(c.errors[0]?.message).toMatch(
@@ -114,11 +125,15 @@ for (const { name, url } of BROKERS)
       test('a message over the broker’s maximum packet size fails without costing the connection', async () => {
         const c = await connected(url, { protocolVersion });
         const limit = c.client.connackPacket?.properties?.maximumPacketSize as number | undefined;
+
         if (v === 5) expect(limit).toEqual(expect.any(Number));
+
         if (limit === undefined) return;
+
         const error = await errorOf(
           publish(c.client, `${namespace()}/big`, Buffer.alloc(limit), { qos: 1 }),
         );
+
         expect(error?.message).toContain("over the broker's maximum packet size");
         await publish(c.client, `${namespace()}/small`, 'fits', { qos: 1 });
         expect(c.client.connected).toBe(true);
@@ -127,10 +142,13 @@ for (const { name, url } of BROKERS)
       test('a message over the client’s maximum packet size is never read whole', async () => {
         const ns = namespace();
         const c = await connected(url, { protocolVersion, maxPacketSize: 1024 });
+
         await subscribe(c.client, `${ns}/+`, { qos: 1 });
         const pub = await connected(url, { protocolVersion });
+
         await publish(pub.client, `${ns}/big`, Buffer.alloc(4000, 1), { qos: 1 });
         await publish(pub.client, `${ns}/small`, 'fits', { qos: 1 });
+
         if (v === 5) {
           // Told the limit in CONNECT, the broker drops the big one for this client.
           await until(() => c.messages.length === 1);

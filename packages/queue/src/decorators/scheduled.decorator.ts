@@ -18,6 +18,7 @@ type ScheduledMethod<This> = ScheduledMethodShape<This>['method'];
  */
 export function Scheduled(schedule: ScheduleSpec, options: ScheduledOptions = {}) {
   const spec = normalizeSchedule(schedule);
+
   return <This>(_value: ScheduledMethod<This>, ctx: ClassMethodDecoratorContext<This>) => {
     addDef<ScheduledDef>('@Scheduled', ctx, SCHEDULED, {
       key: ctx.name,

@@ -27,11 +27,15 @@ const DAY = 24 * 60 * 60 * 1000;
 export function tokenConfig(o: CsrfTokenOptions, secret: string | undefined): TokenConfig {
   const secure = o.secure ?? process.env.NODE_ENV === 'production';
   const expiresIn = o.expiresIn ?? DAY;
+
   if (!Number.isInteger(expiresIn) || expiresIn <= 0)
     throw new Error('csrf(): token.expiresIn must be a positive number of milliseconds');
+
   const cookie = o.cookie ?? (secure ? '__Host-csrf' : 'csrf');
+
   if (cookie.startsWith('__Host-') && !secure)
     throw new Error(`csrf(): a '__Host-' cookie (${cookie}) needs secure: true`);
+
   return {
     secret,
     cookie,
@@ -73,21 +77,28 @@ const verify = (c: TokenConfig, token: string, ctx: RequestContext): boolean => 
  */
 export function csrfToken(ctx: RequestContext): string {
   const c = configs.get(ctx);
+
   if (c === undefined)
     throw new Error(
       'csrfToken(): CSRF tokens are not on for this route (app.useCsrf({ token: true }))',
     );
+
   // The token is a secret in a response that may echo attacker input: compressing them together
   // would leak it through the size (BREACH), so this response goes out uncompressed.
   skipCompression(ctx);
   const made = issued.get(ctx);
+
   if (made !== undefined) return made;
+
   const current = ctx.cookies.get(c.cookie);
+
   if (current !== null && verify(c, current, ctx)) return current;
+
   const token = Bun.CSRF.generate(c.secret, {
     expiresIn: c.expiresIn,
     sessionId: c.sessionId?.(ctx),
   });
+
   issued.set(ctx, token);
   ctx.cookies.set(c.cookie, token, {
     path: '/',
@@ -96,6 +107,7 @@ export function csrfToken(ctx: RequestContext): string {
     httpOnly: c.httpOnly,
     maxAge: Math.floor(c.expiresIn / 1000),
   });
+
   return token;
 }
 
@@ -103,6 +115,7 @@ export function csrfToken(ctx: RequestContext): string {
 export function csrfField(ctx: RequestContext): string {
   const c = configs.get(ctx);
   const token = csrfToken(ctx);
+
   return `<input type="hidden" name="${c!.field}" value="${token}">`;
 }
 
@@ -113,16 +126,23 @@ export function csrfField(ctx: RequestContext): string {
 export async function checkToken(c: TokenConfig, ctx: RequestContext): Promise<void> {
   const cookie = ctx.cookies.get(c.cookie);
   let sent = ctx.req.headers.get(c.header);
+
   if (sent === null) {
     const type = ctx.req.headers.get('content-type') ?? '';
+
     if (type.includes('form')) {
       const value = (await ctx.formData()).get(c.field);
+
       sent = typeof value === 'string' ? value : null;
     }
   }
+
   if (sent === null || sent === '' || cookie === null) throw new CsrfException('token-missing');
+
   const a = Buffer.from(sent);
   const b = Buffer.from(cookie);
+
   if (a.length !== b.length || !timingSafeEqual(a, b)) throw new CsrfException('token-mismatch');
+
   if (!verify(c, sent, ctx)) throw new CsrfException('token-invalid');
 }

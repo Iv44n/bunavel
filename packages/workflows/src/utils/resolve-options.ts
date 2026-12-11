@@ -9,28 +9,37 @@ import { toCount, toMs } from './to-ms';
 export function resolveOptions(options: WorkflowsModuleOptions): ResolvedWorkflowsOptions {
   if (typeof options !== 'object' || options === null)
     throw new TypeError('WorkflowsModule: options must be an object');
+
   const store = options.store ?? 'memory';
+
   if (store !== 'memory' && (typeof store !== 'object' || store === null))
     throw new TypeError(
       "WorkflowsModule: store must be 'memory' or SQL store options ({ sql?, connection?, ... })",
     );
+
   if (store === 'memory' && process.env.NODE_ENV === 'production' && !options.allowInMemoryStorage)
     throw new Error(
       "WorkflowsModule: no store in production: state would be lost on restart. Set store (e.g. { connection: 'main' }), or allowInMemoryStorage: true",
     );
+
   const w = options.worker === false ? undefined : (options.worker ?? {});
   const leaseDuration = toMs(w?.leaseDuration ?? '30s', 'WorkflowsModule worker.leaseDuration');
   const pollInterval = toMs(w?.pollInterval ?? '1s', 'WorkflowsModule worker.pollInterval');
+
   if (leaseDuration > MAX_TIMER_MS || pollInterval > MAX_TIMER_MS)
     throw new RangeError(
       'WorkflowsModule: worker.leaseDuration and pollInterval must be at most 2^31-1 ms',
     );
+
   const clock = options.clock ?? systemClock;
+
   if (typeof clock?.now !== 'function')
     throw new TypeError('WorkflowsModule: clock must have now()');
+
   for (const key of ['onEvent'] as const)
     if (options[key] !== undefined && typeof options[key] !== 'function')
       throw new TypeError(`WorkflowsModule: ${key} must be a function`);
+
   return Object.freeze({
     store,
     worker: Object.freeze({

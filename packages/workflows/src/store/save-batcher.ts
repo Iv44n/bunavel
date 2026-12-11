@@ -38,11 +38,15 @@ export class SaveBatcher extends Batcher<PendingSave> {
 
   protected async flush(batch: PendingSave[]): Promise<void> {
     if (batch.length === 1) return batch[0]!.resolve(await this.alone(batch[0]!));
+
     const saved = await this.store.transaction(async (tx) => {
       const out: boolean[] = [];
+
       for (const p of batch) out.push(changed(await p.update(tx)) > 0);
+
       return out;
     });
+
     batch.forEach((p, i) => p.resolve(saved[i]!));
   }
 

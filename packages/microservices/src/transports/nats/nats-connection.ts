@@ -88,6 +88,7 @@ export async function openNats(options: NatsTransportOptions): Promise<NatsConne
     confirm: _confirm,
     ...connectOptions
   } = options;
+
   return nats.connect({
     ...connectOptions,
     servers: options.servers ?? process.env.NATS_URL ?? NATS_DEFAULT_URL,
@@ -104,15 +105,20 @@ export function toNatsHeaders(
   defaults?: Record<string, string>,
 ): NatsHeaders | undefined {
   const hasDefaults = defaults !== undefined && Object.keys(defaults).length > 0;
+
   if (!hasDefaults && (typeof extra !== 'object' || extra === null)) return undefined;
+
   const out = nats.headers();
+
   if (isNatsHeaders(extra)) {
     for (const key of extra.keys()) for (const value of extra.values(key)) out.append(key, value);
   } else if (typeof extra === 'object' && extra !== null) {
     for (const [key, value] of Object.entries(extra)) out.set(key, String(value));
   }
+
   if (hasDefaults)
     for (const [key, value] of Object.entries(defaults)) if (!out.has(key)) out.set(key, value);
+
   return out;
 }
 

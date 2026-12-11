@@ -14,32 +14,46 @@ export async function pinPositions(
   started: ReadonlyMap<string, bigint> | undefined,
 ): Promise<void> {
   const assigned = (consumer.assignments ?? []).filter((a) => a.partitions.length > 0);
+
   if (assigned.length === 0) return;
+
   const wanted: GroupAssignment[] = [];
   const at = new Map<string, bigint>();
+
   for (const { topic, partitions } of assigned) {
     const known: number[] = [];
+
     for (const partition of partitions) {
       const position =
         taken.get(PartitionQueues.key(topic, partition)) ?? started?.get(`${topic}:${partition}`);
+
       if (position === undefined || position < 0n) continue;
+
       at.set(PartitionQueues.key(topic, partition), position);
       known.push(partition);
     }
+
     if (known.length > 0) wanted.push({ topic, partitions: known });
   }
+
   if (wanted.length === 0) return;
+
   const committed = await consumer.listCommittedOffsets({ topics: wanted });
   const offsets: Array<{ topic: string; partition: number; offset: bigint; leaderEpoch: number }> =
     [];
+
   for (const { topic, partitions } of wanted) {
     const commits = committed.get(topic) ?? [];
+
     for (const partition of partitions) {
       if ((commits[partition] ?? -1n) >= 0n) continue;
+
       const offset = at.get(PartitionQueues.key(topic, partition))!;
+
       offsets.push({ topic, partition, offset, leaderEpoch: -1 });
     }
   }
+
   if (offsets.length > 0) await consumer.commit({ offsets });
 }
 
@@ -50,11 +64,15 @@ export async function pinPositions(
  */
 export function trackStarts(stream: MessagesStream): Map<string, bigint> {
   const starts = new Map<string, bigint>(stream.offsetsCommitted ?? []);
+
   stream.on('offsets', () => {
     const now = stream.offsetsCommitted ?? new Map<string, bigint>();
+
     for (const key of starts.keys()) if (!now.has(key)) starts.delete(key);
+
     for (const [key, offset] of now) if (!starts.has(key)) starts.set(key, offset);
   });
+
   return starts;
 }
 
@@ -64,9 +82,12 @@ export function earliest(
   b: ReadonlyMap<string, bigint>,
 ): Map<string, bigint> {
   const out = new Map(a);
+
   for (const [key, position] of b) {
     const other = out.get(key);
+
     if (other === undefined || position < other) out.set(key, position);
   }
+
   return out;
 }

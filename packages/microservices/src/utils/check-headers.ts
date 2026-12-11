@@ -8,12 +8,15 @@ export function checkHeaders(
   method: 'send' | 'emit',
 ): Record<string, string> | undefined {
   if (headers === undefined) return undefined;
+
   if (typeof headers !== 'object' || headers === null)
     throw new TypeError(`${method}(): headers must be an object of strings`);
+
   for (const [key, value] of Object.entries(headers))
     if (typeof value !== 'string')
       throw new TypeError(
         `${method}(): header "${key}" must be a string, got ${value === null ? 'null' : typeof value} (convert it with String())`,
       );
+
   return headers;
 }

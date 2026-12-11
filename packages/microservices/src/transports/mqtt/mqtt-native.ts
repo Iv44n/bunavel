@@ -84,6 +84,7 @@ export function nativeProperties(
   extra: { responseTopic?: string; correlationData?: Buffer } = {},
 ): MqttPublishOptions {
   const properties = options.properties ?? {};
+
   return {
     ...options,
     properties: {
@@ -98,7 +99,9 @@ export function nativeProperties(
 /** The native marker of a decoded message's envelope (`bv`: a reply topic, or 1), if any. */
 function markOf(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return undefined;
+
   const mark = (value as Record<string, unknown>)[MARK];
+
   return mark === 1 || typeof mark === 'string' ? mark : undefined;
 }
 
@@ -140,8 +143,10 @@ export interface ReadMessage {
 export function readMqtt(wire: ResolvedWire, payload: Buffer, packet?: MqttPacket): ReadMessage {
   const props = packet?.properties;
   const correlationData = props?.correlationData as Buffer | undefined;
+
   if (wire.wire === 'nest')
     return { value: decodeOrText(jsonCodec, payload), reading: { kind: 'nest', codec: jsonCodec } };
+
   const version = props?.userProperties?.[WIRE_HEADER];
   const marked = readMarker(
     Array.isArray(version) ? version[0] : version,
@@ -149,9 +154,12 @@ export function readMqtt(wire: ResolvedWire, payload: Buffer, packet?: MqttPacke
     wire.codec,
     'MQTT',
   );
+
   if (marked.kind === 'refused')
     return { value: undefined, reading: marked, replyTo: props?.responseTopic, correlationData };
+
   let value: unknown;
+
   try {
     value = decodeStrict(wire.codec, payload);
   } catch {
@@ -160,13 +168,16 @@ export function readMqtt(wire: ResolvedWire, payload: Buffer, packet?: MqttPacke
     } catch {
       // Another system's plain text, read as the 'nest' wire reads it (JSON's fallback).
       const text = wire.codec === jsonCodec ? utf8Text(payload) : undefined;
+
       if (text !== undefined) return { value: text, reading: { kind: 'nest', codec: jsonCodec } };
+
       // Neither: likely another codec's message (over MQTT 3.1.1 its content type doesn't
       // arrive), not run with garbled data.
       const accepted =
         wire.codec === jsonCodec
           ? `${jsonCodec.contentType} nor UTF-8 text`
           : `${wire.codec.contentType} (this side's codec "${wire.codec.name}") nor ${jsonCodec.contentType}`;
+
       return {
         value: undefined,
         reading: {
@@ -177,12 +188,16 @@ export function readMqtt(wire: ResolvedWire, payload: Buffer, packet?: MqttPacke
         correlationData,
       };
     }
+
     const mark = markOf(value);
+
     if (mark === undefined) return { value, reading: { kind: 'nest', codec: jsonCodec } };
+
     // A native JSON message (unmarked by properties) to a side with another codec.
     const envelope = value as Record<string, unknown>;
     const id = envelope.id;
     const reason = `MQTT: a message encoded as "${jsonCodec.contentType}"; this side's codec "${wire.codec.name}" reads "${wire.codec.contentType}"`;
+
     return {
       value: undefined,
       reading: { kind: 'refused', reason },
@@ -190,12 +205,17 @@ export function readMqtt(wire: ResolvedWire, payload: Buffer, packet?: MqttPacke
       correlationData: correlationData ?? (typeof id === 'string' ? Buffer.from(id) : undefined),
     };
   }
+
   const mark = markOf(value);
+
   if (mark === undefined) return { value, reading: { kind: 'nest', codec: jsonCodec } };
+
   // Taken off in place: the value was just decoded, nothing else holds it.
   const envelope = value as Record<string, unknown>;
   const replyTo = replyOf(mark);
+
   delete envelope[MARK];
+
   return {
     value,
     reading: { kind: 'native', codec: wire.codec },
@@ -219,10 +239,13 @@ export function encodeNative(
   const property = replyInProperty(v5, codec);
   const envelope = nativeEnvelope(packet, replyTo);
   const encoded = encodeRecord(envelope, 'data', userProperties, codec);
+
   if (!property) return encoded;
+
   const extra = replyTo
     ? { responseTopic: replyTo, correlationData: Buffer.from('id' in packet ? packet.id : '') }
     : {};
+
   return { body: encoded.body, options: nativeProperties(encoded.options, codec, extra) };
 }
 
@@ -240,13 +263,16 @@ export function encodeReply(
 ): { body: string | Buffer; options: MqttPublishOptions } {
   const native = reading.kind === 'native';
   let encoded: ReturnType<typeof encodeRecord>;
+
   try {
     encoded = encodeRecord(out as Record<string, unknown>, 'response', undefined, reading.codec);
   } catch (error) {
     throw new ReplySerializationError(error);
   }
+
   // JSON goes without MQTT 5 properties (see above).
   if (native && v5 && reading.codec !== jsonCodec)
     encoded.options = nativeProperties(encoded.options, reading.codec, { correlationData });
+
   return encoded;
 }

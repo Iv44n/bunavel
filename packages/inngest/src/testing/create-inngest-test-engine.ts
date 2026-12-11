@@ -27,8 +27,10 @@ export function createInngestTestEngine(
   options: InngestTestOptions = {},
 ): InngestTestEngine {
   const registry = app.get(InngestRegistry);
+
   registry.collect();
   const fn = registry.get(id);
+
   if (!fn)
     throw new Error(
       `No Inngest function "${id}" (registered: ${
@@ -38,9 +40,12 @@ export function createInngestTestEngine(
           .join(', ') || 'none'
       })`,
     );
+
   const { events, steps = {}, attempt } = options;
+
   if (attempt !== undefined && (!Number.isInteger(attempt) || attempt < 0))
     throw new TypeError(`attempt must be an integer >= 0, got ${String(attempt)}`);
+
   const recorder: Recorder = { byCtx: new WeakMap(), last: [] };
   const engine = new InngestTestEngine({
     function: fn,
@@ -62,45 +67,61 @@ export function createInngestTestEngine(
       const calls: InngestStepCall[] = [];
       const indexed = stepIndexer();
       const tools = raw.step as unknown as StepTools;
+
       const wrap =
         (tool: string, original: (...args: unknown[]) => unknown, self: unknown) =>
         (...args: unknown[]) => {
           // step.fetch(url, init) is a step named after the URL's host.
           const base = tool === 'fetch' ? fetchStepId(args[0]) : stepId(args[0]);
+
           if (base === undefined) return original.apply(self, args);
+
           const sid = indexed(base);
+
           calls.push({ tool, id: sid, args: tool === 'fetch' ? args : args.slice(1) });
           const result =
             standIn(tool, sid, tool === 'fetch' ? [base, ...args] : args, tools) ??
             original.apply(self, args);
+
           // A mock that threw comes back as a value: rethrow it, whatever the step's id.
           return Promise.resolve(result).then((v) => unwrap(sid, v));
         };
+
       const step: Record<string, unknown> = { ...tools };
+
       for (const [tool, value] of Object.entries(tools)) {
         // `~inbox*` and the like are the SDK's internals, not step tools.
         if (typeof value === 'function' && !tool.startsWith('~'))
           step[tool] = wrap(tool, value as (...args: unknown[]) => unknown, tools);
       }
+
       const ai = tools.ai as Record<string, unknown> | undefined;
+
       if (ai && typeof ai === 'object') {
         const wrapped: Record<string, unknown> = { ...ai };
+
         for (const name of ['infer', 'wrap']) {
           if (typeof ai[name] === 'function')
             wrapped[name] = wrap(`ai.${name}`, ai[name] as (...args: unknown[]) => unknown, ai);
         }
+
         step.ai = wrapped;
       }
+
       const ctx = mockCtx({
         ...raw,
         ...(attempt === undefined ? {} : { attempt }),
         step: step as unknown as Context.Any['step'],
       });
+
       recorder.byCtx.set(ctx, calls);
       recorder.last = calls;
+
       return ctx;
     },
   });
+
   recorders.set(engine, recorder);
+
   return engine;
 }

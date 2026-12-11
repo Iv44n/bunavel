@@ -18,23 +18,29 @@ import { quiet } from './fixtures/webhooks-app';
 
 const apps: Application[] = [];
 const clients: SQL[] = [];
+
 afterEach(async () => {
   while (apps.length)
     await apps
       .pop()!
       .close()
       .catch(() => {});
+
   while (clients.length) await clients.pop()!.close();
 });
+
 const memory = () => {
   const sql = new SQL(':memory:');
+
   clients.push(sql);
+
   return sql;
 };
 
 test('forRootAsync, with events on @bunavel/events, listeners and diagnostics_channel', async () => {
   const fake = new FakeWebhookReceiver();
   const sql = memory();
+
   @Module({
     imports: [
       EventsModule.forRoot(),
@@ -51,21 +57,27 @@ test('forRootAsync, with events on @bunavel/events, listeners and diagnostics_ch
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
 
   const fromEmitter: unknown[] = [];
+
   app.get(EventEmitter).on('webhooks.delivered', (e: unknown) => void fromEmitter.push(e));
   const fromListener: WebhookEvent[] = [];
+
   app.get(WebhooksEvents).on((e) => fromListener.push(e));
   const fromChannel: unknown[] = [];
   const onChannel = (m: unknown) => void fromChannel.push(m);
+
   subscribe('bunavel:webhooks:delivered', onChannel);
+
   try {
     await app
       .get(WebhookEndpoints)
       .create({ tenant: 't' }, { url: 'https://h.example.com/', eventTypes: ['a'] });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       app.get(Webhooks).dispatch(tx, { type: 'a', tenant: 't', data: 1 }),
     );
@@ -74,6 +86,7 @@ test('forRootAsync, with events on @bunavel/events, listeners and diagnostics_ch
   } finally {
     unsubscribe('bunavel:webhooks:delivered', onChannel);
   }
+
   expect(fake.sent).toHaveLength(1);
   expect(fromListener.map((e) => e.type)).toEqual(['delivered']);
   expect(fromEmitter).toHaveLength(1);
@@ -82,6 +95,7 @@ test('forRootAsync, with events on @bunavel/events, listeners and diagnostics_ch
 
 test('forRootAsync: outbox.topic and outgoing must be given beside the factory', async () => {
   const sql = memory();
+
   @Module({
     imports: [
       OutboxModule.forRoot({ sql, logger: quiet, relay: { enabled: false } }),
@@ -112,6 +126,7 @@ test('a receive-only service needs no outbox when it does not deduplicate', asyn
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
 
@@ -131,6 +146,7 @@ test('a receive-only service needs no outbox when it does not deduplicate', asyn
 test('the worker loop starts at bootstrap and stops on close', async () => {
   const fake = new FakeWebhookReceiver();
   const sql = memory();
+
   @Module({
     imports: [
       OutboxModule.forRoot({ sql, logger: quiet, relay: { pollInterval: '20ms' } }),
@@ -139,8 +155,10 @@ test('the worker loop starts at bootstrap and stops on close', async () => {
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   await app.init();
   const worker = app.get(WebhookWorker);
+
   expect(worker.running).toBe(true);
   await app
     .get(WebhookEndpoints)
@@ -149,7 +167,9 @@ test('the worker loop starts at bootstrap and stops on close', async () => {
     .get(Outbox)
     .transaction((tx) => app.get(Webhooks).dispatch(tx, { type: 'x', tenant: 't', data: {} }));
   const end = Date.now() + 3000;
+
   while (fake.sent.length === 0 && Date.now() < end) await Bun.sleep(10);
+
   expect(fake.sent).toHaveLength(1);
   await app.close();
   expect(worker.running).toBe(false);

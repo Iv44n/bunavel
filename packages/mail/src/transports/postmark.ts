@@ -40,6 +40,7 @@ interface PostmarkResponse {
 export function postmark(options: PostmarkOptions): MailTransport {
   if (typeof options?.serverToken !== 'string' || options.serverToken === '')
     throw new Error('postmark(): serverToken is required');
+
   const name = options.name ?? 'postmark';
   const baseUrl = (options.baseUrl ?? 'https://api.postmarkapp.com').replace(/\/+$/, '');
   const doFetch = options.fetch ?? fetch;
@@ -51,13 +52,21 @@ export function postmark(options: PostmarkOptions): MailTransport {
       To: list(m.to),
       Subject: m.subject,
     };
+
     if (m.cc.length) body.Cc = list(m.cc);
+
     if (m.bcc.length) body.Bcc = list(m.bcc);
+
     if (m.replyTo.length) body.ReplyTo = list(m.replyTo);
+
     if (m.html !== undefined) body.HtmlBody = m.html;
+
     if (m.text !== undefined) body.TextBody = m.text;
+
     const headers = Object.entries(m.headers);
+
     if (headers.length) body.Headers = headers.map(([Name, Value]) => ({ Name, Value }));
+
     if (m.attachments.length)
       body.Attachments = m.attachments.map((a) => ({
         Name: a.filename,
@@ -67,8 +76,11 @@ export function postmark(options: PostmarkOptions): MailTransport {
           ? {}
           : { ContentID: a.contentId.startsWith('cid:') ? a.contentId : `cid:${a.contentId}` }),
       }));
+
     if (Object.keys(m.tags).length) body.Metadata = m.tags;
+
     if (options.messageStream) body.MessageStream = options.messageStream;
+
     return { ...body, ...providerOptions(m, name) };
   };
 
@@ -76,6 +88,7 @@ export function postmark(options: PostmarkOptions): MailTransport {
   const refusal = (r: PostmarkResponse | undefined, res: Response): MailTransportError => {
     const code = r?.ErrorCode === undefined ? undefined : String(r.ErrorCode);
     const providerMessage = typeof r?.Message === 'string' ? r.Message : undefined;
+
     return new MailTransportError(
       name,
       `ErrorCode ${code}${providerMessage ? `: ${providerMessage}` : ''}`,
@@ -96,6 +109,7 @@ export function postmark(options: PostmarkOptions): MailTransport {
       signal,
     });
     const data = await readBody(res);
+
     if (!res.ok) {
       // { ErrorCode, Message }; the code is also in X-PM-ApiErrorCode.
       const err = (data ?? {}) as PostmarkResponse;
@@ -103,11 +117,13 @@ export function postmark(options: PostmarkOptions): MailTransport {
         err.ErrorCode !== undefined
           ? String(err.ErrorCode)
           : (res.headers.get('x-pm-apierrorcode') ?? undefined);
+
       throw httpError(name, res, data, {
         code,
         providerMessage: typeof err.Message === 'string' ? err.Message : undefined,
       });
     }
+
     return { res, data };
   };
 
@@ -118,26 +134,34 @@ export function postmark(options: PostmarkOptions): MailTransport {
     batchLimit: 500,
     validate(m) {
       const issues: string[] = [];
+
       if (m.to.length + m.cc.length + m.bcc.length > MAX_RECIPIENTS)
         issues.push(`${name}: at most ${MAX_RECIPIENTS} recipients (to, cc and bcc together)`);
+
       const size = m.attachments.reduce((n, a) => n + Math.ceil(a.content.byteLength / 3) * 4, 0);
+
       if (size > MAX_BYTES) issues.push(`${name}: a message is limited to 10 MB`);
+
       return issues;
     },
     async send(message, ctx): Promise<TransportResult> {
       const { res, data } = await post('/email', payload(message), ctx.signal);
       const r = data as PostmarkResponse | undefined;
+
       if (r?.ErrorCode !== undefined && r.ErrorCode !== 0) throw refusal(r, res);
+
       return { id: typeof r?.MessageID === 'string' ? r.MessageID : undefined, response: data };
     },
     async sendBatch(messages, ctx) {
       const { res, data } = await post('/email/batch', messages.map(payload), ctx.signal);
+
       if (!Array.isArray(data) || data.length !== messages.length)
         throw new MailTransportError(name, 'unexpected /email/batch response', {
           status: res.status,
           delivery: 'unknown',
           response: data,
         });
+
       return (data as PostmarkResponse[]).map((r) =>
         r.ErrorCode !== undefined && r.ErrorCode !== 0
           ? refusal(r, res)

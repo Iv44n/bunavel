@@ -23,11 +23,16 @@ export function readInbox(
         `Empty response. There are no subscribers listening to that message ("${pattern}")`,
       ),
     };
+
   const read = readReply(wire, msg);
+
   if ('error' in read) return read;
+
   const value = read.value;
   const packet = toReply(value);
+
   // A server sends the request's id back; a reply carrying another one isn't ours.
   if (packet.id !== undefined && packet.id !== id) return undefined;
+
   return { packet };
 }

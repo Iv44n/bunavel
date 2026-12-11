@@ -36,8 +36,10 @@ class Svc {
 class SvcModule {}
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
+
   events.length = 0;
 });
 
@@ -46,7 +48,9 @@ const natsClient = (options: NatsTransportOptions = {}): ClientProxy => {
     transport: Transport.NATS,
     options: { servers: NATS_URL, ...options },
   });
+
   opened.push(client);
+
   return client;
 };
 
@@ -56,11 +60,14 @@ describe.skipIf(!NATS_URL)('NATS events, unconfirmed by default', () => {
       transport: Transport.NATS,
       options: { servers: NATS_URL },
     });
+
     app.logger = captureLogs().logger;
     opened.push(app);
     await app.listen();
     const client = natsClient();
+
     for (let i = 0; i < 100; i++) await client.emit(`${ns}.event`, i);
+
     await until(() => events.length === 100);
     expect(events).toEqual(Array.from({ length: 100 }, (_, i) => i));
     expect(await client.send(`${ns}.sum`, [1, 2])).toBe(3);
@@ -71,17 +78,21 @@ describe.skipIf(!NATS_URL)('NATS events, unconfirmed by default', () => {
     // No `confirm`: the default.
     const unconfirmed = natsClient({ servers: proxy.url('nats') });
     const confirmed = natsClient({ servers: proxy.url('nats'), confirm: true });
+
     await unconfirmed.connect();
     await confirmed.connect();
     proxy.hold();
     // No PONG gets through: no flush can finish.
     await unconfirmed.emit(`${ns}.nobody`, 1);
     const waiting = confirmed.emit(`${ns}.nobody`, 2);
+
     expect(await settledWithin(waiting, 300)).toBe(false);
     // Past about 1 MiB since the last flush, events wait for one.
     const flood = Array.from({ length: 2048 }, () => unconfirmed.emit(`${ns}.nobody`, KIB));
     let settled = 0;
+
     for (const p of flood) void p.then(() => settled++);
+
     await Bun.sleep(100);
     expect(settled).toBeGreaterThan(500);
     expect(settled).toBeLessThan(flood.length);
@@ -92,10 +103,12 @@ describe.skipIf(!NATS_URL)('NATS events, unconfirmed by default', () => {
   test('emit on a connection closed for good rejects at once', async () => {
     const proxy = await proxyTo(NATS_URL!, opened);
     const client = natsClient({ servers: proxy.url('nats'), maxReconnectAttempts: 0 });
+
     await client.connect();
     proxy.stop();
     await until(() => !client.connected);
     const started = Date.now();
+
     await expect(client.emit(`${ns}.event`, 1)).rejects.toBeInstanceOf(RpcConnectionError);
     // Not held for `holdTimeout`: nothing will reconnect.
     expect(Date.now() - started).toBeLessThan(5000);
@@ -105,17 +118,21 @@ describe.skipIf(!NATS_URL)('NATS events, unconfirmed by default', () => {
     test(`emits waiting on a flush settle when the client closes (confirm: ${confirm})`, async () => {
       const proxy = await proxyTo(NATS_URL!, opened);
       const client = natsClient({ servers: proxy.url('nats'), confirm });
+
       await client.connect();
       // No PONG gets through: the flush they wait for is never answered.
       proxy.hold();
       const emits = Array.from({ length: 1100 }, () => client.emit(`${ns}.nobody`, KIB));
+
       await Bun.sleep(50);
       await client.close();
       const outcomes = await Promise.race([
         Promise.allSettled(emits),
         Bun.sleep(2000).then(() => 'hung' as const),
       ]);
+
       expect(outcomes).not.toBe('hung');
+
       for (const outcome of outcomes as PromiseSettledResult<void>[])
         if (outcome.status === 'rejected')
           expect(outcome.reason).toBeInstanceOf(RpcConnectionError);
@@ -123,10 +140,12 @@ describe.skipIf(!NATS_URL)('NATS events, unconfirmed by default', () => {
 
   test('an emit started just before close() fails at once', async () => {
     const client = natsClient({ holdTimeout: 30_000 });
+
     await client.connect();
     const emit = client.emit(`${ns}.event`, 1);
     const closed = client.close();
     const started = Date.now();
+
     await expect(emit).rejects.toThrow('Client closed');
     expect(Date.now() - started).toBeLessThan(1000);
     await closed;
@@ -134,10 +153,12 @@ describe.skipIf(!NATS_URL)('NATS events, unconfirmed by default', () => {
 
   test(`a flood of ${FLOOD} events keeps memory bounded`, async () => {
     const client = natsClient();
+
     await client.connect();
     const growth = await rssGrowth(async () => {
       for (let i = 0; i < FLOOD; i++) await client.emit(`${ns}.nobody`, KIB);
     });
+
     // Without the pacing flushes, nats.js buffers it all: over 600 MiB. The bound leaves room for
     // what the rest of a full run allocates in this process meanwhile.
     expect(growth).toBeLessThan(256);

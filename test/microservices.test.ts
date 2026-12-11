@@ -39,6 +39,7 @@ const caught = async (p: PromiseLike<unknown>): Promise<unknown> => {
   } catch (error) {
     return error;
   }
+
   throw new Error('expected a rejection');
 };
 
@@ -68,6 +69,7 @@ describe('patterns', () => {
     class AppModule {}
     const { port } = await startTcp(AppModule);
     const client = tcpClient(port);
+
     expect(await client.send({ role: 'math', cmd: 'sum' }, [1, 2, 3])).toBe(6);
     expect(await client.send({ cmd: 'sum', role: 'math' }, [4])).toBe(4);
     expect(await client.send('echo', { a: 1 })).toEqual({
@@ -90,6 +92,7 @@ describe('patterns', () => {
     class AppModule {}
     const { port } = await startTcp(AppModule);
     const client = tcpClient(port);
+
     expect(await client.send('hi', 'a')).toBe('hi a');
     expect(await client.send({ cmd: 'hello' }, 'b')).toBe('hi b');
   });
@@ -113,6 +116,7 @@ describe('patterns', () => {
         @MessagePattern('x')
         static a() {}
       }
+
       return A;
     }).toThrow("can't be used on static method");
   });
@@ -125,6 +129,7 @@ describe('replies', () => {
       @MessagePattern('later')
       async later(n: number) {
         await Bun.sleep(5);
+
         return n * 2;
       }
       @MessagePattern('nothing')
@@ -140,20 +145,26 @@ describe('replies', () => {
     class AppModule {}
     const { port } = await startTcp(AppModule);
     const client = tcpClient(port);
+
     expect(await client.send('later', 21)).toBe(42);
     expect(await client.send('nothing', null)).toBeUndefined();
     const seen: number[] = [];
+
     for await (const n of client.send<number>('count', 4)) seen.push(n);
+
     expect(seen).toEqual([0, 1, 2, 3]);
     // Awaiting a stream resolves to its last value.
     expect(await client.send('count', 3)).toBe(2);
     const none: unknown[] = [];
+
     for await (const n of client.send('empty', null)) none.push(n);
+
     expect(none).toEqual([]);
   });
 
   test('a ReplyStream is cold, sends once however often it is awaited, and is consumed one way', async () => {
     let calls = 0;
+
     @Controller()
     class C {
       @MessagePattern('count')
@@ -166,6 +177,7 @@ describe('replies', () => {
     const { port } = await startTcp(AppModule);
     const client = tcpClient(port);
     const reply = client.send('count', null);
+
     await Bun.sleep(20);
     expect(calls).toBe(0);
     expect(await reply).toBe(1);
@@ -193,6 +205,7 @@ describe('replies', () => {
         for await (const v of client.send('broken', null)) seen.push(v);
       })(),
     );
+
     expect(seen).toEqual([1]);
     expect((error as RpcException).getError()).toEqual({ code: 'BROKEN' });
   });
@@ -213,10 +226,13 @@ describe('replies', () => {
     const { port } = await startTcp(AppModule);
     const client = tcpClient(port);
     const seen: number[] = [];
+
     for await (const n of client.send<number>('forever', null)) {
       seen.push(n);
+
       if (seen.length === 3) break;
     }
+
     expect(seen).toEqual([0, 1, 2]);
   });
 });
@@ -224,6 +240,7 @@ describe('replies', () => {
 describe('events', () => {
   test('every event handler of a pattern runs; emit() of a message pattern runs its handler', async () => {
     const got: string[] = [];
+
     @Controller()
     class A {
       @EventPattern('user.created')
@@ -246,6 +263,7 @@ describe('events', () => {
     class AppModule {}
     const { port } = await startTcp(AppModule);
     const client = tcpClient(port);
+
     await client.emit('user.created', { id: 7 });
     await client.emit('msg', 'x');
     await until(() => got.length === 3);
@@ -264,6 +282,7 @@ describe('events', () => {
     class AppModule {}
     const { port, logs } = await startTcp(AppModule);
     const client = tcpClient(port);
+
     await client.emit('boom', null);
     await client.emit('nobody', null);
     await until(() => logs.errors.length === 2);
@@ -272,6 +291,7 @@ describe('events', () => {
       'Unhandled error in EVENT boom:',
     ]);
     const failed = logs.errors.find((e) => e.message.includes('boom'));
+
     expect((failed!.error as Error).message).toBe('event failed');
   });
 });
@@ -314,6 +334,7 @@ describe('errors', () => {
     const client = tcpClient(port);
     const err = async (pattern: string) =>
       ((await caught(client.send(pattern, null))) as RpcException).getError();
+
     expect(await err('rpc.object')).toEqual({ code: 42, message: 'nope' });
     expect(await err('rpc.string')).toEqual({ status: 'error', message: 'plain' });
     expect(await err('rpc.wrapped-error')).toEqual({
@@ -331,11 +352,13 @@ describe('errors', () => {
   test('an HttpException from a shared service keeps its status and message', async () => {
     const { port } = await startTcp(ErrorsModule);
     const error = (await caught(tcpClient(port).send('http', null))) as RpcException;
+
     expect(error).toBeInstanceOf(RpcException);
     expect(error.message).toBe('No such user');
     expect(error.getError()).toEqual({ status: 'error', statusCode: 404, message: 'No such user' });
     // The body can't override the packet's status or the exception's statusCode.
     const body = (await caught(tcpClient(port).send('http.body', null))) as RpcException;
+
     expect(body.getError()).toEqual({ status: 'error', statusCode: 409, message: 'Taken' });
   });
 
@@ -345,6 +368,7 @@ describe('errors', () => {
       app.onUnhandledError = (error, ctx) =>
         seen.push(`${ctx.pattern}:${(error as Error).message}`);
     });
+
     await caught(tcpClient(port).send('crash', null));
     expect(seen).toEqual(['crash:secret detail']);
   });
@@ -356,6 +380,7 @@ describe('guards, pipes, interceptors and filters', () => {
   class RoleGuard implements CanActivate<RpcContext> {
     canActivate(ctx: RpcContext) {
       const need = ctx.route.metadata.get(ROLE);
+
       return need === undefined || (ctx.data as { role?: string })?.role === need;
     }
   }
@@ -364,7 +389,9 @@ describe('guards, pipes, interceptors and filters', () => {
   class AsyncAuthGuard implements CanActivate<Context | RpcContext> {
     async canActivate(ctx: Context | RpcContext) {
       if (!(ctx instanceof RpcContext)) return false;
+
       ctx.user = { id: 'u1' } as never;
+
       return (ctx.data as { token?: string })?.token === 'ok';
     }
   }
@@ -372,6 +399,7 @@ describe('guards, pipes, interceptors and filters', () => {
   class Wrap implements Interceptor<RpcContext> {
     async intercept(ctx: RpcContext, next: () => Promise<unknown>) {
       ctx.state.set('t', 1);
+
       return { wrapped: await next(), pattern: ctx.pattern };
     }
   }
@@ -442,9 +470,11 @@ describe('guards, pipes, interceptors and filters', () => {
   test('class and method guards; a false guard sends Forbidden resource', async () => {
     const { port } = await startTcp(AppModule);
     const client = tcpClient(port);
+
     expect(await client.send('open', null)).toBe('open');
     expect(await client.send('admin', { role: 'admin' })).toBe('admin ok');
     const denied = (await caught(client.send('admin', { role: 'user' }))) as RpcException;
+
     expect(denied.getError()).toEqual({ status: 'error', message: 'Forbidden resource' });
     expect(await client.send('auth', { token: 'ok' })).toEqual({ id: 'u1' });
     expect(((await caught(client.send('auth', {}))) as RpcException).message).toBe(
@@ -454,16 +484,20 @@ describe('guards, pipes, interceptors and filters', () => {
 
   test('interceptors wrap the handler', async () => {
     const { port } = await startTcp(AppModule);
+
     expect(await tcpClient(port).send('wrapped', null)).toEqual({ wrapped: 1, pattern: 'wrapped' });
   });
 
   test('a schema validates and parses the payload; failures list the issues', async () => {
     const { port } = await startTcp(AppModule);
     const client = tcpClient(port);
+
     expect(await client.send('validated', { n: '5' })).toEqual({ n: 5, tags: [] });
     const error = (await caught(client.send('validated', { n: 'x', tags: [1] }))) as RpcException;
+
     expect(error).toBeInstanceOf(RpcException);
     const body = error.getError() as { status: string; message: string; issues: unknown[] };
+
     expect(body.status).toBe('error');
     expect(body.message).toBe('Validation failed');
     expect(body.issues).toEqual([
@@ -480,6 +514,7 @@ describe('guards, pipes, interceptors and filters', () => {
   test('filters: @Catch(type) returns a reply, a catch-all rethrows as an error', async () => {
     const { port } = await startTcp(AppModule);
     const client = tcpClient(port);
+
     expect(await client.send('insufficient', 'known')).toEqual({
       fallback: true,
       pattern: 'insufficient',
@@ -492,15 +527,18 @@ describe('guards, pipes, interceptors and filters', () => {
 
   test('global guards, interceptors and filters apply to every handler', async () => {
     const order: string[] = [];
+
     class Global implements CanActivate<RpcContext> {
       canActivate(ctx: RpcContext) {
         order.push(`guard:${ctx.pattern}`);
+
         return ctx.pattern !== 'admin';
       }
     }
     class Timing implements Interceptor<RpcContext> {
       intercept(_ctx: RpcContext, next: () => Promise<unknown>) {
         order.push('interceptor');
+
         return next();
       }
     }
@@ -514,6 +552,7 @@ describe('guards, pipes, interceptors and filters', () => {
       app.useGlobalGuards(Global).useGlobalInterceptors(new Timing()).useGlobalFilters(All),
     );
     const client = tcpClient(port);
+
     expect(await client.send('open', null)).toBe('open');
     expect(await client.send('admin', { role: 'admin' })).toEqual({ caught: 'Forbidden resource' });
     expect(await client.send('forbidden-http', null)).toEqual({ caught: 'Forbidden' });
@@ -522,6 +561,7 @@ describe('guards, pipes, interceptors and filters', () => {
 
   test('request-scoped controllers and guards get one instance per message', async () => {
     let built = 0;
+
     @Injectable({ scope: Scope.REQUEST })
     class PerMessage {
       readonly n = ++built;
@@ -538,6 +578,7 @@ describe('guards, pipes, interceptors and filters', () => {
     class ScopedModule {}
     const { port } = await startTcp(ScopedModule);
     const client = tcpClient(port);
+
     expect(await client.send('which', null)).toBe(1);
     expect(await client.send('which', null)).toBe(2);
   });

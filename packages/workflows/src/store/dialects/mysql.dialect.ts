@@ -20,17 +20,21 @@ export const mysqlDialect: WorkflowDialect = {
   async transaction(sql, fn) {
     const c = await sql.reserve();
     let open = false;
+
     try {
       // unsafe: MySQL refuses these in the prepared-statement protocol.
       await c.unsafe('set transaction isolation level read committed');
       await c.unsafe('start transaction');
       open = true;
       const result = await fn(c);
+
       await c.unsafe('commit');
       open = false;
+
       return result;
     } catch (error) {
       if (open) await c.unsafe('rollback').catch(() => {});
+
       throw error;
     } finally {
       c.release();
@@ -50,6 +54,7 @@ export const mysqlDialect: WorkflowDialect = {
           : `${table}.${c} = values(${c})`,
       )
       .join(', ');
+
     return `on duplicate key update ${set}`;
   },
 
@@ -60,11 +65,14 @@ export const mysqlDialect: WorkflowDialect = {
 
   async withMigrationLock(sql, fn) {
     const c = await sql.reserve();
+
     try {
       const [row] = await c<
         Array<{ ok: number | null }>
       >`select get_lock('bunavel_workflows_migrate', 60) as ok`;
+
       if (Number(row?.ok) !== 1) throw new Error('timed out waiting for the migration lock');
+
       try {
         return await fn(c);
       } finally {

@@ -13,14 +13,18 @@ let standalone: ResilienceService | undefined;
 /** @internal The app's service for this instance; a shared default outside DI. */
 export function serviceFor(self: object): ResilienceService {
   const ref = instanceRefs.get(self);
+
   if (ref) {
     let svc = refServices.get(ref);
+
     if (svc === undefined) {
       svc = ref.get(ResilienceService, { optional: true }) ?? null;
       refServices.set(ref, svc);
     }
+
     if (svc) return svc;
   }
+
   return (
     owners.get(self) ?? owners.get(self.constructor) ?? (standalone ??= new ResilienceService({}))
   );

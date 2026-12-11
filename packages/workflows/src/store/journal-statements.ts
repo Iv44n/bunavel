@@ -29,6 +29,7 @@ export class JournalStatements {
       (sql) => sql`select * from ${sql(this.store.names.journal)}
         where instance_id = ${id} order by started_at, seq`,
     );
+
     return [...rows].map(decodeJournal);
   }
 
@@ -36,6 +37,7 @@ export class JournalStatements {
   async fence(tx: SQL, id: string, token: string): Promise<boolean> {
     const rows = await tx`select id from ${tx(this.store.names.instances)}
       where id = ${id} and locked_by = ${token} ${tx.unsafe(this.store.dialect.forUpdate)}`;
+
     return rows.length > 0;
   }
 
@@ -46,6 +48,7 @@ export class JournalStatements {
    */
   write(id: string, token: string, entries: JournalRecord[]): Promise<JournalRecord[] | undefined> {
     if (entries.length === 0) return Promise.resolve([]);
+
     return this.batcher.write(id, token, entries);
   }
 
@@ -57,18 +60,24 @@ export class JournalStatements {
   heartbeat(id: string, token: string, e: JournalRecord): Promise<boolean> {
     return this.store.transaction(async (tx) => {
       if (!(await this.fence(tx, id, token))) return false;
+
       const n = this.store.names;
       const progress = e.progress === undefined ? null : JSON.stringify(e.progress);
       const [row] = await tx`select state, attempts from ${tx(n.journal)}
         where instance_id = ${id} and kind = ${e.kind} and name = ${e.name}`;
+
       if (!row) {
         const { head, tail } = this.store.dialect.insertIgnore('instance_id, kind, name');
+
         await tx`${tx.unsafe(head)} ${tx(n.journal)} ${tx(encodeJournal(id, e))} ${tx.unsafe(tail)}`;
+
         return true;
       }
+
       const result = await tx`update ${tx(n.journal)} set progress = ${progress}
         where instance_id = ${id} and kind = ${e.kind} and name = ${e.name}
           and state = 'pending' and attempts = ${e.attempts}`;
+
       return changed(result) > 0;
     });
   }
@@ -76,6 +85,7 @@ export class JournalStatements {
   /** @internal An upsert in an open transaction (the caller fences). */
   async upsert(sql: SQL, id: string, e: JournalRecord): Promise<void> {
     const n = this.store.names;
+
     await sql`insert into ${sql(n.journal)} ${sql(encodeJournal(id, e))} ${sql.unsafe(upsertTail(this.store))}`;
   }
 
@@ -94,10 +104,12 @@ export class JournalStatements {
       const cursor = after
         ? sql`and (created_at > ${after.createdAt} or (created_at = ${after.createdAt} and id > ${after.id}))`
         : sql``;
+
       return sql`select * from ${sql(this.store.names.signals)}
         where target = ${target} and name = ${name} and consumed_at is null ${cursor}
         order by created_at, id limit ${SIGNAL_PAGE}`;
     });
+
     return [...rows].map(decodeSignal);
   }
 
@@ -117,6 +129,7 @@ export class JournalStatements {
       return this.store.statement((sql) =>
         consumeInOne(this.store, sql, instanceId, token, s, entry, now),
       );
+
     return this.store.transaction(async (tx) => {
       const n = this.store.names;
       const result =
@@ -124,9 +137,12 @@ export class JournalStatements {
         where target = ${s.target} and id = ${s.id} and consumed_at is null
           and exists (select 1 from ${tx(n.instances)} where id = ${instanceId} and locked_by = ${token}
             ${tx.unsafe(this.store.dialect.forShare)})`;
+
       if (changed(result) === 0)
         return (await this.fence(tx, instanceId, token)) ? 'lost' : 'fenced';
+
       await this.upsert(tx, instanceId, entry);
+
       return 'taken';
     });
   }

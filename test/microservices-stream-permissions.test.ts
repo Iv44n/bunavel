@@ -16,6 +16,7 @@ const NATS_PERM_URL = process.env.TEST_NATS_PERM_URL;
 const REDIS_URL = process.env.TEST_REDIS_URL;
 
 const svc = `svc.${crypto.randomUUID().slice(0, 8)}`;
+
 @Controller()
 class Svc {
   @MessagePattern(svc)
@@ -32,14 +33,18 @@ async function iterateAll(
   client: Parameters<typeof createClient>[0],
 ): Promise<number> {
   const app = track(await Bunavel.createMicroservice(SvcModule, server));
+
   app.logger = captureLogs().logger;
   await app.listen();
   const c = track(createClient(client));
   let n = 0;
+
   for await (const _ of c.send(svc, 3000, { credit: 64 })) n++;
+
   // The next case's server would share the channel.
   await c.close();
   await app.close();
+
   return n;
 }
 
@@ -58,6 +63,7 @@ describe.skipIf(!NATS_PERM_URL)('NATS with permissions on the control subject', 
           timeout: 2000,
         },
       );
+
       expect(n).toBe(3000);
     });
 
@@ -68,9 +74,11 @@ describe.skipIf(!NATS_PERM_URL)('NATS with permissions on the control subject', 
         options: { servers: NATS_PERM_URL, user: 'srv', pass: 'x' },
       }),
     );
+
     app.logger = captureLogs().logger;
     await app.listen();
     const peer = (app.transport as unknown as { peer: { controlAddress: string } }).peer;
+
     // Refused by the NATS server after listen(): the address is cleared, so no `flow` names it.
     await waitFor(() => peer.controlAddress === '', 3000, 'the refused subscription');
   });
@@ -78,15 +86,19 @@ describe.skipIf(!NATS_PERM_URL)('NATS with permissions on the control subject', 
 
 describe.skipIf(!REDIS_URL)('Redis with an ACL on the control channel', () => {
   const user = `bunavel-acl-${crypto.randomUUID().slice(0, 8)}`;
+
   const url = (name: string) => {
     const u = new URL(REDIS_URL!);
+
     u.username = name;
     u.password = 'x';
+
     return u.toString();
   };
 
   test('a server and a client that may not use it still get the whole stream', async () => {
     const admin = new RedisClient(REDIS_URL!);
+
     track({
       close: async () => {
         await admin.send('ACL', ['DELUSER', `${user}-srv`, `${user}-cli`]).catch(() => {});
@@ -101,8 +113,10 @@ describe.skipIf(!REDIS_URL)('Redis with an ACL on the control channel', () => {
         () => true,
         () => false,
       );
+
     // A Redis without ACLs, or without the right to change them.
     if (!made) return;
+
     expect(
       await iterateAll(
         { transport: Transport.REDIS, options: { url: url(`${user}-srv`) } },

@@ -22,16 +22,22 @@ export class Wakeup {
   wait(ms: number, signal: AbortSignal): Promise<void> {
     if (this.pending || signal.aborted) {
       this.pending = false;
+
       return Promise.resolve();
     }
+
     return new Promise((resolve) => {
       const done = () => {
         cancel();
         signal.removeEventListener('abort', done);
+
         if (this.waiter === done) this.waiter = undefined;
+
         resolve();
       };
+
       const cancel = longTimeout(done, Math.max(0, ms));
+
       this.waiter = done;
       signal.addEventListener('abort', done, { once: true });
     });
@@ -52,6 +58,7 @@ export class Wakeup {
 
   async unlisten(): Promise<void> {
     const sub = this.subscription;
+
     this.subscription = undefined;
     await sub?.unlisten().catch(() => {});
   }

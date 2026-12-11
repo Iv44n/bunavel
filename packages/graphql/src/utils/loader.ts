@@ -41,9 +41,12 @@ export function defineLoader<K, V>(
   options: LoaderOptions<K> = {},
 ): LoaderDef<K, V> {
   if (typeof batch !== 'function') throw new TypeError('defineLoader(): expected a batch function');
+
   const max = options.maxBatchSize;
+
   if (max !== undefined && !(Number.isInteger(max) && max > 0))
     throw new TypeError(`defineLoader(): maxBatchSize must be a positive integer, got ${max}`);
+
   return { batch, options };
 }
 
@@ -64,15 +67,21 @@ export class Loader<K, V> {
   load(key: K): Promise<V> {
     const useCache = this.def.options.cache !== false;
     const id = this.def.options.cacheKey ? this.def.options.cacheKey(key) : key;
+
     if (useCache) {
       const hit = this.cache.get(id);
+
       if (hit) return hit;
     }
+
     const promise = new Promise<V>((resolve, reject) => {
       if (this.queue.length === 0) this.schedule();
+
       this.queue.push({ key, resolve, reject });
     });
+
     if (useCache) this.cache.set(id, promise);
+
     return promise;
   }
 
@@ -88,7 +97,9 @@ export class Loader<K, V> {
   /** Puts a value in the cache (no effect if the key is already there). */
   prime(key: K, value: V): this {
     const id = this.def.options.cacheKey ? this.def.options.cacheKey(key) : key;
+
     if (!this.cache.has(id)) this.cache.set(id, Promise.resolve(value));
+
     return this;
   }
 
@@ -96,6 +107,7 @@ export class Loader<K, V> {
   clear(key?: K): this {
     if (key === undefined) this.cache.clear();
     else this.cache.delete(this.def.options.cacheKey ? this.def.options.cacheKey(key) : key);
+
     return this;
   }
 
@@ -115,14 +127,17 @@ export class Loader<K, V> {
   private dispatchInRequest(): void {
     // A loader built by hand (no request): outside any call.
     const http = this.context.http as GraphQLContext['http'] | undefined;
+
     if (http) runInCall(http, () => this.dispatch());
     else runOutsideCall(() => this.dispatch());
   }
 
   private dispatch(): void {
     const queue = this.queue;
+
     this.queue = [];
     const max = this.def.options.maxBatchSize ?? queue.length;
+
     for (let i = 0; i < queue.length; i += max) void this.run(queue.slice(i, i + max));
   }
 
@@ -133,7 +148,9 @@ export class Loader<K, V> {
         p.reject(error);
       }
     };
+
     let result: BatchResult<K, V>;
+
     try {
       result = await this.def.batch(
         batch.map((p) => p.key),
@@ -141,23 +158,31 @@ export class Loader<K, V> {
       );
     } catch (error) {
       fail(error);
+
       return;
     }
+
     if (result instanceof Map) {
       for (const p of batch) p.resolve(result.get(p.key) as V);
+
       return;
     }
+
     const list = result as ReadonlyArray<V | Error>;
+
     if (!Array.isArray(list) || list.length !== batch.length) {
       fail(
         new TypeError(
           `A loader's batch function must return an array with one value per key (${batch.length}), or a Map; got ${Array.isArray(list) ? `${list.length} values` : typeof list}`,
         ),
       );
+
       return;
     }
+
     batch.forEach((p, i) => {
       const value = list[i];
+
       if (value instanceof Error) {
         this.clearFailed(p.key);
         p.reject(value);

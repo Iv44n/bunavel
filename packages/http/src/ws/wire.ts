@@ -22,20 +22,27 @@ export const BAD_ID = '"id" must be a string of up to 128 characters or a finite
  */
 export function parseInbound(raw: string | Buffer): WsInbound | typeof BAD_ID | undefined {
   let msg: unknown;
+
   try {
     msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString());
   } catch {
     return undefined;
   }
+
   if (typeof msg !== 'object' || msg === null) return undefined;
+
   const { event, data, id } = msg as { event?: unknown; data?: unknown; id?: unknown };
+
   if (typeof event !== 'string') return undefined;
+
   if (id === undefined || id === null) return { event, data, id: undefined };
+
   if (
     (typeof id === 'string' && id.length <= 128) ||
     (typeof id === 'number' && Number.isFinite(id))
   )
     return { event, data, id };
+
   return BAD_ID;
 }
 

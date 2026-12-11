@@ -23,6 +23,7 @@ export const postgresDialect: WorkflowDialect = {
 
   upsertTail(conflict, columns, table, guard) {
     const set = columns.map((c) => `${c} = excluded.${c}`).join(', ');
+
     return `on conflict (${conflict}) do update set ${set}${guard ? ` where not (${table}.${guard})` : ''}`;
   },
 
@@ -34,12 +35,14 @@ export const postgresDialect: WorkflowDialect = {
   withMigrationLock(sql, fn) {
     return sql.begin(async (tx) => {
       await tx`select pg_advisory_xact_lock(hashtext('bunavel:workflows:migrate'))`;
+
       return fn(tx);
     }) as Promise<never>;
   },
 
   isTransient(error) {
     const errno = (error as { errno?: unknown } | null)?.errno;
+
     return TRANSIENT.has(String(errno)) || TRANSIENT.has(codeOf(error));
   },
 };

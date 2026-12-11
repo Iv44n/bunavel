@@ -9,15 +9,24 @@ export function parseRange(
   size: number,
 ): [number, number] | 'unsatisfiable' | undefined {
   if (header === null) return undefined;
+
   const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+
   if (!m || (m[1] === '' && m[2] === '')) return undefined;
+
   if (m[1] === '') {
     const suffix = Number(m[2]);
+
     if (suffix === 0 || size === 0) return 'unsatisfiable';
+
     return [Math.max(0, size - suffix), size - 1];
   }
+
   const start = Number(m[1]);
+
   if (m[2] !== '' && Number(m[2]) < start) return undefined; // invalid: ignore the header
+
   if (start >= size) return 'unsatisfiable';
+
   return [start, m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1)];
 }

@@ -20,19 +20,24 @@ export class SessionMiddleware implements Middleware {
   use(ctx: Context, next: Next): Response | Promise<Response> {
     managers.set(ctx, this.manager);
     const res = next();
+
     return res instanceof Promise ? res.then((r) => this.after(ctx, r)) : this.after(ctx, res);
   }
 
   private after(ctx: Context, res: Response): Response | Promise<Response> {
     let handle = handles.get(ctx);
+
     if (handle === undefined) {
       // Rolling sessions are extended on every response that carries one, read or not, and
       // saveUninitialized gives every visitor without a session cookie a new one.
       const has = ctx.cookies.has(this.cookie);
+
       if (has ? !this.rolling : !this.saveUninitialized) return res;
+
       handle = new SessionHandle(this.manager, ctx);
       handles.set(ctx, handle);
     }
+
     return handle.commit().then(() => res);
   }
 }

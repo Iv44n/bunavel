@@ -8,17 +8,21 @@ import { MAX_TIMER_MS } from '../outbox.constants';
 export function longTimeout(fn: () => void, ms: number): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancelled = false;
+
   const arm = (left: number) => {
     timer = setTimeout(
       () => {
         if (cancelled) return;
+
         if (left > MAX_TIMER_MS) arm(left - MAX_TIMER_MS);
         else fn();
       },
       Math.max(0, Math.min(left, MAX_TIMER_MS)),
     );
   };
+
   arm(ms);
+
   return () => {
     cancelled = true;
     clearTimeout(timer);
@@ -36,20 +40,25 @@ export async function settleWithin(promise: Promise<unknown>, ms: number): Promi
     () => true,
   );
   const result = await Promise.race([settled, timedOut]);
+
   cancel?.();
+
   return result;
 }
 
 /** Resolves after `ms`, or as soon as `signal` aborts (never rejects). */
 export function pause(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve();
+
   return new Promise((resolve) => {
     const done = () => {
       cancel();
       signal?.removeEventListener('abort', done);
       resolve();
     };
+
     const cancel = longTimeout(done, ms);
+
     signal?.addEventListener('abort', done, { once: true });
   });
 }

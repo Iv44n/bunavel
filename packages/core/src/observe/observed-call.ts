@@ -24,6 +24,7 @@ interface CarriesObserved {
 // an inner one (run()) is current, which stays as it is.
 setKeepObserved((call, fn) => {
   const riding = (call as CarriesObserved)._observed;
+
   return riding && observed.getStore() === undefined ? observed.run(riding, fn) : fn();
 });
 
@@ -65,19 +66,23 @@ export class ObservedCall {
   get carrier(): Carrier | undefined {
     if (this._carrier === undefined && this.request) {
       const req = this.request;
+
       this._carrier = { get: (key) => req.headers.get(key) };
     }
+
     return this._carrier;
   }
 
   /** The trace id log lines carry for correlation (set by a tracer). */
   get traceId(): string | undefined {
     if (this.traceResolver) this.resolveTrace();
+
     return this._traceId;
   }
 
   get spanId(): string | undefined {
     if (this.traceResolver) this.resolveTrace();
+
     return this._spanId;
   }
 
@@ -90,6 +95,7 @@ export class ObservedCall {
 
   private resolveTrace(): void {
     const resolve = this.traceResolver!;
+
     this.traceResolver = undefined;
     resolve(this);
   }
@@ -149,7 +155,9 @@ export class ObservedCall {
    */
   rideOn(scope: object): boolean {
     if (observed.getStore() !== undefined) return false;
+
     (scope as CarriesObserved)._observed = this;
+
     return true;
   }
 

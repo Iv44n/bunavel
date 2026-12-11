@@ -16,8 +16,7 @@ export type WsExceptionFilter = ExceptionFilter<never, WsContext>;
  * an `exception` event. No payload: nothing to send (the connection closed under it).
  */
 export type WsOutcome =
-  | { ok: true; value: unknown }
-  | { ok: false; payload: WsErrorPayload | undefined };
+  { ok: true; value: unknown } | { ok: false; payload: WsErrorPayload | undefined };
 
 export type WsErrorHandler = (error: unknown, ctx: WsContext) => WsOutcome | Promise<WsOutcome>;
 

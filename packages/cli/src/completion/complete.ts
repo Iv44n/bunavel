@@ -25,53 +25,73 @@ function scan(command: Command, words: string[]): LineState {
   const state: LineState = { dashdash: false, used: new Set(), positionals: [], values: {} };
   const shorts = shortFlags(command.options);
   const bare = command.bareValues ?? {};
+
   const takeValue = (name: string, attached?: string) => {
     if (attached !== undefined) state.values[name] = attached;
     else if (bare[name]) state.optional = name;
     else state.pending = name;
   };
+
   for (const word of words) {
     if (state.pending) {
       state.values[state.pending] = word;
       state.pending = undefined;
       continue;
     }
+
     const optional = state.optional;
+
     state.optional = undefined;
+
     if (word === '--') {
       state.dashdash = true;
       break;
     }
+
     if (word.startsWith('--')) {
       const eq = word.indexOf('=');
       let name = word.slice(2, eq < 0 ? undefined : eq);
+
       if (name.startsWith('no-') && command.options[name.slice(3)]?.type === 'boolean')
         name = name.slice(3);
+
       const spec = name === 'help' ? HELP_OPTION : command.options[name];
+
       if (!spec) continue;
+
       state.used.add(name);
+
       if (spec.type === 'string') takeValue(name, eq < 0 ? undefined : word.slice(eq + 1));
+
       continue;
     }
+
     if (/^-[^-]/.test(word)) {
       // `-wd`, or `-pshop` (a string option takes the rest of the word as its value).
       for (let k = 1; k < word.length; k++) {
         const name = shorts.get(word[k]!);
+
         if (!name) break;
+
         state.used.add(name);
+
         if (command.options[name]?.type === 'string') {
           takeValue(name, k + 1 < word.length ? word.slice(k + 1) : undefined);
           break;
         }
       }
+
       continue;
     }
+
     if (optional && bare[optional]?.next?.test(word)) {
       state.values[optional] = word;
       continue;
     }
+
     state.positionals.push(word);
   }
+
   return state;
 }
 
@@ -105,13 +125,16 @@ async function projectCandidates(
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new ConfigTimeoutError()), CONFIG_DEADLINE_MS);
   });
+
   try {
     const { config } = await Promise.race([loadConfig(cwd, configFile, { quiet: true }), deadline]);
+
     return Object.entries(config.projects ?? {})
       .filter(([, p]) => !appsOnly || p.type === 'app')
       .map(([name, p]) => ({ value: name, description: `${p.type} in ${p.root}` }));
   } catch (error) {
     if (error instanceof ConfigTimeoutError) throw error;
+
     return [];
   } finally {
     clearTimeout(timer);
@@ -129,7 +152,9 @@ async function completeKind(
     candidates: filterPrefix(candidates, cur),
     directive: Directive.NoFileComp,
   });
+
   if (Array.isArray(kind)) return done(kind.map((value: string) => ({ value })));
+
   switch (kind) {
     case 'file':
       return { candidates: [], directive: Directive.Default };
@@ -142,8 +167,10 @@ async function completeKind(
     case 'project':
     case 'app':
       return done(await projectCandidates(cwd, state.values.config, kind === 'app'));
+
     case 'schematic': {
       const { SCHEMATICS } = await import('../schematics');
+
       return done(
         SCHEMATICS.flatMap((s) => [
           { value: s.name, description: s.description },
@@ -153,6 +180,7 @@ async function completeKind(
         ]),
       );
     }
+
     default:
       return done([]);
   }
@@ -161,12 +189,17 @@ async function completeKind(
 /** The options still worth offering: not given yet (unless repeatable), not hidden. */
 function optionCandidates(command: Command, used: Set<string>): Candidate[] {
   const out: Candidate[] = [];
+
   for (const [name, spec] of Object.entries(command.options)) {
     if (spec.hidden || (used.has(name) && !spec.multiple)) continue;
+
     out.push({ value: `--${name}`, description: spec.description });
+
     if (spec.negatable) out.push({ value: `--no-${name}`, description: `Turn off --${name}` });
   }
+
   if (!used.has('help')) out.push({ value: '--help', description: 'Show help for this command' });
+
   return out;
 }
 
@@ -178,6 +211,7 @@ export async function complete(words: string[], cwd: string): Promise<Completion
     candidates: filterPrefix(candidates, cur),
     directive: Directive.NoFileComp,
   });
+
   if (before.length === 0) {
     if (cur.startsWith('-')) {
       return noFiles(
@@ -187,17 +221,25 @@ export async function complete(words: string[], cwd: string): Promise<Completion
         })),
       );
     }
+
     return noFiles(commandCandidates(cur));
   }
+
   const header = findHeader(before[0]!);
+
   if (!header || header.hidden) return noFiles([]);
+
   const command = await loadCommand(header);
   const state = scan(command, before.slice(1));
+
   // After `--` the words are the app's: let the shell complete file names.
   if (state.dashdash) return { candidates: [], directive: Directive.Default };
+
   const valueKind = (name: string) =>
     command.options[name]?.choices ?? command.options[name]?.complete;
+
   if (state.pending) return completeKind(valueKind(state.pending), cur, state, cwd);
+
   if (cur.startsWith('--') && cur.includes('=')) {
     // `--sourcemap=ex`: complete the value, keeping the `--name=` prefix.
     const prefix = cur.slice(0, cur.indexOf('=') + 1);
@@ -208,20 +250,26 @@ export async function complete(words: string[], cwd: string): Promise<Completion
       cwd,
     );
     const candidates = result.candidates.map((c) => ({ ...c, value: prefix + c.value }));
+
     return { candidates, directive: result.directive };
   }
+
   if (cur.startsWith('-')) return noFiles(optionCandidates(command, state.used));
+
   const args = command.arguments ?? [];
   const last = args.at(-1);
   const arg = args[state.positionals.length] ?? (last?.variadic ? last : undefined);
   const result = await completeKind(arg?.complete, cur, state, cwd);
+
   if (state.optional) {
     // `--sourcemap <TAB>`: its optional value, or the next positional.
     const values = await completeKind(valueKind(state.optional), cur, state, cwd);
+
     return {
       candidates: [...values.candidates, ...result.candidates],
       directive: result.directive,
     };
   }
+
   return result;
 }

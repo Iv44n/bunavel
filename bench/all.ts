@@ -22,6 +22,7 @@ const RUNS = process.env.RUNS ?? '3';
 const LOGS = `${DIR}/logs`;
 const phases = ['core', 'features', 'graphql', 'ws', 'logger', 'micro'];
 const only = process.argv[2]?.split(',') ?? phases;
+
 await $`mkdir -p ${LOGS}`;
 /** Phases (or parts of one) that failed, with why. */
 const failures: Array<{ phase: string; reason: string }> = [];
@@ -46,25 +47,33 @@ async function run(phase: string, cmd: string[], env: Record<string, string> = {
     stderr: log,
   });
   const code = await proc.exited;
+
   closeSync(log);
   console.log(
     `${new Date().toISOString()} ${phase}: ${code === 0 ? 'done' : `exited ${code}, see logs/${phase}.log`}`,
   );
+
   if (code !== 0) failures.push({ phase, reason: `exited ${code}, see logs/${phase}.log` });
+
   return code === 0;
 }
 
 /** bench/logger.ts prints `label  N lines/s` and `label  N ns/call`; three runs, medians. */
 async function logger() {
   const runs: Array<Record<string, number>> = [];
+
   for (let i = 1; i <= Number(RUNS); i++) {
     if (!(await run(`logger-${i}`, ['bun', 'logger.ts']))) continue;
+
     const text = await Bun.file(`${LOGS}/logger-${i}.log`).text();
     const values: Record<string, number> = {};
+
     for (const m of text.matchAll(/^(.+?)\s+([\d.,]+) (lines\/s|ns\/call)/gm))
       values[`${m[1]!.trim()} (${m[3]})`] = Number(m[2]!.replaceAll(',', ''));
+
     runs.push(values);
   }
+
   const rows = Object.keys(runs[0] ?? {}).map((label) => ({
     label,
     value: median(runs.map((r) => r[label]!).filter((v) => v !== undefined)),
@@ -72,6 +81,7 @@ async function logger() {
   }));
   // Fewer runs than asked for never overwrite the full results.
   const partial = runs.length < Number(RUNS);
+
   await Bun.write(
     `${DIR}/results-logger${partial ? '.partial' : ''}.json`,
     JSON.stringify({ date: new Date().toISOString(), bun: Bun.version, rows }, null, 2),
@@ -98,16 +108,20 @@ async function micro() {
       .map((l) => l.split(/=(.*)/s).slice(0, 2) as [string, string]),
   );
   const missing = BROKER_ENV.filter((name) => !env[name]);
+
   try {
     // Without every broker the phase would measure TCP alone and overwrite the full results.
     if (up.exitCode !== 0 || missing.length > 0) {
       const stderr = up.stderr.toString().trim().split('\n');
       const why = stderr.find((l) => /error|didn't come up/i.test(l)) ?? stderr[0] ?? '';
       const reason = `brokers didn't come up (exit ${up.exitCode}${missing.length > 0 ? `; missing ${missing.join(', ')}` : ''}): ${why.trim()}`;
+
       console.error(`${new Date().toISOString()} micro: FAILED: ${reason}`);
       failures.push({ phase: 'micro', reason });
+
       return;
     }
+
     await run('micro', ['bun', 'microservices.ts'], { ...env, BENCH_ROUNDS: RUNS });
     await run('micro-nest', ['bun', 'microservices-nest.ts'], { ...env, BENCH_ROUNDS: RUNS });
   } finally {
@@ -143,6 +157,7 @@ const versions = {
     ),
   ),
 };
+
 await Bun.write(`${DIR}/results-versions.json`, JSON.stringify(versions, null, 2));
 
 for (const phase of only) {

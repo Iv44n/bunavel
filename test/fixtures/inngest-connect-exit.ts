@@ -14,11 +14,13 @@ const api = serveLocal({
       return fatal
         ? new Response(new Uint8Array([0xff, 0xff, 0xff, 0xff]))
         : new Response('unavailable', { status: 503 });
+
     return Response.json({});
   },
 });
 
 const ping = eventType('exit/ping');
+
 class Jobs {
   @InngestFunction({ id: 'job', triggers: [ping] })
   run() {
@@ -27,6 +29,7 @@ class Jobs {
 }
 
 const silent = { info() {}, warn() {}, error() {}, debug() {} };
+
 @Module({
   imports: [
     InngestModule.forRoot({
@@ -46,13 +49,16 @@ const silent = { info() {}, warn() {}, error() {}, debug() {} };
 class App {}
 
 const app = await Bunavel.create(App);
+
 if (process.env.CONNECT_EXIT_FAIL_ON_ERROR === '1') {
   // init() waits for a connection that never comes.
   const init = app.init().then(
     () => console.log('init resolved'),
     (error: Error) => console.log(`init rejected: ${error.message}`),
   );
+
   await Bun.sleep(Number(process.env.CONNECT_EXIT_WAIT ?? 300));
+
   if (process.env.CONNECT_EXIT_SIGTERM === '1') {
     app.enableShutdownHooks(); // exits the process once closed
     api.unref();
@@ -68,6 +74,7 @@ if (process.env.CONNECT_EXIT_FAIL_ON_ERROR === '1') {
   await app.init();
   await Bun.sleep(Number(process.env.CONNECT_EXIT_WAIT ?? 300));
   const state = app.get(InngestRegistry).connectionState;
+
   await app.close();
   await api.stop(true);
   console.log(`closed ${state}`);

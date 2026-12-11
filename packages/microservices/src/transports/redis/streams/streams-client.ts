@@ -52,10 +52,12 @@ export class RedisStreamsClientTransport implements ClientTransport {
     wire: WireOptions<TextCodec> = {},
   ) {
     this.wire = streamsWire(wire);
+
     if (options.wildcards)
       throw new WireOptionsError(
         "REDIS: `streams` and `wildcards` don't go together: wildcards are pub/sub globs",
       );
+
     this.config = streamsConfig(options.streams);
     this.replyChannel = replyChannelOf(this.config.prefix, crypto.randomUUID());
   }
@@ -75,8 +77,10 @@ export class RedisStreamsClientTransport implements ClientTransport {
       // A duration: the server measures it from the entry's id, on Redis's clock.
       ...(info.timeout ? { t: String(info.timeout) } : {}),
     });
+
     this.routes.set(packet.id, handler);
     const alive = () => this.routes.has(packet.id);
+
     // Tracked once Redis took it, not before: one queued during an outage goes out after the
     // reconnect, and failing it then would make a retrying caller run it twice.
     this.add(packet.pattern, fields, alive).then(
@@ -93,13 +97,16 @@ export class RedisStreamsClientTransport implements ClientTransport {
 
   private forget(id: string): boolean {
     this.added.delete(id);
+
     return this.routes.delete(id);
   }
 
   /** A ControlPacket to the control channel its server named (best effort). */
   control(packet: ControlPacket, to: { address?: string }): void {
     const conn = this.conn;
+
     if (!conn || !to.address) return;
+
     try {
       conn.pubsub.publish(to.address, this.wire.codec.encode(packet)).catch(() => {});
     } catch {}
@@ -107,6 +114,7 @@ export class RedisStreamsClientTransport implements ClientTransport {
 
   async emit(packet: OutgoingEvent): Promise<void> {
     const fields = this.fields('evt', packet, {});
+
     try {
       await this.add(packet.pattern, fields);
     } catch (error) {
@@ -116,14 +124,18 @@ export class RedisStreamsClientTransport implements ClientTransport {
 
   async close(): Promise<void> {
     const conn = this.conn ?? (await this.connecting?.catch(() => undefined));
+
     this.conn = undefined;
     this.connecting = undefined;
     this.offReconnect?.();
     this.offReconnect = undefined;
     const handlers = [...this.routes.values()];
+
     this.routes.clear();
     this.added.clear();
+
     for (const handler of handlers) handler.fail(new RpcConnectionError('Client closed'));
+
     await this.unsubscribe?.().catch(() => {});
     this.unsubscribe = undefined;
     await conn?.release();
@@ -139,12 +151,17 @@ export class RedisStreamsClientTransport implements ClientTransport {
     const credit = 'credit' in packet ? packet.credit : undefined;
     const id = 'id' in packet ? packet.id : crypto.randomUUID();
     const message: Record<string, unknown> = { pattern, data };
+
     if (credit !== undefined) message.credit = credit;
+
     // The trace context and request id (see ReadPacket.headers).
     if (headers !== undefined) message.headers = headers;
+
     const d = this.wire.codec.encode(message);
     const out = ['v', STREAMS_VERSION, 'k', kind, 'id', id, 'd', d as string];
+
     for (const [field, value] of Object.entries(extra)) out.push(field, value);
+
     return out;
   }
 
@@ -156,13 +173,16 @@ export class RedisStreamsClientTransport implements ClientTransport {
   ): Promise<{ key: string; entry: string } | undefined> {
     const conn = await this.connection();
     const key = streamKey(this.config.prefix, pattern);
+
     if (alive) {
       await this.checked(conn, pattern, key);
       // After a reconnect, the reply channel is subscribed again before a server can answer.
       await conn.pubsub.ready?.();
+
       // Timed out or cancelled meanwhile: added now, it would still run.
       if (!alive()) return undefined;
     }
+
     const entry = await conn.client.send('XADD', [
       key,
       'MAXLEN',
@@ -171,6 +191,7 @@ export class RedisStreamsClientTransport implements ClientTransport {
       '*',
       ...fields,
     ]);
+
     return { key, entry: String(entry) };
   }
 
@@ -181,8 +202,10 @@ export class RedisStreamsClientTransport implements ClientTransport {
    */
   private checked(conn: RedisConnection, pattern: string, key: string): Promise<void> {
     let check = this.checks.get(pattern);
+
     if (!check) {
       const checking = checkRoute(conn.client, pattern, key);
+
       check = checking.then(() => {});
       this.checks.set(pattern, check);
       // A pass made while no group reads isn't remembered: they may start reading.
@@ -191,21 +214,25 @@ export class RedisStreamsClientTransport implements ClientTransport {
         () => this.checks.delete(pattern),
       );
     }
+
     return check;
   }
 
   private connection(): Promise<RedisConnection> {
     if (this.conn) return Promise.resolve(this.conn);
+
     return (this.connecting ??= this.open().finally(() => (this.connecting = undefined)));
   }
 
   private async open(): Promise<RedisConnection> {
     let conn: RedisConnection;
+
     try {
       conn = await openRedis(this.options, this.resolve, 'microservices:client');
     } catch (error) {
       throw asConnectionError(error);
     }
+
     try {
       await refuseCluster(conn.client);
       this.unsubscribe = await conn.pubsub.subscribe(this.replyChannel, (message) =>
@@ -215,10 +242,12 @@ export class RedisStreamsClientTransport implements ClientTransport {
       await conn.release();
       throw error;
     }
+
     this.conn = conn;
     // Replies come on the subscriber: those published while it was away are lost (see
     // failAdded()).
     this.offReconnect = conn.pubsub.onReconnect?.(() => void this.failAdded());
+
     return conn;
   }
 
@@ -237,19 +266,27 @@ export class RedisStreamsClientTransport implements ClientTransport {
       'The Redis connection was lost; the reply may have been missed',
     );
     const byKey = new Map<string, Array<[string, string]>>();
+
     for (const [id, { key, entry }] of this.added) {
       const list = byKey.get(key) ?? [];
+
       list.push([id, entry]);
       byKey.set(key, list);
     }
+
     // Once subscribed again: a request spared now can't have its reply land before SUBSCRIBE.
     await this.conn?.pubsub.ready?.().catch(() => {});
+
     for (const [key, requests] of byKey) {
       const given = await this.lastGiven(key);
+
       for (const [id, entry] of requests) {
         const unread = given !== undefined && compareIds(entry, given) > 0;
+
         if (unread && (await this.exists(key, entry))) continue;
+
         const handler = this.routes.get(id);
+
         if (this.forget(id)) handler?.fail(error);
       }
     }
@@ -258,6 +295,7 @@ export class RedisStreamsClientTransport implements ClientTransport {
   /** Whether entry `id` is still in `key` (false if that can't be told). */
   private async exists(key: string, id: string): Promise<boolean> {
     const found = await this.conn?.client.send('XRANGE', [key, id, id]).catch(() => []);
+
     return Array.isArray(found) && found.length > 0;
   }
 
@@ -268,6 +306,7 @@ export class RedisStreamsClientTransport implements ClientTransport {
         Record<string, unknown>
       >;
       const ids = (groups ?? []).map((g) => String(g['last-delivered-id'] ?? '0-0'));
+
       return ids.reduce((a, b) => (compareIds(a, b) >= 0 ? a : b), '0-0');
     } catch {
       return undefined;
@@ -276,15 +315,21 @@ export class RedisStreamsClientTransport implements ClientTransport {
 
   private onReply(message: string): void {
     let packet: WritePacket;
+
     try {
       packet = this.wire.codec.decode(message) as WritePacket;
     } catch {
       return;
     }
+
     if (typeof packet !== 'object' || packet === null || typeof packet.id !== 'string') return;
+
     const handler = this.routes.get(packet.id);
+
     if (!handler) return;
+
     if (packet.isDisposed || packet.err) this.forget(packet.id);
+
     handler.packet(packet);
   }
 }

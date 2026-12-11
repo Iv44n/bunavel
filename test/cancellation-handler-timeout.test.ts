@@ -28,6 +28,7 @@ import { ResilienceModule, Retry, Timeout } from 'bunavel/resilience';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -40,9 +41,12 @@ async function boot(controllers: Class[], providers: Class[] = [], imports: unkn
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   const errors: unknown[] = [];
+
   app.onUnhandledError = (error) => errors.push(error);
+
   return { app, errors };
 }
 
@@ -58,6 +62,7 @@ class PerRequest implements OnRequestDestroy {
 describe('the handler’s own @Timeout', () => {
   test('under @Transactional({ cancellable: false }): it holds the call, and stops nothing', async () => {
     let signal: AbortSignal | undefined;
+
     @Controller('/nc')
     class NonCancellable {
       private readonly per = inject(PerRequest);
@@ -69,6 +74,7 @@ describe('the handler’s own @Timeout', () => {
         signal = ctx.signal;
         await Bun.sleep(60);
         log.push('handler done');
+
         return 'late';
       }
     }
@@ -79,6 +85,7 @@ describe('the handler’s own @Timeout', () => {
       [PerRequest],
       [Drizzle.DrizzleModule.forRoot({ drizzle, client })],
     );
+
     expect((await app.handle('/nc')).status).toBe(504);
     expect(signal!.aborted).toBe(false); // run outside the call: its work isn't stopped
     expect(log).toEqual([]);
@@ -88,11 +95,13 @@ describe('the handler’s own @Timeout', () => {
 
   test('behind a decorated override, and from a class-level layer', async () => {
     const signals: Record<string, AbortSignal> = {};
+
     class Base {
       @Timeout(20)
       async h(ctx: Ctx<'/'>) {
         signals.base = ctx.signal;
         await Bun.sleep(60);
+
         return 'late';
       }
     }
@@ -108,6 +117,7 @@ describe('the handler’s own @Timeout', () => {
       async h(ctx: Ctx<'/'>) {
         signals.layered = ctx.signal;
         await Bun.sleep(60);
+
         return 'late';
       }
     }
@@ -121,6 +131,7 @@ describe('the handler’s own @Timeout', () => {
       }
     }
     const { app } = await boot([Override, Layered]);
+
     expect((await app.handle('/override')).status).toBe(504);
     expect(signals.base!.aborted).toBe(true);
     expect((await app.handle('/layered')).status).toBe(504);
@@ -137,6 +148,7 @@ describe('the handler’s own @Timeout', () => {
       }
     }
     let signal: AbortSignal | undefined;
+
     @Controller('/through')
     class Through {
       private readonly upstream = inject(Upstream);
@@ -148,6 +160,7 @@ describe('the handler’s own @Timeout', () => {
       }
     }
     const { app } = await boot([Through], [Upstream]);
+
     expect((await app.handle('/through')).status).toBe(504);
     expect(signal!.aborted).toBe(false);
     await Bun.sleep(60);
@@ -173,11 +186,13 @@ test('a thenable attempt that isn’t a Promise is held like one', async () => {
     @Timeout(15)
     handler() {
       void this.per;
+
       return new QueryLike() as unknown as Promise<string>;
     }
   }
   log.length = 0;
   const { app } = await boot([Thenable], [PerRequest]);
+
   expect((await app.handle('/thenable')).status).toBe(504);
   expect(log).toEqual([]);
   await Bun.sleep(80);
@@ -203,8 +218,10 @@ test('close() with shutdownTimeout 0 ends held scopes at once instead of leaving
   }
   log.length = 0;
   const warn = spyOn(console, 'warn').mockImplementation(() => {});
+
   try {
     const { app } = await boot([Hung], [PerRequest]);
+
     app.shutdownTimeout = 0;
     expect((await app.handle('/hung')).status).toBe(503);
     await app.close();

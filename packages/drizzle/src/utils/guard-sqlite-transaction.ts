@@ -26,24 +26,30 @@ export function guardSqliteTransaction(db: DrizzleDatabase, name: string): void 
     new TypeError(
       `Drizzle database "${name}" is on bun:sqlite, whose transactions are synchronous: ${what}. ${ADVICE}`,
     );
+
   Object.defineProperty(db, 'transaction', {
     configurable: true,
     writable: true,
     value: function transaction(this: unknown, fn: (tx: unknown) => unknown, config?: unknown) {
       if (typeof fn !== 'function') return original.call(this, fn, config);
+
       if ((fn as { [Symbol.toStringTag]?: string })[Symbol.toStringTag] === 'AsyncFunction')
         throw refuse('an async callback would commit at its first await');
+
       return original.call(
         this,
         (tx: unknown) => {
           const result = fn(tx);
+
           if (isThenable(result)) {
             if (result instanceof Promise) result.catch(() => {});
+
             throw refuse(
               'the callback returned a promise or an unexecuted query, so the transaction was' +
                 ' rolled back (anything it left running continues outside it)',
             );
           }
+
           return result;
         },
         config,

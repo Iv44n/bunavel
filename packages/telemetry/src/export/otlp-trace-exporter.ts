@@ -20,6 +20,7 @@ export class OtlpTraceExporter implements SpanExporter {
     const body = proto
       ? encodeSpansProto(spans, this.resource)
       : encodeSpansJson(spans, this.resource);
+
     return postOtlp(
       this.options.url,
       this.options.headers,
@@ -37,6 +38,7 @@ export class InMemorySpanExporter implements SpanExporter {
 
   export(spans: readonly SpanData[]): Promise<ExportResult> {
     this.spans.push(...spans);
+
     return Promise.resolve({ ok: true });
   }
 

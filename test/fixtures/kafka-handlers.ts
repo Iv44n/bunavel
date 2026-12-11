@@ -58,6 +58,7 @@ export function kafkaHandlers(prefix: string) {
     @MessagePattern(T.ctx)
     ctx(_data: unknown, ctx: KafkaContext) {
       const m = ctx.getMessage();
+
       return {
         topic: ctx.getTopic(),
         partition: ctx.getPartition(),
@@ -74,11 +75,13 @@ export function kafkaHandlers(prefix: string) {
     @MessagePattern(T.slow)
     async slow(ms: number) {
       await Bun.sleep(Number(ms));
+
       return 'late';
     }
     @MessagePattern(T.retry)
     retry(data: { id: string }) {
       if (bump(`retry:${data.id}`) === 1) throw new KafkaRetriableException('try again');
+
       return `ok after ${attempts[`retry:${data.id}`]}`;
     }
     @MessagePattern(T.big)
@@ -104,11 +107,13 @@ export function kafkaHandlers(prefix: string) {
     @EventPattern(T.evFail)
     evFail(data: { id: string }) {
       if (bump(`evFail:${data.id}`) < 3) throw new Error('flaky');
+
       events.push(['evFail', data.id]);
     }
     @EventPattern(T.evRetry)
     evRetry(data: { id: string }) {
       if (bump(`evRetry:${data.id}`) < 2) throw new KafkaRetriableException('later');
+
       events.push(['evRetry', data.id]);
     }
   }
@@ -117,5 +122,6 @@ export function kafkaHandlers(prefix: string) {
 
   // The topics with a @MessagePattern handler.
   const reqTopics = Object.values(T).filter((t) => !t.includes('.ev'));
+
   return { T, events, attempts, seenEvent, HandlersModule, reqTopics };
 }

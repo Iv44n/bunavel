@@ -15,6 +15,7 @@ function clientOptions(options: InngestModuleOptions): InngestClientOptions {
     idleTimeout: _idleTimeout,
     ...rest
   } = options;
+
   return rest;
 }
 
@@ -24,6 +25,7 @@ export const providers = [
     useFactory: (o: InngestModuleOptions) => {
       if (typeof o?.id !== 'string' || o.id === '')
         throw new Error('InngestModule: `id` (your app id, e.g. "my-app") is required');
+
       return new Inngest(clientOptions(o));
     },
     inject: [INNGEST_OPTIONS],

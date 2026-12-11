@@ -24,11 +24,15 @@ export function signedCookiesMiddleware(
   options: SignedCookiesOptions | SignedCookies,
 ): MiddlewareFunction {
   const jar = options instanceof SignedCookies ? options : new SignedCookies(options);
+
   const middleware: MiddlewareFunction = (ctx, next) => {
     jars.set(ctx, jar);
+
     return next();
   };
+
   Object.defineProperty(middleware, 'name', { value: 'signedCookies' });
+
   // Nothing to add to a static file's response.
   return markNativeStatic(middleware, { headers: {} });
 }
@@ -42,10 +46,12 @@ export function signedCookiesMiddleware(
  */
 export function signedCookies(ctx: RequestContext): RequestSignedCookies {
   const jar = jars.get(ctx);
+
   if (jar === undefined)
     throw new Error(
       'signedCookies(): no keys for this request; call app.useSignedCookies({ keys })',
     );
+
   return {
     get: (name) => jar.get(ctx, name),
     has: (name) => jar.has(ctx, name),

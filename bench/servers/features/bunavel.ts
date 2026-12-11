@@ -66,6 +66,7 @@ class CsrfController {
   @Post('/csrf', { body: Sku })
   submit(ctx: Ctx<'/csrf', { body: typeof Sku }>) {
     ctx.status(201);
+
     return { ok: true, sku: ctx.body.sku };
   }
 }
@@ -75,6 +76,7 @@ class SignedController {
   @Get('/signed/issue')
   issue(ctx: Ctx<'/signed/issue'>) {
     signedCookies(ctx).set('sid', 'abc123');
+
     return {};
   }
 
@@ -82,7 +84,9 @@ class SignedController {
   signed(ctx: Ctx<'/signed'>) {
     const cookies = signedCookies(ctx);
     const sid = cookies.get('sid');
+
     cookies.set('seen', '1');
+
     return { sid };
   }
 }
@@ -92,6 +96,7 @@ class SessionController {
   @Get('/session/start')
   async start(ctx: Ctx<'/session/start'>) {
     await session(ctx).set('user', 'u1');
+
     return {};
   }
 
@@ -103,8 +108,10 @@ class SessionController {
   @Post('/session')
   async write(ctx: Ctx<'/session'>) {
     const s = session<{ views: number }>(ctx);
+
     await s.set('views', ((await s.get('views')) ?? 0) + 1);
     ctx.status(201);
+
     return { ok: true };
   }
 }
@@ -131,6 +138,7 @@ class PaymentsController {
   @Idempotent()
   pay(ctx: Ctx<'/payments', { body: typeof Payment }>) {
     ctx.status(201);
+
     return { id: 1, amount: ctx.body.amount };
   }
 }
@@ -151,6 +159,7 @@ class UploadController {
   @Post('/upload', { files: Upload, body: UploadFields })
   upload(ctx: Ctx<'/upload', { files: typeof Upload; body: typeof UploadFields }>) {
     ctx.status(201);
+
     return { name: ctx.body.name, size: ctx.files.file.size };
   }
 }
@@ -167,16 +176,22 @@ const groupControllers: Record<string, Function[]> = {
 };
 
 const imports: ModuleImport[] = [];
+
 if (needs('session')) imports.push(SessionModule.forRoot({ secret: SECRET }));
+
 if (needs('idempotency')) imports.push(IdempotencyModule.forRoot());
+
 if (needs('logger', 'all')) {
   const { LoggerModule } = await import('bunavel/logger');
+
   imports.push(
     LoggerModule.forRoot({ level: 'info', format: 'json', destination: { path: '/dev/null' } }),
   );
 }
+
 if (needs('tracing', 'all')) {
   const { TelemetryModule, alwaysOn } = await import('bunavel/telemetry');
+
   imports.push(
     TelemetryModule.forRoot({
       serviceName: 'bench',
@@ -185,6 +200,7 @@ if (needs('tracing', 'all')) {
         exporter: {
           export: async (spans) => {
             exported.spans += spans.length;
+
             return { ok: true };
           },
         },
@@ -195,6 +211,7 @@ if (needs('tracing', 'all')) {
 }
 
 const versioned = GROUP.startsWith('version');
+
 @Module({
   imports,
   controllers: [
@@ -206,14 +223,23 @@ const versioned = GROUP.startsWith('version');
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 // Express's compression and @fastify/compress use gzip level 6 and Brotli quality 4 by default;
 // bunavel's default preset is gzip 4, so the levels are set to theirs.
 if (needs('compress', 'all')) app.useCompression({ quality: { gzip: 6, br: 4 } });
+
 if (needs('cors', 'all')) app.enableCors({ origin: [ORIGIN], credentials: true });
+
 if (needs('helmet', 'all')) app.useSecurityHeaders();
+
 if (needs('csrf')) app.useCsrf({ token: true, secret: SECRET });
+
 if (needs('signed')) app.useSignedCookies({ keys: [SECRET] });
+
 if (needs('version-uri')) app.enableVersioning({ type: 'uri' });
+
 if (needs('version-header')) app.enableVersioning({ type: 'header', header: 'X-API-Version' });
+
 if (needs('prefix')) app.setGlobalPrefix('api', { exclude: ['health'] });
+
 await app.listen(PORT);

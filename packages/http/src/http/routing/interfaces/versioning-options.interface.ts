@@ -2,9 +2,7 @@ import type { VERSION_NEUTRAL } from '../routing.constants';
 
 /** One version ('2'), several (['1', '2']) or VERSION_NEUTRAL. */
 export type VersionValue =
-  | string
-  | typeof VERSION_NEUTRAL
-  | ReadonlyArray<string | typeof VERSION_NEUTRAL>;
+  string | typeof VERSION_NEUTRAL | ReadonlyArray<string | typeof VERSION_NEUTRAL>;
 
 interface VersioningBase {
   /**

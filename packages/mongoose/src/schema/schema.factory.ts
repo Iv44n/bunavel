@@ -40,19 +40,25 @@ export class SchemaFactory {
   static createForClass<T = unknown>(cls: AnyClass): MongooseSchema<T> {
     const meta = (cls as { [Symbol.metadata]?: SchemaMeta | null })[Symbol.metadata];
     const props = propsOf(meta);
+
     if (props.size === 0 && !schemaOptionsOf(meta))
       throw new TypeError(
         `SchemaFactory.createForClass(${cls.name}): no @Schema() or @Prop() on the class`,
       );
+
     const options = schemaOptionsOf(meta);
     const typeKey = options?.typeKey ?? 'type';
     const definition: SchemaDefinition = {};
+
     for (const [key, value] of props) {
       checkDefinition(cls, key, value, typeKey);
       definition[key] = value;
     }
+
     const schema = new mongoose.Schema<T>(definition as never, options as never);
+
     schema.loadClass(cls as never);
+
     return schema;
   }
 }

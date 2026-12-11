@@ -15,17 +15,24 @@ export function Span(name?: string, options: { attributes?: Attributes } = {}) {
     ctx: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => R>,
   ) {
     if (ctx.kind !== 'method') throw new TypeError('@Span() goes on methods');
+
     // Named after the instance's class, cached per class: a subclass calling the inherited
     // method gets its own name.
     const names = name === undefined ? new WeakMap<object, string>() : undefined;
+
     const nameFor = (self: This): string => {
       const ctor = (self as { constructor?: { name?: string } } | null)?.constructor;
+
       if (!names || !ctor) return name ?? `Object.${String(ctx.name)}`;
+
       let found = names.get(ctor);
+
       if (found === undefined)
         names.set(ctor, (found = `${ctor.name || 'Object'}.${String(ctx.name)}`));
+
       return found;
     };
+
     return function (this: This, ...args: Args): R {
       return trace.startActiveSpan(nameFor(this), () => method.apply(this, args), options);
     };

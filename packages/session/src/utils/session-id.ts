@@ -5,6 +5,7 @@ const ID = /^[A-Za-z0-9_-]{43}$/;
 /** A new session id: 256 random bits from crypto.getRandomValues, base64url (43 characters). */
 export function newSessionId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(ID_BYTES));
+
   return Buffer.from(bytes).toString('base64url');
 }
 

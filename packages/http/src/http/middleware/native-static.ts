@@ -21,6 +21,7 @@ export function markNativeStatic<T extends MiddlewareFunction>(
   effect: NativeStaticEffect,
 ): T {
   (fn as Marked)[NATIVE_STATIC] = effect;
+
   return fn;
 }
 

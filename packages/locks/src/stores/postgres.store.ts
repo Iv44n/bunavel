@@ -14,10 +14,12 @@ const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function checkTable(table: string): string[] {
   const parts = typeof table === 'string' ? table.split('.') : [];
+
   if (parts.length < 1 || parts.length > 2 || !parts.every((p) => IDENT.test(p) && p.length < 64))
     throw new Error(
       `postgresLockStore: table must be "name" or "schema.name" (letters, digits, _), got ${String(table)}`,
     );
+
   return parts;
 }
 
@@ -26,6 +28,7 @@ const quote = (parts: string[]) => parts.map((p) => `"${p}"`).join('.');
 function names(table: string) {
   const parts = checkTable(table);
   const seqParts = [...parts.slice(0, -1), `${parts.at(-1)!}_fencing_token_seq`];
+
   return { table: quote(parts), sequence: quote(seqParts) };
 }
 
@@ -36,6 +39,7 @@ function names(table: string) {
  */
 export function lockTableSql(table = 'locks'): string {
   const n = names(table);
+
   return `create sequence if not exists ${n.sequence};
 create table if not exists ${n.table} (
   key text primary key,
@@ -53,16 +57,21 @@ create table if not exists ${n.table} (
 export async function createLockTable(sql: SQL, options: { table?: string } = {}): Promise<void> {
   const n = names(options.table ?? 'locks');
   const ddl = lockTableSql(options.table ?? 'locks');
+
   for (let attempt = 1; ; attempt++) {
     try {
       // No parameters, so Bun sends it with the simple protocol: two statements in one call.
       await sql.unsafe(ddl);
+
       return;
     } catch (error) {
       const [row] = await sql<Array<{ ok: boolean }>>`
         select to_regclass(${n.table}) is not null and to_regclass(${n.sequence}) is not null as ok`;
+
       if (row?.ok) return;
+
       if (attempt >= 5) throw error;
+
       await Bun.sleep(20 * attempt);
     }
   }
@@ -70,6 +79,7 @@ export async function createLockTable(sql: SQL, options: { table?: string } = {}
 
 function isSerializationFailure(error: unknown): boolean {
   const e = error as { errno?: unknown; code?: unknown } | null;
+
   return e?.errno === '40001' || e?.code === '40001';
 }
 
@@ -94,8 +104,10 @@ export class PostgresLockStore implements LockStore {
     options: PostgresLockStoreOptions = {},
   ) {
     const adapter = (sql as { options?: { adapter?: string } }).options?.adapter;
+
     if (adapter !== undefined && adapter !== 'postgres')
       throw new Error(`postgresLockStore needs a PostgreSQL connection, got a ${adapter} one`);
+
     this.table = checkTable(options.table ?? 'locks');
     this.sequence = names(options.table ?? 'locks').sequence;
     this.createTable = options.createTable ?? true;
@@ -108,6 +120,7 @@ export class PostgresLockStore implements LockStore {
    */
   init(): Promise<void> {
     if (!this.createTable) return this.checkTable();
+
     return (this.ready ??= createLockTable(this.sql, { table: this.table.join('.') }).catch(
       (error: unknown) => {
         this.ready = undefined;
@@ -123,6 +136,7 @@ export class PostgresLockStore implements LockStore {
     const missing = [!row?.t && `table ${table}`, !row?.s && `sequence ${this.sequence}`].filter(
       Boolean,
     );
+
     if (missing.length > 0)
       throw new Error(
         `postgresLockStore: ${missing.join(' and ')} not found (createTable is false); create them with lockTableSql() in a migration`,
@@ -131,7 +145,9 @@ export class PostgresLockStore implements LockStore {
 
   async acquire(key: string, owner: string, ttl: number): Promise<LockAcquireResult> {
     if (this.createTable) await this.init();
+
     const sql = this.sql;
+
     try {
       return await this.tryAcquire(sql, key, owner, ttl);
     } catch (error) {
@@ -139,6 +155,7 @@ export class PostgresLockStore implements LockStore {
       // that loses the race on a row fails with a serialization error (40001) instead of
       // finding it taken. Either way someone else got the key: report "not acquired".
       if (isSerializationFailure(error)) return { acquired: false };
+
       throw error;
     }
   }
@@ -164,28 +181,35 @@ export class PostgresLockStore implements LockStore {
         where l.owner is null or l.expires_at <= clock_timestamp()
       returning fencing_token`;
     const row = rows[0];
+
     if (!row) return { acquired: false };
+
     const token = Number(row.fencing_token);
+
     if (!Number.isSafeInteger(token) || token < 1)
       throw new Error(
         `postgresLockStore: fencing token ${String(row.fencing_token)} is not a safe integer`,
       );
+
     return { acquired: true, fencingToken: token };
   }
 
   async renew(key: string, owner: string, ttl: number): Promise<boolean> {
     if (this.createTable) await this.init();
+
     const sql = this.sql;
     const rows = await sql`
       update ${sql(this.table.join('.'))}
          set expires_at = clock_timestamp() + ${ttl}::float8 * interval '1 millisecond'
        where key = ${key} and owner = ${owner} and expires_at > clock_timestamp()
       returning 1 as ok`;
+
     return rows.length > 0;
   }
 
   async release(key: string, owner: string): Promise<boolean> {
     if (this.createTable) await this.init();
+
     const sql = this.sql;
     // The row stays (owner null) so the next token for this key is still greater.
     const rows = await sql`
@@ -193,6 +217,7 @@ export class PostgresLockStore implements LockStore {
          set owner = null, expires_at = clock_timestamp()
        where key = ${key} and owner = ${owner} and expires_at > clock_timestamp()
       returning 1 as ok`;
+
     return rows.length > 0;
   }
 }
@@ -203,15 +228,19 @@ export class PostgresLockStore implements LockStore {
  */
 export function postgresLockStore(options: PostgresLockStoreFactoryOptions = {}): LockStoreFactory {
   const { sql, connection, ...storeOptions } = options;
+
   checkTable(storeOptions.table ?? 'locks');
+
   return {
     kind: 'postgres',
     create(resolve) {
       const client = sql ?? resolve(SqlModule.token(connection));
+
       if (!client && connection !== undefined)
         throw new Error(
           `postgresLockStore: no SqlModule connection named "${connection}"; register it with SqlModule.forRoot({ name: '${connection}', ... })`,
         );
+
       return new PostgresLockStore(client ?? defaultSql, storeOptions);
     },
   };

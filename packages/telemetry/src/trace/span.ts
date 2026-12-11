@@ -78,44 +78,58 @@ export class Span implements SpanData {
 
   setAttribute(key: string, raw: AttributeValue | undefined): this {
     if (!this.isRecording()) return this;
+
     // What OpenTelemetry can't carry (null, an object, a function) is dropped: one bad value
     // would otherwise fail the whole export.
     const value = attributeValue(raw);
+
     if (value === undefined) return this;
+
     if (!(key in this.attributes)) {
       if (this.attributeCount >= this.limits.attributeCount) {
         this.droppedAttributes++;
+
         return this;
       }
+
       this.attributeCount++;
     }
+
     const max = this.limits.attributeValueLength;
+
     this.attributes[key] =
       typeof value === 'string' && value.length > max ? value.slice(0, max) : value;
+
     return this;
   }
 
   setAttributes(attributes: Attributes): this {
     for (const key in attributes) this.setAttribute(key, attributes[key]);
+
     return this;
   }
 
   addEvent(name: string, attributes?: SpanAttributes, timeNs = Bun.nanoseconds()): this {
     if (!this.isRecording()) return this;
+
     if (this.events.length >= this.limits.eventCount) this.droppedEvents++;
     else this.events.push({ name, timeNs, attributes });
+
     return this;
   }
 
   addLink(link: SpanLink): this {
     if (this.isRecording()) this.links.push(link);
+
     return this;
   }
 
   /** An `exception` event with OpenTelemetry's `exception.*` attributes. */
   recordException(error: unknown): this {
     if (!this.isRecording()) return this;
+
     const e = error instanceof Error ? error : undefined;
+
     // Error texts can carry credentials (a driver's DSN, a token in a URL): stripped as the
     // logger strips them, before they leave the process.
     // Getters on a thrown value may throw, and `stack` may not be a string.
@@ -126,35 +140,45 @@ export class Span implements SpanData {
         return undefined;
       }
     };
+
     const name = e ? read(() => e.name || e.constructor?.name) : undefined;
     const stack = e ? read(() => e.stack) : undefined;
     const attributes: SpanAttributes = {
       'exception.type': e ? (typeof name === 'string' && name) || 'Error' : typeof error,
       'exception.message': clean(safeString(e ? read(() => e.message) : error)),
     };
+
     if (typeof stack === 'string' && stack) attributes['exception.stacktrace'] = clean(stack);
+
     return this.addEvent('exception', attributes);
   }
 
   setStatus(code: SpanStatusCode, message?: string): this {
     if (!this.isRecording()) return this;
+
     // OK is final; ERROR is not downgraded to UNSET.
     if (this.status.code === SpanStatusCode.OK) return this;
+
     if (code === SpanStatusCode.UNSET && this.status.code === SpanStatusCode.ERROR) return this;
+
     this.status =
       code === SpanStatusCode.ERROR && message ? { code, message: clean(message) } : { code };
+
     return this;
   }
 
   updateName(name: string): this {
     if (this.isRecording()) this.name = name;
+
     return this;
   }
 
   /** Ends the span (once), handing a recording one to the processor. */
   end(endNs = Bun.nanoseconds()): void {
     if (this.endNs >= 0) return;
+
     this.endNs = Math.max(endNs, this.startNs);
+
     if (this.recording) this.sink?.(this);
   }
 }
@@ -168,6 +192,7 @@ const CUT_MARGIN = 256;
 /** An error text with credentials stripped (URL userinfo, tokens, secret pairs), then cut. */
 function clean(text: string): string {
   const redacted = redactText(text, MAX_ERROR_TEXT + CUT_MARGIN, Infinity, 'credentials');
+
   return redacted.length > MAX_ERROR_TEXT ? redacted.slice(0, MAX_ERROR_TEXT) : redacted;
 }
 

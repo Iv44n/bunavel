@@ -7,6 +7,7 @@ let installed = false;
  */
 export function flushOnExit(sink: { flushSync(exiting?: boolean): void }): () => void {
   sinks.add(sink);
+
   if (!installed) {
     installed = true;
     process.on('exit', () => {
@@ -17,5 +18,6 @@ export function flushOnExit(sink: { flushSync(exiting?: boolean): void }): () =>
       }
     });
   }
+
   return () => sinks.delete(sink);
 }

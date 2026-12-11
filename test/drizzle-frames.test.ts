@@ -54,6 +54,7 @@ for (const backend of backends) {
 
     afterEach(async () => {
       if (!app) return;
+
       await backend.exec(app.get(getDrizzleToken()), sql`drop table if exists ${TABLE}`);
       await app.close();
       app = undefined;
@@ -66,9 +67,11 @@ for (const backend of backends) {
       await app.init();
       const db = app.get(getDrizzleToken());
       const host = app.get(getTransactionHostToken());
+
       await backend.exec(db, sql`drop table if exists ${TABLE}`);
       await backend.exec(db, sql`create table ${TABLE} (id integer primary key)`);
       const add = (id: number) => backend.exec(host.tx, sql`insert into ${TABLE} values (${id})`);
+
       return { db, host, add, ids: () => backend.ids(db) };
     }
 
@@ -89,6 +92,7 @@ for (const backend of backends) {
               await add(3);
               seen.joined = await host.withTransaction(async () => {
                 await add(4);
+
                 return 'joined';
               });
             })();
@@ -97,6 +101,7 @@ for (const backend of backends) {
           throw new Error('outer rolls back');
         })
         .catch((e: Error) => e.message);
+
       expect(result).toBe('outer rolls back');
       expect(seen).toEqual({ active: true, joined: 'joined' });
       expect(hooks).toEqual([]);
@@ -106,8 +111,10 @@ for (const backend of backends) {
     test('its afterCommit callbacks wait for the open transaction to commit', async () => {
       const { host, add, ids } = await setup();
       const hooks: string[] = [];
+
       await host.withTransaction(async () => {
         let late!: Promise<void>;
+
         await host.withTransaction(nested, async () => {
           late = (async () => {
             await Bun.sleep(10);

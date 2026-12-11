@@ -68,17 +68,24 @@ export class RespPatternSubscriber implements PatternSubscriber {
 
   async psubscribe(patterns: readonly string[]): Promise<void> {
     if (this.closed) throw new Error('Pattern subscriber closed');
+
     const fresh = patterns.filter((p) => !this.patterns.has(p));
+
     for (const p of fresh) this.patterns.add(p);
+
     // Between reconnects: subscribed with the others once the connection is back.
     if (!this.socket) return this.connectedOnce ? undefined : this.connect();
+
     if (fresh.length > 0) await this.command(['PSUBSCRIBE', ...fresh], fresh.length, 'psubscribe');
   }
 
   async punsubscribe(): Promise<void> {
     const patterns = [...this.patterns];
+
     this.patterns.clear();
+
     if (!this.socket || patterns.length === 0) return;
+
     // Bounded like every command: a silent server can't hold the drain.
     await this.command(['PUNSUBSCRIBE', ...patterns], patterns.length, 'punsubscribe').catch(
       () => {},
@@ -87,12 +94,14 @@ export class RespPatternSubscriber implements PatternSubscriber {
 
   async close(): Promise<void> {
     if (this.closed) return;
+
     this.closed = true;
     this.closing?.();
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     clearInterval(this.pingTimer);
     const socket = this.socket;
+
     this.socket = undefined;
     this.commands.failAll(new Error('Pattern subscriber closed'));
     socket?.terminate();
@@ -106,6 +115,7 @@ export class RespPatternSubscriber implements PatternSubscriber {
   private async open(): Promise<void> {
     const reader = new RespReader(this.options.maxBytes);
     const { hostname, port, unix, tls, username, password, db, label } = this.target;
+
     this.reason = undefined;
     const handlers = this.socketHandlers(reader);
     const connecting = unix
@@ -126,6 +136,7 @@ export class RespPatternSubscriber implements PatternSubscriber {
         });
       })
       .finally(() => clearTimeout(timer));
+
     if (typeof socket === 'string') {
       void connecting.then(
         (late) => late.terminate(),
@@ -137,15 +148,21 @@ export class RespPatternSubscriber implements PatternSubscriber {
           : `Could not connect to ${label} within ${this.options.timeout}ms`,
       );
     }
+
     this.socket = socket;
     socket.setKeepAlive(true, this.options.pingInterval ?? DEFAULT_PING_INTERVAL);
     const steps: Array<Promise<void>> = [];
+
     if (password !== undefined)
       steps.push(this.command(username ? ['AUTH', username, password] : ['AUTH', password]));
+
     if (db) steps.push(this.command(['SELECT', String(db)]));
+
     const patterns = [...this.patterns];
+
     if (patterns.length > 0)
       steps.push(this.command(['PSUBSCRIBE', ...patterns], patterns.length, 'psubscribe'));
+
     try {
       await Promise.all(steps);
     } catch (error) {
@@ -154,7 +171,9 @@ export class RespPatternSubscriber implements PatternSubscriber {
         cause: error,
       });
     }
+
     if (this.closed) throw new Error('Pattern subscriber closed');
+
     this.connectedOnce = true;
     this.attempts = 0;
     this.watch();
@@ -180,6 +199,7 @@ export class RespPatternSubscriber implements PatternSubscriber {
   private watch(): void {
     clearInterval(this.pingTimer);
     const every = this.options.pingInterval ?? DEFAULT_PING_INTERVAL;
+
     this.lastHeard = Date.now();
     this.pingTimer = setInterval(() => {
       if (this.socket && Date.now() - this.lastHeard >= every)
@@ -191,12 +211,15 @@ export class RespPatternSubscriber implements PatternSubscriber {
   private onData(socket: Socket<undefined>, reader: RespReader, chunk: Uint8Array): void {
     this.lastHeard = Date.now();
     const values: RespValue[] = [];
+
     try {
       reader.push(chunk, (value) => values.push(value));
     } catch (error) {
       if (!(error instanceof RespProtocolError)) throw error;
+
       this.drop(socket, `a reply that can't be read (${error.message})`);
     }
+
     // Outside the parser: a message handler that throws is not the protocol's fault.
     for (const value of values) this.onValue(value);
   }
@@ -204,7 +227,9 @@ export class RespPatternSubscriber implements PatternSubscriber {
   /** Send a command; resolves once its `count` replies (or confirmations) arrived. */
   private command(args: string[], count = 1, kind: ReplyKind = 'reply'): Promise<void> {
     const socket = this.socket;
+
     if (!socket) return Promise.reject(new Error('Not connected to Redis'));
+
     return this.commands.send(socket, args, count, kind, this.options.timeout, (reason) =>
       this.drop(socket, reason),
     );
@@ -213,14 +238,19 @@ export class RespPatternSubscriber implements PatternSubscriber {
   private onValue(value: RespValue): void {
     if (Array.isArray(value) && typeof value[0] === 'string') {
       const [kind, a, b, c] = value;
+
       if (kind === 'pmessage') {
         if (typeof a !== 'string' || typeof b !== 'string') return;
+
         if (c instanceof RespOversized) this.options.onOversized?.(b, c.size);
         else if (typeof c === 'string') this.deliver(a, b, c);
+
         return;
       }
+
       if (kind === 'psubscribe' || kind === 'punsubscribe') return this.commands.confirmed(kind);
     }
+
     this.commands.replied(value);
   }
 
@@ -243,26 +273,35 @@ export class RespPatternSubscriber implements PatternSubscriber {
   /** The connection closed: fail what waited on it, and reconnect unless closed. */
   private lost(socket: Socket<undefined>, error?: Error): void {
     if (this.socket !== socket) return;
+
     this.socket = undefined;
     clearInterval(this.pingTimer);
     const reason = this.reason ?? error?.message ?? 'closed by the server';
+
     this.commands.failAll(new Error(`Redis connection to ${this.target.label} closed: ${reason}`));
+
     // A first connect that fails is psubscribe()'s to report; a reconnect in progress is
     // retried by retry().
     if (this.closed || !this.connectedOnce || this.connecting) return;
+
     this.options.onError?.(new Error(`disconnected (${reason}); reconnecting`));
     this.retry();
   }
 
   private retry(): void {
     if (this.closed || this.retryTimer) return;
+
     const delay = Math.min(FIRST_RETRY_DELAY * 2 ** this.attempts, MAX_RETRY_DELAY);
+
     this.attempts++;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = undefined;
+
       if (this.closed || this.socket) return;
+
       this.connect().catch((error: unknown) => {
         if (this.closed) return;
+
         this.options.onError?.(error as Error);
         this.retry();
       });

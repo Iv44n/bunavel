@@ -55,7 +55,9 @@ export function setKeepObserved(hook: <R>(call: CallScope, fn: () => R) => R): v
  */
 export function runOutsideCall<R>(fn: () => R): R {
   const call = calls.getStore();
+
   if (call === undefined) return fn();
+
   // Outside the call's cancellation, not its observability: log lines and spans of work it
   // starts still belong to its request (see ObservedCall.rideOn).
   return calls.exit(keepObserved ? () => keepObserved!(call, fn) : fn);

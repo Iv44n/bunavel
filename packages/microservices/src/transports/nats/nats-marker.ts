@@ -31,13 +31,19 @@ interface RawMsg {
  */
 export function natsReading(wire: ResolvedWire, msg: NatsMsg): Reading {
   if (wire.wire === 'nest') return NEST;
+
   const raw = msg as unknown as RawMsg;
   const hdr = raw._msg?.hdr;
+
   if (hdr === -1) return NEST;
+
   const mine = encodedMarkers.get(wire.codec);
+
   if (mine && hdr === mine.length && raw._rdata && sameBytes(raw._rdata, mine))
     return { kind: 'native', codec: wire.codec };
+
   const headers = msg.headers;
+
   return readMarker(
     header(headers, WIRE_HEADER),
     header(headers, CONTENT_TYPE_HEADER),
@@ -49,6 +55,7 @@ export function natsReading(wire: ResolvedWire, msg: NatsMsg): Reading {
 /** Whether `bytes` starts with `prefix`. */
 function sameBytes(bytes: Uint8Array, prefix: Uint8Array): boolean {
   for (let i = 0; i < prefix.length; i++) if (bytes[i] !== prefix[i]) return false;
+
   return true;
 }
 
@@ -62,8 +69,11 @@ export function markNats(
   codec: Codec | undefined,
 ): NatsHeaders | undefined {
   if (!codec) return headers;
+
   if (!headers) return markerOnly(nats, codec);
+
   for (const [key, value] of Object.entries(markerHeaders(codec))) headers.set(key, value);
+
   return headers;
 }
 
@@ -77,16 +87,22 @@ const encodedMarkers = new WeakMap<Codec, Uint8Array>();
 
 function markerOnly(nats: NatsPackage, codec: Codec): NatsHeaders {
   let headers = markers.get(codec);
+
   if (headers) return headers;
+
   headers = nats.headers();
+
   for (const [key, value] of Object.entries(markerHeaders(codec))) headers.set(key, value);
+
   // nats.js encodes a message's headers on every publish: these never change, so once.
   const shared = headers as NatsHeaders & { encode(): Uint8Array };
   const encoded = shared.encode();
+
   shared.encode = () => encoded;
   encodedMarkers.set(codec, encoded);
   // Shared, so not to be changed: a caller adding headers gets its own instance (above).
   markers.set(codec, Object.freeze(shared));
+
   return shared;
 }
 
@@ -102,11 +118,14 @@ export const markOf = (wire: ResolvedWire): Codec | undefined => headerMarkOf(wi
  */
 export function readReply(wire: ResolvedWire, msg: NatsMsg): { value: unknown } | { error: Error } {
   const reading = natsReading(wire, msg);
+
   if (reading.kind === 'refused') return { error: new Error(reading.reason) };
+
   try {
     return { value: decodeBytes(reading.codec, msg.data) };
   } catch (cause) {
     const what = codecLabel(reading.codec);
+
     return { error: new Error(`NATS: received a reply that is not ${what}`, { cause }) };
   }
 }

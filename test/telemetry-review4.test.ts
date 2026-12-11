@@ -16,17 +16,21 @@ import { encodeSpansProto } from '../packages/telemetry/src/export/otlp-proto';
 import { encodeSpansJson } from '../packages/telemetry/src/export/otlp-span-json';
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
 });
 
 async function traced() {
   const exporter = new InMemorySpanExporter();
+
   @Module({ imports: [TelemetryModule.forRoot({ tracing: { exporter } })] })
   class M {}
   const app = await Bunavel.create(M);
+
   opened.push(app);
   await app.init();
+
   return { app, exporter };
 }
 
@@ -38,8 +42,10 @@ const spans = (exporter: InMemorySpanExporter) =>
 describe('invalid attribute values', () => {
   test('setAttribute drops null, objects and functions; BigInt and arrays are normalised', async () => {
     const { app, exporter } = await traced();
+
     await trace.startActiveSpan('attrs', (span) => {
       const s = span as unknown as { setAttribute(k: string, v: unknown): void };
+
       s.setAttribute('null', null);
       s.setAttribute('obj', { a: 1 });
       s.setAttribute('fn', () => 1);
@@ -54,6 +60,7 @@ describe('invalid attribute values', () => {
         a.value,
       ]),
     );
+
     expect(attrs).toEqual({
       big: { stringValue: '10' },
       list: { arrayValue: { values: [{ stringValue: 'a' }, { stringValue: '1' }] } },
@@ -80,6 +87,7 @@ describe('invalid attribute values', () => {
       droppedEvents: 0,
     } satisfies SpanData;
     const json = JSON.parse(encodeSpansJson([bad], []));
+
     expect(json.resourceSpans[0].scopeSpans[0].spans[0].attributes).toEqual([
       { key: 's', value: { stringValue: 'kept' } },
     ]);
@@ -91,6 +99,7 @@ describe('clock re-anchor', () => {
   test("a child span's start never precedes its parent's", async () => {
     const { app, exporter } = await traced();
     const real = Date.now;
+
     try {
       await trace.startActiveSpan('parent', async () => {
         // The wall clock steps back an hour; the child starts after a re-anchor.
@@ -104,9 +113,11 @@ describe('clock re-anchor', () => {
     } finally {
       Date.now = real;
     }
+
     const all = spans(exporter);
     const parent = all.find((s) => s.name === 'parent')!;
     const child = all.find((s) => s.name === 'child')!;
+
     expect(BigInt(child.startTimeUnixNano as string)).toBeGreaterThanOrEqual(
       BigInt(parent.startTimeUnixNano as string),
     );

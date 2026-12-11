@@ -35,13 +35,17 @@ function walker(
   const visiting = new Set<string>();
   const memo = new Map<string, number>();
   const schema = context.getSchema();
+
   const measure: Measure = (set, type) => {
     let acc = 0;
+
     for (const sel of set.selections) {
       if (acc >= cap) return cap;
+
       if (sel.kind === Kind.FIELD) {
         // Introspection (__schema, __type, __typename) costs nothing: IDEs need it.
         if (sel.name.value.startsWith('__')) continue;
+
         const own = fieldCost(type, sel.name.value);
         const fieldType =
           type && (isObjectType(type) || isInterfaceType(type))
@@ -50,28 +54,37 @@ function walker(
         const inner = sel.selectionSet
           ? measure(sel.selectionSet, fieldType ? getNamedType(fieldType) : undefined)
           : 0;
+
         acc = fold(acc, combine(own, inner));
       } else if (sel.kind === Kind.INLINE_FRAGMENT) {
         const on = sel.typeCondition ? schema.getType(sel.typeCondition.name.value) : type;
+
         acc = fold(acc, measure(sel.selectionSet, on ?? undefined));
       } else {
         const name = sel.name.value;
         let value = memo.get(name);
+
         if (value === undefined) {
           const fragment = context.getFragment(name);
+
           // A cycle is reported by graphql-js's own NoFragmentCyclesRule; here it just stops.
           if (!fragment || visiting.has(name)) continue;
+
           visiting.add(name);
           const on = schema.getType(fragment.typeCondition.name.value) ?? undefined;
+
           value = measure(fragment.selectionSet, on);
           visiting.delete(name);
           memo.set(name, value);
         }
+
         acc = fold(acc, value);
       }
     }
+
     return Math.min(acc, cap);
   };
+
   return measure;
 }
 
@@ -82,6 +95,7 @@ function walker(
 export function depthLimit(max: number): ValidationRule {
   if (!(Number.isInteger(max) && max > 0))
     throw new TypeError(`maxDepth must be a positive integer, got ${max}`);
+
   return (context) => {
     const measure = walker(
       context,
@@ -90,9 +104,11 @@ export function depthLimit(max: number): ValidationRule {
       () => 1,
       max + 1,
     );
+
     return {
       OperationDefinition(node) {
         const depth = measure(node.selectionSet, undefined);
+
         if (depth > max) {
           context.reportError(
             new GraphQLError(`Operation depth exceeds the limit of ${max}`, {
@@ -114,6 +130,7 @@ export function depthLimit(max: number): ValidationRule {
 export function complexityLimit(max: number): ValidationRule {
   if (!(Number.isInteger(max) && max > 0))
     throw new TypeError(`maxComplexity must be a positive integer, got ${max}`);
+
   return (context) => {
     const measure = walker(
       context,
@@ -125,14 +142,17 @@ export function complexityLimit(max: number): ValidationRule {
             ? type.getFields()[name]
             : undefined;
         const cost = field?.extensions?.complexity;
+
         return typeof cost === 'number' ? cost : 1;
       },
       max + 1,
     );
+
     return {
       OperationDefinition(node) {
         const root = context.getSchema().getRootType(node.operation) ?? undefined;
         const cost = measure(node.selectionSet, root);
+
         if (cost > max) {
           context.reportError(
             new GraphQLError(`Operation complexity exceeds the limit of ${max}`, {

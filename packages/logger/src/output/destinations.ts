@@ -10,10 +10,12 @@ const shared = new Map<number, FileSink>();
 
 function stdWriter(fd: 1 | 2): FileSink {
   let writer = shared.get(fd);
+
   if (!writer) {
     writer = (fd === 1 ? Bun.stdout : Bun.stderr).writer();
     shared.set(fd, writer);
   }
+
   return writer;
 }
 
@@ -38,7 +40,9 @@ function fileSinkTarget(
 /** A pino or console-like logger: it formats and writes, we hand it records. */
 export function isLoggerLike(value: unknown): value is LoggerLike {
   if (value === null || typeof value !== 'object') return false;
+
   const v = value as Record<string, unknown>;
+
   return (
     typeof v.info === 'function' && typeof v.error === 'function' && typeof v.write !== 'function'
   );
@@ -51,23 +55,29 @@ export function createSink(
   notice: (dropped: number) => string,
 ): LogSink | undefined {
   if (isLoggerLike(destination)) return undefined;
+
   let target: SinkTarget;
+
   if (destination === 'stdout') target = fileSinkTarget(stdWriter(1), 1, false);
   else if (destination === 'stderr') target = fileSinkTarget(stdWriter(2), 2, false);
   else if ('path' in destination && typeof destination.path === 'string') {
     const fd = openSync(destination.path, 'a');
+
     target = fileSinkTarget(Bun.file(fd).writer(), fd, true, () => closeSync(fd));
   } else {
     const w = destination as { write(d: string): unknown; flush?(): unknown; end?(): unknown };
+
     if (typeof w.write !== 'function')
       throw new Error(
         'LoggerModule: destination must be stdout, stderr, { path }, a writable or a logger',
       );
+
     target = {
       write: (data) => w.write(data),
       flush: w.flush && (() => w.flush!()),
       end: w.end && (() => w.end!()),
     };
   }
+
   return new BufferedSink(target, buffer, notice);
 }

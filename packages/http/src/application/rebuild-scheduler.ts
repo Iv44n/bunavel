@@ -47,9 +47,11 @@ export class RebuildScheduler {
   /** A change happened: rebuild soon, unless a rebuild is already pending. */
   schedule(): void {
     if (this.timer !== undefined) return;
+
     const { debounceMs, rateFactor, maxSpacingMs } = REBUILD_TIMING;
     const spacing = Math.max(debounceMs, Math.min(rateFactor * this.lastDuration, maxSpacingMs));
     const delay = Math.max(debounceMs, this.lastStart + spacing - performance.now());
+
     this.timer = setTimeout(() => this.run(), delay);
     this.timer.unref();
   }
@@ -57,6 +59,7 @@ export class RebuildScheduler {
   /** Starts the checks against the disk (once): the guard every `guardMs`, the resync every `resyncMs`. */
   startResync(): void {
     if (this.interval !== undefined) return;
+
     this.interval = setInterval(() => this.resync(), REBUILD_TIMING.resyncMs);
     this.interval.unref();
     this.guardInterval = setInterval(() => this.guard(), REBUILD_TIMING.guardMs);
@@ -76,7 +79,9 @@ export class RebuildScheduler {
     // Cleared first: a change reported while rebuilding (or by it) arms the next one.
     this.timer = undefined;
     const start = performance.now();
+
     this.lastStart = start;
+
     try {
       this.rebuild();
     } finally {

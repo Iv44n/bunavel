@@ -52,55 +52,75 @@ export class RmqTopicIndex {
   /** The earliest added pattern that matches the routing key, if any. */
   match(routingKey: string): string | undefined {
     if (this.patterns.length === 0 || routingKey.length > RMQ_MAX_SHORT_STRING_LENGTH) return;
+
     const words = wordsOf(routingKey);
     const n = words.length;
     const width = n + 1;
     const seen = this.hasMany ? new Uint8Array(this.nodes * width) : undefined;
     let best = Infinity;
+
     const visit = (node: TopicNode, at: number): void => {
       if (seen) {
         if (seen[node.id * width + at] === 1) return;
+
         seen[node.id * width + at] = 1;
       }
+
       // `#` takes any number of the remaining words, none included. A `#` node has one
       // parent, so once it has been reached at a position it has been reached at every later
       // one: the loop stops there, which keeps the walk linear in the key per node.
       const many = node.many;
+
       if (many)
         for (let next = at; next <= n && seen![many.id * width + next] === 0; next++)
           visit(many, next);
+
       if (at === n) {
         if (node.first < best) best = node.first;
+
         return;
       }
+
       const exact = node.words.get(words[at]!);
+
       if (exact) visit(exact, at + 1);
+
       if (node.one) visit(node.one, at + 1);
     };
+
     visit(this.root, 0);
+
     return best === Infinity ? undefined : this.patterns[best];
   }
 
   private add(pattern: string): void {
     let node = this.root;
     let afterMany = false;
+
     for (const word of wordsOf(pattern)) {
       // "#.#" matches exactly what "#" does; folding the run keeps the trie small.
       if (word === RMQ_WILDCARD_ALL) {
         if (!afterMany) node = node.many ??= this.node();
+
         this.hasMany = true;
         afterMany = true;
         continue;
       }
+
       afterMany = false;
+
       if (word === RMQ_WILDCARD_SINGLE) node = node.one ??= this.node();
       else {
         let child = node.words.get(word);
+
         if (!child) node.words.set(word, (child = this.node()));
+
         node = child;
       }
     }
+
     if (node.first === Infinity) node.first = this.patterns.length;
+
     this.patterns.push(pattern);
   }
 

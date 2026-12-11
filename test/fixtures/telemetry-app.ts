@@ -28,8 +28,10 @@ export const TP = `00-${TRACE}-00f067aa0ba902b7-01`;
 
 export const apps: Application[] = [];
 export const stops: Array<() => Promise<void> | void> = [];
+
 export async function cleanup(): Promise<void> {
   for (const app of apps.splice(0)) await app.close();
+
   for (const stop of stops.splice(0)) await stop();
 }
 
@@ -50,6 +52,7 @@ class ChargeHandler implements ICommandHandler<Charge> {
   private readonly events = inject(EventBus);
   async execute() {
     await this.events.publish(new Charged());
+
     return 'charged';
   }
 }
@@ -62,8 +65,10 @@ class Billing {
   @Span()
   async total(n: number) {
     await Bun.sleep(1);
+
     return trace.startActiveSpan('billing.inner', (span) => {
       span?.setAttribute('n', n);
+
       return n * 2;
     });
   }
@@ -78,6 +83,7 @@ class Traced {
   @Get('/users/:id')
   user(ctx: Ctx<'/users/:id'>) {
     this.logger.info('loading');
+
     return { id: ctx.params.id, active: trace.activeContext() };
   }
 
@@ -90,12 +96,14 @@ class Traced {
   async nested() {
     const total = await this.billing.total(21);
     const charged = await this.commands.execute(new Charge());
+
     return { total, charged };
   }
 
   @Get('/out')
   async out() {
     const res = await trace.fetch(`http://127.0.0.1:${downstream.port}/x?secret=1`);
+
     return res.json();
   }
 }
@@ -114,6 +122,7 @@ export async function start(
   extra: { collector?: OtlpCollector } = {},
 ): Promise<{ app: Application; collector: OtlpCollector; flush: () => Promise<void> }> {
   const collector = extra.collector ?? new OtlpCollector().start();
+
   stops.push(() => collector.stop());
   @Module({
     imports: [
@@ -138,7 +147,9 @@ export async function start(
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return { app, collector, flush: () => app.get(Telemetry).forceFlush() };
 }

@@ -15,5 +15,6 @@ const isGraphQL = (owner: object): owner is GraphQLCall =>
  */
 export function callKey(call: object): object {
   const owner = ownerOf(call as AbortableCall) as object;
+
   return isGraphQL(owner) && owner.http !== undefined ? owner.http : owner;
 }

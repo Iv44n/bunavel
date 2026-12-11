@@ -41,5 +41,7 @@ class HealthController {
 class AppModule {}
 
 const app = await NestFactory.create(AppModule, { logger: false });
+
 if (!SOCKET_IO) app.useWebSocketAdapter(new WsAdapter(app));
+
 await app.listen(PORT, '127.0.0.1');

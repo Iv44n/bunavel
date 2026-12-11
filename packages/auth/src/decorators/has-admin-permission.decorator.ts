@@ -9,8 +9,10 @@ export function HasAdminPermission(permissions: AdminPermissions) {
       return this.permissions.hasAdmin(ctx, permissions);
     }
   };
+
   Object.defineProperty(guard, 'name', {
     value: `HasAdminPermission(${JSON.stringify(permissions)})`,
   });
+
   return UseGuards(guard);
 }

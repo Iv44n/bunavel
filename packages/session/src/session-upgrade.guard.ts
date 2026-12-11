@@ -38,12 +38,17 @@ export class SessionUpgradeGuard implements CanActivate {
   async canActivate(ctx: Context): Promise<boolean> {
     if (this.origins !== undefined) {
       const origin = ctx.req.headers.get('origin');
+
       if (origin !== null && !this.origins.includes(origin))
         throw new ForbiddenException('Origin not allowed');
     }
+
     const data = await this.manager.read(ctx.req);
+
     if (data === undefined && this.required) throw new UnauthorizedException('No session');
+
     ctx.state.set(UPGRADE_SESSION, data === undefined ? undefined : Object.freeze(data));
+
     return true;
   }
 }

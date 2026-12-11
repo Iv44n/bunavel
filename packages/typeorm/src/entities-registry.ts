@@ -29,9 +29,11 @@ export function featureEntities(entities: Entity[], dataSource?: string): Provid
 /** The entities `forFeature()` registered for a data source in the app `ref` belongs to. */
 export function entitiesIn(ref: ModuleRef | null, dataSource: string): Entity[] {
   const found = new Set<Entity>();
+
   for (const module of ref?.container.modules ?? [])
     for (const token of module.records.keys())
       if (token instanceof FeatureEntities && token.dataSource === dataSource)
         for (const entity of token.entities) found.add(entity);
+
   return [...found];
 }

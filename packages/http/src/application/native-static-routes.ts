@@ -88,10 +88,14 @@ export class NativeStaticRoutes {
     watcherFor: (def: StaticDef) => DirWatcher,
   ): RouteTable<T | Response> {
     this.base = routes;
+
     if (this.eligible.length === 0) return routes;
+
     for (const def of this.eligible) {
       if (this.watchers.has(def)) continue;
+
       const watcher = watcherFor(def);
+
       this.watchers.set(def, watcher);
       this.unsubscribe.push(
         watcher.on(() => {
@@ -100,8 +104,11 @@ export class NativeStaticRoutes {
         }),
       );
     }
+
     const cut: string[] = [];
+
     for (const def of this.eligible) if (this.refresh(def, true)) cut.push(def.dir);
+
     if (cut.length > 0) {
       console.warn(
         `[bunavel] useStaticAssets(): only the first files of ${cut.join(', ')} are served natively ` +
@@ -109,7 +116,9 @@ export class NativeStaticRoutes {
           `${MAX_NATIVE_TOTAL} files in all); the rest are served from JavaScript`,
       );
     }
+
     this.scheduler.startResync();
+
     return this.build() as RouteTable<T | Response>;
   }
 
@@ -123,13 +132,16 @@ export class NativeStaticRoutes {
     this.checking?.();
     this.guarding?.();
     this.checking = this.guarding = undefined;
+
     for (const off of this.unsubscribe.splice(0)) off();
+
     this.watchers.clear();
     this.reload = undefined;
   }
 
   private rebuild(): void {
     for (const def of this.eligible) this.refresh(def, this.dirty.has(def));
+
     this.dirty.clear();
     this.reload?.(this.build() as Routes);
   }
@@ -141,10 +153,13 @@ export class NativeStaticRoutes {
    */
   private refresh(def: StaticDef, rescan: boolean): boolean {
     const watcher = this.ensure(def);
+
     this.watched.set(def, watcher.active);
+
     if (!watcher.active && watcher.failure !== undefined) {
       this.files.delete(def);
       this.dirs.delete(def);
+
       if (!this.warned.has(def)) {
         this.warned.add(def);
         console.warn(
@@ -152,19 +167,24 @@ export class NativeStaticRoutes {
             `(${watcher.failure}), so it is served from JavaScript until a watch starts`,
         );
       }
+
       return false;
     }
+
     this.warned.delete(def);
+
     return rescan || !this.files.has(def) ? this.scan(def) : false;
   }
 
   private ensure(def: StaticDef): DirWatcher {
     const watcher = this.watchers.get(def)!;
+
     try {
       watcher.ensure(realpathSync(def.dir)); // also retries a failed watch, after its backoff
     } catch {
       // gone: the parent watch reports its return, and the rescan finds nothing meanwhile
     }
+
     return watcher;
   }
 
@@ -176,20 +196,27 @@ export class NativeStaticRoutes {
    */
   private resync(): void {
     if (this.checking !== undefined) return;
+
     const tasks: Array<() => void> = [];
+
     const check = (def: StaticDef, drifted: () => boolean) => () => {
       if (this.dirty.has(def) || !drifted()) return;
+
       this.dirty.add(def);
       this.scheduler.schedule();
     };
+
     for (const def of this.eligible) {
       if (this.ensure(def).active !== this.watched.get(def)) this.dirty.add(def);
       else {
         for (const f of this.files.get(def) ?? []) tasks.push(check(def, () => hasDrifted(f)));
+
         for (const d of this.dirs.get(def) ?? []) tasks.push(check(def, () => dirDrifted(d)));
       }
     }
+
     if (this.dirty.size > 0) this.scheduler.schedule();
+
     this.checking = runSliced(tasks, RESYNC_SLICE, () => (this.checking = undefined));
   }
 
@@ -201,20 +228,28 @@ export class NativeStaticRoutes {
    */
   private guard(): void {
     if (this.guarding !== undefined) return;
+
     // By path, not object: a rebuild during the pass replaces the NativeFile objects.
     const unsafe = new Map<StaticDef, { files: Set<string>; dirs: string[] }>();
+
     const mark = (def: StaticDef) => {
       let hit = unsafe.get(def);
+
       if (!hit) unsafe.set(def, (hit = { files: new Set(), dirs: [] }));
+
       return hit;
     };
+
     const tasks: Array<() => void> = [];
+
     for (const def of this.eligible) {
       for (const [i, d] of (this.dirs.get(def) ?? []).entries())
         tasks.push(() => void (dirSafe(d, i === 0) || mark(def).dirs.push(`${d.path}/`)));
+
       for (const f of this.files.get(def) ?? []) {
         tasks.push(() => {
           const state = fileState(f);
+
           if (state === 'unsafe') mark(def).files.add(f.file);
           else if (state === 'changed' && !this.dirty.has(def)) {
             this.dirty.add(def);
@@ -223,20 +258,26 @@ export class NativeStaticRoutes {
         });
       }
     }
+
     this.guarding = runSliced(tasks, RESYNC_SLICE, () => {
       this.guarding = undefined;
       let dropped = false;
+
       for (const [def, hit] of unsafe) {
         const files = this.files.get(def) ?? [];
         const kept = files.filter(
           (f) => !hit.files.has(f.file) && !hit.dirs.some((dir) => `${f.file}/`.startsWith(dir)),
         );
+
         if (kept.length === files.length) continue;
+
         this.files.set(def, kept);
         this.dirty.add(def);
         dropped = true;
       }
+
       if (!dropped) return;
+
       this.reload?.(this.build() as Routes);
       this.scheduler.schedule();
     });
@@ -245,14 +286,18 @@ export class NativeStaticRoutes {
   /** Rescans one directory within its share of the limits; true when a limit cut it short. */
   private scan(def: StaticDef): boolean {
     let others = 0;
+
     for (const [d, list] of this.files) if (d !== def) others += list.length;
+
     const maxFiles = Math.min(MAX_NATIVE_FILES, Math.max(0, MAX_NATIVE_TOTAL - others));
     const { files, dirs, truncated } = scanNativeFiles(def, {
       maxFiles,
       maxDirs: MAX_SCANNED_DIRS,
     });
+
     this.files.set(def, files);
     this.dirs.set(def, dirs);
+
     return truncated;
   }
 

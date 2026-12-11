@@ -68,13 +68,18 @@ return create(mark, 'same')
  */
 export function digestOf(fields: unknown): string {
   if (!Array.isArray(fields)) return '';
+
   const hasher = new Bun.CryptoHasher('sha1');
+
   for (const item of fields) {
     const value = String(item);
+
     if (value.includes('\uFFFD')) return '';
+
     hasher.update(`${Buffer.byteLength(value)}:`);
     hasher.update(value);
   }
+
   return hasher.digest('hex');
 }
 
@@ -91,8 +96,10 @@ export async function regroup(
   mark: StreamMark | undefined,
 ): Promise<{ from: string; where: string }> {
   let unchecked = '';
+
   if (mark) {
     const [id, fields] = mark;
+
     try {
       const reply = (await client.send('EVAL', [
         REGROUP,
@@ -102,20 +109,27 @@ export async function regroup(
         id,
         digestOf(fields),
       ])) as unknown;
+
       if (Array.isArray(reply) && reply[0] === id) return { from: id, where: `after ${id}` };
+
       if (Array.isArray(reply) && reply[0] === '0') {
         const why = reply[1] === 'deleted' ? 'its key was deleted' : 'a new stream';
+
         return { from: '0', where: `from the start (${why})` };
       }
+
       unchecked = `an unreadable reply: ${String(reply)}`;
     } catch (error) {
       unchecked = String((error as Error)?.message);
     }
   }
+
   const from = mark?.[0] ?? '0';
+
   await client.send('XGROUP', ['CREATE', key, group, from, 'MKSTREAM']).catch((error: unknown) => {
     if (!String((error as Error)?.message).startsWith('BUSYGROUP')) throw error;
   });
+
   return { from, where: mark ? `after ${from}, unchecked (${unchecked})` : 'from the start' };
 }
 
@@ -132,10 +146,12 @@ export async function groupMark(
   const at = Array.isArray(groups)
     ? groups.map(pairs).find((g) => g.name === group)?.['last-delivered-id']
     : undefined;
+
   if (typeof at !== 'string' || at === '0-0') return undefined;
+
   const entry = (await client.send('XRANGE', [key, at, at]).catch(() => undefined)) as
-    | Array<[string, unknown]>
-    | undefined;
+    Array<[string, unknown]> | undefined;
+
   return [at, entry?.[0]?.[1]];
 }
 
@@ -143,7 +159,10 @@ export async function groupMark(
 function pairs(reply: unknown): Record<string, unknown> {
   if (!Array.isArray(reply))
     return typeof reply === 'object' && reply !== null ? (reply as Record<string, unknown>) : {};
+
   const out: Record<string, unknown> = Object.create(null);
+
   for (let i = 0; i + 1 < reply.length; i += 2) out[String(reply[i])] = reply[i + 1];
+
   return out;
 }

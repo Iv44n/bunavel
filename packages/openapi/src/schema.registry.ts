@@ -31,9 +31,13 @@ export class SchemaRegistry {
   /** The first free name: `preferred`, then `NameOutput` for an output shape, then `Name2`... */
   private freeName(preferred: string, io: SchemaIO): string {
     if (!this.taken.has(preferred)) return preferred;
+
     if (io === 'output' && !this.taken.has(`${preferred}Output`)) return `${preferred}Output`;
+
     let n = 2;
+
     while (this.taken.has(`${preferred}${n}`)) n++;
+
     return `${preferred}${n}`;
   }
 
@@ -49,23 +53,31 @@ export class SchemaRegistry {
   add(json: JsonSchema, io: SchemaIO, hint: string): JsonSchema {
     const { $schema: _dialect, $defs, definitions, ...root } = json;
     const defs = new Map<string, unknown>();
+
     for (const source of [definitions, $defs]) {
       if (!isRecord(source)) continue;
+
       for (const [name, body] of Object.entries(source)) if (isRecord(body)) defs.set(name, body);
     }
+
     // The root itself, or a def, points at the root ('#'): hoist the root so the ref resolves.
     if ([root, ...defs.values()].some((v) => anyRef(v, isRootPointer))) defs.set(ROOT, root);
 
     /** Where a ref points: [def, pointer inside it]; undefined for anything else. */
     const target = (ref: string): [string, string] | undefined => {
       const local = LOCAL_DEF.exec(ref);
+
       if (local) {
         const name = decodePointer(local[1]!);
+
         if (defs.has(name)) return [name, local[2]!];
       }
+
       if (defs.has(ROOT) && isRootPointer(ref)) return [ROOT, ref.slice(1)];
+
       return undefined;
     };
+
     const preferred = (name: string) =>
       name === ROOT
         ? sanitize(hint)
@@ -75,53 +87,73 @@ export class SchemaRegistry {
 
     const normalized = new Map<string, unknown>();
     const edges = new Map<string, Set<string>>();
+
     for (const [name, body] of defs) {
       const out = new Set<string>();
       const marked = mapRefs(body, (ref) => {
         const t = target(ref);
+
         if (!t) return ref;
+
         out.add(t[0]);
+
         return `\u0000def:${t[0]}${t[1]}`;
       });
+
       normalized.set(name, marked);
       edges.set(name, out);
     }
+
     const keyOf = (name: string): string => {
       const reach = new Set([name]);
+
       for (const n of reach) for (const m of edges.get(n)!) reach.add(m);
+
       const closure = [...reach].sort().map((n) => [n, normalized.get(n)]);
+
       return stableStringify([preferred(name), name, closure]);
     };
 
     const names = new Map<string, string>();
     const fresh: string[] = [];
+
     for (const name of defs.keys()) {
       const key = keyOf(name);
       let chosen = this.byKey.get(key);
+
       if (chosen === undefined) {
         chosen = this.freeName(preferred(name), io);
         this.taken.add(chosen);
         this.byKey.set(key, chosen);
         fresh.push(name);
       }
+
       names.set(name, chosen);
     }
+
     const rewrite = (value: unknown): JsonSchema =>
       mapRefs(value, (ref) => {
         const t = target(ref);
+
         return t ? `#/components/schemas/${names.get(t[0])}${t[1]}` : ref;
       }) as JsonSchema;
+
     for (const name of fresh) this.schemas[names.get(name)!] = rewrite(defs.get(name));
+
     const self = names.get(ROOT);
+
     return self ? { $ref: `#/components/schemas/${self}` } : rewrite(root);
   }
 
   /** Follow a `#/components/schemas/X` ref (one level) to the registered schema. */
   resolve(schema: JsonSchema): JsonSchema {
     const ref = schema.$ref;
+
     if (typeof ref !== 'string') return schema;
+
     const match = /^#\/components\/schemas\/(.+)$/.exec(ref);
     const target = match ? this.schemas[decodePointer(match[1]!)] : undefined;
+
     return target ?? schema;
   }
 }

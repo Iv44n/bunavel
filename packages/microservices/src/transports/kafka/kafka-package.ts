@@ -130,6 +130,7 @@ export function loadKafka(): Promise<KafkaPackage> {
       const pkg = (await import('@platformatic/kafka')) as Partial<KafkaPackage> & {
         default?: KafkaPackage;
       };
+
       return typeof pkg.Consumer === 'function' ? (pkg as KafkaPackage) : pkg.default!;
     } catch (error) {
       throw new Error(

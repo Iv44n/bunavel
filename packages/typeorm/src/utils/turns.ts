@@ -40,6 +40,7 @@ export class Turns {
   /** Whether this async context holds the turn. */
   holds(): boolean {
     const owner = this.owners.getStore();
+
     return owner !== undefined && owner === this.holder;
   }
 
@@ -51,9 +52,12 @@ export class Turns {
   /** Runs `fn` holding the turn: at once where it is held, else once the ones before end. */
   async run<R>(fn: () => R | Promise<R>): Promise<R> {
     if (this.holds()) return fn();
+
     const release = await this.acquire();
     const owner: Holder = { manual: false };
+
     this.holder = owner;
+
     try {
       return await this.owners.run(owner, async () => fn());
     } finally {
@@ -70,6 +74,7 @@ export class Turns {
   /** Takes a turn for a transaction begun on the query runner, until `endManual()`. */
   async beginManual(): Promise<void> {
     const release = await this.acquire();
+
     this.holder = { manual: true };
     this.releaseManual = release;
   }
@@ -85,7 +90,9 @@ export class Turns {
    */
   endManual(force = false): void {
     if (!this.heldManually() || !(force || this.holder!.begun)) return;
+
     const release = this.releaseManual!;
+
     this.holder = undefined;
     this.releaseManual = undefined;
     release();
@@ -94,19 +101,25 @@ export class Turns {
   private acquire(): Promise<() => void> {
     const previous = this.tail;
     const { promise: done, resolve: release } = Promise.withResolvers<void>();
+
     // The next turn waits for this one, settled either way (a timed-out waiter releases at
     // once when its turn comes). Mapped to undefined so each turn doesn't keep the results
     // (and through them the chain) alive.
     this.tail = Promise.allSettled([previous, done]).then(() => undefined);
+
     if (!Number.isFinite(this.timeout)) return previous.then(() => () => release());
+
     let timedOut = false;
+
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         timedOut = true;
         reject(new AcquireTimeoutError(this.label, this.timeout));
       }, this.timeout);
+
       void previous.then(() => {
         if (timedOut) return release();
+
         clearTimeout(timer);
         resolve(() => release());
       });

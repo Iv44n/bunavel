@@ -11,7 +11,9 @@ let reported = false;
 /** An observer threw: said once per process, never thrown into the call. */
 function report(error: unknown): void {
   if (reported) return;
+
   reported = true;
+
   try {
     console.error('[bunavel] a call observer failed (reported once):', error);
   } catch {}
@@ -42,10 +44,12 @@ export class Instrumentation {
     this.active = true;
     this.timed = this.observers.some((o) => o.timed !== false);
     Instrumentation.latest = this;
+
     return () => {
       this.observers = this.observers.filter((o) => o !== observer);
       this.active = this.observers.length > 0;
       this.timed = this.observers.some((o) => o.timed !== false);
+
       if (!this.active && Instrumentation.latest === this) Instrumentation.latest = undefined;
     };
   }
@@ -56,7 +60,9 @@ export class Instrumentation {
    */
   begin(start: CallStart): ObservedCall | undefined {
     if (!this.active) return undefined;
+
     const call = new ObservedCall(this, start, start.root ? undefined : currentObservedCall());
+
     for (const o of this.observers) {
       try {
         o.start?.(call);
@@ -64,16 +70,21 @@ export class Instrumentation {
         report(error);
       }
     }
+
     return call;
   }
 
   /** @internal ObservedCall.end(). */
   finish(call: ObservedCall, result: CallEnd): void {
     if (call.ended) return;
+
     call.ended = true;
     call.durationNs = this.timed ? Bun.nanoseconds() - call.startNs : 0;
+
     if (result.error !== undefined) call.fail(result.error);
+
     const list = this.observers;
+
     for (let i = list.length - 1; i >= 0; i--) {
       try {
         list[i]!.end?.(call, result);
@@ -86,6 +97,7 @@ export class Instrumentation {
   /** Writes the current call's context (trace, request id) into an outgoing carrier. */
   inject(set: (key: string, value: string) => void, call = currentObservedCall()): void {
     if (!call || !this.active) return;
+
     for (const o of this.observers) {
       try {
         o.inject?.(call, set);
@@ -110,24 +122,32 @@ export function observe<R>(
   endOfError?: (error: unknown) => CallEnd | undefined,
 ): R {
   const failed = (error: unknown): CallEnd => endOfError?.(error) ?? { error };
+
   if (!instrumentation?.active) return fn();
+
   const call = instrumentation.begin(start());
+
   if (!call) return fn();
+
   let out: R;
+
   try {
     out = call.run(fn);
   } catch (error) {
     call.end(failed(error));
     throw error;
   }
+
   if (isThenable(out)) {
     // A lazy thenable (a query builder) runs once something calls then(): resolved here, in
     // the call, once; the promise is what the caller gets, so the work isn't started twice.
     const settled: Promise<Awaited<R>> =
       out instanceof Promise ? out : call.run(() => Promise.resolve(out) as Promise<Awaited<R>>);
+
     return settled.then(
       (value: Awaited<R>) => {
         call.end(endOf ? endOf(value) : {});
+
         return value;
       },
       (error: unknown) => {
@@ -136,7 +156,9 @@ export function observe<R>(
       },
     ) as R;
   }
+
   call.end(endOf ? endOf(out as Awaited<R>) : {});
+
   return out;
 }
 

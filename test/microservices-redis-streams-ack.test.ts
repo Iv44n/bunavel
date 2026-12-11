@@ -25,6 +25,7 @@ const REDIS_URL = process.env.TEST_REDIS_URL;
 const REDIS8_URL = process.env.TEST_REDIS8_URL;
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const item of opened.splice(0).reverse()) await item.close().catch(() => {});
 });
@@ -33,7 +34,9 @@ const unique = () => `a${crypto.randomUUID().slice(0, 8)}`;
 
 function redis(url: string): RedisClient {
   const client = new RedisClient(url);
+
   opened.push({ close: async () => client.close() });
+
   return client;
 }
 
@@ -45,6 +48,7 @@ for (const [label, url] of [
     test('a handled request is acked: deleted too where Redis has XACKDEL', async () => {
       const n = unique();
       const pattern = `${n}.echo`;
+
       @Controller()
       class Echo {
         @MessagePattern(pattern)
@@ -60,6 +64,7 @@ for (const [label, url] of [
         wire: 'native',
         options: { url, streams },
       } as MicroserviceOptions);
+
       app.logger = captureLogs().logger;
       opened.push(app);
       await app.listen();
@@ -68,12 +73,15 @@ for (const [label, url] of [
         wire: 'native',
         options: { url, streams },
       } as ClientOptions);
+
       opened.push(client);
       expect(await client.send(pattern, 1)).toEqual({ echoed: 1 });
       const raw = redis(url!);
       const key = `bvtest:${n}:{${pattern}}:in`;
+
       await Bun.sleep(100);
       const ackDel = await hasAckDel(raw);
+
       expect(Number(await raw.send('XLEN', [key]))).toBe(ackDel ? 0 : 1);
       expect(((await raw.send('XPENDING', [key, 'bunavel'])) as [number])[0]).toBe(0);
     });
@@ -88,6 +96,7 @@ describe.skipIf(!REDIS8_URL)('Redis 8', () => {
     const n = unique();
     const pattern = `${n}.happened`;
     const seen: unknown[] = [];
+
     @Controller()
     class Listener {
       @EventPattern(pattern)
@@ -103,11 +112,13 @@ describe.skipIf(!REDIS8_URL)('Redis 8', () => {
       wire: 'native',
       options: { url: REDIS8_URL, streams },
     } as MicroserviceOptions);
+
     app.logger = captureLogs().logger;
     opened.push(app);
     await app.listen();
     const raw = redis(REDIS8_URL!);
     const key = `bvtest:${n}:{${pattern}}:in`;
+
     // Another service's group on the same stream, not reading yet.
     await raw.send('XGROUP', ['CREATE', key, 'audit', '0', 'MKSTREAM']);
     const client = createClient({
@@ -115,14 +126,18 @@ describe.skipIf(!REDIS8_URL)('Redis 8', () => {
       wire: 'native',
       options: { url: REDIS8_URL, streams },
     } as ClientOptions);
+
     opened.push(client);
     await client.emit(pattern, 1);
+
     for (let i = 0; i < 50 && seen.length === 0; i++) await Bun.sleep(20);
+
     expect(seen).toEqual([1]);
     await Bun.sleep(100);
     expect(((await raw.send('XPENDING', [key, 'bunavel'])) as [number])[0]).toBe(0);
     expect(Number(await raw.send('XLEN', [key]))).toBe(1);
     const read = await raw.send('XREADGROUP', ['GROUP', 'audit', 'a1', 'STREAMS', key, '>']);
+
     expect(JSON.stringify(read)).toContain('"evt"');
   });
 });
@@ -132,6 +147,7 @@ describe.skipIf(!REDIS_URL)('idle consumers', () => {
     const n = unique();
     const key = `bvtest:${n}:{${n}.echo}:in`;
     const raw = redis(REDIS_URL!);
+
     await raw.send('XGROUP', ['CREATE', key, 'bunavel', '$', 'MKSTREAM']);
     // A consumer that read nothing, then one that holds an entry pending.
     await raw.send('XREADGROUP', ['GROUP', 'bunavel', 'ghost', 'COUNT', '1', 'STREAMS', key, '>']);
@@ -151,10 +167,12 @@ describe.skipIf(!REDIS_URL)('idle consumers', () => {
       false,
       20,
     );
+
     await reclaimer.pass();
     const consumers = (await raw.send('XINFO', ['CONSUMERS', key, 'bunavel'])) as Array<{
       name: string;
     }>;
+
     // Nothing was claimable, so no XCLAIM was sent: `me` is the one made above.
     expect(consumers.map((c) => c.name).sort()).toEqual(['busy', 'me']);
   });

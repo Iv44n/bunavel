@@ -46,19 +46,23 @@ export class ModuleRef {
     // Optional dependencies are never auto-mocked: their absence is meaningful.
     const record =
       this.find(token) ?? (options?.optional ? undefined : this.container.mock(token, this));
+
     if (!record) {
       if (options?.optional) return undefined;
+
       throw new Error(
         `Cannot resolve ${tokenName(token)} in module ${this.name}. ` +
           'Is it listed in providers, or exported by an imported module?',
       );
     }
+
     return this.container.resolve(record) as T;
   }
 
   /** Lookup order: own providers → exports of imported modules → global modules. */
   find(token: Token): ProviderRecord | undefined {
     if (token === REQUEST) return this.container.requestRecord(this);
+
     return (
       this.records.get(token) ??
       this.findInImports(token, new Set()) ??
@@ -68,22 +72,29 @@ export class ModuleRef {
 
   findExported(token: Token, seen: Set<ModuleRef>): ProviderRecord | undefined {
     if (seen.has(this)) return undefined;
+
     seen.add(this);
+
     if (this.exportedTokens.has(token)) {
       return this.records.get(token) ?? this.findInImports(token, seen);
     }
+
     for (const m of this.exportedModules) {
       const r = m.findExported(token, seen);
+
       if (r) return r;
     }
+
     return undefined;
   }
 
   private findInImports(token: Token, seen: Set<ModuleRef>): ProviderRecord | undefined {
     for (const m of this.imports) {
       const r = m.findExported(token, seen);
+
       if (r) return r;
     }
+
     return undefined;
   }
 
@@ -102,26 +113,33 @@ export class ModuleRef {
    */
   binding<T>(token: Token<T>): Binding<T> {
     const record = this.find(token) ?? this.adHocRecord(token);
+
     try {
       return { scoped: false, instance: this.container.resolve(record) as T };
     } catch (error) {
       if (!(error instanceof RequestScopeRequiredError) || !record.requestBound) throw error;
     }
+
     const container = this.container;
+
     if (record.scope !== Scope.TRANSIENT) {
       return { scoped: true, get: (scope) => container.resolveIn(scope, record) as T };
     }
+
     // A transient that bubbled to request scope: one instance per request for this
     // binding (a controller, a gateway connection), not one per call.
     const key = {};
+
     return {
       scoped: true,
       get(scope) {
         let instance = scope.instances.get(key);
+
         if (instance === undefined) {
           instance = container.resolveIn(scope, record);
           scope.instances.set(key, instance);
         }
+
         return instance as T;
       },
     };
@@ -132,7 +150,9 @@ export class ModuleRef {
   /** binding(), computed once per token (controllers: built at boot, reused by routes). */
   bindingOnce<T>(token: Token<T>): Binding<T> {
     let b = this.memo.get(token);
+
     if (!b) this.memo.set(token, (b = this.binding(token)));
+
     return b as Binding<T>;
   }
 
@@ -146,7 +166,9 @@ export class ModuleRef {
         `resolve(${tokenName(token)}) needs a RequestScope: new RequestScope(request)`,
       );
     }
+
     const record = this.find(token) ?? this.container.mock(token, this) ?? this.adHocRecord(token);
+
     return this.container.resolveIn(scope, record) as T;
   }
 
@@ -157,18 +179,24 @@ export class ModuleRef {
    */
   nonSingletons(): Array<{ cls: Function; reason: string }> {
     const out: Array<{ cls: Function; reason: string }> = [];
+
     for (const r of [...this.records.values(), ...this.adHoc.values()]) {
       if (!r.requestBound && r.scope !== Scope.TRANSIENT) continue;
+
       const p = r.provider;
       const cls = typeof p === 'function' ? p : 'useClass' in p ? p.useClass : undefined;
+
       if (!cls) continue;
+
       const reason = !r.requestBound
         ? 'transient'
         : r.chain
           ? `request-scoped (it injects ${r.chain.join(' → ')})`
           : 'request-scoped';
+
       out.push({ cls, reason });
     }
+
     return out;
   }
 
@@ -179,10 +207,13 @@ export class ModuleRef {
           'Is it listed in providers, or exported by an imported module?',
       );
     }
+
     const cls = token as Class;
     let record = this.adHoc.get(cls);
+
     if (!record) {
       const { provider, scope } = this.container.registration(cls, cls);
+
       if (
         typeof provider === 'object' &&
         'useFactory' in provider &&
@@ -195,9 +226,11 @@ export class ModuleRef {
             '(it is instantiated on its own, e.g. as a guard), so a factory cannot replace it. Use useValue() or useClass()',
         );
       }
+
       record = createRecord(cls, provider, this, scope);
       this.adHoc.set(cls, record);
     }
+
     return record;
   }
 
@@ -219,8 +252,11 @@ export class ModuleRef {
 
   instances(): unknown[] {
     const out: unknown[] = [];
+
     for (const r of this.records.values()) if (r.state === 'done') out.push(r.instance);
+
     for (const r of this.adHoc.values()) if (r.state === 'done') out.push(r.instance);
+
     return out;
   }
 }

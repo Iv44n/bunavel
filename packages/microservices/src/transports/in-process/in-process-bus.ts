@@ -21,18 +21,22 @@ const registry = ((globalThis as Record<symbol, unknown>)[KEY] ??= new Map()) as
 /** Bus names must be non-empty strings: a typo'd `undefined` would join the default bus. */
 export function busName(name: unknown): string {
   if (name === undefined) return IN_PROCESS_DEFAULT_NAME;
+
   if (typeof name !== 'string' || name === '')
     throw new TypeError(
       `In-process transport: name must be a non-empty string, got ${String(name)}`,
     );
+
   return name;
 }
 
 /** Listen on `name`: like a port, one server per bus. */
 export function registerListener(name: string, listener: InProcessListener): void {
   const current = registry.get(name);
+
   if (current && current !== listener)
     throw new Error(`An in-process microservice is already listening on bus "${name}"`);
+
   registry.set(name, listener);
 }
 

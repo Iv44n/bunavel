@@ -34,5 +34,6 @@ export function summarizeBinary(value: ArrayBufferView | ArrayBuffer): string {
   const name = (value as object).constructor?.name ?? 'Binary';
   const hex = Buffer.from(bytes).toString('hex');
   const more = value.byteLength > PREVIEW_BYTES ? '…' : '';
+
   return `[${name} ${value.byteLength} bytes${value.byteLength ? `: ${hex}${more}` : ''}]`;
 }

@@ -30,14 +30,19 @@ export function Prop(definition: PropDefinition) {
   return function <This, V>(_value: undefined, ctx: ClassFieldDecoratorContext<This, V>): void {
     if (ctx.static)
       throw new TypeError(`@Prop() can't be used on static field ${String(ctx.name)}`);
+
     if (typeof ctx.name !== 'string')
       throw new TypeError(`@Prop() needs a string-named field, not ${String(ctx.name)}`);
+
     if (definition === undefined || definition === null)
       throw new TypeError(
         `@Prop() on ${ctx.name} needs a definition with a type: @Prop(String), @Prop({ type: Number })`,
       );
+
     const meta = ctx.metadata as SchemaMeta;
+
     if (!Object.hasOwn(meta, PROPS)) meta[PROPS] = new Map();
+
     meta[PROPS]!.set(ctx.name, definition);
   };
 }

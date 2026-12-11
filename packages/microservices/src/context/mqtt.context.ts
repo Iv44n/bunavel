@@ -29,10 +29,14 @@ export class MqttContext {
    */
   getMetadata(): Record<string, string> | undefined {
     const props = this.args[1].properties?.userProperties;
+
     if (!props) return undefined;
+
     let out: Record<string, string> | undefined;
+
     for (const [key, value] of Object.entries(props))
       if (typeof value === 'string') (out ??= {})[key] = value;
+
     return out;
   }
 }

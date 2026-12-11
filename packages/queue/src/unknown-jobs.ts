@@ -24,31 +24,41 @@ export async function deferUnknown(
   reason: string,
 ): Promise<never> {
   const { maxWait, delay } = config.unknownJobs;
+
   if (token === undefined || maxWait <= 0) throw new UnrecoverableError(reason);
+
   const now = Date.now();
   let start = await putBackSince(queue, job);
+
   if (start === null) return deferByCount(host, job, token, config, reason);
+
   if (start === undefined) {
     // No window open: start one now, and check the backend keeps the marker.
     const marked = await job.log(`${PUT_BACK_MARK}${now}: ${reason}`).then(
       () => true,
       () => false,
     );
+
     if (!marked || (await putBackSince(queue, job)) == null)
       return deferByCount(host, job, token, config, reason);
+
     start = now;
     host
       .logger(config)
       .warn(`${reason}; putting it back for another worker (for up to ${formatMs(maxWait)})`);
   }
+
   const waited = now - start;
+
   if (waited >= maxWait) {
     await job.log(PUT_BACK_END).catch(() => {});
     host.logger(config).warn(`${reason}; no worker ran it in ${formatMs(waited)}, failing it`);
     throw new UnrecoverableError(`${reason} (put back for ${formatMs(waited)}; no worker ran it)`);
   }
+
   // Doubles: each wait is about the time waited so far. Never past the window's end.
   const wait = Math.max(1, Math.min(Math.max(delay, waited), MAX_DEFER_MS, start + maxWait - now));
+
   await job.moveToDelayed(now + wait, token);
   throw new DelayedError();
 }
@@ -69,14 +79,17 @@ async function deferByCount(
   const { maxWait, delay } = config.unknownJobs;
   const putBacks = Math.max(0, job.attemptsStarted - job.attemptsMade - 1);
   const schedule = putBackSchedule(maxWait, delay, putBacks + 1);
+
   if (putBacks >= schedule.length) {
     host.logger(config).warn(`${reason}; no worker ran it, failing it`);
     throw new UnrecoverableError(`${reason} (put back ${putBacks} times; no worker ran it)`);
   }
+
   if (putBacks === 0)
     host
       .logger(config)
       .warn(`${reason}; putting it back for another worker (for up to ${formatMs(maxWait)})`);
+
   await job.moveToDelayed(Date.now() + schedule[putBacks]!, token);
   throw new DelayedError();
 }
@@ -87,17 +100,21 @@ async function deferByCount(
  */
 async function putBackSince(queue: Queue, job: Job): Promise<number | undefined | null> {
   let logs: string[];
+
   try {
     ({ logs } = await queue.getJobLogs(job.id!, 0, -1, true));
   } catch {
     return null;
   }
+
   let since: number | undefined;
+
   for (const line of logs) {
     if (line.startsWith(PUT_BACK_MARK))
       since ??= Number.parseInt(line.slice(PUT_BACK_MARK.length), 10);
     else if (line === PUT_BACK_END) since = undefined;
   }
+
   return since !== undefined && Number.isFinite(since) ? since : undefined;
 }
 

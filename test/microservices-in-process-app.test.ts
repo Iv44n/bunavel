@@ -29,9 +29,12 @@ import { closeAll, inProcessClient, startInProcess, until } from './fixtures/mic
 
 const apps: Application[] = [];
 const sqls: SQL[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
+
   for (const sql of sqls.splice(0)) await sql.close();
+
   await closeAll();
 });
 
@@ -74,7 +77,9 @@ class Checkout {
       Number(ctx.params.a),
       Number(ctx.params.b),
     ]);
+
     await this.orders.emit('order.placed', { total });
+
     return { total };
   }
 }
@@ -95,11 +100,13 @@ describe('hybrid modular monolith', () => {
   test('an HTTP module calls a message handler in the same app, without a network', async () => {
     placed.length = 0;
     const app = await Bunavel.create(MonolithModule);
+
     apps.push(app);
     const ms = app.connectMicroservice({
       transport: Transport.IN_PROCESS,
       options: { name: 'orders-monolith' },
     });
+
     await app.startAllMicroservices();
     expect(ms.listening).toBe(true);
     await request(app).get('/checkout/2/3').expect(200, { total: 5 });
@@ -125,10 +132,12 @@ describe('testing message handlers', () => {
       .overrideGuard(InternalOnly)
       .useValue({ canActivate: () => true })
       .compile();
+
     apps.push(app);
     app.connectMicroservice({ transport: Transport.IN_PROCESS, options: { name: 'orders-test' } });
     await app.startAllMicroservices();
     const orders = app.get(ClientsModule.token('ORDERS'));
+
     expect(await orders.send({ cmd: 'order.total' }, [1, 2, 3])).toBe(6);
     expect(await orders.send('order.audit', {})).toBe('audited');
   });
@@ -139,6 +148,7 @@ describe('testing message handlers', () => {
       .send('order.audit', {})
       .toPromise()
       .catch((e: unknown) => e);
+
     expect((denied as RpcException).getError()).toEqual({
       status: 'error',
       message: 'Forbidden resource',
@@ -149,6 +159,7 @@ describe('testing message handlers', () => {
 describe('health and outbox', () => {
   test('microserviceCheck is up while a server listens on the bus', async () => {
     const { bus } = await startInProcess(OrdersModule);
+
     @Module({
       imports: [
         ClientsModule.register([
@@ -159,6 +170,7 @@ describe('health and outbox', () => {
     })
     class AppModule {}
     const app = await Bunavel.create(AppModule);
+
     apps.push(app);
     await app.init();
     const result = await app.get(HealthCheckService).check([
@@ -170,6 +182,7 @@ describe('health and outbox', () => {
         options: { name: 'nobody' },
       }),
     ]);
+
     expect(Object.keys(result.info ?? {}).sort()).toEqual(['microservice', 'microservice:ORDERS']);
     expect(Object.keys(result.error ?? {})).toEqual(['gone']);
   });
@@ -178,6 +191,7 @@ describe('health and outbox', () => {
     placed.length = 0;
     const { bus } = await startInProcess(OrdersModule);
     const sql = new SQL(':memory:');
+
     sqls.push(sql);
     @Module({
       imports: [
@@ -194,9 +208,11 @@ describe('health and outbox', () => {
     })
     class AppModule {}
     const app = await Bunavel.create(AppModule);
+
     apps.push(app);
     await app.init();
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 'order.placed', payload: { id: 9 } }));
     expect((await app.get(OutboxRelay).runOnce()).published).toBe(1);
     await until(() => placed.length === 1);
@@ -206,6 +222,7 @@ describe('health and outbox', () => {
   test('createClient() works outside DI', async () => {
     const { bus } = await startInProcess(OrdersModule);
     const client = createClient({ transport: Transport.IN_PROCESS, options: { name: bus } });
+
     expect(await client.send({ cmd: 'order.total' }, [4])).toBe(4);
     await client.close();
   });

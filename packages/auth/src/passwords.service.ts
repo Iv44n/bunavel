@@ -23,25 +23,33 @@ type Resolved =
 function resolve(options: PasswordHashOptions): Resolved {
   if (options.algorithm === 'bcrypt') {
     const cost = options.cost ?? BCRYPT_COST;
+
     if (!Number.isInteger(cost) || cost < 4 || cost > 31)
       throw new RangeError(`Passwords: bcrypt cost must be an integer from 4 to 31 (got ${cost})`);
+
     return { algorithm: 'bcrypt', cost };
   }
+
   const algorithm = options.algorithm === undefined ? 'argon2id' : options.algorithm;
+
   if (!ARGON2_ALGORITHMS.includes(algorithm))
     throw new RangeError(
       `Passwords: unknown algorithm '${String(algorithm)}' (use argon2id, argon2i, argon2d or bcrypt)`,
     );
+
   const memoryCost = options.memoryCost ?? ARGON2_MEMORY_COST;
   const timeCost = options.timeCost ?? ARGON2_TIME_COST;
+
   if (!Number.isInteger(memoryCost) || memoryCost < 8 || memoryCost > UINT32_MAX)
     throw new RangeError(
       `Passwords: argon2 memoryCost must be an integer from 8 to ${UINT32_MAX} (got ${memoryCost})`,
     );
+
   if (!Number.isInteger(timeCost) || timeCost < 1 || timeCost > UINT32_MAX)
     throw new RangeError(
       `Passwords: argon2 timeCost must be an integer from 1 to ${UINT32_MAX} (got ${timeCost})`,
     );
+
   return { algorithm, memoryCost, timeCost };
 }
 
@@ -62,6 +70,7 @@ export class Passwords {
 
   constructor(options: PasswordsOptions = {}) {
     const { fallback, ...hashOptions } = options;
+
     this.params = resolve(hashOptions);
     this.fallback = fallback;
   }
@@ -84,11 +93,17 @@ export class Passwords {
    */
   async verify(password: string, hash: string | null | undefined): Promise<boolean> {
     if (typeof password !== 'string' || password === '') return false;
+
     if (typeof hash !== 'string' || hash === '') return false;
+
     const algorithm = passwordHashAlgorithm(hash);
+
     if (algorithm === 'bcrypt') return verifyBcrypt(password, hash);
+
     if (algorithm !== null) return Bun.password.verify(password, hash);
+
     if (this.fallback) return (await this.fallback(password, hash)) === true;
+
     throw new Error(
       'Passwords: the stored hash is not argon2 or bcrypt. Pass a `fallback` verifier for legacy hashes.',
     );
@@ -101,13 +116,19 @@ export class Passwords {
    */
   needsRehash(hash: string): boolean {
     const p = this.params;
+
     if (p.algorithm === 'bcrypt') {
       const match = BCRYPT.exec(hash);
+
       return !match || Number(match[1]) !== p.cost;
     }
+
     const match = ARGON2.exec(hash);
+
     if (!match) return true;
+
     const [, algorithm, version, m, t, parallelism] = match;
+
     return (
       algorithm !== p.algorithm ||
       version !== '19' ||
@@ -126,6 +147,7 @@ export class Passwords {
     hash: string | null | undefined,
   ): Promise<{ valid: boolean; rehash: string | null }> {
     if (!(await this.verify(password, hash))) return { valid: false, rehash: null };
+
     return {
       valid: true,
       rehash: typeof hash === 'string' && this.needsRehash(hash) ? await this.hash(password) : null,

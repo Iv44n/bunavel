@@ -17,7 +17,9 @@ describe.skipIf(!process.env.TEST_DRIZZLE_V1)('Drizzle suites on drizzle-orm v1'
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
+
     if (code !== 0) console.error(out, err);
+
     expect(code).toBe(0);
     expect(out).toMatch(/drizzle-orm 1\./);
   }, 300_000);

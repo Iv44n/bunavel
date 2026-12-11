@@ -8,7 +8,9 @@ import { tokenName } from '../utils/token-name';
 /** The class of a provider whose class is known before it is built. */
 function declaredClass(record: ProviderRecord): Class | undefined {
   const p = record.provider;
+
   if (typeof p === 'function') return p;
+
   return 'useClass' in p ? p.useClass : undefined;
 }
 
@@ -31,22 +33,29 @@ export class RecordWrapper implements InstanceWrapper {
 
   get instance(): unknown {
     const r = this.record;
+
     return r?.state === 'done' ? r.instance : undefined;
   }
 
   get metatype(): Class | undefined {
     if (this.declared) return this.declared;
+
     const instance = this.instance;
+
     // A useValue / useFactory result: its constructor, once there is one (not for
     // Object.create(null) objects).
     if (typeof instance !== 'object' || instance === null) return undefined;
+
     const ctor: unknown = instance.constructor;
+
     return typeof ctor === 'function' ? (ctor as Class) : undefined;
   }
 
   get scope(): Scope {
     const r = this.record;
+
     if (!r) return getInjectableScope(this.token as Class) ?? Scope.DEFAULT;
+
     return r.requestBound ? Scope.REQUEST : r.scope;
   }
 

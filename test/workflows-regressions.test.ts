@@ -16,11 +16,13 @@ afterEach(closeWorkflowApps);
 /** Reads a counter a step function bumps (a loop condition the linter can't see change). */
 const count = (read: () => number) => read();
 const dbFile = join(tmpdir(), `bunavel-wf-reg-${process.pid}-${Date.now()}.sqlite`);
+
 afterAll(() => rmSync(dbFile, { force: true }));
 
 describe('workflows regressions: replay', () => {
   test('Promise.all over branches of several steps replays, whatever order they settled in', async () => {
     const calls: string[] = [];
+
     @Workflow('branches')
     class Branches implements WorkflowRunner<void, string[]> {
       async run(ctx: WorkflowContext) {
@@ -28,18 +30,24 @@ describe('workflows regressions: replay', () => {
           await ctx.step(`${n}1`, async () => {
             await Bun.sleep(ms);
             calls.push(`${n}1`);
+
             return n;
           });
+
           return ctx.step(`${n}2`, () => (calls.push(`${n}2`), `${n}2`));
         };
+
         // Live, b1 settles first, so b2 starts before a2; a replay resolves a1 first.
         const r = await Promise.all([branch('a', 30), branch('b', 1)]);
+
         await ctx.sleep('nap', '1m');
+
         return r;
       }
     }
     const { client, worker } = await bootWorkflows([Branches]);
     const { id } = await client.start(Branches, undefined);
+
     await worker.drain({ advanceTimers: true });
     expect(await client.result(id)).toEqual(['a2', 'b2']);
     expect(calls.sort()).toEqual(['a1', 'a2', 'b1', 'b2']);
@@ -50,6 +58,7 @@ describe('workflows regressions: replay', () => {
     class SlowKid implements WorkflowRunner<number, number> {
       async run(ctx: WorkflowContext, n: number) {
         await ctx.sleep('think', `${n}m`);
+
         return n * 10;
       }
     }
@@ -57,12 +66,15 @@ describe('workflows regressions: replay', () => {
     class FanOut implements WorkflowRunner<void, number[]> {
       async run(ctx: WorkflowContext) {
         const out = await Promise.all([3, 1, 2].map((n) => ctx.executeChild(SlowKid, n)));
+
         await ctx.sleep('after', '1m');
+
         return out;
       }
     }
     const { client, worker } = await bootWorkflows([SlowKid, FanOut]);
     const { id } = await client.start(FanOut, undefined);
+
     await worker.drain({ advanceTimers: true });
     expect(await client.result(id)).toEqual([30, 10, 20]);
   });
@@ -73,12 +85,14 @@ describe('workflows regressions: leases and fencing', () => {
     let calls = 0;
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
+
     @Workflow('gated')
     class Gated implements WorkflowRunner<void, number> {
       async run(ctx: WorkflowContext) {
         return ctx.step('s', async () => {
           calls++;
           await gate;
+
           return calls;
         });
       }
@@ -86,9 +100,12 @@ describe('workflows regressions: leases and fencing', () => {
     const t = await bootWorkflows([Gated], { worker: { autoStart: false } });
     const { id } = await t.client.start(Gated, undefined);
     const first = t.worker.drain();
+
     while (count(() => calls) === 0) await Bun.sleep(2);
+
     t.clock.advance('31s'); // past the lease, no renewal
     const second = t.worker.drain();
+
     await Bun.sleep(30);
     expect(calls).toBe(1);
     release();
@@ -100,14 +117,17 @@ describe('workflows regressions: leases and fencing', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     let runs = 0;
+
     @Workflow('stale')
     class Stale implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
         return ctx.step('s', async () => {
           if (++runs === 1) {
             await gate;
+
             return 'stale';
           }
+
           return 'fresh';
         });
       }
@@ -116,7 +136,9 @@ describe('workflows regressions: leases and fencing', () => {
     const store = t.app.get(SqlWorkflowStore);
     const { id } = await t.client.start(Stale, undefined);
     const draining = t.worker.drain();
+
     while (count(() => runs) === 0) await Bun.sleep(2);
+
     t.clock.advance('31s');
     // Another worker takes the instance over (a fresh lease token).
     const [stolen] = await store.claim({
@@ -125,6 +147,7 @@ describe('workflows regressions: leases and fencing', () => {
       max: 1,
       workflows: [{ name: 'stale', versions: [1] }],
     });
+
     expect(stolen!.id).toBe(id);
     release();
     await draining;
@@ -144,6 +167,7 @@ describe('workflows regressions: leases and fencing', () => {
       startedAt: 1,
       finishedAt: 1,
     });
+
     expect((await store.journal.write(id, stolen!.lockedBy!, [entry('first')]))![0]!.result).toBe(
       'first',
     );
@@ -181,6 +205,7 @@ describe('workflows regressions: invalid options fail the instance', () => {
         ),
       timer: (ctx) => ctx.waitForAny('w', { t: ctx.timer('later' as never) }),
     };
+
     @Workflow('bad-options')
     class BadOptions implements WorkflowRunner<string, void> {
       async run(ctx: WorkflowContext, which: string) {
@@ -189,28 +214,37 @@ describe('workflows regressions: invalid options fail the instance', () => {
     }
     const { client, worker } = await bootWorkflows([Kid, BadOptions]);
     const ids: Record<string, string> = {};
+
     for (const which of Object.keys(cases)) ids[which] = (await client.start(BadOptions, which)).id;
+
     await worker.drain({ advanceTimers: true, maxRounds: 50 });
+
     for (const [which, id] of Object.entries(ids)) {
       const s = await client.getStatus(id);
+
       expect([which, s.status, s.executions]).toEqual([which, 'failed', 1]);
     }
+
     expect((await client.getStatus(ids.backoff!)).error?.name).toBe('WorkflowDefinitionError');
   });
 
   test('a heartbeat after the attempt settled changes nothing', async () => {
     let calls = 0;
+
     @Workflow('late-heartbeat')
     class LateHeartbeat implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
         let r: string;
+
         try {
           r = await ctx.step(
             'slow',
             async (step) => {
               if (++calls > 1) return 'ok';
+
               await Bun.sleep(60);
               await step.heartbeat({ p: 1 });
+
               return 'late';
             },
             { timeout: 15, retry: false },
@@ -218,17 +252,21 @@ describe('workflows regressions: invalid options fail the instance', () => {
         } catch {
           r = await ctx.step('fallback', () => 'fb');
         }
+
         await ctx.sleep('nap', '1h');
+
         return r;
       }
     }
     const { client, worker } = await bootWorkflows([LateHeartbeat]);
     const { id } = await client.start(LateHeartbeat, undefined);
+
     await worker.drain();
     await Bun.sleep(100); // the timed-out attempt heartbeats now
     const slow = (await client.getStatus(id, { journal: true })).journal!.find(
       (e) => e.name === 'slow',
     );
+
     expect(slow?.state).toBe('failed');
     await worker.drain({ advanceTimers: true });
     expect(await client.result(id)).toBe('fb');
@@ -249,9 +287,11 @@ describe('workflows regressions: signals', () => {
     }
     const t = await bootWorkflows([KeyedMatch]);
     const { id } = await t.client.start(KeyedMatch, undefined);
+
     await t.worker.drain();
     await t.client.signal({ key: 'order-1' }, 'approve', { ok: false });
     const r = await t.worker.drain({ maxRounds: 50 });
+
     expect(r.executions).toBeLessThanOrEqual(1);
     expect((await t.client.getStatus(id)).availableAt).toBeUndefined();
     await t.client.signal({ key: 'order-1' }, 'approve', { ok: true });
@@ -269,6 +309,7 @@ describe('workflows regressions: signals', () => {
     const t = await bootWorkflows([AnyKeyed], { worker: { autoStart: false, concurrency: 10 } });
     const a = await t.client.start(AnyKeyed, undefined);
     const b = await t.client.start(AnyKeyed, undefined);
+
     await t.worker.drain();
     await t.client.signal({ key: 'k' }, 'go', 1);
     await t.worker.drain();
@@ -289,8 +330,11 @@ describe('workflows regressions: signals', () => {
     }
     const { client, worker } = await bootWorkflows([Needle]);
     const { id } = await client.start(Needle, undefined);
+
     await worker.drain();
+
     for (let n = 0; n < 150; n++) await client.signal(id, 'evt', { n });
+
     await client.signal(id, 'evt', { n: 999 });
     await worker.drain();
     expect(await client.result(id)).toEqual({ n: 999 });
@@ -302,6 +346,7 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     let otherRan = 0;
+
     @Workflow('q', { concurrency: { limit: 1 } })
     class Q implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
@@ -317,7 +362,9 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
     const t = await bootWorkflows([Q, Other], {
       worker: { autoStart: false, concurrency: 10, pollInterval: 10 },
     });
+
     for (let i = 0; i < 60; i++) await t.client.start(Q, undefined);
+
     await t.client.start(Other, undefined);
     await t.worker.start();
     await Bun.sleep(150);
@@ -325,7 +372,9 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
     release();
     const done = async () =>
       (await t.client.list({ workflow: 'q', status: 'completed', limit: 100 })).items.length;
+
     while ((await done()) < 60) await Bun.sleep(10);
+
     expect(
       (await t.client.list({ workflow: 'q', status: 'completed', limit: 100 })).items,
     ).toHaveLength(60);
@@ -335,6 +384,7 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
     let failKid = true;
     let kidRuns = 0;
     let goodRuns = 0;
+
     @Workflow('flaky-kid')
     class FlakyKid implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
@@ -342,7 +392,9 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
           'w',
           () => {
             kidRuns++;
+
             if (failKid) throw new Error('down');
+
             return 'ok';
           },
           { retry: false },
@@ -353,6 +405,7 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
     class GoodKid implements WorkflowRunner<void, string> {
       async run() {
         goodRuns++;
+
         return 'good';
       }
     }
@@ -360,11 +413,13 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
     class Parent implements WorkflowRunner<void, string[]> {
       async run(ctx: WorkflowContext) {
         const good = await ctx.executeChild(GoodKid, undefined);
+
         return [good, await ctx.executeChild(FlakyKid, undefined)];
       }
     }
     const { client, worker } = await bootWorkflows([FlakyKid, GoodKid, Parent]);
     const { id } = await client.start(Parent, undefined);
+
     await worker.drain();
     expect((await client.getStatus(id)).status).toBe('failed');
     failKid = false;
@@ -380,6 +435,7 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
       async run() {}
     }
     const { client, worker, clock } = await bootWorkflows([Tick]);
+
     await client.schedules.upsert({
       id: 's',
       workflow: Tick,
@@ -410,10 +466,12 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
     const clock = new ManualWorkflowClock();
     const store = () => ({ sql: new SQL(`sqlite://${dbFile}`), tablePrefix: 'reg_' });
     const a = await bootWorkflows([Billing], { clock, store: store() });
+
     clock.advance('1h');
     await a.worker.drain();
     await a.app.close();
     const b = await bootWorkflows([Reports], { clock, store: store() });
+
     clock.advance('6m');
     await b.worker.drain();
     expect((await b.client.schedules.get('nightly'))?.fired).toBe(1);
@@ -424,6 +482,7 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
       workflow: 'billing',
       every: '2h',
     });
+
     // The count survives; the last occurrence counts as the change (nothing old is backfilled).
     expect([info.fired, info.lastAt?.toISOString()]).toEqual([1, '2026-01-01T01:06:00.000Z']);
   });
@@ -439,12 +498,15 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
     class WaitingParent implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
         const child = await ctx.startChild(QuickKid, undefined);
+
         await ctx.sleep('long', '7d');
+
         return child.result();
       }
     }
     const { client, worker, clock } = await bootWorkflows([QuickKid, WaitingParent]);
     const { id } = await client.start(WaitingParent, undefined);
+
     await worker.drain();
     clock.advance('3d');
     expect((await client.purge({ olderThan: '1d' })).instances).toBe(0);
@@ -455,6 +517,7 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
   test('compensation journal names fit even for the longest step names', async () => {
     const name = 's'.repeat(512);
     let undone = false;
+
     @Workflow('long-names')
     class LongNames implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
@@ -464,6 +527,7 @@ describe('workflows regressions: limits, retry, schedules, purge', () => {
     }
     const { client, worker } = await bootWorkflows([LongNames]);
     const { id } = await client.start(LongNames, undefined);
+
     await worker.drain();
     expect([(await client.getStatus(id)).status, undone]).toEqual(['failed', true]);
   });

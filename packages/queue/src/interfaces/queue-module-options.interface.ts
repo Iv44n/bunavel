@@ -74,5 +74,4 @@ export interface BackendQueueModuleOptions<C> extends QueueModuleBaseOptions {
 }
 
 export type QueueModuleOptions<C = unknown> =
-  | RedisQueueModuleOptions
-  | BackendQueueModuleOptions<C>;
+  RedisQueueModuleOptions | BackendQueueModuleOptions<C>;

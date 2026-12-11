@@ -14,17 +14,22 @@ export class RmqSettlements {
   /** Records what `channel` settles from now on. */
   record(channel: AmqpChannel): void {
     if (this.recording.has(channel)) return;
+
     this.recording.add(channel);
     const settled = this.settled;
+
     for (const method of ['ack', 'nack', 'reject'] as const) {
       const original = channel[method] as (message: AmqpMessage, ...args: unknown[]) => void;
+
       (channel as unknown as Record<string, unknown>)[method] = function (
         this: AmqpChannel,
         message: AmqpMessage,
         ...args: unknown[]
       ) {
         const result = original.call(this, message, ...args);
+
         settled.add(message);
+
         return result;
       };
     }
@@ -40,10 +45,13 @@ export class RmqSettlements {
    */
   settle(channel: AmqpChannel, message: AmqpMessage, nack?: { requeue: boolean }): boolean {
     if (this.settled.has(message)) return false;
+
     try {
       if (nack) channel.nack(message, false, nack.requeue);
       else channel.ack(message);
+
       this.settled.add(message);
+
       return true;
     } catch {
       // amqplib throws once the channel is closed; the broker requeued the delivery.

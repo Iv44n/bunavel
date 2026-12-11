@@ -29,6 +29,7 @@ function isLevel(value: unknown): value is LogLevel {
 function level(value: unknown, where: string): LogLevel {
   if (!isLevel(value))
     throw new Error(`LoggerModule: ${where} must be one of ${Object.keys(LEVELS).join(', ')}`);
+
   return value;
 }
 
@@ -38,8 +39,11 @@ function level(value: unknown, where: string): LogLevel {
  */
 function isTty(destination: LoggerModuleOptions['destination']): boolean {
   const d = destination ?? 'stdout';
+
   if (d === 'stdout') return process.stdout.isTTY === true;
+
   if (d === 'stderr') return process.stderr.isTTY === true;
+
   return typeof d === 'object' && d !== null && (d as { isTTY?: unknown }).isTTY === true;
 }
 
@@ -50,7 +54,9 @@ function isStd(destination: LoggerModuleOptions['destination']): boolean {
 
 function redactOf(input: LoggerModuleOptions['redact']): ResolvedRedact | undefined {
   if (input === false) return undefined;
+
   const o = Array.isArray(input) ? { paths: input } : (input ?? {});
+
   return {
     paths: [...DEFAULT_REDACT_PATHS, ...(o.paths ?? [])],
     keys: o.keys ?? true,
@@ -61,7 +67,9 @@ function redactOf(input: LoggerModuleOptions['redact']): ResolvedRedact | undefi
 
 function requestIdOf(input: LoggerModuleOptions['requestId']): ResolvedRequestId | undefined {
   if (input === false) return undefined;
+
   const o = input ?? {};
+
   return {
     header: (o.header ?? 'x-request-id').toLowerCase(),
     trustIncoming: o.trustIncoming,
@@ -78,17 +86,21 @@ function callLog(
   where: string,
 ): { level: number } | undefined {
   if (input === false || (input === undefined && !byDefault)) return undefined;
+
   const o = typeof input === 'object' ? input : {};
   const name = level(o.level ?? defaultLevel, `accessLog.${where}.level`);
+
   // 'silent': no such lines at all (it isn't a level a line can be written at).
   return name === 'silent' ? undefined : { level: LEVELS[name] };
 }
 
 function accessLogOf(input: AccessLogOptions | boolean | undefined): ResolvedAccessLog {
   if (input === false) return {};
+
   const o: AccessLogOptions = typeof input === 'object' ? input : {};
   const out: ResolvedAccessLog = {};
   const h = typeof o.http === 'object' ? o.http : {};
+
   if (o.http !== false && h.level !== 'silent') {
     out.http = {
       skip: pathMatcher(h.skip ?? DEFAULT_ACCESS_SKIP),
@@ -97,18 +109,22 @@ function accessLogOf(input: AccessLogOptions | boolean | undefined): ResolvedAcc
       level: LEVELS[level(h.level ?? 'info', 'accessLog.http.level')],
     };
   }
+
   out.rpc = callLog(o.rpc, true, 'info', 'rpc');
   out.events = callLog(o.events, false, 'info', 'events');
   out.jobs = callLog(o.jobs, true, 'info', 'jobs');
   out.schedule = callLog(o.schedule, false, 'debug', 'schedule');
   out.cqrs = callLog(o.cqrs, false, 'debug', 'cqrs');
+
   return out;
 }
 
 function positive(value: number | undefined, fallback: number, where: string): number {
   if (value === undefined) return fallback;
+
   if (!(typeof value === 'number' && value > 0))
     throw new Error(`LoggerModule: ${where} must be a positive number`);
+
   return value;
 }
 
@@ -116,16 +132,20 @@ function positive(value: number | undefined, fallback: number, where: string): n
 export function resolveOptions(options: LoggerModuleOptions = {}): ResolvedLoggerOptions {
   const envLevel = process.env.LOG_LEVEL;
   const format = options.format ?? 'auto';
+
   if (format !== 'auto' && format !== 'json' && format !== 'pretty')
     throw new Error("LoggerModule: format must be 'pretty', 'json' or 'auto'");
+
   const pretty =
     format === 'pretty' ||
     (format === 'auto' &&
       (isTty(options.destination) ||
         (isStd(options.destination) && process.env.NODE_ENV !== 'production')));
   const limits = { ...DEFAULT_LIMITS };
+
   for (const [k, v] of Object.entries(options.limits ?? {}))
     limits[k as keyof typeof limits] = positive(v, limits[k as keyof typeof limits], `limits.${k}`);
+
   const buffer =
     options.buffer === false
       ? false
@@ -142,6 +162,7 @@ export function resolveOptions(options: LoggerModuleOptions = {}): ResolvedLogge
             'buffer.flushInterval',
           ),
         };
+
   return {
     level: options.level ? level(options.level, 'level') : isLevel(envLevel) ? envLevel : 'info',
     format: pretty ? 'pretty' : 'json',

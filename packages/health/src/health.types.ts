@@ -23,5 +23,4 @@ export type HealthCheck = HealthIndicator | HealthIndicatorFunction;
 
 /** A byte count, or a string like `'150mb'` / `'1.5GB'` (binary units). */
 export type ByteSize =
-  | number
-  | `${number}${'b' | 'kb' | 'mb' | 'gb' | 'tb' | 'B' | 'KB' | 'MB' | 'GB' | 'TB'}`;
+  number | `${number}${'b' | 'kb' | 'mb' | 'gb' | 'tb' | 'B' | 'KB' | 'MB' | 'GB' | 'TB'}`;

@@ -21,6 +21,7 @@ export class ScheduleStatements {
 
   async get(id: string): Promise<ScheduleRecord | undefined> {
     const rows = await this.store.exec((sql) => sql`select * from ${sql(this.t)} where id = ${id}`);
+
     return rows[0] ? decodeSchedule(rows[0]) : undefined;
   }
 
@@ -30,6 +31,7 @@ export class ScheduleStatements {
         ? sql`select * from ${sql(this.t)} order by id`
         : sql`select * from ${sql(this.t)} where workflow = ${workflow} order by id`,
     );
+
     return [...rows].map(decodeSchedule);
   }
 
@@ -49,11 +51,14 @@ export class ScheduleStatements {
     paused = false,
   ): Promise<'created' | 'updated' | 'unchanged'> {
     const json = JSON.stringify(spec);
+
     return this.store.transaction(async (tx) => {
       const [row] =
         await tx`select workflow, spec, source, paused, created_at, last_at from ${tx(this.t)} where id = ${id}`;
+
       if (!row) {
         const { head, tail } = this.store.dialect.insertIgnore('id');
+
         await tx`${tx.unsafe(head)} ${tx(this.t)} ${tx({
           id,
           workflow,
@@ -66,12 +71,16 @@ export class ScheduleStatements {
           created_at: now,
           updated_at: now,
         })} ${tx.unsafe(tail)}`;
+
         return 'created';
       }
+
       if (row.spec === json && row.workflow === workflow && row.source === source) {
         await tx`update ${tx(this.t)} set confirmed_at = ${now} where id = ${id}`;
+
         return 'unchanged';
       }
+
       await tx`update ${tx(this.t)} set ${tx({
         workflow,
         spec: json,
@@ -85,12 +94,14 @@ export class ScheduleStatements {
         confirmed_at: now,
         updated_at: now,
       })} where id = ${id}`;
+
       return 'updated';
     });
   }
 
   async remove(id: string): Promise<boolean> {
     const result = await this.store.exec((sql) => sql`delete from ${sql(this.t)} where id = ${id}`);
+
     return changed(result) > 0;
   }
 
@@ -106,6 +117,7 @@ export class ScheduleStatements {
           ${paused ? sql`` : sql`, last_at = ${now}`}
         where id = ${id}`,
     );
+
     return changed(result) > 0;
   }
 
@@ -118,6 +130,7 @@ export class ScheduleStatements {
     max: number,
   ): Promise<ScheduleRecord[]> {
     if (workflows.length === 0) return Promise.resolve([]);
+
     return this.claimDue(token, now, leaseMs, workflows, max);
   }
 
@@ -136,7 +149,9 @@ export class ScheduleStatements {
            and (locked_until is null or locked_until <= ${now})
          limit 1`,
     );
+
     if (!due) return [];
+
     return this.store.transaction(async (tx) => {
       const ids = (
         await tx`
@@ -148,10 +163,13 @@ export class ScheduleStatements {
          limit ${max}
          ${tx.unsafe(this.store.dialect.skipLocked)}`
       ).map((r: { id: string }) => r.id);
+
       if (ids.length === 0) return [];
+
       await tx`update ${tx(this.t)} set locked_by = ${token}, locked_until = ${now + leaseMs}
         where id in ${tx(ids)}`;
       const rows = await tx`select * from ${tx(this.t)} where id in ${tx(ids)}`;
+
       return [...rows].map(decodeSchedule);
     });
   }
@@ -171,12 +189,14 @@ export class ScheduleStatements {
           updated_at: now,
         })} where id = ${id} and locked_by = ${token}`,
     );
+
     return changed(result) > 0;
   }
 
   /** Mark declared schedules as still declared. */
   async confirm(ids: string[], now: number): Promise<void> {
     if (ids.length === 0) return;
+
     await this.store.exec(
       (sql) => sql`update ${sql(this.t)} set confirmed_at = ${now} where id in ${sql(ids)}`,
     );
@@ -188,10 +208,12 @@ export class ScheduleStatements {
    */
   async removeStale(before: number, workflows: string[]): Promise<number> {
     if (workflows.length === 0) return 0;
+
     const result = await this.store.exec(
       (sql) => sql`delete from ${sql(this.t)}
         where source = 'code' and confirmed_at < ${before} and workflow in ${sql(workflows)}`,
     );
+
     return changed(result);
   }
 }

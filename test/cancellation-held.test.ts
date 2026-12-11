@@ -24,6 +24,7 @@ import { ResilienceModule, Timeout } from 'bunavel/resilience';
 import { gql } from './fixtures/graphql';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -52,6 +53,7 @@ class Held {
     void this.per;
     await Bun.sleep(50);
     log.push('handler done');
+
     return 'late';
   }
   @Get('/hung')
@@ -60,6 +62,7 @@ class Held {
     void this.per;
     await Bun.sleep(300); // ignores the signal
     log.push('hung done');
+
     return 'late';
   }
 }
@@ -73,6 +76,7 @@ class Slow {
     void this.per;
     await Bun.sleep(50);
     log.push('resolver done');
+
     return 'late';
   }
 }
@@ -85,13 +89,16 @@ async function boot() {
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
+
   return app;
 }
 
 test('a @Timeout on the handler holds the scope until the handler settles', async () => {
   log.length = 0;
   const app = await boot();
+
   expect((await app.handle('/held/timeout')).status).toBe(504);
   expect(log).toEqual([]);
   await Bun.sleep(80);
@@ -102,6 +109,7 @@ test("a resolver's aborted next() holds the HTTP request's scope", async () => {
   log.length = 0;
   const app = await boot();
   const { body } = await gql(app, '{ slow }');
+
   expect(body.errors?.[0]?.extensions.code).toBe('SERVICE_UNAVAILABLE');
   expect(log).toEqual([]);
   await Bun.sleep(80);
@@ -111,8 +119,10 @@ test("a resolver's aborted next() holds the HTTP request's scope", async () => {
 test('the hold is capped by shutdownTimeout: the scope then ends with a warning', async () => {
   log.length = 0;
   const warn = spyOn(console, 'warn').mockImplementation(() => {});
+
   try {
     const app = await boot();
+
     app.shutdownTimeout = 40;
     expect((await app.handle('/held/hung')).status).toBe(503);
     await Bun.sleep(100);

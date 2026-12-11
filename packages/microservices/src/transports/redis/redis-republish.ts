@@ -57,8 +57,11 @@ export class RedisRepublisher {
     return new Promise((resolve) => {
       let set = this.waits.get(pattern);
       const first = !set;
+
       if (!set) this.waits.set(pattern, (set = new Set()));
+
       set.add({ alive, done: resolve });
+
       if (first) void this.watch(pattern, set);
     });
   }
@@ -66,6 +69,7 @@ export class RedisRepublisher {
   /** A request published again on `pattern` was received: the ones waiting go too. */
   delivered(pattern: string): void {
     const set = this.waits.get(pattern);
+
     if (set) this.release(pattern, set, true);
   }
 
@@ -77,22 +81,31 @@ export class RedisRepublisher {
   private async watch(pattern: string, set: Set<Waiter>): Promise<void> {
     for (;;) {
       const delay = this.delays.get(pattern) ?? FIRST_PROBE_DELAY;
+
       this.delays.set(pattern, Math.min(delay * 2, MAX_PROBE_DELAY));
       // Jitter: requests of many clients on one pattern don't probe in step.
       await Bun.sleep(delay * (0.5 + Math.random()));
+
       if (this.waits.get(pattern) !== set) return;
+
       for (const w of set)
         if (!w.alive()) {
           set.delete(w);
           w.done(false);
         }
+
       if (set.size === 0 || !this.active) return this.release(pattern, set, false);
+
       const listening = await this.probe(pattern).catch(() => 'no' as const);
+
       if (this.waits.get(pattern) !== set) return;
+
       if (listening === 'yes') return this.release(pattern, set, true);
+
       if (listening === 'maybe') {
         // One request finds out; the others wait for delivered() or the next probe.
         const canary = set.values().next().value;
+
         if (canary) {
           set.delete(canary);
           canary.done(true);
@@ -103,7 +116,9 @@ export class RedisRepublisher {
 
   private release(pattern: string, set: Set<Waiter>, republish: boolean): void {
     if (this.waits.get(pattern) === set) this.waits.delete(pattern);
+
     for (const w of set) w.done(republish);
+
     set.clear();
   }
 }

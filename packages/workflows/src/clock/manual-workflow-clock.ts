@@ -35,13 +35,17 @@ export class ManualWorkflowClock implements WorkflowClock {
   /** Jump to `time` (never backwards) and wake workers. */
   set(time: Date | number): void {
     const t = typeof time === 'number' ? time : time.getTime();
+
     if (t < this.current) throw new RangeError('ManualWorkflowClock: time only moves forward');
+
     this.current = t;
+
     for (const listener of this.listeners) listener();
   }
 
   onAdvance(listener: () => void): () => void {
     this.listeners.add(listener);
+
     return () => this.listeners.delete(listener);
   }
 }

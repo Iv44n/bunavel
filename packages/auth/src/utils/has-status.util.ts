@@ -6,7 +6,9 @@ const STATUS_CODES: Record<string, number> = {
 
 export function hasStatus(error: unknown, status: string): boolean {
   if (typeof error !== 'object' || error === null) return false;
+
   if ('status' in error && (error.status === status || error.status === STATUS_CODES[status]))
     return true;
+
   return 'statusCode' in error && error.statusCode === STATUS_CODES[status];
 }

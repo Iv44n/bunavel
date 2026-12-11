@@ -11,11 +11,14 @@ import { TEMPLATE } from './render.constants';
 export function template<P>(component: (props: P) => unknown, props: NoInfer<P>): MailTemplate<P> {
   if (typeof component !== 'function')
     throw new TypeError('template(): expected a React component (a function)');
+
   return Object.freeze({ [TEMPLATE]: true as const, component, props });
 }
 
 export function isReactContent(value: unknown): value is ReactContent {
   if (typeof value !== 'object' || value === null) return false;
+
   if (TEMPLATE in value) return true;
+
   return 'type' in value && 'props' in value;
 }

@@ -38,12 +38,15 @@ export function typeResolver(
 ): GraphQLTypeResolver<unknown, unknown> {
   const nameOf = (r: Function | string | undefined) =>
     typeof r === 'function' ? (getTypeDef(r)?.name ?? r.name) : r;
+
   if (custom) {
     return (value, context, info) => {
       const r = custom(value, context as never, info);
+
       return r instanceof Promise ? r.then(nameOf) : nameOf(r);
     };
   }
+
   return (value) => defaultTypeName(value);
 }
 
@@ -54,6 +57,7 @@ export function typeResolver(
 export function renamed(key: string): GraphQLFieldResolver<unknown, unknown> {
   return (source, args, context, info) => {
     const value = (source as Record<string, unknown> | null | undefined)?.[key];
+
     return typeof value === 'function' ? value.call(source, args, context, info) : value;
   };
 }
@@ -61,14 +65,21 @@ export function renamed(key: string): GraphQLFieldResolver<unknown, unknown> {
 /** `__typename`, else the nearest @ObjectType class the value is an instance of. */
 export function defaultTypeName(value: unknown): string | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
+
   const typename = (value as { __typename?: unknown }).__typename;
+
   if (typeof typename === 'string') return typename;
+
   const ctor = (value as object).constructor;
+
   if (typeof ctor !== 'function') return undefined;
+
   for (const c of [ctor, ...ancestors(ctor)]) {
     const def = getTypeDef(c);
+
     if (def?.kind === 'object') return def.name;
   }
+
   return undefined;
 }
 
@@ -79,6 +90,7 @@ export function at<T>(where: string, build: () => T): T {
   } catch (error) {
     if (error instanceof Error && !error.message.startsWith(where))
       error.message = `${where}: ${error.message}`;
+
     throw error;
   }
 }

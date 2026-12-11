@@ -30,6 +30,7 @@ export class RedisModule {
 
   static forRoot(options: RedisOptions | string = {}): DynamicModule {
     const opts: RedisOptions = typeof options === 'string' ? { url: options } : options;
+
     return RedisModule.build(opts.name, { useFactory: () => connect(opts) });
   }
 
@@ -37,6 +38,7 @@ export class RedisModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => RedisOptions | Promise<RedisOptions>;
+
     return RedisModule.build(options.name, {
       inject: options.inject,
       useFactory: async (...deps: unknown[]) =>
@@ -51,6 +53,7 @@ export class RedisModule {
     const token = tokenFor(name);
     const managerToken = managerTokenFor(name);
     const pubsubToken = pubsubTokenFor(name);
+
     return {
       module: RedisModule,
       global: true,

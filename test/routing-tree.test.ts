@@ -15,6 +15,7 @@ import {
 } from 'bunavel';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -80,14 +81,17 @@ async function make(imports: unknown[], setup: (app: Application) => void = () =
   @Module({ imports: imports as never, controllers: [PublicController] })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   setup(app);
   apps.push(app);
+
   return app;
 }
 
 describe('RouterModule', () => {
   test('nests module paths in front of controller prefixes', async () => {
     const app = await make([AdminModule, tree]);
+
     expect(await (await app.handle('/admin/dashboard')).json()).toEqual({
       route: '/admin/dashboard',
     });
@@ -127,6 +131,7 @@ describe('RouterModule', () => {
         a.enableVersioning({ type: 'uri' });
       },
     );
+
     expect(await (await app.handle('/api/v2/inv/things')).json()).toEqual({
       route: '/api/v2/inv/things',
     });
@@ -140,6 +145,7 @@ describe('RouterModule', () => {
     @Module({})
     class Elsewhere {}
     const missing = await make([RouterModule.register([{ path: 'x', module: Elsewhere }])]);
+
     await expect(missing.init()).rejects.toThrow(
       /RouterModule: Elsewhere is in the route tree but not imported anywhere in the app/,
     );
@@ -148,6 +154,7 @@ describe('RouterModule', () => {
       tree,
       RouterModule.register([{ path: 'other', module: UsersModule }]),
     ]);
+
     await expect(twice.init()).rejects.toThrow(
       /RouterModule: UsersModule is registered at both '\/admin\/users' and '\/other'/,
     );
@@ -166,9 +173,11 @@ describe('RouterModule', () => {
       show() {}
     }
     const app = await make([AdminModule, tree], () => {});
+
     @Module({ controllers: [Clash] })
     class ClashModule {}
     const clashing = await make([AdminModule, ClashModule, tree]);
+
     await expect(clashing.init()).rejects.toThrow(/Duplicate route GET \/admin\/dashboard/);
     await app.init();
   });

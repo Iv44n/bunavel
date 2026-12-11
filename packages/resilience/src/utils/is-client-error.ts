@@ -6,5 +6,6 @@ import { statusOf } from './status-of';
  */
 export function isClientError(error: unknown): boolean {
   const s = statusOf(error);
+
   return s !== undefined && s >= 400 && s < 500 && s !== 408 && s !== 429;
 }

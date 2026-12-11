@@ -52,7 +52,9 @@ export class FrameDecoder {
   push(chunk: Uint8Array, onMessage?: (message: unknown) => boolean | void): void {
     this.buffer += this.decoder.decode(chunk, { stream: true });
     this.reads++;
+
     if (onMessage) this.read(onMessage);
+
     this.flattenIfFragmented();
   }
 
@@ -63,28 +65,40 @@ export class FrameDecoder {
   read(onMessage: (message: unknown) => boolean | void): void {
     let pos = 0;
     const buffer = this.buffer;
+
     try {
       for (;;) {
         if (this.length === -1) {
           const hash = buffer.indexOf('#', pos);
+
           if (hash === -1) {
             if (buffer.length - pos > MAX_HEADER) throw new FrameError('Corrupted length header');
+
             return;
           }
+
           const header = buffer.slice(pos, hash);
+
           if (header.length > MAX_HEADER || !DIGITS.test(header))
             throw new FrameError('Corrupted length header');
+
           const length = Number(header);
+
           if (length > this.maxLength)
             throw new FrameError(`Frame of ${length} characters exceeds ${this.maxLength}`);
+
           this.length = length;
           pos = hash + 1;
         }
+
         if (buffer.length - pos < this.length) return;
+
         const json = buffer.slice(pos, pos + this.length);
+
         pos += this.length;
         this.length = -1;
         let message: unknown;
+
         try {
           message = this.codec.decode(json);
         } catch {
@@ -92,6 +106,7 @@ export class FrameDecoder {
             `Invalid ${this.codec === jsonCodec ? 'JSON' : this.codec.name} in frame`,
           );
         }
+
         if (onMessage(message) === false) return;
       }
     } catch (error) {
@@ -111,7 +126,9 @@ export class FrameDecoder {
       this.reads * APPENDED_READ_OVERHEAD < this.buffer.length
     )
       return;
+
     this.reads = 0;
+
     // Through UTF-16, which (unlike UTF-8) keeps a lone surrogate whose pair is still to come.
     if (this.buffer.length > 0)
       this.buffer = Buffer.from(this.buffer, 'utf16le').toString('utf16le');
@@ -121,5 +138,6 @@ export class FrameDecoder {
 /** One frame: `<length>#<json>`, the length in characters (UTF-16 code units). */
 export function encodeFrame(value: unknown): string {
   const json = JSON.stringify(value);
+
   return `${json.length}#${json}`;
 }

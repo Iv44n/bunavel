@@ -68,6 +68,7 @@ class Suite {
   @MessagePattern('mutate')
   mutate(data: { list: number[] }) {
     data.list.push(1);
+
     return data.list.length;
   }
   @MessagePattern('nothing')
@@ -123,6 +124,7 @@ class Suite {
   @MessagePattern('slow')
   async slow(ms: number) {
     await Bun.sleep(ms);
+
     return ms;
   }
   @EventPattern('event')
@@ -139,18 +141,22 @@ async function outcome(fn: () => PromiseLike<unknown>): Promise<unknown> {
     return { ok: await fn() };
   } catch (error) {
     if (error instanceof RpcException) return { rpc: error.getError() };
+
     const e = error as Error;
+
     return { error: e.name, message: e.message };
   }
 }
 
 async function collect(stream: AsyncIterable<unknown>): Promise<unknown[]> {
   const out: unknown[] = [];
+
   try {
     for await (const v of stream) out.push(v);
   } catch (error) {
     out.push({ thrown: error instanceof RpcException ? error.getError() : String(error) });
   }
+
   return out;
 }
 
@@ -160,6 +166,7 @@ async function run(
 ): Promise<Record<string, unknown>> {
   const mine = { list: [0] };
   const cycle: Record<string, unknown> = {};
+
   cycle.self = cycle;
   const results: Record<string, unknown> = {
     echo: await outcome(() => client.send('echo', { a: [1, 'b'], d: new Date(0), u: undefined })),
@@ -191,12 +198,14 @@ async function run(
       client.send('slow', 100, { signal: AbortSignal.abort(new Error('aborted')) }),
     ),
   };
+
   events.length = 0;
   await client.emit('event', { e: 1 });
   await client.emit('no-such-event', 1);
   await until(() => events.length === 1 && logs.errors.some((e) => e.message.includes('no-such')));
   results.events = [...events];
   results.loggedNoHandler = logs.errors.find((e) => e.message.includes('no-such'))?.message;
+
   return results;
 }
 
@@ -210,23 +219,29 @@ async function lifecycle(
   const a = await start(10_000);
   const c1 = a.client();
   const drained = outcome(() => c1.send('slow', 40));
+
   await Bun.sleep(10);
   const closing = a.close();
+
   await Bun.sleep(5);
   const refused = await outcome(() => c1.send('echo', 1));
+
   await closing;
 
   const b = await start(20);
   const c2 = b.client();
   const cut = outcome(() => c2.send('slow', 300));
+
   await Bun.sleep(10);
   await b.close();
 
   const c = await start(10_000);
   const c3 = c.client();
   const abandoned = outcome(() => c3.send('slow', 100));
+
   await Bun.sleep(10);
   await c3.close();
+
   return { drained: await drained, refused, cut: await cut, abandoned: await abandoned };
 }
 
@@ -235,6 +250,7 @@ test('TCP and in-process give identical results for the same handlers', async ()
   const local = await startInProcess(SuiteModule);
   const overTcp = await run(tcpClient(tcp.port), tcp.logs);
   const inProcess = await run(inProcessClient(local.bus), local.logs);
+
   expect(inProcess).toEqual(overTcp);
   // A few spot checks, so the comparison can't pass by both being wrong the same way.
   expect(overTcp.echo).toEqual({ ok: { a: [1, 'b'], d: '1970-01-01T00:00:00.000Z' } });
@@ -248,11 +264,14 @@ test('TCP and in-process give identical results for the same handlers', async ()
 test('drain and close behave identically over TCP and in-process', async () => {
   const overTcp = await lifecycle(async (drainTimeout) => {
     const { app, port } = await startTcp(SuiteModule, undefined, 0, drainTimeout);
+
     return { close: () => app.close(), client: () => tcpClient(port) };
   });
   const inProcess = await lifecycle(async (drainTimeout) => {
     const { app, bus } = await startInProcess(SuiteModule, undefined, undefined, drainTimeout);
+
     return { close: () => app.close(), client: () => inProcessClient(bus) };
   });
+
   expect(inProcess).toEqual(overTcp);
 });

@@ -31,8 +31,11 @@ export class WsNamespace {
   /** The gateway's served path (with the global prefix), also the Bun topic of its clients. */
   get path(): string {
     if (this.resolved !== undefined) return this.resolved;
+
     const served = this.host._resolve(this.name);
+
     if (served !== undefined) this.resolved = served;
+
     return served ?? this.name;
   }
 
@@ -49,8 +52,10 @@ export class WsNamespace {
   to(room: string, event: string, data?: unknown, compress?: boolean): number;
   to(room: string, event?: string, data?: unknown, compress = false): WsBroadcast | number {
     const topic = this.topic(room);
+
     if (event === undefined)
       return { emit: (e, d, c = false) => this.host._publish(topic, frame(e, d, undefined), c) };
+
     return this.host._publish(topic, frame(event, data, undefined), compress);
   }
 

@@ -21,9 +21,12 @@ const ISO_DATE_TIME =
 /** The shape, and every part in range: no 2026-02-30 rolling over into March. */
 function isDateTime(value: string): boolean {
   const m = ISO_DATE_TIME.exec(value);
+
   if (!m) return false;
+
   const [y, mo, d, h, mi, s = '0', oh = '0', om = '0'] = m.slice(1).map((p) => p ?? undefined);
   const day = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+
   return (
     day.getUTCFullYear() === Number(y) &&
     day.getUTCMonth() === Number(mo) - 1 &&
@@ -44,14 +47,17 @@ const toDate = (value: unknown): Date => {
       : typeof value === 'string' || typeof value === 'number'
         ? new Date(value)
         : undefined;
+
   if (!date || Number.isNaN(date.getTime()))
     throw new GraphQLError(`DateTime cannot represent a value of type ${typeof value}`);
+
   return date;
 };
 
 const parseInput = (value: unknown): Date => {
   if (typeof value !== 'string' || !isDateTime(value))
     throw new GraphQLError('DateTime must be an ISO 8601 date-time string with a time zone');
+
   return toDate(value);
 };
 

@@ -23,7 +23,9 @@ export function globMatchOnAnyRedis(pattern: string, text: string): boolean | 'u
   const p = encoder.encode(pattern);
   const s = encoder.encode(text);
   const unsigned = matches(p, s, false);
+
   if (!hasHighRange(p)) return unsigned;
+
   return matches(p, s, true) === unsigned ? unsigned : 'unsure';
 }
 
@@ -49,6 +51,7 @@ function match(
   nesting: number,
 ): boolean {
   if (nesting > MAX_NESTING) return false;
+
   while (pLen > 0 && sLen > 0) {
     switch (p[pi]) {
       case 0x2a: {
@@ -57,35 +60,47 @@ function match(
           pi++;
           pLen--;
         }
+
         if (pLen === 1) return true;
+
         while (sLen > 0) {
           if (match(p, pi + 1, pLen - 1, s, si, sLen, state, nesting + 1)) return true;
+
           if (state.skipLonger) return false;
+
           si++;
           sLen--;
         }
+
         // No match for the rest anywhere further: an earlier `*` covering more can't help.
         state.skipLonger = true;
+
         return false;
       }
+
       case 0x3f: // `?`
         si++;
         sLen--;
         break;
+
       case 0x5b: {
         // `[`
         pi++;
         pLen--;
         const not = p[pi] === 0x5e;
+
         if (not) {
           pi++;
           pLen--;
         }
+
         let matched = false;
+
         for (;;) {
           if (p[pi] === 0x5c && pLen >= 2) {
             pi++;
             pLen--;
+
             if (p[pi] === s[si]) matched = true;
           } else if (p[pi] === 0x5d) {
             break;
@@ -97,42 +112,56 @@ function match(
             let start = charOf(p[pi]!, state.signed);
             let end = charOf(p[pi + 2]!, state.signed);
             const c = charOf(s[si]!, state.signed);
+
             if (start > end) [start, end] = [end, start];
+
             pi += 2;
             pLen -= 2;
+
             if (c >= start && c <= end) matched = true;
           } else if (p[pi] === s[si]) matched = true;
+
           pi++;
           pLen--;
         }
+
         if (not) matched = !matched;
+
         if (!matched) return false;
+
         si++;
         sLen--;
         break;
       }
+
       case 0x5c: // `\`
         if (pLen >= 2) {
           pi++;
           pLen--;
         }
+
       // falls through
       default:
         if (p[pi] !== s[si]) return false;
+
         si++;
         sLen--;
         break;
     }
+
     pi++;
     pLen--;
+
     if (sLen === 0) {
       while (pLen > 0 && p[pi] === 0x2a) {
         pi++;
         pLen--;
       }
+
       break;
     }
   }
+
   return pLen === 0 && sLen === 0;
 }
 

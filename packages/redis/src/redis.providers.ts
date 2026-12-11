@@ -12,9 +12,12 @@ export const subscriberFactories = new WeakMap<object, () => RedisClient>();
 
 export async function connect(options: RedisOptions): Promise<Redis> {
   const { url, name, verifyConnection = true, healthTimeout = 5000, ...clientOptions } = options;
+
   checkHealthTimeout(healthTimeout);
   const client = new RedisClient(url, clientOptions) as Redis;
+
   healthTimeouts.set(client, healthTimeout);
+
   // duplicate() would copy idleTimeout, and Bun never reconnects after it fires, so a quiet
   // pub/sub channel would drop and lose messages. Subscribers get a client without it.
   if (clientOptions.idleTimeout)
@@ -22,6 +25,7 @@ export async function connect(options: RedisOptions): Promise<Redis> {
       client,
       () => new RedisClient(url, { ...clientOptions, idleTimeout: 0 }),
     );
+
   if (verifyConnection) {
     try {
       await withTimeout(client.ping(), healthTimeout);
@@ -33,5 +37,6 @@ export async function connect(options: RedisOptions): Promise<Redis> {
       );
     }
   }
+
   return client;
 }

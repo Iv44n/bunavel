@@ -20,12 +20,16 @@ import {
 import { Welcome, welcomeElement } from './fixtures/mail/welcome';
 
 const apps: Application[] = [];
+
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -35,6 +39,7 @@ const base: MailMessage = { to: 'ada@example.com', subject: 'Hi', text: 'Hello' 
 
 function mailer(extra: Partial<ConstructorParameters<typeof Mailer>[0]> = {}) {
   const outbox = testTransport();
+
   return { outbox, mailer: new Mailer({ from: FROM, transport: outbox, ...extra }) };
 }
 
@@ -43,7 +48,9 @@ async function issuesOf(promise: Promise<unknown>): Promise<readonly string[]> {
     () => undefined,
     (e: unknown) => e,
   );
+
   expect(error).toBeInstanceOf(MailValidationError);
+
   return (error as MailValidationError).issues;
 }
 
@@ -51,6 +58,7 @@ describe('message validation', () => {
   test('no recipients, no subject, no body', async () => {
     const { mailer: m, outbox } = mailer();
     const issues = await issuesOf(m.send({ to: [], subject: ' ' } as MailMessage));
+
     expect(issues).toEqual([
       'to: no recipients',
       'subject: required',
@@ -61,6 +69,7 @@ describe('message validation', () => {
 
   test('no sender without a default from', async () => {
     const m = new Mailer({ transport: testTransport() });
+
     expect(await issuesOf(m.send(base))).toEqual([
       'from: no sender (set `from` on the message or MailModule.forRoot({ from }))',
     ]);
@@ -78,6 +87,7 @@ describe('message validation', () => {
         attachments: [{ filename: 'a\n.txt', content: 'x' }],
       }),
     );
+
     expect(issues).toHaveLength(6);
     expect(issues.filter((i) => i.includes('line break'))).toHaveLength(5);
     expect(issues).toContain('headers: "Bad Name" is not a valid header name');
@@ -92,6 +102,7 @@ describe('message validation', () => {
       to: ['Ada Lovelace <ada@example.com>', { name: 'Grace', address: 'grace@example.com' }],
       replyTo: 'support@acme.dev',
     });
+
     expect(prepared.from).toEqual({ name: 'Acme, Inc.', address: 'hello@acme.dev' });
     expect(prepared.to).toEqual([
       { name: 'Ada Lovelace', address: 'ada@example.com' },
@@ -112,18 +123,23 @@ describe('message validation', () => {
 
   test('an unquoted display name with , ; or @ is refused (it would hide a recipient)', async () => {
     const { mailer: m, outbox } = mailer();
+
     for (const to of ['a@x.com, Bob <b@y.com>', 'a@x.com <b@y.com>', 'a@x.com; Bob <b@y.com>']) {
       const issues = await issuesOf(m.send({ ...base, to }));
+
       expect(issues).toHaveLength(1);
       expect(issues[0]).toContain('must be quoted');
     }
+
     const prepared = await m.prepare({ ...base, to: '"Bob, Jr." <b@y.com>' });
+
     expect(prepared.to).toEqual([{ name: 'Bob, Jr.', address: 'b@y.com' }]);
     expect(outbox.calls).toBe(0);
   });
 
   test('Unicode line separators and C1 controls are refused like CR/LF', async () => {
     const { mailer: m } = mailer();
+
     for (const bad of ['\u2028', '\u2029', '\u0085', '\u0080', '\u009f']) {
       const issues = await issuesOf(
         m.send({
@@ -135,18 +151,21 @@ describe('message validation', () => {
           attachments: [{ filename: `a${bad}.txt`, content: 'x' }],
         }),
       );
+
       expect(issues).toHaveLength(5);
     }
   });
 
   test('idempotency keys must be 1-200 visible ASCII characters', async () => {
     const { mailer: m, outbox } = mailer();
+
     for (const idempotencyKey of ['', 'has space', 'line\nbreak', 'café', 'x'.repeat(201)]) {
       await expect(m.send(base, { idempotencyKey })).rejects.toBeInstanceOf(MailValidationError);
       await expect(m.sendBatch([base], { idempotencyKey })).rejects.toBeInstanceOf(
         MailValidationError,
       );
     }
+
     expect(outbox.calls).toBe(0);
     expect((await m.send(base, { idempotencyKey: 'welcome-user/123' })).idempotencyKey).toBe(
       'welcome-user/123',
@@ -158,8 +177,10 @@ describe('message validation', () => {
       new MailTransportError('test', 'timed out', { retryable: true, delivery: 'unknown' });
     const plain = testTransport({ idempotent: false });
     const m = new Mailer({ from: FROM, transport: plain, retries: { retries: 2, minDelay: 1 } });
+
     plain.failNext(unknown());
     const error = (await m.send(base).catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toMatchObject({ delivery: 'unknown', retrySafe: false });
     expect(plain.calls).toBe(1);
 
@@ -170,11 +191,13 @@ describe('message validation', () => {
       retries: { retries: 2, minDelay: 1 },
       retryUnknown: true,
     });
+
     risky.failNext(unknown());
     expect((await m2.send(base)).attempts).toBe(2);
 
     const keyed = testTransport(); // idempotent by default
     const m3 = new Mailer({ from: FROM, transport: keyed, retries: { retries: 2, minDelay: 1 } });
+
     keyed.failNext(unknown());
     expect((await m3.send(base)).attempts).toBe(2);
   });
@@ -190,6 +213,7 @@ describe('message validation', () => {
         unknownTransport: 'removed',
       })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toBeInstanceOf(MailSendError);
     expect(error.message).toContain(
       "transport 'removed' that had an unknown outcome is no longer configured; not sending through another transport",
@@ -213,6 +237,7 @@ describe('message validation', () => {
         ],
       }),
     );
+
     expect(issues).toEqual([
       'give either `react` or `html`, not both',
       "headers: set Bcc with the message's own field, not a header",
@@ -229,6 +254,7 @@ describe('message validation', () => {
       validate: (msg) => (msg.to.length > 1 ? ['strict: one recipient only'] : []),
     };
     const m = new Mailer({ from: FROM, transport: strict });
+
     expect(await issuesOf(m.send({ ...base, to: ['a@x.dev', 'b@x.dev'] }))).toEqual([
       'strict: one recipient only',
     ]);
@@ -239,6 +265,7 @@ describe('attachments', () => {
   test('strings, base64, bytes, ArrayBuffer and Bun.file()', async () => {
     const path = `${import.meta.dir}/fixtures/mail/welcome.tsx`;
     const { mailer: m, outbox } = mailer();
+
     await m.send({
       ...base,
       attachments: [
@@ -250,6 +277,7 @@ describe('attachments', () => {
       ],
     });
     const [a, b, c, d, e] = outbox.last!.attachments;
+
     expect(new TextDecoder().decode(a!.content)).toBe('héllo');
     expect(a!.contentType).toBe('application/octet-stream');
     expect([...b!.content]).toEqual([1, 2, 3]);
@@ -268,12 +296,14 @@ describe('attachments', () => {
 describe('React Email templates', () => {
   test('JSX element renders to html and plain text', async () => {
     const { mailer: m, outbox } = mailer();
+
     await m.send({
       to: 'ada@example.com',
       subject: 'Welcome',
       react: welcomeElement({ name: 'Ada', url: 'https://example.com/start', plan: 'pro' }),
     });
     const sent = outbox.last!;
+
     expect(sent.html).toStartWith('<!DOCTYPE html');
     expect(sent.html).toContain('Welcome, <!-- -->Ada<!-- -->!');
     expect(sent.html).toContain('href="https://example.com/start"');
@@ -286,6 +316,7 @@ describe('React Email templates', () => {
 
   test('template() renders the same, and an explicit text wins', async () => {
     const { mailer: m, outbox } = mailer();
+
     await m.send({
       to: 'ada@example.com',
       subject: 'Welcome',
@@ -298,6 +329,7 @@ describe('React Email templates', () => {
 
   test('render options: pretty, no generated text', async () => {
     const { mailer: m, outbox } = mailer({ render: { pretty: true, plainText: false } });
+
     await m.send({
       to: 'ada@example.com',
       subject: 'Welcome',
@@ -316,6 +348,7 @@ describe('React Email templates', () => {
     template(Welcome, { name: 'Ada', url: 'x', nope: 1 });
     // @ts-expect-error: `react` takes an element or template(), not a component
     const bad: MailMessage = { to: 'a@x.dev', subject: 's', react: Welcome };
+
     expect(bad).toBeDefined();
     expect(() => template('Welcome' as never, {})).toThrow(/React component/);
   });
@@ -324,6 +357,7 @@ describe('React Email templates', () => {
 describe('message typing', () => {
   test('required fields and field types are checked at compile time', () => {
     const { mailer: m } = mailer();
+
     const typed = async () => {
       // @ts-expect-error: `to` is required
       await m.send({ subject: 's', text: 't' });
@@ -334,8 +368,10 @@ describe('message typing', () => {
       // @ts-expect-error: header values are strings
       await m.send({ ...base, headers: { 'X-N': 1 } });
       const r: SendResult = await m.send(base);
+
       return r.transport;
     };
+
     expect(typed).toBeFunction();
   });
 });
@@ -345,6 +381,7 @@ describe('test transport', () => {
     const { mailer: m, outbox } = mailer();
     const r1 = await m.send({ ...base, cc: 'cc@example.com', tags: { kind: 'welcome' } });
     const r2 = await m.send({ ...base, to: 'grace@example.com' }, { idempotencyKey: 'k-2' });
+
     expect(r1).toMatchObject({ id: 'test-1', transport: 'test', attempts: 1 });
     expect(r2.idempotencyKey).toBe('k-2');
     expect(outbox.sent).toHaveLength(2);
@@ -358,6 +395,7 @@ describe('test transport', () => {
 
   test('failNext simulates provider failures', async () => {
     const { mailer: m, outbox } = mailer({ retries: 0 });
+
     outbox.failNext(
       new MailTransportError('test', 'HTTP 422', {
         status: 422,
@@ -365,6 +403,7 @@ describe('test transport', () => {
       }),
     );
     const error = (await m.send(base).catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toBeInstanceOf(MailSendError);
     expect(error).toMatchObject({ transport: 'test', status: 422, providerMessage: 'bad address' });
     expect(error.permanent).toBe(true);
@@ -379,6 +418,7 @@ describe('test transport', () => {
       html: '<p>Hello</p>',
       attachments: [{ filename: 'a.txt', content: 'abc', contentType: 'text/plain' }],
     });
+
     expect(r.id).toBe('log-1');
     expect(lines).toEqual([
       '[bunavel:mail] log-1 from=Acme <hello@acme.dev> to=ada@example.com subject="Hi" [html 12 B; text; a.txt (text/plain, 3 B)]',
@@ -392,6 +432,7 @@ describe('sendBatch', () => {
     const results = await m.sendBatch(
       ['a', 'b', 'c'].map((n) => ({ ...base, to: `${n}@example.com` })),
     );
+
     expect(results.map((r) => r.id)).toEqual(['test-1', 'test-2', 'test-3']);
     expect(outbox.calls).toBe(1);
     expect(outbox.sent.every((s) => s.batch)).toBe(true);
@@ -399,6 +440,7 @@ describe('sendBatch', () => {
 
   test('chunks by batchLimit; unsupported messages and batch-less transports go one by one', async () => {
     const outbox = testTransport();
+
     Object.assign(outbox, {
       batchLimit: 2,
       supportsBatch: (msg: { attachments: readonly unknown[] }) => msg.attachments.length === 0,
@@ -411,12 +453,14 @@ describe('sendBatch', () => {
       { ...base, to: 'd@x.dev' },
     ];
     const results = await m.sendBatch(messages);
+
     expect(results).toHaveLength(4);
     expect(outbox.calls).toBe(3); // [a, c], [d], b alone
     expect(outbox.sent.filter((s) => !s.batch).map((s) => s.to[0]!.address)).toEqual(['b@x.dev']);
 
     const single = testTransport({ batch: false });
     const m2 = new Mailer({ from: FROM, transport: single });
+
     await m2.sendBatch(messages);
     expect(single.calls).toBe(4);
   });
@@ -426,6 +470,7 @@ describe('sendBatch', () => {
     const issues = await issuesOf(
       m.sendBatch([base, { ...base, to: [] }, { ...base, subject: '' }]),
     );
+
     expect(issues).toEqual(['messages[1]: to: no recipients', 'messages[2]: subject: required']);
     expect(outbox.calls).toBe(0);
     expect(await m.sendBatch([])).toEqual([]);
@@ -433,11 +478,13 @@ describe('sendBatch', () => {
 
   test('partial failures reject with MailBatchError holding every result', async () => {
     const { mailer: m, outbox } = mailer({ retries: 0 });
+
     outbox.failNext(new MailTransportError('test', 'refused', { status: 422 }));
     Object.assign(outbox, { sendBatch: undefined });
     const error = (await m
       .sendBatch([base, { ...base, to: 'b@x.dev' }])
       .catch((e: unknown) => e)) as MailBatchError;
+
     expect(error).toBeInstanceOf(MailBatchError);
     expect(error.results[0]).toBeInstanceOf(MailError);
     expect((error.results[1] as SendResult).id).toBe('test-1');
@@ -448,6 +495,7 @@ describe('sendBatch', () => {
 describe('MailModule', () => {
   test('forRoot: inject(Mailer) anywhere', async () => {
     const outbox = testTransport();
+
     class Signup {
       private readonly mailer = inject(Mailer);
       welcome(to: string) {
@@ -463,6 +511,7 @@ describe('MailModule', () => {
     @Module({ imports: [MailModule.forRoot({ from: FROM, transport: outbox }), Feature] })
     class App {}
     const app = await start(App);
+
     await app.get(Signup).welcome('ada@example.com');
     expect(outbox.last!.subject).toBe('Welcome');
     expect(outbox.last!.text).toContain('WELCOME, ADA!');
@@ -471,6 +520,7 @@ describe('MailModule', () => {
   test('forRootAsync reads options from DI', async () => {
     const outbox = testTransport();
     const SETTINGS = new InjectionToken<{ from: string }>('SETTINGS');
+
     @Module({ providers: [{ provide: SETTINGS, useValue: { from: FROM } }], exports: [SETTINGS] })
     class Settings {}
     @Module({
@@ -484,6 +534,7 @@ describe('MailModule', () => {
     })
     class App {}
     const app = await start(App);
+
     await app.get(Mailer).send(base);
     expect(outbox.last!.from.address).toBe('hello@acme.dev');
     expect(app.get(MAIL_OPTIONS).from).toBe(FROM);
@@ -510,6 +561,7 @@ describe('MailModule', () => {
 
   test('queue() without a configured queue is a clear error', async () => {
     const { mailer: m } = mailer();
+
     await expect(m.queue(base)).rejects.toThrow(/mailer.queue\(\) needs a queue/);
   });
 
@@ -524,9 +576,11 @@ describe('MailModule', () => {
   test('transports are closed on shutdown', async () => {
     let closed = 0;
     const t: MailTransport = { name: 'c', send: async () => ({}), close: () => void closed++ };
+
     @Module({ imports: [MailModule.forRoot({ from: FROM, transport: t })] })
     class App {}
     const app = await start(App);
+
     await app.close();
     apps.length = 0;
     expect(closed).toBe(1);

@@ -43,36 +43,45 @@ export async function reopenAfterRebalance(
 ): Promise<string[]> {
   const t = topic(`pin${++runs}`);
   const group = `${runId}-pin${runs}`;
+
   await createTopics([t], 4, false);
   const ok = new Set<string>();
+
   @Controller()
   class Events {
     @EventPattern(t)
     async on(data: { id: string; hold?: number }) {
       if (data.hold) await Bun.sleep(data.hold);
+
       ok.add(data.id);
     }
   }
   @Module({ controllers: [Events] })
   class EventsModule {}
   const producer = await rawProducer();
+
   if (fromBeginning) await producer.batch(t, [{ value: { id: 'old' }, partition: 0 }]);
+
   const { app } = await startKafka(EventsModule, {
     client: { retry: { initialRetryTime: 100, maxRetryTime: 300 } },
     consumer: { groupId: group },
     maxBufferedMessages: 10,
     subscribe: { fromBeginning },
   });
+
   await Bun.sleep(1500);
   const server = app.transport as unknown as Internals;
   let joins = 0;
+
   server.consumer.on('consumer:group:join', () => joins++);
   const p0 = Array.from({ length: 30 }, (_, i) => `a${i}`);
   const rest = [1, 2, 3].map((p) => Array.from({ length: 40 }, (_, i) => `p${p}-${i}`));
+
   await producer.batch(t, [
     ...p0.map((id) => ({ value: { id, hold: 400 }, partition: 0 })),
     ...rest.flat().map((id) => {
       const partition = Number(id[1]);
+
       return { value: partition === 1 ? { id, hold: 400 } : { id }, partition };
     }),
   ]);
@@ -100,17 +109,22 @@ export async function reopenAfterRebalance(
     fallbackMode: fromBeginning ? 'earliest' : 'latest',
     autocommit: false,
   });
+
   track({ close: () => otherStream.close() });
   otherStream.on('data', (m) => ok.add((JSON.parse(m.value.toString()) as { id: string }).id));
   await until(() => joins > 0, 15000);
   await Bun.sleep(300);
+
   if (how === 'error') server.stream.destroy(new Error('forced stream error'));
   else server.restream();
+
   const kept = new Set(server.consumer.assignments?.flatMap((a) => a.partitions) ?? []);
   const must = [
     ...(fromBeginning || kept.has(0) ? p0 : []),
     ...rest.filter((_, i) => fromBeginning || kept.has(i + 1)).flat(),
   ];
+
   await until(() => must.every((id) => ok.has(id)), 45000);
+
   return must.filter((id) => !ok.has(id));
 }

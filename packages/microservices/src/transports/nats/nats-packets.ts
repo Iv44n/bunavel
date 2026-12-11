@@ -19,6 +19,7 @@ export function encodeOutgoing(
   const out = record ? { ...packet, data: record.data } : packet;
   // Bytes are copied: a request may wait in the held queue while disconnected.
   const body = ownBytes(codec.encode(marked ? markEnvelope(out) : out));
+
   return { pattern: packet.pattern, body, headers: record?.headers };
 }
 
@@ -34,8 +35,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** Only reply keys, among them an id and a response, an error or the end of a stream. */
 export function isNestReply(value: unknown): boolean {
   if (!isRecord(value) || value.id === undefined) return false;
+
   const keys = Object.keys(value);
+
   if (keys.some((key) => !REPLY_KEYS.has(key))) return false;
+
   return value.response !== undefined || value.err !== undefined || value.isDisposed !== undefined;
 }
 
@@ -57,11 +61,15 @@ export function toRequest(
   if (isRecord(value) && (value.pattern !== undefined || value.data !== undefined)) {
     // The trace context and request id a bunavel client added (see ReadPacket.headers).
     const headers = isRecord(value.headers) ? (value.headers as Record<string, string>) : undefined;
+
     if (value.id === undefined) return { pattern: route, data: value.data, headers };
+
     const request = { pattern: route, data: value.data, id: value.id, headers };
+
     // A client pacing a streamed reply (see ReadPacket.credit).
     return value.credit === undefined ? request : { ...request, credit: value.credit };
   }
+
   return { pattern: route, data: value };
 }
 
@@ -72,8 +80,10 @@ export function toRequest(
 export function toReply(value: unknown): WritePacket {
   if (isRecord(value)) {
     const keys = Object.keys(value);
+
     if (keys.length > 0 && keys.every((key) => REPLY_KEYS.has(key))) return value as WritePacket;
   }
+
   return { response: value, isDisposed: true };
 }
 
@@ -81,9 +91,12 @@ export function toReply(value: unknown): WritePacket {
 export function matchSubject(pattern: string, subject: string): boolean {
   const want = pattern.split('.');
   const got = subject.split('.');
+
   for (let i = 0; i < want.length; i++) {
     if (want[i] === '>') return got.length > i;
+
     if (want[i] !== '*' && want[i] !== got[i]) return false;
   }
+
   return want.length === got.length;
 }

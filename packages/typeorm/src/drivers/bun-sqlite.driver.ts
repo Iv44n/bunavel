@@ -13,9 +13,11 @@ function toBuffers<T>(rows: T[]): T[] {
   for (const row of rows as Record<string, unknown>[])
     for (const key in row) {
       const value = row[key];
+
       if (value instanceof Uint8Array && !Buffer.isBuffer(value))
         row[key] = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
     }
+
   return rows;
 }
 
@@ -58,6 +60,7 @@ export class BunSqliteDriver {
 
   constructor(filename: string, options: OpenOptions = {}) {
     const { readonly = false, fileMustExist = false, timeout = 5000 } = options;
+
     this.native = readonly
       ? new Database(filename, { readonly: true })
       : new Database(filename, { readwrite: true, create: !fileMustExist });
@@ -76,6 +79,7 @@ export class BunSqliteDriver {
   prepare(sql: string): BunSqliteStatement {
     if (hasTail(sql))
       throw new RangeError('The supplied SQL string contains more than one statement');
+
     return new BunSqliteStatement(this.native.prepare(sql));
   }
 
@@ -91,14 +95,19 @@ export class BunSqliteDriver {
           ' key/rekey) is refused rather than ignored; pass a SQLCipher build of better-sqlite3' +
           ' as `driver` to encrypt',
       );
+
     const rows = this.native.prepare(`PRAGMA ${source}`).all() as Record<string, unknown>[];
+
     if (!options.simple) return rows;
+
     const first = rows[0];
+
     return first ? Object.values(first)[0] : undefined;
   }
 
   exec(sql: string): this {
     this.native.run(sql);
+
     return this;
   }
 

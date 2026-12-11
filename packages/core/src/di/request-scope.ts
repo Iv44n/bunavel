@@ -32,8 +32,10 @@ export class RequestScope {
    */
   end(): void | Promise<void> {
     if (this._ended) return;
+
     this._ended = true;
     const list = this.destroyable;
+
     if (list) return runDestroy(list, list.length - 1);
   }
 }

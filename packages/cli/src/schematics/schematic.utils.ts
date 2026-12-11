@@ -17,8 +17,11 @@ export function writeWithSpec(
   spec?: string,
 ): string {
   const path = fileFor(ctx, suffix);
+
   ctx.tree.create(path, content);
+
   if (ctx.spec && spec) ctx.tree.create(fileFor(ctx, `${suffix}.spec`), spec);
+
   return path;
 }
 

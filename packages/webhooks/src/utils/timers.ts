@@ -4,17 +4,21 @@ import { MAX_TIMER_MS } from '../webhooks.constants';
 export function longTimeout(fn: () => void, ms: number): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancelled = false;
+
   const arm = (left: number) => {
     timer = setTimeout(
       () => {
         if (cancelled) return;
+
         if (left > MAX_TIMER_MS) arm(left - MAX_TIMER_MS);
         else fn();
       },
       Math.max(0, Math.min(left, MAX_TIMER_MS)),
     );
   };
+
   arm(ms);
+
   return () => {
     cancelled = true;
     clearTimeout(timer);
@@ -32,7 +36,9 @@ export async function settleWithin(promise: Promise<unknown>, ms: number): Promi
     () => true,
   );
   const result = await Promise.race([settled, timedOut]);
+
   cancel?.();
+
   return result;
 }
 
@@ -52,8 +58,10 @@ export class Wakeup {
   wait(ms: number, signal: AbortSignal): Promise<void> {
     if (this.pending || signal.aborted) {
       this.pending = false;
+
       return Promise.resolve();
     }
+
     return new Promise<void>((resolve) => {
       const done = () => {
         cancel();
@@ -62,7 +70,9 @@ export class Wakeup {
         this.pending = false;
         resolve();
       };
+
       const cancel = longTimeout(done, ms);
+
       signal.addEventListener('abort', done, { once: true });
       this.resolveWait = done;
     });
@@ -72,8 +82,12 @@ export class Wakeup {
 /** Milliseconds from a `Retry-After` header (seconds or an HTTP date); undefined if absent or bad. */
 export function parseRetryAfter(value: string | null, now: number): number | undefined {
   if (value === null) return undefined;
+
   const trimmed = value.trim();
+
   if (/^\d+(\.\d+)?$/.test(trimmed)) return Math.round(Number(trimmed) * 1000);
+
   const at = Date.parse(trimmed);
+
   return Number.isNaN(at) ? undefined : Math.max(0, at - now);
 }

@@ -89,9 +89,11 @@ function benches(): Bench[] {
   const rmq = env('RMQ_URL');
   const kafka = env('KAFKA_BROKERS');
   const mqtt = env('MQTT_URL');
+
   if (redis) {
     out.push({ transport: 'REDIS', options: { url: redis }, variants: wires() });
     const streams = { url: redis, streams: { prefix: `bench:${run}` } };
+
     out.push({
       transport: 'REDIS',
       options: { url: redis },
@@ -105,14 +107,18 @@ function benches(): Bench[] {
       ],
     });
   }
+
   if (nats) out.push({ transport: 'NATS', options: { servers: nats }, variants: wires() });
+
   if (rmq)
     out.push({
       transport: 'RMQ',
       options: { urls: [rmq], queue: `bench-${run}`, queueOptions: { autoDelete: true } },
       variants: wires(),
     });
+
   if (mqtt) out.push({ transport: 'MQTT', options: { url: mqtt }, variants: wires() });
+
   if (kafka)
     out.push({
       transport: 'KAFKA',
@@ -123,6 +129,7 @@ function benches(): Bench[] {
       },
       variants: wires(),
     });
+
   return out;
 }
 
@@ -130,19 +137,25 @@ function benches(): Bench[] {
 async function measure(client: ClientProxy, concurrency: number) {
   const latencies: number[] = [];
   const end = performance.now() + SECONDS * 1000;
+
   const loop = async () => {
     while (performance.now() < end) {
       const started = performance.now();
+
       await client.send(PATTERN, PAYLOAD);
       latencies.push(performance.now() - started);
     }
   };
+
   const began = performance.now();
+
   await Promise.all(Array.from({ length: concurrency }, loop));
   const elapsed = (performance.now() - began) / 1000;
+
   latencies.sort((a, b) => a - b);
   const at = (q: number) =>
     latencies[Math.min(latencies.length - 1, Math.floor(q * latencies.length))]!;
+
   return { rps: latencies.length / elapsed, p50: at(0.5), p99: at(0.99) };
 }
 
@@ -155,6 +168,7 @@ async function once(bench: Bench, variant: Variant) {
     options: { ...bench.options, ...serverOptions },
     ...server,
   } as MicroserviceOptions);
+
   app.logger = { error: () => {}, warn: () => {} };
   await app.listen();
   const port = (app as { port?: number }).port;
@@ -164,10 +178,14 @@ async function once(bench: Bench, variant: Variant) {
     timeout: 30_000,
     ...client,
   } as ClientOptions);
+
   try {
     for (let i = 0; i < 200; i++) await proxy.send(PATTERN, PAYLOAD);
+
     const results: Record<number, Awaited<ReturnType<typeof measure>>> = {};
+
     for (const c of CONCURRENCY) results[c] = await measure(proxy, c);
+
     return results;
   } finally {
     await proxy.close();
@@ -181,26 +199,32 @@ console.log(
 const only = process.env.BENCH_ONLY?.split(',');
 const rows: object[] = [];
 const failed: Array<{ transport: string; variant: string; error: string }> = [];
+
 for (const bench of benches().filter((b) => !only || only.includes(b.transport))) {
   const samples = new Map<string, Array<Awaited<ReturnType<typeof once>>>>();
   let current = bench.variants[0]!.name; // the variant in progress, for a failure's message
+
   try {
     // Round 0 is the warm-up, discarded.
     for (let round = 0; round <= ROUNDS; round++) {
       // Alternate which variant goes first.
       const order = round % 2 === 0 ? bench.variants : [...bench.variants].reverse();
+
       for (const variant of order) {
         current = variant.name;
         const result = await once(bench, variant);
+
         if (round > 0) samples.set(variant.name, [...(samples.get(variant.name) ?? []), result]);
       }
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+
     console.error(`${bench.transport} ${current}: FAILED: ${message}\n`);
     failed.push({ transport: bench.transport, variant: current, error: message });
     continue;
   }
+
   for (const c of CONCURRENCY) {
     for (const variant of bench.variants) {
       const runs = samples.get(variant.name)!.map((r) => r[c]!);
@@ -210,6 +234,7 @@ for (const bench of benches().filter((b) => !only || only.includes(b.transport))
       const sd = Math.sqrt(rates.reduce((a, b) => a + (b - mean) ** 2, 0) / rates.length);
       const p50 = median(runs.map((r) => r.p50));
       const p99 = median(runs.map((r) => r.p99));
+
       rows.push({
         transport: bench.transport,
         variant: variant.name,
@@ -225,8 +250,10 @@ for (const bench of benches().filter((b) => !only || only.includes(b.transport))
       );
     }
   }
+
   console.log('');
 }
+
 // A failed transport never overwrites the full results with fewer rows.
 const target = process.env.RESULTS ?? `${import.meta.dir}/results-microservices.json`;
 const file = resultsFile(target, {
@@ -237,6 +264,7 @@ const file = resultsFile(target, {
   rows: rows.length,
   failed: failed.length,
 });
+
 await Bun.write(
   file,
   JSON.stringify(
@@ -258,5 +286,7 @@ await Bun.write(
     2,
   ),
 );
+
 if (failed.length > 0) console.error(`${failed.length} transport(s) failed; results in ${file}`);
+
 process.exit(failed.length > 0 ? 1 : 0);

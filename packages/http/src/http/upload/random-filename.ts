@@ -1,8 +1,10 @@
 /** The lowercased extension with its dot (`'.png'`), or `''`. A leading dot (`.env`) isn't one. */
 export function extensionOf(name: string | undefined): string {
   if (!name) return '';
+
   const base = name.slice(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1);
   const dot = base.lastIndexOf('.');
+
   return dot > 0 ? base.slice(dot).toLowerCase() : '';
 }
 
@@ -14,5 +16,6 @@ export function extensionOf(name: string | undefined): string {
  */
 export function randomFilename(file: { name?: string }): string {
   const ext = extensionOf(file.name);
+
   return Bun.randomUUIDv7() + (/^\.[a-z0-9]{1,16}$/.test(ext) ? ext : '');
 }

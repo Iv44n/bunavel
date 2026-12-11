@@ -61,53 +61,68 @@ export function mqttTarget(url: string, options: Record<string, unknown> = {}): 
   const given = url === '' ? 'mqtt://localhost' : url;
   const full = /^[a-z][a-z0-9+.-]*:\/\//i.test(given) ? given : `mqtt://${given}`;
   let parsed: URL;
+
   try {
     parsed = new URL(full);
   } catch {
     throw new Error('MQTT: not a broker URL (expected mqtt://host:port, or host:port)');
   }
+
   const option = options.protocol;
   const protocol =
     typeof option === 'string' && option !== ''
       ? `${option.toLowerCase().replace(/:$/, '')}:`
       : parsed.protocol;
+
   if (protocol === 'ws:' || protocol === 'wss:') throw new Error(WEBSOCKETS);
+
   const known = SCHEMES[protocol];
+
   if (!known)
     throw new Error(
       `MQTT: a broker URL starts with one of ${Object.keys(SCHEMES)
         .map((s) => `${s}//`)
         .join(', ')}, not ${protocol}//`,
     );
+
   const custom = typeof options.tls === 'object' && options.tls !== null;
   // A client certificate and key on a plaintext scheme mean TLS, as `mqtt` reads them.
   const upgraded = !known.tls && options.cert !== undefined && options.key !== undefined;
   const scheme = upgraded ? { tls: true, port: 8883 } : known;
+
   // mqtt.js ignores a ca there and connects unencrypted; refused here, as a likely mistake.
   if (!scheme.tls && options.tls !== true && !custom && options.ca !== undefined)
     throw new Error(
       `MQTT: a ca is given for ${protocol}//, which is not TLS; use mqtts:// (or tls: true)`,
     );
+
   const hostname =
     (options.hostname as string | undefined) ??
     (options.host as string | undefined) ??
     (parsed.hostname.replace(/^\[(.*)\]$/, '$1') || 'localhost');
   const port = Number(options.port ?? (parsed.port || scheme.port));
+
   if (!Number.isInteger(port) || port <= 0 || port > 65_535)
     throw new Error(`MQTT: not a port: ${String(options.port ?? parsed.port)}`);
+
   const keys = TLS_KEYS.some((k) => options[k] !== undefined);
   let tls: TLSOptions | undefined;
+
   if (scheme.tls || options.tls === true || custom) {
     tls = { ...(custom ? (options.tls as TLSOptions) : {}) };
+
     if (keys)
       for (const k of TLS_KEYS) {
         if (options[k] === undefined) continue;
+
         if (k === 'servername') tls.serverName = options[k] as string;
         else (tls as Record<string, unknown>)[k] = options[k];
       }
+
     // SNI names a host, never an IP address.
     if (!/^[\d.]+$/.test(hostname) && !hostname.includes(':')) tls.serverName ??= hostname;
   }
+
   return {
     hostname,
     port,

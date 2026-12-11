@@ -19,7 +19,9 @@ export class RetentionSweeper {
   /** Start a sweep in the background if one is due. */
   maybeSweep(): void {
     const now = performance.now();
+
     if (this.running || now < this.next) return;
+
     this.next = now + this.options.retention.interval;
     this.running = this.sweep()
       .then(
@@ -38,14 +40,19 @@ export class RetentionSweeper {
 
   async sweep(): Promise<{ published: number; inbox: number; keys: number }> {
     const { published, inbox, batch } = this.options.retention;
+
     const drain = async (step: () => Promise<number>) => {
       let total = 0;
+
       for (;;) {
         const n = await step();
+
         total += n;
+
         if (n < batch) return total;
       }
     };
+
     return {
       published:
         published > 0 ? await drain(() => this.store.deletePublished(published, batch)) : 0,

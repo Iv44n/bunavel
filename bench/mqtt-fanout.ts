@@ -18,7 +18,9 @@ import {
 import { MqttClientTransport } from 'bunavel/microservices/mqtt';
 
 const URL_ = process.env.BENCH_MQTT_URL ?? process.env.TEST_MQTT_URL;
+
 if (!URL_) throw new Error('BENCH_MQTT_URL is required');
+
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 3);
 const SECONDS = Number(process.env.BENCH_SECONDS ?? 2);
 const PAD = Number(process.env.BENCH_PAD ?? 100);
@@ -57,9 +59,11 @@ interface Sample {
 }
 
 const variants: Variant[] = [];
+
 for (const wire of ['native', 'nest'] as const)
   for (const protocolVersion of [4, 5] as const)
     for (const client of KINDS) variants.push({ client, wire, protocolVersion });
+
 const key = (v: Variant) => `${v.wire} ${v.protocolVersion === 5 ? '5    ' : '3.1.1'} ${v.client}`;
 
 /** `total` loops over `proxies` (loop i on client i mod N) for SECONDS. */
@@ -67,23 +71,30 @@ async function measure(proxies: ClientProxy[], total: number, received: () => nu
   const latencies: number[] = [];
   const end = performance.now() + SECONDS * 1000;
   const before = received();
+
   const loop = async (i: number) => {
     const proxy = proxies[i % proxies.length]!;
+
     while (performance.now() < end) {
       const started = performance.now();
+
       await proxy.send(PATTERN, payload);
       latencies.push(performance.now() - started);
     }
   };
+
   const began = performance.now();
+
   await Promise.all(Array.from({ length: total }, (_, i) => loop(i)));
   const elapsed = (performance.now() - began) / 1000;
+
   // Replies to the last requests may still be on their way to the other clients.
   await Bun.sleep(50);
   latencies.sort((a, b) => a - b);
   const at = (q: number) =>
     latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * q))]!;
   const rx = (received() - before) / latencies.length;
+
   return { rps: latencies.length / elapsed, p50: at(0.5), p99: at(0.99), rx };
 }
 
@@ -94,6 +105,7 @@ async function once(v: Variant, n: number): Promise<Record<number, Sample>> {
     wire: v.wire,
     options,
   } as MicroserviceOptions);
+
   app.logger = { error: () => {}, warn: () => {} };
   await app.listen();
   let received = 0;
@@ -104,17 +116,22 @@ async function once(v: Variant, n: number): Promise<Record<number, Sample>> {
   const proxies = transports.map((t) =>
     createClient({ customClass: () => t, timeout: 30_000 } as Parameters<typeof createClient>[0]),
   );
+
   try {
     await Promise.all(transports.map((t) => t.connect()));
+
     for (const t of transports) t.unwrap().on('message', () => received++);
+
     await Promise.all(
       proxies.map(async (p) => {
         for (let i = 0; i < 50; i++) await p.send(PATTERN, payload);
       }),
     );
     const out: Record<number, Sample> = {};
+
     for (const total of new Set([64, n * 4]))
       out[total] = await measure(proxies, total, () => received);
+
     return out;
   } finally {
     await Promise.all(proxies.map((p) => p.close()));
@@ -126,19 +143,24 @@ const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.len
 
 export async function runFanout(): Promise<void> {
   const results: Array<Record<string, unknown>> = [];
+
   console.log(
     `MQTT clients, many against one server: ${URL_}, ${ROUNDS} rounds, ${SECONDS}s per measurement, payload ${JSON.stringify(payload).length} bytes, Bun ${Bun.version}\n`,
   );
   console.log(
     'N   conc  wire   proto  client    req/s (min–max)             p50 ms  p99 ms  replies rx/req',
   );
+
   for (const n of NS) {
     const samples = new Map<string, Array<Record<number, Sample>>>();
+
     for (let round = 0; round < ROUNDS; round++) {
       const order = round % 2 === 0 ? variants : [...variants].reverse();
+
       for (const v of order)
         samples.set(key(v), [...(samples.get(key(v)) ?? []), await once(v, n)]);
     }
+
     for (const total of new Set([64, n * 4]))
       for (const v of variants) {
         const runs = samples.get(key(v))!.map((r) => r[total]!);
@@ -154,14 +176,18 @@ export async function runFanout(): Promise<void> {
           p99: median(runs.map((r) => r.p99)),
           rx: median(runs.map((r) => r.rx)),
         };
+
         results.push(row);
         const range = `${row.rps.toFixed(0).padStart(6)} (${row.min.toFixed(0)}–${row.max.toFixed(0)})`;
+
         console.log(
           `${String(n).padEnd(3)} ${String(total).padEnd(5)} ${key(v).padEnd(23)} ${range.padEnd(27)} ${row.p50.toFixed(2).padStart(6)} ${row.p99.toFixed(2).padStart(7)}  ${row.rx.toFixed(2).padStart(6)}`,
         );
       }
+
     console.log('');
   }
+
   if (process.env.BENCH_JSON)
     await Bun.write(process.env.BENCH_JSON, JSON.stringify(results, null, 2));
 }

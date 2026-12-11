@@ -18,13 +18,18 @@ export function HasPermission(
   const guard = class extends PermissionGuard {
     protected async check(ctx: Context) {
       if (!options.organizationId) return this.permissions.has(ctx, permissions);
+
       // A resolver that finds no org (undefined, '', anything but a non-empty string)
       // denies; it must never fall back to the session's active organization.
       const organizationId = await options.organizationId(ctx);
+
       if (typeof organizationId !== 'string' || organizationId === '') return false;
+
       return this.permissions.has(ctx, permissions, { organizationId });
     }
   };
+
   Object.defineProperty(guard, 'name', { value: `HasPermission(${JSON.stringify(permissions)})` });
+
   return UseGuards(guard);
 }

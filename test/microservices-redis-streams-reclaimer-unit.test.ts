@@ -21,10 +21,12 @@ function fakeRedis(replies: Record<string, (args: string[]) => unknown>) {
   const client = {
     send: async (command: string, args: string[]) => {
       calls.push([command, args]);
+
       return replies[command]?.(args) ?? [];
     },
   } as unknown as RedisClient;
   const sent = (command: string) => calls.filter(([c]) => c === command).map(([, a]) => a);
+
   return { client, calls, sent };
 }
 
@@ -48,6 +50,7 @@ function reclaimerOf(
     undefined,
     running,
   );
+
   return { reclaimer, ran, logs };
 }
 
@@ -69,9 +72,11 @@ describe('Redis streams reclaimer', () => {
       XPENDING: pendingRows(['1-0', 1], ['2-0', 2]),
     });
     const running = new RunningEntries();
+
     running.add('k', '9-0');
     const { reclaimer, ran, logs } = reclaimerOf(fake.client, running, ['k', 'k2']);
     const start = Date.now();
+
     try {
       setSystemTime(new Date(start));
       await reclaimer.pass();
@@ -79,6 +84,7 @@ describe('Redis streams reclaimer', () => {
       expect(ran).toEqual([]);
       // Idle consumers dropped and the lag checked, for both streams on both passes.
       const onePass = ['CONSUMERS k', 'GROUPS k', 'CONSUMERS k2', 'GROUPS k2'];
+
       expect(fake.sent('XINFO').map((a) => `${a[0]} ${a[1]}`)).toEqual([...onePass, ...onePass]);
       expect(logs.errors).toEqual([]);
       // `k`: its running entries, and pending ones; `k2`: pending ones (it runs none).
@@ -87,6 +93,7 @@ describe('Redis streams reclaimer', () => {
         'could not take over entries pending too long on "k"',
         'could not take over entries pending too long on "k2"',
       ];
+
       expect(logs.warnings.map((w) => expected.findIndex((e) => w.includes(e)))).toEqual([0, 1, 2]);
       expect(logs.warnings[1]).toContain('the Redis user needs XCLAIM');
       // A minute on, each is warned about again.
@@ -105,11 +112,15 @@ describe('Redis streams reclaimer', () => {
       XCLAIM: () => [['1-0', ['v', '1']], null, ['2-0', ['v', '2']]],
     });
     const ran: string[] = [];
+
     const run = (id: string) => {
       if (id === '1-0') throw new Error('handler lookup failed');
+
       ran.push(id);
     };
+
     const { reclaimer, logs } = reclaimerOf(fake.client, undefined, ['k'], run);
+
     await reclaimer.pass();
     expect(ran).toEqual(['2-0']);
     expect(logs.errors.map((e) => e.message)).toEqual(['REDIS: could not run entry 1-0 of "k"']);
@@ -124,6 +135,7 @@ describe('Redis streams reclaimer', () => {
       },
     });
     const { reclaimer, logs } = reclaimerOf(fake.client);
+
     await reclaimer.pass();
     expect(logs.errors.map((e) => e.message)).toEqual(['REDIS: reclaiming "k" failed']);
     expect(logs.warnings).toEqual([]);
@@ -132,9 +144,11 @@ describe('Redis streams reclaimer', () => {
   test('an entry this server runs is neither claimed nor dead-lettered', async () => {
     const fake = fakeRedis({ XPENDING: pendingRows(['1-0', 1], ['2-0', 2]) });
     const running = new RunningEntries();
+
     running.add('k', '1-0');
     running.add('k', '2-0');
     const { reclaimer, ran } = reclaimerOf(fake.client, running);
+
     await reclaimer.pass();
     expect(ran).toEqual([]);
     // Only the refresh: claimed again at once (min-idle-time 0), deliveries unchanged.
@@ -152,15 +166,18 @@ describe('Redis streams reclaimer', () => {
       XADD: (args) => {
         if (args.includes('1-0') || args.includes('4-0'))
           throw new Error('OOM command not allowed');
+
         return '5-0';
       },
     });
     const { reclaimer, ran, logs } = reclaimerOf(fake.client);
+
     await reclaimer.pass();
     expect(ran).toEqual(['3-0']);
     const commands = fake.calls.map(([c, a]) =>
       c === 'XCLAIM' && a.includes('JUSTID') ? 'XCLAIM JUSTID' : c,
     );
+
     expect(commands.slice(0, 3)).toEqual(['XPENDING', 'XCLAIM', 'XCLAIM JUSTID']);
     expect(fake.sent('XADD')).toHaveLength(3);
     expect(fake.sent('XACK')).toEqual([['k', 'bunavel', '2-0']]);
@@ -182,6 +199,7 @@ describe('Redis streams reclaimer', () => {
       XRANGE: ([, id]) => [[id, ['v', id!]]],
     });
     const { reclaimer } = reclaimerOf(fake.client);
+
     await reclaimer.pass();
     expect(fake.sent('XCLAIM')).toEqual([['k', 'bunavel', 'me', '60000', '1-0', '2-0', 'JUSTID']]);
     expect(fake.sent('XRANGE')).toEqual([['k', '2-0', '2-0']]);
@@ -191,6 +209,7 @@ describe('Redis streams reclaimer', () => {
   test('an entry out of deliveries but deleted meanwhile is acked without a warning', async () => {
     const fake = fakeRedis({ XPENDING: pendingRows(['1-0', 2]), XCLAIM: () => ['1-0'] });
     const { reclaimer, logs } = reclaimerOf(fake.client);
+
     await reclaimer.pass();
     expect(fake.sent('XADD')).toEqual([]);
     expect(fake.sent('XACK')).toEqual([['k', 'bunavel', '1-0']]);
@@ -207,6 +226,7 @@ describe('Redis streams reclaimer', () => {
         captureLogs().logger,
         () => {},
       );
+
     expect(() => build(100)).toThrow('streams.claimInterval (100 ms) times 1.2');
     // 90 ms can stretch to 108 ms, past an idle time of 100 ms.
     expect(() => build(90)).toThrow('must be below streams.claimIdle (100 ms)');

@@ -24,9 +24,11 @@ if (task === 'lock') {
     temp: string,
     path: string,
   ) => Promise<void>;
+
   Object.defineProperty(Tree.prototype, 'place', {
     value: async function (this: Tree, temp: string, path: string) {
       await place.call(this, temp, path);
+
       if (path.endsWith(file)) process.kill(process.pid, 'SIGKILL');
     },
   });
@@ -36,11 +38,13 @@ if (task === 'lock') {
     calls = 0;
     protected override async place(temp: string, path: string) {
       if (++this.calls === 2) process.kill(process.pid, mode === 'kill' ? 'SIGKILL' : 'SIGINT');
+
       await Bun.sleep(20);
       await super.place(temp, path);
     }
   }
   const tree = new SignalledTree(dir, { journal: file });
+
   tree.move(join(dir, 'src'), join(dir, 'apps', 'x', 'src'));
   await tree.overwrite(join(dir, 'tsconfig.json'), '{"changed":true}');
   tree.create(join(dir, 'apps', 'x', 'tsconfig.app.json'), '{}');

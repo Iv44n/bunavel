@@ -32,6 +32,7 @@ import { listenLocal } from './fixtures/listen';
 import { closeAll, startTcp, tcpClient } from './fixtures/microservices-helpers';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -45,9 +46,12 @@ async function boot(controllers: Class[], imports: unknown[] = [], providers: Cl
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   const errors: unknown[] = [];
+
   app.onUnhandledError = (error) => errors.push(error);
+
   return { app, errors };
 }
 
@@ -58,6 +62,7 @@ class RetryOnce implements Interceptor {
       return await next();
     } catch {
       ctx.throwIfAborted(); // the call is live
+
       return await next();
     }
   }
@@ -65,6 +70,7 @@ class RetryOnce implements Interceptor {
 
 test("an interceptor catches the handler's timeout and calls next() again: 200", async () => {
   let runs = 0;
+
   @Controller('/retry')
   @UseInterceptors(RetryOnce)
   class Retry {
@@ -72,11 +78,13 @@ test("an interceptor catches the handler's timeout and calls next() again: 200",
     @Timeout(20)
     async handler() {
       if (++runs === 1) await Bun.sleep(60);
+
       return `run ${runs}`;
     }
   }
   const { app, errors } = await boot([Retry]);
   const res = await app.handle('/retry');
+
   expect(res.status).toBe(200);
   expect(await res.text()).toBe('run 2');
   await Bun.sleep(60);
@@ -94,6 +102,7 @@ test('the same under a non-cancellable @Transactional inside a next({ signal }) 
     }
   }
   let runs = 0;
+
   @Controller('/nc')
   @UseInterceptors(Deadline)
   class NonCancellable {
@@ -102,6 +111,7 @@ test('the same under a non-cancellable @Transactional inside a next({ signal }) 
     @Timeout(20)
     async handler() {
       if (++runs === 1) await Bun.sleep(60);
+
       return `run ${runs}`;
     }
   }
@@ -111,6 +121,7 @@ test('the same under a non-cancellable @Transactional inside a next({ signal }) 
     [Drizzle.DrizzleModule.forRoot({ drizzle, client })],
   );
   const res = await app.handle('/nc');
+
   expect(res.status).toBe(200);
   expect(await res.text()).toBe('run 2');
   await Bun.sleep(80);
@@ -142,6 +153,7 @@ test('a lazy thenable runs once when its next({ signal }) aborts', async () => {
   }
   Insert.runs = 0;
   const { app } = await boot([Inserts]);
+
   expect((await app.handle('/insert')).status).toBe(503);
   await Bun.sleep(60);
   expect(Insert.runs).toBe(1);
@@ -162,12 +174,15 @@ test('a scope close() already ended gets no second warning when its cap passes',
     @Get('/')
     handler() {
       void this.per;
+
       return new Promise(() => {});
     }
   }
   const warn = spyOn(console, 'warn').mockImplementation(() => {});
+
   try {
     const { app } = await boot([Hang], [], [PerRequest]);
+
     app.shutdownTimeout = 60;
     expect((await app.handle('/hang')).status).toBe(503); // its cap: 60 ms
     app.shutdownTimeout = 1; // close() waits 1 ms, then ends the scope before the cap passes
@@ -184,6 +199,7 @@ test('a scope close() already ended gets no second warning when its cap passes',
 
 test('an @Sse() source on a real server runs in its call', async () => {
   const seen: Array<boolean> = [];
+
   @Controller('/sse')
   class Events {
     @Sse('/')
@@ -198,12 +214,14 @@ test('an @Sse() source on a real server runs in its call', async () => {
   const { app } = await boot([Events]);
   const server = await listenLocal(app);
   const text = await (await fetch(`${server.url}sse`)).text();
+
   expect(text.match(/data: \d/g)).toHaveLength(3);
   expect(seen).toEqual([true, true, true]);
 });
 
 test('a streamed reply over TCP runs in its call', async () => {
   const seen: Array<boolean> = [];
+
   @Controller()
   class Streams {
     @MessagePattern('ticks')
@@ -220,7 +238,9 @@ test('a streamed reply over TCP runs in its call', async () => {
   const { port } = await startTcp(StreamsModule);
   const client = tcpClient(port);
   const got: number[] = [];
+
   for await (const n of client.send<number>('ticks', null)) got.push(n);
+
   expect(got).toEqual([0, 1, 2]);
   expect(seen).toEqual([true, true, true]);
 });

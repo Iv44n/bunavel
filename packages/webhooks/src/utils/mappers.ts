@@ -7,6 +7,7 @@ const date = (ms: number | null): Date | undefined => (ms === null ? undefined :
 
 export function toEndpoint(row: EndpointRow, now: number): WebhookEndpoint {
   const overlap = row.previousSecret !== null && (row.previousSecretExpiresAt ?? 0) > now;
+
   return Object.freeze({
     id: row.id,
     tenant: row.tenant,

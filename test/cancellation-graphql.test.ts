@@ -24,6 +24,7 @@ import { ResilienceModule, Timeout } from 'bunavel/resilience';
 import { gql } from './fixtures/graphql';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -46,6 +47,7 @@ class Store {
   @Timeout('5s')
   async write(value: string, ms = 0) {
     if (ms) await Bun.sleep(ms);
+
     this.written.push(value);
   }
 }
@@ -62,6 +64,7 @@ class Writes {
     seen.signal = ctx.signal;
     await this.store.write('a', 40);
     await this.store.write('b');
+
     return 'done';
   }
 
@@ -72,6 +75,7 @@ class Writes {
   async slow(name: string) {
     seen.service = callSignal();
     await Bun.sleep(60);
+
     return name;
   }
 
@@ -86,17 +90,21 @@ class Writes {
   async quick(ctx: GqlExecutionContext) {
     seen.service = callSignal();
     seen.signal = ctx.signal;
+
     return 'quick';
   }
 }
 
 // Holds a subscription's source after the method returned it, until `release` is called.
 const held = { closed: false, entered: false, release: () => {} };
+
 class AfterNext implements Interceptor<GqlExecutionContext> {
   async intercept(_ctx: GqlExecutionContext, next: InterceptorNext) {
     const source = await next();
+
     held.entered = true;
     await new Promise<void>((resolve) => (held.release = resolve));
+
     return source;
   }
 }
@@ -111,6 +119,7 @@ class Ticks {
         next: () => new Promise<IteratorResult<number>>(() => {}),
         return: async () => {
           held.closed = true;
+
           return { done: true, value: undefined };
         },
       }),
@@ -125,9 +134,12 @@ async function create() {
   })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
   const errors: unknown[] = [];
+
   app.onUnhandledError = (error) => errors.push(error);
+
   return { app, errors };
 }
 
@@ -136,6 +148,7 @@ describe('resolvers', () => {
     const { app, errors } = await create();
     const started = performance.now();
     const { body } = await gql(app, '{ twoWrites }');
+
     expect(performance.now() - started).toBeLessThan(150);
     expect(body.data).toBeNull();
     expect(body.errors).toHaveLength(1);
@@ -149,6 +162,7 @@ describe('resolvers', () => {
   test('each resolver call has its own signal, reached by services through callSignal()', async () => {
     const { app } = await create();
     const { body } = await gql(app, '{ quick }');
+
     expect(body.data).toEqual({ quick: 'quick' });
     expect(seen.service).toBe(seen.signal);
     expect(seen.signal!.aborted).toBe(false);
@@ -157,6 +171,7 @@ describe('resolvers', () => {
   test('a @Timeout on a resolver with parameter decorators aborts its call', async () => {
     const { app, errors } = await create();
     const { body } = await gql(app, '{ slow(name: "x") }');
+
     expect(body.data).toBeNull();
     expect(seen.service!.aborted).toBe(true);
     await Bun.sleep(60);
@@ -166,6 +181,7 @@ describe('resolvers', () => {
   test('an already-aborted next() signal is a SERVICE_UNAVAILABLE error, not a logged bug', async () => {
     const { app, errors } = await create();
     const { body } = await gql(app, '{ aborted }');
+
     expect(body.errors![0].extensions.code).toBe('SERVICE_UNAVAILABLE');
     expect(errors).toEqual([]);
   });
@@ -181,6 +197,7 @@ describe('resolvers', () => {
         signal: client.signal,
       })
       .catch(() => undefined);
+
     app.get(Store).written.length = 0;
     await Bun.sleep(5);
     client.abort();
@@ -202,11 +219,15 @@ describe('resolvers', () => {
         signal: client.signal,
       })
       .catch(() => undefined);
+
     while (!held.entered) await Bun.sleep(1);
+
     client.abort();
     held.release();
     await pending;
+
     while (!held.closed) await Bun.sleep(1);
+
     expect(held.closed).toBe(true);
   });
 });

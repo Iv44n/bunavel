@@ -32,11 +32,13 @@ class Overlaps {
   @MessagePattern(P('o.*'))
   wide() {
     seen.answers.push('o.*');
+
     return 'o.*';
   }
   @MessagePattern(P('o.a.*'))
   narrow() {
     seen.answers.push('o.a.*');
+
     return 'o.a.*';
   }
   // An event-only pattern over a channel with a message handler of its own.
@@ -47,6 +49,7 @@ class Overlaps {
   @MessagePattern(P('e.q'))
   exact() {
     seen.answers.push('e.q');
+
     return 'e.q';
   }
   // Two event-only patterns, and nothing answering their requests.
@@ -62,11 +65,13 @@ class Overlaps {
   @MessagePattern(P('h.[a-é]'))
   ranged() {
     seen.answers.push('h.[a-é]');
+
     return 'answered';
   }
   @MessagePattern(P('h.*'))
   plain() {
     seen.answers.push('h.*');
+
     return 'answered';
   }
   // Matches every server's control channel.
@@ -84,6 +89,7 @@ async function start(extra: object = {}) {
     options: { url: REDIS_URL, wildcards: true, ...extra },
   });
   const logs = captureLogs();
+
   app.logger = logs.logger;
   track(app);
   await app.listen();
@@ -91,15 +97,20 @@ async function start(extra: object = {}) {
     createClient({ transport: Transport.REDIS, options: { url: REDIS_URL }, timeout: 2000 }),
   );
   const raw = new RedisClient(REDIS_URL!);
+
   track({ close: async () => raw.close() });
+
   return { app, logs, client, raw };
 }
 
 describe.skipIf(!REDIS_URL)('a wildcard Redis server with overlapping patterns', () => {
   test('two message patterns: the first declared answers, once, every time', async () => {
     const { client, logs } = await start();
+
     reset();
+
     for (let i = 0; i < 20; i++) expect(await client.send(P('o.a.b'), i)).toBe('o.*');
+
     await Bun.sleep(100);
     expect(seen.answers).toEqual(Array(20).fill('o.*'));
     expect(logs.warnings).toEqual([]);
@@ -107,8 +118,11 @@ describe.skipIf(!REDIS_URL)('a wildcard Redis server with overlapping patterns',
 
   test('a channel’s own handler answers; an event-only pattern over it gets an event', async () => {
     const { client, logs } = await start();
+
     reset();
+
     for (let i = 0; i < 20; i++) expect(await client.send(P('e.q'), i)).toBe('e.q');
+
     await waitFor(() => seen.events.length === 20);
     expect(seen.answers).toEqual(Array(20).fill('e.q'));
     expect(seen.events.toSorted()).toEqual(
@@ -119,8 +133,10 @@ describe.skipIf(!REDIS_URL)('a wildcard Redis server with overlapping patterns',
 
   test('a request only event patterns match: each runs it as an event, and one answers no handler', async () => {
     const { client } = await start();
+
     reset();
     const error = await client.send(P('v.x'), 'r').catch((e: unknown) => e);
+
     expect((error as RpcException).getError()).toBe(
       'There is no matching message handler defined in the remote service.',
     );
@@ -130,6 +146,7 @@ describe.skipIf(!REDIS_URL)('a wildcard Redis server with overlapping patterns',
 
   test('an event runs every matching event handler once', async () => {
     const { client } = await start();
+
     reset();
     await client.emit(P('v.y'), 'ev');
     await waitFor(() => seen.events.length === 2);
@@ -139,6 +156,7 @@ describe.skipIf(!REDIS_URL)('a wildcard Redis server with overlapping patterns',
 
   test('a request a non-ASCII range may or may not take is answered, once', async () => {
     const { client, logs } = await start();
+
     reset();
     expect(await client.send(P('h.x'), 1)).toBe('answered');
     await Bun.sleep(100);
@@ -149,6 +167,7 @@ describe.skipIf(!REDIS_URL)('a wildcard Redis server with overlapping patterns',
 
   test('its own replies, which its patterns also match, never reach a handler', async () => {
     const { client, logs } = await start();
+
     // `o.*` matches `o.x.reply`, where this server answers `o.x`.
     expect(await client.send(P('o.x'), 1)).toBe('o.*');
     await Bun.sleep(100);
@@ -157,6 +176,7 @@ describe.skipIf(!REDIS_URL)('a wildcard Redis server with overlapping patterns',
 
   test('a control channel a pattern matches is not routed to it', async () => {
     const { raw } = await start();
+
     reset();
     await raw.publish(
       `bunavel.control.${crypto.randomUUID()}`,
@@ -169,14 +189,17 @@ describe.skipIf(!REDIS_URL)('a wildcard Redis server with overlapping patterns',
   test('oversized messages are warned about on 1000 channels at most, then once more', async () => {
     const { client, raw, logs } = await start({ maxBufferSize: 1024 });
     const big = 'x'.repeat(2000);
+
     for (let i = 0; i < 1003; i += 100)
       await Promise.all(
         Array.from({ length: Math.min(100, 1003 - i) }, (_, k) =>
           raw.publish(P(`o.big${i + k}`), big),
         ),
       );
+
     expect(await client.send(P('o.after'), 1)).toBe('o.*');
     const skipped = logs.warnings.filter((w) => w.includes('maxBufferSize'));
+
     expect(skipped.length).toBe(1001);
     expect(skipped.at(-1)).toContain('on more than 1000 channels; no more warnings');
   });
@@ -184,10 +207,12 @@ describe.skipIf(!REDIS_URL)('a wildcard Redis server with overlapping patterns',
   test('a message over maxBufferSize is skipped and logged once; the server goes on', async () => {
     const { client, raw, logs } = await start({ maxBufferSize: 1024 });
     const big = JSON.stringify({ pattern: P('o.big'), data: 'x'.repeat(5000), id: 'big' });
+
     await raw.publish(P('o.big'), big);
     await raw.publish(P('o.big'), big);
     expect(await client.send(P('o.after'), 1)).toBe('o.*');
     const skipped = logs.warnings.filter((w) => w.includes('over maxBufferSize'));
+
     expect(skipped).toEqual([
       `REDIS: skipped a message of ${big.length} bytes on "${P('o.big')}": over maxBufferSize`,
     ]);
@@ -201,6 +226,7 @@ describe('RedisWildcardRouter', () => {
 
   test('a message handler answers before an event-only pattern declared first', () => {
     const r = router(['a.*', 'a.b.*'], ['a.b.*']);
+
     expect(r.decide('a.*', 'a.b.c', request)).toEqual({
       kind: 'dispatch',
       packets: [{ pattern: 'a.*', data: 1 }],
@@ -213,6 +239,7 @@ describe('RedisWildcardRouter', () => {
 
   test('a ControlPacket is passed on as it is', () => {
     const control = { id: 'r1', credit: 64 };
+
     expect(router(['a.*'], ['a.*']).decide('a.*', 'a.b', control)).toEqual({
       kind: 'dispatch',
       packets: [control],
@@ -222,6 +249,7 @@ describe('RedisWildcardRouter', () => {
   test('a pattern Redis delivered through answers, even if the matcher says it doesn’t match', () => {
     // `z` can't match `a.b`: as if the matcher were wrong about this channel.
     const r = router(['z', 'a.*'], ['z', 'a.*']);
+
     expect(r.decide('z', 'a.b', { ...request, pattern: 'a.b' })).toEqual({
       kind: 'dispatch',
       packets: [{ ...request, pattern: 'z' }],
@@ -231,6 +259,7 @@ describe('RedisWildcardRouter', () => {
   test('where Redis builds disagree (a non-ASCII range), every message pattern it delivers through answers', () => {
     const r = router(['h.[a-é]', 'h.*'], ['h.[a-é]', 'h.*']);
     const req = { pattern: 'h.x', data: 1, id: 'h1' };
+
     expect(r.decide('h.*', 'h.x', req)).toEqual({
       kind: 'dispatch',
       packets: [{ ...req, pattern: 'h.*' }],
@@ -247,6 +276,7 @@ describe('RedisWildcardRouter', () => {
   test('an event-only pattern doesn’t answer "no handler" where a message pattern may take it', () => {
     const r = router(['e.*', 'e.[a-é]'], ['e.[a-é]']);
     const req = { pattern: 'e.A', data: 1, id: 'e1' };
+
     // Only the event: whether `e.[a-é]` takes `A` depends on the Redis build.
     expect(r.decide('e.*', 'e.A', req)).toEqual({
       kind: 'dispatch',
@@ -262,8 +292,11 @@ describe('RedisWildcardRouter', () => {
 
   test('the channels whose answering pattern is kept are bounded', () => {
     const r = router(['a.*'], ['a.*'], 3);
+
     for (let i = 0; i < 10; i++) r.decide('a.*', `a.${i}`, { ...request, id: String(i) });
+
     const kept = (r as unknown as { answerers: Map<string, unknown> }).answerers;
+
     expect(kept.size).toBeLessThanOrEqual(3);
   });
 });

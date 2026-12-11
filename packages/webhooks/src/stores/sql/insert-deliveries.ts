@@ -27,12 +27,16 @@ export async function insertDeliveries(
     body: message.body,
     created_at: message.createdAt,
   };
+
   if (dialect === 'mysql') await sql`insert ignore into ${m} ${sql(msg)}`;
   else await sql`insert into ${m} ${sql(msg)} on conflict (id) do nothing`;
+
   const [stored] = await sql<Array<{ tenant: string; type: string; body: string }>>`
     select tenant, type, body from ${m} where id = ${message.id}`;
+
   assertSameMessage(stored, message);
   let created = 0;
+
   for (const endpointId of endpointIds) {
     const row = {
       id: `dlv_${Bun.randomUUIDv7().replaceAll('-', '')}`,
@@ -50,10 +54,13 @@ export async function insertDeliveries(
       dialect === 'mysql'
         ? await sql`insert ignore into ${d} ${sql(row)}`
         : await sql`insert into ${d} ${sql(row)} on conflict (message_id, endpoint_id) do nothing`;
+
     created += changed(r);
   }
+
   // Again, in case a concurrent prune deleted the message before these deliveries existed.
   if (dialect === 'mysql') await sql`insert ignore into ${m} ${sql(msg)}`;
   else await sql`insert into ${m} ${sql(msg)} on conflict (id) do nothing`;
+
   return created;
 }

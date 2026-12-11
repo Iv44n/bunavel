@@ -39,14 +39,18 @@ export class AccessLog {
 
   private logger(op: string): Logger {
     let l = this.loggers.get(op);
+
     if (!l) this.loggers.set(op, (l = this.root.child(CONTEXT[op] ?? op)));
+
     return l;
   }
 
   end(call: ObservedCall, result: CallEnd): void {
     // Outgoing calls (a client's requests, its emitted events) are the other side's to log.
     if (call.kind === 'client' || call.kind === 'producer' || call.op === 'span') return;
+
     if (call.op === 'http') return this.httpLog?.end(call, result);
+
     const config =
       call.op === 'rpc'
         ? this.config.rpc
@@ -59,7 +63,9 @@ export class AccessLog {
               : call.op === 'command' || call.op === 'query' || call.op === 'cqrs.event'
                 ? this.config.cqrs
                 : undefined;
+
     if (!config) return;
+
     const failed = result.error !== undefined || result.failed === true;
     const level = result.error !== undefined ? LEVELS.error : failed ? LEVELS.warn : config.level;
     // 'deferred' (a job BullMQ moved by throwing) is neither: logged at the usual level.
@@ -68,10 +74,15 @@ export class AccessLog {
     const durationMs = ms(call.durationNs);
     const fields: Record<string, unknown> = { outcome, durationMs };
     const system = str(a['messaging.system']) ?? str(a['rpc.system']);
+
     if (system) fields.transport = system;
+
     const id = a['messaging.message.id'];
+
     if (id !== undefined) fields.id = id;
+
     const label = system && call.op !== 'job' ? `${system.toUpperCase()} ${call.name}` : call.name;
+
     this.logger(call.op).write(
       level,
       { msg: `${label} ${outcome} in ${durationMs}ms`, err: result.error, fields },

@@ -36,6 +36,7 @@ const server =
       ? { transport: Transport.REDIS, options: { url } }
       : { transport: Transport.IN_PROCESS, options: { name: ns } };
 const app = await Bunavel.createMicroservice(AppModule, { ...server, drainTimeout: 50 });
+
 app.logger = { error() {}, warn() {} };
 await app.listen();
 const client = createClient(
@@ -57,9 +58,12 @@ const results = [
   await settle(client.send(`${ns}.echo`, 1, { signal: AbortSignal.abort() })),
   await settle(client.send(`${ns}.echo`, 1n)),
 ];
+
 for await (const n of client.send<number>(`${ns}.stream`, null)) if (n === 3) break;
+
 // One left in flight, with the default 30s timeout: close() must fail it and clear its timer.
 const pending = settle(client.send(`${ns}.hang`, 1).toPromise());
+
 await client.close();
 results.push(await pending);
 await app.close();

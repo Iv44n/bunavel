@@ -10,13 +10,19 @@ const N = Number(process.env.N ?? 1_000_000);
 
 async function rate(label: string, n: number, run: () => unknown): Promise<number> {
   const isAsync = run() instanceof Promise;
+
   for (let i = 0; i < Math.min(n, 10_000); i++) await run(); // warm up
+
   const start = Bun.nanoseconds();
+
   if (isAsync) for (let i = 0; i < n; i++) await run();
   else for (let i = 0; i < n; i++) run();
+
   const ms = (Bun.nanoseconds() - start) / 1e6;
   const perSec = Math.round(n / (ms / 1000));
+
   console.error(`${label.padEnd(48)} ${perSec.toLocaleString().padStart(14)} ops/s`);
+
   return perSec;
 }
 
@@ -50,7 +56,9 @@ class Pages {
   @Get('/ten')
   ten() {
     let out = '';
+
     for (let i = 0; i < 10; i++) out = this.i18n.t('hello', { args: { name: 'Ada' } });
+
     return out;
   }
 }
@@ -86,12 +94,14 @@ await rate('{ lang: "fr-CA" } (base fallback, cached)', N, () =>
 );
 await i18n.run('fr', () => rate('runInLanguage("fr")', N, () => i18n.t('plain')));
 const fr = i18n.translator('fr');
+
 await rate('translator("fr").t()', N, () => fr.t('plain'));
 await rate('plural, translator("fr")', N, () => fr.t('items', { args: { count: 3 } }));
 
 console.error('# a route: none, one, ten t() calls (app.handle, Accept-Language: fr-FR)');
 const headers = { 'accept-language': 'fr-FR,fr;q=0.9,en;q=0.8' };
 const R = Math.max(20_000, N / 20);
+
 await rate('GET /none', R, () => app.handle('/none', { headers }));
 await rate('GET /one', R, () => app.handle('/one', { headers }));
 await rate('GET /ten', R, () => app.handle('/ten', { headers }));

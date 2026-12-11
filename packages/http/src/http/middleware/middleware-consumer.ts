@@ -28,27 +28,36 @@ export class MiddlewareConsumer {
   /** Middleware run in the order given, before guards, interceptors and the handler. */
   apply(...items: MiddlewareItem[]): MiddlewareConfigProxy {
     if (items.length === 0) throw new Error('consumer.apply() needs at least one middleware');
+
     for (const item of items) checkItem(item, 'consumer.apply');
+
     const exclude: RouteTarget[] = [];
     const proxy: MiddlewareConfigProxy = {
       exclude: (...routes) => {
         for (const r of routes) checkTarget(r, 'exclude');
+
         exclude.push(...routes);
+
         return proxy;
       },
       forRoutes: (...routes) => {
         if (routes.length === 0) throw new Error('forRoutes() needs at least one route');
+
         for (const r of routes) checkTarget(r, 'forRoutes');
+
         this.groups.push({ items, include: routes, exclude });
+
         return this;
       },
     };
+
     return proxy;
   }
 }
 
 function checkTarget(target: unknown, where: string): void {
   if (typeof target === 'function') return;
+
   const path =
     typeof target === 'string'
       ? target
@@ -57,15 +66,20 @@ function checkTarget(target: unknown, where: string): void {
           typeof (target as { path?: unknown }).path === 'string'
         ? (target as { path: string }).path
         : undefined;
+
   if (path === undefined) {
     throw new Error(`${where}(): expected a path, a controller class or { path, method }`);
   }
+
   const version =
     typeof target === 'object' ? (target as { version?: unknown }).version : undefined;
+
   if (version !== undefined && (typeof version !== 'string' || version === '')) {
     throw new Error(`${where}('${path}'): version must be a version string such as '2'`);
   }
+
   const segs = segments(path);
+
   segs.forEach((seg, k) => {
     if (isWildcard(seg)) {
       if (k !== segs.length - 1) {
@@ -87,6 +101,7 @@ function checkTarget(target: unknown, where: string): void {
     typeof target === 'object' && target !== null
       ? (target as { method?: unknown }).method
       : undefined;
+
   if (method !== undefined && !METHODS.includes(method as string)) {
     throw new Error(
       `${where}('${path}'): method must be one of ${METHODS.join(', ')}, got ${String(method)}`,
@@ -101,7 +116,9 @@ function checkTarget(target: unknown, where: string): void {
  */
 export function checkItem(item: unknown, where: string): void {
   if (typeof item === 'function') return;
+
   if (typeof item === 'object' && item !== null && typeof (item as Middleware).use === 'function')
     return;
+
   throw new Error(`${where}(): expected a middleware class, instance or function`);
 }

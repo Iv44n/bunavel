@@ -14,7 +14,9 @@ export function signStandard(
   body: string | Uint8Array,
 ): string {
   if (keys.length === 0) throw new TypeError('signStandard needs at least one key');
+
   const content = signedContent(id, timestamp, body);
+
   return keys.map((key) => `v1,${toBase64(hmac('sha256', key, content))}`).join(' ');
 }
 
@@ -25,7 +27,9 @@ export function signedContent(
   body: string | Uint8Array,
 ): Uint8Array {
   if (id.includes('.')) throw new TypeError('a Standard Webhooks id may not contain "."');
+
   if (!Number.isSafeInteger(timestamp)) throw new TypeError('timestamp must be integer seconds');
+
   return concat(utf8(`${id}.${timestamp}.`), typeof body === 'string' ? utf8(body) : body);
 }
 

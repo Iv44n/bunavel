@@ -21,6 +21,7 @@ class MailQueueModule {}
  */
 export async function mailQueueModule(options: ResolvedMailQueue): Promise<DynamicModule> {
   let q: QueueApi;
+
   try {
     // @ts-ignore optional peer dependency
     q = (await import('@bunavel/queue')) as unknown as QueueApi;
@@ -30,6 +31,7 @@ export async function mailQueueModule(options: ResolvedMailQueue): Promise<Dynam
       { cause: error },
     );
   }
+
   const { Processor, Process, QueueModule, UnrecoverableError, queueToken } = q;
 
   @Processor(options.name, options.processor)
@@ -40,12 +42,14 @@ export async function mailQueueModule(options: ResolvedMailQueue): Promise<Dynam
     async send(job: MailJob, _token?: string, signal?: AbortSignal) {
       const data = job.data;
       const mailer = this.mailer;
+
       // An earlier attempt may have been delivered: retry only while the provider still
       // remembers the idempotency key (Resend: 24 hours), or a retry could deliver twice.
       if (data.unknownAt !== undefined && !mailer.retryUnknown) {
         const t =
           data.unknownTransport === undefined ? undefined : mailer.transport(data.unknownTransport);
         const window = t?.idempotent ? (t.idempotencyWindow ?? Infinity) : mailer.idempotencyWindow;
+
         if (Date.now() - data.unknownAt > window - windowMargin(window))
           throw new UnrecoverableError(
             `Mail delivery unknown: an attempt at ${new Date(data.unknownAt).toISOString()}` +
@@ -54,12 +58,14 @@ export async function mailQueueModule(options: ResolvedMailQueue): Promise<Dynam
               'Use shorter job backoffs, or set retryUnknown: true to retry anyway',
           );
       }
+
       // Kept in the job's data (not failedReason, which job.retry() clears and other errors
       // overwrite), so every later attempt knows.
       // Never throws: a failed write (job removed, Redis down) must not replace the decision
       // below, or a job meant to fail for good would be retried.
       const recordUnknown = async (transport: string) => {
         if (data.unknownAt !== undefined) return;
+
         try {
           await job.updateData({ ...data, unknownAt: Date.now(), unknownTransport: transport });
         } catch (error) {
@@ -69,41 +75,54 @@ export async function mailQueueModule(options: ResolvedMailQueue): Promise<Dynam
           );
         }
       };
+
       const track: AttemptTracker = {};
+
       try {
         const result = await mailer.deliverJob(data, signal, track);
+
         return { id: result.id, transport: result.transport };
       } catch (error) {
         if (error instanceof MailValidationError) throw new UnrecoverableError(error.message);
+
         if (!(error instanceof MailSendError)) {
           // Aborted (worker closing, job cancelled) mid-request: the provider may have it.
           const t = signal?.aborted ? (track.current ?? track.unknown) : track.unknown;
+
           if (t) {
             await recordUnknown(t.name);
+
             if (!t.idempotent && !mailer.retryUnknown)
               throw new UnrecoverableError(
                 `Mail delivery unknown (aborted during a ${t.name} request), not retried so it can't arrive twice ` +
                   `(set retryUnknown: true to retry): ${error instanceof Error ? error.message : String(error)}`,
               );
           }
+
           throw error;
         }
+
         // A provider's 4xx won't change on retry: fail the job now.
         if (error.permanent) throw new UnrecoverableError(error.message);
+
         // It may have gone out through a provider that can't deduplicate: a BullMQ retry
         // could deliver it twice, so the job fails, saying so, instead.
         if (!error.retrySafe)
           throw new UnrecoverableError(
             `Mail delivery unknown, not retried so it can't arrive twice (set retryUnknown: true to retry): ${error.message}`,
           );
+
         const unknown = error.failures.find((f) => f.delivery === 'unknown');
+
         if (unknown) await recordUnknown(unknown.transport);
+
         throw error;
       }
     }
   }
 
   const token = queueToken(options.name);
+
   return {
     module: MailQueueModule,
     imports: [

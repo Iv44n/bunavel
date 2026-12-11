@@ -49,6 +49,7 @@ export class SessionHandle<T extends object = SessionData> {
   /** Whether the request came without a session (or its session had expired). */
   async isNew(): Promise<boolean> {
     await this.#load();
+
     return !this.#stored;
   }
 
@@ -78,7 +79,9 @@ export class SessionHandle<T extends object = SessionData> {
 
   async delete(key: Key<T>): Promise<void> {
     const data = (await this.#load()).data;
+
     if (!Object.hasOwn(data, key)) return;
+
     delete data[key];
     this.#changed();
   }
@@ -86,6 +89,7 @@ export class SessionHandle<T extends object = SessionData> {
   /** Removes every key (and flash message), keeping the id. */
   async clear(): Promise<void> {
     const record = await this.#load();
+
     record.data = {};
     delete record.flash;
     this.#changed();
@@ -94,6 +98,7 @@ export class SessionHandle<T extends object = SessionData> {
   /** Queues a message for the next request that reads `flashes()` (after a redirect). */
   async flash(type: string, message: unknown): Promise<void> {
     const record = await this.#load();
+
     ((record.flash ??= {})[type] ??= []).push(message);
     this.#changed();
   }
@@ -104,17 +109,26 @@ export class SessionHandle<T extends object = SessionData> {
   async flashes(type?: string): Promise<unknown[] | Record<string, unknown[]>> {
     const record = await this.#load();
     const flash = record.flash;
+
     if (type === undefined) {
       if (flash === undefined) return {};
+
       delete record.flash;
       this.#changed();
+
       return flash;
     }
+
     const list = flash?.[type];
+
     if (list === undefined) return [];
+
     delete flash![type];
+
     if (Object.keys(flash!).length === 0) delete record.flash;
+
     this.#changed();
+
     return list;
   }
 
@@ -125,9 +139,12 @@ export class SessionHandle<T extends object = SessionData> {
    */
   async regenerate(options: { keepData?: boolean } = {}): Promise<void> {
     const record = await this.#load();
+
     if (this.#id !== undefined && this.#stored) await this.manager.destroy(this.#id);
+
     const now = Date.now();
     const keep = options.keepData !== false;
+
     this.#record = {
       data: keep ? record.data : {},
       ...(keep && record.flash !== undefined ? { flash: record.flash } : {}),
@@ -143,7 +160,9 @@ export class SessionHandle<T extends object = SessionData> {
   /** Ends the session: the store entry is removed now and the cookie cleared on the response. */
   async destroy(): Promise<void> {
     if (this.#id !== undefined && this.#stored) await this.manager.destroy(this.#id);
+
     const now = Date.now();
+
     this.#record = { data: {}, createdAt: now, lastSeen: now };
     this.#loading = Promise.resolve(this.#record);
     this.#id = undefined;
@@ -165,6 +184,7 @@ export class SessionHandle<T extends object = SessionData> {
    */
   async save(): Promise<void> {
     if (this.#destroyed && !this.#dirty) return;
+
     await this.#load();
     this.#destroyed = false;
     await this.#write(this.#stored ? 'update' : 'create');
@@ -174,12 +194,16 @@ export class SessionHandle<T extends object = SessionData> {
   /** At the end of the response: writes what changed, or touches, or re-signs. @internal */
   async commit(): Promise<void> {
     const o = this.manager.options;
+
     if (this.#destroyed && !this.#dirty) {
       if (this.#cookie !== undefined && !this.#keepCookie) this.manager.clearCookie(this.ctx);
+
       return;
     }
+
     // Written to after destroy(): a new session.
     this.#destroyed = false;
+
     if (this.#record === undefined) {
       // Never read: no store hit, unless a write is due anyway.
       if (this.#cookie === undefined) {
@@ -188,28 +212,41 @@ export class SessionHandle<T extends object = SessionData> {
           await this.#load();
           await this.#write('create');
         }
+
         return;
       }
+
       if (!o.rolling && !this.#touch) return;
+
       await this.#load();
+
       if (this.#stored) return this.#touchStored();
+
       this.manager.clearCookie(this.ctx);
+
       return;
     }
+
     if (this.#dirty) return this.#write(this.#stored ? 'update' : 'create');
+
     if (!this.#stored) {
       if (o.saveUninitialized) return this.#write('create');
+
       // An expired or invalid cookie: drop it.
       if (this.#cookie !== undefined) this.manager.clearCookie(this.ctx);
+
       return;
     }
+
     if (o.rolling || this.#touch || this.#idleTouchDue()) return this.#touchStored();
+
     if (this.#cookie?.stale) this.manager.resign(this.ctx, this.#cookie, this.#record);
   }
 
   /** Something changed: written at the end of the response, under an id known from now on. */
   #changed(): void {
     this.#dirty = true;
+
     if (this.#id === undefined) this.#id = newSessionId();
   }
 
@@ -224,11 +261,14 @@ export class SessionHandle<T extends object = SessionData> {
    */
   async #write(mode: 'create' | 'update' | 'touch'): Promise<void> {
     const record = this.#record!;
+
     if (this.#id === undefined) this.#id = newSessionId();
+
     const id = this.#id;
     // A touch re-sends the cookie too, so its Max-Age follows the extended session.
     const setCookie = mode !== 'update' || id !== this.#cookie?.id || this.#cookie.stale;
     const ok = await this.manager.write(this.ctx, id, record, mode, setCookie);
+
     if (!ok) {
       this.#stored = false;
       this.#id = undefined;
@@ -237,15 +277,19 @@ export class SessionHandle<T extends object = SessionData> {
       // The cookie is left alone: a concurrent login may just have set a new one. A cookie
       // that really names nothing is cleared by the next request that loads it.
       this.#keepCookie = true;
+
       return;
     }
+
     this.#stored = true;
+
     if (setCookie) this.#cookie = { id, sealed: undefined, stale: false };
   }
 
   /** With an idle timeout, an unchanged session is touched once a tenth of it has passed. */
   #idleTouchDue(): boolean {
     const idle = this.manager.options.idleTimeout;
+
     return idle !== undefined && Date.now() - this.#record!.lastSeen > idle / 10;
   }
 
@@ -256,13 +300,18 @@ export class SessionHandle<T extends object = SessionData> {
   async #read(): Promise<SessionRecord> {
     const cookie = this.#cookie;
     const found = cookie === undefined ? undefined : await this.manager.load(cookie);
+
     if (found === undefined) {
       // No session, or expired, destroyed elsewhere, tampered with: a new one, under a new id.
       this.#stored = false;
+
       if (this.#id === cookie?.id) this.#id = undefined;
     }
+
     const now = Date.now();
+
     this.#record = found ?? { data: {}, createdAt: now, lastSeen: now };
+
     return this.#record;
   }
 }
@@ -278,13 +327,18 @@ export const managers = new WeakMap<object, SessionManager>();
  */
 export function session<T extends object = SessionData>(ctx: RequestContext): SessionHandle<T> {
   let handle = handles.get(ctx);
+
   if (handle !== undefined) return handle as unknown as SessionHandle<T>;
+
   const manager = managers.get(ctx);
+
   if (manager === undefined)
     throw new Error(
       'session(): no session for this request; import SessionModule.forRoot() in the app',
     );
+
   handle = new SessionHandle<Data>(manager, ctx);
   handles.set(ctx, handle);
+
   return handle as unknown as SessionHandle<T>;
 }

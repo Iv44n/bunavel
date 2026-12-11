@@ -38,11 +38,13 @@ class Edge {
   }
   tCyclic() {
     const e = new Error('c');
+
     e.self = e;
     throw e;
   }
   rpcCyclic() {
     const o = { a: 1 };
+
     o.self = o;
     throw new RpcException(o);
   }
@@ -70,15 +72,19 @@ class Edge {
 }
 const d = (dec, key) =>
   dec(Edge.prototype, key, Object.getOwnPropertyDescriptor(Edge.prototype, key));
+
 d(MessagePattern('echo'), 'echo');
 d(MessagePattern('1e3'), 'e3');
 d(MessagePattern('{"q":1,"p":2}'), 'unsorted');
 d(MessagePattern({ cmd: 'k', b: 1, a: 2 }), 'keyed');
 d(MessagePattern({ z: { y: 1, x: [2, { b: 1, a: 0 }] }, a: 'n' }), 'nested');
 d(MessagePattern({ é: 1, b: 2, Z: 3, a: 4, 日: 5 }), 'uni');
+
 for (const key of ['tNull', 'tNum', 'tSym', 'tCyclic', 'rpcCyclic', 'rpcEmpty', 'empty'])
   d(MessagePattern(key), key);
+
 for (const key of ['errFirst', 'errMid', 'undef', 'bigint']) d(MessagePattern(key), key);
+
 Controller()(Edge);
 class AppModule {}
 Module({ controllers: [Edge] })(AppModule);
@@ -89,6 +95,7 @@ Module({ controllers: [Edge] })(AppModule);
     options: { host: '127.0.0.1', port },
     logger: false,
   });
+
   await app.listen();
   console.log('READY');
   process.on('SIGTERM', async () => {

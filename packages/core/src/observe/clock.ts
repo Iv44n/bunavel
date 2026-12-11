@@ -9,10 +9,12 @@ let anchoredAt = Bun.nanoseconds();
 /** @internal Epoch milliseconds at Bun.nanoseconds() 0, re-anchored to the wall clock each second. */
 export function originMs(): number {
   const now = Bun.nanoseconds();
+
   if (now - anchoredAt > REANCHOR_NS) {
     origin = Date.now() - now / 1e6;
     anchoredAt = now;
   }
+
   return origin;
 }
 

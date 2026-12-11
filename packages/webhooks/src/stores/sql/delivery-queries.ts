@@ -14,13 +14,21 @@ export const changed = (r: { affectedRows?: number | null; count?: number | null
 
 function where(sql: SQL, q: DeliveryQuery): SQL.Query<unknown> {
   if (q.ids !== undefined && q.ids.length === 0) return sql`1 = 0`;
+
   let w = sql`1 = 1`;
+
   if (q.tenant !== undefined) w = sql`${w} and tenant = ${q.tenant}`;
+
   if (q.ids !== undefined) w = sql`${w} and id in ${sql([...q.ids])}`;
+
   if (q.endpointId !== undefined) w = sql`${w} and endpoint_id = ${q.endpointId}`;
+
   if (q.status !== undefined) w = sql`${w} and status = ${q.status}`;
+
   if (q.type !== undefined) w = sql`${w} and type = ${q.type}`;
+
   if (q.since !== undefined) w = sql`${w} and created_at >= ${q.since}`;
+
   return w;
 }
 
@@ -33,6 +41,7 @@ export async function listDeliveries(
   const rows = await sql<Raw[]>`
     select * from ${sql(t.deliveries)} where ${where(sql, q)} ${after}
      order by id desc limit ${q.limit ?? 50}`;
+
   return rows.map(deliveryFrom);
 }
 
@@ -45,6 +54,7 @@ export async function getDelivery(
   const rows = await sql<
     Raw[]
   >`select * from ${sql(t.deliveries)} where ${where(sql, { ids: [id], tenant })}`;
+
   return rows[0] ? deliveryFrom(rows[0]) : undefined;
 }
 
@@ -55,6 +65,7 @@ export async function listAttempts(
 ): Promise<AttemptRow[]> {
   const rows = await sql<Raw[]>`
     select * from ${sql(t.attempts)} where delivery_id = ${deliveryId} order by n`;
+
   return rows.map(attemptFrom);
 }
 
@@ -70,6 +81,7 @@ export async function retryDeliveries(
            completed_at = null, locked_until = null, locked_by = null, updated_at = ${now}
      where ${where(sql, q)}
        and not (status = 'pending' and locked_until is not null and locked_until > ${now})`;
+
   return changed(r);
 }
 
@@ -93,6 +105,7 @@ export async function deliveryStats(
     from ${sql(t.deliveries)} where ${byTenant}`;
   const n = (v: unknown) => (v === null || v === undefined ? 0 : num(v));
   const oldest = r?.oldest === null || r?.oldest === undefined ? undefined : num(r.oldest);
+
   return {
     pending: n(r?.pending),
     due: n(r?.due),
@@ -114,13 +127,16 @@ export async function pruneDeliveries(
     select id from ${d}
      where status in ('succeeded', 'failed') and completed_at <= ${before}
      order by completed_at limit ${limit}`;
+
   if (rows.length === 0) return 0;
+
   const ids = rows.map((r) => r.id);
   // Re-checked on delete: a delivery requeued (retry) since the select stays, with its log.
   const r = await sql`
     delete from ${d}
      where id in ${sql(ids)} and status in ('succeeded', 'failed') and completed_at <= ${before}`;
   const a = sql(t.attempts);
+
   await sql`
     delete from ${a}
      where delivery_id in ${sql(ids)}
@@ -128,9 +144,11 @@ export async function pruneDeliveries(
   // Messages no delivery uses. A fan-out racing this re-inserts its message after its
   // deliveries (insertDeliveries), so it never ends up pointing at a deleted one.
   const m = sql(t.messages);
+
   await sql`
     delete from ${m}
      where created_at <= ${before}
        and not exists (select 1 from ${d} x where x.message_id = ${m}.id)`;
+
   return changed(r);
 }

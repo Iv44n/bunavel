@@ -29,6 +29,7 @@ export class OutboxInbox {
     work: (tx: X) => T | Promise<T>,
   ): Promise<InboxResult<T>> {
     const handle = transactionHandle(tx, 'OutboxInbox.processInTransaction');
+
     check(consumer, messageId);
     const fresh = await this.store.dialect.insertInbox(
       handle,
@@ -37,7 +38,9 @@ export class OutboxInbox {
       messageId,
       this.store.now(handle),
     );
+
     if (!fresh) return { duplicate: true };
+
     return { duplicate: false, result: await work(tx) };
   }
 
@@ -53,9 +56,13 @@ export class OutboxInbox {
     work: () => T | Promise<T>,
   ): Promise<InboxResult<T>> {
     check(consumer, messageId);
+
     if (await this.has(consumer, messageId)) return { duplicate: true };
+
     const result = await work();
+
     await this.record(consumer, messageId);
+
     return { duplicate: false, result };
   }
 
@@ -68,8 +75,10 @@ export class OutboxInbox {
       const rows = await sql`
         select 1 as ok from ${sql(this.store.names.inbox)}
          where consumer = ${consumer} and message_id = ${messageId}`;
+
       return rows.length > 0;
     };
+
     return client ? read(client) : this.store.exec(read);
   }
 
@@ -87,6 +96,7 @@ export class OutboxInbox {
         messageId,
         this.store.now(sql),
       );
+
     return client ? insert(client) : this.store.exec(insert);
   }
 
@@ -97,9 +107,12 @@ export class OutboxInbox {
   async prune(olderThan: Duration, batch = 1000): Promise<number> {
     const ms = toMs(olderThan, 'OutboxInbox.prune olderThan');
     let total = 0;
+
     for (;;) {
       const n = await this.store.deleteInbox(ms, batch);
+
       total += n;
+
       if (n < batch) return total;
     }
   }
@@ -110,6 +123,7 @@ function check(consumer: string, messageId: string): void {
     throw new TypeError(
       `OutboxInbox: consumer must be a non-empty string of at most ${MAX_NAME_LENGTH} characters`,
     );
+
   if (typeof messageId !== 'string' || messageId === '' || messageId.length > MAX_ID_LENGTH)
     throw new TypeError(
       `OutboxInbox: message id must be a non-empty string of at most ${MAX_ID_LENGTH} characters`,

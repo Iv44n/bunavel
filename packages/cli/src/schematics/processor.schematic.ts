@@ -39,6 +39,7 @@ describe('${className}', () => {
 });
 `,
     );
+
     return {
       register: [register(className, path, 'providers')],
       notes: [

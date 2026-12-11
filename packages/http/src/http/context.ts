@@ -99,11 +99,13 @@ export class Context {
 
   status(code: number): this {
     this._status = code;
+
     return this;
   }
 
   header(name: string, value: string): this {
     (this._headers ??= new Headers()).set(name, value);
+
     return this;
   }
 
@@ -119,12 +121,14 @@ export class Context {
   /** Whether the request was aborted (see `signal`), without building the signal. */
   get aborted(): boolean {
     const call = this._call;
+
     return call ? abortFor(this, call).aborted : this.req.signal.aborted;
   }
 
   /** A checkpoint: throws the abort's reason if the request was aborted. */
   throwIfAborted(): void {
     const call = this._call;
+
     if (call) abortFor(this, call).throwIfAborted();
     else if (this.req.signal.aborted) throw this.req.signal.reason;
   }
@@ -137,6 +141,7 @@ export class Context {
    */
   _checkpoint(client: boolean): void {
     const call = this._call;
+
     if (call) abortFor(this, call).throwIfAborted();
     else if (client && this.req.signal.aborted) throw this.req.signal.reason;
   }
@@ -149,11 +154,15 @@ export class Context {
   /** @internal */
   _callAbort(): CallAbort {
     let call = this._call;
+
     if (call) return call;
+
     call = this._call = new CallAbort(this.req.signal);
     // A route without a RequestScope: close() still waits for work an abort leaves running.
     const held = untrackedHeld.get(this.route);
+
     if (held) call.onHold = () => held.track(this);
+
     return call;
   }
 
@@ -172,13 +181,18 @@ export class Context {
    */
   readBody(): Promise<unknown> {
     if (this._bodyCache) return this._bodyCache;
+
     const type = this.req.headers.get('content-type') ?? '';
+
     // Shares the parsed FormData with formData() (and the upload validator).
     if (!type.includes('json') && type.includes('form'))
       return (this._bodyCache = this.formData().then(formToObject));
+
     if (this._sharedBody) return (this._bodyCache = this.takeShared(this._sharedBody));
+
     try {
       const source = this.bodySource();
+
       return (this._bodyCache =
         source instanceof Promise
           ? source.then((r) => readAs(r, type), malformed())
@@ -197,6 +211,7 @@ export class Context {
    */
   _shareBody(body: { value: unknown } | undefined, form?: RequestFormData): void {
     if (body) this._sharedBody ??= Promise.resolve(body.value);
+
     if (form) this._sharedForm ??= Promise.resolve(form);
   }
 
@@ -207,16 +222,21 @@ export class Context {
    */
   private takeShared<T>(value: Promise<T>): Promise<T> {
     if (this.req.bodyUsed) return Promise.reject(new BodyConsumedError());
+
     if (!this._cloneBody) this.req.arrayBuffer().catch(() => {});
+
     return value;
   }
 
   /** The body as Bun's native `FormData` (multipart or urlencoded), parsed once. */
   formData(): Promise<RequestFormData> {
     if (this._formCache) return this._formCache;
+
     if (this._sharedForm) return (this._formCache = this.takeShared(this._sharedForm));
+
     try {
       const source = this.bodySource();
+
       return (this._formCache = (
         source instanceof Promise ? source.then((r) => r.formData()) : source.formData()
       ).catch(malformed(isMultipart(this.req) ? 'Malformed multipart body' : undefined)));
@@ -231,8 +251,10 @@ export class Context {
    */
   private bodySource(): BodySource | Promise<BodySource> {
     if (this.req.bodyUsed) throw new BodyConsumedError();
+
     const req = this._cloneBody ? this.req.clone() : this.req;
     const limit = this.route.maxBodySize;
+
     return limit === undefined ? req : limitBody(req, limit);
   }
 
@@ -260,9 +282,13 @@ export interface RouteInfo {
 
 function parseQuery(url: string): Record<string, string> {
   const q = url.indexOf('?');
+
   if (q === -1) return {};
+
   const out: Record<string, string> = {};
+
   for (const [k, v] of new URLSearchParams(url.slice(q + 1))) out[k] = v;
+
   return out;
 }
 
@@ -285,6 +311,7 @@ const malformed =
   (message = 'Malformed request body') =>
   (error: unknown): never => {
     if (error instanceof HttpException || error instanceof BodyConsumedError) throw error;
+
     throw new BadRequestException(message, { cause: error });
   };
 
@@ -295,6 +322,8 @@ const readAs = (req: BodySource, type: string): Promise<unknown> =>
 function formToObject(form: RequestFormData): Record<string, unknown> {
   // No prototype: a field named __proto__ is just a field.
   const out: Record<string, unknown> = Object.create(null);
+
   for (const [k, v] of form) out[k] = v;
+
   return out;
 }

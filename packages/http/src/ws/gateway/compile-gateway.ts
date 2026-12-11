@@ -39,29 +39,39 @@ export function compileGateway(
     ? (client: WsClient) => (client.socket.data.instance ??= build(client))
     : undefined;
   const shape = (perConnection ? cls.prototype : target) as Record<string | symbol, unknown>;
+
   for (const m of messages) {
     const fn = shape[m.key];
+
     if (typeof fn !== 'function') throw new Error(`${cls.name}.${String(m.key)} is not a method`);
+
     if (handlers.has(m.event))
       throw new Error(`Duplicate @SubscribeMessage('${m.event}') in ${cls.name}`);
+
     const key = m.key;
     // Once a resilient method exists, the handler call is marked (see markHandler).
     const marked = handlerMarksWanted();
     let step: WsStep;
+
     if (perConnection) {
       step = (ctx) => {
         const instance = perConnection(ctx.client) as Record<string | symbol, WsStep>;
+
         if (marked) markHandler(ctx, instance, key);
+
         return instance[key]!(ctx);
       };
     } else if (marked) {
       step = (ctx) => {
         markHandler(ctx, target, key);
+
         return (fn as WsStep).call(target, ctx);
       };
     } else step = fn.bind(target) as WsStep;
+
     handlers.set(m.event, compile(m, step));
   }
+
   const maxPayloadLength = options.maxPayloadLength ?? DEFAULT_MAX_PAYLOAD;
   const common = {
     name: cls.name,
@@ -76,6 +86,7 @@ export function compileGateway(
     closeOnBackpressureLimit: options.closeOnBackpressureLimit,
     perMessageDeflate: options.perMessageDeflate,
   };
+
   if (perConnection) {
     // Hooks are checked on each connection's instance (they may be arrow-function fields).
     return {
@@ -84,20 +95,24 @@ export function compileGateway(
       prepare: perConnection,
       onConnect: (c) => {
         const instance = perConnection(c);
+
         if (hasMethod(instance, 'handleConnection'))
           return (instance as OnGatewayConnection).handleConnection(c);
       },
       onDisconnect: (c, code, reason) => {
         const instance = perConnection(c);
+
         if (hasMethod(instance, 'handleDisconnect'))
           return (instance as OnGatewayDisconnect).handleDisconnect(c, code, reason);
       },
       onDrain: (c) => {
         const instance = perConnection(c);
+
         if (hasMethod(instance, 'handleDrain')) return (instance as OnGatewayDrain).handleDrain(c);
       },
     };
   }
+
   return {
     ...common,
     prepare: undefined,

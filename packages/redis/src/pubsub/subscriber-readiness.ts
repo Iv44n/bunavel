@@ -12,6 +12,7 @@ export class SubscriberReadiness {
   /** Calls `listener` each time the subscriber reconnects; returns a function that stops it. */
   onReconnect(listener: () => void): () => void {
     this.reconnectListeners.add(listener);
+
     return () => void this.reconnectListeners.delete(listener);
   }
 
@@ -49,6 +50,7 @@ export class SubscriberReadiness {
   /** A re-subscribe starts; call the returned function once it ends, either way. */
   resubscribe(): () => void {
     this.resubscribing++;
+
     return () => {
       this.resubscribing--;
       this.wake();
@@ -62,9 +64,13 @@ export class SubscriberReadiness {
   async until(current: () => RedisClient | undefined, closed: () => boolean): Promise<void> {
     for (;;) {
       if (closed()) throw new Error('RedisPubSub: closed');
+
       const sub = current();
+
       if (!sub) return;
+
       if (sub.connected && this.settled) return;
+
       await this.changed();
     }
   }

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { Bunavel, Injectable, LazyModuleLoader, Module, ModuleRef, Scope, inject } from 'bunavel';
 
 const log: string[] = [];
+
 afterEach(() => {
   log.length = 0;
 });
@@ -27,13 +28,16 @@ function logged(name: string) {
 const gate = () => {
   let open!: () => void;
   const opened = new Promise<void>((r) => (open = r));
+
   return { open, opened };
 };
 
 async function until(fn: () => boolean, ms = 2000): Promise<void> {
   const end = Date.now() + ms;
+
   while (!fn()) {
     if (Date.now() > end) throw new Error('timed out');
+
     await Bun.sleep(5);
   }
 }
@@ -57,6 +61,7 @@ describe('LazyModuleLoader: residual cases', () => {
     const started = gate();
     const release = gate();
     const holder: { ready?: Promise<unknown> } = {};
+
     @Module({})
     class BModule {}
     class Waits {
@@ -71,8 +76,10 @@ describe('LazyModuleLoader: residual cases', () => {
 
     await using ctx = await Bunavel.createApplicationContext(AppModule, { logger });
     const loader = ctx.get(LazyModuleLoader);
+
     (loader as unknown as { stallWarnMs: number }).stallWarnMs = 30;
     const a = loader.load(() => AModule);
+
     await Bun.sleep(5);
     holder.ready = (async () => loader.load(() => BModule))(); // queued behind A
     started.open();
@@ -113,6 +120,7 @@ describe('LazyModuleLoader: residual cases', () => {
   test('an instance a lazy hook builds in an app module stays the app’s when the load fails', async () => {
     class Helper extends logged('Helper') {}
     let built: Helper | undefined;
+
     class UsesBoot {
       private readonly boot = inject(BootRef);
       onModuleInit() {
@@ -128,8 +136,10 @@ describe('LazyModuleLoader: residual cases', () => {
     class Lazy {}
 
     const ctx = await Bunavel.createApplicationContext(AppModule, { logger: false });
+
     await expect(ctx.get(LazyModuleLoader).load(() => Lazy)).rejects.toThrow('breaks');
     const bootRef = ctx.get(BootRef).ref;
+
     // Not torn down, still tracked, and still the module's cached instance.
     expect(log).not.toContain('Helper.onModuleDestroy');
     expect(bootRef.container.instantiated).toContain(built);
@@ -161,6 +171,7 @@ describe('LazyModuleLoader: residual cases', () => {
 
     const ctx = await Bunavel.createApplicationContext(Root, { logger: false });
     const loader = ctx.get(LazyModuleLoader);
+
     await loader.load(() => Ok);
     // Built for the load's module: it gets the load's init hooks.
     expect(log).toEqual(['Clock.onModuleInit', 'Clock.onApplicationBootstrap']);

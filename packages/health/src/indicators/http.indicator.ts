@@ -27,20 +27,27 @@ export function httpCheck(url: string | URL, options: HttpCheckOptions = {}): He
         : Array.isArray(expectStatus)
           ? (s: number) => expectStatus.includes(s)
           : (s: number) => s === expectStatus;
+
   return defineIndicator('httpCheck()', 'http', options, async (ctx) => {
     let res: Response;
+
     try {
       res = await fetch(target, { method, headers, redirect, signal: ctx.signal });
     } catch (error) {
       if (ctx.signal.aborted) throw error;
+
       // Only the code: Bun's messages can name the host (DNS failures, TLS errors).
       const code = (error as { code?: unknown }).code;
       const label = typeof code === 'string' && code !== '' ? code : 'fetch failed';
+
       throw Object.assign(new Error(label), typeof code === 'string' ? { code } : {});
     }
+
     await res.body?.cancel().catch(() => {});
+
     if (!accepts(res.status))
       throw new HealthCheckError(`unexpected status ${res.status}`, { statusCode: res.status });
+
     return { statusCode: res.status };
   });
 }

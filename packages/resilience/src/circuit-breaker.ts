@@ -36,6 +36,7 @@ export class BreakerImpl implements CircuitBreaker {
 
   private transition(t: BreakerTransition | undefined, source: string | undefined): void {
     if (!t) return;
+
     this.last = t.to;
     this.hooks.emit({
       type: TRANSITION_EVENT[t.to],
@@ -51,6 +52,7 @@ export class BreakerImpl implements CircuitBreaker {
     source: string | undefined,
   ): (BreakerAdmission & { ok: true }) | Promise<BreakerAdmission & { ok: true }> {
     const out = this.store.acquire(this.name, this.config, this.hooks.now());
+
     return isPromise(out) ? out.then((a) => this.admitted(a, source)) : this.admitted(out, source);
   }
 
@@ -59,10 +61,13 @@ export class BreakerImpl implements CircuitBreaker {
     source: string | undefined,
   ): BreakerAdmission & { ok: true } {
     this.transition(a.transition, source);
+
     if (a.ok) {
       if (!a.transition) this.last = a.probe ? 'half-open' : 'closed';
+
       return a;
     }
+
     this.last = a.state;
     this.hooks.emit({
       type: 'circuit-rejected',
@@ -80,13 +85,17 @@ export class BreakerImpl implements CircuitBreaker {
     source: string | undefined,
   ): void | Promise<void> {
     const out = this.store.record(this.name, this.config, outcome, admission, this.hooks.now());
+
     if (isPromise(out)) return out.then((t) => this.transition(t, source));
+
     this.transition(out, source);
   }
 
   async stats(): Promise<CircuitBreakerStats> {
     const s = await this.store.stats(this.name, this.config, this.hooks.now());
+
     this.last = s.state;
+
     return s;
   }
 

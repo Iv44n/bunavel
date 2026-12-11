@@ -17,10 +17,14 @@ export function addDef<T extends { key: string | symbol; owner: object }>(
       `${decorator} can't be used on ${ctx.static ? 'static' : 'private'} method ${String(ctx.name)}: ` +
         'handlers are public instance methods',
     );
+
   const defs = ownList<T>(ctx.metadata, key);
+
   for (let i = defs.length - 1; i >= 0; i--) {
     const d = defs[i]!;
+
     if (d.key === ctx.name && d.owner !== ctx.metadata) defs.splice(i, 1);
   }
+
   defs.push(def);
 }

@@ -48,7 +48,9 @@ export class WsTestClient {
     this.closed = new Promise((resolve) => {
       raw.addEventListener('close', (e) => {
         const error = new Error(`WebSocket closed (${e.code})`);
+
         for (const p of this.pending.values()) p.fail(error);
+
         this.pending.clear();
         resolve({ code: e.code, reason: e.reason });
       });
@@ -66,11 +68,13 @@ export class WsTestClient {
   /** Sends with an id and resolves with the reply's data; rejects with a WsTestError on an exception. */
   request<T = unknown>(event: string, data?: unknown): Promise<T> {
     const id = `t${this.nextId++}`;
+
     return this.withTimeout(
       new Promise<T>((resolve, reject) => {
         this.pending.set(id, {
           push: (m) => {
             this.pending.delete(id);
+
             if (m.event === 'exception') reject(new WsTestError(m.data as WsTestError['payload']));
             else resolve(m.data as T);
           },
@@ -88,6 +92,7 @@ export class WsTestClient {
     const id = `t${this.nextId++}`;
     const items: Array<WsTestMessage | Error> = [];
     let wake: (() => void) | undefined;
+
     this.pending.set(id, {
       push: (m) => {
         items.push(m);
@@ -99,6 +104,7 @@ export class WsTestClient {
       },
     });
     this.send(event, data, id);
+
     try {
       for (;;) {
         if (items.length === 0) {
@@ -106,10 +112,15 @@ export class WsTestClient {
           wake = undefined;
           continue;
         }
+
         const m = items.shift()!;
+
         if (m instanceof Error) throw m;
+
         if (m.event === 'exception') throw new WsTestError(m.data as WsTestError['payload']);
+
         if (m.done) return;
+
         yield m.data as T;
       }
     } finally {
@@ -120,8 +131,11 @@ export class WsTestClient {
   /** The next message not answering a request() or stream() (of `event`, when given). */
   next(event?: string): Promise<WsTestMessage> {
     const i = this.queue.findIndex((m) => event === undefined || m.event === event);
+
     if (i !== -1) return Promise.resolve(this.queue.splice(i, 1)[0]!);
+
     let waiter!: { event?: string; resolve(m: WsTestMessage): void };
+
     return this.withTimeout(
       new Promise<WsTestMessage>((resolve) => {
         waiter = { event, resolve };
@@ -135,15 +149,20 @@ export class WsTestClient {
   /** Closes the connection and resolves once it is closed. */
   close(code?: number, reason?: string): Promise<{ code: number; reason: string }> {
     if (this.raw.readyState < WebSocket.CLOSING) this.raw.close(code, reason);
+
     return this.closed;
   }
 
   private receive(m: WsTestMessage): void {
     this.messages.push(m);
     const p = m.id === undefined ? undefined : this.pending.get(String(m.id));
+
     if (p) return p.push(m);
+
     const i = this.waiters.findIndex((w) => w.event === undefined || w.event === m.event);
+
     if (i !== -1) return this.waiters.splice(i, 1)[0]!.resolve(m);
+
     this.queue.push(m);
   }
 
@@ -155,6 +174,7 @@ export class WsTestClient {
         reject(new Error(`WsTestClient: ${what} timed out after ${this.timeout} ms`));
       }, this.timeout);
     });
+
     return Promise.race([promise, timedOut]).finally(() => clearTimeout(timer));
   }
 }
@@ -168,20 +188,23 @@ export function connectWs(
   options: WsTestClientOptions = {},
 ): Promise<WsTestClient> {
   const target = new URL(url);
+
   if (target.protocol === 'http:') target.protocol = 'ws:';
   else if (target.protocol === 'https:') target.protocol = 'wss:';
+
   const timeout = options.timeout ?? 5000;
   // Bun's WebSocket takes upgrade headers as a second argument.
-  const raw = new (WebSocket as unknown as new (
-    url: URL,
-    init: { headers?: Record<string, string> },
-  ) => WebSocket)(target, { headers: options.headers });
+  const raw = new (
+    WebSocket as unknown as new (url: URL, init: { headers?: Record<string, string> }) => WebSocket
+  )(target, { headers: options.headers });
   const client = new WsTestClient(raw, timeout);
+
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       raw.close();
       reject(new Error(`connectWs: ${target} did not open within ${timeout} ms`));
     }, timeout);
+
     raw.addEventListener('open', () => {
       clearTimeout(timer);
       resolve(client);

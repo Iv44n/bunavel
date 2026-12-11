@@ -23,6 +23,7 @@ const REDIS_URL = process.env.TEST_REDIS_URL;
 describe('RedisRepublisher', () => {
   test('holds requests only within the window after a connect, and never on a cluster', async () => {
     const r = new RedisRepublisher(async () => 'no', 50);
+
     expect(r.active).toBe(false);
     r.connected();
     expect(r.active).toBe(true);
@@ -38,10 +39,13 @@ describe('RedisRepublisher', () => {
     let answer: 'yes' | 'no' = 'no';
     const r = new RedisRepublisher(async (p) => {
       probes.push(p);
+
       return answer;
     }, 5000);
+
     r.connected();
     const waits = Array.from({ length: 50 }, () => r.wait('a', () => true));
+
     await waitFor(() => probes.length >= 2);
     expect(new Set(probes)).toEqual(new Set(['a']));
     answer = 'yes';
@@ -53,22 +57,27 @@ describe('RedisRepublisher', () => {
   test('a request that is gone (timed out, cancelled) is let go and stops the probing', async () => {
     let probes = 0;
     const r = new RedisRepublisher(async () => (probes++, 'no'), 5000);
+
     r.connected();
     let alive = true;
     const waited = r.wait('a', () => alive);
+
     await waitFor(() => probes >= 1);
     alive = false;
     expect(await waited).toBe(false);
     const after = probes;
+
     await Bun.sleep(150);
     expect(probes).toBe(after);
   });
 
   test('when only a pattern subscription might match, one request finds out for the rest', async () => {
     const r = new RedisRepublisher(async () => 'maybe', 5000);
+
     r.connected();
     const released: number[] = [];
     const waits = [0, 1, 2].map((i) => r.wait('a', () => true).then((v) => (released.push(i), v)));
+
     await waitFor(() => released.length === 1);
     await Bun.sleep(10);
     expect(released.length).toBe(1);
@@ -81,14 +90,17 @@ describe('RedisRepublisher', () => {
 
   test('the window closing lets waiting requests go without publishing', async () => {
     const r = new RedisRepublisher(async () => 'no', 60);
+
     r.connected();
     expect(await r.wait('a', () => true)).toBe(false);
   });
 
   test('close() lets waiting requests go at once', async () => {
     const r = new RedisRepublisher(async () => 'no', 60_000);
+
     r.connected();
     let settled: boolean | undefined;
+
     void r.wait('b', () => true).then((v) => (settled = v));
     await Bun.sleep(5);
     r.close();
@@ -101,6 +113,7 @@ describe('RecentRequests', () => {
   test('a request id is a repeat on its channel only, for one to two spans', () => {
     let now = 0;
     const recent = new RecentRequests(1000, 100, () => now);
+
     expect(recent.repeated('a', '1')).toBe(false);
     expect(recent.repeated('a', '1')).toBe(true);
     expect(recent.repeated('b', '1')).toBe(false);
@@ -119,13 +132,19 @@ describe('RecentRequests', () => {
 
   test('past its capacity a generation starts over: memory stays bounded, lookups O(1)', () => {
     const recent = new RecentRequests(60_000, 1000, () => 0);
+
     for (let i = 0; i < 1000; i++) recent.repeated('a', i);
+
     // The previous generation still answers.
     expect(recent.repeated('a', 999)).toBe(true);
+
     for (let i = 1000; i < 3000; i++) recent.repeated('a', i);
+
     expect(recent.repeated('a', 0)).toBe(false);
     const started = performance.now();
+
     for (let i = 0; i < 200_000; i++) recent.repeated('a', `x${i}`);
+
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });
@@ -145,6 +164,7 @@ function fakeClient(opts: {
   const pubsub = {
     publish: async (channel: string) => {
       published.push(channel);
+
       return opts.receivers();
     },
     subscribe: async () => async () => {},
@@ -156,8 +176,10 @@ function fakeClient(opts: {
     send: async (command: string, args: string[]) => {
       if (command === 'INFO') {
         if (opts.info === 'fail') throw new Error('NOPERM');
+
         return opts.info ?? 'cluster_enabled:0';
       }
+
       return args[0] === 'NUMSUB' ? [args[1], opts.numsub ?? 0] : 0;
     },
   };
@@ -168,6 +190,7 @@ function fakeClient(opts: {
         ? client
         : undefined) as T;
   const transport = new RedisClientTransport({ connection: 'default' }, resolve);
+
   return { transport, published };
 }
 
@@ -176,8 +199,10 @@ describe('the Redis client publishing a request', () => {
     const ready = gate();
     const { transport, published } = fakeClient({ receivers: () => 1, ready: () => ready.promise });
     const client = track(new ClientProxy(transport, { timeout: 2000 }));
+
     await client.connect();
     const sent = { packet: () => {}, fail: () => {} };
+
     transport.send({ pattern: 'p', data: 1, id: 'x' }, sent);
     await Bun.sleep(30);
     expect(published).toEqual([]);
@@ -189,6 +214,7 @@ describe('the Redis client publishing a request', () => {
     const ready = gate();
     const { transport, published } = fakeClient({ receivers: () => 1, ready: () => ready.promise });
     const client = track(new ClientProxy(transport, { timeout: 50 }));
+
     expect(await client.send('p', 1).catch((e: unknown) => (e as Error).name)).toBe(
       'RpcTimeoutError',
     );
@@ -201,16 +227,19 @@ describe('the Redis client publishing a request', () => {
     const { transport, published } = fakeClient({ receivers: () => 0 });
     const client = track(new ClientProxy(transport, { timeout: 150 }));
     const timedOut = await client.send('p', 1).catch((e: unknown) => (e as Error).name);
+
     expect(timedOut).toBe('RpcTimeoutError');
     const abort = new AbortController();
     const aborted = client
       .send('q', 1, { signal: abort.signal })
       .toPromise()
       .catch(() => 'aborted');
+
     await Bun.sleep(50);
     abort.abort();
     expect(await aborted).toBe('aborted');
     const count = published.length;
+
     await Bun.sleep(700);
     expect(published.length).toBe(count);
     // Nothing reported a receiver: each was published once (the probe found no server).
@@ -220,6 +249,7 @@ describe('the Redis client publishing a request', () => {
   test('INFO failing counts as a cluster: a request nobody received is not published again', async () => {
     const { transport, published } = fakeClient({ receivers: () => 0, info: 'fail', numsub: 1 });
     const client = track(new ClientProxy(transport, { timeout: 200 }));
+
     expect(await client.send('p', 1).catch((e: unknown) => (e as Error).name)).toBe(
       'RpcTimeoutError',
     );
@@ -234,6 +264,7 @@ describe('the Redis client publishing a request', () => {
       numsub: 1,
     });
     const client = track(new ClientProxy(transport, { timeout: 200 }));
+
     expect(await client.send('p', 1).catch((e: unknown) => (e as Error).name)).toBe(
       'RpcTimeoutError',
     );
@@ -243,12 +274,14 @@ describe('the Redis client publishing a request', () => {
 
 const runs = { count: 0 };
 const p = `repub${crypto.randomUUID().slice(0, 8)}`;
+
 @Controller()
 class Echo {
   @MessagePattern(`${p}.echo`)
   async echo(data: unknown) {
     runs.count++;
     await Bun.sleep(200);
+
     return data;
   }
 }
@@ -260,8 +293,10 @@ async function server(url: string) {
     transport: Transport.REDIS,
     options: { url },
   });
+
   app.logger = captureLogs().logger;
   track(app);
+
   return app;
 }
 
@@ -273,16 +308,19 @@ describe.skipIf(!REDIS_URL)('a Redis server and a request published twice', () =
       options: { url: REDIS_URL },
     });
     const logs = captureLogs();
+
     app.logger = logs.logger;
     track(app);
     await app.listen();
     const raw = new RedisClient(REDIS_URL!);
+
     track({ close: async () => raw.close() });
     const request = JSON.stringify({
       pattern: `${p}.echo`,
       data: 'twice',
       id: crypto.randomUUID(),
     });
+
     expect(await raw.publish(`${p}.echo`, request)).toBe(1);
     expect(await raw.publish(`${p}.echo`, request)).toBe(1);
     await Bun.sleep(400);
@@ -294,11 +332,14 @@ describe.skipIf(!REDIS_URL)('a Redis server and a request published twice', () =
 describe.skipIf(!REDIS_URL)('the Redis client after a reconnect', () => {
   test('publishes again within the window after each (re)connect, not between', async () => {
     const px = redisProxy(REDIS_URL!);
+
     track({ close: async () => px.stop() });
     const transport = new RedisClientTransport({ url: px.url }, undefined, {}, 100);
     const client = track(new ClientProxy(transport));
+
     await client.connect();
     const republisher = (transport as unknown as { republisher: RedisRepublisher }).republisher;
+
     expect(republisher.active).toBe(true);
     await Bun.sleep(150);
     expect(republisher.active).toBe(false);
@@ -317,6 +358,7 @@ describe.skipIf(!REDIS_URL)('a request sent before its server listens', () => {
       createClient({ transport: Transport.REDIS, options: { url: REDIS_URL }, timeout: 5000 }),
     );
     const early = client.send(`${p}.echo`, 'early').toPromise();
+
     await Bun.sleep(300);
     await app.listen();
     expect(await early).toBe('early');
@@ -335,6 +377,7 @@ async function startCluster(): Promise<number[]> {
   const base = 21000 + Math.floor(Math.random() * 8000);
   const ports = [base, base + 1, base + 2];
   const dir = `${process.env.TMPDIR ?? '/tmp'}/bunavel-cluster-${crypto.randomUUID().slice(0, 8)}`;
+
   for (const port of ports) {
     const child = Bun.spawn(
       [
@@ -354,10 +397,13 @@ async function startCluster(): Promise<number[]> {
       ],
       { stdout: 'ignore', stderr: 'ignore' },
     );
+
     track({ close: async () => void child.kill('SIGKILL') });
   }
+
   for (const port of ports) {
     const probe = new RedisClient(`redis://127.0.0.1:${port}`, { connectionTimeout: 200 });
+
     await waitFor(
       () =>
         probe.ping().then(
@@ -369,6 +415,7 @@ async function startCluster(): Promise<number[]> {
     );
     probe.close();
   }
+
   const create = Bun.spawn(
     [
       redisCli!,
@@ -381,20 +428,26 @@ async function startCluster(): Promise<number[]> {
     ],
     { stdout: 'ignore', stderr: 'ignore' },
   );
+
   if ((await create.exited) !== 0) throw new Error('redis-cli --cluster create failed');
+
   const admin = new RedisClient(`redis://127.0.0.1:${ports[0]}`);
+
   await waitFor(async () =>
     String(await admin.send('CLUSTER', ['INFO'])).includes('cluster_state:ok'),
   );
   admin.close();
+
   return ports;
 }
 
 describe.skipIf(!redisServer || !redisCli)('on a Redis Cluster', () => {
   test('a request is not published again: the handler runs once', async () => {
     const [a, b] = await startCluster();
+
     runs.count = 0;
     const app = await server(`redis://127.0.0.1:${b}`);
+
     await app.listen();
     const client = track(
       createClient({
@@ -403,6 +456,7 @@ describe.skipIf(!redisServer || !redisCli)('on a Redis Cluster', () => {
         timeout: 5000,
       }),
     );
+
     // Client and server on different nodes: PUBLISH on the client's node counts nobody.
     expect(await client.send(`${p}.echo`, 'x')).toBe('x');
     await Bun.sleep(500);

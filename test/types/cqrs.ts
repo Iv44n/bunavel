@@ -46,6 +46,7 @@ class UserDeleted {
 type Exact<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assert = <T extends true>(): T | void => undefined;
+
 assert<Exact<ResultOf<CreateUser>, User>>();
 assert<Exact<ResultOf<GetUser>, User | undefined>>();
 assert<Exact<ResultOf<Untyped>, unknown>>();
@@ -58,20 +59,25 @@ export class Service {
   async run() {
     // execute() infers the declared result.
     const user = await this.commands.execute(new CreateUser('a@b.c'));
+
     assert<Exact<typeof user, User>>();
     const found = await this.queries.execute(new GetUser('u1'));
+
     assert<Exact<typeof found, User | undefined>>();
 
     // Untyped messages resolve to unknown, or to what the caller states.
     const raw = await this.commands.execute(new Untyped(1));
+
     assert<Exact<typeof raw, unknown>>();
     const stated = await this.commands.execute<number>(new Untyped(1));
+
     assert<Exact<typeof stated, number>>();
 
     // @ts-expect-error a typed command's result can't be restated as something else
     await this.commands.execute<string>(new CreateUser('x'));
     // @ts-expect-error the result is User, not string
     const wrong: string = await this.commands.execute(new CreateUser('x'));
+
     void wrong;
     // @ts-expect-error a query doesn't go through the CommandBus
     await this.commands.execute(new GetUser('u1'));
@@ -85,10 +91,12 @@ export class Service {
     await this.events.publish(42);
 
     const off = inject(UnhandledExceptionBus).subscribe(() => {});
+
     off();
     off.unsubscribe();
 
     const done: Promise<void> = this.events.publish(new UserCreated('u1'));
+
     await done;
     await this.events.publishAll([new UserCreated('u1'), new UserDeleted('u1')]);
   }
@@ -185,6 +193,7 @@ export class Sagas {
   created = (events: EventStream<IEvent>) =>
     events.ofType(UserCreated).map((e) => {
       assert<Exact<typeof e, UserCreated>>();
+
       return new GetUser(e.id);
     });
 
@@ -220,13 +229,16 @@ export class Accounts {
   private readonly publisher = inject(EventPublisher);
   make() {
     const account = this.publisher.mergeObjectContext(new Account());
+
     assert<Exact<typeof account, Account>>();
     const Merged = this.publisher.mergeClassContext(Account);
+
     assert<Exact<typeof Merged, typeof Account>>();
     account.apply(new UserCreated('u1'));
     // @ts-expect-error this aggregate only applies UserCreated
     account.apply(new Untyped(1));
     const committed: Promise<void> = account.commit();
+
     return committed;
   }
 }

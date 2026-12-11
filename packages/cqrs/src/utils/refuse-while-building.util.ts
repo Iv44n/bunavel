@@ -30,5 +30,6 @@ function stillBuilding(moduleRef: ModuleRef): boolean {
         return true;
     }
   }
+
   return false;
 }

@@ -51,13 +51,16 @@ export class InProcessClientTransport implements ClientTransport, InProcessClien
     // Serialized first, as the TCP client encodes its frame: a BigInt or a cycle throws.
     const json = JSON.stringify(packet);
     let conn: InProcessConnection;
+
     try {
       conn = this.connection();
     } catch (error) {
       // Asynchronously, as a refused TCP connection fails.
       queueMicrotask(() => handler.fail(error as Error));
+
       return;
     }
+
     this.routes.set(packet.id, handler);
     // Its reply comes after the delivery, so a caller awaiting it already waits for the turn.
     void conn.send(json);
@@ -80,13 +83,16 @@ export class InProcessClientTransport implements ClientTransport, InProcessClien
   async emit(packet: OutgoingEvent): Promise<void> {
     // Serialized first: a BigInt or a cycle throws JSON's TypeError, a server there or not.
     const json = JSON.stringify(packet);
+
     await this.connection().send(json);
   }
 
   /** Fail requests in flight and disconnect. What was already sent is still handled. */
   async close(): Promise<void> {
     const conn = this.conn;
+
     if (!conn) return;
+
     this.conn = undefined;
     conn.closeFromClient();
     this.failAll(new RpcConnectionError('Client closed'));
@@ -97,7 +103,9 @@ export class InProcessClientTransport implements ClientTransport, InProcessClien
     if (json.length > this.maxLength) {
       // As the TCP client drops a connection sending an oversized frame.
       const conn = this.conn;
+
       if (!conn) return;
+
       this.conn = undefined;
       conn.closeFromClient();
       this.failAll(
@@ -105,37 +113,50 @@ export class InProcessClientTransport implements ClientTransport, InProcessClien
           `Bad reply: Frame of ${json.length} characters exceeds ${this.maxLength}`,
         ),
       );
+
       return;
     }
+
     const packet = JSON.parse(json) as WritePacket;
     const id = packet.id;
+
     if (typeof id !== 'string') return;
+
     const handler = this.routes.get(id);
+
     if (!handler) return;
+
     if (packet.isDisposed || packet.err) this.routes.delete(id);
+
     handler.packet(packet);
   }
 
   /** @internal The server closed the connection. */
   lost(conn: InProcessConnection, message: string): void {
     if (this.conn !== conn) return;
+
     this.conn = undefined;
     this.failAll(new RpcConnectionError(message));
   }
 
   private connection(): InProcessConnection {
     if (this.conn) return this.conn;
+
     const listener = findListener(this.bus);
+
     if (!listener)
       throw new RpcConnectionError(
         `No in-process microservice is listening on bus "${this.bus}" (start it before sending)`,
       );
+
     return (this.conn = listener.accept(this));
   }
 
   private failAll(error: Error): void {
     const handlers = [...this.routes.values()];
+
     this.routes.clear();
+
     for (const handler of handlers) handler.fail(error);
   }
 }

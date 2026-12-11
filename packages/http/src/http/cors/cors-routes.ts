@@ -21,19 +21,27 @@ const METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 
  */
 export function corsRouteLookup(defs: readonly RouteDefinition[]): CorsRouteLookup {
   if (!defs.some((d) => d.metadata.has(CORS_OPTIONS))) return () => undefined;
+
   const options = new Map<BunHandler, ReadonlyMap<unknown, unknown> | undefined>();
   const routes: Routes = {};
+
   for (const d of defs) {
     if (d.kind !== 'controller' && d.kind !== 'mount') continue;
+
     const marker: BunHandler = () => undefined;
+
     options.set(marker, d.metadata.has(CORS_OPTIONS) ? d.metadata : undefined);
     // A route for every method ('*') takes preflights for each of them.
     const slot = (routes[d.path] ??= {});
+
     for (const m of d.method === '*' ? METHODS : [d.method]) slot[m] ??= marker;
   }
+
   const router = new Router(routes);
+
   return (method, path) => {
     const match = router.match(method.toUpperCase(), path);
+
     return match ? options.get(match.handler) : undefined;
   };
 }

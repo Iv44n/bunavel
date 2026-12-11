@@ -7,6 +7,7 @@ import { Storage } from './storage.service';
 export class StorageModule {
   static forRoot(options: StorageOptions = {}): DynamicModule {
     const { global = true, ...storageOptions } = options;
+
     return {
       module: StorageModule,
       global,
@@ -19,6 +20,7 @@ export class StorageModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => StorageOptions | Promise<StorageOptions>;
+
     return {
       module: StorageModule,
       global: options.global ?? true,
@@ -29,6 +31,7 @@ export class StorageModule {
           inject: options.inject,
           useFactory: async (...deps: unknown[]) => {
             const { global: _global, ...storageOptions } = await factory(...deps);
+
             return new Storage(storageOptions);
           },
         },

@@ -20,11 +20,14 @@ export const librarySchematic: Schematic = {
     const { tree, loaded, names, scope } = ctx;
     const name = names.kebab;
     const { config, converted, notes: conversionNotes } = await ensureMonorepo(tree, loaded);
+
     if (config.projects?.[name]) throw new CliError(`A project named "${name}" already exists.`);
+
     const pkgName = `${scope}/${name}`;
     const libRoot = `${LIBS_DIR}/${name}`;
     const at = (...parts: string[]) => join(loaded.root, libRoot, ...parts);
     const { pascal, kebab } = names;
+
     tree.create(
       at('package.json'),
       JSON.stringify(
@@ -67,11 +70,13 @@ export class ${pascal}Service {
 }
 `,
     );
+
     if (ctx.spec)
       tree.create(
         at('src', `${kebab}.service.spec.ts`),
         providerSpec(`${pascal}Service`, `${kebab}.service`),
       );
+
     tree.create(at('tsconfig.lib.json'), projectTsconfigJson());
     await addWorkspacePackage(tree, loaded.root, `${LIBS_DIR}/*`, pkgName);
     await addTsconfigPaths(tree, loaded.root, {
@@ -82,15 +87,20 @@ export class ${pascal}Service {
       ...config.projects,
       [name]: { type: 'library', root: libRoot, sourceRoot: `${libRoot}/src` },
     };
+
     if (scope !== '@app' && !config.libraryScope) config.libraryScope = scope;
+
     await writeConfig(tree, loaded, config);
     const notes = [...conversionNotes];
+
     if (converted)
       notes.push(`Converted to monorepo mode: the existing app moved to ${APPS_DIR}/${converted}.`);
+
     notes.push(
       `Import it from any app: import { ${pascal}Module } from '${pkgName}';`,
       `Run \`bun install\` to link ${pkgName} as a workspace package (tsconfig paths resolve it already).`,
     );
+
     return { notes };
   },
 };

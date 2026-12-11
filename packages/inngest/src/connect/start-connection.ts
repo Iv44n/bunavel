@@ -22,10 +22,12 @@ export function startConnection(
   options: InngestConnectOptions = {},
 ): ConnectHandle {
   const { shutdownTimeout = 30_000, failOnError: _failOnError, ...connectOptions } = options;
+
   if (typeof shutdownTimeout !== 'number' || !(shutdownTimeout >= 0))
     throw new TypeError(
       `InngestModule: connect.shutdownTimeout must be a number >= 0, got ${String(shutdownTimeout)}`,
     );
+
   const log = client.logger;
   const isolated = connectOptions.isolateExecution !== false;
   let connection: WorkerConnection | undefined;
@@ -38,13 +40,17 @@ export function startConnection(
   // among them is a way to reach it before that.
   const closeEvent = `bunavel:inngest-connect-close:${crypto.randomUUID()}`;
   let settled = false;
+
   const stopSdk = () => {
     const emit = () => (process.emit as (event: string) => boolean)(closeEvent);
+
     if (process.listenerCount(closeEvent) > 0) return void emit();
+
     // The SDK starts listening once it has resolved the host name: wait for that.
     const wait = setInterval(() => {
       if (process.listenerCount(closeEvent) > 0) emit();
       else if (!settled) return;
+
       clearInterval(wait);
     }, 20);
   };
@@ -64,8 +70,10 @@ export function startConnection(
   const self = Symbol(closeEvent);
   const owned = new Set<Worker>();
   let missingRunner = false;
+
   const onWorker = (worker: Worker) => {
     if (startedBy.getStore() !== self) return;
+
     owned.add(worker);
     worker.once?.('error', (error: unknown) => {
       // `bun build` inlined the SDK, so the runner file it starts the thread from is missing.
@@ -73,6 +81,7 @@ export function startConnection(
         missingRunner = true;
     });
   };
+
   if (isolated) process.on('worker', onWorker);
 
   log.info(
@@ -91,12 +100,14 @@ export function startConnection(
       }),
     ),
   );
+
   attempt.then(
     (conn) => {
       settled = true;
       process.off('worker', onWorker);
       owned.clear();
       connection = conn;
+
       if (!closing)
         log.info({ connectionId: conn.connectionId }, 'Inngest Connect: connection active');
     },
@@ -104,21 +115,28 @@ export function startConnection(
       settled = true;
       failed = true;
       process.off('worker', onWorker);
+
       if (isolated) {
         // In worker-thread mode the SDK would keep respawning the worker: stop it, then end
         // the threads it started. (In the same thread its loop has already ended, and closing
         // it again would reject unhandled.)
         stopSdk();
+
         for (const worker of owned) void Promise.resolve(worker.terminate()).catch(() => {});
+
         owned.clear();
       }
+
       if (closing) {
         log.debug({ err: error }, 'Inngest Connect: stopped before it was active');
+
         return;
       }
+
       const hint = missingRunner
         ? " (bundled or compiled? The SDK can't find its worker thread's runner file: set connect.isolateExecution: false, INNGEST_CONNECT_ISOLATE_EXECUTION=0, or keep `inngest` external)"
         : '';
+
       log.error({ err: error }, `Inngest Connect: failed to connect${hint}`);
     },
   );
@@ -130,6 +148,7 @@ export function startConnection(
       reject(error instanceof Error ? error : new Error(String(error))),
     );
   });
+
   // Reported through the logger and connected(): never an unhandled rejection.
   ready.catch(() => {});
 
@@ -137,6 +156,7 @@ export function startConnection(
     // No in-flight count here: with isolateExecution (the default) the SDK's debug state is a
     // cached snapshot. The SDK logs the real count itself.
     const bounded = shutdownTimeout <= MAX_TIMER_MS;
+
     log.info(
       { timeoutMs: bounded ? shutdownTimeout : null },
       'Inngest Connect: closing, waiting for in-flight steps',
@@ -145,8 +165,10 @@ export function startConnection(
     const timedOut = new Promise<true>((resolve) => {
       if (bounded) timer = setTimeout(() => resolve(true), shutdownTimeout);
     });
+
     try {
       const forced = await Promise.race([conn.close().then(() => false), timedOut]);
+
       if (forced)
         log.warn(
           `Inngest Connect: steps still running after ${shutdownTimeout} ms; shutting down without them`,
@@ -166,13 +188,17 @@ export function startConnection(
     ready,
     state() {
       if (connection) return connection.state;
+
       return failed || closing ? 'CLOSED' : 'CONNECTING';
     },
     close() {
       return (closing ??= (async () => {
         if (connection) return drain(connection);
+
         rejectReady(new Error('The app closed before Inngest Connect was active'));
+
         if (failed) return;
+
         // Stops the SDK's retries; a connection that comes up meanwhile is paused at once
         // (WORKER_PAUSE instead of WORKER_READY), so nothing is dispatched to it.
         log.warn('Inngest Connect: closing before the connection was active');

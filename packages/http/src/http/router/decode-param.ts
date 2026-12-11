@@ -10,23 +10,29 @@ const encoder = new TextEncoder();
 /** @internal Also used to check per-request middleware decisions against Bun's params. */
 export function decodeParam(part: string): string {
   if (!part.includes('%')) return part;
+
   try {
     return decodeURIComponent(part);
   } catch {
     const bytes: number[] = [];
+
     for (let i = 0; i < part.length; i++) {
       if (part[i] !== '%') {
         const cp = part.codePointAt(i)!;
+
         for (const b of encoder.encode(String.fromCodePoint(cp))) bytes.push(b);
+
         if (cp > 0xffff) i++;
       } else if (part.length - i < 3) {
         bytes.push(INVALID);
       } else {
         const hex = part.slice(i + 1, i + 3);
+
         bytes.push(/^[0-9a-fA-F]{2}$/.test(hex) ? parseInt(hex, 16) : INVALID);
         i += 2;
       }
     }
+
     return decodeUtf8(bytes);
   }
 }
@@ -36,13 +42,16 @@ const INVALID = -1;
 
 function decodeUtf8(bytes: number[]): string {
   let out = '';
+
   for (let i = 0; i < bytes.length;) {
     const lead = bytes[i]!;
+
     if (lead >= 0 && lead < 0x80) {
       out += String.fromCharCode(lead);
       i++;
       continue;
     }
+
     // Sequence length from the lead byte; anything else (continuation byte, 0xF8+, a bad escape) is one U+FFFD.
     const len =
       lead >= 0xc0 && lead < 0xe0
@@ -54,15 +63,19 @@ function decodeUtf8(bytes: number[]): string {
             : 1;
     let cp = len === 2 ? lead & 0x1f : len === 3 ? lead & 0x0f : lead & 0x07;
     let n = 1;
+
     while (n < len && i + n < bytes.length && bytes[i + n]! >= 0x80 && bytes[i + n]! < 0xc0) {
       cp = (cp << 6) | (bytes[i + n]! & 0x3f);
       n++;
     }
+
     const min = len === 2 ? 0x80 : len === 3 ? 0x800 : 0x10000;
     const valid =
       len > 1 && n === len && cp >= min && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
+
     out += valid ? String.fromCodePoint(cp) : '\ufffd';
     i += n;
   }
+
   return out;
 }

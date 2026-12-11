@@ -16,20 +16,28 @@ export function backoffOf(
 ): BackoffFn {
   if (typeof option === 'function')
     return (attempt, error) => toMs(option(attempt, error), `${what}()`, true);
+
   const o = option ?? {};
   const delay = o.delay === undefined ? defaults.delay : toMs(o.delay, `${what}.delay`, true);
   const maxDelay =
     o.maxDelay === undefined ? defaults.maxDelay : toMs(o.maxDelay, `${what}.maxDelay`, true);
   const factor = o.factor ?? defaults.factor;
+
   if (typeof factor !== 'number' || !Number.isFinite(factor) || factor < 1)
     throw new RangeError(`${what}.factor must be >= 1, got ${String(factor)}`);
+
   const jitter = o.jitter ?? defaults.jitter;
+
   if (jitter !== 'equal' && jitter !== 'full' && jitter !== 'none')
     throw new TypeError(`${what}.jitter must be 'equal', 'full' or 'none'`);
+
   return (attempt) => {
     const base = Math.min(maxDelay, delay * factor ** Math.max(0, attempt - 1));
+
     if (jitter === 'none') return base;
+
     if (jitter === 'full') return Math.random() * base;
+
     return base / 2 + (Math.random() * base) / 2;
   };
 }

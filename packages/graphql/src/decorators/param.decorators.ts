@@ -23,7 +23,9 @@ type ParamEntry = { key: string; param: ParamDef; owner: object };
 function param(name: string, def: ParamDef): MethodDecorator {
   return (_value, ctx) => {
     if (ctx.kind !== 'method') throw new Error(`@${name}() only declares parameters of methods`);
+
     if (typeof ctx.name !== 'string') throw new Error(`@${name}() on a symbol-named method`);
+
     ownList<ParamEntry>(ctx.metadata, PARAMS).push({
       key: ctx.name,
       param: def,
@@ -45,6 +47,7 @@ export function Args(options?: ArgsOptions): MethodDecorator;
 export function Args(argsType: TypeInput, options?: ArgsOptions): MethodDecorator;
 export function Args(name: string, type: TypeInput, options?: ArgsOptions): MethodDecorator;
 export function Args(name: string, options?: ArgsOptions): MethodDecorator;
+
 export function Args(
   a?: string | TypeInput | ArgsOptions,
   b?: TypeInput | ArgsOptions,
@@ -53,6 +56,7 @@ export function Args(
   if (typeof a === 'string') {
     const typed = isTypeInput(b);
     const options = (typed ? c : (b as ArgsOptions | undefined)) ?? {};
+
     return param('Args', {
       kind: 'args',
       name: a,
@@ -60,6 +64,7 @@ export function Args(
       options,
     });
   }
+
   if (isTypeInput(a))
     return param('Args', {
       kind: 'args',
@@ -67,9 +72,11 @@ export function Args(
       type: a,
       options: (b as ArgsOptions) ?? {},
     });
+
   // @Args({ name, type, schema }) is @Args(name, type, { schema }); @Args({ type }) takes an
   // @ArgsType class; @Args({ schema }) validates every argument.
   const options: ArgsOptions = (a as ArgsOptions | undefined) ?? {};
+
   return param('Args', { kind: 'args', name: options.name, type: options.type, options });
 }
 
@@ -93,6 +100,7 @@ export function getParams(target: Function, key: string): ParamDef[] {
   const list = readMeta<ParamEntry[]>(target, PARAMS) ?? [];
   // An override that declares parameters again replaces the parent's.
   const owner = latestOwner(list, key);
+
   return list
     .filter((e) => e.key === key && e.owner === owner)
     .map((e) => e.param)

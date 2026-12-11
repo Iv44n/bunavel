@@ -89,8 +89,11 @@ class ArticlesController {
   @Post('/:id')
   async update(ctx: Ctx<'/:id'>) {
     const article = this.articles.find(ctx.params.id);
+
     if (!article) return null;
+
     await this.gate.authorize(ctx, 'article.update', article);
+
     return { updated: article.id };
   }
 
@@ -134,6 +137,7 @@ async function apiKeyApp() {
       AuthModule.forRoot({
         authenticate: (ctx) => {
           lookups++;
+
           return users[ctx.headers.get('x-api-key') ?? ''] ?? null;
         },
       }),
@@ -142,8 +146,10 @@ async function apiKeyApp() {
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   app.useGlobalGuards(AuthGuard);
   app.get(Gate).define('dashboard.view', (user) => user.role === 'admin');
+
   return app;
 }
 
@@ -155,18 +161,21 @@ const as = (key?: string, method = 'GET'): RequestInit => ({
 describe('AuthGuard', () => {
   test('401 without a user, 200 with one', async () => {
     const app = await apiKeyApp();
+
     expect((await app.handle('/articles/dashboard', as())).status).toBe(401);
     expect((await app.handle('/articles/dashboard', as('kadmin'))).status).toBe(200);
   });
 
   test('@Public() routes allow anonymous users but still see a signed-in one', async () => {
     const app = await apiKeyApp();
+
     expect(await (await app.handle('/articles/feed', as())).json()).toEqual({ viewer: null });
     expect(await (await app.handle('/articles/feed', as('k1'))).json()).toEqual({ viewer: 'u1' });
   });
 
   test('stacked AuthGuard + @Can authenticate once per request', async () => {
     const app = await apiKeyApp();
+
     await app.handle('/articles/1/publish', as('k1', 'POST'));
     expect(lookups).toBe(1);
   });
@@ -175,6 +184,7 @@ describe('AuthGuard', () => {
 describe('Gate and policies', () => {
   test('policy methods: owner allowed, other user 403, admin allowed via before()', async () => {
     const app = await apiKeyApp();
+
     expect((await app.handle('/articles/1', as('k1', 'POST'))).status).toBe(200);
     expect((await app.handle('/articles/1', as('k2', 'POST'))).status).toBe(403);
     expect((await app.handle('/articles/1', as('kadmin', 'POST'))).status).toBe(200);
@@ -182,6 +192,7 @@ describe('Gate and policies', () => {
 
   test('@Can with an argument resolver uses policy dependencies', async () => {
     const app = await apiKeyApp();
+
     expect(await (await app.handle('/articles/2/publish', as('k2', 'POST'))).json()).toEqual({
       published: '2',
     });
@@ -190,6 +201,7 @@ describe('Gate and policies', () => {
 
   test('@Can with a defined ability', async () => {
     const app = await apiKeyApp();
+
     expect((await app.handle('/articles/dashboard', as('k1'))).status).toBe(403);
     expect((await app.handle('/articles/dashboard', as('kadmin'))).status).toBe(200);
   });
@@ -197,6 +209,7 @@ describe('Gate and policies', () => {
   test('gate.before overrides, and works with a plain user (no request)', async () => {
     const app = await apiKeyApp();
     const gate = app.get(Gate);
+
     gate.define('report.export', (_user, format) => format === 'csv');
     expect(await gate.allows(users.k1!, 'report.export', 'csv')).toBe(true);
     expect(await gate.allows(users.k1!, 'report.export', 'pdf')).toBe(false);
@@ -210,7 +223,9 @@ describe('Gate and policies', () => {
   test('an unknown ability fails loudly (500), not as a silent deny', async () => {
     const app = await apiKeyApp();
     const original = console.error;
+
     console.error = () => {};
+
     try {
       expect((await app.handle('/articles/typo', as('k1'))).status).toBe(500);
     } finally {
@@ -227,6 +242,7 @@ describe('Gate and policies', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     await expect(app.init()).rejects.toThrow(/Two policies are named 'article'/);
   });
 
@@ -244,6 +260,7 @@ describe('Gate and policies', () => {
     @Module({ imports: [Early, ArticlesModule] })
     class M {}
     const app = await Bunavel.create(M);
+
     await app.init();
     expect(
       await app.get(Gate).allows(users.k1!, 'article.update', { id: '1', authorId: 'u1' }),
@@ -256,6 +273,7 @@ describe('Gate and policies', () => {
       allows(u: unknown, a: string): Promise<boolean>;
       define(a: string, f: () => boolean): unknown;
     };
+
     await expect(gate.allows(users.k1, 'article.toString')).rejects.toThrow(/Unknown ability/);
     await expect(gate.allows(users.k1, 'article.constructor')).rejects.toThrow(/Unknown ability/);
     // After startup the collision is reported immediately...
@@ -265,6 +283,7 @@ describe('Gate and policies', () => {
     );
     // ...before startup, it fails startup.
     const early = await apiKeyApp();
+
     (early.get(Gate) as unknown as typeof gate).define('article.archive', () => true);
     await expect(early.init()).rejects.toThrow(/belongs to the 'article' policy/);
   });
@@ -277,6 +296,7 @@ describe('Gate and policies', () => {
       .overrideProvider(Authenticator)
       .useValue({ authenticate: () => users.kadmin })
       .compile();
+
     app.useGlobalGuards(AuthGuard);
     expect((await app.handle('/articles/1', { method: 'POST' })).status).toBe(200);
   });
@@ -291,6 +311,7 @@ describe('review fixes', () => {
         return 'secret';
       }
     }
+
     for (const value of [false, '', 0]) {
       @Module({
         imports: [AuthModule.forRoot({ authenticate: () => value as never })],
@@ -298,6 +319,7 @@ describe('review fixes', () => {
       })
       class M {}
       const app = await Bunavel.create(M);
+
       app.useGlobalGuards(AuthGuard);
       expect((await app.handle('/p')).status).toBe(401);
     }
@@ -305,6 +327,7 @@ describe('review fixes', () => {
 
   test('concurrent gate checks share one lookup and both see the user', async () => {
     let calls = 0;
+
     @Controller('/c')
     class C {
       private readonly gate = inject(Gate);
@@ -322,6 +345,7 @@ describe('review fixes', () => {
           authenticate: async () => {
             calls++;
             await Bun.sleep(5);
+
             return users.kadmin;
           },
         }),
@@ -330,6 +354,7 @@ describe('review fixes', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     app
       .get(Gate)
       .define('dashboard.view', () => true)
@@ -343,21 +368,25 @@ describe('review fixes', () => {
     const authenticator = {
       authenticate: () => {
         if (++attempt === 1) throw new Error('db blip');
+
         return users.k1;
       },
     };
     const ctx = { user: undefined, state: new Map() } as unknown as RequestContext;
+
     await expect(resolveUser(ctx, authenticator)).rejects.toThrow('db blip');
     expect(await resolveUser(ctx, authenticator)).toEqual(users.k1);
   });
 
   test('@Can answers 401 before running its resolver', async () => {
     let resolved = 0;
+
     @Controller('/r')
     class R {
       @Post('/:id')
       @Can('article.update', async () => {
         resolved++;
+
         return [{ id: '1', authorId: 'u1' }];
       })
       update() {
@@ -370,6 +399,7 @@ describe('review fixes', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     expect((await app.handle('/r/1', { method: 'POST' })).status).toBe(401);
     expect(resolved).toBe(0);
   });
@@ -379,6 +409,7 @@ describe('review fixes', () => {
       @Module({})
       class M {}
       const app = await Bunavel.create(M);
+
       app.mount(bad, () => new Response());
       expect(() => app.routes()).toThrow(/Invalid mount path/);
     }
@@ -398,6 +429,7 @@ describe('synchronous fast path', () => {
         return { id: ctx.user?.id ?? null };
       }
     }
+
     for (const [value, status] of [
       [null, 401],
       [users.k1, 200],
@@ -408,9 +440,12 @@ describe('synchronous fast path', () => {
       })
       class M {}
       const app = await Bunavel.create(M);
+
       app.useGlobalGuards(AuthGuard);
       const res = await app.handle('/t');
+
       expect(res.status).toBe(status);
+
       if (status === 200) expect(await res.json()).toEqual({ id: 'u1' });
     }
   });
@@ -429,6 +464,7 @@ describe('synchronous fast path', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     app.useGlobalGuards(AuthGuard);
     expect((await app.handle('/a')).status).toBe(401);
   });
@@ -436,6 +472,7 @@ describe('synchronous fast path', () => {
   test('a thenable verdict from a policy or before() is honoured', async () => {
     const app = await apiKeyApp();
     const gate = app.get(Gate);
+
     gate.define('report.export', () => thenable(false) as never);
     expect(await gate.allows(users.kadmin!, 'report.export', 'csv')).toBe(false);
     gate.before(() => thenable(true) as never);
@@ -447,13 +484,16 @@ describe('synchronous fast path', () => {
     const gate = app.get(Gate);
     // ArticlePolicy.before allows admins; the policy method itself would deny this admin.
     let release: (() => void) | undefined;
+
     gate.before(() => new Promise<undefined>((resolve) => (release = () => resolve(undefined))));
     const pending = gate.allows(users.kadmin!, 'article.update', {
       id: '9',
       authorId: 'someone-else',
     });
+
     // oxlint-disable-next-line eslint/no-unmodified-loop-condition -- set by the before() callback
     while (!release) await Bun.sleep(0); // the check is now suspended in the async before()
+
     gate.before(() => undefined);
     release!();
     expect(await pending).toBe(true);
@@ -472,6 +512,7 @@ describe('synchronous fast path', () => {
           ],
         })
         class M {}
+
         return M;
       })(),
     )
@@ -480,11 +521,13 @@ describe('synchronous fast path', () => {
         authorize: async (_user: unknown, ability: string) => void seen.push(ability),
       } as unknown as Gate)
       .compile();
+
     app.useGlobalGuards(AuthGuard);
     expect((await app.handle('/articles/dashboard', as('k1'))).status).toBe(200);
     expect(seen).toEqual(['dashboard.view']);
 
     let subjectHadHeaders = false;
+
     class AuditedGate extends Gate {
       override async authorize<A extends Ability>(
         subject: Parameters<Gate['authorize']>[0],
@@ -494,6 +537,7 @@ describe('synchronous fast path', () => {
         // An override still receives the request context (URL, headers, session), not just the user.
         subjectHadHeaders = (subject as { headers?: unknown }).headers instanceof Headers;
         seen.push(`audited:${ability}`);
+
         return super.authorize(subject, ability, ...args);
       }
     }
@@ -508,12 +552,14 @@ describe('synchronous fast path', () => {
           ],
         })
         class M {}
+
         return M;
       })(),
     )
       .overrideProvider(Gate)
       .useClass(AuditedGate)
       .compile();
+
     audited.useGlobalGuards(AuthGuard);
     expect((await audited.handle('/articles/1/publish', as('k1', 'POST'))).status).toBe(200);
     expect(seen).toContain('audited:article.publish');
@@ -522,8 +568,10 @@ describe('synchronous fast path', () => {
 
   test('a spy on a policy method applies even after the ability was first checked', async () => {
     const app = await apiKeyApp();
+
     expect((await app.handle('/articles/1/publish', as('k1', 'POST'))).status).toBe(200);
     const spy = spyOn(ArticlePolicy.prototype, 'publish').mockReturnValue(false);
+
     try {
       expect((await app.handle('/articles/1/publish', as('k1', 'POST'))).status).toBe(403);
       expect(spy).toHaveBeenCalledTimes(1);
@@ -535,6 +583,7 @@ describe('synchronous fast path', () => {
   test('a spy on Gate.prototype.authorize sees @Can checks', async () => {
     const app = await apiKeyApp();
     const spy = spyOn(Gate.prototype, 'authorize');
+
     try {
       expect((await app.handle('/articles/1/publish', as('k1', 'POST'))).status).toBe(200);
       expect(spy).toHaveBeenCalledTimes(1);
@@ -545,12 +594,14 @@ describe('synchronous fast path', () => {
 
   test('the stock Gate authorizes synchronously when the checks are synchronous', async () => {
     const app = await apiKeyApp();
+
     await app.init();
     const gate = app.get(Gate) as unknown as Record<
       symbol,
       (user: AppUser, ability: string, args: unknown[]) => unknown
     >;
     const AUTHORIZE_USER = Symbol.for('bunavel:gate:authorize-user');
+
     expect(gate[AUTHORIZE_USER]!(users.kadmin!, 'dashboard.view', [])).toBeUndefined(); // not a promise
     expect(gate[AUTHORIZE_USER]!(users.k1!, 'article.publish', ['1'])).toBeUndefined();
     expect(() => gate[AUTHORIZE_USER]!(users.k2!, 'article.publish', ['1'])).toThrow(/Not allowed/);
@@ -558,6 +609,7 @@ describe('synchronous fast path', () => {
 
   test('a synchronously throwing authenticator becomes a 500, and is retried next time', async () => {
     let calls = 0;
+
     @Controller('/boom')
     class B {
       @Get('/')
@@ -570,6 +622,7 @@ describe('synchronous fast path', () => {
         AuthModule.forRoot({
           authenticate: () => {
             if (++calls === 1) throw new Error('db down');
+
             return users.k1!;
           },
         }),
@@ -578,19 +631,24 @@ describe('synchronous fast path', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     app.useGlobalGuards(AuthGuard);
     const original = console.error;
+
     console.error = () => {};
+
     try {
       expect((await app.handle('/boom')).status).toBe(500);
     } finally {
       console.error = original;
     }
+
     expect((await app.handle('/boom')).status).toBe(200);
   });
 
   test('a synchronous authenticator and policy keep guards promise-free', async () => {
     const app = await apiKeyApp();
+
     await app.init();
     const guard = app.get(AuthGuard);
     const ctx = {
@@ -598,6 +656,7 @@ describe('synchronous fast path', () => {
       headers: new Headers({ 'x-api-key': 'k1' }),
       route: { metadata: new Map() },
     } as never;
+
     expect(guard.canActivate(ctx)).toBe(true); // a plain boolean, not a promise
   });
 });
@@ -614,6 +673,7 @@ describe('mounts', () => {
     @Module({ imports: [AuthModule.forRoot({ authenticate: () => null })], controllers: [Ext] })
     class M {}
     const app = await Bunavel.create(M);
+
     app.useGlobalGuards(AuthGuard);
     app.mount('/ext', (req) => new Response(`mounted ${req.method} ${new URL(req.url).pathname}`));
     expect(await (await app.handle('/ext/anything/deep', { method: 'PATCH' })).text()).toBe(
@@ -649,12 +709,15 @@ describe('mounts', () => {
     class M {}
     const app = await Bunavel.create(M);
     const original = console.error;
+
     console.error = () => {};
+
     try {
       expect((await app.handle('/boom/x')).status).toBe(500);
     } finally {
       console.error = original;
     }
+
     expect(app.routeList().some((r) => r.controller === 'Off')).toBe(false);
   });
 });
@@ -670,7 +733,9 @@ describe('Better Auth', () => {
       // Refresh on every request so the rolling-session path is exercised.
       session: { updateAge: 0 },
     });
+
     await (await getMigrations(auth.options)).runMigrations();
+
     return auth;
   }
 
@@ -679,15 +744,18 @@ describe('Better Auth', () => {
     @Get('/')
     me(ctx: Ctx<'/'>) {
       const session = currentSession(ctx);
+
       return { email: ctx.user?.email, sessionUser: session?.userId === ctx.user?.id };
     }
   }
 
   test('sign up through the mounted handler, then the session cookie authenticates', async () => {
     const auth = await setup();
+
     @Module({ imports: [AuthModule.forRoot({ ...betterAuth(auth) })], controllers: [MeController] })
     class M {}
     const app = await Bunavel.create(M);
+
     app.useGlobalGuards(AuthGuard);
 
     expect((await app.handle('/me')).status).toBe(401);
@@ -696,28 +764,34 @@ describe('Better Auth', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ email: 'ada@x.io', password: 'password123', name: 'Ada' }),
     });
+
     expect(signUp.status).toBe(200);
     const cookie = signUp.headers
       .getSetCookie()
       .map((c) => c.split(';')[0])
       .join('; ');
     const me = await app.handle('/me', { headers: { cookie } });
+
     expect(await me.json()).toEqual({ email: 'ada@x.io', sessionUser: true });
     // The rolled session cookie from getSession reaches the response, unchanged
     // byte-for-byte, and it keeps working on the next request.
     const rolled = me.headers
       .getSetCookie()
       .find((c) => c.startsWith('better-auth.session_token='));
+
     expect(rolled).toBeDefined();
     const rolledPair = rolled!.split(';')[0]!;
+
     expect(rolledPair).not.toContain('%25');
     const next = await app.handle('/me', { headers: { cookie: rolledPair } });
+
     expect(next.status).toBe(200);
   });
 
   test('forRootAsync resolves the instance from DI', async () => {
     const auth = await setup();
     const AUTH = new InjectionToken<typeof auth>('AUTH');
+
     @Module({ providers: [{ provide: AUTH, useValue: auth }], exports: [AUTH] })
     class AuthConfig {}
     @Module({
@@ -732,6 +806,7 @@ describe('Better Auth', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     expect((await app.handle('/api/auth/ok')).status).toBe(200);
     expect(app.routeList()).toContainEqual({
       method: '*',

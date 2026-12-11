@@ -8,6 +8,7 @@ export async function schemaVersion(sql: SQL, t: WebhookTables): Promise<number>
   try {
     const [row] = await sql<Array<{ v: unknown }>>`
       select max(version) as v from ${sql(t.migrations)}`;
+
     return row?.v === null || row?.v === undefined ? 0 : num(row.v);
   } catch {
     return 0;
@@ -27,20 +28,28 @@ export async function migrateSchema(
 ): Promise<void> {
   if (dialect === 'sqlite') {
     const [row] = await sql<Array<{ timeout: number }>>`pragma busy_timeout`;
+
     if (!row || Number(row.timeout) === 0) await sql`pragma busy_timeout = 5000`;
   }
+
   const version = await schemaVersion(sql, t);
+
   if (version >= LATEST_VERSION) return;
+
   if (!migrate)
     throw new WebhookSchemaError(
       `webhook store: the schema is at version ${version}, ${LATEST_VERSION} is needed, and migrate is off: ` +
         `apply migrationSql('${dialect}') in a migration`,
     );
+
   const all = migrations(dialect, t);
+
   for (let v = version + 1; v <= LATEST_VERSION; v++) {
     for (const statement of all[v - 1]!) await retrying(() => sql.unsafe(statement));
+
     const m = sql(t.migrations);
     const now = Date.now();
+
     if (dialect === 'mysql')
       await sql`insert ignore into ${m} (version, applied_at) values (${v}, ${now})`;
     else
@@ -53,6 +62,7 @@ async function retrying(fn: () => Promise<unknown>): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
       await fn();
+
       return;
     } catch (error) {
       if (attempt >= 5)
@@ -62,6 +72,7 @@ async function retrying(fn: () => Promise<unknown>): Promise<void> {
             cause: error,
           },
         );
+
       await Bun.sleep(20 * attempt);
     }
   }

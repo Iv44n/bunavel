@@ -101,6 +101,7 @@ export class KafkaServerTransport implements ServerTransport {
     this.stopped = false;
     this.routes = routes;
     const o = this.options;
+
     warnUnsupported(o, (m) => this.logger.warn(m));
     const kafka = await loadKafka();
     const { Consumer, Producer } = kafka;
@@ -154,6 +155,7 @@ export class KafkaServerTransport implements ServerTransport {
       controlPeer: () => control?.peer,
     });
     const control = (this.control = KafkaControlReader.of(o, this.wire, this.logger));
+
     consumer.on('consumer:group:join', (payload: { assignments?: GroupAssignment[] }) =>
       queues.retain(assignedKeys(payload.assignments ?? consumer.assignments ?? [])),
     );
@@ -161,6 +163,7 @@ export class KafkaServerTransport implements ServerTransport {
       this.logger.warn(`KAFKA: commit failed: ${payload.error.message}`),
     );
     const startup = (this.startup = new AbortController());
+
     try {
       await waitForBroker(() => producer.metadata({ topics: [], forceUpdate: true, retries: 0 }), {
         signal: startup.signal,
@@ -170,6 +173,7 @@ export class KafkaServerTransport implements ServerTransport {
         warn: (m) => this.logger.warn(m),
       });
       await control?.open(kafka, o, clientId, groupId, dispatcher);
+
       if (routes.length > 0) await abortable(this.openStream(), startup.signal);
     } catch (error) {
       await this.close();
@@ -182,24 +186,30 @@ export class KafkaServerTransport implements ServerTransport {
   /** Opens the consumer stream, tracked so close() can wait for it. */
   private openStream(): Promise<void> {
     const opening = this.consume();
+
     this.opening = opening;
     void opening
       .catch(() => {})
       .finally(() => {
         if (this.opening === opening) this.opening = undefined;
       });
+
     return opening;
   }
 
   private async consume(): Promise<void> {
     const stream = await this.consumer!.consume(serverStreamOptions(this.options, this.routes));
+
     // Listened to at once: a stream that fails while closing must not throw uncaught.
     stream.on('error', (error) => {
       if (this.stopped || this.stream !== stream) return;
+
       this.logger.error('KAFKA: the consumer stream failed; consuming again', error);
       this.restream();
     });
+
     if (this.stopped) return void (await stream.close().catch(() => {}));
+
     this.stream = stream;
     this.starts = trackStarts(stream);
     this.reopening = false;
@@ -215,17 +225,22 @@ export class KafkaServerTransport implements ServerTransport {
    */
   private restream(): void {
     if (this.reopening || this.stopped) return;
+
     this.reopening = true;
     const old = this.stream;
     const started = this.starts;
+
     this.stream = undefined;
     const failed = !old || old.destroyed;
     const abort = (this.reopenAbort = new AbortController());
     const reopening = (async () => {
       try {
         if (old) await abortable(old.close(), abort.signal).catch(() => {});
+
         if (this.stopped || !this.consumer) return;
+
         const at = restartAt(this.queues!, this.window);
+
         await abortable(pinPositions(this.consumer, at, old ? started : undefined), abort.signal);
       } catch (error) {
         if (!this.stopped)
@@ -234,19 +249,25 @@ export class KafkaServerTransport implements ServerTransport {
           );
       }
     })();
+
     this.opening = reopening;
     void reopening.then(() => {
       if (this.opening === reopening) this.opening = undefined;
+
       if (this.stopped) return;
+
       this.reopenTimer = setTimeout(() => this.reopen(), failed ? RESTREAM_DELAY : 0);
     });
   }
 
   private reopen(): void {
     this.reopenTimer = undefined;
+
     if (this.stopped) return;
+
     this.openStream().catch((error: unknown) => {
       if (this.stopped) return;
+
       this.logger.error('KAFKA: could not consume again; retrying', error);
       this.reopenTimer = setTimeout(() => this.reopen(), RESTREAM_DELAY);
     });
@@ -256,8 +277,11 @@ export class KafkaServerTransport implements ServerTransport {
   private commit(delivery: Delivery): Promise<void> {
     // Lost partition, or closed (after drainTimeout): left uncommitted, so delivered again.
     if (!delivery.owned() || !this.consumer) return Promise.resolve();
+
     const done = this.commitQueue.commit(delivery).finally(() => this.commits.delete(done));
+
     this.commits.add(done);
+
     return done;
   }
 
@@ -283,6 +307,7 @@ export class KafkaServerTransport implements ServerTransport {
     await flushCommits(this.commits);
     await this.control?.close();
     const { stream, consumer, producer } = this;
+
     this.stream = undefined;
     this.consumer = undefined;
     this.producer = undefined;

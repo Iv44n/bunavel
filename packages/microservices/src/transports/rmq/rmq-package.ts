@@ -97,11 +97,13 @@ export function loadRmq(): Promise<RmqPackage> {
         { cause: error },
       );
     }
+
     try {
       // @ts-ignore optional peer, may not be installed
       const pkg = (await import('amqp-connection-manager')) as Partial<RmqPackage> & {
         default?: RmqPackage;
       };
+
       return typeof pkg.connect === 'function' ? (pkg as RmqPackage) : pkg.default!;
     } catch (error) {
       throw new Error(

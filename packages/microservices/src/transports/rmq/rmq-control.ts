@@ -34,6 +34,7 @@ export class RmqControlQueue {
   /** The peer to dispatch requests with (of a native client or not), once the queue exists. */
   current(native = false): { readonly controlAddress: string } | undefined {
     if (!this.peer.controlAddress) return undefined;
+
     return native ? this.native : this.peer;
   }
 
@@ -47,15 +48,20 @@ export class RmqControlQueue {
           autoDelete: true,
           durable: false,
         });
+
         await ch.consume(
           queue,
           (message) => {
             if (!message) return;
+
             const reading = rmqReading(this.wire, message.properties);
+
             if (reading.kind === 'refused') return;
+
             try {
               const control = decodeBytes(reading.codec, message.content);
               const read = readEnvelope(this.wire, reading, control);
+
               this.dispatcher.dispatch(
                 control,
                 () => ({}),
@@ -71,6 +77,7 @@ export class RmqControlQueue {
         this.peer.controlAddress = queue;
       },
     }));
+
     channel.on('error', (error) =>
       this.logger.debug?.(
         `RMQ: no control queue, streamed replies are not paced: ${(error as Error).message}`,
@@ -81,6 +88,7 @@ export class RmqControlQueue {
   async close(): Promise<void> {
     this.peer.controlAddress = '';
     const channel = this.channel;
+
     this.channel = undefined;
     await channel?.close().catch(() => {});
   }
@@ -94,11 +102,13 @@ export function sendControl(
   wire: ResolvedWire,
 ): void {
   if (!channel || !address) return;
+
   try {
     const content = toBuffer(
       wire.codec.encode(marksEnvelope(wire) ? markEnvelope(packet) : packet),
     );
     const options = markRmq({}, markOf(wire));
+
     Promise.resolve(channel.sendToQueue(address, content, options)).catch(() => {});
   } catch {}
 }

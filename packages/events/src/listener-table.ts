@@ -32,6 +32,7 @@ export class ListenerTable {
     const reg: Registration = { fn: listener, once, consumed: false, entries: [] };
     const label = options.name ?? (listener.name || 'anonymous');
     const fn = listener as Fn;
+
     for (const name of names) {
       const order = options.prependListener ? --this.head : ++this.tail;
       const segments = this.patternOf(name);
@@ -45,38 +46,50 @@ export class ListenerTable {
         segments,
         reg,
       };
+
       reg.entries.push(entry);
+
       if (segments) this.patterns = insert(this.patterns, entry);
       else this.exact.set(name, insert(this.exact.get(name) ?? NONE, entry));
     }
+
     this.cache.clear();
+
     return reg;
   }
 
   /** Entries registered under exactly this name or pattern. */
   registered(event: Key): Entry[] {
     const exact = this.exact.get(event) ?? NONE;
+
     return [...exact, ...this.patterns.filter((e) => e.event === event)];
   }
 
   remove(entries: readonly Entry[]): void {
     let changed = false;
+
     for (const e of entries) {
       if (e.segments) {
         const next = this.patterns.filter((x) => x !== e);
+
         if (next.length !== this.patterns.length) {
           this.patterns = next.length ? next : NONE;
           changed = true;
         }
       } else {
         const list = this.exact.get(e.event);
+
         if (!list?.includes(e)) continue;
+
         const next = list.filter((x) => x !== e);
+
         if (next.length) this.exact.set(e.event, next);
         else this.exact.delete(e.event);
+
         changed = true;
       }
     }
+
     if (changed) this.cache.clear();
   }
 
@@ -89,7 +102,9 @@ export class ListenerTable {
   /** Names and patterns that have listeners. */
   names(): Array<string | symbol> {
     const names = new Set<Key>(this.exact.keys());
+
     for (const e of this.patterns) names.add(e.event);
+
     return [...names];
   }
 
@@ -99,9 +114,12 @@ export class ListenerTable {
    */
   claim(e: Entry): boolean {
     if (!e.reg.once) return true;
+
     if (e.reg.consumed) return false;
+
     e.reg.consumed = true;
     this.remove(e.reg.entries);
+
     return true;
   }
 
@@ -109,20 +127,28 @@ export class ListenerTable {
     if (this.patterns.length === 0 || typeof event === 'symbol') {
       return this.exact.get(event) ?? NONE;
     }
+
     const hit = this.cache.get(event);
+
     if (hit) return hit;
+
     const names = event.split(this.delimiter);
     const wild = this.patterns.filter((e) => matches(e.segments!, names, 0, 0));
     const exact = this.exact.get(event) ?? NONE;
     const list = wild.length === 0 ? exact : [...exact, ...wild].sort((a, b) => a.order - b.order);
+
     if (this.cache.size >= MAX_CACHED) this.cache.clear();
+
     this.cache.set(event, list);
+
     return list;
   }
 
   private patternOf(name: Key): readonly string[] | undefined {
     if (!this.wildcard || typeof name !== 'string') return undefined;
+
     const segments = name.split(this.delimiter);
+
     return segments.some((s) => s === '*' || s === '**') ? segments : undefined;
   }
 }

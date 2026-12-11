@@ -18,16 +18,22 @@ async function silenced<T>(fn: () => Promise<T>): Promise<T> {
   const writes = [stdout.write, stderr.write] as const;
   const swallow = ((...args: unknown[]) => {
     const callback = args.findLast((a) => typeof a === 'function') as (() => void) | undefined;
+
     callback?.();
+
     return true;
   }) as typeof stdout.write;
+
   for (const m of CONSOLE_METHODS) console[m] = () => {};
+
   stdout.write = swallow;
   stderr.write = swallow;
+
   try {
     return await fn();
   } finally {
     for (const [m, original] of saved) console[m] = original;
+
     [stdout.write, stderr.write] = writes;
     restoreSink();
   }
@@ -45,12 +51,15 @@ export const completeCommand: Command = {
   options: {},
   async run({ positionals, cwd }) {
     let output: string;
+
     try {
       output = formatCompletion(await silenced(() => complete(positionals, cwd)));
     } catch {
       output = formatCompletion({ candidates: [], directive: Directive.Error });
     }
+
     log.info(output);
+
     return 0;
   },
 };

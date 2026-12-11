@@ -25,22 +25,30 @@ export class RedisClock {
 
   async sync(): Promise<void> {
     const client = this.client();
+
     if (!client) return;
+
     const before = Date.now();
     let redis: number;
+
     try {
       const [seconds, micros] = (await client.send('TIME', [])) as [string, string];
+
       redis = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+
       if (!Number.isFinite(redis)) throw new Error(`REDIS: an unreadable TIME reply`);
     } catch (error) {
       // Refused (an ACL), or failing after a reading it can keep using: tried again once per
       // RESYNC_INTERVAL, not on every request. Else (never read yet) again in a second.
       const denied = /NOPERM|permission/i.test(String((error as Error)?.message));
       const wait = denied || this.read ? RESYNC_INTERVAL : FIRST_RETRY;
+
       this.syncedAt = Date.now() - RESYNC_INTERVAL + wait;
       throw error;
     }
+
     const after = Date.now();
+
     // Taken halfway through the round trip.
     this.offset = redis - (before + after) / 2;
     this.read = true;
@@ -53,6 +61,7 @@ export class RedisClock {
       this.syncing = this.sync()
         .catch(() => {})
         .finally(() => (this.syncing = undefined));
+
     return Date.now() + this.offset;
   }
 }
@@ -67,8 +76,10 @@ export const entryTime = (id: string): number => Number(id.slice(0, id.indexOf('
 export function isExpired(fields: Record<string, string>, id: string, clock: RedisClock): boolean {
   if (fields.t !== undefined) {
     const timeout = Number(fields.t);
+
     return timeout > 0 && clock.now() - entryTime(id) > timeout;
   }
+
   return fields.x !== undefined && Number(fields.x) < Date.now();
 }
 
@@ -83,7 +94,9 @@ export class ExpiredWarnings {
     this.skipped++;
     this.logger.debug?.(`REDIS: request ${id} on "${route}" expired before it ran`);
     const now = Date.now();
+
     if (now - this.lastWarned < EXPIRED_WARN_INTERVAL) return;
+
     this.logger.warn(
       `REDIS: ${this.skipped} request(s) expired before they ran, so they were acked unrun (their clients stopped waiting); the last on "${route}". Servers are behind their clients' timeouts`,
     );

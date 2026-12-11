@@ -22,6 +22,7 @@ class Payments {
   readonly charges: string[] = [];
   charge(orderId: string, total: number) {
     this.charges.push(orderId);
+
     return { chargeId: `ch_${orderId}`, total };
   }
 }
@@ -36,26 +37,33 @@ class Orders {
     const charge = await step.run('charge', () =>
       this.payments.charge(event.data.orderId, event.data.total),
     );
+
     await step.sleep('cool-off', '1d');
     const approval = await step.waitForEvent('approval', {
       event: orderApproved,
       timeout: '2d',
       match: 'data.orderId',
     });
+
     if (!approval) return { status: 'expired', chargeId: charge.chargeId };
+
     const shipment = await step.invoke('ship', { function: shipping, data: { id: 1 } });
+
     await step.sendEvent('notify', {
       name: 'tt/order.done',
       data: { orderId: event.data.orderId },
     });
+
     return { status: 'shipped', chargeId: charge.chargeId, by: approval.data.by, shipment };
   }
 
   @InngestFunction({ id: 'flaky', triggers: [orderPlaced] })
   async flaky({ event, step, attempt }: InngestContext<[typeof orderPlaced]>) {
     if (event.data.total < 0) throw new NonRetriableError('negative total');
+
     return step.run('maybe', () => {
       if (attempt < 2) throw new Error(`transient failure on attempt ${attempt}`);
+
       return `ok on attempt ${attempt}`;
     });
   }
@@ -75,13 +83,17 @@ class Orders {
 class AppModule {}
 
 const apps: Application[] = [];
+
 async function create(fake?: Payments): Promise<Application> {
   const app = fake
     ? await Test.createTestingModule(AppModule).overrideProvider(Payments).useValue(fake).compile()
     : await Bunavel.create(AppModule);
+
   apps.push(app);
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -100,6 +112,7 @@ describe('testInngestFunction', () => {
       events: [placed],
       steps: { approval: approvedBy('ada'), ship: () => ({ trackingNo: 'T1' }) },
     });
+
     expect(run.error).toBeUndefined();
     expect(run.result).toEqual({
       status: 'shipped',
@@ -134,6 +147,7 @@ describe('testInngestFunction', () => {
         approval: () => null, // a waitForEvent timeout
       },
     });
+
     expect(run.result).toEqual({ status: 'expired', chargeId: 'ch_mocked' });
     expect(app.get(Payments).charges).toEqual([]);
   });
@@ -146,6 +160,7 @@ describe('testInngestFunction', () => {
       events: [placed],
       steps: { approval: () => null, 'cool-off': () => void slept++ },
     });
+
     expect(run.result).toMatchObject({ status: 'expired' });
     expect(slept).toBe(1);
     expect(Date.now() - started).toBeLessThan(2000);
@@ -154,6 +169,7 @@ describe('testInngestFunction', () => {
   test('an unmocked waitForEvent or invoke fails the run, naming the step to mock', async () => {
     const app = await create();
     let run = await testInngestFunction(app, 'process-order', { events: [placed] });
+
     expect(run.result).toBeUndefined();
     expect(run.error).toMatchObject({
       message: expect.stringContaining("step.waitForEvent('approval') would wait for Inngest"),
@@ -171,6 +187,7 @@ describe('testInngestFunction', () => {
   test('errors: a failing step, a mocked step error, NonRetriableError; attempt is settable', async () => {
     const app = await create();
     let run = await testInngestFunction(app, 'flaky', { events: [placed] });
+
     expect(run.error).toMatchObject({ message: 'transient failure on attempt 0' });
 
     // Retries aren't run, but the handler can be run as a later attempt.
@@ -201,12 +218,14 @@ describe('testInngestFunction', () => {
 
   test('a provider overridden in a testing module is what the handler calls', async () => {
     const fake = new Payments();
+
     fake.charge = (orderId) => ({ chargeId: `fake_${orderId}`, total: 0 });
     const app = await create(fake);
     const run = await testInngestFunction(app, 'process-order', {
       events: [placed],
       steps: { approval: () => null },
     });
+
     expect(run.result).toEqual({ status: 'expired', chargeId: 'fake_o_1' });
   });
 
@@ -214,11 +233,13 @@ describe('testInngestFunction', () => {
     const app = await create();
     const t = createInngestTestEngine(app, 'process-order', { events: [placed] });
     const { result } = await t.executeStep('charge');
+
     expect(result).toEqual({ chargeId: 'ch_o_1', total: 25 });
   });
 
   test('an unknown id lists the registered ones', async () => {
     const app = await create();
+
     expect(() => createInngestTestEngine(app, 'nope')).toThrow(
       'No Inngest function "nope" (registered: process-order, flaky)',
     );
@@ -230,6 +251,7 @@ class Loops {
   @InngestFunction({ id: 'loop-run' })
   async loopRun({ step }: InngestContext) {
     const out: unknown[] = [];
+
     for (let i = 0; i < 3; i++) {
       try {
         out.push(await step.run('work', () => i));
@@ -237,14 +259,17 @@ class Loops {
         out.push(`caught ${(error as Error).name}: ${(error as Error).message}`);
       }
     }
+
     return out;
   }
 
   @InngestFunction({ id: 'loop-wait' })
   async loopWait({ step }: InngestContext) {
     const got: unknown[] = [];
+
     for (let i = 0; i < 2; i++)
       got.push(await step.waitForEvent('approval', { event: 'tt/x', timeout: '1h' }));
+
     return got;
   }
 
@@ -256,6 +281,7 @@ class Loops {
       body: { messages: [{ role: 'user', content: 'hi' }] },
     });
     const wrapped = await step.ai.wrap('wrapped', async () => 'local');
+
     return { status: res.status, answer, wrapped };
   }
 }
@@ -271,7 +297,9 @@ describe('repeated step ids, gateway steps, logging', () => {
 
   async function loops() {
     const app = await Bunavel.create(LoopsModule);
+
     apps.push(app);
+
     return app;
   }
 
@@ -283,6 +311,7 @@ describe('repeated step ids, gateway steps, logging', () => {
         },
       },
     });
+
     expect(run.error).toBeUndefined();
     expect(run.result).toEqual([0, 'caught Error: second pass fails', 2]);
     expect(run.calls.map((c) => c.id)).toEqual(['work', 'work:1', 'work:2']);
@@ -297,6 +326,7 @@ describe('repeated step ids, gateway steps, logging', () => {
   test('a looped waitForEvent: the unmocked pass is named by its numbered id', async () => {
     const app = await loops();
     let run = await testInngestFunction(app, 'loop-wait', { steps: { approval: () => null } });
+
     expect(run.error).toMatchObject({
       message: expect.stringContaining(
         "step.waitForEvent('approval:1') would wait for Inngest: mock it with steps: { 'approval:1'",
@@ -311,6 +341,7 @@ describe('repeated step ids, gateway steps, logging', () => {
   test('step.fetch and step.ai.infer fail unmocked, naming the step; ai.* are recorded and mockable', async () => {
     const app = await loops();
     let run = await testInngestFunction(app, 'gateways');
+
     expect(run.error).toMatchObject({
       message: expect.stringContaining(
         "step.fetch('step.fetch: api.example.com') would call Inngest's gateway",
@@ -348,10 +379,13 @@ describe('repeated step ids, gateway steps, logging', () => {
     })
     class Quiet {}
     const app = await Bunavel.create(Quiet);
+
     apps.push(app);
     const errors = spyOn(console, 'error').mockImplementation(() => {});
+
     try {
       const run = await testInngestFunction(app, 'loop-wait');
+
       expect(run.error).toBeDefined();
       expect(errors).not.toHaveBeenCalled();
     } finally {
@@ -360,12 +394,14 @@ describe('repeated step ids, gateway steps, logging', () => {
 
     const logged: unknown[] = [];
     const logger = { ...silent, error: (...args: unknown[]) => void logged.push(args[1]) };
+
     @Module({
       imports: [InngestModule.forRoot({ id: 'tt-logged', isDev: true, logger })],
       providers: [Loops],
     })
     class Logged {}
     const app2 = await Bunavel.create(Logged);
+
     apps.push(app2);
     await testInngestFunction(app2, 'loop-wait');
     expect(logged).toContain('Inngest step error');

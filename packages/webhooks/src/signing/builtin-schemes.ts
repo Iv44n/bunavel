@@ -27,23 +27,33 @@ export class StandardWebhookScheme extends WebhookSignatureScheme {
     const id = headers.get('webhook-id');
     const ts = headers.get('webhook-timestamp');
     const sig = headers.get('webhook-signature');
+
     if (!id || !ts || !sig)
       this.fail('missing-header', 'a webhook-id, -timestamp or -signature header is missing');
+
     if (id.includes('.')) this.fail('invalid-header', 'webhook-id contains "."');
+
     if (!/^\d{1,15}$/.test(ts))
       this.fail('invalid-header', 'webhook-timestamp is not integer seconds');
+
     const timestamp = this.checkTimestamp(Number(ts), context);
     const content = concat(utf8(`${id}.${ts}.`), body);
     const expected = keys.map((key) => toBase64(hmac('sha256', key, content)));
     let match = false;
+
     // Every candidate is compared (no early exit), each in constant time.
     for (const entry of sig.split(' ')) {
       const comma = entry.indexOf(',');
+
       if (comma === -1 || entry.slice(0, comma) !== 'v1') continue;
+
       const given = entry.slice(comma + 1);
+
       for (const e of expected) if (WebhookSignatureScheme.matches(given, e)) match = true;
     }
+
     if (!match) this.fail('invalid-signature', 'no v1 signature matched');
+
     return { id, timestamp };
   }
 }
@@ -61,32 +71,45 @@ export class StripeWebhookScheme extends WebhookSignatureScheme {
   ): SchemeVerification {
     const name = context.header ?? 'stripe-signature';
     const value = headers.get(name);
+
     if (!value) this.fail('missing-header', `the ${name} header is missing`);
+
     let t: string | undefined;
     const sigs: string[] = [];
+
     for (const part of value.split(',')) {
       const eq = part.indexOf('=');
+
       if (eq === -1) continue;
+
       const k = part.slice(0, eq).trim();
       const v = part.slice(eq + 1).trim();
+
       if (k === 't') t = v;
       else if (k === 'v1') sigs.push(v);
     }
+
     if (t === undefined || !/^\d{1,15}$/.test(t)) this.fail('invalid-header', `${name} has no t=`);
+
     if (sigs.length === 0) this.fail('invalid-header', `${name} has no v1=`);
+
     const timestamp = this.checkTimestamp(Number(t), context);
     const content = concat(utf8(`${t}.`), body);
     const expected = keys.map((key) => hex(hmac('sha256', key, content)));
     let match = false;
+
     for (const given of sigs)
       for (const e of expected)
         if (WebhookSignatureScheme.matches(given.toLowerCase(), e)) match = true;
+
     if (!match) this.fail('invalid-signature', `no ${name} v1 signature matched`);
+
     return { timestamp };
   }
 
   override idFromPayload(payload: unknown): string | undefined {
     const id = (payload as { id?: unknown } | null)?.id;
+
     return typeof id === 'string' ? id : undefined;
   }
 }
@@ -104,14 +127,20 @@ export class GithubWebhookScheme extends WebhookSignatureScheme {
   ): SchemeVerification {
     const name = context.header ?? 'x-hub-signature-256';
     const value = request.headers.get(name);
+
     if (!value) this.fail('missing-header', `the ${name} header is missing`);
+
     if (!value.startsWith('sha256=')) this.fail('invalid-header', `${name} is not sha256=<hex>`);
+
     const given = value.slice('sha256='.length).toLowerCase();
     let match = false;
+
     for (const key of keys)
       if (WebhookSignatureScheme.matches(given, hex(hmac('sha256', key, request.body))))
         match = true;
+
     if (!match) this.fail('invalid-signature', `${name} did not match`);
+
     return {};
   }
 

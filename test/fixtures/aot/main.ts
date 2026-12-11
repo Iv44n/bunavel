@@ -61,5 +61,6 @@ class AppModule {}
 
 const app = await Bunavel.create(AppModule);
 const server = await app.listen({ port: Number(process.env.PORT ?? 0) });
+
 app.enableShutdownHooks();
 console.log(`LISTENING ${server.url.href}`);

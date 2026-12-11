@@ -17,13 +17,16 @@ export const infoCommand: Command = {
   options: {},
   async run({ cwd }) {
     let config: string | undefined;
+
     try {
       config = await findConfigFile(cwd);
     } catch (error) {
       log.warn((error as Error).message);
     }
+
     const root = config ? dirname(config) : cwd;
     const row = (label: string, value: string) => log.info(`  ${label.padEnd(22)}${value}`);
+
     log.info(c.bold('System'));
     row('OS', `${platform()} ${release()} (${arch()})`);
     row('Bun', `${Bun.version} (${Bun.revision.slice(0, 8)})`);
@@ -32,8 +35,11 @@ export const infoCommand: Command = {
     row('config', config ?? c.dim('none (defaults)'));
     log.info(c.bold('\nbunavel packages'));
     const packages = bunavelPackages(root);
+
     if (packages.length === 0) row(c.dim('none installed'), c.dim(`in ${root}`));
+
     for (const pkg of packages) row(pkg.name, pkg.version);
+
     return 0;
   },
 };

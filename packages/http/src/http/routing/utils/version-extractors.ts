@@ -20,22 +20,30 @@ export function versionExtractor(options: VersioningOptions): VersionExtractor |
   switch (options.type) {
     case 'uri':
       return undefined;
+
     case 'header': {
       const name = options.header.toLowerCase();
+
       return (req) => {
         const value = req.headers.get(name);
+
         return value === null || value === '' ? undefined : value.trim();
       };
     }
+
     case 'media-type': {
       const key = (options.key ?? DEFAULT_MEDIA_TYPE_KEY).toLowerCase();
+
       return (req) => {
         const accept = req.headers.get('accept');
+
         return accept === null ? undefined : mediaTypeVersion(accept, key);
       };
     }
+
     case 'custom': {
       const extract = options.extractor;
+
       return (req) => {
         try {
           return toVersions(extract(req));
@@ -53,16 +61,23 @@ export function versionExtractor(options: VersioningOptions): VersionExtractor |
  */
 function toVersions(out: unknown): string | readonly string[] | undefined {
   if (typeof out === 'string') return out === '' ? undefined : out;
+
   if (out === undefined || out === null) return undefined;
+
   if (typeof out === 'number') return String(out);
+
   if (Array.isArray(out)) {
     if (out.length === 0) return undefined;
+
     return out.map((v: unknown) => {
       if (typeof v === 'string') return v;
+
       if (typeof v === 'number') return String(v);
+
       throw new TypeError(`the version extractor returned a list holding ${describe(v)}`);
     });
   }
+
   throw new TypeError(
     `the version extractor returned ${describe(out)}; return a version, a list of versions or undefined`,
   );
@@ -81,15 +96,22 @@ const describe = (v: unknown) =>
  */
 export function mediaTypeVersion(accept: string, key: string): string | undefined {
   const lower = accept.toLowerCase();
+
   for (let at = lower.indexOf(key); at !== -1; at = lower.indexOf(key, at + 1)) {
     let before = at - 1;
+
     while (before >= 0 && (lower[before] === ' ' || lower[before] === '\t')) before--;
+
     if (before < 0 || lower[before] !== ';') continue;
+
     const start = at + key.length;
     let end = start;
+
     while (end < accept.length && !';, \t'.includes(accept[end]!)) end++;
+
     if (end > start) return accept.slice(start, end).replace(/^"(.*)"$/, '$1');
   }
+
   return undefined;
 }
 
@@ -98,6 +120,7 @@ export function checkVersioningOptions(options: VersioningOptions): void {
   // Read loosely: the options may come from untyped config.
   const o = (options ?? {}) as unknown as Record<string, unknown>;
   const type = o.type;
+
   if (type === 'header') {
     if (typeof o.header !== 'string' || !/^[!#$%&'*+.^_`|~\w-]+$/.test(o.header))
       throw new Error(
@@ -119,6 +142,7 @@ export function checkVersioningOptions(options: VersioningOptions): void {
       `enableVersioning(): type must be 'uri', 'header', 'media-type' or 'custom' (got ${String(type)})`,
     );
   }
+
   if (o.defaultVersion !== undefined)
     checkVersionValue(o.defaultVersion as never, 'enableVersioning({ defaultVersion })');
 }

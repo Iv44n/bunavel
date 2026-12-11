@@ -15,14 +15,18 @@ export function toJsonSchema(
   libraryOptions: Record<string, unknown> | undefined,
 ): JsonSchema {
   if (!isStandard(schema)) return schema;
+
   const custom = converter?.(schema, { io });
+
   if (custom !== undefined) return custom;
+
   if (!hasJsonSchema(schema)) {
     throw new SchemaConversionError(
       `a '${schema['~standard'].vendor}' schema has no Standard JSON Schema support ` +
         '(~standard.jsonSchema); pass a schemaConverter for it',
     );
   }
+
   try {
     return schema['~standard'].jsonSchema[io]({ target: 'draft-2020-12', libraryOptions });
   } catch (error) {

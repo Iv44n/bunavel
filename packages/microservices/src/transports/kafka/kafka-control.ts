@@ -26,6 +26,7 @@ export function controlTopicOf(
   wire: ResolvedWire,
 ): string | undefined {
   if (wire.wire !== 'native' || options.controlTopic === false) return undefined;
+
   return options.controlTopic ?? KAFKA_DEFAULT_CONTROL_TOPIC;
 }
 
@@ -40,6 +41,7 @@ export function controlRecord(
   codec: Codec,
 ): ProducedMessage {
   const encoded = codec.encode(packet);
+
   return {
     topic,
     // platformatic's producer writes Buffers only (keys and header names too).
@@ -89,6 +91,7 @@ export class KafkaControlReader {
     logger: ServerLogger,
   ): KafkaControlReader | undefined {
     const topic = controlTopicOf(options, wire);
+
     return topic ? new KafkaControlReader(topic, wire, logger) : undefined;
   }
 
@@ -101,18 +104,24 @@ export class KafkaControlReader {
   ): Promise<void> {
     const group = `${groupId}-${this.serverId}`;
     const id = `${clientId}-control`;
+
     this.cleanup = async () => {
       const admin = new kafka.Admin(baseOptions(options, id, false));
+
       await admin.deleteGroups({ groups: [group] }).catch(() => {});
       await admin.close().catch(() => {});
     };
+
     try {
       const consumer = (this.consumer = new kafka.Consumer(
         consumerOptions(options, id, group, false),
       ));
+
       await consumer.metadata({ topics: [this.topic], autocreateTopics: true });
       const { ready } = await this.consume(consumer, dispatcher);
+
       this.address.controlAddress = this.serverId;
+
       if (!(await ready))
         this.logger.debug?.(
           `KAFKA: the control topic's reader isn't placed after ${CONTROL_READY_TIMEOUT}ms; streams started now may go on unpaced`,
@@ -139,36 +148,46 @@ export class KafkaControlReader {
       autocommit: false,
       mode: 'latest',
     });
+
     // Closed meanwhile (a reopen racing close()).
     if (this.consumer !== consumer) {
       await stream.close().catch(() => {});
+
       return { ready: Promise.resolve(false) };
     }
+
     this.stream = stream;
     const ready = new Promise<boolean>((resolve) => {
       stream.on('offsets', () => resolve(true));
       setTimeout(() => resolve(false), CONTROL_READY_TIMEOUT).unref?.();
     });
+
     stream.on('error', (error) => {
       this.logger.debug?.(`KAFKA: the control topic's stream failed: ${error.message}`);
+
       if (this.stream === stream) this.reopen(consumer, dispatcher);
     });
     stream.on('data', (message) => this.receive(message, dispatcher));
+
     return { ready };
   }
 
   private reopen(consumer: PlatformaticConsumer, dispatcher: MessageDispatcher): void {
     const old = this.stream;
+
     this.stream = undefined;
     void old?.close().catch(() => {});
     clearTimeout(this.reopenTimer);
     this.reopenTimer = setTimeout(() => {
       this.reopenTimer = undefined;
+
       if (this.consumer !== consumer) return;
+
       this.consume(consumer, dispatcher).catch((error: unknown) => {
         this.logger.debug?.(
           `KAFKA: could not read the control topic again; retrying: ${(error as Error)?.message}`,
         );
+
         if (this.consumer === consumer) this.reopen(consumer, dispatcher);
       });
     }, CONTROL_REOPEN_DELAY);
@@ -177,10 +196,14 @@ export class KafkaControlReader {
 
   private receive(message: PlatformaticMessage, dispatcher: MessageDispatcher): void {
     if (message.key?.toString() !== this.serverId) return;
+
     const reading = kafkaReading(this.wire, rawHeaders(message));
+
     if (reading.kind === 'refused' || !message.value) return;
+
     try {
       const control = decodeBytes(reading.codec, message.value);
+
       dispatcher.dispatch(
         control,
         () => ({}),
@@ -198,6 +221,7 @@ export class KafkaControlReader {
     clearTimeout(this.reopenTimer);
     this.reopenTimer = undefined;
     const { stream, consumer, cleanup } = this;
+
     this.stream = undefined;
     this.consumer = undefined;
     this.cleanup = undefined;

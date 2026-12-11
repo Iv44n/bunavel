@@ -20,18 +20,24 @@ async function startRedis(port: number) {
     [redisServer!, '--port', `${port}`, '--bind', '127.0.0.1', '--save', '', '--appendonly', 'no'],
     { stdout: 'ignore', stderr: 'ignore' },
   );
+
   track({ close: async () => void child.kill('SIGKILL') });
   const url = `redis://127.0.0.1:${port}`;
+
   for (let i = 0; i < 200; i++) {
     const probe = new RedisClient(url, { autoReconnect: false, connectionTimeout: 200 });
     const up = await probe.ping().then(
       () => true,
       () => false,
     );
+
     probe.close();
+
     if (up) return child;
+
     await Bun.sleep(25);
   }
+
   throw new Error('redis-server did not start');
 }
 
@@ -53,6 +59,7 @@ class Ticker {
   @MessagePattern(p('echo'))
   echo(data: unknown) {
     life.echoes.set(data, (life.echoes.get(data) ?? 0) + 1);
+
     return data;
   }
 }
@@ -70,6 +77,7 @@ describe.skipIf(!redisServer)('Redis restarted under a stream', () => {
       // The endless generator only stops when close() gives up on it.
       drainTimeout: 50,
     });
+
     app.logger = captureLogs().logger;
     track(app);
     await app.listen();
@@ -85,6 +93,7 @@ describe.skipIf(!redisServer)('Redis restarted under a stream', () => {
         return error;
       }
     })();
+
     await waitFor(() => seen.length >= 3);
     redis.kill('SIGKILL');
     await redis.exited;
@@ -92,6 +101,7 @@ describe.skipIf(!redisServer)('Redis restarted under a stream', () => {
     redis = await startRedis(port);
 
     const error = await consumed;
+
     expect(error).toBeInstanceOf(RpcConnectionError);
     expect((error as Error).message).toBe(
       'The Redis connection was lost; the reply may have been missed',
@@ -114,22 +124,27 @@ describe.skipIf(!redisServer)('Redis restarted under a stream', () => {
       transport: Transport.REDIS,
       options: { url },
     });
+
     app.logger = captureLogs().logger;
     track(app);
     await app.listen();
     const client = track(
       createClient({ transport: Transport.REDIS, options: { url }, timeout: 4000 }),
     );
+
     life.echoes.clear();
     expect(await client.send(p('echo'), 'warm')).toBe('warm');
+
     for (let round = 0; round < 12; round++) {
       redis.kill('SIGKILL');
       await redis.exited;
       await waitFor(() => !client.connected);
       const during = client.send(p('echo'), round).toPromise();
+
       redis = await startRedis(port);
       expect(await during).toBe(round);
     }
+
     // Each request ran once, however many times it was published.
     await Bun.sleep(100);
     expect([...life.echoes.values()].every((n) => n === 1)).toBe(true);

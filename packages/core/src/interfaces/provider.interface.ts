@@ -18,8 +18,4 @@ export type FactoryProvider<T = unknown> = {
 export type ExistingProvider<T = unknown> = { provide: Token<T>; useExisting: Token<T> };
 
 export type Provider<T = unknown> =
-  | Class<T>
-  | ClassProvider<T>
-  | ValueProvider<T>
-  | FactoryProvider<T>
-  | ExistingProvider<T>;
+  Class<T> | ClassProvider<T> | ValueProvider<T> | FactoryProvider<T> | ExistingProvider<T>;

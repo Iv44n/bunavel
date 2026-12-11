@@ -24,18 +24,25 @@ export function toGlobalPrefix(
   options: GlobalPrefixOptions = {},
 ): GlobalPrefix | undefined {
   if (typeof prefix !== 'string') throw new Error('setGlobalPrefix(): the prefix must be a string');
+
   const segs = segments(prefix);
+
   if (segs.some((s) => !isPathText(s))) {
     throw new Error(
       `setGlobalPrefix('${prefix}'): use a literal path of URL-safe text such as 'api' or 'api/v1' (letters, digits, '.', '_', '-', '~'; no params, wildcards, spaces, '?', '#', '%', '//', '.' or '..')`,
     );
   }
+
   const exclude = options.exclude ?? [];
+
   for (const e of exclude) {
     const path = typeof e === 'string' ? e : e?.path;
+
     if (typeof path !== 'string')
       throw new Error('setGlobalPrefix(): exclude takes path patterns or { path, method }');
+
     const parts = segments(path);
+
     if (
       parts.some(
         (s, i) => (s.includes('*') && !isWildcard(s)) || (isWildcard(s) && i !== parts.length - 1),
@@ -45,6 +52,7 @@ export function toGlobalPrefix(
         `setGlobalPrefix(): exclude '${path}': a wildcard must be the whole final segment ('webhooks/*')`,
       );
   }
+
   return segs.length === 0 ? undefined : { path: `/${segs.join('/')}`, exclude };
 }
 

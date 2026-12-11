@@ -66,13 +66,19 @@ export interface RunOptions {
 /** The slot to wait on: a live run to join, a fresh one, or none (answer STILL_PENDING). */
 function pickSlot(flight: Flight, staleAfter: number): 'join' | 'start' | 'pending' {
   const { slots, settledStart } = flight;
+
   if (slots.some((s) => !s.overdue)) return 'join';
+
   if (slots.length >= MAX_IN_FLIGHT) return 'pending';
+
   // Stuck runs that a later, settled run has outlived say nothing about the dependency now.
   const stuck = slots.filter((s) => s.startedAt > settledStart);
   const newest = stuck.at(-1);
+
   if (!newest) return 'start';
+
   const wait = staleAfter * Math.min(2 ** (stuck.length - 1), MAX_BACKOFF);
+
   return performance.now() - newest.startedAt >= wait ? 'start' : 'pending';
 }
 
@@ -91,15 +97,21 @@ function startRun(
       : Promise.resolve().then(() => check.check({ signal: abort.signal, timeout: ms, resolve })),
   );
   const slot: Slot = { run, startedAt: performance.now(), overdue: false };
+
   flight.slots.push(slot);
+
   // Frees the slot when the run settles, even long after a timeout. Also keeps a late
   // rejection (a cancelled query) from becoming unhandled.
   const clear = () => {
     const at = flight.slots.indexOf(slot);
+
     if (at !== -1) flight.slots.splice(at, 1);
+
     flight.settledStart = Math.max(flight.settledStart, slot.startedAt);
   };
+
   run.then(clear, clear);
+
   return slot;
 }
 
@@ -114,9 +126,13 @@ export async function runCheck(
   const ms = (isIndicator ? check.timeout : undefined) ?? options.timeout;
   const staleAfter = options.staleAfter ?? ms * 5;
   let flight = flights.get(check);
+
   if (!flight) flights.set(check, (flight = { slots: [], settledStart: -Infinity }));
+
   const pick = pickSlot(flight, staleAfter);
+
   if (pick === 'pending') return [{ name, details: { status: 'down', message: STILL_PENDING } }];
+
   let controller: AbortController | undefined;
   const slot =
     pick === 'join'
@@ -126,20 +142,26 @@ export async function runCheck(
   const timedOut = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       const error = new TimeoutError(ms);
+
       slot.overdue = true;
       controller?.abort(error);
       reject(error);
     }, ms);
   });
+
   try {
     const value = await Promise.race([slot.run, timedOut]);
+
     if (isIndicator) {
       const data = isPlainObject(value) ? value : {};
+
       return [{ name, details: { ...data, status: 'up' } }];
     }
+
     return fromFunction(name, value);
   } catch (error) {
     const data = error instanceof HealthCheckError ? error.data : {};
+
     return [{ name, details: { ...data, status: 'down', ...describe(error) } }];
   } finally {
     clearTimeout(timer);
@@ -154,10 +176,13 @@ function fromFunction(name: string, value: unknown): IndicatorOutcome[] {
         details: { status: 'down', message: 'indicator function returned no result' },
       },
     ];
+
   return Object.entries(value).map(([key, details]) => {
     const status = isPlainObject(details) ? details.status : undefined;
+
     if (status === 'up' || status === 'down')
       return { name: key, details: details as HealthIndicatorDetails };
+
     return {
       name: key,
       details: { status: 'down', message: 'indicator returned no "up"/"down" status' },

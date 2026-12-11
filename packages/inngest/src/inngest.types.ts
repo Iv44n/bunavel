@@ -62,6 +62,4 @@ export type InngestSendPayload = [RegisteredEventType] extends [never]
 
 /** One trigger, or several: `eventType()`, `cron()`, `invoke()` or plain trigger objects. */
 export type InngestTriggers =
-  | InngestFunction.Trigger<string>
-  | readonly InngestFunction.Trigger<string>[]
-  | undefined;
+  InngestFunction.Trigger<string> | readonly InngestFunction.Trigger<string>[] | undefined;

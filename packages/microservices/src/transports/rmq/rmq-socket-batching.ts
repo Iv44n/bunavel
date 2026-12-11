@@ -45,6 +45,7 @@ type Batchable = Muxer & { [BATCHED]?: true };
 function muxerOf(model: unknown): Batchable | undefined {
   const muxer = (model as { connection?: { muxer?: Batchable } } | undefined)?.connection?.muxer;
   const out = muxer?.out as Partial<CorkableStream> | undefined;
+
   if (
     typeof muxer?._readIncoming !== 'function' ||
     // An async pass could write after it returns, past the uncork.
@@ -54,6 +55,7 @@ function muxerOf(model: unknown): Batchable | undefined {
     typeof out.uncork !== 'function'
   )
     return undefined;
+
   return muxer;
 }
 
@@ -64,8 +66,11 @@ function muxerOf(model: unknown): Batchable | undefined {
  */
 export function batchConnectionWrites(model: unknown): boolean {
   const muxer = muxerOf(model);
+
   if (!muxer) return false;
+
   if (muxer[BATCHED]) return true;
+
   // The socket the muxer was made with (it never changes).
   const out = muxer.out as CorkableStream;
   let corked = false;
@@ -75,30 +80,38 @@ export function batchConnectionWrites(model: unknown): boolean {
   const standIn: Writes = {
     write(chunk) {
       const room = out.write(chunk);
+
       if (inPass && !corked) {
         corked = true;
         out.cork();
       }
+
       return room;
     },
   };
   const readIncoming = muxer._readIncoming;
+
   muxer._readIncoming = function batchedReadIncoming(this: Batchable) {
     if (out.destroyed || out.writableEnded) return;
+
     this.out = standIn;
     inPass = true;
+
     try {
       readIncoming.call(this);
     } finally {
       inPass = false;
       this.out = out;
+
       if (corked) {
         corked = false;
         out.uncork();
       }
     }
   };
+
   muxer[BATCHED] = true;
+
   return true;
 }
 
@@ -113,11 +126,15 @@ export function isBatched(model: unknown): boolean {
  */
 export function batchManagerWrites(manager: ConnectionManager, unbatched?: () => void): void {
   let told = false;
+
   const apply = (connection: unknown) => {
     if (batchConnectionWrites(connection) || told) return;
+
     told = true;
     unbatched?.();
   };
+
   manager.on('connect', ({ connection }) => apply(connection));
+
   if (manager.connection) apply(manager.connection);
 }

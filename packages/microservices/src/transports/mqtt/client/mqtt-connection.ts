@@ -61,6 +61,7 @@ export class MqttConnection {
   async open(): Promise<void> {
     const { hostname, port, tls, label } = this.target;
     let connecting: Promise<Socket<undefined>>;
+
     try {
       connecting = Bun.connect({
         hostname,
@@ -80,10 +81,13 @@ export class MqttConnection {
             // unverified certificate, or one for another name, as an authorizationError (and
             // a name mismatch with success false, even then).
             const lax = typeof tls === 'object' && tls.rejectUnauthorized === false;
+
             if (lax ? success || authorizationError : success && !authorizationError) return;
+
             // Reported as an error with a code, as a refused connection is.
             const code =
               (authorizationError as { code?: string } | null)?.code ?? 'ERR_TLS_HANDSHAKE';
+
             this.failure ??= Object.assign(
               new Error(`TLS: ${authorizationError?.message ?? 'the handshake failed'} (${label})`),
               { code },
@@ -95,18 +99,22 @@ export class MqttConnection {
     } catch (error) {
       return this.onClose(error as Error);
     }
+
     try {
       const socket = await Promise.race([
         connecting,
         new Promise<never>((_, reject) => (this.abortOpen = reject)),
       ]);
+
       // Closed, or terminate() came between the connect and here (abortOpen had nothing left
       // to abort).
       if (this.closed || this.terminated) {
         this.socket = socket;
         socket.terminate();
+
         return;
       }
+
       this.socket = socket;
       socket.setNoDelay(true);
       this.flush();
@@ -121,6 +129,7 @@ export class MqttConnection {
         e.code && !e.message.includes(e.code)
           ? Object.assign(new Error(`connect ${e.code} ${label}`, { cause: e }), { code: e.code })
           : e;
+
       this.onClose(named);
     } finally {
       this.abortOpen = undefined;
@@ -130,6 +139,7 @@ export class MqttConnection {
   /** Writes what is encoded at the end of this tick. */
   schedule(): void {
     if (this.scheduled || this.blocked) return;
+
     this.scheduled = true;
     queueMicrotask(this.flush);
   }
@@ -147,34 +157,49 @@ export class MqttConnection {
     this.scheduled = false;
     const socket = this.socket;
     const out = this.out;
+
     if (this.endSent) return this.release();
+
     if (socket && !this.closed && this.ending && out.pos === 0) {
       this.endSent = true;
       socket.end();
+
       return this.release();
     }
+
     if (!socket || this.closed || out.pos === 0) return this.release();
+
     const size = out.pos;
     const wrote = socket.write(out.buf, 0, size);
+
     if (wrote < 0) return;
+
     this.accepted += wrote;
     this.lastWrite = Date.now();
     out.consume(wrote);
+
     if (wrote < size) this.blocked = true;
     else if (out.buf.length > KEEP_BUFFER) out.buf = Buffer.allocUnsafe(16 * 1024);
+
     if (this.ending && out.pos === 0) {
       this.endSent = true;
       socket.end();
     }
+
     this.release();
   };
 
   private release(): void {
     const waiters = this.waiters;
+
     if (waiters.length === 0 || waiters[0]!.mark > this.accepted) return;
+
     let i = 0;
+
     while (i < waiters.length && waiters[i]!.mark <= this.accepted) i++;
+
     const ready = waiters.splice(0, i);
+
     for (const w of ready) w.fn();
   }
 
@@ -184,21 +209,30 @@ export class MqttConnection {
    */
   startKeepalive(seconds: number, timeout: number, onTimeout: () => void): void {
     if (seconds <= 0) return;
+
     const every = seconds * 1000;
+
     const tick = () => {
       this.keepaliveTimer = undefined;
+
       if (this.closed) return;
+
       const now = Date.now();
       let next: number;
+
       if (this.pingSentAt > 0) {
         const waited = now - this.pingSentAt;
+
         if (waited >= timeout) return onTimeout();
+
         // Waiting for a PINGRESP past the interval: ping again (at most once an interval, not
         // while the socket still holds the last), or the broker drops us.
         if (!this.blocked && now - this.lastWrite >= every && now - this.lastPing >= every)
           this.ping();
+
         const t = Date.now(); // not pinged (blocked, written lately): next when one could go
         const sincePing = t - this.lastPing;
+
         next = Math.min(
           timeout - waited,
           untilPing(every, sincePing, t - this.lastWrite, this.blocked),
@@ -208,9 +242,11 @@ export class MqttConnection {
         this.pingSentAt = now;
         next = Math.min(timeout, every);
       } else next = every - (now - this.lastWrite);
+
       this.keepaliveTimer = setTimeout(tick, Math.max(next, 10));
       this.keepaliveTimer.unref?.();
     };
+
     this.keepaliveTimer = setTimeout(tick, every);
     this.keepaliveTimer.unref?.();
   }
@@ -233,8 +269,11 @@ export class MqttConnection {
    */
   disconnect(reasonCode = 0, properties?: MqttProperties): void {
     if (this.closed || this.ending) return;
+
     writeDisconnect(this.out, this.v5, reasonCode, properties);
+
     if (!this.socket) return this.terminate(this.reason);
+
     this.ending = true;
     this.endTimer = setTimeout(
       () => this.terminate('the broker took too long to read'),
@@ -247,42 +286,54 @@ export class MqttConnection {
   /** Drops the connection at once, saying why. */
   terminate(reason?: string): void {
     if (reason) this.reason ??= reason;
+
     this.terminated = true;
+
     if (this.socket) this.socket.terminate();
     else this.abortOpen?.(new Error(this.reason ?? 'the connection was dropped'));
   }
 
   private onData(chunk: Buffer): void {
     if (this.closed) return;
+
     const packets: IncomingPacket[] = [];
+
     try {
       this.reader.push(chunk, (first, buf, start, end) =>
         packets.push(decodePacket(first, buf, start, end, this.v5)),
       );
     } catch (error) {
       if (!(error instanceof MqttProtocolError)) throw error;
+
       // The packets read before it still count; then the broker is told why, and dropped.
       this.owner.onPackets(this, packets);
+
       if (this.v5) {
         writeDisconnect(this.out, true, error.reasonCode);
         this.flush();
       }
+
       this.failure ??= protocolFailure(error.message);
+
       return this.terminate(`protocol error: ${error.message}`);
     }
+
     if (packets.length > 0) this.owner.onPackets(this, packets);
   }
 
   private onClose(error?: Error & { code?: string | number }): void {
     if (this.closed) return;
+
     this.closed = true;
     this.socket = undefined;
     clearTimeout(this.keepaliveTimer);
     clearTimeout(this.endTimer);
     const unsent = this.waiters;
+
     this.waiters = [];
     this.owner.onClose(this, this.failure ?? closeReason(error, this.reason));
     const lost = new Error('Connection closed');
+
     for (const w of unsent) w.fn(lost);
   }
 

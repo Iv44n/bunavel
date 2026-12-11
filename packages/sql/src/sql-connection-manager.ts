@@ -21,8 +21,10 @@ export class SqlConnectionManager {
     error?: string;
   }> {
     const start = performance.now();
+
     try {
       await this.sql`select 1`;
+
       return { name: this.name, status: 'up', latencyMs: +(performance.now() - start).toFixed(2) };
     } catch (error) {
       return { name: this.name, status: 'down', error: (error as Error).message };
@@ -35,13 +37,16 @@ export class SqlConnectionManager {
 }
 
 const managerTokens = new Map<string, InjectionToken<SqlConnectionManager>>();
+
 export function managerTokenFor(name: string | undefined): InjectionToken<SqlConnectionManager> {
   const key = name ?? 'default';
   let t = managerTokens.get(key);
+
   if (!t)
     managerTokens.set(
       key,
       (t = new InjectionToken<SqlConnectionManager>(`SqlConnectionManager(${key})`)),
     );
+
   return t;
 }

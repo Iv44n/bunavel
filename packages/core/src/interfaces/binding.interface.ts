@@ -5,5 +5,4 @@ import type { RequestScope } from '../di/request-scope';
  * given request. The HTTP layer compiles the first kind straight into routes.
  */
 export type Binding<T> =
-  | { scoped: false; instance: T }
-  | { scoped: true; get(scope: RequestScope): T };
+  { scoped: false; instance: T } | { scoped: true; get(scope: RequestScope): T };

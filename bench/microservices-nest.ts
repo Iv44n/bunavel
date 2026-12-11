@@ -15,6 +15,7 @@ import { median } from './http/harness';
 import { waitIdle } from './http/idle';
 
 const DIR = `${import.meta.dir}/servers/microservices`;
+
 await $`bun build nest.ts --target=node --packages=external --outdir=dist`.cwd(DIR).quiet();
 
 type Sample = Record<string, { rps: number; p50: number; p99: number }>;
@@ -27,21 +28,26 @@ for (const [runtime, cmd] of Object.entries(runtimes)) {
   const proc = Bun.spawn(cmd, { cwd: DIR, stdout: 'pipe', stderr: 'inherit', env: process.env });
   const out = await new Response(proc.stdout).text();
   const code = await proc.exited;
+
   if (code !== 0 || !out.trim()) {
     console.error(`nest @${runtime}: the bench process failed (exit ${code})`);
     failed.push({ runtime, error: `the bench process exited ${code}` });
     continue;
   }
+
   const result = JSON.parse(out.trim().split('\n').at(-1)!) as {
     payloadBytes: number;
     samples: Record<string, Sample[]>;
     failed: Array<{ transport: string; error: string }>;
   };
+
   for (const f of result.failed) {
     console.error(`nest @${runtime} ${f.transport}: FAILED: ${f.error}`);
     failed.push({ runtime, ...f });
   }
+
   console.log(`nest @${runtime}, payload ${result.payloadBytes} bytes`);
+
   for (const [transport, runs] of Object.entries(result.samples)) {
     for (const c of Object.keys(runs[0] ?? {})) {
       const cell = runs.map((r) => r[c]!);
@@ -51,6 +57,7 @@ for (const [runtime, cmd] of Object.entries(runtimes)) {
       const sd = Math.sqrt(rates.reduce((a, b) => a + (b - mean) ** 2, 0) / rates.length);
       const p50 = median(cell.map((r) => r.p50));
       const p99 = median(cell.map((r) => r.p99));
+
       rows.push({
         runtime,
         transport,
@@ -66,6 +73,7 @@ for (const [runtime, cmd] of Object.entries(runtimes)) {
       );
     }
   }
+
   console.log('');
 }
 
@@ -81,6 +89,7 @@ const file = resultsFile(target, {
   rows: rows.length,
   failed: failed.length,
 });
+
 await Bun.write(
   file,
   JSON.stringify(
@@ -102,6 +111,7 @@ await Bun.write(
     2,
   ),
 );
+
 if (failed.length > 0) {
   console.error(`${failed.length} failure(s); results in ${file}`);
   process.exitCode = 1;

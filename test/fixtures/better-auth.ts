@@ -31,7 +31,9 @@ export async function createAuth() {
     emailAndPassword: { enabled: true },
     plugins: [admin(), organization({ ac, roles, dynamicAccessControl: { enabled: true } })],
   });
+
   await (await getMigrations(auth.options)).runMigrations();
+
   return auth;
 }
 
@@ -50,6 +52,8 @@ export async function createPasswordAuth(database: Database, password?: BetterAu
     logger: { disabled: true },
     emailAndPassword: { enabled: true, password },
   });
+
   await (await getMigrations(auth.options)).runMigrations();
+
   return auth;
 }

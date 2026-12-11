@@ -28,6 +28,7 @@ export async function updateEndpointIf(
   const r = await sql`
     update ${sql(t.endpoints)} set ${sql(patchColumns(patch))}
      where id = ${id} and ${since} ${enabled} ${paused}`;
+
   return changed(r) > 0;
 }
 
@@ -46,5 +47,6 @@ export async function swapSecrets(
     update ${sql(t.endpoints)}
        set secret = ${next.secret}, previous_secret = ${next.previousSecret}
      where id = ${id} and secret = ${expected.secret} and ${prev}`;
+
   return changed(r) > 0;
 }

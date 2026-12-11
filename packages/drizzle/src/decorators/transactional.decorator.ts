@@ -30,21 +30,27 @@ export function Transactional<D = DrizzleDatabase>(
       : (connectionOrOptions ?? {});
   const token = getTransactionHostToken(options.connection);
   const { connection: _connection, ...txOptions } = options;
+
   return function <This, A extends unknown[], R>(
     target: AsyncMethod<This, A, R>,
     ctx: ClassMethodDecoratorContext<This, AsyncMethod<This, A, R>>,
   ): AsyncMethod<This, A, R> {
     if (ctx.static)
       throw new TypeError(`@Transactional() can't be used on static method ${String(ctx.name)}`);
+
     const refs = new WeakMap<object, ModuleRef>();
+
     ctx.addInitializer(function (this: This) {
       // Built by the container: remember the app, and find its host on the first call.
       const ref = currentModuleRef();
+
       if (ref) refs.set(this as object, ref);
     });
     const method = String(ctx.name);
+
     return function (this: This, ...args: A): Promise<R> {
       const host = refs.get(this as object)?.get(token, { optional: true });
+
       if (!host)
         return Promise.reject(
           new Error(
@@ -52,6 +58,7 @@ export function Transactional<D = DrizzleDatabase>(
               ' (is DrizzleModule registered, and was this instance built by DI?)',
           ),
         );
+
       return host.withTransaction(txOptions as never, () => target.apply(this, args));
     };
   };

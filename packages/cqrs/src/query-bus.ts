@@ -28,6 +28,7 @@ export class QueryBus {
     } catch (error) {
       return Promise.reject(error);
     }
+
     return this.registry.dispatch(query, options);
   }
 }

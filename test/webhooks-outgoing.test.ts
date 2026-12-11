@@ -16,18 +16,21 @@ import { bootWebhooks, type Booted } from './fixtures/webhooks-app';
 
 const scope = { tenant: 'acme' };
 const booted: Booted[] = [];
+
 afterEach(async () => {
   while (booted.length) await booted.pop()!.close();
 });
 
 async function boot(options: WebhooksModuleOptions = {}) {
   const b = await bootWebhooks(options);
+
   booted.push(b);
   const endpoints = b.app.get(WebhookEndpoints);
   const webhooks = b.app.get(Webhooks);
   const outbox = b.app.get(Outbox);
   const dispatch = (type: string, data: unknown, tenant = 'acme') =>
     outbox.transaction((tx) => webhooks.dispatch(tx, { type, tenant, data }));
+
   return { ...b, endpoints, webhooks, deliveries: b.app.get(WebhookDeliveries), dispatch };
 }
 
@@ -38,6 +41,7 @@ describe('dispatch', () => {
       url: 'https://hooks.example.com/a',
       eventTypes: ['*'],
     });
+
     await t.app
       .get(Outbox)
       .transaction(async (tx) => {
@@ -49,8 +53,10 @@ describe('dispatch', () => {
     expect(t.fake.sent).toHaveLength(0);
 
     const { id } = await t.dispatch('order.shipped', { n: 2 });
+
     expect(await t.deliver()).toMatchObject({ claimed: 1, delivered: 1 });
     const [sent] = t.fake.sent;
+
     expect(sent!.id).toBe(id);
     expect(sent!.data).toEqual({ n: 2 });
     expect(sent!.type).toBe('order.shipped');
@@ -66,11 +72,13 @@ describe('dispatch', () => {
       url: 'https://a.example.com/',
       eventTypes: ['order.shipped'],
     });
+
     await t.endpoints.create(scope, {
       url: 'https://b.example.com/',
       eventTypes: ['order.cancelled'],
     });
     const c = await t.endpoints.create(scope, { url: 'https://c.example.com/', eventTypes: ['*'] });
+
     await t.endpoints.create(scope, {
       url: 'https://d.example.com/',
       eventTypes: ['*'],
@@ -87,6 +95,7 @@ describe('dispatch', () => {
       'https://c.example.com/',
     ]);
     const list = await t.deliveries.list(scope);
+
     expect(list.map((d) => d.endpointId).sort()).toEqual([a.endpoint.id, c.endpoint.id].sort());
     // A second run of the relay or the worker creates and sends nothing new.
     expect(await t.deliver()).toMatchObject({ claimed: 0 });
@@ -95,6 +104,7 @@ describe('dispatch', () => {
   test('refuses unknown types, bad tenants and non-JSON data before writing', async () => {
     const t = await boot();
     const outbox = t.app.get(Outbox);
+
     for (const message of [
       { type: 'order.lost', tenant: 'acme', data: {} },
       { type: 'order.shipped', tenant: '', data: {} },
@@ -104,6 +114,7 @@ describe('dispatch', () => {
       await expect(
         outbox.transaction((tx) => t.webhooks.dispatch(tx, message)),
       ).rejects.toBeInstanceOf(InvalidWebhookMessageError);
+
     await expect(
       t.webhooks.dispatch(t.sql, { type: 'order.shipped', tenant: 'a', data: 1 }),
     ).rejects.toThrow(/transaction/);
@@ -119,6 +130,7 @@ describe('retries', () => {
       maxDelay: 8 * 3_600_000,
       retryIf: undefined,
     });
+
     expect(span / 3_600_000).toBeGreaterThan(40);
     expect(span / 3_600_000).toBeLessThan(56);
   });
@@ -127,16 +139,21 @@ describe('retries', () => {
     const t = await boot({
       retry: { attempts: 3, backoff: { delay: '10s', factor: 2, maxDelay: '1h' } },
     });
+
     await t.endpoints.create(scope, { url: 'https://hooks.example.com/', eventTypes: ['*'] });
     t.fake.respondWith(500, { status: 503, headers: { 'retry-after': '120' } }, 500);
     let now = Date.now();
     const clock = spyOn(Date, 'now').mockImplementation(() => now);
+
     try {
       const { id } = await t.dispatch('order.shipped', {});
+
       expect(await t.deliver()).toMatchObject({ retried: 1 });
       const first = t.events.at(-1)!;
+
       expect(first).toMatchObject({ type: 'retry-scheduled', attempt: 1, statusCode: 500 });
       const delay1 = (first as { delayMs: number }).delayMs;
+
       expect(delay1).toBeGreaterThanOrEqual(8000);
       expect(delay1).toBeLessThanOrEqual(10_000);
 
@@ -146,6 +163,7 @@ describe('retries', () => {
       now += 1;
       expect(await t.deliver()).toMatchObject({ retried: 1 });
       const second = t.events.at(-1) as { delayMs: number; statusCode: number };
+
       expect(second.statusCode).toBe(503);
       expect(second.delayMs).toBe(120_000); // Retry-After beats the 16-20s backoff
 
@@ -160,6 +178,7 @@ describe('retries', () => {
 
       const [delivery] = await t.deliveries.list(scope);
       const detail = await t.deliveries.get(scope, delivery!.id);
+
       expect(detail.status).toBe('failed');
       expect(detail.attemptLog.map((a) => a.statusCode)).toEqual([500, 503, 500]);
       expect(detail.attemptLog.every((a) => a.durationMs >= 0 && !a.ok)).toBe(true);
@@ -171,6 +190,7 @@ describe('retries', () => {
       expect(t.fake.sent.at(-1)!.id).toBe(id);
       expect(t.fake.sent.at(-1)!.body).toBe(t.fake.sent[0]!.body);
       const after = await t.deliveries.get(scope, delivery!.id);
+
       expect(after).toMatchObject({ status: 'succeeded', attempts: 1 });
       expect(after.attemptLog.map((a) => a.n)).toEqual([1, 2, 3, 4]);
     } finally {
@@ -180,6 +200,7 @@ describe('retries', () => {
 
   test('a 503 pauses the endpoint: its other deliveries wait too', async () => {
     const t = await boot();
+
     await t.endpoints.create(scope, { url: 'https://hooks.example.com/', eventTypes: ['*'] });
     t.fake.respondWith({ status: 503, headers: { 'retry-after': '60' } });
     await t.dispatch('order.shipped', { n: 1 });
@@ -198,6 +219,7 @@ describe('retries', () => {
       url: 'https://hooks.example.com/',
       eventTypes: ['*'],
     });
+
     t.fake.respondWith(422, 410);
     await t.dispatch('order.shipped', {});
     await t.deliver();
@@ -210,6 +232,7 @@ describe('retries', () => {
     await t.dispatch('order.cancelled', {});
     await t.app.get((await import('bunavel/outbox')).OutboxRelay).runOnce();
     const { WebhookWorker } = await import('bunavel/webhooks');
+
     // batch of two: the first gets 410, the endpoint is disabled and the other fails with it
     await t.app.get(WebhookWorker).runOnce();
     expect((await t.endpoints.get(scope, endpoint.id)).disabledReason).toBe('gone');
@@ -230,6 +253,7 @@ describe('retries', () => {
     });
     let now = Date.now();
     const clock = spyOn(Date, 'now').mockImplementation(() => now);
+
     try {
       t.fake.respondWith(500, 500, 204, 500);
       await t.dispatch('order.shipped', {});
@@ -244,15 +268,19 @@ describe('retries', () => {
       t.fake.respondWith(() => 500);
       await t.dispatch('order.shipped', {});
       await t.deliver();
+
       for (let i = 0; i < 6; i++) {
         now += 12 * 60_000;
         await t.deliver();
       }
+
       const ep = await t.endpoints.get(scope, endpoint.id);
+
       expect(ep).toMatchObject({ enabled: false, disabledReason: 'failing' });
       expect(t.events.filter((e) => e.type === 'endpoint-disabled')).toHaveLength(1);
       // Disabled: new messages fan out to it no more.
       const sent = t.fake.sent.length;
+
       await t.dispatch('order.shipped', {});
       now += 60 * 60_000;
       await t.deliver();
@@ -278,6 +306,7 @@ describe('endpoints', () => {
       description: 'main',
       metadata: { team: 'ops' },
     });
+
     expect(secret).toMatch(/^whsec_/);
     expect(JSON.stringify(endpoint)).not.toContain(secret.slice(6));
     expect(await t.endpoints.getSecret(scope, endpoint.id)).toBe(secret);
@@ -291,6 +320,7 @@ describe('endpoints', () => {
       eventTypes: ['*'],
       description: null,
     });
+
     expect(updated).toMatchObject({
       eventTypes: ['*'],
       description: undefined,
@@ -306,6 +336,7 @@ describe('endpoints', () => {
 
   test('refuses bad URLs, unknown types and malformed secrets with InvalidWebhookEndpointError', async () => {
     const t = await boot();
+
     for (const input of [
       { url: 'http://hooks.example.com/', eventTypes: ['*'] },
       { url: 'https://127.0.0.1/', eventTypes: ['*'] },
@@ -326,6 +357,7 @@ describe('endpoints', () => {
       eventTypes: ['*'],
       secret,
     });
+
     expect(created.secret).toBe(secret);
   });
 
@@ -336,11 +368,13 @@ describe('endpoints', () => {
       eventTypes: ['*'],
     });
     const rotated = await t.endpoints.rotateSecret(scope, endpoint.id);
+
     expect(rotated.secret).not.toBe(old);
     expect(rotated.previousSecretExpiresAt).toBeInstanceOf(Date);
     await t.dispatch('order.shipped', {});
     await t.deliver();
     const during = t.fake.sent.at(-1)!;
+
     expect(during.headers['webhook-signature']!.split(' ')).toHaveLength(2);
     expect(during.isSignedWith(old)).toBe(true);
     expect(during.isSignedWith(rotated.secret)).toBe(true);
@@ -348,10 +382,12 @@ describe('endpoints', () => {
     const clock = spyOn(Date, 'now').mockImplementation(
       () => rotated.previousSecretExpiresAt!.getTime() + 1,
     );
+
     try {
       await t.dispatch('order.shipped', {});
       await t.deliver();
       const after = t.fake.sent.at(-1)!;
+
       expect(after.headers['webhook-signature']!.split(' ')).toHaveLength(1);
       expect(after.isSignedWith(rotated.secret)).toBe(true);
       expect(after.isSignedWith(old)).toBe(false);
@@ -361,6 +397,7 @@ describe('endpoints', () => {
 
     // overlap 0 retires the old secret at once
     const again = await t.endpoints.rotateSecret(scope, endpoint.id, { overlap: 0 });
+
     expect(again.previousSecretExpiresAt).toBeUndefined();
   });
 
@@ -370,10 +407,12 @@ describe('endpoints', () => {
       url: 'https://h.example.com/',
       eventTypes: ['*'],
     });
+
     await t.dispatch('order.shipped', {});
     await t.app.get((await import('bunavel/outbox')).OutboxRelay).runOnce();
     await t.endpoints.delete(scope, endpoint.id);
     const [d] = await t.deliveries.list(scope);
+
     expect(d).toMatchObject({ status: 'failed', failureReason: 'endpoint-deleted' });
   });
 });
@@ -382,6 +421,7 @@ describe('the delivery log', () => {
   test('lists, filters, retries by filter, reports stats and prunes finished deliveries', async () => {
     const t = await boot({ retry: { attempts: 1 } });
     const a = await t.endpoints.create(scope, { url: 'https://a.example.com/', eventTypes: ['*'] });
+
     await t.endpoints.create(scope, { url: 'https://b.example.com/', eventTypes: ['*'] });
     t.fake.respondWith((s) => (s.url.startsWith('https://a.') ? 500 : 200));
     await t.dispatch('order.shipped', {});
@@ -392,10 +432,12 @@ describe('the delivery log', () => {
     expect(await t.deliveries.list(scope, { type: 'order.cancelled' })).toHaveLength(2);
     const page1 = await t.deliveries.list(scope, { limit: 3 });
     const page2 = await t.deliveries.list(scope, { limit: 3, after: page1.at(-1)!.id });
+
     expect(page1).toHaveLength(3);
     expect(page2).toHaveLength(1);
 
     const detail = await t.deliveries.get(scope, page1[0]!.id);
+
     expect(detail.attemptLog[0]).toMatchObject({ n: 1 });
     expect(detail.body).toContain('"type"');
 
@@ -414,11 +456,13 @@ describe('the delivery log', () => {
 
   test('a long response is kept as a bounded excerpt', async () => {
     const t = await boot({ delivery: { maxResponseSize: 10 } });
+
     await t.endpoints.create(scope, { url: 'https://h.example.com/', eventTypes: ['*'] });
     t.fake.respondWith({ status: 500, body: 'x'.repeat(5000) });
     await t.dispatch('order.shipped', {});
     await t.deliver();
     const [d] = await t.deliveries.list(scope);
+
     expect((await t.deliveries.get(scope, d!.id)).attemptLog[0]!.response).toBe('x'.repeat(10));
   });
 });
@@ -426,7 +470,9 @@ describe('the delivery log', () => {
 describe('configuration', () => {
   test('production refuses the in-memory store unless allowInMemoryStorage', () => {
     const env = process.env.NODE_ENV;
+
     process.env.NODE_ENV = 'production';
+
     try {
       expect(() => WebhooksModule.forRoot({})).toThrow(WebhooksConfigError);
       expect(() => WebhooksModule.forRoot({ allowInMemoryStorage: true })).not.toThrow();

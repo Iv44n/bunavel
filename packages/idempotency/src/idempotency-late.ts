@@ -29,6 +29,7 @@ export class IdempotencyLate {
   /** Starts the maxHeldWork cap on a claim whose response went out (once). */
   arm(ctx: Context, claim: HeldClaim): void {
     if (claim.cap !== undefined || claim.abandoned) return;
+
     claim.cap = setTimeout(() => {
       claim.abandoned = true;
       this.keeper.settle(claim);
@@ -48,14 +49,18 @@ export class IdempotencyLate {
     this.arm(ctx, claim);
     // No outcome to see (only the framework's held work): free the key once it ends.
     const outcome = await work;
+
     await this.finish(ctx, claim, outcome);
   }
 
   /** Settles a late claim from how its handler ended (undefined: unknown, so free it). */
   async finish(ctx: Context, claim: HeldClaim, outcome: Outcome | undefined): Promise<void> {
     clearTimeout(claim.cap);
+
     if (claim.abandoned) return;
+
     const succeeded = outcome !== undefined && (outcome.ok || this.keeper.storable(outcome.error));
+
     if (!succeeded) {
       await this.keeper.release(
         ctx,
@@ -64,15 +69,20 @@ export class IdempotencyLate {
         'the handler failed after its response went out',
         undefined,
       );
+
       return;
     }
+
     const problem = new IdempotencyException('unavailable', this.options.docsUrl).toResponse();
     const headers: Array<[string, string]> = [...problem.headers];
     const body = new Uint8Array(await problem.arrayBuffer());
+
     this.keeper.settle(claim);
+
     try {
       const response = { status: problem.status, headers, body };
       const ok = await this.store.complete(claim.key, claim.token, response, claim.ttl);
+
       if (ok)
         this.keeper.event('stored', ctx, claim, {
           status: problem.status,

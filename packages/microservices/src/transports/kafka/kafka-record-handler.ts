@@ -69,13 +69,17 @@ export class KafkaRecordHandler {
     const { message } = delivery;
     const { logger, parser, dispatcher } = this.deps;
     let parsed: ReturnType<KafkaParser['parse']>;
+
     try {
       parsed = parser.parse(message);
     } catch (error) {
       logger.error(`KAFKA: record skipped (${where(delivery)}): ${(error as Error).message}`);
+
       if (error instanceof KafkaMessageTooLargeError) return this.done(delivery, true);
+
       return this.refuse(delivery, (error as Error).message).then(() => this.done(delivery, true));
     }
+
     const { message: record, raw, reading } = parsed;
     const topic = message.topic;
     const correlationId = record.headers[KafkaHeaders.CORRELATION_ID] as string | null | undefined;
@@ -84,6 +88,7 @@ export class KafkaRecordHandler {
       (record.headers[KafkaHeaders.REPLY_PARTITION] as string | null | undefined) ?? null;
     const isRequest =
       !!correlationId && !!replyTopic && (dispatcher.hasMessageHandler?.(topic) ?? true);
+
     if (isRequest && !this.canReply(topic, correlationId, replyTopic))
       return this.done(delivery, true);
 
@@ -101,54 +106,76 @@ export class KafkaRecordHandler {
     let heldBack: WritePacket | undefined;
     let replyFailed = false;
     let landing: (() => Promise<unknown>) | undefined;
+
     const reply = (packet: WritePacket): Promise<unknown> | void => {
       // Retriable before any value: no reply; the next run answers.
       if (!replied && packet.err && isRetriableError(packet.err)) {
         heldBack = packet;
+
         return;
       }
+
       const first = !replied;
+
       replied = true;
+
       if (first && packet.isDisposed && this.deps.repliesInFlight > 1) {
         // The whole reply: published without the partition waiting for it (see ReplyWindow).
         let produced: ProducedMessage;
+
         try {
           produced = this.encode(packet, replyTopic!, correlationId!, replyPartition, codec);
         } catch (error) {
           return Promise.reject(error);
         }
+
         landing = () => this.produce(produced);
+
         return;
       }
+
       const sent = send(packet);
+
       // An unserializable reply is answered with an internal error instead: not a failure here.
       sent.catch((e: unknown) => {
         if (!(e instanceof ReplySerializationError)) replyFailed = true;
       });
+
       return sent;
     };
+
     return new Promise<RecordOutcome>((resolve) => {
       const settle = (result: DispatchResult) => {
         if (replyFailed) {
           logger.warn(
             `KAFKA: a reply could not be published (${where(delivery)}); running the request again`,
           );
+
           return resolve('retry');
         }
+
         const failed = heldBack !== undefined || (!isRequest && result.failed);
+
         if (!failed) return void this.done(delivery, false, landing).then(resolve);
+
         const error = heldBack?.err ?? result.error;
+
         if (!this.exhausted(delivery)) {
           const wait = retryDelay(delivery.attempt, this.deps.retryInitial, this.deps.retryMax);
+
           logger.warn(
             `KAFKA: ${isRequest ? 'request' : 'event'} failed (${where(delivery)}, attempt ${delivery.attempt}), running it again in ${wait}ms: ${describeError(error)}`,
           );
+
           return resolve('retry');
         }
+
         void this.giveUp(delivery, error, heldBack && send(heldBack)).then(resolve);
       };
+
       const native = reading.kind === 'native';
       const credit = Number(native ? record.headers[CREDIT_HEADER] : undefined);
+
       dispatcher.dispatch(
         isRequest
           ? credit > 0
@@ -171,18 +198,26 @@ export class KafkaRecordHandler {
   private async refuse(delivery: Delivery, reason: string): Promise<void> {
     const { message } = delivery;
     const raw = rawHeaders(message);
+
     const text = (name: string) => {
       const value = raw[name];
       const first = Array.isArray(value) ? value[0] : value;
+
       return first ? first.toString() : undefined;
     };
+
     const correlationId = text(KafkaHeaders.CORRELATION_ID);
     const replyTopic = text(KafkaHeaders.REPLY_TOPIC);
+
     if (!correlationId || !replyTopic) return;
+
     if (!(this.deps.dispatcher.hasMessageHandler?.(message.topic) ?? true)) return;
+
     if (!this.canReply(message.topic, correlationId, replyTopic)) return;
+
     const out = { err: reason, status: 'error', isDisposed: true } as WritePacket;
     const partition = text(KafkaHeaders.REPLY_PARTITION) ?? null;
+
     await this.publish(out, replyTopic, correlationId, partition, undefined).catch((e: unknown) =>
       this.deps.logger.warn(
         `KAFKA: could not tell a refused request's client why (${where(delivery)}): ${describeError(e)}`,
@@ -192,6 +227,7 @@ export class KafkaRecordHandler {
 
   private exhausted(delivery: Delivery): boolean {
     const max = this.deps.maxRetries;
+
     return max !== undefined && delivery.attempt > max;
   }
 
@@ -203,11 +239,14 @@ export class KafkaRecordHandler {
   ): Promise<RecordOutcome> {
     const { logger, deadLetterTopic } = this.deps;
     const attempts = delivery.attempt;
+
     try {
       if (replying) await replying;
       else if (deadLetterTopic) {
         const producer = this.deps.producer();
+
         if (!producer) throw new ReplyClosedError();
+
         await producer.send({
           messages: [deadLetterRecord(deadLetterTopic, delivery.message, error, attempts)],
         });
@@ -216,11 +255,14 @@ export class KafkaRecordHandler {
       logger.warn(
         `KAFKA: could not publish a given-up record (${where(delivery)}): ${describeError(publishError)}; running it again`,
       );
+
       return 'retry';
     }
+
     logger.error(
       `KAFKA: gave up after ${attempts} attempts (${where(delivery)})${replying ? ', replied with its error' : deadLetterTopic ? `, sent to ${deadLetterTopic}` : ', skipped'}: ${describeError(error)}`,
     );
+
     return this.done(delivery, true);
   }
 
@@ -235,24 +277,32 @@ export class KafkaRecordHandler {
     landing?: () => Promise<unknown>,
   ): Promise<RecordOutcome> {
     const commit = this.deps.autoCommit || always ? () => this.deps.commit(delivery) : undefined;
+
     await this.deps.window.take(delivery, landing, commit);
+
     return 'done';
   }
 
   /** Checks on the reply topic: a valid name, and not one this server handles. */
   private canReply(topic: string, correlationId: string, replyTopic: string): boolean {
     const { logger, routes } = this.deps;
+
     const drop = (why: string) => {
       logger.error(
         `KAFKA: ${why}, so it cannot be answered and has been dropped. Message pattern: ${topic}`,
       );
+
       return false;
     };
+
     if (correlationId.length > 256) return drop('the correlation id of the message is not valid');
+
     if (!KAFKA_TOPIC_NAME.test(replyTopic))
       return drop('the reply topic of the message is not a valid topic name');
+
     if (routes.has(replyTopic))
       return drop('the reply topic of the message is one this server does not reply on');
+
     return true;
   }
 
@@ -264,11 +314,13 @@ export class KafkaRecordHandler {
     codec: Codec | undefined,
   ): Promise<unknown> {
     let message: ProducedMessage;
+
     try {
       message = this.encode(packet, replyTopic, correlationId, replyPartition, codec);
     } catch (error) {
       return Promise.reject(error);
     }
+
     return this.produce(message);
   }
 
@@ -289,7 +341,9 @@ export class KafkaRecordHandler {
 
   private produce(message: ProducedMessage): Promise<unknown> {
     const producer = this.deps.producer();
+
     if (!producer) return Promise.reject(new ReplyClosedError());
+
     return producer.send({ messages: [message] });
   }
 }

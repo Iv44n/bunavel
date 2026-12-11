@@ -26,25 +26,34 @@ function fakeRedis(replies: Record<string, string> = {}) {
     socket: {
       open: (s) => {
         state.accepted++;
+
         if (state.mode === 'refuse') return void s.terminate();
+
         s.data = new RespReader(64 << 20);
         sockets.add(s);
       },
       data: (s, chunk) =>
         s.data.push(chunk, (value) => {
           const args = value as string[];
+
           commands.push(args);
+
           if (state.mode !== 'answer') return;
+
           const fixed = replies[args[0]!];
+
           if (fixed) return void s.write(fixed);
+
           if (args[0] === 'AUTH' || args[0] === 'SELECT') s.write('+OK\r\n');
           else if (args[0] === 'PING') s.write('*2\r\n$4\r\npong\r\n$0\r\n\r\n');
           else if (args[0] === 'PSUBSCRIBE' || args[0] === 'PUNSUBSCRIBE') {
             const kind = args[0].toLowerCase();
             let out = '';
+
             args.slice(1).forEach((p, i) => {
               // Long patterns are confirmed by number: a reply this fake writes at once.
               const name = p.length > 100 ? String(i) : p;
+
               out += `*3\r\n$${kind.length}\r\n${kind}\r\n$${Buffer.byteLength(name)}\r\n${name}\r\n:${i + 1}\r\n`;
             });
             s.write(out);
@@ -53,7 +62,9 @@ function fakeRedis(replies: Record<string, string> = {}) {
       close: (s) => void sockets.delete(s),
     },
   });
+
   track({ close: async () => void server.stop(true) });
+
   return {
     url: `redis://127.0.0.1:${server.port}`,
     port: server.port,
@@ -87,7 +98,9 @@ function subscriber(
     onOversized: (channel, size) => void oversized.push([channel, size]),
     onError: (e) => void errors.push(e.message),
   });
+
   track(sub);
+
   return { sub, got, errors, oversized };
 }
 
@@ -97,6 +110,7 @@ describe('the pattern subscriber', () => {
   test('authenticates, selects the db, subscribes, and reads split and joined pmessages', async () => {
     const fake = fakeRedis();
     const { sub, got } = subscriber(fake.url.replace('//', '//ann:pw@') + '/2');
+
     await sub.psubscribe(['a.*', 'b.?']);
     expect(fake.commands).toEqual([
       ['AUTH', 'ann', 'pw'],
@@ -104,6 +118,7 @@ describe('the pattern subscriber', () => {
       ['PSUBSCRIBE', 'a.*', 'b.?'],
     ]);
     const all = bytes(pmessage('a.*', 'a.1', 'one') + pmessage('b.?', 'b.x', 'twö'));
+
     fake.send(all.subarray(0, 10));
     await Bun.sleep(5);
     fake.send(all.subarray(10, 30));
@@ -123,6 +138,7 @@ describe('the pattern subscriber', () => {
     const fake = fakeRedis();
     const { sub } = subscriber(fake.url, { timeout: 10_000 });
     const patterns = Array.from({ length: 1000 }, (_, i) => `${'p'.repeat(3000)}.${i}`);
+
     await sub.psubscribe(patterns);
     expect(subscribes(fake.commands)[0]!.length).toBe(1001);
   });
@@ -130,9 +146,11 @@ describe('the pattern subscriber', () => {
   test('an error reply rejects: a wrong password, a refused pattern', async () => {
     const wrong = fakeRedis({ AUTH: '-WRONGPASS invalid username-password pair\r\n' });
     const a = subscriber(wrong.url.replace('//', '//u:p@'));
+
     expect(await a.sub.psubscribe(['a.*']).catch((e: Error) => e.message)).toContain('WRONGPASS');
     const refused = fakeRedis({ PSUBSCRIBE: '-NOPERM no permissions\r\n' });
     const b = subscriber(refused.url);
+
     expect(await b.sub.psubscribe(['a.*']).catch((e: Error) => e.message)).toContain('NOPERM');
     // A first handshake that fails is reported to the caller, not retried in the background.
     expect([...a.errors, ...b.errors].some((e) => e.includes('reconnecting'))).toBe(false);
@@ -140,9 +158,11 @@ describe('the pattern subscriber', () => {
 
   test('a server that accepts but never answers fails psubscribe() within the timeout', async () => {
     const fake = fakeRedis();
+
     fake.state.mode = 'silent';
     const { sub } = subscriber(fake.url, { timeout: 200 });
     const started = performance.now();
+
     expect(await sub.psubscribe(['a.*']).catch((e: Error) => e.message)).toContain(
       'no answer to PSUBSCRIBE within 200ms',
     );
@@ -154,6 +174,7 @@ describe('the pattern subscriber', () => {
     // A non-routable address: the connect neither succeeds nor fails on its own.
     const { sub } = subscriber('redis://10.255.255.1:6379', { timeout: 200 });
     const started = performance.now();
+
     expect(await sub.psubscribe(['a.*']).catch((e: Error) => e.message)).toMatch(
       /within 200ms|Could not connect/,
     );
@@ -163,6 +184,7 @@ describe('the pattern subscriber', () => {
   test('a server gone silent after a drop is retried until it answers again', async () => {
     const fake = fakeRedis();
     const { sub, got } = subscriber(fake.url, { timeout: 150 });
+
     await sub.psubscribe(['a.*']);
     fake.state.mode = 'silent';
     fake.drop();
@@ -177,6 +199,7 @@ describe('the pattern subscriber', () => {
   test('a connection that goes quiet is PINGed, and dropped if the PING gets no answer', async () => {
     const fake = fakeRedis();
     const { sub, errors } = subscriber(fake.url, { timeout: 100, ping: 50 });
+
     await sub.psubscribe(['a.*']);
     await waitFor(() => fake.commands.some((c) => c[0] === 'PING'), 2000, 'a PING');
     fake.state.mode = 'silent';
@@ -191,6 +214,7 @@ describe('the pattern subscriber', () => {
       };
       reason?: string;
     };
+
     internals
       .socketHandlers(new RespReader(1024))
       .handshake({}, false, new Error('self-signed certificate'));
@@ -205,7 +229,9 @@ describe('the pattern subscriber', () => {
       socket: { data() {} },
     });
     const keepAlive = spyOn(Object.getPrototypeOf(probe), 'setKeepAlive');
+
     probe.end();
+
     try {
       await subscriber(fake.url, { ping: 1234 }).sub.psubscribe(['a.*']);
       expect(keepAlive).toHaveBeenCalledWith(true, 1234);
@@ -217,9 +243,11 @@ describe('the pattern subscriber', () => {
   test('reconnects back off: 100ms, doubling', async () => {
     const fake = fakeRedis();
     const { sub } = subscriber(fake.url);
+
     await sub.psubscribe(['a.*']);
     fake.state.mode = 'refuse';
     const before = fake.state.accepted;
+
     fake.drop();
     await Bun.sleep(1600);
     // 100 + 200 + 400 + 800ms: four tries, not sixteen.
@@ -230,6 +258,7 @@ describe('the pattern subscriber', () => {
   test('psubscribe() while reconnecting waits for the reconnect: one connection', async () => {
     const fake = fakeRedis();
     const { sub } = subscriber(fake.url);
+
     await sub.psubscribe(['a.*']);
     fake.state.mode = 'refuse';
     fake.drop();
@@ -245,6 +274,7 @@ describe('the pattern subscriber', () => {
   test('a message over maxBytes is skipped and reported; the connection stays', async () => {
     const fake = fakeRedis();
     const { sub, got, oversized, errors } = subscriber(fake.url, { maxBytes: 200 });
+
     await sub.psubscribe(['a.*']);
     fake.send(pmessage('a.*', 'a.big', 'x'.repeat(1000)) + pmessage('a.*', 'a.ok', 'small'));
     await waitFor(() => got.length === 1);
@@ -267,6 +297,7 @@ describe('the pattern subscriber', () => {
         { maxBytes: 1024, timeout: 1000, onError: (e) => void errors.push(e.message) },
       ),
     );
+
     await sub.psubscribe(['a.*']);
     fake.send(pmessage('a.*', 'a.b', 'x'));
     await waitFor(() => errors.length === 1);
@@ -277,12 +308,14 @@ describe('the pattern subscriber', () => {
   test('punsubscribe() unsubscribes every pattern, bounded by the timeout', async () => {
     const fake = fakeRedis();
     const { sub } = subscriber(fake.url, { timeout: 150 });
+
     await sub.psubscribe(['a.*', 'b.*']);
     await sub.punsubscribe();
     expect(fake.commands.at(-1)).toEqual(['PUNSUBSCRIBE', 'a.*', 'b.*']);
     await sub.psubscribe(['c.*']);
     fake.state.mode = 'silent';
     const started = performance.now();
+
     await sub.punsubscribe();
     expect(performance.now() - started).toBeLessThan(1000);
   });
@@ -290,11 +323,13 @@ describe('the pattern subscriber', () => {
   test('close() ends the connection at once and stops reconnecting', async () => {
     const fake = fakeRedis();
     const { sub } = subscriber(fake.url);
+
     await sub.psubscribe(['a.*']);
     await sub.close();
     await waitFor(() => fake.connections === 0, 500, 'the closed connection');
     const fake2 = fakeRedis();
     const two = subscriber(fake2.url);
+
     await two.sub.psubscribe(['a.*']);
     fake2.state.mode = 'refuse';
     fake2.drop();
@@ -303,17 +338,21 @@ describe('the pattern subscriber', () => {
     // No retry left pending to hold the process open.
     expect((two.sub as unknown as { retryTimer?: unknown }).retryTimer).toBeUndefined();
     const accepted = fake2.state.accepted;
+
     await Bun.sleep(400);
     expect(fake2.state.accepted).toBe(accepted);
   });
 
   test('close() during a connect ends it at once', async () => {
     const fake = fakeRedis();
+
     fake.state.mode = 'silent';
     const { sub } = subscriber(fake.url, { timeout: 5000 });
     const subscribing = sub.psubscribe(['a.*']).catch((e: Error) => e.message);
+
     await waitFor(() => fake.connections === 1);
     const started = performance.now();
+
     await sub.close();
     expect(await subscribing).toContain('closed');
     expect(performance.now() - started).toBeLessThan(500);

@@ -10,24 +10,34 @@ const quieted = new WeakMap<object, { depth: number; error: unknown }>();
 export function quietStepErrors(fn: unknown): () => void {
   const client = (fn as { client?: ClientLike }).client;
   const base = client?.logger;
+
   if (!client || client.options?.logger || !base || typeof base.error !== 'function')
     return () => {};
+
   let state = quieted.get(base);
+
   if (!state) {
     const hadOwn = Object.hasOwn(base, 'error');
     const error = base.error as (...args: unknown[]) => void;
+
     state = { depth: 0, error: hadOwn ? error : undefined };
     quieted.set(base, state);
+
     base.error = (...args: unknown[]) => {
       if (args[1] === 'Inngest step error') return;
+
       error.apply(base, args);
     };
   }
+
   state.depth++;
   const current = state;
+
   return () => {
     if (--current.depth > 0) return;
+
     quieted.delete(base);
+
     if (current.error === undefined) delete base.error;
     else base.error = current.error;
   };

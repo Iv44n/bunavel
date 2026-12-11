@@ -17,6 +17,7 @@ import { POLICY } from '../auth.constants';
 export function Policy(name: string) {
   if (!/^[A-Za-z0-9_-]+$/.test(name))
     throw new Error(`@Policy('${name}'): use letters, digits, '_' or '-' (no dots)`);
+
   return (_target: Function, ctx: ClassDecoratorContext) => {
     ctx.metadata[POLICY] = name;
   };

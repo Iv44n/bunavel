@@ -24,13 +24,17 @@ const quiet = { debug() {}, warn() {}, error() {} };
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 await app.init();
 const relay = app.get(OutboxRelay);
+
 for (let idle = 0; idle < 3;) {
   const { claimed } = await relay.runOnce();
+
   idle = claimed ? 0 : idle + 1;
   await Bun.sleep(1);
 }
+
 await app.close();
 await sql.close();
 console.log(JSON.stringify(ids));

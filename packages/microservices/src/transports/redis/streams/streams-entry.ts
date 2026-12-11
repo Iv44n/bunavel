@@ -25,14 +25,18 @@ export function readEntry(
 ): { packet: EntryPacket; replyTo: string } | { drop: string } {
   const request = fields.k === 'req';
   let envelope: { pattern?: unknown; data?: unknown; credit?: unknown; headers?: unknown };
+
   try {
     envelope = codec.decode(fields.d ?? '') as typeof envelope;
   } catch {
     return { drop: `not ${codecLabel(codec)}` };
   }
+
   if (typeof envelope !== 'object' || envelope === null) return { drop: 'not a message' };
+
   if (request && !isReplyChannel(prefix, fields.r))
     return { drop: `its reply channel isn't under "${prefix}:r:"` };
+
   const pattern = envelope.pattern ?? route;
   // The trace context and request id a client added (see ReadPacket.headers).
   const headers =
@@ -44,5 +48,6 @@ export function readEntry(
       ? { pattern, data: envelope.data, id: fields.id, credit: envelope.credit, headers }
       : { pattern, data: envelope.data, id: fields.id, headers }
     : { pattern, data: envelope.data, headers };
+
   return { packet, replyTo: fields.r ?? '' };
 }

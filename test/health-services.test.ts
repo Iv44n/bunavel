@@ -29,10 +29,12 @@ import { StorageModule } from 'bunavel/storage';
 const PG_URL = process.env.TEST_PG_URL;
 const REDIS_URL = process.env.TEST_REDIS_URL;
 const S3_ENDPOINT = process.env.TEST_S3_ENDPOINT;
+
 if (process.env.TEST_REQUIRE_SERVICES && (!PG_URL || !REDIS_URL || !S3_ENDPOINT))
   throw new Error(
     'TEST_PG_URL, TEST_REDIS_URL and TEST_S3_ENDPOINT are required when TEST_REQUIRE_SERVICES is set',
   );
+
 const s3Options = {
   endpoint: S3_ENDPOINT,
   bucket: process.env.TEST_S3_BUCKET ?? 'bunavel-test',
@@ -50,11 +52,14 @@ function closedPort(): number {
   // given a port another app holds on 127.0.0.1.
   const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response() });
   const port = server.port!;
+
   server.stop(true);
+
   return port;
 }
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -69,13 +74,16 @@ async function boot(imports: unknown[], checks: HealthCheck[], providers: Class[
   })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
 async function ready(app: Application): Promise<{ status: number; body: HealthCheckResult }> {
   const res = await app.handle('/health/ready');
+
   return { status: res.status, body: (await res.json()) as HealthCheckResult };
 }
 
@@ -86,6 +94,7 @@ describe('indicators with their module missing', () => {
       [sqlCheck(), redisCheck({ connection: 'cache' }), s3Check(), queueCheck()],
     );
     const { status, body } = await ready(app);
+
     expect(status).toBe(503);
     expect(body.error).toEqual({
       sql: { status: 'down', message: 'SqlModule connection "default" is not registered' },
@@ -107,6 +116,7 @@ describe('services down (always runs)', () => {
       [sqlCheck({ timeout: 3000 })],
     );
     const { status, body } = await ready(app);
+
     expect(status).toBe(503);
     expect(body.error.sql).toMatchObject({
       status: 'down',
@@ -123,6 +133,7 @@ describe('services down (always runs)', () => {
     );
     const start = performance.now();
     const { status, body } = await ready(app);
+
     expect(performance.now() - start).toBeLessThan(1000);
     expect(status).toBe(503);
     expect(body.error.redis?.status).toBe('down');
@@ -144,6 +155,7 @@ describe('services down (always runs)', () => {
       [s3Check({ timeout: 3000 })],
     );
     const { status, body } = await ready(app);
+
     expect(status).toBe(503);
     expect(body.error.s3).toMatchObject({ status: 'down', code: 'ConnectionRefused' });
     expect(JSON.stringify(body)).not.toContain(SECRET);
@@ -158,6 +170,7 @@ describe.skipIf(!PG_URL)('sqlCheck against Postgres', () => {
       [sqlCheck(), sqlCheck({ connection: 'replica' })],
     );
     const { status, body } = await ready(app);
+
     expect(status).toBe(200);
     expect(body.info).toEqual({ sql: { status: 'up' }, 'sql:replica': { status: 'up' } });
   });
@@ -166,9 +179,11 @@ describe.skipIf(!PG_URL)('sqlCheck against Postgres', () => {
     const app = await boot([SqlModule.forRoot({ url: PG_URL!, max: 1 })], []);
     const sql = app.get(SqlModule.token());
     const busy = sql`select pg_sleep(0.6)`.execute(); // queries are lazy: start it now
+
     await Bun.sleep(50);
     const start = performance.now();
     const result = await app.get(HealthCheckService).check([sqlCheck({ timeout: 150 })]);
+
     expect(performance.now() - start).toBeLessThan(800);
     expect(result.error.sql).toEqual({ status: 'down', message: 'timed out after 150ms' });
     await busy;
@@ -179,9 +194,11 @@ describe.skipIf(!PG_URL)('sqlCheck against Postgres', () => {
   test('a client passed directly, and a database that stops answering', async () => {
     const client = new SQL(PG_URL!);
     const app = await boot([], [sqlCheck({ name: 'direct', client })]);
+
     expect((await ready(app)).status).toBe(200);
     await client.close();
     const { status, body } = await ready(app);
+
     expect(status).toBe(503);
     expect(body.error.direct).toMatchObject({
       status: 'down',
@@ -197,11 +214,13 @@ describe.skipIf(!REDIS_URL)('redisCheck against Redis', () => {
       [redisCheck(), redisCheck({ connection: 'cache', name: 'cache' })],
     );
     const first = await ready(app);
+
     expect(first.status).toBe(200);
     expect(first.body.info).toEqual({ redis: { status: 'up' }, cache: { status: 'up' } });
 
     app.get(RedisModule.token('cache')).close();
     const after = await ready(app);
+
     expect(after.status).toBe(503);
     expect(after.body.info).toEqual({ redis: { status: 'up' } });
     expect(after.body.error.cache).toMatchObject({
@@ -213,6 +232,7 @@ describe.skipIf(!REDIS_URL)('redisCheck against Redis', () => {
   test('a client passed directly', async () => {
     const client = new RedisClient(REDIS_URL!);
     const app = await boot([], [redisCheck({ client })]);
+
     expect((await ready(app)).body.info.redis).toEqual({ status: 'up' });
     client.close();
   });
@@ -234,6 +254,7 @@ describe.skipIf(!S3_ENDPOINT)('s3Check against S3', () => {
       [s3Check(), s3Check({ disk: 'missing' }), s3Check({ disk: 'badkey' })],
     );
     const { status, body } = await ready(app);
+
     expect(status).toBe(503);
     expect(body.info).toEqual({ s3: { status: 'up' } });
     expect(body.error['s3:missing']).toMatchObject({ status: 'down', code: 'NoSuchBucket' });
@@ -246,24 +267,33 @@ describe.skipIf(!S3_ENDPOINT)('s3Check against S3', () => {
 
   test('a Bun.S3Client passed directly', async () => {
     const app = await boot([], [s3Check({ client: new S3Client(s3Options) })]);
+
     expect((await ready(app)).body.info.s3).toEqual({ status: 'up' });
   });
 });
 
 describe.skipIf(!REDIS_URL)('queueCheck against Redis', () => {
   const prefixes: string[] = [];
+
   afterEach(async () => {
     for (const app of apps.splice(0)) await app.close();
+
     const redis = new RedisClient(REDIS_URL!);
+
     for (const p of prefixes.splice(0)) {
       const keys = (await redis.send('KEYS', [`${p}:*`])) as string[];
+
       if (keys.length > 0) await redis.send('DEL', keys);
     }
+
     redis.close();
   });
+
   const prefix = () => {
     const p = `health-test-${crypto.randomUUID().slice(0, 8)}`;
+
     prefixes.push(p);
+
     return p;
   };
 
@@ -282,8 +312,10 @@ describe.skipIf(!REDIS_URL)('queueCheck against Redis', () => {
       [AudioConsumer],
     );
     const registry = app.get(QueueRegistry);
+
     await registry.getWorker('audio')!.waitUntilReady();
     const first = await ready(app);
+
     expect(first.status).toBe(200);
     expect(first.body.info).toEqual({
       queue: {
@@ -299,6 +331,7 @@ describe.skipIf(!REDIS_URL)('queueCheck against Redis', () => {
 
     await registry.getWorker('audio')!.close();
     const after = await ready(app);
+
     expect(after.status).toBe(503);
     expect(after.body.info.producer?.status).toBe('up');
     expect(after.body.error.queue).toMatchObject({
@@ -313,6 +346,7 @@ describe.skipIf(!REDIS_URL)('queueCheck against Redis', () => {
       [QueueModule.forRoot({ connection: REDIS_URL!, prefix: prefix() })],
       [queueCheck({ queues: ['nope'] })],
     );
+
     expect((await ready(app)).body.error.queue).toEqual({
       status: 'down',
       message: 'queue "nope" is not registered',
@@ -334,6 +368,7 @@ describe('queueCheck with Redis down (always runs)', () => {
       [queueCheck({ timeout: 300 })],
     );
     const { status, body } = await ready(app);
+
     expect(status).toBe(503);
     expect(body.error.queue?.status).toBe('down');
     expect(JSON.stringify(body)).not.toContain(SECRET);

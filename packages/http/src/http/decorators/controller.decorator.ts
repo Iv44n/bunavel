@@ -18,9 +18,12 @@ export interface ControllerOptions {
  */
 export function Controller(prefixOrOptions: string | ControllerOptions = '') {
   const options = typeof prefixOrOptions === 'string' ? { path: prefixOrOptions } : prefixOrOptions;
+
   if (options.version !== undefined) checkVersionValue(options.version, '@Controller()');
+
   return (_target: Class, ctx: ClassDecoratorContext) => {
     ctx.metadata[CONTROLLER] = options.path ?? '';
+
     // A class-level @Version() (applied before this decorator when written below it) wins.
     if (options.version !== undefined && !Object.hasOwn(ctx.metadata, VERSION))
       ctx.metadata[VERSION] = options.version;

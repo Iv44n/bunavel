@@ -23,17 +23,21 @@ const quiet = { debug() {}, warn() {}, error() {} };
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 await app.init();
 console.log('booted');
+
 if (mode === 'stay') {
   // Added after a delay, without notify(): only a live poll timer publishes it.
   setTimeout(async () => {
     const outbox = app.get(Outbox);
+
     await sql.begin((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
   }, 200).unref();
   const check = setInterval(() => {
     if (published.length > 0) console.log('published');
   }, 25);
+
   check.unref();
 } else {
   await app.close();

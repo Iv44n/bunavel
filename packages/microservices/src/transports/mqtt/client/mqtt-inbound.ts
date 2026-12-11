@@ -17,6 +17,7 @@ export class MqttInbound {
   /** A new connection: its aliases start over, and unless the session resumed, the QoS 2 ids. */
   reset(resumed: boolean): void {
     this.aliases = undefined;
+
     if (!resumed) this.qos2.clear();
   }
 
@@ -26,22 +27,30 @@ export class MqttInbound {
    */
   receive(conn: MqttConnection, packet: PublishPacket, v5: boolean): boolean | string {
     const alias = v5 ? (packet.properties?.topicAlias as number | undefined) : undefined;
+
     if (alias !== undefined) {
       const aliases = (this.aliases ??= new Map());
+
       if (packet.topic) aliases.set(alias, packet.topic);
       else packet.topic = aliases.get(alias) ?? '';
+
       if (!packet.topic) return 'an unknown topic alias';
     }
+
     const id = packet.messageId!;
+
     if (packet.qos === 1) {
       writeAck(conn.out, PUBACK, id, v5);
       conn.schedule();
     } else if (packet.qos === 2) {
       writeAck(conn.out, PUBREC, id, v5);
       conn.schedule();
+
       if (this.qos2.has(id)) return false;
+
       this.qos2.add(id);
     }
+
     return true;
   }
 

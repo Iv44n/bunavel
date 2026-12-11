@@ -40,11 +40,13 @@ export function buildPlan(
   flags: BuildFlags,
 ): BuildPlan {
   const o: BuildFlags = { ...project.build, ...stripUndefined(flags) };
+
   // AOT off (`--no-aot`, a project's `aot: false`, or never turned on): the config's AOT-only
   // options wait for a run with --aot. Only those passed as flags are refused.
   if (!o.aot) {
     for (const key of AOT_ONLY) if (flags[key] === undefined) delete o[key];
   }
+
   // An executable can't be turned off under --aot, whichever of the two the config set.
   if (o.aot && o.compile === false) {
     throw new CliError(
@@ -52,25 +54,34 @@ export function buildPlan(
         `Leave out ${flags.compile === false ? '--no-compile' : 'compile: false'}, or build without --aot (--no-aot).`,
     );
   }
+
   const compile = Boolean(o.compile || o.aot);
+
   if (!o.aot && flags.trim === undefined && !compile) delete o.trim;
+
   const target = o.target ?? 'bun';
+
   if (!BUILD_TARGET.test(target)) {
     throw new CliError(
       `--target must be "bun" or a compile target (got "${target}"): ${BUILD_TARGET_EXAMPLES}.`,
     );
   }
+
   checkAotOptions(o, target);
+
   if (target !== 'bun' && !compile) {
     throw new CliError(`--target ${target} cross-compiles an executable: add --compile.`);
   }
+
   if (o.trim && !compile) throw new CliError('--trim needs --compile (or --aot).');
+
   if (o.bytecode && !compile) {
     throw new CliError(
       '--bytecode needs --compile: Bun precompiles ESM only inside an executable, and the entry ' +
         "file's top-level await rules out CommonJS. Use: bunavel build --compile --bytecode",
     );
   }
+
   const monorepo = Boolean(loaded.config.projects);
   // Absolute already for --outdir (resolved against the cwd); config values are root-relative.
   const outdir = resolve(
@@ -94,10 +105,12 @@ export function buildPlan(
     throw: false,
   };
   let output = outdir;
+
   if (compile) {
     // A Windows executable: cross-compiled, or built on Windows for the host (target 'bun').
     const windows =
       target.includes('windows') || (target === 'bun' && process.platform === 'win32');
+
     output = join(outdir, windows ? `${project.name}.exe` : project.name);
     const aotOrder = (o.aotOrder ?? []).map((p) => resolve(loaded.root, p));
     const settings: AotCompileOptions = {
@@ -105,11 +118,14 @@ export function buildPlan(
       outfile: output,
       ...aotCompileFields(o, aotOrder),
     };
+
     options.compile = settings;
+
     if (o.bytecode) options.bytecode = true;
   } else {
     options.outdir = outdir;
   }
+
   return { options, output, outdir, externalized, merged: o };
 }
 

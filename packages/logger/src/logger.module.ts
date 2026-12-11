@@ -25,9 +25,11 @@ class LoggerLifecycle {
 
   constructor() {
     const { requestId, accessLog, frameworkLogs } = this.options;
+
     this.unobserve = this.instrumentation.observe(
       new LogObserver(requestId, new AccessLog(this.logger, accessLog)),
     );
+
     if (frameworkLogs) this.instrumentation.logger = new FrameworkLoggers(this.logger);
   }
 
@@ -35,6 +37,7 @@ class LoggerLifecycle {
   async onFrameworkShutdown(): Promise<void> {
     this.unobserve();
     await this.logger.core.close();
+
     if (this.instrumentation.logger instanceof FrameworkLoggers)
       this.instrumentation.logger = undefined;
   }
@@ -54,6 +57,7 @@ export class LoggerModule {
   static forRoot(options: LoggerModuleOptions = {}): DynamicModule {
     // Validated now, so a bad option fails where forRoot() is called.
     const resolved = resolveOptions(options);
+
     return LoggerModule.build({ useFactory: () => resolved });
   }
 
@@ -61,6 +65,7 @@ export class LoggerModule {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => LoggerModuleOptions | Promise<LoggerModuleOptions>;
+
     return {
       ...LoggerModule.build({
         inject: options.inject,

@@ -44,12 +44,15 @@ export class CatalogWatcher {
 
   private start(reload: boolean): void {
     if (this.closed) return;
+
     const { root } = this.options;
+
     try {
       const ino = statSync(root).ino;
       const watcher = watch(root, { recursive: true }, (_event, file) => {
         if (this.options.relevant(file === null ? '' : String(file))) this.changed();
       });
+
       watcher.unref();
       watcher.on('error', (error: Error) => this.fail(error));
       this.watcher = watcher;
@@ -57,12 +60,14 @@ export class CatalogWatcher {
       this.check = setInterval(
         () => {
           let current: number | undefined;
+
           try {
             current = statSync(root, { throwIfNoEntry: false })?.ino;
           } catch (error) {
             // EACCES, EIO...: treated like a broken watch, never thrown from the timer.
             return this.fail(error as Error);
           }
+
           if (current !== ino) this.fail(new Error(`${root} was deleted or replaced`));
         },
         Math.max(this.options.retryMs, 250),
@@ -71,10 +76,12 @@ export class CatalogWatcher {
     } catch (error) {
       return this.fail(error as Error);
     }
+
     if (this.failing) {
       this.failing = false;
       this.delay = this.options.retryMs;
     }
+
     if (reload) this.changed();
   }
 
@@ -86,11 +93,14 @@ export class CatalogWatcher {
 
   private fail(error: Error): void {
     this.stop();
+
     if (this.closed) return;
+
     if (!this.failing) {
       this.failing = true;
       this.options.onError?.(error);
     }
+
     clearTimeout(this.retry);
     this.retry = setTimeout(() => this.start(true), this.delay);
     this.retry.unref();
@@ -101,8 +111,11 @@ export class CatalogWatcher {
     clearInterval(this.check);
     this.check = undefined;
     const watcher = this.watcher;
+
     this.watcher = undefined;
+
     if (!watcher) return;
+
     watcher.removeAllListeners();
     // A closed watcher can still emit 'error': keep a no-op listener so it isn't thrown.
     watcher.on('error', () => {});

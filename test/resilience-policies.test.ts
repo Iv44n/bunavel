@@ -15,13 +15,16 @@ const fast = { delay: 1, jitter: 'none' } as const;
 function service(options: ConstructorParameters<typeof ResilienceService>[0] = {}) {
   const svc = new ResilienceService({ logger: false, ...options });
   const events: ResilienceEvent[] = [];
+
   svc.onEvent((e) => events.push(e));
+
   return { svc, events, types: () => events.map((e) => e.type) };
 }
 
 const fail = (message = 'boom') => {
   throw new Error(message);
 };
+
 const failing = () => fail();
 
 afterEach(() => {
@@ -33,6 +36,7 @@ describe('retry', () => {
     const { svc, events } = service();
     const policy = svc.create({ retry: { attempts: 3, backoff: fast } });
     const seen: number[] = [];
+
     await expect(
       policy.execute(({ attempt }) => {
         seen.push(attempt);
@@ -49,6 +53,7 @@ describe('retry', () => {
     const out = await svc
       .create({ retry: { attempts: 5, backoff: fast } })
       .execute(() => (++n < 3 ? fail() : 'ok'));
+
     expect(out).toBe('ok');
     expect(n).toBe(3);
   });
@@ -58,15 +63,18 @@ describe('retry', () => {
     const policy = svc.create({
       retry: { attempts: 5, backoff: { delay: 2, factor: 3, maxDelay: 10, jitter: 'none' } },
     });
+
     await expect(policy.execute(() => fail())).rejects.toThrow();
     expect(events.flatMap((e) => (e.type === 'retry' ? [e.delayMs] : []))).toEqual([2, 6, 10, 10]);
   });
 
   test('full and equal jitter stay within their ranges; a function decides the wait', async () => {
     const random = Math.random;
+
     try {
       Math.random = () => 0.5;
       const { svc, events } = service();
+
       await expect(
         svc
           .create({ retry: { attempts: 2, backoff: { delay: 8, jitter: 'full' } } })
@@ -92,6 +100,7 @@ describe('retry', () => {
     const { svc } = service();
     const policy = svc.create({ retry: { attempts: 3, backoff: fast } });
     let n = 0;
+
     await expect(
       policy.execute(() => {
         n++;
@@ -112,6 +121,7 @@ describe('retry', () => {
   test('retryIf decides with the error and attempt number', async () => {
     const { svc } = service();
     const calls: number[] = [];
+
     await expect(
       svc
         .create({
@@ -140,6 +150,7 @@ describe('retry', () => {
       },
     });
     const res = await policy.execute(() => new Response(null, { status: ++n < 3 ? 503 : 200 }));
+
     expect(res.status).toBe(200);
     n = -10;
     expect((await policy.execute(() => new Response(null, { status: 503 }))).status).toBe(503);
@@ -158,6 +169,7 @@ describe('retry', () => {
         },
         { signal: controller.signal },
       );
+
     await Bun.sleep(10);
     controller.abort(new Error('client left'));
     await expect(p).rejects.toThrow('client left');
@@ -166,6 +178,7 @@ describe('retry', () => {
 
   test('bad settings fail when the policy is created', () => {
     const { svc } = service();
+
     expect(() => svc.create({ retry: { attempts: 0 } })).toThrow(
       'attempts must be an integer >= 1',
     );
@@ -184,9 +197,11 @@ describe('timeout', () => {
       .create({ timeout: 20 }, 'slow')
       .execute(({ signal: s }) => {
         signal = s;
+
         return new Promise(() => {});
       })
       .catch((e: unknown) => e);
+
     expect(err).toBeInstanceOf(TimeoutError);
     expect((err as TimeoutError).timeoutMs).toBe(20);
     expect((err as TimeoutError).code).toBe('TIMEOUT');
@@ -202,9 +217,11 @@ describe('timeout', () => {
       .create({ timeout: 30, retry: { attempts: 3, backoff: fast } })
       .execute(({ signal, attempt }) => {
         signals.push(signal);
+
         // The first two attempts hang; the third answers within its own budget.
         return attempt < 3 ? new Promise(() => {}) : Bun.sleep(15).then(() => 'third');
       });
+
     expect(out).toBe('third');
     expect(signals.length).toBe(3);
     expect(new Set(signals).size).toBe(3);
@@ -214,6 +231,7 @@ describe('timeout', () => {
   test('a signal first read after the timeout is already aborted', async () => {
     const { svc } = service();
     let late: AbortSignal | undefined;
+
     await expect(
       svc.create({ timeout: 5 }).execute(async (ctx) => {
         await Bun.sleep(20);
@@ -232,12 +250,14 @@ describe('timeout', () => {
     const p = svc.create({ timeout: 1000 }).execute(
       ({ signal }) => {
         seen = signal;
+
         return new Promise((_, reject) =>
           signal.addEventListener('abort', () => reject(signal.reason)),
         );
       },
       { signal: controller.signal },
     );
+
     controller.abort(new Error('caller'));
     await expect(p).rejects.toThrow('caller');
     expect(seen?.aborted).toBe(true);
@@ -257,6 +277,7 @@ describe('circuit breaker', () => {
     const { svc, types } = service();
     const policy = svc.create({ circuitBreaker: breakerOpts }, 'carrier');
     const breaker = svc.circuitBreaker('carrier');
+
     // 1 failure in 3 calls: under minimumCalls, still closed.
     await policy.execute(() => 'ok');
     await policy.execute(() => 'ok');
@@ -271,6 +292,7 @@ describe('circuit breaker', () => {
         ran = true;
       })
       .catch((e: unknown) => e);
+
     expect(ran).toBe(false);
     expect(rejected).toBeInstanceOf(CircuitOpenError);
     expect((rejected as CircuitOpenError).retryAfterMs).toBe(1000);
@@ -298,10 +320,12 @@ describe('circuit breaker', () => {
     jest.useFakeTimers();
     const { svc } = service();
     const policy = svc.create({ circuitBreaker: breakerOpts }, 'b');
+
     await svc.circuitBreaker('b').trip();
     jest.advanceTimersByTime(1000);
     await expect(policy.execute(() => fail('probe failed'))).rejects.toThrow('probe failed');
     const err = (await policy.execute(() => 1).catch((e) => e)) as CircuitOpenError;
+
     expect(err).toBeInstanceOf(CircuitOpenError);
     expect(err.retryAfterMs).toBe(1000);
   });
@@ -314,6 +338,7 @@ describe('circuit breaker', () => {
       'probes',
     );
     const breaker = svc.circuitBreaker('probes');
+
     await breaker.trip();
     jest.advanceTimersByTime(1000);
     let release!: () => void;
@@ -322,6 +347,7 @@ describe('circuit breaker', () => {
     const p2 = policy.execute(() => gate.then(() => 2));
     // A third concurrent call is refused while two probes run.
     const third = (await policy.execute(() => 3).catch((e) => e)) as CircuitOpenError;
+
     expect(third).toBeInstanceOf(CircuitOpenError);
     expect(third.state).toBe('half-open');
     release();
@@ -342,6 +368,7 @@ describe('circuit breaker', () => {
       },
       'timed',
     );
+
     await expect(policy.execute(failing)).rejects.toThrow();
     jest.advanceTimersByTime(11_000);
     await expect(policy.execute(failing)).rejects.toThrow();
@@ -363,12 +390,14 @@ describe('circuit breaker', () => {
       },
       'rec',
     );
+
     await expect(policy.execute(() => Promise.reject(new TypeError('ignored')))).rejects.toThrow();
     expect(svc.circuitBreaker('rec').state).toBe('closed');
     const plain = svc.create(
       { circuitBreaker: { minimumCalls: 1, failureRateThreshold: 100 } },
       'plain',
     );
+
     await expect(
       plain.execute(() => Promise.reject(new HttpException(404, 'nope'))),
     ).rejects.toThrow();
@@ -385,6 +414,7 @@ describe('circuit breaker', () => {
       { timeout: 5, circuitBreaker: { minimumCalls: 1, failureRateThreshold: 100 } },
       't',
     );
+
     await expect(policy.execute(() => new Promise(() => {}))).rejects.toBeInstanceOf(TimeoutError);
     expect(svc.circuitBreaker('t').state).toBe('open');
   });
@@ -392,6 +422,7 @@ describe('circuit breaker', () => {
   test('trip() and reset(); a same-name breaker with other settings is refused', async () => {
     const { svc } = service();
     const b = svc.circuitBreaker('manual', { minimumCalls: 3 });
+
     expect(svc.circuitBreaker('manual')).toBe(b);
     await b.trip();
     expect(b.state).toBe('open');
@@ -410,13 +441,17 @@ describe('bulkhead', () => {
     const order: number[] = [];
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
+
     const task = (i: number) => async () => {
       order.push(i);
       await gate;
+
       return i;
     };
+
     const running = [policy.execute(task(1)), policy.execute(task(2)), policy.execute(task(3))];
     const full = (await policy.execute(task(4)).catch((e) => e)) as BulkheadFullError;
+
     expect(full).toBeInstanceOf(BulkheadFullError);
     expect(full).toMatchObject({ reason: 'full', active: 2, queued: 1, code: 'BULKHEAD_FULL' });
     await Bun.sleep(0);
@@ -434,6 +469,7 @@ describe('bulkhead', () => {
     const policy = svc.create({ bulkhead: { maxConcurrent: 1, maxQueue: 5, queueTimeout: 10 } });
     const hold = policy.execute(() => Bun.sleep(60));
     const err = (await policy.execute(() => 'late').catch((e) => e)) as BulkheadFullError;
+
     expect(err).toMatchObject({ reason: 'queue-timeout' });
     await hold;
   });
@@ -441,6 +477,7 @@ describe('bulkhead', () => {
   test('a timed-out attempt gives its slot back', async () => {
     const { svc } = service();
     const policy = svc.create({ timeout: 10, bulkhead: { maxConcurrent: 1 } });
+
     await expect(policy.execute(() => new Promise(() => {}))).rejects.toBeInstanceOf(TimeoutError);
     expect(await policy.execute(() => 'next')).toBe('next');
   });
@@ -451,9 +488,11 @@ describe('outbound rate limit', () => {
     jest.useFakeTimers();
     const { svc, events } = service();
     const policy = svc.create({ outboundRateLimit: { limit: 2, interval: 1000 } }, 'api');
+
     expect(await policy.execute(() => 1)).toBe(1);
     expect(await policy.execute(() => 2)).toBe(2);
     const err = (await policy.execute(() => 3).catch((e) => e)) as RateLimitedError;
+
     expect(err).toBeInstanceOf(RateLimitedError);
     expect(err.retryAfterMs).toBe(500);
     expect(events).toMatchObject([{ type: 'rate-limited', policy: 'api', retryAfterMs: 500 }]);
@@ -465,6 +504,7 @@ describe('outbound rate limit', () => {
     const { svc } = service();
     const policy = svc.create({ outboundRateLimit: { limit: 1, interval: 40, maxWait: 100 } });
     const t0 = performance.now();
+
     await policy.execute(() => 1);
     await policy.execute(() => 2);
     expect(performance.now() - t0).toBeGreaterThanOrEqual(30);
@@ -488,6 +528,7 @@ describe('stage order: fallback → retry → breaker → rate limit → bulkhea
         fail();
       })
       .catch((e) => e);
+
     // Attempts 1 and 2 fail and open the breaker; attempt 3 is rejected and not retried.
     expect(n).toBe(2);
     expect(err).toBeInstanceOf(CircuitOpenError);
@@ -502,12 +543,14 @@ describe('stage order: fallback → retry → breaker → rate limit → bulkhea
     });
     let n = 0;
     const retrying = policy.execute(() => (++n === 1 ? fail() : 'second'));
+
     await Bun.sleep(10); // first attempt failed; now backing off
     expect(await policy.execute(() => 'other')).toBe('other');
     expect(await retrying).toBe('second');
     let release!: () => void;
     const busy = policy.execute(() => new Promise<void>((r) => (release = r)));
     let attempts = 0;
+
     await expect(
       policy.execute(() => {
         attempts++;
@@ -521,6 +564,7 @@ describe('stage order: fallback → retry → breaker → rate limit → bulkhea
   test('fallback is outermost: it answers open breakers, but not client errors or caller aborts', async () => {
     const { svc, types } = service();
     const policy = svc.create({ circuitBreaker: { minimumCalls: 1 } }, 'fb');
+
     await svc.circuitBreaker('fb').trip();
     expect(
       await policy.execute(() => 'live', { fallback: (e) => `cached (${(e as Error).name})` }),
@@ -543,6 +587,7 @@ describe('stage order: fallback → retry → breaker → rate limit → bulkhea
 describe('review fixes', () => {
   test('a count window smaller than minimumCalls is refused (it could never open)', () => {
     const { svc } = service();
+
     expect(() =>
       svc.create({ circuitBreaker: { slidingWindow: { type: 'count', size: 5 } } }, 'small'),
     ).toThrow('a count window of 5 calls never reaches minimumCalls 10');
@@ -572,6 +617,7 @@ describe('review fixes', () => {
           openDuration: 5,
           recordIf: () => {
             if (broken) throw new Error('recordIf bug');
+
             return true;
           },
         },
@@ -579,6 +625,7 @@ describe('review fixes', () => {
       'rif',
     );
     const breaker = svc.circuitBreaker('rif');
+
     await expect(policy.execute(failing)).rejects.toThrow();
     expect(breaker.state).toBe('open');
     await Bun.sleep(10);
@@ -603,6 +650,7 @@ describe('review fixes', () => {
     const rejected = await Promise.allSettled(
       Array.from({ length: 4 }, () => policy.execute(() => 1)),
     );
+
     expect(rejected.every((r) => r.status === 'rejected')).toBe(true);
     release();
     await hold;
@@ -619,6 +667,7 @@ describe('review fixes', () => {
       },
       'refund',
     );
+
     await policy.execute(() => 1); // uses the only token
     let release!: () => void;
     const waiting = policy.execute(() => 'waited'); // waits ~50 ms for a token
@@ -626,6 +675,7 @@ describe('review fixes', () => {
     const holder = svc
       .create({ bulkhead: { maxConcurrent: 1 } }, 'refund')
       .execute(() => new Promise<void>((r) => (release = r)));
+
     await expect(waiting).rejects.toMatchObject({ code: 'BULKHEAD_FULL' });
     release();
     await holder;
@@ -638,8 +688,10 @@ describe('presets and attempts', () => {
     const { svc } = service({
       presets: { carrier: { circuitBreaker: { minimumCalls: 1 }, bulkhead: { maxConcurrent: 1 } } },
     });
+
     expect(svc.preset('carrier')).toBe(svc.preset('carrier'));
     const breaker = svc.circuitBreaker('carrier');
+
     expect(svc.preset('carrier').circuitBreaker).toBe(breaker);
     expect(svc.bulkhead('carrier').stats().maxConcurrent).toBe(1);
     expect(() => svc.preset('nope')).toThrow("Unknown resilience preset 'nope' (known: carrier)");
@@ -648,6 +700,7 @@ describe('presets and attempts', () => {
   test('defaults fill enabled stages but never enable one', async () => {
     const { svc } = service({ defaults: { retry: { attempts: 2, backoff: fast }, timeout: 10 } });
     let n = 0;
+
     await expect(svc.create({ retry: {} }).execute(() => (n++, fail()))).rejects.toThrow();
     expect(n).toBe(2);
     // No timeout stage was asked for: the default timeout doesn't apply.
@@ -665,16 +718,20 @@ describe('presets and attempts', () => {
     const { svc } = service();
     const seen: number[] = [];
     let late: unknown;
+
     await svc.create({ retry: { attempts: 2, backoff: fast } }).execute(async () => {
       const { attempt, signal } = currentAttempt();
+
       expect(signal).toBeInstanceOf(AbortSignal);
       seen.push(attempt);
       await Bun.sleep(0);
+
       try {
         currentAttempt();
       } catch (e) {
         late = e;
       }
+
       if (attempt === 1) fail();
     });
     expect(seen).toEqual([1, 2]);

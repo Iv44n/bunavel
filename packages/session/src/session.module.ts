@@ -24,6 +24,7 @@ const exports = [SESSION_OPTIONS, ...providers];
 export class SessionModule implements ConfiguresMiddleware {
   static forRoot(options: SessionModuleOptions): DynamicModule {
     const resolved = resolveOptions(options);
+
     return {
       module: SessionModule,
       global: true,
@@ -37,6 +38,7 @@ export class SessionModule implements ConfiguresMiddleware {
     const factory = options.useFactory as (
       ...deps: unknown[]
     ) => SessionModuleOptions | Promise<SessionModuleOptions>;
+
     return {
       module: SessionModule,
       global: true,

@@ -28,6 +28,7 @@ export function registerEnumType<E extends object>(
   options: EnumTypeOptions<E>,
 ): void {
   if (!options?.name) throw new Error('registerEnumType(): a name is required');
+
   enumRegistry.set(enumObject, options as EnumRecord);
 }
 
@@ -62,7 +63,9 @@ export function createUnionType<const T extends readonly Class[]>(
   options: UnionOptions<T>,
 ): UnionRef<InstanceType<T[number]>> {
   if (!options?.name) throw new Error('createUnionType(): a name is required');
+
   if (typeof options.types !== 'function')
     throw new Error(`createUnionType('${options.name}'): types must be a function, () => [A, B]`);
+
   return { [UNION]: options as UnionOptions<readonly Class[]> };
 }

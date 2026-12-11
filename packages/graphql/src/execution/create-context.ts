@@ -20,14 +20,20 @@ export async function createContext(
     loader<K, V>(def: LoaderDef<K, V>): Loader<K, V> {
       const key = def as unknown as LoaderDef<never, unknown>;
       let loader = (loaders ??= new Map()).get(key);
+
       if (!loader) loaders.set(key, (loader = new Loader(key, context)));
+
       return loader as unknown as Loader<K, V>;
     },
   };
+
   Object.defineProperty(context, RESET_LOADERS, { value: () => loaders?.clear() });
+
   if (extend) {
     const extra = await extend(context);
+
     if (extra !== undefined && extra !== null) Object.assign(context, extra);
   }
+
   return context;
 }

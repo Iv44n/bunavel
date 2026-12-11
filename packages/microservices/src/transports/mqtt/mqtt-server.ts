@@ -28,6 +28,7 @@ import { MqttRoutes } from './mqtt-routes';
 import { assertTopicLength, isOwnReply, isReplyShaped, replyTopic, toRequest } from './mqtt-wire';
 
 const noReply: ReplyFn = () => {};
+
 const NEST: Readable = { kind: 'nest', codec: jsonCodec };
 
 /**
@@ -79,11 +80,13 @@ export class MqttServerTransport implements ServerTransport {
   /** The MQTT client, once listening: `(app.transport as MqttServerTransport).unwrap()`. */
   unwrap(): MqttClient {
     if (!this.client) throw new Error('MQTT: not listening yet (call listen() first)');
+
     return this.client;
   }
 
   async listen(dispatcher: MessageDispatcher, routes: readonly string[]): Promise<void> {
     const epoch = ++this.epoch;
+
     this.closing = false;
     const table = (this.routes = new MqttRoutes(routes, dispatcher));
     // A broker that refuses a connection (CONNACK error) is retried like any other failure.
@@ -91,10 +94,12 @@ export class MqttServerTransport implements ServerTransport {
       reconnectOnConnackError: true,
       protocolVersion: this.protocolVersion,
     });
+
     if (epoch !== this.epoch) {
       await endClient(client, true);
       throw new Error('MQTT: could not listen: closed while starting');
     }
+
     this.client = client;
     client.on('error', (error) => this.onError(error));
     client.on('message', (topic, payload, packet) =>
@@ -103,9 +108,11 @@ export class MqttServerTransport implements ServerTransport {
     // Without reconnects, the first failed attempt is the last.
     const attempts =
       this.options.reconnectPeriod === 0 ? 1 : (this.options.maxConnectionAttempts ?? -1);
+
     try {
       await firstConnect(client, attempts, () => this.lastError);
       this.watch(client);
+
       if (routes.length > 0) await this.subscribe(client, table, dispatcher);
     } catch (error) {
       await this.close();
@@ -117,9 +124,13 @@ export class MqttServerTransport implements ServerTransport {
   async stopAccepting(): Promise<void> {
     const client = this.client;
     const routes = this.routes?.routes ?? [];
+
     if (!client) return;
+
     client.options.resubscribe = false;
+
     if (!client.connected || routes.length === 0) return;
+
     await unsubscribeBounded(client, [...routes]);
   }
 
@@ -128,7 +139,9 @@ export class MqttServerTransport implements ServerTransport {
     this.closing = true;
     await this.stopAccepting();
     const client = this.client;
+
     this.client = undefined;
+
     // QoS 1 and 2 replies in flight get a moment to be acknowledged.
     if (client) await endClient(client, !client.connected);
   }
@@ -149,30 +162,37 @@ export class MqttServerTransport implements ServerTransport {
     const available = client.connackPacket?.properties?.subscriptionIdentifiersAvailable;
     const v5 = table.overlap && this.v5 && available !== false && available !== 0;
     const groups = new Map<string, { topics: string[]; options: Record<string, unknown> }>();
+
     for (const route of table.routes) {
       const qos = dispatcher.extrasOf?.(route)?.qos;
       const level: MqttQoS = qos === 0 || qos === 1 || qos === 2 ? qos : base.qos;
       const key = v5 ? route : String(level);
       const group = groups.get(key) ?? { topics: [], options: { ...base, qos: level } };
+
       if (v5)
         group.options.properties = {
           ...base.properties,
           subscriptionIdentifier: table.idOf(route),
         };
+
       group.topics.push(route);
       groups.set(key, group);
     }
+
     await Promise.all(
       [...groups.values()].map(
         ({ topics, options }) =>
           new Promise<void>((resolve, reject) =>
             client.subscribe(topics, options as never, (error, granted) => {
               if (error) return reject(error);
+
               const refused = (granted ?? []).filter((g) => g.qos === 128).map((g) => g.topic);
+
               if (refused.length > 0)
                 return reject(
                   new Error(`the broker refused the subscription to ${refused.join(', ')}`),
                 );
+
               resolve();
             }),
           ),
@@ -188,34 +208,47 @@ export class MqttServerTransport implements ServerTransport {
     packet: MqttPacket,
   ): void {
     if (this.closing) return;
+
     const read = readMqtt(this.wire, payload, packet);
     const { reading, replyTo, correlationData } = read;
+
     if (reading.kind === 'refused') return this.refuse(topic, reading.reason, read);
+
     const value = read.value;
     // Under a native client's reply topic: on the 'nest' wire only a native peer's reply or
     // refusal (both unmarked and reply-shaped), so a `#` filter still gets other systems'
     // messages there.
     const replyLike = this.wire.wire === 'native' || isReplyShaped(value);
+
     if (isOwnReply(topic, value, table.routes, replyLike ? this.replyPrefix : undefined)) return;
+
     const parsed = toRequest(value, topic);
     const request = { ...parsed, pattern: table.routeOf(topic, parsed.id !== undefined) };
+
     if (!table.isChosenCopy(packet, request.pattern, request.id)) return;
+
     let reply = noReply;
+
     if (request.id !== undefined) {
       const native = reading.kind === 'native';
+
       if (native && !isReplyTopic(this.replyPrefix, replyTo))
         return this.logger.warn(
           `MQTT: dropped a request on "${topic}": its reply topic isn't under "${this.replyPrefix}/r/"`,
         );
+
       const to = native ? (replyTo as string) : replyTopic(topic);
+
       try {
         // Checked before the handler runs: none of its replies could be published.
         assertTopicLength(to);
       } catch (error) {
         return this.logger.warn(`${asError(error).message}: dropped a request on "${topic}"`);
       }
+
       reply = (out) => this.publish(to, out, reading, correlationData);
     }
+
     dispatcher.dispatch(request, () => new MqttContext([topic, packet]), reply);
   }
 
@@ -225,9 +258,12 @@ export class MqttServerTransport implements ServerTransport {
    */
   private refuse(topic: string, reason: string, read: ReturnType<typeof readMqtt>): void {
     this.logger.warn(`${reason}: dropped a message on "${topic}"`);
+
     if (!isReplyTopic(this.replyPrefix, read.replyTo)) return;
+
     const id = read.correlationData?.toString();
     const out = { id, err: reason, status: 'error', isDisposed: true } as WritePacket;
+
     this.publish(read.replyTo, out).catch(() => {});
   }
 
@@ -244,10 +280,13 @@ export class MqttServerTransport implements ServerTransport {
   ): Promise<void> {
     const encoded = encodeReply(out, reading, this.v5, correlationData);
     const client = this.client;
+
     if (!client || client.disconnecting) throw new ReplyClosedError();
+
     return new Promise<void>((resolve, reject) =>
       client.publish(topic, encoded.body, encoded.options, (error) => {
         if (!error) return resolve();
+
         reject(this.client === client ? error : new ReplyClosedError());
       }),
     );
@@ -255,21 +294,27 @@ export class MqttServerTransport implements ServerTransport {
 
   private onError(error: Error & { code?: string | number }): void {
     this.lastError = error;
+
     if (isUnreachable(error)) this.logger.warn(`MQTT: ${error.message}`);
     else this.logger.error('MQTT: client error', error);
   }
 
   private watch(client: MqttClient): void {
     let lost = false;
+
     const onLost = () => {
       if (this.client !== client || this.closing || lost) return;
+
       lost = true;
       this.logger.warn('MQTT: lost the connection to the broker; reconnecting');
     };
+
     client.on('offline', onLost);
     client.on('close', () => {
       if (this.client !== client || this.closing) return;
+
       onLost();
+
       // The MQTT client won't reconnect (reconnectPeriod 0): nothing will arrive any more.
       if (this.options.reconnectPeriod === 0)
         this.logger.error(
@@ -278,6 +323,7 @@ export class MqttServerTransport implements ServerTransport {
     });
     client.on('connect', () => {
       if (this.client !== client || !lost) return;
+
       lost = false;
       this.logger.warn('MQTT: reconnected to the broker');
     });

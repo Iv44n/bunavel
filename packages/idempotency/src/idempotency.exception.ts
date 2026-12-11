@@ -2,12 +2,7 @@ import { HttpException } from '@bunavel/http';
 
 /** Why a keyed request was refused. */
 export type IdempotencyFailure =
-  | 'missing'
-  | 'invalid'
-  | 'mismatch'
-  | 'in-flight'
-  | 'unavailable'
-  | 'too-large';
+  'missing' | 'invalid' | 'mismatch' | 'in-flight' | 'unavailable' | 'too-large';
 
 const STATUS: Record<IdempotencyFailure, number> = {
   missing: 400,
@@ -62,6 +57,7 @@ export class IdempotencyException extends HttpException {
 
   private problemType(): string {
     if (this.reason !== 'unavailable') return this.docsUrl ?? 'about:blank';
+
     return this.docsUrl
       ? `${this.docsUrl}#result-unavailable`
       : 'urn:bunavel:idempotency:result-unavailable';
@@ -69,6 +65,7 @@ export class IdempotencyException extends HttpException {
 
   override toResponse(): Response {
     const headers = new Headers(this.headers as Bun.HeadersInit | undefined);
+
     headers.set('content-type', 'application/problem+json');
     const body = {
       type: this.problemType(),
@@ -78,6 +75,7 @@ export class IdempotencyException extends HttpException {
       statusCode: this.status,
       message: DETAIL[this.reason],
     };
+
     return new Response(JSON.stringify(body), { status: this.status, headers });
   }
 }

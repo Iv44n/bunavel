@@ -23,8 +23,10 @@ export class QueryResolver implements LanguageResolver {
   resolve(ctx: I18nCallContext): ResolvedLanguages {
     for (const name of this.names) {
       const value = readQuery(ctx, name);
+
       if (value) return value;
     }
+
     return undefined;
   }
 }
@@ -40,15 +42,21 @@ export class AcceptLanguageResolver implements LanguageResolver {
 
   resolve(ctx: I18nCallContext): ResolvedLanguages {
     const header = readHeader(ctx, 'accept-language');
+
     if (!header) return undefined;
+
     // A long header is parsed every time rather than cached: it can't flush the cache.
     if (header.length > MAX_CACHED_HEADER) return parseAcceptLanguage(header);
+
     let langs = this.parsed.get(header);
+
     if (langs === undefined) {
       if (this.parsed.size >= MAX_CACHED_HEADERS) this.parsed.clear();
+
       langs = parseAcceptLanguage(header);
       this.parsed.set(header, langs);
     }
+
     return langs;
   }
 }
@@ -64,8 +72,10 @@ export class HeaderResolver implements LanguageResolver {
   resolve(ctx: I18nCallContext): ResolvedLanguages {
     for (const name of this.names) {
       const value = readHeader(ctx, name)?.trim();
+
       if (value) return value;
     }
+
     return undefined;
   }
 }
@@ -81,8 +91,10 @@ export class CookieResolver implements LanguageResolver {
   resolve(ctx: I18nCallContext): ResolvedLanguages {
     for (const name of this.names) {
       const value = readCookie(ctx, name);
+
       if (value) return value;
     }
+
     return undefined;
   }
 }
@@ -103,13 +115,19 @@ export class UserResolver implements LanguageResolver {
 
   resolve(ctx: I18nCallContext): ResolvedLanguages {
     const user = readUser(ctx);
+
     if (typeof user !== 'object' || user === null) return undefined;
+
     const pick = this.pick;
+
     if (typeof pick === 'function') return (pick as (u: unknown) => ResolvedLanguages)(user);
+
     for (const name of list(pick)) {
       const value = (user as Record<string, unknown>)[name];
+
       if (typeof value === 'string' && value) return value;
     }
+
     return undefined;
   }
 }

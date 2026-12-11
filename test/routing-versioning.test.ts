@@ -10,6 +10,7 @@ afterEach(closeApps);
 describe('URI versioning', () => {
   test('each version is its own static route, with the default prefix', async () => {
     const app = await make({ type: 'uri' }, all);
+
     expect(await (await app.handle('/v1/users/7')).json()).toEqual({
       v: 1,
       id: '7',
@@ -25,8 +26,10 @@ describe('URI versioning', () => {
     expect((await app.handle('/status')).status).toBe(200);
     expect(await (await app.handle('/v2/orders')).json()).toEqual({ orders: [], version: '2' });
     const res = await app.handle('/v2/users', { method: 'POST' });
+
     expect(await res.json()).toEqual({ created: true, version: '2' });
     const table = app.routes();
+
     expect(Object.keys(table)).toEqual(
       expect.arrayContaining(['/v1/users/:id', '/v2/users/:id', '/v3/users/:id', '/users/ping']),
     );
@@ -34,13 +37,16 @@ describe('URI versioning', () => {
 
   test('a custom prefix, or none', async () => {
     const custom = await make({ type: 'uri', prefix: 'version-' }, [UsersV1]);
+
     expect((await custom.handle('/version-2/users/1')).status).toBe(200);
     const bare = await make({ type: 'uri', prefix: false }, [UsersV1]);
+
     expect(((await (await bare.handle('/2/users/1')).json()) as { v: number }).v).toBe(2);
   });
 
   test('defaultVersion versions routes that name none', async () => {
     const app = await make({ type: 'uri', defaultVersion: '1' }, [Status, UsersV3]);
+
     expect((await app.handle('/v1/status')).status).toBe(200);
     expect((await app.handle('/status')).status).toBe(404);
     // A route's own VERSION_NEUTRAL still wins over the default.
@@ -51,6 +57,7 @@ describe('URI versioning', () => {
     const app = await make({ type: 'uri' }, all);
     const server = await listenLocal(app);
     const v1 = await fetch(new URL('/v1/users/3', server.url));
+
     expect(((await v1.json()) as { v: number }).v).toBe(1);
     expect((await fetch(new URL('/v9/users/3', server.url))).status).toBe(404);
   });
@@ -63,6 +70,7 @@ describe('header versioning', () => {
     const app = await make(header, all);
     const get = (v?: string) =>
       app.handle('/users/5', { headers: v === undefined ? {} : { 'x-api-version': v } });
+
     expect(await (await get('1')).json()).toMatchObject({
       v: 1,
       route: '/users/:id',
@@ -81,8 +89,10 @@ describe('header versioning', () => {
 
   test('a request naming no version is served as defaultVersion', async () => {
     const app = await make({ ...header, defaultVersion: '2' }, [UsersV1]);
+
     expect(((await (await app.handle('/users/1')).json()) as { v: number }).v).toBe(2);
     const res = await app.handle('/users/1', { headers: { 'x-api-version': '1' } });
+
     expect(((await res.json()) as { v: number }).v).toBe(1);
   });
 
@@ -103,6 +113,7 @@ describe('header versioning', () => {
     const app = await make(header, [Things]);
     const as = async (v?: string) =>
       (await app.handle('/things', { headers: v ? { 'x-api-version': v } : {} })).text();
+
     expect(await as('2')).toBe('two');
     expect(await as('7')).toBe('any');
     expect(await as()).toBe('any');
@@ -112,10 +123,12 @@ describe('header versioning', () => {
     const app = await make(header, all);
     const server = await listenLocal(app);
     const res = await fetch(new URL('/users/1', server.url), { headers: { 'X-API-Version': '2' } });
+
     expect(((await res.json()) as { v: number }).v).toBe(2);
     const miss = await fetch(new URL('/users/1', server.url), {
       headers: { 'X-API-Version': '5' },
     });
+
     expect(miss.status).toBe(404);
     expect(await miss.json()).toMatchObject({ statusCode: 404 });
   });
@@ -125,6 +138,7 @@ describe('media-type versioning', () => {
   test('the Accept parameter picks the handler', async () => {
     const app = await make({ type: 'media-type', key: 'v=' }, all);
     const as = (accept: string) => app.handle('/users/1', { headers: { accept } });
+
     expect(((await (await as('application/json;v=1')).json()) as { v: number }).v).toBe(1);
     expect(((await (await as('application/json; v=2')).json()) as { v: number }).v).toBe(2);
     expect((await as('application/json;v=8')).status).toBe(404);
@@ -135,6 +149,7 @@ describe('media-type versioning', () => {
   test('the default key is v=', async () => {
     const app = await make({ type: 'media-type' }, [UsersV1]);
     const res = await app.handle('/users/1', { headers: { accept: 'application/json;v=2' } });
+
     expect(((await res.json()) as { v: number }).v).toBe(2);
   });
 });
@@ -150,6 +165,7 @@ describe('custom versioning', () => {
     );
     const v = async (list: string) =>
       ((await (await app.handle(`/users/1?accept-versions=${list}`)).json()) as { v: number }).v;
+
     expect(await v('5,3,1')).toBe(3);
     expect(await v('2,1')).toBe(2);
     expect((await app.handle('/users/1?accept-versions=8,9')).status).toBe(404);
@@ -162,6 +178,7 @@ describe('custom versioning', () => {
       [UsersV1],
     );
     const res = await app.handle('/users/1', { headers: { 'x-v': '1' } });
+
     expect(((await res.json()) as { v: number }).v).toBe(1);
   });
 });
@@ -178,6 +195,7 @@ describe('@Sse and versions', () => {
     }
     const app = await make({ type: 'uri' }, [Feed]);
     const res = await app.handle('/v2/feed');
+
     expect(res.headers.get('content-type')).toContain('text/event-stream');
     expect(await res.text()).toContain('data: hi');
   });

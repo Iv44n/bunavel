@@ -41,6 +41,7 @@ export const HELMET_CSP = {
  * since Nest's preloaded tracing bundle and its app bundle each have a copy of this module.
  */
 const g = globalThis as { __benchSpans?: { spans: number } };
+
 export const exported = (g.__benchSpans ??= { spans: 0 });
 
 /**

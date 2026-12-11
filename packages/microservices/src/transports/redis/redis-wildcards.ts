@@ -61,20 +61,27 @@ export class RedisWildcardRouter {
 
   decide(subscription: string, channel: string, raw: unknown): WildcardDecision {
     if (typeof raw !== 'object' || raw === null) return { kind: 'dispatch', packets: [raw] };
+
     const packet = raw as Raw;
     const viaReplies = subscription.endsWith(REPLY_SUFFIX);
+
     if (packet.pattern === undefined) {
       if (channel.endsWith(REPLY_SUFFIX)) return { kind: 'skip' };
+
       return { kind: 'dispatch', packets: [packet] };
     }
+
     if (packet.id === undefined)
       return { kind: 'dispatch', packets: [{ ...packet, pattern: subscription }] };
+
     const limit = this.maxChannelLength;
+
     if (channel !== subscription && limit > 0 && channel.length > limit)
       return {
         kind: 'refuse',
         reason: `a request on a channel of ${channel.length} characters (maxWildcardChannelLength ${limit})`,
       };
+
     const request = { ...packet, pattern: subscription };
     // An event-only pattern gets every request it matches as an event.
     const event =
@@ -91,23 +98,32 @@ export class RedisWildcardRouter {
     const answers =
       answerer === subscription ||
       ((misjudged || uncertain) && this.hasMessageHandler(subscription));
+
     if (answers) packets.push(request);
+
     if (packets.length === 0) return { kind: 'skip' };
+
     return uncertain ? { kind: 'dispatch', packets, uncertain } : { kind: 'dispatch', packets };
   }
 
   private answerersOf(channel: string): { answerer?: string; uncertain: boolean } {
     const cached = this.answerers.get(channel);
+
     if (cached) return cached;
+
     let uncertain = false;
     let unsureAnswerer = false;
     const matching = this.routes.filter((r) => {
       if (r === channel) return true;
+
       const match = globMatchOnAnyRedis(r, channel);
+
       if (match === 'unsure') {
         uncertain = true;
+
         if (this.hasMessageHandler(r)) unsureAnswerer = true;
       }
+
       return match === true;
     });
     const answerer =
@@ -116,8 +132,11 @@ export class RedisWildcardRouter {
       // "No handler takes it" only if no message pattern may take it on some Redis.
       (unsureAnswerer ? undefined : matching[0]);
     const entry = { answerer, uncertain };
+
     if (this.answerers.size >= this.cacheSize) this.answerers.clear();
+
     this.answerers.set(channel, entry);
+
     return entry;
   }
 }

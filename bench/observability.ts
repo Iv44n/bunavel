@@ -13,14 +13,18 @@ const [, , role, modeArg, portArg] = process.argv;
 if (role === 'server') {
   const mode = modeArg!;
   const imports: unknown[] = [];
+
   if (mode.includes('logger')) {
     const { LoggerModule } = await import('bunavel/logger');
+
     imports.push(LoggerModule.forRoot({ format: 'json', destination: { path: '/dev/null' } }));
   }
+
   if (mode.includes('tracing')) {
     const { TelemetryModule, alwaysOn } = await import('bunavel/telemetry');
     // A collector that accepts everything, so export cost is in the numbers.
     const collector = Bun.serve({ port: 0, fetch: () => new Response('{}') });
+
     imports.push(
       TelemetryModule.forRoot({
         serviceName: 'bench',
@@ -32,16 +36,21 @@ if (role === 'server') {
       }),
     );
   }
+
   if (mode.includes('sampled-out')) {
     const { TelemetryModule, alwaysOff } = await import('bunavel/telemetry');
+
     imports.push(
       TelemetryModule.forRoot({ tracing: { sampler: alwaysOff, exporter: false }, metrics: false }),
     );
   }
+
   if (mode === 'metrics') {
     const { TelemetryModule } = await import('bunavel/telemetry');
+
     imports.push(TelemetryModule.forRoot({ tracing: false }));
   }
+
   @Controller('/users')
   class Users {
     @Get('/:id')
@@ -52,6 +61,7 @@ if (role === 'server') {
   @Module({ imports: imports as never[], controllers: [Users] })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   await app.listen(Number(portArg));
   console.log('READY');
 } else {
@@ -60,6 +70,7 @@ if (role === 'server') {
   const conns = process.env.CONNS ?? '64';
   const runs = Number(process.env.RUNS ?? 3);
   const results: Record<string, number[]> = {};
+
   for (let r = 0; r < runs; r++) {
     for (const mode of [...modes].sort(() => Math.random() - 0.5)) {
       const port = 39_000 + Math.floor(Math.random() * 1000);
@@ -69,8 +80,11 @@ if (role === 'server') {
       });
       const reader = server.stdout.getReader();
       let out = '';
+
       while (!out.includes('READY')) out += new TextDecoder().decode((await reader.read()).value);
+
       const url = `http://127.0.0.1:${port}/users/7`;
+
       await Bun.spawn(['oha', '-z', '1s', '-c', conns, '--no-tui', url], { stdout: 'ignore' })
         .exited;
       const oha = Bun.spawn(
@@ -80,15 +94,19 @@ if (role === 'server') {
       const json = JSON.parse(await new Response(oha.stdout).text()) as {
         summary: { requestsPerSec: number };
       };
+
       (results[mode] ??= []).push(json.summary.requestsPerSec);
       server.kill();
       await server.exited;
     }
   }
+
   const median = (xs: number[]) => xs.slice().sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
   const base = median(results.plain!);
+
   for (const mode of modes) {
     const m = median(results[mode]!);
+
     console.log(
       `${mode.padEnd(16)} ${(m / 1000).toFixed(1).padStart(7)}k req/s  ${(((m - base) / base) * 100).toFixed(1).padStart(6)}%`,
     );

@@ -20,13 +20,16 @@ export function isHtmlBundle(value: unknown): value is HTMLBundle {
 
 export function htmlDef(path: string, bundle: unknown, options: HtmlOptions = {}): HtmlDef {
   const where = `useHtml('${path}')`;
+
   if (!isHtmlBundle(bundle)) {
     throw new Error(
       `${where}: expected an HTML import (import page from './page.html'), got ${typeof bundle}`,
     );
   }
+
   const wildcard = path === '/*' || path.endsWith('/*');
   const literal = wildcard ? path.slice(0, -2) || '/' : path;
+
   // URL-safe ASCII only, like useStaticAssets(): Bun routes on the raw (encoded) path.
   // '//*' leaves '/' as the literal: a page path never has an empty segment.
   if (!plainPath(literal) || (literal !== '/' && literal.endsWith('/')) || path === '//*') {
@@ -35,16 +38,20 @@ export function htmlDef(path: string, bundle: unknown, options: HtmlOptions = {}
         "single-page app's client-side routes (no ':params', no other wildcards)",
     );
   }
+
   if (!wildcard && options.exclude !== undefined) {
     throw new Error(`${where}: 'exclude' only applies to a wildcard page like '/*'`);
   }
+
   const base = wildcard ? literal.replace(/\/+$/, '') : undefined;
   const exclude = (options.exclude ?? (wildcard ? ['/api'] : [])).map((p) => {
     if (!plainPath(p) || p === '/') {
       throw new Error(`${where}: exclude '${p}' must be a plain path prefix like '/api'`);
     }
+
     return p.replace(/\/+$/, '');
   });
+
   for (const p of exclude) {
     if (base !== undefined && base !== '' && (base === p || base.startsWith(`${p}/`))) {
       throw new Error(
@@ -52,6 +59,7 @@ export function htmlDef(path: string, bundle: unknown, options: HtmlOptions = {}
       );
     }
   }
+
   return { path, bundle, base, exclude };
 }
 
@@ -68,6 +76,7 @@ export function htmlInProcess(def: HtmlDef): BunHandler {
   const entry =
     bundle.files?.find((f) => f.loader === 'html' && f.path === bundle.index) ??
     bundle.files?.find((f) => f.loader === 'html');
+
   if (!entry) {
     return () =>
       new Response(
@@ -79,13 +88,17 @@ export function htmlInProcess(def: HtmlDef): BunHandler {
         },
       );
   }
+
   const { etag, 'content-type': type } = entry.headers;
+
   return (req) => {
     const headers = { etag, 'content-type': type };
     const match = req.headers.get('if-none-match');
+
     if (match !== null && match.split(',').some((t) => t.trim() === etag || t.trim() === '*')) {
       return new Response(null, { status: 304, headers });
     }
+
     return new Response(Bun.file(resolve(entry.path)), { headers });
   };
 }

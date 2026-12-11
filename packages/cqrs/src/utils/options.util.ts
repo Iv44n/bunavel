@@ -7,14 +7,18 @@ export function readOptions(options: CqrsModuleOptions | undefined): {
   sagaQueueWarnAt: number;
 } {
   const shutdownTimeout = options?.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT;
+
   if (typeof shutdownTimeout !== 'number' || !(shutdownTimeout >= 0))
     throw new TypeError(
       `CqrsModule: shutdownTimeout must be a number >= 0, got ${String(shutdownTimeout)}`,
     );
+
   const sagaQueueWarnAt = options?.sagaQueueWarnAt ?? DEFAULT_SAGA_QUEUE_WARN_AT;
+
   if (typeof sagaQueueWarnAt !== 'number' || !(sagaQueueWarnAt >= 1))
     throw new TypeError(
       `CqrsModule: sagaQueueWarnAt must be a number >= 1, got ${String(sagaQueueWarnAt)}`,
     );
+
   return { shutdownTimeout, sagaQueueWarnAt };
 }

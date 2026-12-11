@@ -18,14 +18,18 @@ export class Registration {
 
   constructor(readonly name: string) {
     if (!this.ref) return;
+
     let names = claimed.get(this.ref.container);
+
     if (!names) claimed.set(this.ref.container, (names = new Set()));
+
     if (names.has(name)) {
       void this.failBoot();
       throw new Error(
         `TypeOrmModule: the data source name "${name}" is registered twice; give each data source its own name`,
       );
     }
+
     names.add(name);
   }
 
@@ -37,16 +41,22 @@ export class Registration {
   /** Records an initialized data source, destroyed if the boot fails. */
   track(dataSource: DataSource): void {
     if (!this.ref) return;
+
     let set = initialized.get(this.ref.container);
+
     if (!set) initialized.set(this.ref.container, (set = new Set()));
+
     set.add(dataSource);
   }
 
   /** Destroys the data sources this app initialized so far: its boot is failing. */
   async failBoot(): Promise<void> {
     const set = this.ref ? initialized.get(this.ref.container) : undefined;
+
     if (!set) return;
+
     const all = [...set];
+
     set.clear();
     await Promise.allSettled(all.filter((ds) => ds.isInitialized).map((ds) => ds.destroy()));
   }

@@ -16,15 +16,21 @@ export class FlushPacer {
   /** Counts `length` characters sent on `nc`; returns the flush to wait for, if one is due. */
   sent(nc: NatsConnection, length: number): Promise<void> | undefined {
     this.unflushed += length;
+
     if (this.flushing?.nc === nc) return this.flushing.done;
+
     if (this.unflushed < FLUSH_EVERY) return undefined;
+
     this.unflushed = 0;
     const flushing = { nc, done: nc.flush() };
+
     const clear = () => {
       if (this.flushing === flushing) this.flushing = undefined;
     };
+
     flushing.done.then(clear, clear);
     this.flushing = flushing;
+
     return flushing.done;
   }
 }
@@ -48,28 +54,37 @@ export class EventFlushes {
   after(nc: NatsConnection, length: number): Promise<void> | undefined {
     if (!this.confirm) {
       const done = this.pacer.sent(nc, length);
+
       if (!done) return undefined;
+
       if (this.paced?.done !== done) this.paced = { done, raced: this.race(done) };
+
       return this.paced.raced;
     }
+
     if (this.batch?.nc === nc) return this.batch.flushed;
+
     const batch = {
       nc,
       flushed: this.race(
         Promise.resolve().then(() => {
           // Events published from here on need a PING of their own.
           if (this.batch === batch) this.batch = undefined;
+
           return nc.flush();
         }),
       ),
     };
+
     this.batch = batch;
+
     return batch.flushed;
   }
 
   /** Fails every flush waited for now (the connection closed: none will be answered). */
   abort(error: Error): void {
     const { reject } = this.aborted;
+
     this.aborted = this.abortable();
     this.batch = undefined;
     this.paced = undefined;
@@ -82,7 +97,9 @@ export class EventFlushes {
 
   private abortable() {
     const aborted = Promise.withResolvers<never>();
+
     aborted.promise.catch(() => {});
+
     return aborted;
   }
 }

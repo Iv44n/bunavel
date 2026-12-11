@@ -11,6 +11,7 @@ import { buildPlan } from '../packages/cli/src/utils/build-plan';
 import { REPO, runCli, tempDir } from './fixtures/cli-harness';
 
 const { dir: base, cleanup } = tempDir('bunavel-cli-build-');
+
 afterAll(cleanup);
 
 function write(root: string, files: Record<string, string>) {
@@ -31,12 +32,14 @@ const project = (root: string, name = 'demo'): ResolvedProject => ({
 
 describe('buildPlan', () => {
   const root = join(base, 'plan');
+
   write(root, { 'package.json': '{}', 'src/main.ts': '' });
   const loaded: LoadedConfig = { root, config: {} };
   const entry = join(root, 'src', 'main.ts');
 
   test('defaults: bun target, ESM, dist/, no minify', () => {
     const { options, output } = buildPlan(loaded, project(root), entry, {});
+
     expect(options).toMatchObject({
       target: 'bun',
       format: 'esm',
@@ -54,6 +57,7 @@ describe('buildPlan', () => {
       bytecode: true,
       sourcemap: 'linked',
     });
+
     expect(options.minify).toEqual({
       whitespace: true,
       syntax: true,
@@ -71,6 +75,7 @@ describe('buildPlan', () => {
       compile: true,
       target: 'bun-windows-x64',
     });
+
     expect(options.compile).toEqual({
       target: 'bun-windows-x64',
       outfile: join(root, 'dist', 'demo.exe'),
@@ -88,11 +93,13 @@ describe('buildPlan', () => {
 
   test('monorepo default outdir is dist/apps/<project>; config and flags merge, flags win', () => {
     const mono: LoadedConfig = { root, config: { projects: {} } };
+
     expect(buildPlan(mono, project(root, 'api'), entry, {}).output).toBe(
       join(root, 'dist', 'apps', 'api'),
     );
     const p = { ...project(root), build: { minify: true, outdir: 'out', external: ['pg-native'] } };
     const plan = buildPlan(loaded, p, entry, { outdir: 'other' });
+
     expect(plan.output).toBe(join(root, 'other'));
     expect(plan.options.minify).not.toBe(false);
     expect(plan.options.external).toContain('pg-native');
@@ -103,6 +110,7 @@ describe('optional peers that are not installed', () => {
   // A bunavel-style package with an optional peer imported lazily, as @bunavel/mail does with
   // react-email. The peer isn't installed: bundling it as is would fail to resolve.
   const root = join(base, 'lazy');
+
   write(root, {
     'package.json': JSON.stringify({
       name: 'lazy-app',
@@ -129,8 +137,10 @@ describe('optional peers that are not installed', () => {
   test('are left external, so the bundle builds, boots, and fails only where it reaches them', async () => {
     const plan = buildPlan({ root, config: {} }, project(root), join(root, 'src', 'main.ts'), {});
     const without = await Bun.build({ ...plan.options, plugins: [], outdir: join(root, 'no-ext') });
+
     expect(without.success).toBe(false); // what bunavel build avoids
     const result = await Bun.build(plan.options);
+
     expect(result.success).toBe(true);
     expect([...plan.externalized].sort()).toEqual([
       'definitely-missing-peer',
@@ -141,6 +151,7 @@ describe('optional peers that are not installed', () => {
       /import ?["']definitely-missing-peer/,
     );
     const run = Bun.spawnSync([process.execPath, join(root, 'dist', 'main.js')], { cwd: base });
+
     expect(run.stdout.toString()).toBe('ready\nlazy failed: true\nsub failed\n');
   });
 
@@ -154,6 +165,7 @@ describe('optional peers that are not installed', () => {
         outdir: join(root, 'own-out'),
       });
       const result = await Bun.build(plan.options);
+
       expect(result.success).toBe(false);
       expect(result.logs.map(String).join('\n')).toContain('definitely-missing-peer');
       expect(plan.externalized.size).toBe(0);
@@ -163,6 +175,7 @@ describe('optional peers that are not installed', () => {
 
 describe('bunavel build: paths and assets', () => {
   const root = join(base, 'paths');
+
   write(root, {
     'package.json': '{"name":"paths"}',
     'bunavel.json': JSON.stringify({ build: { assets: ['public', 'views/*.txt'] } }),
@@ -177,19 +190,23 @@ describe('bunavel build: paths and assets', () => {
     expect((await runCli(['build', '--outdir', 'out'], join(root, 'src'))).code).toBe(0);
     expect(existsSync(join(root, 'src', 'out', 'main.js'))).toBe(true);
     const abs = join(base, 'abs-out');
+
     expect((await runCli(['build', '--outdir', abs], root)).code).toBe(0);
     expect(existsSync(join(abs, 'main.js'))).toBe(true);
   });
 
   test('build.assets are copied next to the bundle', async () => {
     const r = await runCli(['build'], root);
+
     expect(r.out).toContain('copied 3 asset file(s) to dist');
     const copied = [...new Bun.Glob('**/*').scanSync({ cwd: join(root, 'dist') })].sort();
+
     expect(copied).toEqual(['main.js', 'public/a.css', 'public/img/b.svg', 'views/page.txt']);
   });
 
   test('a target Bun rejects, or a failing Bun.build, is a clean error', async () => {
     const bad = await runCli(['build', '--compile', '--target', 'bun-linux-x64-glibc-musl'], root);
+
     expect([bad.code, bad.err]).toEqual([1, expect.stringContaining('bun-darwin-arm64')]);
     write(root, { 'bad.json': JSON.stringify({ entryFile: 'nope.ts' }) });
     expect((await runCli(['build', '-c', 'bad.json'], root)).err).toContain('Entry file not found');
@@ -206,11 +223,14 @@ describe('decorators and Symbol.metadata', () => {
       minify,
       outdir,
     });
+
     plan.options.outdir = outdir;
     const result = await Bun.build(plan.options);
+
     expect(result.logs.map(String)).toEqual([]);
     expect(result.success).toBe(true);
     const run = Bun.spawnSync([process.execPath, join(outdir, 'main.js')], { cwd: base });
+
     expect(run.stderr.toString()).toBe('');
     expect(JSON.parse(run.stdout.toString())).toEqual({
       metadata: ['tagged'],

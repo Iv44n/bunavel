@@ -26,13 +26,16 @@ for (const delay of [0, 1, 3, 10]) {
     PingModule,
     options as Parameters<typeof Bunavel.createMicroservice>[1],
   );
+
   app.logger = { error() {}, warn() {} };
   const listening = app.listen().then(
     () => 'resolved',
     (error: Error) => `rejected: ${error.message}`,
   );
+
   if (delay) await Bun.sleep(delay);
   else await Promise.resolve();
+
   await app.close();
   const listen = await listening;
   const client = createClient({ ...options, timeout: 700 } as Parameters<typeof createClient>[0]);
@@ -43,6 +46,7 @@ for (const delay of [0, 1, 3, 10]) {
       () => true,
       () => false,
     );
+
   await client.close();
   console.log(JSON.stringify({ delay, listen, answered }));
 }

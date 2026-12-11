@@ -25,6 +25,7 @@ import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { Post, TagSchema, User } from './fixtures/typeorm/entities';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -49,16 +50,20 @@ async function suite(imports: unknown[], writer: Class<Writer>) {
     @Get('/')
     async run() {
       await this.writer.outer(60);
+
       return 'ok';
     }
   }
   @Module({ imports: imports as Class[], providers: [writer], controllers: [Routes] })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   const errors: unknown[] = [];
+
   app.onUnhandledError = (error) => errors.push(error);
   const svc = app.get(writer);
+
   expect(await svc.count()).toBe(0);
   expect((await app.handle('/w')).status).toBe(503);
   await Bun.sleep(150);
@@ -67,6 +72,7 @@ async function suite(imports: unknown[], writer: Class<Writer>) {
 }
 
 const rows = sqliteTable('rows', { id: integer('id').primaryKey(), name: text('name').notNull() });
+
 type Db = BunSQLiteDatabase<{ rows: typeof rows }>;
 
 class DrizzleWriter implements Writer {
@@ -123,6 +129,7 @@ class TypeOrmWriter implements Writer {
 describe('a non-cancellable @Transactional and the ones inside it', () => {
   test('Drizzle on bun:sqlite', async () => {
     const client = new Database(':memory:');
+
     client.run('create table rows (id integer primary key, name text not null)');
     await suite([Drizzle.DrizzleModule.forRoot({ drizzle, client })], DrizzleWriter);
   });
@@ -134,6 +141,7 @@ describe('a non-cancellable @Transactional and the ones inside it', () => {
       synchronize: true,
       entities: [User, Post, TagSchema],
     });
+
     await suite([module], TypeOrmWriter);
   });
 });

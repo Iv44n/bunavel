@@ -54,29 +54,38 @@ const hits: Hit[] = [];
 const api = serveLocal({
   async fetch(req) {
     const text = await req.text();
+
     hits.push({
       method: req.method,
       path: new URL(req.url).pathname,
       body: text ? JSON.parse(text) : undefined,
     });
+
     if (new URL(req.url).pathname.startsWith('/e/'))
       return Response.json({ status: 200, ids: ['evt_1'] });
+
     return Response.json({ ok: true, modified: true });
   },
 });
+
 afterAll(() => api.stop(true));
 
 const devClient = { isDev: true, baseUrl: api.url.href } as const;
 
 const apps: Application[] = [];
+
 async function boot(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
+
 afterEach(async () => {
   hits.length = 0;
+
   while (apps.length) await apps.pop()!.close();
 });
 
@@ -154,7 +163,9 @@ async function listenCloud(
   })
   class Prod {}
   const app = await Bunavel.create(Prod);
+
   apps.push(app);
+
   return listenLocal(app, { reusePort: false, ...listen });
 }
 
@@ -162,6 +173,7 @@ async function listenCloud(
 async function rawExchange(server: RawTarget, request: string, maxMs: number) {
   const start = Date.now();
   const res = await rawRequest(server, request, { untilClose: true, timeout: maxMs });
+
   return { status: res.statusLine, closedAfter: Date.now() - start };
 }
 
@@ -169,11 +181,13 @@ describe('serving functions', () => {
   test('decorated methods and plain functions are collected at boot', async () => {
     const app = await boot(AppModule);
     const registry = app.get(InngestRegistry);
+
     expect(registry.list().map((f) => f.opts.id)).toEqual(['legacy', 'on-ping', 'nightly']);
     expect(registry.get('on-ping')?.opts.retries).toBe(2);
 
     // GET is the SDK's introspection.
     const res = await app.handle('/api/inngest');
+
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ function_count: 3, mode: 'dev' });
   });
@@ -181,6 +195,7 @@ describe('serving functions', () => {
   test('PUT syncs every function with the dev server', async () => {
     const app = await boot(AppModule);
     const res = await app.handle('/api/inngest', { method: 'PUT' });
+
     expect(res.status).toBe(200);
     const register = hits.find((h) => h.path === '/fn/register');
     const body = register?.body as {
@@ -189,6 +204,7 @@ describe('serving functions', () => {
       framework: string;
       functions: Array<{ id: string; triggers: unknown[] }>;
     };
+
     expect(body.appName).toBe('test-app');
     expect(body.framework).toBe('bun');
     expect(body.url).toBe('http://localhost/api/inngest');
@@ -205,9 +221,11 @@ describe('serving functions', () => {
       '/api/inngest?fnId=test-app-on-ping&stepId=step',
       runRequest('test-app-on-ping', { name: 'test/ping', data: { n: 1 } }),
     );
+
     // 206: the step ran and its result goes back to Inngest to be memoized.
     expect(res.status).toBe(206);
     const [op] = (await res.json()) as Array<{ op: string; data: unknown }>;
+
     expect(op).toMatchObject({ op: 'StepRun', data: 43 });
   });
 
@@ -217,6 +235,7 @@ describe('serving functions', () => {
       async run({ step }: InngestContext<[typeof ping]>) {
         return step.run('wait', async () => {
           await Bun.sleep(5000);
+
           return 'done';
         });
       }
@@ -227,6 +246,7 @@ describe('serving functions', () => {
     })
     class SlowModule {}
     const app = await Bunavel.create(SlowModule);
+
     apps.push(app);
     const server = await listenLocal(app, {
       reusePort: false,
@@ -236,12 +256,14 @@ describe('serving functions', () => {
       new URL('/api/inngest?fnId=slow-app-slow&stepId=step', server.url),
       runRequest('slow-app-slow', { name: 'test/ping', data: { n: 1 } }),
     );
+
     expect(res.status).toBe(206);
     expect(await res.json()).toMatchObject([{ op: 'StepRun', data: 'done' }]);
   }, 15_000);
 
   test('the mounted route takes large payloads through Bun.serve (no route body limit)', async () => {
     const app = await Bunavel.create(AppModule);
+
     apps.push(app);
     const server = await listenLocal(app, { reusePort: false });
     const big = { name: 'test/ping', data: { n: 1, blob: 'x'.repeat(12 * 1024 * 1024) } };
@@ -249,11 +271,13 @@ describe('serving functions', () => {
       new URL('/api/inngest?fnId=test-app-on-ping&stepId=step', server.url),
       runRequest('test-app-on-ping', big),
     );
+
     expect(res.status).toBe(206);
   });
 
   test('only the exact path is mounted; `path` moves it and null disables it', async () => {
     let app = await boot(AppModule);
+
     expect((await app.handle('/api/inngest/other')).status).toBe(404);
 
     @Module({ imports: [InngestModule.forRoot({ id: 'x', ...devClient, path: '/jobs/inngest' })] })
@@ -276,11 +300,13 @@ describe('serving functions', () => {
       new URL('?fnId=prod-app-on-ping&stepId=step', url),
       runRequest('prod-app-on-ping', { name: 'test/ping', data: { n: 1 } }),
     );
+
     expect(run.status).toBe(401);
     expect((await fetch(url)).status).toBe(401);
 
     // The SDK would otherwise register the URL built from this Host, signed with our key.
     const put = await fetch(url, { method: 'PUT', headers: { host: 'evil.example' } });
+
     expect(put.status).toBe(401);
     expect(hits.filter((h) => h.path === '/fn/register')).toHaveLength(0);
   });
@@ -294,21 +320,26 @@ describe('serving functions', () => {
       method: 'PUT',
       headers: { host: 'evil.example' },
     });
+
     expect(put.status).toBe(200);
     const register = hits.find((h) => h.path === '/fn/register');
+
     expect(register?.body).toMatchObject({ url: 'https://api.example.com/api/inngest' });
   });
 
   for (const value of ['', 'yes']) {
     test(`INNGEST_ENABLE_UNAUTHED_SYNC=${JSON.stringify(value)} doesn't enable unsigned sync`, async () => {
       const before = process.env.INNGEST_ENABLE_UNAUTHED_SYNC;
+
       process.env.INNGEST_ENABLE_UNAUTHED_SYNC = value;
+
       try {
         const server = await listenCloud();
         const put = await fetch(new URL('/api/inngest', server.url), {
           method: 'PUT',
           headers: { host: 'evil.example' },
         });
+
         expect(put.status).toBe(401);
         expect(hits.filter((h) => h.path === '/fn/register')).toHaveLength(0);
       } finally {
@@ -325,6 +356,7 @@ describe('serving functions', () => {
     })
     class Reaped {}
     const app = await Bunavel.create(Reaped);
+
     apps.push(app);
     const server = await listenLocal(app, {
       reusePort: false,
@@ -340,6 +372,7 @@ describe('serving functions', () => {
         9000,
       ),
     ]);
+
     expect(get.status).toBe('HTTP/1.1 200 OK');
     expect(run.status).toStartWith('HTTP/1.1 206');
     // rawExchange fails if a socket stays open past 9s. Bun reaps an idle socket no sooner than
@@ -350,18 +383,22 @@ describe('serving functions', () => {
 
   test('a body already read by middleware is an error, not a quiet 400', async () => {
     const app = await Bunavel.create(AppModule);
+
     apps.push(app);
     app.use(async (ctx, next) => {
       await ctx.req.text();
+
       return next();
     });
     await app.init();
     const errors = spyOn(console, 'error').mockImplementation(() => {});
+
     try {
       const res = await app.handle(
         '/api/inngest?fnId=test-app-on-ping&stepId=step',
         runRequest('test-app-on-ping', { name: 'test/ping', data: { n: 1 } }),
       );
+
       expect(res.status).toBe(500);
       expect(errors).toHaveBeenCalled();
     } finally {
@@ -389,14 +426,18 @@ describe('serving functions', () => {
       },
     });
     const deadline = Date.now() + 9000;
+
     while (!state.closed && Date.now() < deadline) await Bun.sleep(100);
+
     const resetByServer = state.closed;
+
     socket.end();
     expect(resetByServer).toBe(true);
   }, 15_000);
 
   test('forRootAsync reads options from DI', async () => {
     const APP_ID = new InjectionToken<string>('APP_ID');
+
     @Module({ providers: [{ provide: APP_ID, useValue: 'async-app' }], exports: [APP_ID] })
     class Config {}
     @Module({
@@ -411,6 +452,7 @@ describe('serving functions', () => {
     })
     class Async {}
     const app = await boot(Async);
+
     expect(app.get(Inngest).id).toBe('async-app');
     expect(app.get(InngestRegistry).list()).toHaveLength(2);
   });
@@ -434,6 +476,7 @@ describe('onFailure', () => {
       // `this` is the provider instance, as in the handler.
       onFailure(this: Billing, { error }) {
         this.alerts.notify(`charge failed: ${error.message}`);
+
         return 'alerted';
       },
     })
@@ -462,6 +505,7 @@ describe('onFailure', () => {
       '/api/inngest?fnId=test-app-charge-failure&stepId=step',
       runRequest('test-app-charge-failure', failed),
     );
+
     expect(res.status).toBe(206);
     expect(await res.json()).toMatchObject([{ op: 'RunComplete', data: 'alerted' }]);
     expect(app.get(Alerts).sent).toEqual(['charge failed: card declined']);
@@ -476,6 +520,7 @@ describe('sending events', () => {
     expect(await inngest.send({ name: 'test/ping', data: { n: 1 } })).toEqual({ ids: ['evt_1'] });
     await inngest.send([orderPlaced.create({ orderId: 'o1', total: 10 })]);
     const sent = hits.filter((h) => h.path.startsWith('/e/')).map((h) => h.body);
+
     expect(sent).toMatchObject([
       [{ name: 'test/ping', data: { n: 1 } }],
       [{ name: 'shop/order.placed', data: { orderId: 'o1', total: 10 } }],
@@ -487,6 +532,7 @@ describe('sending events', () => {
       data: { n: number };
     };
     const error = await inngest.send(bad).catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(InngestEventValidationError);
     expect(error).toMatchObject({
       name: 'InngestEventValidationError',
@@ -498,6 +544,7 @@ describe('sending events', () => {
     });
     // An eventType().create() of an event not passed as `events`: the SDK's message.
     const other = eventType('other/thing', { schema: z.object({ a: z.number() }) });
+
     await expect(
       inngest.send(other.create({ a: 'x' } as unknown as { a: number })),
     ).rejects.toBeInstanceOf(InngestEventValidationError);
@@ -516,6 +563,7 @@ describe('sending events', () => {
           name: 'shop/order.placed',
           data: { orderId: 'o1', total: 'free' } as unknown as { orderId: string; total: number },
         });
+
         return { ok: true };
       }
     }
@@ -525,10 +573,12 @@ describe('sending events', () => {
     })
     class Http {}
     const app = await Bunavel.create(Http);
+
     apps.push(app);
     app.mapErrors(validationErrors());
     await app.init();
     const res = await app.handle('/orders', { method: 'POST' });
+
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({
       message: 'Validation failed',
@@ -618,6 +668,7 @@ describe('boot errors', () => {
     await expect(boot(A)).rejects.toThrow('Duplicate Inngest function id "same": One.a and Two.b');
 
     const plain = legacyClient.createFunction({ id: 'same' }, () => null);
+
     @Module({
       imports: [InngestModule.forRoot({ id: 'x', ...devClient, functions: [plain] })],
       providers: [One],
@@ -645,6 +696,7 @@ describe('boot errors', () => {
     @Module({ imports: [InngestModule.forRoot({ id: 'x', ...devClient })], providers: [Sub] })
     class A {}
     const app = await boot(A);
+
     expect(
       app
         .get(InngestRegistry)
@@ -678,6 +730,7 @@ describe('boot errors', () => {
     @Module({ imports: [InngestModule.forRoot({ id: 'x', ...devClient })], providers: [Stacked] })
     class A {}
     const app = await boot(A);
+
     expect(
       app
         .get(InngestRegistry)
@@ -698,6 +751,7 @@ describe('boot errors', () => {
     })
     class A {}
     const app = await boot(A);
+
     expect(app.get(InngestRegistry).list()).toHaveLength(2);
   });
 
@@ -718,6 +772,7 @@ describe('boot errors', () => {
         @InngestFunction({ id: 'static' })
         static run() {}
       }
+
       return S;
     }).toThrow('public instance method');
   });
@@ -749,8 +804,10 @@ export function typeChecks(inngest: Inngest) {
     @InngestFunction({ id: 'a', triggers: [ping] })
     a({ event }: InngestContext<[typeof ping]>) {
       const n: number = event.data.n;
+
       // @ts-expect-error not in the schema
       void event.data.missing;
+
       return n;
     }
 
@@ -761,6 +818,7 @@ export function typeChecks(inngest: Inngest) {
     })
     b({ event }: InngestContext<{ event: 'shop/order.placed' }>) {
       const id: string = event.data.orderId;
+
       return id;
     }
 
@@ -768,9 +826,12 @@ export function typeChecks(inngest: Inngest) {
     async c({ event, step }: InngestContext<[typeof ping, typeof approved]>) {
       if (event.is(approved)) {
         const by: string = event.data.by;
+
         void by;
       }
+
       const got = await step.waitForEvent('wait', { event: approved, timeout: '1h' });
+
       return got?.data.by;
     }
 
@@ -787,5 +848,6 @@ export function typeChecks(inngest: Inngest) {
     })
     e() {}
   }
+
   return Typed;
 }

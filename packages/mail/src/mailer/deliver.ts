@@ -17,6 +17,7 @@ export async function deliver(
 ): Promise<SendResult> {
   const { transports } = config;
   const failures: MailTransportError[] = [...prior];
+
   for (let ti = from; ti < transports.length; ti++) {
     const t = transports[ti]!;
     const out = await attempts(
@@ -27,8 +28,11 @@ export async function deliver(
       options,
       failures,
     );
+
     if (out) return result(t, out.value, idempotencyKey, failures.length + 1);
+
     if (!canFallback(config, failures)) break;
   }
+
   throw sendError(config, failures);
 }

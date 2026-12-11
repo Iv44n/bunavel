@@ -31,6 +31,7 @@ export class CommandBus {
     } catch (error) {
       return Promise.reject(error);
     }
+
     return this.registry.dispatch(command, options);
   }
 }

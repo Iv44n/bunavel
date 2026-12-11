@@ -22,13 +22,17 @@ export class SchemaObjectFactory {
     consequence: string,
   ): JsonSchema | undefined {
     let json: JsonSchema;
+
     try {
       json = toJsonSchema(source, io, this.options.schemaConverter, this.options.libraryOptions);
     } catch (error) {
       if (!(error instanceof SchemaConversionError)) throw error;
+
       warn(`${where}: ${error.message}; ${consequence}`);
+
       return undefined;
     }
+
     return this.registry.add(json, io, hint);
   }
 
@@ -52,11 +56,16 @@ export class SchemaObjectFactory {
       }
     | undefined {
     const whole = this.convert(source, 'input', hint, where, "so its parameters aren't listed");
+
     if (!whole) return undefined;
+
     const resolved = this.registry.resolve(whole);
     const properties = resolved.properties;
+
     if (!isRecord(properties)) return { props: [], whole };
+
     const required = Array.isArray(resolved.required) ? resolved.required : [];
+
     return {
       props: Object.entries(properties).map(([name, schema]) => ({
         name,

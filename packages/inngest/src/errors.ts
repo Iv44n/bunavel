@@ -19,6 +19,7 @@ export class InngestEventValidationError extends Error {
           const path = (i.path ?? [])
             .map((p) => String(typeof p === 'object' && p !== null ? p.key : p))
             .join('.');
+
           return path ? `${path}: ${i.message}` : i.message;
         })
         .join(', ')}`,

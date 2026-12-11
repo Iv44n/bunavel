@@ -18,6 +18,7 @@ export function SubscribeMessage<const S extends StandardSchemaV1 | undefined = 
     ctx: ClassMethodDecoratorContext<This, (this: This, ctx: C) => unknown>,
   ): CtxCheck<C, WsCtx<S>> => {
     ownList<MessageDef>(ctx.metadata, MESSAGES).push({ event, key: ctx.name, schema });
+
     return undefined as CtxCheck<C, WsCtx<S>>;
   };
 }

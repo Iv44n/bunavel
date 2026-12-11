@@ -10,5 +10,6 @@ import type {
  */
 export function functionPublisher(fn: OutboxPublishFunction): OutboxPublisher {
   if (typeof fn !== 'function') throw new TypeError('functionPublisher: pass a function');
+
   return { publish: (message, context) => fn(message, context) };
 }

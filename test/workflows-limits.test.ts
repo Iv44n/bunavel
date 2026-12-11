@@ -10,6 +10,7 @@ describe('workflows: concurrency, rate limits and priority', () => {
     let peak = 0;
     const peakByKey = new Map<string, number>();
     const runningByKey = new Map<string, number>();
+
     @Workflow('limited', { concurrency: { limit: 2, key: (i: { tenant: string }) => i.tenant } })
     class Limited implements WorkflowRunner<{ tenant: string }, void> {
       async run(ctx: WorkflowContext, input: { tenant: string }) {
@@ -30,7 +31,9 @@ describe('workflows: concurrency, rate limits and priority', () => {
     const { client, worker } = await bootWorkflows([Limited], {
       worker: { concurrency: 10, autoStart: false },
     });
+
     for (let i = 0; i < 6; i++) await client.start(Limited, { tenant: i % 2 ? 'a' : 'b' });
+
     await worker.drain();
     expect(peakByKey.get('a')).toBe(2);
     expect(peakByKey.get('b')).toBe(2);
@@ -40,6 +43,7 @@ describe('workflows: concurrency, rate limits and priority', () => {
 
   test('a rate limit admits max executions per window; the rest wait for the next', async () => {
     const at: number[] = [];
+
     @Workflow('rated', { rateLimit: { max: 2, duration: '1m' } })
     class Rated implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
@@ -47,7 +51,9 @@ describe('workflows: concurrency, rate limits and priority', () => {
       }
     }
     const { client, worker, clock } = await bootWorkflows([Rated]);
+
     for (let i = 0; i < 5; i++) await client.start(Rated, undefined);
+
     await worker.drain();
     expect(at).toHaveLength(2);
     clock.advance('1m');
@@ -59,6 +65,7 @@ describe('workflows: concurrency, rate limits and priority', () => {
 
   test('lower priority values run first; unset runs before any set', async () => {
     const order: string[] = [];
+
     @Workflow('prio')
     class Prio implements WorkflowRunner<string, void> {
       async run(ctx: WorkflowContext, name: string) {
@@ -68,6 +75,7 @@ describe('workflows: concurrency, rate limits and priority', () => {
     const { client, worker } = await bootWorkflows([Prio], {
       worker: { concurrency: 1, autoStart: false },
     });
+
     await client.start(Prio, 'p5', { priority: 5 });
     await client.start(Prio, 'p1', { priority: 1 });
     await client.start(Prio, 'none');
@@ -80,6 +88,7 @@ describe('workflows: concurrency, rate limits and priority', () => {
 describe('workflows: schedules', () => {
   test('a declared cron schedule fires each occurrence once, with a deterministic id', async () => {
     const seen: string[] = [];
+
     @Workflow('hourly', {
       schedules: [{ id: 'hourly-report', cron: '0 * * * *', input: (o) => o.at.toISOString() }],
     })
@@ -90,6 +99,7 @@ describe('workflows: schedules', () => {
     }
     const { client, worker, clock } = await bootWorkflows([Hourly]);
     const info = await client.schedules.get('hourly-report');
+
     expect(info?.nextAt?.toISOString()).toBe('2026-01-01T01:00:00.000Z');
     clock.advance('1h');
     await worker.drain();
@@ -100,6 +110,7 @@ describe('workflows: schedules', () => {
 
   test('missed: skip starts none of the missed, once starts the latest, all starts each', async () => {
     const fired: Record<string, string[]> = { skip: [], once: [], all: [] };
+
     @Workflow('tick')
     class Tick implements WorkflowRunner<string, void> {
       async run(ctx: WorkflowContext, kind: string) {
@@ -107,6 +118,7 @@ describe('workflows: schedules', () => {
       }
     }
     const { client, worker, clock } = await bootWorkflows([Tick]);
+
     for (const missed of ['skip', 'once', 'all'] as const)
       await client.schedules.upsert({
         id: `every-10m-${missed}`,
@@ -116,6 +128,7 @@ describe('workflows: schedules', () => {
         overlap: 'allow',
         input: missed,
       });
+
     clock.advance('35m'); // 00:10, 00:20, 00:30 came due while "down"
     await worker.drain();
     expect(fired).toEqual({ skip: [], once: ['00:30'], all: ['00:10', '00:20', '00:30'] });
@@ -132,17 +145,21 @@ describe('workflows: schedules', () => {
       }
     }
     const { client, worker, clock, events } = await bootWorkflows([LongJob]);
+
     for (const overlap of ['skip', 'buffer-one', 'cancel-previous'] as const)
       await client.schedules.upsert({ id: overlap, workflow: LongJob, every: '1m', overlap });
+
     for (let i = 0; i < 6; i++) {
       clock.advance('30s');
       await worker.drain();
     }
+
     const list = async (sid: string) =>
       (await client.list({ workflow: 'long-job', limit: 100 })).items
         .filter((i) => i.scheduleId === sid)
         .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
         .map((i) => `${i.id.slice(i.id.indexOf('@') + 15, i.id.indexOf('@') + 20)}:${i.status}`);
+
     // skip: 00:01 runs until 00:02:30; 00:02 skipped; 00:03 starts.
     expect(await list('skip')).toEqual(['01:00:completed', '03:00:suspended']);
     // buffer-one: 00:02 held, then started once 00:01 ended (at 00:03's tick); 00:03 held.
@@ -158,6 +175,7 @@ describe('workflows: schedules', () => {
 
   test('pause, resume, preview, trigger, limit and remove', async () => {
     const runs: string[] = [];
+
     @Workflow('daily')
     class Daily implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
@@ -165,6 +183,7 @@ describe('workflows: schedules', () => {
       }
     }
     const { client, worker, clock } = await bootWorkflows([Daily]);
+
     await client.schedules.upsert({
       id: 'd',
       workflow: Daily,
@@ -187,12 +206,15 @@ describe('workflows: schedules', () => {
     expect(runs).toEqual([]);
     await client.schedules.resume('d');
     const triggered = await client.schedules.trigger('d');
+
     expect(triggered.id).toBe('d@2026-01-02T00:00:00.000Z');
     await worker.drain();
+
     for (const day of ['2026-01-02', '2026-01-03', '2026-01-04']) {
       clock.set(new Date(`${day}T14:00:00Z`));
       await worker.drain();
     }
+
     expect(runs).toEqual([
       'd@2026-01-02T00:00:00.000Z',
       'd@2026-01-02T14:00:00.000Z',

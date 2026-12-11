@@ -39,15 +39,20 @@ export class Formatters {
   /** The locale's caches, least recently used out past MAX_LOCALES. */
   private of(locale: string): LocaleCache {
     if (locale === this.last) return this.lastCache!;
+
     let cache = this.locales.get(locale);
+
     if (cache === undefined) {
       if (this.locales.size >= MAX_LOCALES) this.locales.delete(this.locales.keys().next().value!);
+
       cache = new LocaleCache();
     } else this.locales.delete(locale);
+
     // Re-inserted: Map keeps insertion order, so the first key is the least recently used.
     this.locales.set(locale, cache);
     this.last = locale;
     this.lastCache = cache;
+
     return cache;
   }
 
@@ -60,8 +65,10 @@ export class Formatters {
     const numbers = this.of(locale).numbers;
     const key = style ?? '';
     let format = numbers.get(key);
+
     if (!format)
       numbers.set(key, (format = new Intl.NumberFormat(locale, this.numberOptions(style))));
+
     return format;
   }
 
@@ -69,8 +76,10 @@ export class Formatters {
     const dates = this.of(locale).dates;
     const key = (time ? 't:' : 'd:') + (style ?? '');
     let format = dates.get(key);
+
     if (!format)
       dates.set(key, (format = new Intl.DateTimeFormat(locale, this.dateOptions(style, time))));
+
     return format;
   }
 
@@ -83,8 +92,11 @@ export class Formatters {
     const rules = ordinal
       ? (cache.ordinal ??= new Intl.PluralRules(locale, { type: 'ordinal' }))
       : (cache.plural ??= new Intl.PluralRules(locale));
+
     if (!(n >= 0 && n < SMALL && Number.isInteger(n))) return rules.select(n);
+
     const table = ordinal ? cache.ordinalCategories : cache.categories;
+
     return (table[n] ??= rules.select(n));
   }
 
@@ -92,7 +104,9 @@ export class Formatters {
   count(locale: string, n: number): string {
     if (!(n >= 0 && n < SMALL && Number.isInteger(n)))
       return this.number(locale, undefined).format(n);
+
     const table = this.of(locale).counts;
+
     return (table[n] ??= this.number(locale, undefined).format(n));
   }
 
@@ -103,23 +117,33 @@ export class Formatters {
       kind === 'number'
         ? new Intl.NumberFormat('en', this.numberOptions(style))
         : new Intl.DateTimeFormat('en', this.dateOptions(style, kind === 'time'));
+
     void built;
   }
 
   private numberOptions(style: string | undefined): Intl.NumberFormatOptions {
     if (style === undefined) return {};
+
     const custom = own(this.formats.number, style);
+
     if (custom) return custom;
+
     if (style === 'integer') return { maximumFractionDigits: 0 };
+
     if (style === 'percent') return { style: 'percent' };
+
     // `currency/EUR`, or the skeleton form `::currency/EUR`.
     const currency = /^(?:::)?currency\/([A-Za-z]{3})$/.exec(style);
+
     if (currency) {
       const code = currency[1]!.toUpperCase();
+
       if (!Intl.supportedValuesOf('currency').includes(code))
         throw new Error(`Unknown currency "${code}" in number style "${style}"`);
+
       return { style: 'currency', currency: code };
     }
+
     throw new Error(
       `Unknown number style "${style}": use integer, percent, currency/XXX or a name from formats.number`,
     );
@@ -127,12 +151,17 @@ export class Formatters {
 
   private dateOptions(style: string | undefined, time: boolean): Intl.DateTimeFormatOptions {
     if (style === undefined) return time ? { timeStyle: 'short' } : { dateStyle: 'medium' };
+
     const custom = own(time ? this.formats.time : this.formats.date, style);
+
     if (custom) return custom;
+
     if (DATE_STYLES.has(style)) {
       const s = style as 'short' | 'medium' | 'long' | 'full';
+
       return time ? { timeStyle: s } : { dateStyle: s };
     }
+
     throw new Error(
       `Unknown ${time ? 'time' : 'date'} style "${style}": use short, medium, long, full or a name from formats.${time ? 'time' : 'date'}`,
     );

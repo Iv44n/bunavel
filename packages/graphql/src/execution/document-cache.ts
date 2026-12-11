@@ -9,8 +9,7 @@ import {
 } from 'graphql';
 
 export type Prepared =
-  | { ok: true; document: DocumentNode }
-  | { ok: false; errors: readonly GraphQLError[] };
+  { ok: true; document: DocumentNode } | { ok: false; errors: readonly GraphQLError[] };
 
 /** Longest query text kept in the cache: longer ones are parsed every time. */
 export const MAX_CACHED_QUERY = 8 * 1024;
@@ -49,6 +48,7 @@ export class DocumentCache {
 
   prepare(query: string): Prepared {
     const hit = this.entries.get(query);
+
     if (hit) {
       // Most recently used last: the oldest is evicted first.
       if (query !== this.newest) {
@@ -56,27 +56,36 @@ export class DocumentCache {
         this.entries.set(query, hit);
         this.newest = query;
       }
+
       return { ok: true, document: hit };
     }
+
     const prepared = this.compute(query);
+
     if (prepared.ok && this.options.size > 0 && query.length <= MAX_CACHED_QUERY) {
       if (this.entries.size >= this.options.size)
         this.entries.delete(this.entries.keys().next().value!);
+
       this.entries.set(query, prepared.document);
       this.newest = query;
     }
+
     return prepared;
   }
 
   private compute(query: string): Prepared {
     let document: DocumentNode;
+
     try {
       document = parse(query, { maxTokens: this.options.maxTokens });
     } catch (error) {
       if (error instanceof GraphQLError) return { ok: false, errors: [error] };
+
       throw error;
     }
+
     const errors = validate(this.schema, document, this.rules);
+
     return errors.length > 0 ? { ok: false, errors } : { ok: true, document };
   }
 }

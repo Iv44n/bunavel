@@ -27,9 +27,11 @@ const STREAMING = new Set<string>(Object.values(GrpcMethodStreamingType));
 /** The gRPC pattern a route stands for, or undefined for any other route. */
 export function grpcPatternOf(route: string): GrpcPattern | undefined {
   if (!route.startsWith('{')) return undefined;
+
   try {
     const value = JSON.parse(route) as Partial<GrpcPattern>;
     const keys = Object.keys(value);
+
     if (
       keys.length === 3 &&
       typeof value.service === 'string' &&
@@ -38,6 +40,7 @@ export function grpcPatternOf(route: string): GrpcPattern | undefined {
     )
       return value as GrpcPattern;
   } catch {}
+
   return undefined;
 }
 
@@ -55,6 +58,7 @@ function grpcDecorator(
     // Without a service name, the service is named after the class.
     const routeFor =
       service === undefined ? (cls: Function) => grpcRoute(cls.name, rpc, streaming) : undefined;
+
     patternDecorator(
       name,
       'message',

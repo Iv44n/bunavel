@@ -78,6 +78,7 @@ const container = (b: Broker) => `bunavel-bench-${b.name}`;
 const accepts = (port: number) =>
   new Promise<boolean>((resolve) => {
     const socket = connect(port, '127.0.0.1');
+
     socket.once('connect', () => (socket.destroy(), resolve(true)));
     socket.once('error', () => resolve(false));
   });
@@ -89,19 +90,25 @@ async function ready(b: Broker) {
       open &&
       (!b.ready ||
         (await $`docker exec ${container(b)} ${b.ready}`.quiet().nothrow()).exitCode === 0);
+
     if (ok) return;
+
     await Bun.sleep(1000);
   }
+
   throw new Error(`${b.name} didn't come up`);
 }
 
 const command = process.argv[2];
+
 if (command === 'up') {
   for (const b of brokers) {
     await $`docker rm -f ${container(b)}`.quiet().nothrow();
     await $`docker run -d --name ${container(b)} ${b.args}`.quiet();
   }
+
   for (const b of brokers) await ready(b);
+
   console.log(brokers.map((b) => b.env).join('\n'));
 } else if (command === 'down') {
   await $`docker rm -f ${brokers.map(container)}`.quiet().nothrow();

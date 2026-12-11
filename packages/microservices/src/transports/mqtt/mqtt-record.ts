@@ -31,27 +31,32 @@ export class MqttRecordBuilder<TData = unknown> {
 
   setData(data: TData): this {
     this.data = data;
+
     return this;
   }
 
   setQoS(qos: MqttQoS): this {
     this.options = { ...this.options, qos };
+
     return this;
   }
 
   setRetain(retain: boolean): this {
     this.options = { ...this.options, retain };
+
     return this;
   }
 
   setDup(dup: boolean): this {
     this.options = { ...this.options, dup };
+
     return this;
   }
 
   /** MQTT 5 properties: `userProperties`, `contentType`, `messageExpiryInterval`... */
   setProperties(properties: MqttPublishProperties): this {
     this.options = { ...this.options, properties };
+
     return this;
   }
 
@@ -77,11 +82,13 @@ export function encodeRecord(
   // Bytes are copied: mqtt queues a message published while disconnected.
   const body = typeof encoded === 'string' ? encoded : toBuffer(encoded);
   const options: MqttPublishOptions = { ...record?.options };
+
   // Only when there are some: a broker drops a message whose user properties are an empty object.
   if (userProperties && Object.keys(userProperties).length > 0)
     options.properties = {
       ...options.properties,
       userProperties: { ...userProperties, ...options.properties?.userProperties },
     };
+
   return { body, options };
 }

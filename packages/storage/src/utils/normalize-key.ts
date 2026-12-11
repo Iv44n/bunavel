@@ -8,12 +8,17 @@
  */
 export function normalizeKey(key: string): string {
   if (typeof key !== 'string') throw new TypeError('Storage: key must be a string');
+
   const normalized = key.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+
   if (normalized === '') throw new TypeError('Storage: key must not be empty');
+
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(normalized))
     throw new TypeError(`Storage: invalid key "${key}" (pass a key, not a URL)`);
+
   if (normalized.split('/').some((part) => part === '.' || part === '..')) {
     throw new TypeError(`Storage: invalid key "${key}" ("." and ".." segments are not allowed)`);
   }
+
   return normalized;
 }

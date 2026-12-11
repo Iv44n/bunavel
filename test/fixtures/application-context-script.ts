@@ -15,6 +15,7 @@ class Worker {
   }
   onApplicationShutdown(signal?: string) {
     console.log(`onApplicationShutdown:${signal}`);
+
     if (mode === 'hang') return new Promise(() => {});
   }
   onApplicationBootstrap() {
@@ -29,7 +30,9 @@ const ctx = await Bunavel.createApplicationContext(AppModule, {
   abortOnError: failing,
   logger: mode === 'abort-silent' ? false : undefined,
 });
+
 if (failing) console.log('unreachable');
+
 ctx.enableShutdownHooks();
 console.log('ready');
 // Keep the process alive until the signal.

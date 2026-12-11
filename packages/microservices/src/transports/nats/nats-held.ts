@@ -53,8 +53,10 @@ export class HeldQueue {
   event(message: Encoded): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const item: HeldEvent = { kind: 'event', message, resolve, reject, timer: undefined };
+
       this.push(item);
       const ms = this.timeout;
+
       if (Number.isFinite(ms) && ms > 0)
         item.timer = setTimeout(() => {
           this.remove((h) => h === item);
@@ -71,7 +73,9 @@ export class HeldQueue {
   /** Everything held, in order, emptying the queue. */
   take(): Held[] {
     const items = this.items.splice(0);
+
     for (const item of items) if (item.kind === 'event') clearTimeout(item.timer);
+
     return items;
   }
 
@@ -85,13 +89,17 @@ export class HeldQueue {
       throw new RpcConnectionError(
         `NATS: disconnected, and ${this.max} messages already wait for the reconnect (maxHeld)`,
       );
+
     this.items.push(item);
   }
 
   private remove(match: (item: Held) => boolean): void {
     const i = this.items.findIndex(match);
+
     if (i === -1) return;
+
     const [item] = this.items.splice(i, 1);
+
     if (item?.kind === 'event') clearTimeout(item.timer);
   }
 }

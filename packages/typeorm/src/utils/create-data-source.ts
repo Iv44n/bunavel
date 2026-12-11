@@ -19,15 +19,19 @@ export function dataSourceOptions(
     ...rest
   } = options;
   const typeorm = { ...rest } as DataSourceOptions & { driver?: unknown };
+
   if (autoLoadEntities) {
     // `entities` may be a list or an object map ({ User, Post }).
     const given = rest.entities;
     const listed: unknown[] = Array.isArray(given) ? given : given ? Object.values(given) : [];
     const extra = featureEntities.filter((e) => !listed.includes(e));
+
     Object.assign(typeorm, { entities: [...listed, ...extra] });
   }
+
   if (typeorm.type === 'better-sqlite3' && typeorm.driver === undefined)
     typeorm.driver = BunSqliteDriver;
+
   return typeorm;
 }
 
@@ -45,9 +49,12 @@ export async function createDataSource(
 ): Promise<DataSource> {
   try {
     const dataSource = await factory(dataSourceOptions(options, registration.entities()));
+
     if (!options.manualInitialization && !dataSource.isInitialized)
       await initialize(dataSource, options, registration.name);
+
     if (dataSource.isInitialized) registration.track(dataSource);
+
     return dataSource;
   } catch (error) {
     await registration.failBoot();
@@ -57,6 +64,7 @@ export async function createDataSource(
 
 async function initialize(dataSource: DataSource, options: TypeOrmFactoryOptions, name: string) {
   const attempts = options.retryAttempts ?? 0;
+
   for (let attempt = 0; ; attempt++) {
     try {
       return await dataSource.initialize();
@@ -66,6 +74,7 @@ async function initialize(dataSource: DataSource, options: TypeOrmFactoryOptions
           `TypeOrmModule: could not initialize the "${name}" data source: ${(error as Error).message}`,
           { cause: error },
         );
+
       await sleep(options.retryDelay ?? 3000);
     }
   }

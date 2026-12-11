@@ -23,14 +23,20 @@ const keep = (s: string) => (!include || s.includes(include)) && (!exclude || !s
 const servers: string[] = [];
 const scenarios: string[] = [];
 const cell = new Map<string, Row>();
+
 for (const r of results.rows) {
   if (!keep(r.scenario)) continue;
+
   if (!servers.includes(r.server)) servers.push(r.server);
+
   if (!scenarios.includes(r.scenario)) scenarios.push(r.scenario);
+
   cell.set(`${r.server}\0${r.scenario}`, r);
 }
+
 for (const s of results.skipped ?? [])
   if (keep(s.scenario) && !servers.includes(s.server)) servers.push(s.server);
+
 const na = new Set((results.skipped ?? []).map((s) => `${s.server}\0${s.scenario}`));
 const failed = new Set((results.failed ?? []).map((s) => `${s.server}\0${s.scenario}`));
 
@@ -47,12 +53,16 @@ const lines = [
     .map(() => '--:')
     .join(' | ')} |`,
 ];
+
 for (const scenario of scenarios) {
   const at = (server: string) => cell.get(`${server}\0${scenario}`);
   const values = servers.map((server) => {
     const r = at(server);
+
     if (r) return `${k(r.rps)} (${ms(r.p99)})`;
+
     if (na.has(`${server}\0${scenario}`)) return 'n/a';
+
     return failed.has(`${server}\0${scenario}`) ? 'failed' : '–';
   });
   const others = servers
@@ -61,8 +71,10 @@ for (const scenario of scenarios) {
     .filter((r): r is Row => r !== undefined);
   const best = others.reduce<Row | undefined>((a, b) => (!a || b.rps > a.rps ? b : a), undefined);
   const bestLabel = best ? `${ratio(at('bunavel'), best)} (${best.server})` : '–';
+
   lines.push(
     `| ${scenario} | ${values.join(' | ')} | ${ratio(at('bunavel'), at(reference))} | ${bestLabel} |`,
   );
 }
+
 console.log(lines.join('\n'));

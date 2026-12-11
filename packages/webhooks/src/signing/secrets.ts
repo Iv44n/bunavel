@@ -18,11 +18,16 @@ export function generateSecret(): string {
  */
 export function secretKey(secret: string): Uint8Array {
   if (typeof secret !== 'string') throw new TypeError('a webhook secret must be a string');
+
   let s = secret.trim();
+
   if (s.startsWith(SECRET_PREFIX)) s = s.slice(SECRET_PREFIX.length);
+
   const key = s === '' ? undefined : fromBase64(s);
+
   if (!key || key.length === 0)
     throw new TypeError(`a webhook secret must be "${SECRET_PREFIX}" followed by base64`);
+
   return key;
 }
 
@@ -32,9 +37,11 @@ export function secretKey(secret: string): Uint8Array {
  */
 export function normalizeSecret(secret: string): string {
   const key = secretKey(secret);
+
   if (key.length < MIN_BYTES || key.length > MAX_BYTES)
     throw new TypeError(
       `a webhook secret must decode to ${MIN_BYTES} to ${MAX_BYTES} bytes, got ${key.length}`,
     );
+
   return SECRET_PREFIX + toBase64(key);
 }

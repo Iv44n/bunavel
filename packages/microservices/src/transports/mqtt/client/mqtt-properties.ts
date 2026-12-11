@@ -46,6 +46,7 @@ const TABLE: Record<string, readonly [id: number, kind: Kind]> = {
 };
 
 const BY_ID: Array<readonly [name: string, kind: Kind] | undefined> = [];
+
 for (const [name, [id, kind]] of Object.entries(TABLE)) BY_ID[id] = [name, kind];
 
 const toBytes = (v: unknown): Uint8Array =>
@@ -65,11 +66,14 @@ const MAX: Partial<Record<Kind, number>> = {
 
 function sizeOf(kind: Kind, value: unknown): number {
   const max = MAX[kind];
+
   if (max !== undefined) {
     const n = Number(value);
+
     if (!Number.isInteger(n) || n < 0 || n > max)
       throw new Error(`MQTT: a property value of ${String(value)} (expected 0 to ${max})`);
   }
+
   switch (kind) {
     case Kind.Byte:
     case Kind.Bool:
@@ -95,13 +99,20 @@ function sizeOf(kind: Kind, value: unknown): number {
  */
 export function propertiesSize(props: MqttProperties | undefined): number {
   if (!props) return 0;
+
   let size = 0;
+
   for (const name in props) {
     const value = props[name];
+
     if (value === undefined) continue;
+
     const entry = TABLE[name];
+
     if (!entry) throw new Error(`MQTT: unknown MQTT 5 property "${name}"`);
+
     const [, kind] = entry;
+
     if (kind === Kind.Pair) {
       for (const [key, v] of Object.entries(value as Record<string, unknown>))
         for (const one of valuesOf(v)) size += 1 + stringSize(key) + stringSize(one);
@@ -109,11 +120,13 @@ export function propertiesSize(props: MqttProperties | undefined): number {
       for (const one of value) size += 1 + sizeOf(kind, one);
     } else size += 1 + sizeOf(kind, value);
   }
+
   return size;
 }
 
 function writeOne(out: OutBuffer, id: number, kind: Kind, value: unknown): void {
   out.u8(id);
+
   switch (kind) {
     case Kind.Byte:
       return out.u8(Number(value));
@@ -125,10 +138,13 @@ function writeOne(out: OutBuffer, id: number, kind: Kind, value: unknown): void 
       return out.u32(Number(value));
     case Kind.Varint:
       return out.varint(Number(value));
+
     case Kind.Str: {
       const s = String(value);
+
       return out.str(s, Buffer.byteLength(s));
     }
+
     case Kind.Bin:
       return out.bin(toBytes(value));
   }
@@ -141,11 +157,16 @@ export function writeProperties(
   size: number,
 ): void {
   out.varint(size);
+
   if (!props || size === 0) return;
+
   for (const name in props) {
     const value = props[name];
+
     if (value === undefined) continue;
+
     const [id, kind] = TABLE[name]!;
+
     if (kind === Kind.Pair) {
       for (const [key, v] of Object.entries(value as Record<string, unknown>))
         for (const one of valuesOf(v)) {
@@ -165,33 +186,47 @@ export function writeProperties(
  */
 export function readProperties(cur: InCursor): MqttProperties | undefined {
   const length = cur.varint();
+
   if (length === 0) return undefined;
+
   const end = cur.at + length;
+
   if (end > cur.end) throw new MqttProtocolError('a malformed packet (properties overrun it)');
+
   const sub = new InCursor(cur.buf, cur.at, end);
   const props: MqttProperties = {};
+
   while (sub.at < end) {
     const id = sub.varint();
     const entry = BY_ID[id];
+
     if (!entry) throw new MqttProtocolError(`a malformed packet (unknown property ${id})`);
+
     const [name, kind] = entry;
+
     if (kind === Kind.Pair) {
       const key = sub.str();
       const value = sub.str();
       const pairs = (props.userProperties ??= {}) as Record<string, string | string[]>;
       const had = pairs[key];
+
       pairs[key] = had === undefined ? value : Array.isArray(had) ? [...had, value] : [had, value];
       continue;
     }
+
     const value = readOne(sub, kind);
+
     if (name === 'subscriptionIdentifier' && props[name] !== undefined) {
       const had = props[name];
+
       props[name] = Array.isArray(had) ? [...had, value] : [had, value];
     } else if (props[name] !== undefined)
       throw new MqttProtocolError(`a malformed packet (property ${name} twice)`);
     else props[name] = value;
   }
+
   cur.at = end;
+
   return props;
 }
 

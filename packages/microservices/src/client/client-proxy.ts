@@ -58,8 +58,10 @@ export class ClientProxy {
     const signal = options?.signal;
     const credit = options?.credit ?? DEFAULT_STREAM_CREDIT;
     const own = checkHeaders(options?.headers, 'send');
+
     return new ReplyStream<R>((sink, iterating) => {
       const observed = beginClientCall(this.instrumentation(), this.transport, route, false);
+
       if (!observed)
         return startRequest(this.transport, route, data, sink, iterating, {
           timeout,
@@ -67,7 +69,9 @@ export class ClientProxy {
           credit,
           headers: own,
         });
+
       const { call, headers } = observed;
+
       return startRequest(this.transport, route, data, endingSink(sink, call), iterating, {
         timeout,
         signal,
@@ -81,19 +85,24 @@ export class ClientProxy {
   emit<D = unknown>(pattern: Pattern, data: D, options?: EmitOptions): Promise<void> {
     const route = patternToRoute(pattern);
     let own: Record<string, string> | undefined;
+
     try {
       own = checkHeaders(options?.headers, 'emit');
     } catch (error) {
       // emit() reports failures through its promise, as a transport's are.
       return Promise.reject(error);
     }
+
     const observed = beginClientCall(this.instrumentation(), this.transport, route, true);
+
     if (!observed)
       return this.transport.emit(
         own ? { pattern: route, data, headers: own } : { pattern: route, data },
       );
+
     const { call } = observed;
     const headers = own ? { ...own, ...observed.headers } : observed.headers;
+
     return this.transport.emit({ pattern: route, data, headers }).then(
       () => call.end(),
       (error: unknown) => {

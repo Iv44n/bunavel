@@ -62,6 +62,7 @@ class AppController {
   @Post('/users', { body: CreateUser })
   create(ctx: Ctx<'/users', { body: typeof CreateUser }>) {
     ctx.status(201);
+
     return { id: 1, ...ctx.body };
   }
 
@@ -76,6 +77,7 @@ class AppController {
 class VersionInterceptor implements Interceptor {
   intercept(ctx: Context, next: () => Promise<unknown>) {
     ctx.header('x-api-version', '1');
+
     return next();
   }
 }
@@ -106,6 +108,7 @@ class SecureController {
   order(ctx: Ctx<'/orders', { query: typeof OrderQuery; body: typeof Order }>) {
     ctx.cookies.set('last_order', '1', { path: '/', httpOnly: true });
     ctx.status(201);
+
     return { id: 1, dryRun: ctx.query.dryRun === 'true', ...ctx.body };
   }
 }
@@ -114,6 +117,7 @@ class SecureController {
 class DomainErrorFilter implements ExceptionFilter<DomainError> {
   catch(error: DomainError, ctx: Context) {
     ctx.status(422);
+
     return { statusCode: 422, code: error.code, message: error.message };
   }
 }
@@ -132,6 +136,7 @@ class MiddlewareController {
 class ScopedMiddleware implements Middleware {
   use(ctx: Context, next: Next) {
     ctx.header('x-scoped', '1');
+
     return next();
   }
 }
@@ -195,12 +200,18 @@ const groupModules: Record<string, ModuleImport> = {
 class AppModule {}
 
 const app = await Bunavel.create(AppModule);
+
 app.useGlobalFilters(new DomainErrorFilter());
+
 if (GROUP === 'middleware')
   app.use((ctx, next) => {
     ctx.header('x-global', '1');
+
     return next();
   });
+
 if (GROUP === 'limit') app.use(requestId());
+
 if (GROUP === 'static') app.useStaticAssets(STATIC_DIR, { prefix: '/static' });
+
 await app.listen(PORT);

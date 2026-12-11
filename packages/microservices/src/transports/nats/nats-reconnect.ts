@@ -14,21 +14,25 @@ export function publishHeld(
   confirm: boolean,
 ): void {
   const events: Array<{ resolve(): void; reject(error: Error): void }> = [];
+
   for (const item of items) {
     if (item.kind === 'request') {
       publishRequest(item.entry);
       continue;
     }
+
     try {
       nc.publish(item.message.pattern, item.message.body, {
         headers: headersOf(item.message),
       });
+
       if (confirm) events.push(item);
       else item.resolve();
     } catch (error) {
       item.reject(publishError(error));
     }
   }
+
   if (events.length)
     nc.flush().then(
       () => events.forEach((e) => e.resolve()),
@@ -41,8 +45,10 @@ export function failSent(pending: Map<string, Pending>): void {
   const lost = new RpcConnectionError(
     'The NATS connection was lost; the reply may have been missed',
   );
+
   for (const [id, entry] of pending) {
     if (!entry.sent) continue;
+
     pending.delete(id);
     entry.handler.fail(lost);
   }

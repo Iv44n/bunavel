@@ -48,27 +48,36 @@ interface EntityManagerLike {
  */
 export function executorFor(tx: unknown, where: string): RawExecutor {
   const sql = unwrapSql(tx);
+
   if (sql) {
     if (isBunTransaction(sql)) return bunExecutor(sql);
+
     throw new WorkflowTransactionRequiredError(where, sql === tx ? 'connection' : 'manager');
   }
+
   if (tx === null || (typeof tx !== 'object' && typeof tx !== 'function'))
     throw new WorkflowTransactionRequiredError(where, 'unknown');
 
   const client = (tx as { session?: { client?: unknown } }).session?.client;
+
   if (client instanceof Database) {
     if (!client.inTransaction) throw new WorkflowTransactionRequiredError(where, 'manager');
+
     return {
       run: async (text, params, read) => {
         const statement = client.query(text);
+
         if (read) return statement.all(...(params as never[])) as Array<Record<string, unknown>>;
+
         statement.run(...(params as never[]));
+
         return [];
       },
     };
   }
 
   const prisma = tx as Partial<PrismaLike>;
+
   if (
     typeof prisma.$executeRawUnsafe === 'function' &&
     typeof prisma.$queryRawUnsafe === 'function'
@@ -76,29 +85,39 @@ export function executorFor(tx: unknown, where: string): RawExecutor {
     // An interactive transaction client has no $connect (Prisma omits it there).
     if (typeof prisma.$connect === 'function')
       throw new WorkflowTransactionRequiredError(where, 'manager');
+
     const p = prisma as PrismaLike;
+
     return {
       run: async (text, params, read) => {
         if (read)
           return (await p.$queryRawUnsafe(text, ...params)) as Array<Record<string, unknown>>;
+
         await p.$executeRawUnsafe(text, ...params);
+
         return [];
       },
     };
   }
 
   const manager = tx as Partial<EntityManagerLike>;
+
   if (typeof manager.query === 'function' && 'connection' in manager) {
     const runner = manager.queryRunner;
+
     if (!runner?.isTransactionActive || runner.isReleased)
       throw new WorkflowTransactionRequiredError(where, 'manager');
+
     const m = manager as EntityManagerLike;
+
     return {
       run: async (text, params, read) => {
         const rows = await m.query(text, params);
+
         return read && Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : [];
       },
     };
   }
+
   throw new WorkflowTransactionRequiredError(where, 'unknown');
 }

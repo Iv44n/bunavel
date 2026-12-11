@@ -5,6 +5,7 @@ import { Bunavel, Controller, Get, Module, Version, type Application, type Ctx }
 import { OpenApiModule } from 'bunavel/openapi';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -29,8 +30,10 @@ async function make(setup: (app: Application) => void, controllers: Function[]) 
   @Module({ controllers: controllers as never })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   setup(app);
   apps.push(app);
+
   return app;
 }
 
@@ -58,6 +61,7 @@ describe('OpenAPI', () => {
       [Pets, Health],
     );
     const doc = OpenApiModule.createDocument(app);
+
     expect(Object.keys(doc.paths).sort()).toEqual([
       '/api/health',
       '/api/pets',
@@ -77,17 +81,22 @@ describe('OpenAPI', () => {
       [Pets],
     );
     const v2 = OpenApiModule.createDocument(app, { version: '2' });
+
     expect(Object.keys(v2.paths).sort()).toEqual(['/api/pets', '/api/pets/{id}']);
     expect(v2.paths['/api/pets/{id}']!.get!.operationId).toBe('Pets_find_v2');
     const warn = console.warn;
     const warnings: string[] = [];
+
     console.warn = (m: string) => void warnings.push(m);
+
     try {
       const all = OpenApiModule.createDocument(app);
+
       expect(all.paths['/api/pets/{id}']!.get!.operationId).toBe('Pets_find_v1');
     } finally {
       console.warn = warn;
     }
+
     expect(warnings.join('\n')).toContain("GET /api/pets/:id (version '2') shares its path");
   });
 
@@ -100,6 +109,7 @@ describe('OpenAPI', () => {
       [Users, Health],
     );
     const doc = (await (await app.handle('/openapi.json')).json()) as { paths: object };
+
     expect(Object.keys(doc.paths)).toContain('/api/users/{id}');
     expect((await app.handle('/docs')).status).toBe(200);
   });

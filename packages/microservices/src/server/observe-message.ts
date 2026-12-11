@@ -27,8 +27,10 @@ export function beginMessage(
   headers: unknown,
 ): ObservedCall | undefined {
   if (!instrumentation?.active) return undefined;
+
   const { pattern: route, id } = ctx;
   const carrier = messageCarrier(headers, ctx.transport as object);
+
   return instrumentation.begin({
     kind: 'server',
     op: id === undefined ? 'event' : 'rpc',

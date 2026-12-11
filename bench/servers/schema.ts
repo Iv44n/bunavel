@@ -39,13 +39,17 @@ export class ProjectPolicy {
   }
 }
 const policies: Record<string, object> = { project: new ProjectPolicy() };
+
 export type AbilityCheck = (user: BenchUser, ...args: unknown[]) => boolean;
+
 /** Resolve 'policy.method' once; the returned check is what runs per request. */
 export function ability(name: string): AbilityCheck {
   const dot = name.indexOf('.');
   const policy = policies[name.slice(0, dot)] as Record<string, unknown> | undefined;
   const method = policy?.[name.slice(dot + 1)];
+
   if (typeof method !== 'function') throw new Error(`Unknown ability '${name}'`);
+
   return (user, ...args) => method.call(policy, user, ...args) === true;
 }
 
@@ -57,6 +61,7 @@ export const STATIC_DIR = process.env.STATIC_DIR ?? `${process.cwd()}/public`;
 export const RATE_LIMIT = { limit: 1_000_000_000, windowMs: 60_000 };
 const SAFE_ID = /^[\w.:/+=@~-]{1,128}$/;
 const newId = typeof Bun === 'undefined' ? () => crypto.randomUUID() : () => Bun.randomUUIDv7();
+
 /**
  * Request ids for servers without a built-in one (Elysia, Nest, raw), with bunavel's
  * requestId() rules: a valid incoming X-Request-Id, else a new UUIDv7 (v4 on Node, which has no v7).

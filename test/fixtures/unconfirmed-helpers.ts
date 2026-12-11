@@ -10,12 +10,16 @@ export const KIB = 'x'.repeat(1024);
 export async function proxyTo(url: string, opened: Array<{ close(): Promise<void> }>) {
   const target = new URL(url);
   const proxy = await tcpProxy(target.hostname, Number(target.port));
+
   opened.push({ close: async () => proxy.stop() });
+
   return Object.assign(proxy, {
     url(scheme: string) {
       const via = new URL(url);
+
       via.hostname = '127.0.0.1';
       via.port = String(proxy.port);
+
       return `${scheme}:${via.href.slice(via.protocol.length)}`;
     },
   });
@@ -24,11 +28,13 @@ export async function proxyTo(url: string, opened: Array<{ close(): Promise<void
 /** Whether `p` settled by the time the event loop has run `ms` more. */
 export async function settledWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
   let done = false;
+
   p.then(
     () => (done = true),
     () => (done = true),
   );
   await Bun.sleep(ms);
+
   return done;
 }
 
@@ -38,11 +44,14 @@ export async function rssGrowth(run: () => Promise<void>): Promise<number> {
   const base = process.memoryUsage.rss();
   let peak = base;
   const timer = setInterval(() => (peak = Math.max(peak, process.memoryUsage.rss())), 20);
+
   try {
     await run();
   } finally {
     clearInterval(timer);
   }
+
   peak = Math.max(peak, process.memoryUsage.rss());
+
   return (peak - base) / 2 ** 20;
 }

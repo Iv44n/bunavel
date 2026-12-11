@@ -24,11 +24,13 @@ export class MemoryThrottlerStorage implements ThrottlerStorage {
 
   constructor(options: MemoryThrottlerStorageOptions = {}) {
     this.maxKeys = options.maxKeys ?? 100_000;
+
     if (!Number.isInteger(this.maxKeys) || this.maxKeys < 1) {
       throw new RangeError(
         `MemoryThrottlerStorage: maxKeys must be an integer >= 1, got ${options.maxKeys}`,
       );
     }
+
     this.now = options.now ?? Date.now;
   }
 
@@ -40,31 +42,41 @@ export class MemoryThrottlerStorage implements ThrottlerStorage {
   increment(key: string, ttl: number): ThrottlerRecord {
     const now = this.now();
     let bucket = this.buckets.get(ttl);
+
     if (bucket === undefined) {
       this.buckets.set(ttl, (bucket = { windows: new Map(), fifo: [], head: 0 }));
     }
+
     let w = bucket.windows.get(key);
+
     if (w === undefined || w.expiresAt <= now) {
       // The replaced window (if any) stays in the FIFO but no longer matches the lookup, so
       // it is skipped when it reaches the front.
       if (w === undefined) this.count++;
+
       w = { key, hits: 0, start: now, expiresAt: now + ttl };
       bucket.windows.set(key, w);
       bucket.fifo.push(w);
       this.prune(now, w);
     }
+
     w.hits++;
+
     return { totalHits: w.hits, timeToExpire: w.expiresAt - now };
   }
 
   /** The bucket's first window still in the lookup, dropping stale entries before it. */
   private front(bucket: Bucket): Window | undefined {
     const { fifo, windows } = bucket;
+
     while (bucket.head < fifo.length) {
       const w = fifo[bucket.head]!;
+
       if (windows.get(w.key) === w) return w;
+
       bucket.head++;
     }
+
     return undefined;
   }
 
@@ -83,14 +95,18 @@ export class MemoryThrottlerStorage implements ThrottlerStorage {
       ) {
         this.dequeue(bucket, w);
       }
+
       this.compact(ttl, bucket);
     }
+
     // Still over: every window left is live. Drop the one that started earliest, never the
     // window being counted (it is the newest, at the back of its FIFO).
     while (this.count > this.maxKeys) {
       let victim: { bucket: Bucket; w: Window } | undefined;
+
       for (const bucket of this.buckets.values()) {
         const w = this.front(bucket);
+
         if (
           w !== undefined &&
           w !== current &&
@@ -99,9 +115,12 @@ export class MemoryThrottlerStorage implements ThrottlerStorage {
           victim = { bucket, w };
         }
       }
+
       if (victim === undefined) break;
+
       this.dequeue(victim.bucket, victim.w);
     }
+
     for (const [ttl, bucket] of this.buckets) this.compact(ttl, bucket);
   }
 

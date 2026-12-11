@@ -40,16 +40,21 @@ export class BufferedSink implements LogSink {
 
   write(line: string): void {
     if (this.closed) return this.writeAfterClose(line);
+
     // Unbuffered still holds lines while a write is pending: bounded the same way.
     const max = this.options ? this.options.maxBuffered : DEFAULT_BUFFER.maxBuffered;
+
     if (this.size + line.length > max) {
       this.stats.dropped++;
       this.unreported++;
+
       return;
     }
+
     this.buffered += line;
     this.lines++;
     this.size += line.length;
+
     if (!this.options || this.size >= this.options.size) {
       void this.drain();
     } else if (this.timer === undefined) {
@@ -69,32 +74,42 @@ export class BufferedSink implements LogSink {
   /** Hands the buffer over; while a write is pending, waits for it and then goes on. */
   private drain(): Promise<void> {
     if (this.pending) return this.pending;
+
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
+
     if (this.size === 0 && this.unreported === 0) return Promise.resolve();
+
     const data = this.take();
     let waiting: Promise<unknown> | undefined;
+
     try {
       const wrote = this.target.write(data.text);
       const flushed = this.target.flush?.();
+
       // Both awaited: a write that rejects while flush() resolves is a failed batch, not an
       // unhandled rejection.
       if (wrote instanceof Promise || flushed instanceof Promise)
         waiting = Promise.all([wrote, flushed]);
     } catch {
       this.failed(data.lines);
+
       return Promise.resolve();
     }
+
     if (!waiting) {
       this.stats.written += data.lines;
+
       return Promise.resolve();
     }
+
     // A write is pending in the destination (see flushSync()).
     this.inFlight = data;
     // A batch close() gave up on (and counted) isn't counted again when it settles late.
     const batch = ++this.batches;
+
     this.pendingLines = data.lines;
     const pending = waiting.then(
       () => {
@@ -104,25 +119,31 @@ export class BufferedSink implements LogSink {
         if (batch > this.abandoned) this.failed(data.lines);
       },
     );
+
     this.pending = pending.finally(() => {
       this.inFlight = undefined;
       this.pending = undefined;
+
       // Lines that came in meanwhile go next.
       if (this.size > 0 || this.unreported > 0) return this.drain();
     });
+
     return this.pending;
   }
 
   private take(): { text: string; lines: number } {
     const lines = this.lines;
     let text = this.buffered;
+
     if (this.unreported > 0) {
       text = this.notice(this.unreported) + text;
       this.unreported = 0;
     }
+
     this.buffered = '';
     this.lines = 0;
     this.size = 0;
+
     return { text, lines };
   }
 
@@ -141,34 +162,46 @@ export class BufferedSink implements LogSink {
    */
   flushSync(exiting = false): void {
     const fd = this.target.fd;
+
     // Not exiting (fatal): the process goes on, so the FileSink finishes its pending batch;
     // the rest queues behind it there, in order.
     if (!exiting && this.inFlight) return this.handOver();
+
     const inFlight = fd !== undefined ? this.inFlight : undefined;
+
     this.inFlight = undefined;
+
     if (!inFlight && this.size === 0 && this.unreported === 0) return;
+
     const data = this.size > 0 || this.unreported > 0 ? this.take() : undefined;
+
     if (fd !== undefined) {
       const deadline = Date.now() + EXIT_BUDGET_MS;
+
       for (const batch of [inFlight, data]) {
         if (!batch) continue;
+
         if (writeAllSync(fd, batch.text, deadline)) this.stats.written += batch.lines;
         else this.stats.dropped += batch.lines;
       }
+
       return;
     }
+
     if (data) this.handOver(data);
   }
 
   /** Writes the buffer (or `data`) to the destination now, without waiting on it. */
   private handOver(data = this.size > 0 || this.unreported > 0 ? this.take() : undefined): void {
     if (!data) return;
+
     // Behind a pending batch, it is part of what an exit must write again.
     if (this.inFlight)
       this.inFlight = {
         text: this.inFlight.text + data.text,
         lines: this.inFlight.lines + data.lines,
       };
+
     try {
       this.target.write(data.text);
       this.target.flush?.();
@@ -186,27 +219,34 @@ export class BufferedSink implements LogSink {
    */
   async close(timeoutMs = EXIT_BUDGET_MS): Promise<void> {
     if (this.closed) return;
+
     const drained = await withinDeadline(
       (async () => {
         await this.drain();
+
         while (this.pending) await this.pending;
       })(),
       timeoutMs,
     );
+
     this.closed = true;
     this.unregister();
+
     if (!drained) {
       if (this.pending && this.batches > this.abandoned) this.stats.dropped += this.pendingLines;
+
       this.abandoned = this.batches;
       this.inFlight = undefined;
       const rest = this.size > 0 || this.unreported > 0 ? this.take() : undefined;
       const fd = this.target.fd;
+
       if (rest) {
         if (fd !== undefined && writeAllSync(fd, rest.text, Date.now() + EXIT_BUDGET_MS))
           this.stats.written += rest.lines;
         else this.stats.dropped += rest.lines;
       }
     }
+
     if (this.target.owned) {
       try {
         await withinDeadline(Promise.resolve(this.target.end?.()), timeoutMs);
@@ -218,8 +258,10 @@ export class BufferedSink implements LogSink {
   private writeAfterClose(line: string): void {
     if (this.target.owned || this.target.fd === undefined) {
       this.stats.dropped++;
+
       return;
     }
+
     if (writeAllSync(this.target.fd, line, Date.now() + EXIT_BUDGET_MS)) this.stats.written++;
     else this.stats.dropped++;
   }
@@ -235,6 +277,7 @@ async function withinDeadline(work: Promise<unknown>, ms: number): Promise<boole
     timer = setTimeout(() => resolve(false), ms);
     timer.unref?.();
   });
+
   try {
     return await Promise.race([
       work.then(
@@ -247,6 +290,7 @@ async function withinDeadline(work: Promise<unknown>, ms: number): Promise<boole
     clearTimeout(timer);
   }
 }
+
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
 /**
@@ -256,15 +300,18 @@ const pause = new Int32Array(new SharedArrayBuffer(4));
 function writeAllSync(fd: number, text: string, deadline: number): boolean {
   let buf = Buffer.from(text);
   let wait = 1;
+
   while (buf.length > 0) {
     try {
       buf = buf.subarray(writeSync(fd, buf));
       wait = 1;
     } catch (error) {
       if ((error as { code?: string }).code !== 'EAGAIN' || Date.now() >= deadline) return false;
+
       Atomics.wait(pause, 0, 0, wait);
       wait = Math.min(wait * 2, 20);
     }
   }
+
   return true;
 }

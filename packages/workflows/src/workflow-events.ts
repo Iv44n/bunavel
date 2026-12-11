@@ -19,12 +19,14 @@ export class WorkflowEvents {
 
   async onApplicationBootstrap(): Promise<void> {
     let token: Token<EventEmitterLike> | undefined;
+
     try {
       // @ts-ignore optional peer, may not be installed
       token = (await import('@bunavel/events')).EventEmitter as Token<EventEmitterLike>;
     } catch {
       return;
     }
+
     for (const mod of this.moduleRef.container.modules)
       if (mod.records.has(token)) {
         this.emitter = mod.get(token, { optional: true });
@@ -35,6 +37,7 @@ export class WorkflowEvents {
   /** Listen to every event; returns the unsubscribe function. */
   on(listener: (event: WorkflowEvent) => void): () => void {
     this.listeners.add(listener);
+
     return () => this.listeners.delete(listener);
   }
 
@@ -46,8 +49,11 @@ export class WorkflowEvents {
         this.options.logger.warn(`a workflow event listener threw on ${event.type}`, error);
       }
     };
+
     if (this.options.onEvent) call(() => this.options.onEvent!(event));
+
     for (const listener of this.listeners) call(() => listener(event));
+
     if (this.emitter) call(() => this.emitter!.emit(`workflows.${event.type}`, event));
   }
 }

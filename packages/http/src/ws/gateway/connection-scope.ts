@@ -14,14 +14,20 @@ export function endConnectionScope(
   scope: RequestScope | undefined,
 ): void {
   const calls = client?._held;
+
   if (!calls || calls.size === 0) {
     void scope?.end();
+
     return;
   }
+
   let left = calls.size;
+
   const end = () => {
     if (--left === 0) void scope?.end();
   };
+
   const after = scope ? 'ending its connection scope anyway' : 'no longer waiting for it';
+
   for (const ctx of calls) held.endWhenSettled(ctx, end, after);
 }

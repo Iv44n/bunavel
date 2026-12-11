@@ -22,8 +22,10 @@ export class Wakeup {
   wait(ms: number, signal: AbortSignal): Promise<void> {
     if (this.pending || signal.aborted) {
       this.pending = false;
+
       return Promise.resolve();
     }
+
     return new Promise<void>((resolve) => {
       const done = () => {
         cancel();
@@ -32,7 +34,9 @@ export class Wakeup {
         this.pending = false;
         resolve();
       };
+
       const cancel = longTimeout(done, ms);
+
       signal.addEventListener('abort', done, { once: true });
       this.resolveWait = done;
     });
@@ -45,6 +49,7 @@ export class Wakeup {
    */
   async listen(sql: SQL, channel: string): Promise<void> {
     if (this.subscription) return;
+
     try {
       this.subscription = await sql.listen(
         channel,
@@ -58,6 +63,7 @@ export class Wakeup {
 
   async unlisten(): Promise<void> {
     const sub = this.subscription;
+
     this.subscription = undefined;
     await sub?.unlisten().catch(() => {});
   }

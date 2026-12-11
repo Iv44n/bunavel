@@ -29,16 +29,21 @@ declare module 'bunavel' {
 function captureLogger() {
   const errors: Array<{ message: string; error: unknown }> = [];
   const logger: EventsLogger = { error: (message, error) => errors.push({ message, error }) };
+
   return { logger, errors };
 }
 
 const apps: Application[] = [];
+
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -59,6 +64,7 @@ describe('@OnEvent', () => {
 
     const app = await start(M);
     const events = app.get(EventEmitter);
+
     expect(events.emit('order.created', { id: 1, total: 5 })).toBe(true);
     expect(app.get(Mailer).got).toEqual([[{ id: 1, total: 5 }, 'order.created']]);
     expect(events.emit('order.paid', { id: 1, at: new Date() })).toBe(false);
@@ -66,6 +72,7 @@ describe('@OnEvent', () => {
 
   test('several names, stacked decorators, controllers and imported modules', async () => {
     const seen: string[] = [];
+
     class Audit {
       @OnEvent(['order.created', 'order.paid'])
       @OnEvent('user.deleted')
@@ -89,6 +96,7 @@ describe('@OnEvent', () => {
     class M {}
 
     const events = (await start(M)).get(EventEmitter);
+
     events.emit('order.created', { id: 1, total: 1 });
     events.emit('order.paid', { id: 1, at: new Date() });
     events.emit('user.deleted', { id: 'u1' });
@@ -109,8 +117,10 @@ describe('@OnEvent', () => {
 describe('emit and emitAsync', () => {
   test('emitAsync waits for every listener and returns results in order', async () => {
     const events = new EventEmitter();
+
     events.on('job', async () => {
       await Bun.sleep(5);
+
       return 'slow';
     });
     events.on('job', () => 'sync');
@@ -122,6 +132,7 @@ describe('emit and emitAsync', () => {
   test('async listeners run after emit() returns', async () => {
     const events = new EventEmitter();
     const order: string[] = [];
+
     events.on('x', () => void order.push('async'), { async: true });
     events.on('x', () => void order.push('sync'));
     events.emit('x');
@@ -134,6 +145,7 @@ describe('emit and emitAsync', () => {
   test('prependListener puts a listener first', () => {
     const events = new EventEmitter();
     const order: number[] = [];
+
     events.on('x', () => void order.push(1));
     events.on('x', () => void order.push(2));
     events.on('x', () => void order.push(0), { prependListener: true });
@@ -150,8 +162,10 @@ describe('emit and emitAsync', () => {
     const events = new EventEmitter();
     const calls: string[] = [];
     const a = () => void calls.push('a');
+
     events.on('x', a);
     const off = events.on(['x', 'y'], () => void calls.push('b'));
+
     events.once(['x', 'y'], () => void calls.push('once'));
     expect(events.listenerCount('x')).toBe(3);
 
@@ -180,6 +194,7 @@ describe('emit and emitAsync', () => {
   test('a once listener fires once even when emitted from inside itself', () => {
     const events = new EventEmitter();
     let n = 0;
+
     events.once('x', () => {
       n++;
       events.emit('x');
@@ -191,6 +206,7 @@ describe('emit and emitAsync', () => {
   test('listeners added or removed during an emit apply from the next one', () => {
     const events = new EventEmitter();
     const calls: string[] = [];
+
     events.on('x', () => {
       calls.push('first');
       events.on('x', () => void calls.push('added'));
@@ -205,6 +221,7 @@ describe('emit and emitAsync', () => {
     const events = new EventEmitter();
     const sym = Symbol('tick');
     let got: unknown;
+
     events.on(sym, (p) => (got = p));
     expect(events.emit(sym, 42)).toBe(true);
     expect(got).toBe(42);
@@ -212,6 +229,7 @@ describe('emit and emitAsync', () => {
 
   test('validates names and listeners', () => {
     const events = new EventEmitter();
+
     expect(() => events.on('', () => {})).toThrow(/non-empty string/);
     expect(() => events.on([], () => {})).toThrow(/at least one/);
     // @ts-expect-error not a function
@@ -228,6 +246,7 @@ describe('wildcards', () => {
   test('* is one segment, ** any number (including none)', () => {
     const events = new EventEmitter();
     const got: string[] = [];
+
     record(events, 'shop.*', got);
     record(events, 'shop.**', got);
     record(events, '*.created', got);
@@ -263,6 +282,7 @@ describe('wildcards', () => {
   test('exact and wildcard listeners run in registration shop', () => {
     const events = new EventEmitter();
     const got: string[] = [];
+
     events.on('shop.*', () => void got.push('wild 1'));
     events.on('shop.created', () => void got.push('exact'));
     events.on('shop.*', () => void got.push('wild 2'));
@@ -273,9 +293,11 @@ describe('wildcards', () => {
   test('a pattern added after an emit is seen by the next emit (cache invalidation)', () => {
     const events = new EventEmitter();
     const got: string[] = [];
+
     events.on('a.*', () => void got.push('a.*'));
     events.emit('a.b');
     const off = events.on('*.b', () => void got.push('*.b'));
+
     events.emit('a.b');
     off();
     events.emit('a.b');
@@ -286,6 +308,7 @@ describe('wildcards', () => {
   test('a segment is a wildcard only when it is exactly * or **', () => {
     const events = new EventEmitter();
     const got: string[] = [];
+
     record(events, 'shop*', got);
     events.emit('shops');
     expect(got).toEqual([]);
@@ -296,6 +319,7 @@ describe('wildcards', () => {
   test('wildcard: false treats * literally; delimiter is configurable', () => {
     const literal = new EventEmitter({ wildcard: false });
     const got: string[] = [];
+
     record(literal, 'shop.*', got);
     literal.emit('shop.created');
     literal.emit('shop.*');
@@ -303,6 +327,7 @@ describe('wildcards', () => {
 
     const colon = new EventEmitter({ delimiter: ':' });
     const got2: string[] = [];
+
     record(colon, 'shop:*', got2);
     colon.emit('shop:created');
     colon.emit('shop.created');
@@ -313,6 +338,7 @@ describe('wildcards', () => {
     @Module({ imports: [EventsModule.forRoot({ wildcard: false, delimiter: '/' })] })
     class M {}
     const events = (await start(M)).get(EventEmitter);
+
     expect(events.wildcard).toBe(false);
     expect(events.delimiter).toBe('/');
   });
@@ -322,6 +348,7 @@ describe('errors', () => {
   test('a failing listener is logged with event and Class.method; others still run', async () => {
     const { logger, errors } = captureLogger();
     const ran: string[] = [];
+
     class Listeners {
       @OnEvent('order.created')
       throws() {
@@ -340,6 +367,7 @@ describe('errors', () => {
     class M {}
 
     const events = (await start(M)).get(EventEmitter);
+
     expect(() => events.emit('order.created', { id: 1, total: 1 })).not.toThrow();
     expect(ran).toEqual(['fine']);
     await events.idle();
@@ -363,6 +391,7 @@ describe('errors', () => {
     const { logger, errors } = captureLogger();
     const events = new EventEmitter({ logger });
     let slowDone = false;
+
     events.on(
       'x',
       () => {
@@ -400,6 +429,7 @@ describe('errors', () => {
   test('an async listener that throws is logged, not an unhandled rejection', async () => {
     const { logger, errors } = captureLogger();
     const events = new EventEmitter({ logger });
+
     events.on(
       'x',
       function boom() {
@@ -421,6 +451,7 @@ describe('errors', () => {
       },
     });
     let ran = false;
+
     events.on('x', () => {
       throw new Error('boom');
     });
@@ -466,6 +497,7 @@ describe('ordering', () => {
 
   test('emitting from onModuleInit reaches every singleton listener', async () => {
     const got: string[] = [];
+
     // Its onModuleInit runs before EventsExplorer's (it is built first).
     @Injectable()
     class Early {
@@ -490,6 +522,7 @@ describe('ordering', () => {
     class M {}
 
     const app = await Bunavel.create(M);
+
     apps.push(app);
     expect(got).toEqual(['late:7']);
     await app.init();
@@ -541,6 +574,7 @@ describe('scopes', () => {
 describe('lifecycle', () => {
   test('shutdown waits for running listeners, then removes every listener', async () => {
     let finished = false;
+
     class Slow {
       @OnEvent('job', { async: true })
       async run() {
@@ -553,6 +587,7 @@ describe('lifecycle', () => {
 
     const app = await start(M);
     const events = app.get(EventEmitter);
+
     events.on('manual', () => {});
     events.emit('job');
     await apps.pop()!.close();
@@ -563,6 +598,7 @@ describe('lifecycle', () => {
 
   test('shutdownTimeout bounds the wait', async () => {
     const { logger, errors } = captureLogger();
+
     class Stuck {
       @OnEvent('job')
       run() {
@@ -575,6 +611,7 @@ describe('lifecycle', () => {
     })
     class M {}
     const app = await start(M);
+
     app.get(EventEmitter).emit('job');
     await apps.pop()!.close();
     expect(errors[0]!.message).toMatch(/shutdown timed out after 10ms with 1 listener/);
@@ -595,6 +632,7 @@ describe('lifecycle', () => {
     const b = await start(M);
     const ea = a.get(EventEmitter);
     const eb = b.get(EventEmitter);
+
     expect(ea).not.toBe(eb);
     ea.emit('order.created', { id: 1, total: 1 });
     ea.emit('order.created', { id: 2, total: 1 });
@@ -613,6 +651,7 @@ describe('lifecycle', () => {
 describe('typing', () => {
   test('registered names check payloads; other names are unknown', async () => {
     const events = new EventEmitter();
+
     events.emit('order.created', { id: 1, total: 2 });
     events.emit('app.ready');
     events.emit('anything.else', 123);
@@ -626,6 +665,7 @@ describe('typing', () => {
 
     events.on('order.created', (order) => {
       const total: number = order.total;
+
       return total;
     });
     // @ts-expect-error listener expects the wrong payload
@@ -680,6 +720,7 @@ describe('typing', () => {
 describe('discovery edge cases', () => {
   test('a guard used only via @UseGuards is discovered, also by bootstrap emits', async () => {
     const got: string[] = [];
+
     // Built before the guard (which only init() builds); its onApplicationBootstrap
     // runs before EventsExplorer's.
     @Injectable()
@@ -712,6 +753,7 @@ describe('discovery edge cases', () => {
     class M {}
 
     const app = await start(M);
+
     expect(got).toEqual(['guard']);
     app.get(EventEmitter).emit('app.ready');
     expect(got).toEqual(['guard', 'guard']);
@@ -735,12 +777,14 @@ describe('discovery edge cases', () => {
     @Module({ imports: [EventsModule.forRoot()], controllers: [C] })
     class M {}
     const app = await Bunavel.create(M);
+
     apps.push(app);
     await expect(app.init()).rejects.toThrow(/@OnEvent on G\.ready, but G is request-scoped/);
   });
 
   test('an override decorated again replaces the inherited listener', async () => {
     const got: string[] = [];
+
     class Base {
       @OnEvent('x')
       h() {
@@ -763,6 +807,7 @@ describe('discovery edge cases', () => {
     @Module({ imports: [EventsModule.forRoot()], providers: [Child, Other] })
     class M {}
     const events = (await start(M)).get(EventEmitter);
+
     events.emit('x');
     expect(got).toEqual(['child', 'base']);
     got.length = 0;
@@ -777,6 +822,7 @@ describe('discovery edge cases', () => {
         @OnEvent('x')
         static s() {}
       }
+
       return S;
     }).toThrow("@OnEvent can't be used on static method s");
     expect(() => {
@@ -787,6 +833,7 @@ describe('discovery edge cases', () => {
           this.#p();
         }
       }
+
       return P;
     }).toThrow("@OnEvent can't be used on private method #p");
   });
@@ -806,6 +853,7 @@ describe('emitter edge cases', () => {
     const { logger, errors } = captureLogger();
     let app!: Application;
     let closed = false;
+
     class Stopper {
       @OnEvent('stop')
       async stop() {
@@ -821,6 +869,7 @@ describe('emitter edge cases', () => {
     app = await Bunavel.create(M);
     await app.init();
     const events = app.get(EventEmitter);
+
     events.emit('stop');
     await events.idle();
     expect(closed).toBe(true);
@@ -830,8 +879,11 @@ describe('emitter edge cases', () => {
   test('a once listener removed during an emit still runs in it, like on()', () => {
     const events = new EventEmitter();
     const got: string[] = [];
+
     let offOn: () => void = () => {};
+
     let offOnce: () => void = () => {};
+
     events.on('x', () => {
       offOn();
       offOnce();
@@ -849,6 +901,7 @@ describe('emitter edge cases', () => {
   test('emit() returns whether a listener actually ran', () => {
     const events = new EventEmitter();
     const results: boolean[] = [];
+
     events.once('x', () => void results.push(events.emit('x')));
     expect(events.emit('x')).toBe(true);
     expect(results).toEqual([false]);
@@ -867,6 +920,7 @@ describe('emitter edge cases', () => {
     class M {}
     const app = await start(M);
     const events = app.get(EventEmitter);
+
     await apps.pop()!.close();
     expect(() => events.on('x', () => {})).toThrow(/closed/);
     expect(events.emit('x')).toBe(false);

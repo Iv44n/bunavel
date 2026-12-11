@@ -14,11 +14,13 @@ describe('workflows: retry with unwinding children', () => {
   test('retry() refuses while a child has a pending cancel, then works once it ends', async () => {
     let fail = true;
     let kidRuns = 0;
+
     @Workflow('nap-kid')
     class NapKid implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
         await ctx.step('work', () => ++kidRuns);
         await ctx.sleep('nap', '1h');
+
         return 'ok';
       }
     }
@@ -26,6 +28,7 @@ describe('workflows: retry with unwinding children', () => {
     class FailsAfterSignal implements WorkflowRunner<void, unknown> {
       async run(ctx: WorkflowContext) {
         const h = await ctx.startChild(NapKid, undefined);
+
         await ctx.waitForSignal('go');
         await ctx.step(
           'boom',
@@ -34,11 +37,13 @@ describe('workflows: retry with unwinding children', () => {
           },
           { retry: false },
         );
+
         return h.result();
       }
     }
     const { client, worker } = await bootWorkflows([NapKid, FailsAfterSignal]);
     const { id } = await client.start(FailsAfterSignal, undefined);
+
     await worker.drain();
     await client.signal(id, 'go', 1);
     await worker.drain({ maxRounds: 1 }); // the parent fails; its child is flagged for cancel
@@ -64,6 +69,7 @@ describe('workflows: retry with unwinding children', () => {
     class Middle implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
         await ctx.startChild(GrandKid, undefined, { id: 'g', parentClose: 'abandon' });
+
         return 'done';
       }
     }
@@ -76,11 +82,13 @@ describe('workflows: retry with unwinding children', () => {
     }
     const { client, worker, app } = await bootWorkflows([GrandKid, Middle, Top]);
     const { id } = await client.start(Top, undefined);
+
     await worker.drain();
     expect((await client.getStatus(id)).status).toBe('failed');
     // Flag the abandoned grandchild for cancel without letting a worker run it yet.
     await app.get(SqlWorkflowStore).update('g', { cancel_requested: 'cancel' });
     const err = await client.retry(id).catch((e) => e);
+
     expect(err).toBeInstanceOf(WorkflowError);
     expect((err as Error).message).toContain('"g"');
   });
@@ -90,6 +98,7 @@ describe('workflows: abandoned branches and commits', () => {
   test('a branch behind a plain await runs nothing after the execution ended, and is reported', async () => {
     let ran = 0;
     const warnings: string[] = [];
+
     @Workflow('plain-await')
     class PlainAwait implements WorkflowRunner<void, unknown> {
       async run(ctx: WorkflowContext) {
@@ -97,6 +106,7 @@ describe('workflows: abandoned branches and commits', () => {
           ctx.waitForSignal('go'),
           (async () => {
             await Bun.sleep(30); // not ctx: the run goes quiet without it
+
             return ctx.step('late', () => ++ran);
           })(),
         ]);
@@ -106,6 +116,7 @@ describe('workflows: abandoned branches and commits', () => {
       logger: { debug() {}, warn: (m) => void warnings.push(m), error() {} },
     });
     const { id } = await client.start(PlainAwait, undefined);
+
     await worker.drain();
     await Bun.sleep(80);
     expect(ran).toBe(0);
@@ -116,6 +127,7 @@ describe('workflows: abandoned branches and commits', () => {
 
   test('a duplicate name lets sibling branches replay so their steps are undone', async () => {
     const undone: string[] = [];
+
     @Workflow('dupe-branches')
     class DupeBranches implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
@@ -127,19 +139,23 @@ describe('workflows: abandoned branches and commits', () => {
           await ctx.sleep('wait', '1m');
           await ctx.step('a1', () => 3); // the same name again: a definition error
         })();
+
         await Promise.all([a, b]);
       }
     }
     const { client, worker } = await bootWorkflows([DupeBranches]);
     const { id } = await client.start(DupeBranches, undefined);
+
     await worker.drain({ advanceTimers: true });
     const s = await client.getStatus(id);
+
     expect([s.status, s.error?.name]).toEqual(['failed', 'WorkflowDefinitionError']);
     expect(undone.sort()).toEqual(['a1', 'a2']);
   });
 
   test('commit in concurrent branches drops only steps that finished before it', async () => {
     const undone: string[] = [];
+
     @Workflow('commit-branches')
     class CommitBranches implements WorkflowRunner<void, void> {
       async run(ctx: WorkflowContext) {
@@ -151,12 +167,14 @@ describe('workflows: abandoned branches and commits', () => {
           await ctx.sleep('later', '1m');
           await ctx.step('after', () => 2, { compensate: () => void undone.push('after') });
         })();
+
         await Promise.all([a, b]);
         ctx.fail('undo');
       }
     }
     const { client, worker } = await bootWorkflows([CommitBranches]);
     const { id } = await client.start(CommitBranches, undefined);
+
     await worker.drain({ advanceTimers: true });
     expect((await client.getStatus(id)).status).toBe('failed');
     expect(undone).toEqual(['after']);
@@ -167,16 +185,20 @@ describe('workflows: abandoned branches and commits', () => {
     class TwoNaps implements WorkflowRunner<void, number[]> {
       async run(ctx: WorkflowContext) {
         const t0 = ctx.now('t0').getTime();
+
         const branch = async (n: string, ms: number, dur: '5m' | '1h') => {
           await ctx.step(`${n}1`, () => Bun.sleep(ms));
           await ctx.sleep(dur);
+
           return ctx.now(`woke-${n}`).getTime() - t0;
         };
+
         return Promise.all([branch('a', 30, '5m'), branch('b', 1, '1h')]);
       }
     }
     const { client, worker } = await bootWorkflows([TwoNaps]);
     const { id } = await client.start(TwoNaps, undefined);
+
     await worker.drain({ advanceTimers: true });
     expect(await client.result(id)).toEqual([300_000, 3_600_000]);
   });
@@ -188,6 +210,7 @@ describe('workflows: abandoned branches and commits', () => {
     }
     const { client, clock, app } = await bootWorkflows([LeasedTick]);
     const store = app.get(SqlWorkflowStore);
+
     await client.schedules.upsert({ id: 's', workflow: LeasedTick, every: '1h' });
     clock.advance('1h');
     const [held] = await store.schedules.claim(
@@ -197,6 +220,7 @@ describe('workflows: abandoned branches and commits', () => {
       ['leased-tick'],
       1,
     );
+
     expect(held?.id).toBe('s');
     await client.schedules.upsert({ id: 's', workflow: LeasedTick, every: '10m' });
     const saved = await store.schedules.save(
@@ -205,6 +229,7 @@ describe('workflows: abandoned branches and commits', () => {
       { nextAt: 1, lastAt: null, fired: 9, bufferedAt: null, lastInstanceId: null },
       clock.now(),
     );
+
     expect(saved).toBe(false);
     expect((await client.schedules.get('s'))?.every).toBe(600_000);
   });
@@ -214,11 +239,13 @@ describe('workflows: last edges', () => {
   test('cancelling with a step in flight logs no "outside ctx" warning', async () => {
     const warnings: string[] = [];
     let b = 0;
+
     @Workflow('in-flight')
     class InFlight implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
         await ctx.step('a', () => Bun.sleep(50));
         await ctx.step('b', () => ++b);
+
         return 'ok';
       }
     }
@@ -227,6 +254,7 @@ describe('workflows: last edges', () => {
     });
     const { id } = await client.start(InFlight, undefined);
     const draining = worker.drain();
+
     await Bun.sleep(15);
     await client.cancel(id, 'stop');
     await draining;
@@ -236,10 +264,12 @@ describe('workflows: last edges', () => {
 
   test('retry() from a workflow.failed listener keeps the restarted children', async () => {
     let fail = true;
+
     @Workflow('napper')
     class Napper implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
         await ctx.sleep('nap', '1h');
+
         return 'ok';
       }
     }
@@ -247,6 +277,7 @@ describe('workflows: last edges', () => {
     class RetriedOnFailure implements WorkflowRunner<void, string> {
       async run(ctx: WorkflowContext) {
         const kid = await ctx.startChild(Napper, undefined, { parentClose: 'terminate' });
+
         await ctx.step(
           'boom',
           () => {
@@ -254,6 +285,7 @@ describe('workflows: last edges', () => {
           },
           { retry: false },
         );
+
         return kid.result();
       }
     }
@@ -267,6 +299,7 @@ describe('workflows: last edges', () => {
       },
     });
     const { id } = await t.client.start(RetriedOnFailure, undefined);
+
     await t.worker.drain();
     await retried;
     await t.worker.drain({ advanceTimers: true });
@@ -295,6 +328,7 @@ describe('workflows: last edges', () => {
     }
     const { client, worker } = await bootWorkflows([LiveGrandKid, FailingMiddle, Outer]);
     const { id } = await client.start(Outer, undefined);
+
     await worker.drain();
     expect((await client.getStatus(id)).status).toBe('failed');
     expect(client.retry(id)).rejects.toThrow('"live"');
@@ -309,11 +343,13 @@ describe('workflows: last edges', () => {
         await ctx.sleep({
           until: Date.UTC(2026, 0, 1) + 60_000 + Math.floor(Math.random() * 1000),
         });
+
         return 'woke';
       }
     }
     const { client, worker } = await bootWorkflows([UntilSleep]);
     const { id } = await client.start(UntilSleep, undefined);
+
     await worker.drain({ advanceTimers: true, maxRounds: 20 });
     expect(await client.result(id, { timeout: 100 })).toBe('woke');
   });

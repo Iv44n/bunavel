@@ -21,12 +21,16 @@ import {
 } from 'bunavel/cqrs';
 
 const apps: Application[] = [];
+
 async function start(root: Parameters<typeof Bunavel.create>[0]): Promise<Application> {
   const app = await Bunavel.create(root);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -65,12 +69,14 @@ describe('early dispatch and scopes', () => {
     @Module({ imports: [Feature, CqrsModule.forRoot()] })
     class M {}
     const app = await start(M);
+
     expect(app.get(Starter).result).toBe('seeded');
   });
 
   test('a request-scoped handler gets a fresh scope per dispatch, ended afterwards', async () => {
     const destroyed: number[] = [];
     let built = 0;
+
     @Injectable({ scope: Scope.REQUEST })
     class Unit {
       readonly n = ++built;
@@ -90,6 +96,7 @@ describe('early dispatch and scopes', () => {
     class M {}
     const app = await start(M);
     const bus = app.get(CommandBus);
+
     expect(await bus.execute(new Save())).toBe(1);
     expect(await bus.execute(new Save())).toBe(2);
     expect(destroyed).toEqual([1, 2]);
@@ -97,6 +104,7 @@ describe('early dispatch and scopes', () => {
 
   test('a given scope is shared and not ended by the bus; REQUEST is its request', async () => {
     const REQ = { user: 'ann' };
+
     @Injectable({ scope: Scope.REQUEST })
     class Who {
       readonly req = inject(REQUEST) as unknown as typeof REQ; // the scope's request, not an HTTP Context
@@ -122,6 +130,7 @@ describe('early dispatch and scopes', () => {
     class M {}
     const app = await start(M);
     const scope = new RequestScope(REQ);
+
     expect(await app.get(QueryBus).execute(new WhoAmI(), { scope })).toBe('ann');
     await app.get(EventBus).publish(new Touch(), { scope });
     await app.get(EventBus).publish(new Touch(), { scope });
@@ -134,6 +143,7 @@ describe('early dispatch and scopes', () => {
 
   test('a scoped handler that throws still ends its scope', async () => {
     const destroyed: string[] = [];
+
     @Injectable({ scope: Scope.REQUEST })
     class Tx {
       onRequestDestroy() {
@@ -151,6 +161,7 @@ describe('early dispatch and scopes', () => {
     @Module({ imports: [CqrsModule.forRoot()], providers: [Tx, FailHandler] })
     class M {}
     const app = await start(M);
+
     await expect(app.get(CommandBus).execute(new Fail())).rejects.toThrow('rollback');
     await Bun.sleep(0);
     expect(destroyed).toEqual(['tx']);
@@ -170,12 +181,14 @@ describe('early dispatch and scopes', () => {
     const app = await start(M);
     const a = await app.get(CommandBus).execute(new T());
     const b = await app.get(CommandBus).execute(new T());
+
     expect(a).toBe(b);
   });
 
   test('apps in one process never share handlers', async () => {
     class Ping {}
     let n = 0;
+
     @CommandHandler(Ping)
     class PingHandler {
       readonly id = ++n;
@@ -187,6 +200,7 @@ describe('early dispatch and scopes', () => {
     class M {}
     const a = await start(M);
     const b = await start(M);
+
     expect(await a.get(CommandBus).execute(new Ping())).toBe(1);
     expect(await b.get(CommandBus).execute(new Ping())).toBe(2);
   });

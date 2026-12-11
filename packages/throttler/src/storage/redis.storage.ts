@@ -26,6 +26,7 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
   ) {
     this.prefix = options.prefix ?? 'throttler:';
     this.timeout = options.timeout ?? 1000;
+
     if (typeof this.timeout !== 'number' || Number.isNaN(this.timeout) || this.timeout < 0) {
       throw new RangeError(
         `RedisThrottlerStorage: timeout must be a number of ms >= 0, got ${String(options.timeout)}`,
@@ -35,8 +36,10 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
 
   increment(key: string, ttl: number): Promise<ThrottlerRecord> {
     const ms = this.timeout;
+
     // 0 disables; so does anything setTimeout can't hold (it would fire at once).
     if (!(ms > 0 && ms <= 2 ** 31 - 1)) return this.run(key, ttl);
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<never>((_, reject) => {
       timer = setTimeout(
@@ -44,21 +47,26 @@ export class RedisThrottlerStorage implements ThrottlerStorage {
         ms,
       );
     });
+
     return Promise.race([this.run(key, ttl), timedOut]).finally(() => clearTimeout(timer));
   }
 
   private async run(key: string, ttl: number): Promise<ThrottlerRecord> {
     const args = ['1', this.prefix + key, String(Math.max(1, Math.ceil(ttl)))];
     let reply: unknown;
+
     try {
       reply = await this.client.send('EVALSHA', [SHA, ...args]);
     } catch (error) {
       if (!String((error as Error)?.message).startsWith('NOSCRIPT')) throw error;
+
       reply = await this.client.send('EVAL', [SCRIPT, ...args]);
     }
+
     if (!Array.isArray(reply) || typeof reply[0] !== 'number' || typeof reply[1] !== 'number') {
       throw new Error(`RedisThrottlerStorage: unexpected reply ${JSON.stringify(reply)}`);
     }
+
     return { totalHits: reply[0], timeToExpire: reply[1] };
   }
 }

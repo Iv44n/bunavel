@@ -13,10 +13,12 @@ export class ReadinessMount implements Mountable {
   readonly exact = true;
   get path(): string | null {
     const p = healthPrefix(this.options);
+
     return p === null ? null : `${p}/ready`;
   }
   async fetch(req: Request): Promise<Response> {
     if (req.method !== 'GET' && req.method !== 'HEAD') return methodNotAllowed();
+
     return toResponse(await this.health.readiness(), req.method === 'HEAD');
   }
 }

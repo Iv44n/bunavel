@@ -37,10 +37,14 @@ export class RmqContext {
   /** The message's string headers; others are on `getMessage()`. */
   getMetadata(): Record<string, string> | undefined {
     const headers = this.args[0].properties.headers;
+
     if (typeof headers !== 'object' || headers === null) return undefined;
+
     const out: Record<string, string> = {};
+
     for (const [key, value] of Object.entries(headers))
       if (typeof value === 'string') out[key] = value;
+
     return out;
   }
 
@@ -66,11 +70,15 @@ export class RmqContext {
   private settle(nack?: { requeue: boolean }): boolean {
     // Acking a delivery the broker didn't expect an ack for closes the channel.
     if (this.autoAcked) return false;
+
     const [message, channel] = this.args;
+
     if (this.settlements) return this.settlements.settle(channel, message, nack);
+
     try {
       if (nack) channel.nack(message, false, nack.requeue);
       else channel.ack(message);
+
       return true;
     } catch {
       return false;

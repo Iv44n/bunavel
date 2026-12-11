@@ -93,14 +93,18 @@ export class MicroserviceServer implements MessageDispatcher {
   async listen(): Promise<void> {
     if (this.state !== 'idle')
       throw new Error(`${this.transport.name} microservice already started`);
+
     this.state = 'listening';
+
     try {
       // Detached: sockets and consumers keep the async context they start in (a bootstrap span).
       await runDetached(() => this.transport.listen(this, this.handlers.routes()));
     } catch (error) {
       if (this.closing === undefined) this.state = 'idle';
+
       throw error;
     }
+
     // close() ran while the transport was starting: whatever it opened since is closed too.
     if (this.closing !== undefined) {
       await this.closing;
@@ -127,9 +131,12 @@ export class MicroserviceServer implements MessageDispatcher {
   ): void {
     if (isControlPacket(raw)) {
       if (peer) this.flows.control(peer, raw);
+
       settle?.(NOT_HANDLED);
+
       return;
     }
+
     if (!this.route(raw, context, reply, settle, signal, peer)) settle?.(NOT_HANDLED);
   }
 
@@ -148,17 +155,23 @@ export class MicroserviceServer implements MessageDispatcher {
   ): boolean {
     if (typeof raw !== 'object' || raw === null || !('pattern' in raw)) {
       this.logger.warn(`${this.transport.name}: dropped a packet without a pattern`);
+
       return false;
     }
+
     const packet = raw as { pattern: unknown; data?: unknown; id?: unknown; headers?: unknown };
     const id = packet.id;
+
     if (id !== undefined && !validId(id)) {
       this.logger.warn(`${this.transport.name}: dropped a packet with an invalid id`);
+
       return false;
     }
+
     const route = resolveRoute(packet.pattern, (r) => this.handlers.get(r) !== undefined);
     // Draining, events are still handled (counted in flight); requests are turned away.
     const open = this.state === 'listening' || (this.state === 'draining' && id === undefined);
+
     if (!open) {
       // Shutting down: tell a waiting client now rather than let it time out.
       if (id !== undefined)
@@ -169,34 +182,47 @@ export class MicroserviceServer implements MessageDispatcher {
         });
       else
         this.logger.warn(`${this.transport.name}: dropped event "${route}": the server is closed`);
+
       return false;
     }
+
     const entry = this.handlers.get(route);
+
     if (id === undefined) {
       // An event with no event handler runs the message handler (ClientProxy.emit()).
       const list = entry?.events.length ? entry.events : entry?.message ? [entry.message] : [];
+
       if (list.length === 0) {
         this.logger.error(noEventHandler(route));
+
         return false;
       }
+
       const done = settle && settleAfter(list.length, settle);
+
       for (const handler of list)
         runEvent(this.eventEnv, handler, route, packet.data, context, done, packet.headers);
+
       return true;
     }
+
     if (!entry?.message) {
       safeReply(this.logger, reply, { id, status: 'error', err: NO_MESSAGE_HANDLER });
+
       return false;
     }
+
     // A call its transport can abort (gRPC) can be stopped too: a peer of its own.
     const stopper = peer ?? (signal && {});
     const stoppable = stopper && { peer: stopper, credit: peer && creditOf(packet) };
+
     this.runMessage(entry.message, route, packet.data, id, context, reply, {
       settled: settle && settleAfter(1, settle),
       signal,
       flow: stoppable || undefined,
       headers: packet.headers,
     });
+
     return true;
   }
 
@@ -212,6 +238,7 @@ export class MicroserviceServer implements MessageDispatcher {
     const { settled, signal } = opts;
     let flow: StreamFlow | undefined;
     const done = this.inflight.start();
+
     releaseOnAbort(signal, done, () => flow);
     const ctx = handlerContext(handler, route, data, context, id, signal, opts.headers);
     let verdict: Verdict = { internalError: false, rejected: false, failed: false };
@@ -223,18 +250,23 @@ export class MicroserviceServer implements MessageDispatcher {
       verdict = v;
     });
     const call = beginMessage(this.instrumentation, this.transport.name, ctx, opts.headers);
+
     const go = () => {
       const out = runHandler(handler, ctx);
+
       (out instanceof Promise ? out.then(send) : send(out))
         // A streamed reply that failed midway with an internal error.
         .then((internal) => void (verdict.internalError ||= internal))
         .catch((error: unknown) => replyFailed(this.logger, route, error, reply, id))
         .finally(() => {
           call?.end(messageEnd(verdict));
+
           if (flow && paced) this.flows.close(paced.peer, id, flow);
+
           finishRun(ctx, done, settled && (() => settled(verdict)), this.abandon);
         });
     };
+
     if (call) call.runOn(ctx, go);
     else go();
   }
@@ -251,6 +283,7 @@ export class MicroserviceServer implements MessageDispatcher {
    */
   drain(): Promise<void> {
     if (this.state === 'idle' || this.state === 'closed') return Promise.resolve();
+
     // Once: beforeApplicationShutdown and close() both drain, and wait for the same drain.
     return (this.draining ??= (async () => {
       if (this.transport.deliversUntilStopped) {
@@ -261,6 +294,7 @@ export class MicroserviceServer implements MessageDispatcher {
         this.state = 'draining';
         await this.transport.stopAccepting();
       }
+
       if (!(await this.inflight.idle(this.drainTimeout)))
         this.logger.warn(
           `${this.transport.name}: ${this.inflight.size} handler(s) still running after ${this.drainTimeout}ms (drainTimeout); closing anyway`,

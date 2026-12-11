@@ -25,8 +25,10 @@ const muteControl: TextCodec = {
   ...tilde,
   encode: (value) => {
     const packet = value as Record<string, unknown>;
+
     if (!('pattern' in packet) && ('credit' in packet || 'isDisposed' in packet))
       throw new Error('no control');
+
     return tilde.encode(value);
   },
 };
@@ -48,21 +50,27 @@ for (const { name, enabled } of transports)
         codec,
         timeout: 10_000,
       } as ClientOptions);
+
       opened.push(client);
+
       return { app, client };
     }
 
     const drain = async (items: AsyncIterator<number>) => {
       const rest: number[] = [];
+
       for (let next = await items.next(); !next.done; next = await items.next())
         rest.push(next.value);
+
       return rest;
     };
 
     test('a working control channel keeps the stream at the credit', async () => {
       const { client } = await pair(tilde);
+
       counts.produced = 0;
       const items = client.send<number>(P('count'), 50, { credit: 2 })[Symbol.asyncIterator]();
+
       expect((await items.next()).value).toBe(0);
       await Bun.sleep(1300);
       // The credit (2) and the grant for the item read: still held back past the second.
@@ -72,17 +80,21 @@ for (const { name, enabled } of transports)
 
     test('with no credit coming, the stream goes on unpaced after about a second', async () => {
       const { app, client } = await pair(muteControl);
+
       counts.produced = 0;
       const began = Date.now();
       const items = client.send<number>(P('count'), 50, { credit: 2 })[Symbol.asyncIterator]();
+
       expect((await items.next()).value).toBe(0);
       expect(await drain(items)).toEqual(Array.from({ length: 49 }, (_, i) => i + 1));
       const took = Date.now() - began;
+
       expect(took).toBeGreaterThanOrEqual(900);
       expect(took).toBeLessThan(3000);
       // A second such stream isn't logged again.
       await drain(client.send<number>(P('count'), 5, { credit: 2 })[Symbol.asyncIterator]());
       const warned = app.logs.warnings.filter((w) => w.includes('goes on unpaced'));
+
       expect(warned).toEqual([
         `${name}: a native client's stream got no credit within 1000ms of its first item and goes on unpaced; its control channel may be refused (logged once)`,
       ]);

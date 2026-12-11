@@ -30,16 +30,21 @@ export class RecentRequests {
   /** False the first time `id` comes on `channel` (lately), true when it comes again. */
   repeated(channel: string, id: unknown): boolean {
     if (typeof id !== 'string' && typeof id !== 'number') return false;
+
     const key = `${channel}\n${id}`;
     const now = this.now();
+
     if (now - this.startedAt >= this.span || this.current.size >= this.capacity) {
       // Older than two spans: the previous generation is gone too.
       this.previous = now - this.startedAt >= 2 * this.span ? new Set() : this.current;
       this.current = new Set();
       this.startedAt = now;
     }
+
     if (this.current.has(key) || this.previous.has(key)) return true;
+
     this.current.add(key);
+
     return false;
   }
 }

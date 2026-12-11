@@ -40,6 +40,7 @@ class DocumentBuilder {
     this.securityBuilder = new SecurityBuilder(options);
     this.responses = { ...options.components?.responses };
     const schemas = new SchemaObjectFactory(this.registry, options);
+
     this.operations = new OperationBuilder(
       options,
       this.registry,
@@ -54,17 +55,23 @@ class DocumentBuilder {
     const paths: Record<string, PathItemObject> = {};
     const pending: Pending[] = [];
     const explorer = new RouteExplorer();
+
     // Requests first, for every route: a named schema's input shape claims the plain name, and
     // an output that differs (zod closes objects and requires defaulted fields) gets 'Output'.
     for (const route of selectVersions(routes, this.options.version)) {
       const explored = explorer.explore(route, paths);
+
       if (!explored) continue;
+
       const { meta, path, method, params } = explored;
       const part = this.operations.request(route, meta, params);
+
       (paths[path] ??= {})[method] = part.op;
       pending.push(part);
     }
+
     for (const part of pending) this.operations.respond(part);
+
     for (const [path, item] of Object.entries(this.options.paths ?? {})) {
       paths[path] = { ...paths[path], ...item };
     }
@@ -78,16 +85,25 @@ class DocumentBuilder {
       paths,
     };
     const components: ComponentsObject = { ...this.options.components };
+
     if (Object.keys(this.registry.schemas).length) components.schemas = this.registry.schemas;
+
     if (Object.keys(this.responses).length) components.responses = this.responses;
+
     if (Object.keys(this.securityBuilder.securitySchemes).length)
       components.securitySchemes = this.securityBuilder.securitySchemes;
+
     if (Object.keys(components).length) doc.components = components;
+
     const tags = [...(this.options.tags ?? [])];
+
     for (const name of this.operations.usedTags)
       if (!tags.some((t) => t.name === name)) tags.push({ name });
+
     if (tags.length) doc.tags = tags;
+
     if (this.options.externalDocs) doc.externalDocs = this.options.externalDocs;
+
     return doc;
   }
 }

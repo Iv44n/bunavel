@@ -26,5 +26,6 @@ export function upgradeRaw(
     scope: undefined,
     raw: handler,
   };
+
   return server.upgrade(req, { data, headers });
 }

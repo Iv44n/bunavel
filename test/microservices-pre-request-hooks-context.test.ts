@@ -22,6 +22,7 @@ describe('pre-request hooks: class hooks', () => {
       private readonly audit = inject(Audit);
       handle(ctx: RpcContext, next: PreRequestNext) {
         this.audit.seen.push(`${ctx.kind}:${ctx.pattern}`);
+
         return next();
       }
     }
@@ -32,6 +33,7 @@ describe('pre-request hooks: class hooks', () => {
     class Root {}
 
     const { app, bus } = await startInProcess(Root, (a) => a.registerPreRequestHook(AuditHook));
+
     await inProcessClient(bus).send('who', null);
     expect(app.get(Audit).seen).toEqual(['message:who']);
   });
@@ -41,6 +43,7 @@ describe('pre-request hooks: class hooks', () => {
       readonly seen: string[] = [];
       handle = (ctx: RpcContext, next: PreRequestNext) => {
         this.seen.push(ctx.pattern);
+
         return next();
       };
     }
@@ -48,6 +51,7 @@ describe('pre-request hooks: class hooks', () => {
     class Root {}
 
     const { app, bus } = await startInProcess(Root, (a) => a.registerPreRequestHook(ArrowHook));
+
     expect(await inProcessClient(bus).send('who', null)).toEqual({ tenant: null });
     expect(app.get(ArrowHook).seen).toEqual(['who']);
   });
@@ -62,6 +66,7 @@ describe('pre-request hooks: class hooks', () => {
       transport: Transport.IN_PROCESS,
       options: { name: `bus-${crypto.randomUUID()}` },
     });
+
     app.registerPreRequestHook(Loose);
     await expect(app.listen()).rejects.toThrow(
       'Pre-request hook Loose is not a provider of any module',
@@ -76,7 +81,9 @@ describe('pre-request hooks: streams and next()', () => {
       app.registerPreRequestHook((_ctx, next) => tenant.run('streaming', next)),
     );
     const items: unknown[] = [];
+
     for await (const item of inProcessClient(bus).send('stream', null)) items.push(item);
+
     expect(items).toEqual(['streaming', 'streaming']);
   });
 
@@ -84,15 +91,20 @@ describe('pre-request hooks: streams and next()', () => {
     const unhandled: unknown[] = [];
     let second: unknown;
     const onUnhandled = (e: unknown) => void unhandled.push(e);
+
     process.on('unhandledRejection', onUnhandled);
+
     try {
       const { bus } = await startInProcess(HandlersModule, (app) =>
         app.registerPreRequestHook(async (_ctx, next) => {
           const out = await next();
+
           second = next(); // never awaited
+
           return out;
         }),
       );
+
       expect(await inProcessClient(bus).send('who', null)).toEqual({ tenant: null });
       await Bun.sleep(10);
       expect(unhandled).toEqual([]);

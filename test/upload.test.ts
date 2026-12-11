@@ -54,6 +54,7 @@ class UploadController {
   @Post('/avatar', { files: AvatarFiles, body: Profile })
   async avatar(ctx: Ctx<'/avatar', { files: typeof AvatarFiles; body: typeof Profile }>) {
     const file: File = ctx.files.avatar;
+
     return {
       ...describeFile(file),
       isFile: file instanceof File,
@@ -66,6 +67,7 @@ class UploadController {
   gallery(ctx: Ctx<'/gallery', { files: typeof GalleryFiles }>) {
     const photos: File[] = ctx.files.photos;
     const cover: File | undefined = ctx.files.cover;
+
     return { photos: photos.map(describeFile), cover: cover?.name ?? null, fields: ctx.body };
   }
 
@@ -86,6 +88,7 @@ class UploadController {
     const form = await ctx.formData();
     const f = body.f;
     const again = form.get('f');
+
     return {
       name: f instanceof File ? f.name : null,
       same: f instanceof File && again instanceof File && again.name === f.name,
@@ -98,8 +101,10 @@ class UploadController {
     const file = ctx.files.file;
     const name = randomFilename(file);
     const local = join(uploadDir, name);
+
     await Bun.write(local, file);
     await this.storage.write(`uploads/${name}`, file, { type: file.type });
+
     return { name, local };
   }
 
@@ -126,6 +131,7 @@ class EchoMount {
   async fetch(req: Request) {
     const form = await req.formData();
     const f = form.get('f');
+
     return Response.json({ mount: f instanceof File ? await f.text() : null });
   }
 }
@@ -142,7 +148,9 @@ class AppModule implements ConfiguresMiddleware {
       .apply(async (ctx: Context, next: Next) => {
         const form = await ctx.formData();
         const f = form.get('f');
+
         seenInMiddleware = f instanceof File ? await f.text() : null;
+
         return next();
       })
       .forRoutes(EchoMount);
@@ -161,7 +169,9 @@ const json = async (res: Response) => (await res.json()) as ErrorBody;
 
 function makeForm(entries: Array<[string, string | File]>): FormData {
   const fd = new FormData();
+
   for (const [k, v] of entries) fd.append(k, v);
+
   return fd;
 }
 
@@ -203,6 +213,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
         ['avatar', png()],
       ]),
     );
+
     expect(res.status).toBe(200);
     expect(((await res.json()) as { body: unknown }).body).toEqual({ name: 'Ada', tags: ['solo'] });
     // Other failures still report the original issue.
@@ -213,6 +224,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
         ['avatar', png()],
       ]),
     );
+
     expect(bad.status).toBe(400);
     expect((await json(bad)).issues.map((i) => i.path)).toEqual(['name']);
   });
@@ -225,20 +237,24 @@ describe.each(transports)('uploads (%s)', (_, send) => {
         ['photos', png('1', 'one.png')],
       ]),
     );
+
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('"fields":{"__proto__":"x"}');
   });
 
   test("types: ['*/*'] accepts a file with no type", async () => {
     const res = await post('/up/any', makeForm([['f', new File(['x'], 'noext')]]));
+
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ type: '', name: 'noext' });
   });
 
   test('a handler reading ctx.req directly is still covered by maxBodySize', async () => {
     const ok = await post('/up/direct', 'x'.repeat(50), { 'content-length': '50' });
+
     expect(await ok.json()).toEqual({ length: 50 });
     const big = await post('/up/direct', 'x'.repeat(500), { 'content-length': '500' });
+
     expect(big.status).toBe(413);
   });
 
@@ -252,6 +268,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
         ['avatar', png()],
       ]),
     );
+
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       name: 'a.png',
@@ -265,6 +282,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
 
   test('a missing required file is a 400 listing the field', async () => {
     const res = await post('/up/avatar', makeForm([['name', 'Ada']]));
+
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
       statusCode: 400,
@@ -281,6 +299,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
     const res = await post('/up/avatar', raw, {
       'content-type': 'multipart/form-data; boundary=B',
     });
+
     expect(res.status).toBe(400);
     expect((await json(res)).issues[0]!.message).toBe('File is required');
   });
@@ -293,6 +312,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
         ['avatar', png(1025)],
       ]),
     );
+
     expect(res.status).toBe(413);
     expect(await res.json()).toEqual({
       statusCode: 413,
@@ -310,6 +330,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
         ['avatar', png('x', 'a.txt', 'text/plain')],
       ]),
     );
+
     expect(res.status).toBe(400);
     expect((await json(res)).issues).toEqual([
       {
@@ -341,10 +362,12 @@ describe.each(transports)('uploads (%s)', (_, send) => {
     const part = (type: string) =>
       '--B\r\nContent-Disposition: form-data; name="name"\r\n\r\nAda\r\n' +
       `--B\r\nContent-Disposition: form-data; name="avatar"; filename="x.png"\r\n${type}\r\nPNG\r\n--B--\r\n`;
+
     for (const type of ['', 'Content-Type: text/plain\r\n']) {
       const res = await post('/up/avatar', part(type), {
         'content-type': 'multipart/form-data; boundary=B',
       });
+
       expect(res.status).toBe(200);
       expect((await json(res)).type).toBe('image/png');
     }
@@ -358,6 +381,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
         ['avatar', png()],
       ]),
     );
+
     expect(res.status).toBe(400);
     expect((await json(res)).issues[0]!).toMatchObject({ in: 'body', path: 'name' });
   });
@@ -371,6 +395,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
         ['avatar', png()],
       ]),
     );
+
     expect(res.status).toBe(400);
     expect((await json(res)).issues).toEqual([
       { in: 'files', path: 'avatar', message: 'Only one file is accepted' },
@@ -412,6 +437,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
         ['caption', 'hi'],
       ]),
     );
+
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       photos: [
@@ -428,6 +454,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
       '/up/gallery',
       makeForm([1, 2, 3, 4].map((i) => ['photos', png('x', `${i}.png`)] as [string, File])),
     );
+
     expect(res.status).toBe(413);
     expect((await json(res)).message).toBe("At most 3 files are accepted in 'photos'");
 
@@ -442,6 +469,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
     let res = await post('/up/avatar', JSON.stringify({ name: 'Ada' }), {
       'content-type': 'application/json',
     });
+
     expect(res.status).toBe(415);
     res = await post('/up/avatar', 'garbage', {
       'content-type': 'multipart/form-data; boundary=B',
@@ -452,9 +480,11 @@ describe.each(transports)('uploads (%s)', (_, send) => {
 
   test('maxBodySize refuses a larger body with 413, with or without Content-Length', async () => {
     const ok = await post('/up/limited', makeForm([['doc', png(100, 'a.bin')]]));
+
     expect(ok.status).toBe(200);
 
     const big = await post('/up/limited', makeForm([['doc', png(5000, 'a.bin')]]));
+
     expect(big.status).toBe(413);
     expect(await big.json()).toEqual({
       statusCode: 413,
@@ -466,12 +496,14 @@ describe.each(transports)('uploads (%s)', (_, send) => {
     const chunks = new ReadableStream<Uint8Array>({
       start(c) {
         for (let i = 0; i < 10; i++) c.enqueue(new Uint8Array(500));
+
         c.close();
       },
     });
     const chunked = await post('/up/limited', chunks, {
       'content-type': 'multipart/form-data; boundary=B',
     });
+
     expect(chunked.status).toBe(413);
   });
 
@@ -479,10 +511,12 @@ describe.each(transports)('uploads (%s)', (_, send) => {
     const ok = await post('/up/json', JSON.stringify({ a: 'x' }), {
       'content-type': 'application/json',
     });
+
     expect(await ok.json()).toEqual({ a: 'x' });
     const big = await post('/up/json', JSON.stringify({ a: 'x'.repeat(2000) }), {
       'content-type': 'application/json',
     });
+
     expect(big.status).toBe(413);
   });
 
@@ -494,12 +528,14 @@ describe.each(transports)('uploads (%s)', (_, send) => {
         ['f', png('z', 'z.txt')],
       ]),
     );
+
     expect(await res.json()).toEqual({ name: 'z.txt', same: true, x: '1' });
   });
 
   test('middleware can read the multipart body of a mount and the mount still gets it', async () => {
     seenInMiddleware = undefined;
     const res = await post('/echo', makeForm([['f', png('hello', 'h.txt')]]));
+
     expect(await res.json()).toEqual({ mount: 'hello' });
     expect(seenInMiddleware).toBe('hello');
   });
@@ -507,6 +543,7 @@ describe.each(transports)('uploads (%s)', (_, send) => {
   test('saving: Bun.write to disk and Storage, under a random name', async () => {
     const res = await post('/up/save', makeForm([['file', png('saved!', '../../etc/passwd.png')]]));
     const { name, local } = (await res.json()) as { name: string; local: string };
+
     expect(name).toMatch(/^[0-9a-f-]{36}\.png$/);
     expect(await Bun.file(local).text()).toBe('saved!');
     expect(await disk.text(`uploads/${name}`)).toBe('saved!');
@@ -523,6 +560,7 @@ describe('upload limits and options', () => {
       'POST /up/limited HTTP/1.1\r\nHost: \r\nContent-Type: multipart/form-data; boundary=B\r\n' +
       `Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n${body.length.toString(16)}\r\n${body}\r\n0\r\n\r\n`;
     const res = await rawRequest(liveServer, request);
+
     expect(res.statusLine).toBe('HTTP/1.1 200 OK');
     expect(res.body).toContain('{"size":2}');
   });
@@ -535,6 +573,7 @@ describe('upload limits and options', () => {
       `Content-Length: ${body.length}\r\n${close ? 'Connection: close\r\n' : ''}\r\n${body}`;
     // Both requests on one socket; the second asks the server to close once it has answered.
     const res = await rawRequest(liveServer, post(false) + post(true), { untilClose: true });
+
     expect(res.status).toBe(200);
     // The second status line follows the first body directly.
     expect(res.raw.match(/HTTP\/1\.1 200 OK\r\n/g)).toHaveLength(2);
@@ -542,6 +581,7 @@ describe('upload limits and options', () => {
 
   test('the derived limit leaves room for each part’s headers', async () => {
     const Many = { f: UploadedFiles({ maxCount: 8000, maxSize: 1 }) };
+
     @Controller()
     class C {
       @Post('/many', { files: Many })
@@ -560,17 +600,20 @@ describe('upload limits and options', () => {
       ),
     );
     const res = await a.handle('/many', { method: 'POST', body: fd });
+
     expect(await res.json()).toEqual({ count: 8000 });
   });
 
   test("the server's maxRequestBodySize is passed to Bun, which answers 413", async () => {
     const small = await Bunavel.create(AppModule);
     const server = await listenLocal(small, { maxRequestBodySize: 500 });
+
     try {
       const res = await fetch(`${server.url.href}up/gallery`, {
         method: 'POST',
         body: makeForm([['photos', png(800)]]),
       });
+
       expect(res.status).toBe(413);
     } finally {
       await small.close();
@@ -596,6 +639,7 @@ describe('upload limits and options', () => {
       ['f', png(10)],
       ['pad', 'x'.repeat(1024 * 1024 + 2000)],
     ]);
+
     // 10 bytes of file + 1 MiB for fields and framing.
     expect((await a.handle('/one', { method: 'POST', body: big })).status).toBe(413);
     const unbounded = await a.handle('/unbounded', {
@@ -605,6 +649,7 @@ describe('upload limits and options', () => {
         ['pad', 'x'.repeat(1024 * 1024 + 2000)],
       ]),
     });
+
     expect(unbounded.status).toBe(200);
   });
 
@@ -639,32 +684,38 @@ const Many = { f: UploadedFiles() };
 const flag: boolean = Math.random() > 2;
 const MaybeOpt = { f: UploadedFile({ optional: flag }) };
 const NotOpt = { f: UploadedFile({ optional: false }) };
+
 export class TypeChecks {
   @Post('/f', { files: MaybeOpt })
   f(ctx: Ctx<'/f', { files: typeof MaybeOpt }>) {
     // @ts-expect-error optional may be true: the file may be undefined
     const f: File = ctx.files.f;
+
     return f;
   }
   @Post('/g', { files: NotOpt })
   g(ctx: Ctx<'/g', { files: typeof NotOpt }>) {
     const f: File = ctx.files.f;
+
     return f;
   }
   @Post('/a', { files: Single })
   a(ctx: Ctx<'/a', { files: typeof Single }>) {
     const f: File = ctx.files.f;
+
     return f.name;
   }
   @Post('/b', { files: Opt })
   b(ctx: Ctx<'/b', { files: typeof Opt }>) {
     // @ts-expect-error an optional file may be undefined
     const f: File = ctx.files.f;
+
     return f;
   }
   @Post('/c', { files: Many })
   c(ctx: Ctx<'/c', { files: typeof Many }>) {
     const f: File[] = ctx.files.f;
+
     return f.length;
   }
   // @ts-expect-error handler expects files the route doesn't declare

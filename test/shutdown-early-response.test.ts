@@ -41,13 +41,16 @@ class Uploads {
   @Post('/partial')
   async partial(ctx: Ctx<'/partial'>) {
     await ctx.req.body!.getReader().read();
+
     return new Response('partial', { status: 400 });
   }
   @Post('/partial-cancel')
   async partialCancel(ctx: Ctx<'/partial-cancel'>) {
     const reader = ctx.req.body!.getReader();
+
     await reader.read();
     void reader.cancel().catch(() => {});
+
     return new Response('partial', { status: 400 });
   }
 }
@@ -81,25 +84,31 @@ async function upload(
     socket: {
       data(_s, d) {
         received += d.toString();
+
         if (received.includes('\r\n\r\n')) answered(Number(received.split(' ')[1]));
       },
     },
   });
   const chunked = framing === 'chunked';
+
   socket.write(
     `POST ${path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n` +
       (chunked ? 'Transfer-Encoding: chunked\r\n\r\n' : 'Content-Length: 5000\r\n\r\n'),
   );
+
   for (let i = 0; i < 10; i++) {
     await Bun.sleep(1); // one piece per tick, as a streamed body arrives
     socket.write(chunked ? chunk(500) : 'x'.repeat(500));
   }
+
   if (chunked) socket.write('0\r\n\r\n');
+
   return { status: await withTimeout(status, 3000, `a response from ${path}`), socket };
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+
   return Promise.race([
     promise,
     new Promise<never>((_, reject) => {
@@ -117,17 +126,21 @@ describe('close() after an early response to an unfinished upload', () => {
     ['a handler that read part of the body', '/partial', 400],
     ['a handler that read part of the body, then cancelled it', '/partial-cancel', 400],
   ] as const;
+
   for (const framing of ['chunked', 'content-length'] as const)
     for (const [name, path, expected] of cases) {
       test(`is prompt after ${name} (${framing} body)`, async () => {
         const app = await Bunavel.create(AppModule);
+
         app.shutdownTimeout = 5000;
         // The default bind, as in production.
         const server = await app.listen({ port: 0 });
         const { status, socket } = await upload(server.port!, path, framing);
+
         try {
           expect(status).toBe(expected);
           const start = performance.now();
+
           await withTimeout(app.close(), 2000, 'close()');
           expect(performance.now() - start).toBeLessThan(1000);
         } finally {
@@ -146,6 +159,7 @@ describe('close() after an early response to an unfinished upload', () => {
     }
     @Module({ controllers: [Big] })
     class M {}
+
     for (const delay of [1, 2, 3]) {
       const app = await Bunavel.create(M);
       const server = await listenLocal(app);
@@ -160,6 +174,7 @@ describe('close() after an early response to an unfinished upload', () => {
           close: () => closed(),
         },
       });
+
       socket.write('GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n');
       await Bun.sleep(delay); // the request is on the wire, maybe not yet dispatched
       await app.close();
@@ -174,11 +189,13 @@ describe('close() after an early response to an unfinished upload', () => {
       @Post('/slow')
       slow() {
         let n = 0;
+
         return new Response(
           new ReadableStream({
             async pull(c) {
               await Bun.sleep(40);
               c.enqueue(new TextEncoder().encode(`${n}\n`));
+
               if (++n === 5) c.close();
             },
           }),
@@ -191,6 +208,7 @@ describe('close() after an early response to an unfinished upload', () => {
     const server = await app.listen({ port: 0 });
     const res = await fetch(new URL('/slow', server.url), { method: 'POST' });
     const closing = app.close();
+
     expect(await res.text()).toBe('0\n1\n2\n3\n4\n');
     await closing;
   });
@@ -200,12 +218,14 @@ describe('body limits with real uploads', () => {
   test('a 50 MB upload to a limited route gets the whole 413 response', async () => {
     const app = await Bunavel.create(AppModule);
     const server = await app.listen({ port: 0 });
+
     try {
       const res = await fetch(new URL('/limited', server.url), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: new Uint8Array(50 * 1024 * 1024),
       });
+
       expect(res.status).toBe(413);
       expect(await res.json()).toMatchObject({ statusCode: 413, limit: 2000 });
     } finally {

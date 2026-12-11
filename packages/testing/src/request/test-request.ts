@@ -30,15 +30,19 @@ export class TestRequest implements PromiseLike<TestResponse> {
   set(headers: Record<string, string>): this;
   set(nameOrHeaders: string | Record<string, string>, value?: string): this {
     this.assertNotSent('set');
+
     if (typeof nameOrHeaders === 'string') this.headers.set(nameOrHeaders, value ?? '');
     else for (const [k, v] of Object.entries(nameOrHeaders)) this.headers.set(k, v);
+
     return this;
   }
 
   /** Add query parameters (kept alongside any already in the path). */
   query(params: Record<string, string | number | boolean>): this {
     this.assertNotSent('query');
+
     for (const [k, v] of Object.entries(params)) this.url.searchParams.append(k, String(v));
+
     return this;
   }
 
@@ -49,6 +53,7 @@ export class TestRequest implements PromiseLike<TestResponse> {
    */
   send(body: unknown): this {
     this.assertNotSent('send');
+
     if (body === undefined) {
       this.body = undefined;
     } else if (
@@ -63,8 +68,10 @@ export class TestRequest implements PromiseLike<TestResponse> {
       this.body = body as NonNullable<RequestInit['body']>;
     } else {
       this.body = JSON.stringify(body);
+
       if (!this.headers.has('content-type')) this.headers.set('content-type', 'application/json');
     }
+
     return this;
   }
 
@@ -84,29 +91,40 @@ export class TestRequest implements PromiseLike<TestResponse> {
     this.assertNotSent('expect');
     // Created now, without this frame, so a failure's stack starts at the test's .expect() line.
     const error = new Error('expectation failed');
+
     Error.captureStackTrace(error, TestRequest.prototype.expect);
     let check: Check;
+
     if (typeof a === 'number') {
       const hasBody = b !== undefined;
+
       check = (res, label) => {
         if (res.status !== a)
           return `${label}: expected status ${a}, got ${res.status}\n${preview(res.text)}`;
+
         if (!hasBody) return undefined;
+
         const actual = typeof b === 'string' ? res.text : res.body;
+
         if (!Bun.deepEquals(actual, b))
           return `${label}: expected body ${show(b)}, got ${show(actual)}`;
+
         return undefined;
       };
     } else if (typeof a === 'string') {
       const matches = (v: string) => (b instanceof RegExp ? b.test(v) : v === String(b));
+
       check = (res, label) => {
         if (a.toLowerCase() === 'set-cookie') {
           const cookies = res.headers.getSetCookie();
+
           return cookies.some(matches)
             ? undefined
             : `${label}: expected a set-cookie ${show(b)}, got ${show(cookies)}`;
         }
+
         const actual = res.headers.get(a);
+
         return actual !== null && matches(actual)
           ? undefined
           : `${label}: expected header ${a} ${show(b)}, got ${show(actual)}`;
@@ -114,21 +132,26 @@ export class TestRequest implements PromiseLike<TestResponse> {
     } else {
       check = (res) => {
         a(res);
+
         return undefined;
       };
     }
+
     this.checks.push({ check, error });
+
     return this;
   }
 
   /** Send, check expectations, and return the parsed JSON body. */
   async json<T = unknown>(): Promise<T> {
     const res = await this;
+
     if (res.text === '') {
       throw new Error(
         `${this.label()}: expected a JSON body, got an empty one (status ${res.status})`,
       );
     }
+
     try {
       return JSON.parse(res.text) as T;
     } catch {
@@ -157,6 +180,7 @@ export class TestRequest implements PromiseLike<TestResponse> {
     const text = await response.text();
     const type = response.headers.get('content-type') ?? '';
     let body: unknown = text;
+
     if (text !== '' && /[/+]json\b/.test(type)) {
       try {
         body = JSON.parse(text);
@@ -164,6 +188,7 @@ export class TestRequest implements PromiseLike<TestResponse> {
         // Not valid JSON after all: leave the text.
       }
     }
+
     const res: TestResponse = {
       status: response.status,
       ok: response.ok,
@@ -173,13 +198,16 @@ export class TestRequest implements PromiseLike<TestResponse> {
       response,
     };
     const label = this.label();
+
     for (const { check, error } of this.checks) {
       const message = check(res, label);
+
       if (message !== undefined) {
         error.message = message;
         throw error;
       }
     }
+
     return res;
   }
 

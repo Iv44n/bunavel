@@ -26,6 +26,7 @@ export class PrismaModule {
     const where = `PrismaModule.forRoot(${options?.name ?? DEFAULT_CONNECTION})`;
     // Validated now, so a bad option fails where forRoot() is called.
     const { name, ...rest } = validateOptions(options, where);
+
     return PrismaModule.build(name, { provide: getOptionsToken(name), useValue: rest }, rest.sql);
   }
 
@@ -33,17 +34,22 @@ export class PrismaModule {
     const { name, sql, imports } = options;
     const where = `PrismaModule.forRootAsync(${name ?? DEFAULT_CONNECTION})`;
     const { factory, inject, extra } = asyncFactory(options, where);
+
     const resolve = async (...deps: unknown[]) => {
       const resolved = await factory(...deps);
+
       if (sql !== undefined && resolved?.sql !== undefined && resolved.sql !== sql)
         throw new TypeError(`${where}: give sql once, to forRootAsync() or by the factory`);
+
       return validateOptions(sql === undefined ? resolved : { ...resolved, sql }, where);
     };
+
     const module = PrismaModule.build(
       name,
       { provide: getOptionsToken(name), useFactory: resolve, inject },
       sql,
     );
+
     return { ...module, providers: [...extra, ...(module.providers ?? [])], imports };
   }
 
@@ -69,21 +75,26 @@ function asyncFactory(
   where: string,
 ): { factory: OptionsFactory; inject: Token[]; extra: Provider[] } {
   const forms = [options.useFactory, options.useClass, options.useExisting].filter(Boolean);
+
   if (forms.length !== 1)
     throw new TypeError(`${where}: give exactly one of useFactory, useClass or useExisting`);
+
   if (options.useFactory)
     return {
       factory: options.useFactory as OptionsFactory,
       inject: options.inject ?? [],
       extra: [],
     };
+
   const name = options.name ?? DEFAULT_CONNECTION;
   const create = (f: PrismaOptionsFactory) => f.createPrismaOptions(name);
+
   if (options.useClass)
     return {
       factory: create as OptionsFactory,
       inject: [options.useClass],
       extra: [options.useClass],
     };
+
   return { factory: create as OptionsFactory, inject: [options.useExisting!], extra: [] };
 }

@@ -19,12 +19,15 @@ export interface EventsPublisherOptions {
  */
 export function eventsPublisher(options: EventsPublisherOptions = {}): OutboxPublisherFactory {
   const { event, payload } = options;
+
   return {
     kind: 'events',
     async create(resolve) {
       const { EventEmitter } = await loadEvents();
       const emitter = resolve(EventEmitter);
+
       if (!emitter) throw new Error('eventsPublisher: EventsModule is not registered');
+
       return {
         async publish(message) {
           await emitter.emitAsync(

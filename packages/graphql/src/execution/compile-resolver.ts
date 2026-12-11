@@ -37,20 +37,25 @@ function runGuards(
   for (let i = start; i < guards.length; i++) {
     ctx.throwIfAborted();
     const result = guards[i]!.canActivate(ctx);
+
     if (result instanceof Promise) {
       return result.then((ok) => {
         if (!ok) throw new ForbiddenException();
+
         return runGuards(guards, i + 1, ctx, next);
       });
     }
+
     if (!result) throw new ForbiddenException();
   }
+
   return next(ctx);
 }
 
 function throwAbort(error: unknown, ctx: GqlExecutionContext): never {
   if (error instanceof DOMException && ctx._call?.isAbortReason(error) === true)
     throw new ServiceUnavailableException('The operation was aborted', { cause: error });
+
   throw error;
 }
 
@@ -67,58 +72,80 @@ function throwAbort(error: unknown, ctx: GqlExecutionContext): never {
 export function compileResolver(input: CompileResolverInput): GqlStep {
   const { guards, interceptors, filters } = input;
   let run = input.call;
+
   if (guards.length > 0 || interceptors.length > 0) {
     // A checkpoint before the method: a call aborted while a stage ran stops here.
     const call = run;
+
     run = (ctx) => {
       ctx.throwIfAborted();
+
       return call(ctx);
     };
   }
+
   const onLate = input.onLate ?? (() => {});
+
   for (let i = interceptors.length - 1; i >= 0; i--) {
     const interceptor = interceptors[i]!;
     const inner = run;
     const watchClient = i === 0 && input.cancelOnDisconnect === true;
+
     run = (ctx) => {
       ctx.throwIfAborted();
+
       return interceptor.intercept(ctx, nextOf(ctx, inner, watchClient, onLate));
     };
   }
+
   if (guards.length > 0) {
     const inner = run;
+
     run = (ctx) => runGuards(guards, 0, ctx, inner);
   }
+
   if (interceptors.length > 0) {
     // An interceptor's abort that no one turned into an error of their own (an
     // AbortSignal.timeout() reason): a SERVICE_UNAVAILABLE field error, not a logged bug.
     const inner = run;
+
     run = (ctx) => {
       try {
         const out = inner(ctx);
+
         return out instanceof Promise ? out.catch((e: unknown) => throwAbort(e, ctx)) : out;
       } catch (error) {
         return throwAbort(error, ctx);
       }
     };
   }
+
   if (filters.length === 0) return run;
 
   const select = createFilterSelector(filters);
+
   const handle = (error: unknown, ctx: GqlExecutionContext): unknown => {
     const entry = select(error);
+
     if (!entry) throw error;
+
     const settle = (value: unknown) => {
       if (value instanceof Error) throw value;
+
       return value;
     };
+
     const out = entry.filter.catch(error, ctx);
+
     return out instanceof Promise ? out.then(settle) : settle(out);
   };
+
   const pipeline = run;
+
   return (ctx) => {
     try {
       const out = pipeline(ctx);
+
       return out instanceof Promise ? out.catch((e: unknown) => handle(e, ctx)) : out;
     } catch (error) {
       return handle(error, ctx);

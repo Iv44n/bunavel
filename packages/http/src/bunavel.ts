@@ -40,6 +40,7 @@ export interface BunavelFactory {
 export const Bunavel: BunavelFactory = {
   async create(root: ModuleImport): Promise<Application> {
     const container = new Container();
+
     return new Application(container, await bootstrap(root, container));
   },
 
@@ -48,6 +49,7 @@ export const Bunavel: BunavelFactory = {
     options: MicroserviceConnectOptions,
   ): Promise<StandaloneMicroservice> {
     const host = microserviceHost('Bunavel.createMicroservice');
+
     return (await host.createStandalone(root, options)) as StandaloneMicroservice;
   },
 

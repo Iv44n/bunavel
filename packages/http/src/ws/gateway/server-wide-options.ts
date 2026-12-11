@@ -15,9 +15,13 @@ const SHARED_OPTIONS: readonly SharedOption[] = [
  */
 function canonical(key: SharedOption, value: unknown): string {
   if (key !== 'perMessageDeflate') return JSON.stringify(value);
+
   const side = (v: unknown) => (v === true ? 'shared' : v === false ? 'disable' : (v ?? 'default'));
+
   if (typeof value === 'boolean') return JSON.stringify([side(value), side(value)]);
+
   const { compress, decompress } = value as { compress?: unknown; decompress?: unknown };
+
   return JSON.stringify([side(compress), side(decompress)]);
 }
 
@@ -30,15 +34,20 @@ export function serverWideOptions(
   gateways: CompiledGateway[],
 ): Pick<WebSocketHandler<SocketData>, SharedOption> {
   const out: Pick<WebSocketHandler<SocketData>, SharedOption> = {};
+
   for (const key of SHARED_OPTIONS) {
     let from: CompiledGateway | undefined;
+
     for (const gw of gateways) {
       const value = gw.shared[key];
+
       if (value === undefined) continue;
+
       if (!from) {
         from = gw;
         continue;
       }
+
       if (canonical(key, value) !== canonical(key, from.shared[key])) {
         throw new Error(
           `@WebSocketGateway ${from.name} and ${gw.name} set different ${key} values ` +
@@ -47,12 +56,15 @@ export function serverWideOptions(
         );
       }
     }
+
     // One property at a time, by name: a computed key would hide which property changes.
     if (!from) continue;
+
     if (key === 'backpressureLimit') out.backpressureLimit = from.shared.backpressureLimit;
     else if (key === 'closeOnBackpressureLimit')
       out.closeOnBackpressureLimit = from.shared.closeOnBackpressureLimit;
     else out.perMessageDeflate = from.shared.perMessageDeflate;
   }
+
   return out;
 }

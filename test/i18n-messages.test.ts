@@ -8,6 +8,7 @@ afterEach(closeI18n);
 describe('i18n messages', () => {
   test('interpolation, plain text, nested keys', async () => {
     const { i18n } = await i18nContext();
+
     expect(i18n.t('greeting', { args: { name: 'Ada' } })).toBe('Hello, Ada!');
     expect(i18n.t('greeting', { lang: 'fr', args: { name: 'Ada' } })).toBe('Bonjour, Ada !');
     expect(i18n.t('plain')).toBe('Plain text');
@@ -31,11 +32,13 @@ describe('i18n messages', () => {
         },
       },
     });
+
     expect(i18n.t('items', { args: { count: 0 } })).toBe('No items');
     expect(i18n.t('items', { args: { count: 1 } })).toBe('1 item');
     expect(i18n.t('items', { args: { count: 1234 } })).toBe('1,234 items');
     expect(i18n.t('items', { args: { count: '3' } })).toBe('3 items');
     const pl = (n: number) => i18n.t('files', { lang: 'pl', args: { n } });
+
     expect([1, 2, 5, 22, 25, 1.5].map(pl)).toEqual([
       '1 plik',
       '2 pliki',
@@ -45,8 +48,10 @@ describe('i18n messages', () => {
       '1,5 pliku',
     ]);
     const ar = (n: number) => i18n.t('n', { lang: 'ar', args: { n } });
+
     expect([0, 1, 2, 3, 11, 100].map(ar)).toEqual(['zero', 'one', 'two', 'few', 'many', 'other']);
     const g = (n: number) => i18n.t('guests', { args: { n, host: 'Ada' } });
+
     expect([0, 1, 2, 3].map(g)).toEqual(['nobody', 'Ada', 'Ada and 1 other', 'Ada and 2 others']);
   });
 
@@ -62,6 +67,7 @@ describe('i18n messages', () => {
       },
     });
     const place = (n: number) => i18n.t('place', { args: { n } });
+
     expect([1, 2, 3, 4, 11, 21, 102].map(place)).toEqual([
       '1st',
       '2nd',
@@ -105,6 +111,7 @@ describe('i18n messages', () => {
       },
     });
     const at = new Date(Date.UTC(2026, 2, 14, 12, 0));
+
     expect(i18n.t('n', { args: { v: 1234.5 } })).toBe('1,234.5');
     expect(i18n.t('n', { lang: 'de', args: { v: 1234.5 } })).toBe('1.234,5');
     expect(i18n.t('int', { args: { v: 2.6 } })).toBe('3');
@@ -136,6 +143,7 @@ describe('i18n messages', () => {
         },
       },
     });
+
     expect(i18n.t('a', { args: { name: 'Ada' } })).toBe("It's Ada's");
     expect(i18n.t('b', { args: { name: 'Ada' } })).toBe('Use {name} literally');
     expect(i18n.t('c')).toBe("Two ' quotes");
@@ -174,6 +182,7 @@ describe('i18n messages', () => {
         'pt-BR': { d: 'br d' },
       },
     });
+
     expect(i18n.t('b', { lang: 'fr-CA' })).toBe('fr-CA b');
     expect(i18n.t('a', { lang: 'fr-CA' })).toBe('fr a'); // its base
     expect(i18n.t('c', { lang: 'fr-CA' })).toBe('en c'); // the fallback language
@@ -202,6 +211,7 @@ describe('i18n messages', () => {
       warnMissing: false,
       missingKey: (key, lang) => `[${lang}:${key}]`,
     });
+
     expect(i18n.t('nope', { lang: 'fr' })).toBe('[fr:nope]');
     expect(i18n.has('greeting')).toBe(true);
     expect(i18n.has('only_en', 'fr')).toBe(true); // through the chain
@@ -221,6 +231,7 @@ describe('i18n messages', () => {
   test('translator(): bound to a language, for templates and jobs', async () => {
     const { i18n } = await i18nContext();
     const fr = i18n.translator('fr-FR');
+
     expect(fr.lang).toBe('fr');
     expect(fr.t('items', { args: { count: 2 } })).toBe('2 articles');
     expect(fr.has('only_en')).toBe(true);
@@ -229,6 +240,7 @@ describe('i18n messages', () => {
 
   test('forRootAsync: options from another provider', async () => {
     const LANGS = new InjectionToken<{ default: string }>('LANGS');
+
     @Module({ providers: [{ provide: LANGS, useValue: { default: 'fr' } }], exports: [LANGS] })
     class Config {}
     @Module({
@@ -245,6 +257,7 @@ describe('i18n messages', () => {
     })
     class Root {}
     const app = await Bunavel.createApplicationContext(Root);
+
     try {
       expect(app.get(I18nService).t('hi')).toBe('Bonjour');
     } finally {

@@ -20,6 +20,7 @@ export class AuthGuard implements CanActivate {
   canActivate(ctx: Context): boolean | Promise<boolean> {
     // Resolved on public routes too, so they can personalize for a signed-in visitor.
     const user = lookupUser(ctx, this.authenticator);
+
     // lookupUser always hands back a native Promise when async.
     return user instanceof Promise ? user.then((u) => this.allow(ctx, u)) : this.allow(ctx, user);
   }
@@ -27,6 +28,7 @@ export class AuthGuard implements CanActivate {
   private allow(ctx: Context, user: User | undefined): boolean {
     if (user === undefined && ctx.route.metadata.get(IS_PUBLIC) !== true)
       throw new UnauthorizedException();
+
     return true;
   }
 }

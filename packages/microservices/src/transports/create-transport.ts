@@ -22,14 +22,18 @@ export function createServerTransport(
 ): ServerTransport {
   // Refuses a wire or codec this transport can't use, before it is built.
   wireOf(options, 'server');
+
   if ('strategy' in options) {
     const strategy = options.strategy;
+
     if (!strategy || typeof strategy.listen !== 'function')
       throw new Error(
         'Microservice strategy must implement ServerTransport (listen, stopAccepting, close)',
       );
+
     return strategy;
   }
+
   switch (options.transport) {
     case Transport.TCP:
       return new TcpServerTransport(options.options ?? {}, logger, options);
@@ -42,7 +46,9 @@ export function createServerTransport(
 
 export function createClientTransport(options: ClientOptions, resolve?: Resolve): ClientTransport {
   wireOf(options, 'client');
+
   if ('customClass' in options) return options.customClass();
+
   switch (options.transport) {
     case Transport.TCP:
       return new TcpClientTransport(options.options, options);

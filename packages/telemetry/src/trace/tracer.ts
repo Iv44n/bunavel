@@ -39,11 +39,15 @@ export class Tracer {
         this.limits,
         b.finish,
       );
+
       span.parentRemote = parent?.isRemote === true;
       inheritOrigin(span, parent);
+
       if (b.recording && attributes) span.setAttributes(attributes);
+
       return span;
     }
+
     const traceId = parent?.traceId ?? newTraceId();
     const sampled = this.sampler.shouldSample(traceId, parent, name, kind);
     const context: SpanContext = {
@@ -62,9 +66,12 @@ export class Tracer {
       this.limits,
       this.sink,
     );
+
     span.parentRemote = parent?.isRemote === true;
     inheritOrigin(span, parent);
+
     if (sampled && attributes) span.setAttributes(attributes);
+
     return span;
   }
 }
@@ -76,6 +83,8 @@ export class Tracer {
  */
 function inheritOrigin(span: Span, parent: SpanContext | undefined): void {
   const own = parent && !parent.isRemote ? parent.originMs : undefined;
+
   if (own !== undefined && span.originMs !== undefined) span.originMs = own;
+
   if (span.originMs !== undefined) (span.context as { originMs?: number }).originMs = span.originMs;
 }

@@ -18,6 +18,7 @@ import {
 
 const skip = Boolean(process.env.BUNAVEL_SKIP_E2E);
 const { dir: base, cleanup } = tempDir('bunavel-cli-e2e-');
+
 afterAll(() => {
   killAll();
   cleanup();
@@ -46,9 +47,11 @@ describe.skipIf(skip)('standard app', () => {
       const server = await launchOnFreePort((port) =>
         launch([bun, BIN, 'start', '--port', String(port)], app),
       );
+
       try {
         expect(server.url).toBe(`http://localhost:${server.port}`);
         const res = await fetch(`${server.url}/`);
+
         expect(res.status).toBe(200);
         expect(await res.text()).toBe('Hello World!');
       } finally {
@@ -90,8 +93,10 @@ describe.skipIf(skip)('standard app', () => {
       ]) {
         await ok(['g', schematic!, name!], app);
       }
+
       expect(await sh([bun, 'check'], app)).toContain('No type errors');
       const out = await sh([bun, 'test'], app);
+
       expect(out).toContain(' 0 fail');
     },
     T,
@@ -104,6 +109,7 @@ describe.skipIf(skip)('standard app', () => {
       const server = await launchOnFreePort((port) =>
         launch([bun, 'dist/main.js'], app, { PORT: String(port) }),
       );
+
       try {
         expect(await (await fetch(`${server.url}/products`)).json()).toEqual([]);
         const bad = await fetch(`${server.url}/products`, {
@@ -111,6 +117,7 @@ describe.skipIf(skip)('standard app', () => {
           body: '{"name":""}',
           headers: { 'content-type': 'application/json' },
         });
+
         expect(bad.status).toBe(400);
       } finally {
         await server.stop();
@@ -138,6 +145,7 @@ describe.skipIf(skip)('standard app', () => {
       const server = await launchOnFreePort((port) =>
         launch([join(app, 'dist', 'shop')], base, { PORT: String(port) }),
       );
+
       try {
         expect(await (await fetch(`${server.url}/`)).text()).toBe('Hello World!');
         const created = await fetch(`${server.url}/products`, {
@@ -145,6 +153,7 @@ describe.skipIf(skip)('standard app', () => {
           body: '{"name":"Desk"}',
           headers: { 'content-type': 'application/json' },
         });
+
         expect(await created.json()).toEqual({ id: 1, name: 'Desk' });
       } finally {
         await server.stop();
@@ -189,15 +198,18 @@ void inject;
         JSON.stringify({ sourceRoot: 'src', entryFile: 'lazy', build: { outdir: 'dist-lazy' } }),
       );
       expect(await sh([bun, 'check'], app)).toContain('No type errors');
+
       for (const compile of [false, true]) {
         await ok(['build', '-c', 'bunavel.lazy.json', ...(compile ? ['--compile'] : [])], app);
         const cmd = compile
           ? [join(app, 'dist-lazy', 'shop')]
           : [bun, join(app, 'dist-lazy', 'lazy.js')];
         const server = await launchOnFreePort((port) => launch(cmd, base, { PORT: String(port) }));
+
         try {
           expect(server.output()).toContain('RENDERED true');
           const ready = await fetch(`${server.url}/health/ready`);
+
           expect(ready.status).toBe(200);
         } finally {
           await server.stop();
@@ -228,6 +240,7 @@ export class InfoController {
     await ok(['new', 'hub', '--skip-install', '--skip-git'], base);
     await ok(['g', 'app', 'admin'], root);
     await ok(['g', 'library', 'shared'], root);
+
     // Both apps use the library: a controller each, and SharedModule imported.
     for (const app of ['hub', 'admin']) {
       await ok(['g', 'controller', 'info', '-p', app, '--no-spec'], root);
@@ -237,11 +250,13 @@ export class InfoController {
       );
       const module = join(root, 'apps', app, 'src', 'app.module.ts');
       const src = await Bun.file(module).text();
+
       writeFileSync(
         module,
         `import { SharedModule } from '@app/shared';\n${src.replace('@Module({', '@Module({\n  imports: [SharedModule],')}`,
       );
     }
+
     await linkDependencies(root);
     await bunInstall(root);
   }, T);
@@ -254,8 +269,10 @@ export class InfoController {
           'No type errors',
         );
       }
+
       expect(await sh([bun, 'check'], root)).toContain('No type errors');
       const out = await sh([bun, 'test'], root);
+
       expect(out).toContain(' 0 fail');
       expect(out).toMatch(/[5-9] pass/);
     },
@@ -271,6 +288,7 @@ export class InfoController {
       const admin = await launchOnFreePort((port) =>
         launch([bun, BIN, 'start', 'admin', '--port', String(port)], root),
       );
+
       try {
         expect(await (await fetch(`${hub.url}/info`)).json()).toEqual({
           app: 'hub',
@@ -295,6 +313,7 @@ export class InfoController {
       const server = await launchOnFreePort((port) =>
         launch([bun, 'dist/apps/admin/main.js'], root, { PORT: String(port) }),
       );
+
       try {
         expect(await (await fetch(`${server.url}/info`)).json()).toEqual({
           app: 'admin',

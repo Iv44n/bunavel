@@ -13,8 +13,11 @@ const node = (): PathNode => ({ children: new Map(), leaf: false });
 export function parsePath(path: string): string[] {
   const parts: string[] = [];
   const re = /\[\s*(["'])(.*?)\1\s*\]|\[\s*(\d+)\s*\]|([^.[\]]+)/g;
+
   for (let m = re.exec(path); m !== null; m = re.exec(path)) parts.push(m[2] ?? m[3] ?? m[4]!);
+
   if (parts.length === 0) throw new Error(`LoggerModule: invalid redact path "${path}"`);
+
   return parts;
 }
 
@@ -38,13 +41,18 @@ export class Redactor {
     this.censor = options.censor;
     this.keys = options.keys;
     this.messages = options.messages;
+
     for (const path of options.paths) {
       let at = this.root;
+
       for (const part of parsePath(path)) {
         let next = at.children.get(part);
+
         if (!next) at.children.set(part, (next = node()));
+
         at = next;
       }
+
       at.leaf = true;
     }
   }
@@ -52,25 +60,36 @@ export class Redactor {
   /** The trie nodes active under `key`, given the active ones above it (undefined: none). */
   step(nodes: readonly PathNode[] | undefined, key: string): PathNode[] | undefined {
     if (!nodes) return undefined;
+
     let out: PathNode[] | undefined;
+
     for (const n of nodes) {
       const exact = n.children.get(key);
+
       if (exact) (out ??= []).push(exact);
+
       const any = n.children.get('*');
+
       if (any) (out ??= []).push(any);
     }
+
     return out;
   }
 
   /** Whether the value under `key` (reached through `nodes`) is censored. */
   hides(key: string, nodes: readonly PathNode[] | undefined): boolean {
     if (nodes) for (const n of nodes) if (n.leaf) return true;
+
     if (!this.keys) return false;
+
     let secret = this.secretKeys.get(key);
+
     if (secret === undefined) {
       secret = isSecretKey(key);
+
       if (this.secretKeys.size < KEY_CACHE_LIMIT) this.secretKeys.set(key, secret);
     }
+
     return secret;
   }
 
@@ -86,23 +105,31 @@ export class Redactor {
    */
   cut(value: string, max: number): string {
     if (value.length <= max) return this.text(value);
+
     const head = this.messages ? this.text(value.slice(0, max + CUT_MARGIN)) : value;
+
     return `${head.slice(0, max)}…[+${value.length - max} chars]`;
   }
 
   text(value: string): string {
     if (!this.messages) return value;
+
     // Messages and field values repeat ('user logged in', '/users/:id'): a short text found
     // to hold nothing to redact is remembered, so its regexes run once. Only clean texts are
     // kept (a credential never stays in memory here), as copies of their own (a slice of a
     // large string would keep all of it alive); the set is emptied when full.
     const short = value.length <= TEXT_CACHE_MAX_LENGTH;
+
     if (short && this.clean.has(value)) return value;
+
     const out = redactText(value, Infinity, Infinity, 'credentials');
+
     if (short && out === value) {
       if (this.clean.size >= TEXT_CACHE_LIMIT) this.clean.clear();
+
       this.clean.add(Buffer.from(value).toString());
     }
+
     return out;
   }
 }

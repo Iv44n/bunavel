@@ -11,8 +11,10 @@ import { captureLogs, testLoggerOptions } from 'bunavel/logger/testing';
 import { MessagePattern, Transport, createClient } from 'bunavel/microservices';
 
 const dir = mkdtempSync(join(tmpdir(), 'bunavel-logger-review-'));
+
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const apps: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0).reverse()) await app.close();
 });
@@ -25,6 +27,7 @@ function lines(options: Parameters<typeof Logger.create>[0] = {}) {
     ...options,
     destination: { write: (c: string) => void out.push(c) },
   });
+
   return {
     logger,
     json: () =>
@@ -68,7 +71,9 @@ describe('a log call never throws', () => {
           ) as never,
         ),
     ];
+
     for (const call of calls) expect(call).not.toThrow();
+
     expect(json().map((l) => l.msg)).toEqual([
       'logger failed to write a info line: getter',
       'logger failed to write a info line: spread',
@@ -79,7 +84,9 @@ describe('a log call never throws', () => {
   test('a destination whose async write rejects: no unhandled rejection, the line counts as dropped', async () => {
     const rejections: unknown[] = [];
     const onRejection = (e: unknown) => void rejections.push(e);
+
     process.on('unhandledRejection', onRejection);
+
     try {
       const logger = Logger.create({
         format: 'json',
@@ -88,6 +95,7 @@ describe('a log call never throws', () => {
           flush: () => Promise.resolve(),
         },
       });
+
       logger.info('hello');
       await logger.flush();
       await Bun.sleep(20);
@@ -102,6 +110,7 @@ describe('a log call never throws', () => {
     const { logger, json } = lines();
     const error = new Error(`query failed: ${'user:pw@host a=b key: v '.repeat(800_000)}`);
     const started = performance.now();
+
     logger.error('db', error);
     expect(performance.now() - started).toBeLessThan(500);
     expect((json()[0].err.message as string).length).toBeLessThan(15_000);
@@ -111,6 +120,7 @@ describe('a log call never throws', () => {
 describe('credentials in field values', () => {
   test('URL userinfo, secret query values and secret pairs are stripped; hosts are kept', () => {
     const { logger, json } = lines();
+
     logger.info('in', {
       url: 'postgres://admin:hunter2secret@db.internal:5432/app',
       dsn: new URL('redis://default:s3cretpw@cache:6379'),
@@ -118,6 +128,7 @@ describe('credentials in field values', () => {
       note: 'login failed: password=hunter2',
     });
     const [l] = json();
+
     expect(l.url).toBe('postgres://[redacted]@db.internal:5432/app');
     expect(l.dsn).toBe('redis://[redacted]@cache:6379');
     expect(l.req.url).toBe('/cb?token=[redacted]&api_key=[redacted]&page=2');
@@ -133,6 +144,7 @@ class C {
   @Get('/x')
   x() {
     this.log.info('in-route');
+
     return 'ok';
   }
   @Get('/shared')
@@ -145,9 +157,11 @@ async function start(options = {}, setup?: (app: Application) => void): Promise<
   @Module({ imports: [LoggerModule.forRoot(testLoggerOptions(options))], controllers: [C] })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
   setup?.(app);
   await app.init();
+
   return app;
 }
 
@@ -156,6 +170,7 @@ describe('request ids', () => {
     const app = await start({ requestId: { echo: true } });
     const a = (await app.handle('/c/shared')).headers.get('x-request-id');
     const b = (await app.handle('/c/shared')).headers.get('x-request-id');
+
     expect(a).not.toBeNull();
     expect(a).not.toBe(b);
     expect(C.shared.headers.get('x-request-id')).toBeNull();
@@ -169,6 +184,7 @@ describe('request ids', () => {
     const logs = captureLogs(app.get(Logger));
     const mount = await app.handle('/ext/a');
     const missing = await app.handle('/nope');
+
     expect(mount.headers.get('x-request-id')).toBe(
       logs.find('GET /ext/a')!.fields.requestId as string,
     );
@@ -184,6 +200,7 @@ describe('request ids', () => {
       @MessagePattern('sum')
       sum(values: number[]) {
         this.log.info('summing');
+
         return values.reduce((x, y) => x + y, 0);
       }
     }
@@ -196,8 +213,10 @@ describe('request ids', () => {
       transport: Transport.TCP,
       options: { host: '127.0.0.1', port: 0 },
     });
+
     apps.push(inner, ms);
     let port = 0;
+
     @Controller('/boot')
     class Boot {
       private readonly log = inject(Logger);
@@ -206,26 +225,33 @@ describe('request ids', () => {
         this.log.info('booting');
         port = (await inner.listen({ port: 0, hostname: '127.0.0.1' })).port ?? 0;
         await ms.listen();
+
         return 'ok';
       }
     }
     @Module({ imports: [LoggerModule.forRoot(testLoggerOptions())], controllers: [Boot] })
     class Outer {}
     const outer = await Bunavel.create(Outer);
+
     apps.push(outer);
     const outerLogs = captureLogs(outer.get(Logger));
     const innerLogs = captureLogs(inner.get(Logger));
     const msLogs = captureLogs(ms.get(Logger));
+
     await outer.handle('/boot');
     const bootId = outerLogs.find('booting')!.fields.requestId;
+
     for (let i = 0; i < 2; i++) await fetch(`http://127.0.0.1:${port}/c/x`);
+
     const client = createClient({
       transport: Transport.TCP,
       options: { host: '127.0.0.1', port: ms.port! },
     });
+
     apps.push(client);
     expect(await client.send('sum', [1, 2])).toBe(3);
     const ids = innerLogs.filter('in-route').map((r) => r.fields.requestId);
+
     expect(ids).toHaveLength(2);
     expect(new Set([...ids, bootId]).size).toBe(3);
     expect(msLogs.find('summing')!.fields.requestId).not.toBe(bootId);
@@ -235,6 +261,7 @@ describe('request ids', () => {
 describe('nothing lost', () => {
   test('shutdown hooks of providers built before the logger still write their lines', async () => {
     const path = join(dir, 'shutdown.log');
+
     class Early {
       private readonly log = inject(Logger);
       onApplicationShutdown() {
@@ -248,6 +275,7 @@ describe('nothing lost', () => {
     })
     class M {}
     const app = await Bunavel.create(M);
+
     await app.init();
     await app.close();
     expect(readFileSync(path, 'utf8')).toContain('early-provider-shutdown-line');
@@ -255,6 +283,7 @@ describe('nothing lost', () => {
 
   test('process.exit() with a full stdout pipe keeps every line, the fatal one included', async () => {
     const file = join(import.meta.dir, `.exit-full-${Bun.randomUUIDv7()}.ts`);
+
     writeFileSync(
       file,
       `import { Logger } from 'bunavel/logger';
@@ -267,12 +296,16 @@ describe('nothing lost', () => {
        logger.fatal('FATAL-LAST');
        process.exit(1);`,
     );
+
     try {
       const proc = Bun.spawn(['bun', file], { stdout: 'pipe', stderr: 'ignore' });
+
       await Bun.sleep(1500); // nobody reads: the pipe fills
       const out = await new Response(proc.stdout).text();
+
       await proc.exited;
       const seen = new Set(out.match(/"i":\d+/g));
+
       expect(seen.size).toBe(20000);
       expect(out).toContain('FATAL-LAST');
     } finally {
@@ -284,10 +317,12 @@ describe('nothing lost', () => {
 describe('static files served from JavaScript', () => {
   test('get an access line like routes', async () => {
     const assets = join(dir, 'assets');
+
     rmSync(assets, { recursive: true, force: true });
     await Bun.write(join(assets, 'a.txt'), 'hi');
     const app = await start({}, (a) => a.useStaticAssets(assets, { prefix: '/assets' }));
     const logs = captureLogs(app.get(Logger));
+
     expect((await app.handle('/assets/a.txt')).status).toBe(200);
     expect(logs.find('GET /assets/a.txt 200')?.fields).toMatchObject({ route: '/assets/*' });
   });

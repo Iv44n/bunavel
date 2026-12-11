@@ -30,6 +30,7 @@ export class MemorySessionStore implements SessionStore {
 
   constructor(options: MemorySessionStoreOptions = {}) {
     this.max = options.max ?? 10_000;
+
     if (!Number.isInteger(this.max) || this.max < 1)
       throw new TypeError('memoryStore: max must be an integer >= 1');
   }
@@ -40,19 +41,25 @@ export class MemorySessionStore implements SessionStore {
 
   async get(id: string): Promise<SessionRecord | undefined> {
     const e = this.live(hashId(id));
+
     if (e === undefined) return undefined;
+
     return { ...(JSON.parse(e.json) as Omit<SessionRecord, 'lastSeen'>), lastSeen: e.lastSeen };
   }
 
   async create(id: string, record: SessionRecord, ttl: number): Promise<void> {
     const key = hashId(id);
+
     this.entries.delete(key);
     this.entries.set(key, entryOf(record, ttl));
+
     // The oldest first; one read since it was last passed goes to the back once instead
     // (approximately least recently used, without moving entries on reads).
     while (this.entries.size > this.max) {
       const [k, e] = this.entries.entries().next().value as [string, Entry];
+
       this.entries.delete(k);
+
       // The session just created is spared while anything else can go.
       if ((e.used || k === key) && this.entries.size > 0) {
         e.used = false;
@@ -68,16 +75,22 @@ export class MemorySessionStore implements SessionStore {
 
   async update(id: string, record: SessionRecord, ttl: number): Promise<boolean> {
     const key = hashId(id);
+
     if (this.live(key) === undefined) return false;
+
     this.entries.set(key, entryOf(record, ttl));
+
     return true;
   }
 
   async touch(id: string, lastSeen: number, ttl: number): Promise<boolean> {
     const e = this.live(hashId(id));
+
     if (e === undefined) return false;
+
     e.lastSeen = lastSeen;
     e.expiresAt = Date.now() + ttl;
+
     return true;
   }
 
@@ -88,18 +101,24 @@ export class MemorySessionStore implements SessionStore {
   /** The live entry, marked as used (not moved: that slows a large Map down). */
   private live(key: string): Entry | undefined {
     const e = this.entries.get(key);
+
     if (e === undefined) return undefined;
+
     if (e.expiresAt <= Date.now()) {
       this.entries.delete(key);
+
       return undefined;
     }
+
     e.used = true;
+
     return e;
   }
 }
 
 function entryOf(record: SessionRecord, ttl: number): Entry {
   const { lastSeen, ...rest } = record;
+
   return { json: JSON.stringify(rest), lastSeen, expiresAt: Date.now() + ttl, used: false };
 }
 

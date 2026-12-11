@@ -65,9 +65,11 @@ describe('MQTT codec: broker packets decode as mqtt-packet encodes them', () => 
         packets.map((p) => mqttPacket.generate(p, { protocolVersion: v })),
         v === 5,
       );
+
       expect(got.length).toBe(packets.length);
       got.forEach((g, i) => expect(g).toMatchObject(expected(packets[i]!, v)));
       const connack = got[0] as { properties?: Record<string, unknown> };
+
       if (v === 5)
         expect(connack.properties).toEqual(packets[0]!.properties as Record<string, unknown>);
     });
@@ -81,6 +83,7 @@ describe('MQTT codec: client packets parse with mqtt-packet', () => {
       const props = v5
         ? { userProperties: { a: ['1', '2'] }, sessionExpiryInterval: 30 }
         : undefined;
+
       writeConnect(out, {
         protocolVersion: v,
         clientId: 'cid',
@@ -108,6 +111,7 @@ describe('MQTT codec: client packets parse with mqtt-packet', () => {
           ? { contentType: 'c', correlationData: Buffer.from('z'), userProperties: { k: 'v' } }
           : undefined,
       };
+
       writePublish(out, pub, v5, publishSize(pub, v5));
       writeSubscribe(
         out,
@@ -126,6 +130,7 @@ describe('MQTT codec: client packets parse with mqtt-packet', () => {
       writeDisconnect(out, v5);
       const parsed: Array<Record<string, unknown>> = [];
       const parser = mqttPacket.parser({ protocolVersion: v });
+
       parser.on('packet', (p) => parsed.push(p));
       parser.on('error', (e) => {
         throw e;
@@ -150,7 +155,9 @@ describe('MQTT codec: client packets parse with mqtt-packet', () => {
       });
       expect(String(parsed[0]!.password)).toBe('p');
       expect(parsed[0]!.will).toMatchObject({ topic: 'w', qos: 1, retain: true });
+
       if (v5) expect(parsed[0]!.properties).toEqual(props!);
+
       expect(parsed[1]).toMatchObject({
         topic: 't/ü',
         qos: 2,
@@ -159,11 +166,13 @@ describe('MQTT codec: client packets parse with mqtt-packet', () => {
         messageId: 9,
       });
       expect(String(parsed[1]!.payload)).toBe(pub.payload);
+
       if (v5)
         expect(parsed[1]!.properties).toMatchObject({
           contentType: 'c',
           userProperties: { k: 'v' },
         });
+
       expect(parsed[2]).toMatchObject({ messageId: 10 });
       expect(
         (parsed[2]!.subscriptions as Array<{ topic: string; qos: number }>).map((s) => [
@@ -174,12 +183,14 @@ describe('MQTT codec: client packets parse with mqtt-packet', () => {
         ['a/#', 1],
         ['b', 0],
       ]);
+
       if (v5)
         expect((parsed[2]!.subscriptions as Array<Record<string, unknown>>)[0]).toMatchObject({
           nl: true,
           rap: true,
           rh: 2,
         });
+
       expect(parsed[3]).toMatchObject({ messageId: 11, unsubscriptions: ['a/#', 'b'] });
     });
 });
@@ -194,19 +205,23 @@ describe('MQTT decoder fuzzing', () => {
     test(`split at every byte (MQTT ${v})`, () => {
       for (let k = 0; k <= stream.length; k++)
         expect(readAll([stream.subarray(0, k), stream.subarray(k)], v5)).toEqual(whole);
+
       // And one byte at a time.
       const bytes = [...stream].map((b) => Buffer.from([b]));
+
       expect(readAll(bytes, v5)).toEqual(whole);
     });
 
     test(`random concatenations and chunk sizes (MQTT ${v})`, () => {
       const rand = random(v);
+
       for (let round = 0; round < 1500; round++) {
         const picks = Array.from({ length: 1 + Math.floor(rand() * 12) }, () =>
           Math.floor(rand() * packets.length),
         );
         const joined = Buffer.concat(picks.map((i) => packets[i]!));
         const want = picks.map((i) => whole[i]!);
+
         expect(readAll(chop(joined, rand, 1 + Math.floor(rand() * 64)), v5)).toEqual(want);
       }
     });
@@ -215,18 +230,23 @@ describe('MQTT decoder fuzzing', () => {
       const rand = random(100 + v);
       const max = 4096;
       let errors = 0;
+
       for (let round = 0; round < 20_000; round++) {
         let input: Buffer;
+
         if (round % 2 === 0) {
           input = Buffer.from(
             Array.from({ length: Math.floor(rand() * 64) }, () => Math.floor(rand() * 256)),
           );
         } else {
           input = Buffer.from(packets[Math.floor(rand() * packets.length)]!);
+
           for (let m = 0; m < 1 + Math.floor(rand() * 4); m++)
             input[Math.floor(rand() * input.length)] = Math.floor(rand() * 256);
         }
+
         const reader = new PacketReader(max);
+
         try {
           for (const chunk of chop(input, rand, 16)) {
             reader.push(chunk, (first, buf, start, end) =>
@@ -236,9 +256,11 @@ describe('MQTT decoder fuzzing', () => {
           }
         } catch (error) {
           if (!(error instanceof MqttProtocolError)) throw error;
+
           errors++;
         }
       }
+
       expect(errors).toBeGreaterThan(1000);
     });
   }
@@ -247,14 +269,17 @@ describe('MQTT decoder fuzzing', () => {
     const reader = new PacketReader(1024);
     // PUBLISH, Remaining Length 200 MB.
     const header = Buffer.from([0x30, 0x80, 0x80, 0x80, 0x64]);
+
     expect(() => reader.push(header, () => {})).toThrow(/over the maximum of 1024/);
     expect(reader.buffered).toBe(0);
     // A packet exactly at the maximum is read.
     const ok = new PacketReader(1024);
     const body = Buffer.alloc(1021);
+
     body.writeUInt16BE(1, 0);
     body[2] = 0x61;
     const frames: number[] = [];
+
     ok.push(Buffer.concat([Buffer.from([0x30, 0xfd, 0x07]), body]), (_f, _b, s, e) =>
       frames.push(e - s),
     );
@@ -273,8 +298,10 @@ describe('MQTT decoder fuzzing', () => {
       [0x32, 0x05, 0x00, 0x01, 0x61, 0x00, 0x00],
       [0x90, 0x02, 0x00, 0x01],
     ];
+
     for (const bytes of cases) {
       const reader = new PacketReader(1 << 20);
+
       expect(() =>
         reader.push(Buffer.from(bytes), (first, buf, start, end) =>
           decodePacket(first, buf, start, end, false),
@@ -289,6 +316,7 @@ describe('MQTT decoder fuzzing', () => {
       [0x20, 0x09, 0x00, 0x00, 0x06, 0x21, 0x00, 0x01, 0x21, 0x00, 0x01],
       [0x20, 0x05, 0x00, 0x00, 0x02, 0x7f, 0x00],
     ];
+
     for (const bytes of cases)
       expect(() =>
         new PacketReader(1 << 20).push(Buffer.from(bytes), (first, buf, start, end) =>

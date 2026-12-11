@@ -10,11 +10,7 @@ export type WebhookDeliveryStatus = 'pending' | 'succeeded' | 'failed';
  * destination resolved to an address the SSRF policy blocks.
  */
 export type WebhookFailureReason =
-  | 'exhausted'
-  | 'rejected'
-  | 'endpoint-disabled'
-  | 'endpoint-deleted'
-  | 'destination-blocked';
+  'exhausted' | 'rejected' | 'endpoint-disabled' | 'endpoint-deleted' | 'destination-blocked';
 
 /** Why an endpoint was disabled: failing for `disableEndpointAfter`, a 410 Gone, or by hand. */
 export type EndpointDisabledReason = 'failing' | 'gone' | 'manual';

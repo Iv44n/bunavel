@@ -59,7 +59,9 @@ class ZodPipe implements PipeTransform {
   constructor(private readonly schema: z.ZodType) {}
   transform(value: unknown) {
     const r = this.schema.safeParse(value);
+
     if (!r.success) throw new BadRequestException(r.error.issues);
+
     return r.data;
   }
 }
@@ -123,8 +125,11 @@ class AuthGuard implements CanActivate {
   canActivate(context: ExecutionContext) {
     const req = context.switchToHttp().getRequest<AuthedRequest>();
     const user = userFromAuthorization(req.headers.authorization);
+
     if (!user) throw new UnauthorizedException();
+
     req.user = user;
+
     return true;
   }
 }
@@ -143,9 +148,13 @@ class PoliciesGuard implements CanActivate {
       CHECK_POLICY,
       context.getHandler(),
     );
+
     if (!handler) return true;
+
     const req = context.switchToHttp().getRequest<AuthedRequest>();
+
     if (!handler.check(req.user!, ...handler.resolve(req))) throw new ForbiddenException();
+
     return true;
   }
 }
@@ -154,6 +163,7 @@ class PoliciesGuard implements CanActivate {
 class VersionInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler) {
     setHeader(context.switchToHttp().getResponse(), 'x-api-version', '1');
+
     return next.handle();
   }
 }
@@ -183,6 +193,7 @@ class SecureController {
   ) {
     // Literal header: the cookie APIs differ per adapter (res.cookie on Express, @fastify/cookie on Fastify).
     setHeader(res, 'set-cookie', 'last_order=1; Path=/; HttpOnly; SameSite=Lax');
+
     return { id: 1, dryRun: query.dryRun === 'true', ...body };
   }
 }
@@ -192,6 +203,7 @@ class DomainErrorFilter implements ExceptionFilter {
   constructor(private readonly adapterHost: HttpAdapterHost) {}
   catch(error: DomainError, host: ArgumentsHost) {
     const { httpAdapter } = this.adapterHost;
+
     httpAdapter.reply(
       host.switchToHttp().getResponse(),
       { statusCode: 422, code: error.code, message: error.message },
@@ -289,18 +301,23 @@ const app =
       : await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter(), {
           logger: false,
         });
+
 app.useGlobalFilters(new DomainErrorFilter(app.get(HttpAdapterHost)));
+
 if (GROUP === 'middleware')
   app.use((_req: RawRequest, res: RawResponse, next: () => void) => {
     setHeader(res, 'x-global', '1');
     next();
   });
+
 if (GROUP === 'limit')
   app.use((req: RawRequest, res: RawResponse, next: () => void) => {
     const incoming = req.headers['x-request-id'];
+
     setHeader(res, 'x-request-id', requestIdFor(typeof incoming === 'string' ? incoming : null));
     next();
   });
+
 if (GROUP === 'static') {
   // Each adapter's documented way: serve-static (Express, Node adapter) or @fastify/static.
   if (adapter === 'fastify')
@@ -309,4 +326,5 @@ if (GROUP === 'static') {
     (app as NestNodeApplication).useStaticAssets(STATIC_DIR, { prefix: '/static' });
   else (app as NestExpressApplication).useStaticAssets(STATIC_DIR, { prefix: '/static' });
 }
+
 await app.listen(PORT, '127.0.0.1');

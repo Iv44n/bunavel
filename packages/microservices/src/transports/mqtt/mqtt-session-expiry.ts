@@ -10,12 +10,14 @@ export const PERSISTENT_SESSION_EXPIRY = 0xffffffff;
 /** Connect options with PERSISTENT_SESSION_EXPIRY added where MQTT 5 needs it. */
 export function withSessionExpiry<T extends Record<string, unknown>>(options: T): T {
   const properties = options.properties as Record<string, unknown> | undefined;
+
   if (
     options.protocolVersion !== 5 ||
     options.clean !== false ||
     properties?.sessionExpiryInterval !== undefined
   )
     return options;
+
   return {
     ...options,
     properties: { ...properties, sessionExpiryInterval: PERSISTENT_SESSION_EXPIRY },

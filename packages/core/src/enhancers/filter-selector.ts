@@ -17,21 +17,27 @@ export function createFilterSelector<F extends SelectableFilter>(
   type Entry = FilterEntry<F>;
   // Filled with push(), so the compiler knows each entry's shape.
   const entries: Entry[] = [];
+
   for (const f of filters) entries.push({ filter: f, types: getCatchTypes(f.constructor) });
+
   // Filter selection is cached per error constructor, so instanceof runs once per error type.
   const cache = new Map<Function, Entry | null>();
 
   const select = (error: unknown): Entry | null => {
     if (entries.length === 0) return null;
+
     const ctor = typeof error === 'object' && error !== null ? error.constructor : Object;
     let hit = cache.get(ctor);
+
     if (hit === undefined) {
       hit =
         entries.find((e) => e.types.length === 0 || e.types.some((t) => error instanceof t)) ??
         null;
       cache.set(ctor, hit);
     }
+
     return hit;
   };
+
   return select;
 }

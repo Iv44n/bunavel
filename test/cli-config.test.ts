@@ -10,15 +10,19 @@ import { REPO, runCli, tempDir } from './fixtures/cli-harness';
 
 const { dir: base, cleanup } = tempDir('bunavel-cli-config-');
 const OWN = join(REPO, 'packages', 'cli', 'src', 'config', 'index.ts');
+
 afterAll(cleanup);
 
 let n = 0;
+
 function project(files: Record<string, string>): string {
   const dir = join(base, `p${n++}`);
+
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(dir, path, '..'), { recursive: true });
     writeFileSync(join(dir, path), content);
   }
+
   return dir;
 }
 
@@ -31,6 +35,7 @@ describe('loadConfig', () => {
       'app/nested/x.ts': '',
     });
     const loaded = await loadConfig(join(dir, 'app', 'nested'));
+
     expect(loaded.root).toBe(dir);
     expect(loaded.config).toEqual({ sourceRoot: 'app', entryFile: 'server' });
     // No node_modules here: the import was served from the CLI's own copy, and no temp file is left.
@@ -54,23 +59,27 @@ describe('loadConfig', () => {
       }),
     });
     const loaded = await loadConfig(dir);
+
     expect(loaded.config.projects!.api!.type).toBe('app');
   });
 
   test('no config: the nearest package.json folder with defaults', async () => {
     const dir = project({ 'package.json': '{}', 'src/main.ts': '' });
     const loaded = await loadConfig(join(dir, 'src'));
+
     expect(loaded).toEqual({ root: dir, config: {} });
     expect(requireEntry(resolveProject(loaded), loaded)).toBe(join(dir, 'src', 'main.ts'));
   });
 
   test('CommonJS configs load; require("bunavel/cli") before install is a clear error', async () => {
     const plain = project({ 'bunavel.config.js': "module.exports = { sourceRoot: 'cjs' };\n" });
+
     expect((await loadConfig(plain)).config).toEqual({ sourceRoot: 'cjs' });
     const req = project({
       'bunavel.config.js':
         "const { defineConfig } = require('bunavel/cli');\nmodule.exports = defineConfig({});\n",
     });
+
     await expect(loadConfig(req)).rejects.toThrow(
       "uses require('bunavel/cli'), which needs bunavel installed",
     );
@@ -88,6 +97,7 @@ describe('loadConfig', () => {
       'bunavel.config.ts':
         "import { defineConfig } from 'bunavel/cli';\nconst marker = 'bunavel/cli';\nexport default defineConfig({ sourceRoot: marker.replace('/', '-') });\n",
     });
+
     expect((await loadConfig(dir)).config).toEqual({ sourceRoot: 'bunavel-cli' });
   });
 
@@ -97,6 +107,7 @@ describe('loadConfig', () => {
       'bunavel.config.ts':
         "import { defineConfig } from 'bunavel/cli';\nimport { root } from './shared';\nexport default Promise.resolve(defineConfig({ sourceRoot: root }));\n",
     });
+
     expect((await loadConfig(dir)).config).toEqual({ sourceRoot: 'server' });
   });
 
@@ -108,6 +119,7 @@ describe('loadConfig', () => {
       'tools/inner/src/main.ts': '',
     });
     const inner = join(parent, 'tools', 'inner');
+
     expect(await loadConfig(join(inner, 'src'))).toEqual({ root: inner, config: {} });
     // A plain subfolder (no package.json) still uses the parent's config.
     expect((await loadConfig(join(parent, 'tools'))).root).toBe(parent);
@@ -125,6 +137,7 @@ describe('loadConfig', () => {
       'libs/other/package.json': '{}',
     });
     const r = await runCli(['info'], join(root, 'libs', 'shared'));
+
     expect(r.out).toContain(join(root, 'bunavel.json'));
     expect((await loadConfig(join(root, 'libs', 'shared', 'src'))).root).toBe(root);
     // Not one of its projects: a package of its own.
@@ -139,12 +152,14 @@ describe('loadConfig', () => {
       'src/deep/x.ts': '',
     });
     const r = await runCli(['g', 'service', 'cats', '--dry-run'], join(dir, 'src', 'deep'));
+
     expect(r.out).toContain('Using config ../../bunavel.config.ts');
     expect(r.err).toContain('Both bunavel.config.ts and bunavel.json exist');
   });
 
   test('reloads a config that changed in the same process', async () => {
     const dir = project({ 'bunavel.config.ts': "export default { sourceRoot: 'a' };\n" });
+
     expect((await loadConfig(dir)).config.sourceRoot).toBe('a');
     await Bun.sleep(5);
     writeFileSync(join(dir, 'bunavel.config.ts'), "export default { sourceRoot: 'b' };\n");
@@ -153,10 +168,13 @@ describe('loadConfig', () => {
 
   test('clear errors for broken files', async () => {
     const json = project({ 'bunavel.json': '{ nope' });
+
     await expect(loadConfig(json)).rejects.toThrow('bunavel.json is not valid JSON');
     const noDefault = project({ 'bunavel.config.ts': 'export const x = 1;\n' });
+
     await expect(loadConfig(noDefault)).rejects.toThrow('no default export');
     const throws = project({ 'bunavel.config.ts': "throw new Error('boom');\n" });
+
     await expect(loadConfig(throws)).rejects.toThrow("Couldn't load bunavel.config.ts: boom");
   });
 });
@@ -168,6 +186,7 @@ describe('validateConfig', () => {
     } catch (error) {
       return (error as Error).message;
     }
+
     throw new Error('expected an error');
   };
 
@@ -178,6 +197,7 @@ describe('validateConfig', () => {
       build: { minify: 'yes', target: 'node', sourcemap: 'full' },
       projects: { api: { type: 'service', root: '../api' } },
     });
+
     expect(message).toContain('Invalid bunavel.config.ts:');
     expect(message).toContain('sourceRot is not a known option (did you mean "sourceRoot"?)');
     expect(message).toContain('entryFile must be a non-empty string (got 3)');
@@ -194,6 +214,7 @@ describe('validateConfig', () => {
   test('cross-field checks', () => {
     expect(invalid({ monorepo: true })).toContain('monorepo is true but there is no projects map');
     const projects = { lib: { type: 'library', root: 'libs/lib', sourceRoot: 'libs/lib/src' } };
+
     expect(invalid({ defaultProject: 'api', projects })).toContain(
       'defaultProject "api" is not in projects (lib)',
     );
@@ -229,6 +250,7 @@ describe('validateConfig', () => {
         shared: { type: 'library', root: 'libs/shared', sourceRoot: 'libs/shared/src' },
       },
     };
+
     expect(validateConfig(structuredClone(config), 'x')).toEqual(config as never);
   });
 });
@@ -251,9 +273,11 @@ describe('resolveProject', () => {
       },
     },
   };
+
   test('default, named, merged build options', () => {
     expect(resolveProject(loaded).name).toBe('api');
     const admin = resolveProject(loaded, 'admin');
+
     expect(admin.sourceRoot).toBe('/w/apps/admin/src');
     expect(admin.build).toEqual({ minify: true, outdir: 'out' });
   });
@@ -286,6 +310,7 @@ describe('renderConfig', () => {
       { root: dir, file: join(dir, 'bunavel.config.ts'), config: {} },
       next,
     );
+
     expect(content).toBe(
       `// my config\nimport { defineConfig } from 'bunavel/cli';\n\nexport default defineConfig(${toTsLiteral(next)});\n`,
     );
@@ -297,6 +322,7 @@ describe('renderConfig', () => {
       'bunavel.config.ts':
         "export default defineConfig({ sourceRoot: process.env.SRC ?? 'src' });\n",
     });
+
     await expect(
       renderConfig({ root: dir, file: join(dir, 'bunavel.config.ts'), config: {} }, next),
     ).rejects.toThrow(/computed, not plain data[\s\S]*defaultProject: 'api'/);
@@ -304,11 +330,13 @@ describe('renderConfig', () => {
 
   test('JSON is re-serialized; no file means a new bunavel.config.ts', async () => {
     const dir = project({ 'bunavel.json': '{}' });
+
     expect(
       (await renderConfig({ root: dir, file: join(dir, 'bunavel.json'), config: {} }, next))
         .content,
     ).toBe(JSON.stringify(next, null, 2) + '\n');
     const fresh = await renderConfig({ root: dir, config: {} }, next);
+
     expect(fresh.file).toBe(join(dir, 'bunavel.config.ts'));
     expect(fresh.content).toStartWith("import { defineConfig } from 'bunavel/cli';");
   });

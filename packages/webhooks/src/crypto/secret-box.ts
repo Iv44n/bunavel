@@ -12,10 +12,12 @@ interface BoxKey {
 export function parseEncryptionKey(text: string, index: number): Uint8Array<ArrayBuffer> {
   const t = typeof text === 'string' ? text.trim() : '';
   const bytes = (/^[0-9a-fA-F]{64}$/.test(t) ? fromHex(t) : undefined) ?? fromBase64(t);
+
   if (!bytes || bytes.length !== 32)
     throw new WebhooksConfigError(
       `WebhooksModule: encryption.keys[${index}] must be 32 bytes, as base64 or 64 hex characters (openssl rand -base64 32)`,
     );
+
   return bytes;
 }
 
@@ -47,6 +49,7 @@ export class SecretBox {
           'encrypt',
           'decrypt',
         ]);
+
         return { id: sha256Hex(bytes).slice(0, 12), key };
       }),
     ));
@@ -55,13 +58,17 @@ export class SecretBox {
   /** True when `stored` is sealed with a key other than the first (or not sealed while keys exist). */
   async stale(stored: string): Promise<boolean> {
     if (!this.enabled) return false;
+
     if (!stored.startsWith(SEALED)) return true;
+
     const [first] = await this.load();
+
     return stored.slice(SEALED.length).split(':')[0] !== first!.id;
   }
 
   async seal(plain: string, aad: string): Promise<string> {
     if (!this.enabled) return plain;
+
     const [first] = await this.load();
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt(
@@ -69,27 +76,34 @@ export class SecretBox {
       first!.key,
       utf8(plain),
     );
+
     return `${SEALED}${first!.id}:${toBase64(iv)}:${toBase64(new Uint8Array(ct))}`;
   }
 
   async open(stored: string, aad: string): Promise<string> {
     if (!stored.startsWith(SEALED)) return stored;
+
     const [id, ivText, ctText] = stored.slice(SEALED.length).split(':');
     const keys = await this.load();
     const match = keys.find((k) => k.id === id);
+
     if (!match)
       throw new WebhooksError(
         `an endpoint secret is sealed with key ${String(id)}, which isn't in encryption.keys`,
       );
+
     const iv = fromBase64(ivText ?? '');
     const ct = fromBase64(ctText ?? '');
+
     if (!iv || !ct) throw new WebhooksError('a sealed endpoint secret is malformed');
+
     try {
       const plain = await crypto.subtle.decrypt(
         { name: 'AES-GCM', iv, additionalData: utf8(aad) },
         match.key,
         ct,
       );
+
       return fromUtf8(new Uint8Array(plain));
     } catch (error) {
       throw new WebhooksError(

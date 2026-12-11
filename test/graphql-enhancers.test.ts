@@ -41,6 +41,7 @@ import { z } from 'zod';
 import { gql } from './fixtures/graphql';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
@@ -52,9 +53,13 @@ const ROLE = Symbol('role');
 class BearerGuard implements CanActivate<Context> {
   canActivate(ctx: Context) {
     const token = ctx.headers.get('authorization');
+
     if (token === 'Bearer bad') throw new UnauthorizedException('Bad token');
+
     if (token) ctx.user = { id: token.slice(7) } as never;
+
     ctx.state.set('seen', true);
+
     return true;
   }
 }
@@ -63,6 +68,7 @@ class RolesGuard implements CanActivate<GqlExecutionContext> {
   canActivate(ctx: GqlExecutionContext) {
     calls.push(`roles:${ctx.route.path}:${ctx.route.method}`);
     const role = ctx.route.metadata.get(ROLE);
+
     return role === undefined || (ctx.user as { id?: string } | undefined)?.id === role;
   }
 }
@@ -71,7 +77,9 @@ const tag = (name: string): Interceptor<GqlExecutionContext> => ({
   async intercept(_ctx, next) {
     calls.push(`${name}:in`);
     const out = await next();
+
     calls.push(`${name}:out`);
+
     return typeof out === 'string' ? `${out}+${name}` : out;
   },
 });
@@ -119,6 +127,7 @@ class ItemResolver {
   @UseInterceptors(tag('method'))
   hello(ctx: GqlExecutionContext): string {
     calls.push('handler');
+
     return `hello ${(ctx.user as { id: string } | undefined)?.id ?? 'anon'} ${String(ctx.state.get('seen'))}`;
   }
 
@@ -172,6 +181,7 @@ class ItemResolver {
   @Args('b', () => Int)
   sum(all: { a: number; b: number }, a: number, b: number): number {
     expect(all).toEqual({ a, b });
+
     return a + b;
   }
 
@@ -179,6 +189,7 @@ class ItemResolver {
   @Parent()
   label(item: Item): string {
     calls.push('label');
+
     return `${item.name}:${item.stock}`;
   }
 }
@@ -187,7 +198,9 @@ async function create(options: GraphQLModuleOptions = {}, providers: Function[] 
   @Module({ imports: [GraphQLModule.forRoot(options)], providers: providers as never[] })
   class M {}
   const app = await Bunavel.create(M);
+
   apps.push(app);
+
   return app;
 }
 
@@ -195,8 +208,10 @@ describe('guards', () => {
   test('a global HTTP guard runs on queries and mutations; route metadata reaches class guards', async () => {
     calls.length = 0;
     const app = await create();
+
     app.useGlobalGuards(BearerGuard);
     const { body } = await gql(app, '{ hello }', undefined, { authorization: 'Bearer ada' });
+
     expect(body.data.hello).toBe('hello ada true+method+class');
     expect(calls).toEqual([
       'roles:Query.hello:QUERY',
@@ -210,10 +225,12 @@ describe('guards', () => {
 
   test('a refusing guard answers FORBIDDEN for that field only', async () => {
     const app = await create();
+
     app.useGlobalGuards(BearerGuard);
     const denied = await gql(app, '{ adminOnly hello }', undefined, {
       authorization: 'Bearer bob',
     });
+
     expect(denied.body.data).toEqual({ adminOnly: null, hello: 'hello bob true+method+class' });
     expect(denied.body.errors).toEqual([
       {
@@ -224,13 +241,16 @@ describe('guards', () => {
       },
     ]);
     const allowed = await gql(app, '{ adminOnly }', undefined, { authorization: 'Bearer admin' });
+
     expect(allowed.body.data).toEqual({ adminOnly: 'secret+class' });
   });
 
   test('a guard throwing UnauthorizedException answers UNAUTHENTICATED', async () => {
     const app = await create();
+
     app.useGlobalGuards(BearerGuard);
     const { body } = await gql(app, '{ hello }', undefined, { authorization: 'Bearer bad' });
+
     expect(body.errors![0]).toMatchObject({
       message: 'Bad token',
       extensions: { code: 'UNAUTHENTICATED', status: 401 },
@@ -240,6 +260,7 @@ describe('guards', () => {
   test('global enhancers skip @ResolveField unless fieldResolverEnhancers is on', async () => {
     const counting = mock(() => true);
     const off = await create();
+
     off.useGlobalGuards({ canActivate: counting });
     calls.length = 0;
     await gql(off, '{ items { label } }');
@@ -257,6 +278,7 @@ describe('guards', () => {
 
     counting.mockClear();
     const on = await create({ fieldResolverEnhancers: true });
+
     on.useGlobalGuards({ canActivate: counting });
     await gql(on, '{ items { label } }');
     expect(counting).toHaveBeenCalledTimes(2);
@@ -264,6 +286,7 @@ describe('guards', () => {
 
   test('a request-scoped guard is built once per request', async () => {
     let built = 0;
+
     @Injectable({ scope: Scope.REQUEST })
     class PerRequest implements CanActivate {
       readonly req = inject(REQUEST);
@@ -274,6 +297,7 @@ describe('guards', () => {
       }
     }
     const app = await create();
+
     app.useGlobalGuards(PerRequest);
     expect((await gql(app, '{ a: hello b: hello }')).body.errors).toBeUndefined();
     expect(built).toBe(1);
@@ -288,8 +312,10 @@ describe('guards', () => {
       .overrideGuard(RolesGuard)
       .useValue({ canActivate: () => false })
       .compile();
+
     apps.push(app);
     const { body } = await gql(app, '{ adminOnly }');
+
     expect(body.errors![0].extensions.code).toBe('FORBIDDEN');
   });
 });
@@ -298,6 +324,7 @@ describe('filters and errors', () => {
   test('a filter returning a GraphQLError chooses message and extensions', async () => {
     const app = await create();
     const { body } = await gql(app, '{ domain }');
+
     expect(body.errors![0]).toMatchObject({
       message: 'domain: nope',
       extensions: { code: 'DOMAIN', field: 'domain' },
@@ -306,6 +333,7 @@ describe('filters and errors', () => {
 
   test("a filter's value becomes the field's value", async () => {
     const app = await create();
+
     expect((await gql(app, '{ recovered }')).body).toEqual({
       data: { recovered: 'fallback value' },
     });
@@ -313,6 +341,7 @@ describe('filters and errors', () => {
 
   test('a global filter applies to resolvers', async () => {
     const app = await create();
+
     app.useGlobalFilters(FallbackFilter);
     expect((await gql(app, '{ boom }')).body.data).toEqual({ boom: 'fallback value' });
   });
@@ -320,8 +349,10 @@ describe('filters and errors', () => {
   test('unknown errors are masked and reported', async () => {
     const app = await create();
     const reported = mock((_e: unknown, _ctx: Context) => {});
+
     app.onUnhandledError = reported;
     const { body } = await gql(app, '{ boom }');
+
     expect(body.errors![0]).toEqual({
       message: 'Internal server error',
       locations: [{ line: 1, column: 3 }],
@@ -334,13 +365,16 @@ describe('filters and errors', () => {
 
   test('maskErrors: false shows the message', async () => {
     const app = await create({ maskErrors: false });
+
     app.onUnhandledError = () => {};
+
     expect((await gql(app, '{ boom }')).body.errors![0].message).toBe('database password leaked');
   });
 
   test('an error with its own extensions.code is passed through', async () => {
     const app = await create();
     const reported = mock(() => {});
+
     app.onUnhandledError = reported;
     expect((await gql(app, '{ custom }')).body.errors![0]).toMatchObject({
       message: 'Payment needed',
@@ -351,6 +385,7 @@ describe('filters and errors', () => {
 
   test("the app's error mappers apply", async () => {
     const app = await create();
+
     app.mapErrors((e) => (e instanceof OutOfStock ? new ConflictException(e.message) : undefined));
     expect((await gql(app, '{ mapped }')).body.errors![0]).toMatchObject({
       message: 'none left',
@@ -370,6 +405,7 @@ describe('argument validation with a Standard Schema', () => {
       app,
       'mutation { addItem(input: { name: "  pen  ", stock: 3 }) { name stock } }',
     );
+
     expect(body.data.addItem).toEqual({ name: 'pen', stock: 3 });
   });
 
@@ -378,6 +414,7 @@ describe('argument validation with a Standard Schema', () => {
     const { body } = await gql(app, 'mutation ($i: NewItem!) { addItem(input: $i) { name } }', {
       i: { name: ' x ', stock: -1 },
     });
+
     expect(body.data).toBeNull();
     expect(body.errors![0].message).toBe('Validation failed');
     expect(body.errors![0].extensions.code).toBe('BAD_USER_INPUT');
@@ -391,8 +428,10 @@ describe('argument validation with a Standard Schema', () => {
 
   test('a schema on all arguments', async () => {
     const app = await create();
+
     expect((await gql(app, 'mutation { sum(a: 2, b: 3) }')).body.data).toEqual({ sum: 5 });
     const bad = await gql(app, 'mutation { sum(a: 20, b: 3) }');
+
     expect(bad.body.errors![0].extensions.issues[0].path).toBe('a');
   });
 });

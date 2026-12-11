@@ -19,6 +19,7 @@ function lines(options: Parameters<typeof Logger.create>[0] = {}) {
       .split('\n')
       .filter(Boolean)
       .map((l) => JSON.parse(l) as Record<string, unknown>);
+
   return { logger, json };
 }
 
@@ -30,9 +31,11 @@ describe('levels', () => {
     const args = {
       get userId() {
         read++;
+
         return 1;
       },
     };
+
     child.debug('hidden', args);
     expect(read).toBe(0);
     logger.level = 'debug';
@@ -47,6 +50,7 @@ describe('levels', () => {
   test("two cores don't share levels", () => {
     const a = lines({ level: 'info' });
     const b = lines({ level: 'error' });
+
     a.logger.info('a');
     b.logger.info('b');
     expect(a.json()).toHaveLength(1);
@@ -58,8 +62,10 @@ describe('levels', () => {
 describe('redaction', () => {
   test('a remembered message or value is still redacted every time', () => {
     const { logger, json } = lines();
+
     for (let i = 0; i < 3; i++)
       logger.info('login with token=abc123SECRET', { dsn: 'redis://u:pw12345x@h' });
+
     for (const l of json()) {
       expect(l.msg).toBe('login with token=[redacted]');
       expect(l.dsn).toBe('redis://[redacted]@h');
@@ -71,10 +77,12 @@ describe('bindings as prepared JSON', () => {
   test('the same line as the general path; a clashing field falls back and wins', () => {
     const { logger, json } = lines({ base: { app: 'x' } });
     const child = logger.child({ service: 'orders', password: 'p' });
+
     child.info('one', { n: 1, ok: true, s: 'v', nested: { a: [1, { password: 'q' }] } });
     child.info('two', { service: 'override' });
     child.error('three', new Error('boom'));
     const [one, two, three] = json();
+
     expect(one).toMatchObject({
       msg: 'one',
       app: 'x',

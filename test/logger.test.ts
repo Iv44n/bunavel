@@ -19,12 +19,14 @@ function lines(options: Parameters<typeof Logger.create>[0] = {}) {
       .split('\n')
       .filter(Boolean)
       .map((l) => JSON.parse(l));
+
   return { logger, out, json };
 }
 
 describe('levels', () => {
   test('lines below the level are not written; silent writes nothing', () => {
     const { logger, json } = lines({ level: 'warn' });
+
     logger.info('no');
     logger.debug('no');
     logger.warn('yes');
@@ -42,9 +44,11 @@ describe('levels', () => {
     const tricky = {
       get value() {
         read++;
+
         return 1;
       },
     };
+
     logger.debug('x', tricky);
     logger.trace(tricky);
     expect(read).toBe(0);
@@ -52,13 +56,16 @@ describe('levels', () => {
 
   test('LOG_LEVEL is the default level; a bad level fails at setup', () => {
     const before = process.env.LOG_LEVEL;
+
     process.env.LOG_LEVEL = 'error';
+
     try {
       expect(Logger.create({ destination: { write() {} } }).level).toBe('error');
     } finally {
       if (before === undefined) delete process.env.LOG_LEVEL;
       else process.env.LOG_LEVEL = before;
     }
+
     expect(() => Logger.create({ level: 'loud' as never })).toThrow('level must be one of');
   });
 });
@@ -66,8 +73,10 @@ describe('levels', () => {
 describe('json format', () => {
   test('stable keys: time, level, context, msg, fields, err', () => {
     const { logger, json } = lines({ base: { service: 'api' } });
+
     logger.child('Users').error('failed', new Error('boom'), { userId: 7 });
     const [line] = json();
+
     expect(Object.keys(line)).toEqual([
       'time',
       'level',
@@ -86,11 +95,13 @@ describe('json format', () => {
 
   test('console and pino argument styles', () => {
     const { logger, json } = lines();
+
     logger.info({ a: 1 }, 'fields first');
     logger.info('took', 12, 'ms');
     logger.error(new TypeError('alone'));
     logger.warn({ err: new Error('inside'), b: 2 }, 'err key');
     const [a, b, c, d] = json();
+
     expect(a).toMatchObject({ msg: 'fields first', a: 1 });
     expect(b.msg).toBe('took 12 ms');
     expect(c).toMatchObject({ msg: 'alone', err: { type: 'TypeError' } });
@@ -99,6 +110,7 @@ describe('json format', () => {
 
   test('epoch timestamps', () => {
     const { logger, json } = lines({ timestamp: 'epoch' });
+
     logger.info('x');
     expect(typeof json()[0].time).toBe('number');
   });
@@ -107,6 +119,7 @@ describe('json format', () => {
 describe('redaction', () => {
   test('configured paths, wildcards, secret-named keys and credentials in texts', () => {
     const { logger, json } = lines({ redact: ['user.ssn', '*.pin', 'items.*.card'] });
+
     logger.info('login postgres://admin:hunter2@db:5432/app with token=abc123', {
       user: { name: 'ann', ssn: '123', password: 'p' },
       wallet: { pin: '0000' },
@@ -117,6 +130,7 @@ describe('redaction', () => {
     });
     logger.error('failed', new Error('connect to redis://:s3cret@cache failed'));
     const [a, b] = json();
+
     expect(a.msg).toBe('login postgres://[redacted]@db:5432/app with token=[redacted]');
     expect(a.user).toEqual({ name: 'ann', ssn: '[redacted]', password: '[redacted]' });
     expect(a.wallet).toEqual({ pin: '[redacted]' });
@@ -130,9 +144,11 @@ describe('redaction', () => {
 
   test('a custom censor; redaction off', () => {
     const a = lines({ redact: { censor: '***' } });
+
     a.logger.info('x', { password: 'p' });
     expect(a.json()[0].password).toBe('***');
     const b = lines({ redact: false });
+
     b.logger.info('token=abc', { password: 'p' });
     expect(b.json()[0]).toMatchObject({ msg: 'token=abc', password: 'p' });
   });
@@ -147,6 +163,7 @@ describe('pretty format', () => {
       buffer: false,
       destination: { write: (c: string) => void out.push(c) },
     });
+
     logger
       .child('Billing')
       .error('charge failed', new Error('outer', { cause: new Error('inner') }), {
@@ -155,6 +172,7 @@ describe('pretty format', () => {
         meta: { a: 1 },
       });
     const text = out.join('');
+
     expect(text).toMatch(
       /^\d\d:\d\d:\d\d\.\d{3} ERROR \[Billing\] charge failed orderId=9 note="two words" meta=/,
     );
@@ -171,6 +189,7 @@ describe('pretty format', () => {
       buffer: false,
       destination: { write: (c: string) => void out.push(c) },
     });
+
     logger.warn('careful');
     expect(out.join('')).toContain('\x1b[33mWARN');
   });
@@ -181,12 +200,14 @@ describe('child loggers and context', () => {
     const { logger, json } = lines();
     const a = logger.child({ tenant: 't1' });
     const b = a.child({ context: 'Jobs', worker: 2 });
+
     b.info('hi');
     expect(json()[0]).toMatchObject({ context: 'Jobs', tenant: 't1', worker: 2, msg: 'hi' });
   });
 
   test('assign() outside a call changes nothing', () => {
     const { logger } = createTestLogger();
+
     expect(logger.assign({ userId: 1 })).toBe(false);
   });
 });
@@ -204,6 +225,7 @@ describe('interop destinations', () => {
       error: (...a: unknown[]) => void calls.push(['error', ...a]),
     };
     const logger = Logger.create({ destination: pinoLike });
+
     logger.child('Svc').warn('careful', { password: 'x', n: 1 });
     expect(calls).toEqual([['warn', { context: 'Svc', password: '[redacted]', n: 1 }, 'careful']]);
   });
@@ -217,6 +239,7 @@ describe('interop destinations', () => {
       debug: (...a: unknown[]) => void calls.push(['debug', ...a]),
     };
     const logger = Logger.create({ format: 'json', level: 'trace', destination: consoleLike });
+
     logger.trace('t');
     logger.fatal('f');
     expect(calls.map((c) => c[0])).toEqual(['debug', 'error']);
@@ -227,6 +250,7 @@ describe('interop destinations', () => {
 describe('testing capture', () => {
   test('createTestLogger records sanitized records', () => {
     const { logger, logs } = createTestLogger();
+
     logger.child('A').info('hello', { secret: 's' });
     expect(logs.find('hello')).toMatchObject({
       context: 'A',
@@ -243,6 +267,7 @@ describe('testing capture', () => {
 describe('field names', () => {
   test('keys named like Object.prototype members are plain fields', () => {
     const { logger, json } = lines();
+
     logger.info('proto', { constructor: 'c', toString: 't', hasOwnProperty: 'h' });
     expect(json()[0]).toMatchObject({ constructor: 'c', toString: 't', hasOwnProperty: 'h' });
   });

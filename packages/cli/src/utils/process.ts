@@ -20,23 +20,31 @@ export async function runAttached(
     stdio: ['inherit', 'inherit', 'inherit'],
   });
   let forwarded = false;
+
   const onInt = () => {
     if (process.stdin.isTTY || forwarded) return;
+
     forwarded = true;
     child.kill('SIGINT');
   };
+
   const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
   const onTerm = forward('SIGTERM');
   const onHup = forward('SIGHUP');
+
   process.on('SIGINT', onInt);
   process.on('SIGTERM', onTerm);
   process.on('SIGHUP', onHup);
+
   try {
     const code = await child.exited;
+
     if (child.signalCode) {
       const number = constants.signals[child.signalCode as keyof typeof constants.signals];
+
       return 128 + (number ?? 1);
     }
+
     return code;
   } finally {
     process.off('SIGINT', onInt);

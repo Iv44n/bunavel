@@ -8,6 +8,7 @@ const CONTENTION = new Set([1213, 1020]);
 
 const errnoOf = (error: unknown): number => {
   const e = error as { errno?: unknown } | null;
+
   return typeof e?.errno === 'number' ? e.errno : -1;
 };
 
@@ -29,6 +30,7 @@ export async function claimRows(
 ): Promise<Raw[]> {
   const d = sql(t.deliveries);
   const until = now + leaseMs;
+
   if (dialect === 'postgres')
     return sql<Raw[]>`
       with picked as (
@@ -43,6 +45,7 @@ export async function claimRows(
         from picked
        where x.id = picked.id
       returning x.*`;
+
   if (dialect === 'sqlite')
     return sql<Raw[]>`
       update ${d}
@@ -54,6 +57,7 @@ export async function claimRows(
           order by next_attempt_at
           limit ${batch})
       returning *`;
+
   for (let attempt = 1; ; attempt++) {
     try {
       return await claimMysql(sql, t, batch, until, token, now);
@@ -73,6 +77,7 @@ async function claimMysql(
 ): Promise<Raw[]> {
   const c = await sql.reserve();
   let open = false;
+
   try {
     // Applies to the next transaction only. (unsafe: refused as a prepared statement.)
     await c.unsafe('set transaction isolation level read committed');
@@ -87,18 +92,23 @@ async function claimMysql(
        limit ${batch}
        for update skip locked`;
     let rows: Raw[] = [];
+
     if (picked.length > 0) {
       const ids = picked.map((r) => r.id);
+
       await c`
         update ${d} set locked_until = ${until}, locked_by = ${token}, attempts = attempts + 1
          where id in ${c(ids)}`;
       rows = await c<Raw[]>`select * from ${d} where id in ${c(ids)} and locked_by = ${token}`;
     }
+
     await c.unsafe('commit');
     open = false;
+
     return rows;
   } catch (error) {
     if (open) await c.unsafe('rollback').catch(() => {});
+
     throw error;
   } finally {
     c.release();

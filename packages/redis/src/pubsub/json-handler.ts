@@ -8,12 +8,15 @@ export function jsonHandler<T>(
 ): RedisMessageHandler {
   return (message, from) => {
     let value: T;
+
     try {
       value = JSON.parse(message) as T;
     } catch (error) {
       logger().error(`invalid JSON on "${from}"`, error);
+
       return;
     }
+
     return handler(value, from);
   };
 }

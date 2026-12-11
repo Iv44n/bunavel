@@ -8,6 +8,7 @@ export const moduleSchematic: Schematic = {
   run(ctx) {
     const className = `${ctx.names.pascal}Module`;
     const path = fileFor(ctx, 'module');
+
     ctx.tree.create(
       path,
       `import { Module } from 'bunavel';
@@ -16,6 +17,7 @@ export const moduleSchematic: Schematic = {
 export class ${className} {}
 `,
     );
+
     return { register: [register(className, path, 'imports')] };
   },
 };

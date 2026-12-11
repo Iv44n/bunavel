@@ -24,7 +24,9 @@ type Outcome = { limit: number; ttl: number; record: ThrottlerRecord };
 /** RateLimit-Policy: every limit applied, as `limit;w=seconds`. */
 function policy(outcomes: Outcome[]): string {
   let out = '';
+
   for (const o of outcomes) out += `${out === '' ? '' : ', '}${o.limit};w=${secondsUntil(o.ttl)}`;
+
   return out;
 }
 
@@ -35,12 +37,14 @@ function policy(outcomes: Outcome[]): string {
  */
 function computedLimit(plan: Plan, ctx: Context): number {
   const value: unknown = (plan.limit as (ctx: Context) => unknown)(ctx);
+
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
     throw new Error(
       `Throttler '${plan.name}': the limit function for ${ctx.route.method} ${ctx.route.path} ` +
         `returned ${String(value)}; expected an integer >= 0`,
     );
   }
+
   return value;
 }
 
@@ -67,9 +71,13 @@ export class ThrottlerGuard implements CanActivate {
 
   canActivate(ctx: Context): boolean | Promise<boolean> {
     if (this.options.skipIf?.(ctx)) return true;
+
     const plans = this.plansFor(ctx.route);
+
     if (plans.length === 0) return true;
+
     const tracker = this.getTracker(ctx);
+
     return isThenable(tracker)
       ? Promise.resolve(tracker).then((t) => this.check(ctx, plans, t, 0, []))
       : this.check(ctx, plans, tracker, 0, []);
@@ -78,9 +86,11 @@ export class ThrottlerGuard implements CanActivate {
   /** Who the request counts against. Default: `getTracker` from the options, else the client IP. */
   protected getTracker(ctx: Context): Awaitable<string> {
     const custom = this.options.getTracker?.(ctx);
+
     if (isThenable(custom)) {
       return Promise.resolve(custom).then((id) => id ?? this.ipTracker(ctx));
     }
+
     return custom ?? this.ipTracker(ctx);
   }
 
@@ -89,6 +99,7 @@ export class ThrottlerGuard implements CanActivate {
     // A gateway message's path is its event: the gateway's path keeps two gateways apart.
     const gateway = (ctx as { namespace?: { path?: string } }).namespace?.path;
     const path = gateway === undefined ? ctx.route.path : `${gateway}#${ctx.route.path}`;
+
     return `${throttlerName}:${ctx.route.method}:${path}:${tracker}`;
   }
 
@@ -107,28 +118,37 @@ export class ThrottlerGuard implements CanActivate {
   ): boolean | Promise<boolean> {
     for (let i = start; i < plans.length; i++) {
       const plan = plans[i]!;
+
       if (plan.skipIf?.(ctx)) continue;
+
       const limit = typeof plan.limit === 'function' ? computedLimit(plan, ctx) : plan.limit;
       const record = this.storage.increment(this.generateKey(ctx, tracker, plan.name), plan.ttl);
+
       if (isThenable(record)) {
         return Promise.resolve(record).then((r) => {
           this.count(ctx, { limit, ttl: plan.ttl, record: r }, outcomes);
+
           return this.check(ctx, plans, tracker, i + 1, outcomes);
         });
       }
+
       this.count(ctx, { limit, ttl: plan.ttl, record }, outcomes);
     }
+
     // A gateway message (a WsContext) has no response to carry headers.
     if (this.options.headers !== false && outcomes.length > 0 && typeof ctx.header === 'function')
       this.setHeaders(ctx, outcomes);
+
     return true;
   }
 
   private count(_ctx: Context, outcome: Outcome, outcomes: Outcome[]): void {
     outcomes.push(outcome);
+
     if (outcome.record.totalHits > outcome.limit) {
       const retryAfter = Math.max(1, secondsUntil(outcome.record.timeToExpire));
       const headers = this.headers(outcomes, outcome);
+
       headers['retry-after'] = String(retryAfter);
       throw new ThrottlerException(this.options.errorMessage ?? 'Too Many Requests', { headers });
     }
@@ -149,9 +169,11 @@ export class ThrottlerGuard implements CanActivate {
 
   private setHeaders(ctx: Context, outcomes: Outcome[]): void {
     let decisive = outcomes[0]!;
+
     for (const o of outcomes) {
       const remaining = o.limit - o.record.totalHits;
       const best = decisive.limit - decisive.record.totalHits;
+
       if (
         remaining < best ||
         (remaining === best && o.record.timeToExpire > decisive.record.timeToExpire)
@@ -159,6 +181,7 @@ export class ThrottlerGuard implements CanActivate {
         decisive = o;
       }
     }
+
     // Set one by one (no intermediate object): this runs on every allowed request.
     ctx
       .header('ratelimit-limit', String(decisive.limit))
@@ -173,14 +196,18 @@ export class ThrottlerGuard implements CanActivate {
   /** The route's throttlers with @Throttle/@SkipThrottle applied; computed once per route. */
   private plansFor(route: RouteInfo): Plan[] {
     let plans = this.plans.get(route);
+
     if (plans) return plans;
+
     const meta = route.metadata;
     const known = new Set(this.options.throttlers.map((t) => t.name));
+
     for (const key of meta.keys()) {
       const name =
         typeof key === 'symbol'
           ? key.description?.match(/^bunavel:throttle:limit:(.*)$/)?.[1]
           : undefined;
+
       if (name !== undefined && !known.has(name)) {
         console.warn(
           `[bunavel] @Throttle({ ${name} }) on ${route.method} ${route.path}: no throttler named '${name}' ` +
@@ -188,7 +215,9 @@ export class ThrottlerGuard implements CanActivate {
         );
       }
     }
+
     plans = [];
+
     for (const t of this.options.throttlers) {
       // Method beats class; at each level a named skip beats an all-skip.
       const skip =
@@ -196,8 +225,11 @@ export class ThrottlerGuard implements CanActivate {
           meta.get(skipAllKey('method')) ??
           meta.get(skipKey(t.name, 'class')) ??
           meta.get(skipAllKey('class'))) === true;
+
       if (skip) continue;
+
       const override = meta.get(throttleKey(t.name)) as ThrottleOverride | undefined;
+
       plans.push({
         name: t.name,
         limit: override?.limit ?? t.limit,
@@ -205,7 +237,9 @@ export class ThrottlerGuard implements CanActivate {
         skipIf: t.skipIf,
       });
     }
+
     this.plans.set(route, plans);
+
     return plans;
   }
 }

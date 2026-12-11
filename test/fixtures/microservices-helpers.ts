@@ -17,6 +17,7 @@ export function captureLogs() {
     error: (message, error) => errors.push({ message, error }),
     warn: (message) => warnings.push(message),
   };
+
   return { logger, errors, warnings };
 }
 
@@ -35,10 +36,12 @@ export async function startTcp(
     drainTimeout,
   });
   const logs = captureLogs();
+
   app.logger = logs.logger;
   setup?.(app);
   opened.push(app);
   await app.listen();
+
   return { app, port: app.port!, logs };
 }
 
@@ -55,16 +58,20 @@ export async function startInProcess(
     drainTimeout,
   });
   const logs = captureLogs();
+
   app.logger = logs.logger;
   setup?.(app);
   opened.push(app);
   await app.listen();
+
   return { app, bus, logs };
 }
 
 export function inProcessClient(bus: string, timeout?: number): ClientProxy {
   const client = createClient({ transport: Transport.IN_PROCESS, options: { name: bus }, timeout });
+
   opened.push(client);
+
   return client;
 }
 
@@ -74,7 +81,9 @@ export function tcpClient(port: number, timeout?: number): ClientProxy {
     options: { host: '127.0.0.1', port },
     timeout,
   });
+
   opened.push(client);
+
   return client;
 }
 
@@ -85,8 +94,10 @@ export async function closeAll(): Promise<void> {
 /** Poll until `fn` is true, or fail after `ms`. */
 export async function until(fn: () => boolean, ms = 3000): Promise<void> {
   const end = Date.now() + ms;
+
   while (!fn()) {
     if (Date.now() > end) throw new Error('timed out waiting for condition');
+
     await Bun.sleep(5);
   }
 }
@@ -103,11 +114,16 @@ export async function rawConnection(port: number) {
     socket: {
       data(_s, chunk) {
         buffer += decoder.decode(chunk, { stream: true });
+
         for (;;) {
           const hash = buffer.indexOf('#');
+
           if (hash === -1) return;
+
           const length = Number(buffer.slice(0, hash));
+
           if (buffer.length - hash - 1 < length) return;
+
           frames.push(JSON.parse(buffer.slice(hash + 1, hash + 1 + length)));
           buffer = buffer.slice(hash + 1 + length);
         }
@@ -117,6 +133,7 @@ export async function rawConnection(port: number) {
       },
     },
   });
+
   return {
     socket,
     frames,

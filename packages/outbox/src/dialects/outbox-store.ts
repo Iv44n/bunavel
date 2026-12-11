@@ -63,6 +63,7 @@ export class OutboxStore {
    */
   exec<T>(fn: (sql: SQL) => Promise<T>): Promise<T> {
     if (!this.dialect.ownTransactions) return fn(this.sql);
+
     // IMMEDIATE takes the write lock up front: two processes on one file then wait for each
     // other (busy timeout) instead of failing a read-to-write upgrade with SQLITE_BUSY.
     return this.sql.begin('immediate', (tx) => fn(tx)) as Promise<T>;
@@ -87,6 +88,7 @@ export class OutboxStore {
 
   private async setUp(): Promise<void> {
     await this.dialect.prepare?.(this.sql);
+
     if (this.options.ensureSchema) await this.createSchema();
     else await this.checkSchema();
   }
@@ -105,6 +107,7 @@ export class OutboxStore {
               `OutboxModule: creating the outbox tables failed: ${(error as Error)?.message}`,
               { cause: error },
             );
+
           await Bun.sleep(20 * attempt);
         }
       }
@@ -114,12 +117,14 @@ export class OutboxStore {
   private async checkSchema(): Promise<void> {
     const sql = this.sql;
     const n = this.names;
+
     try {
       await sql`select seq, id, topic, message_key, payload, headers, status, attempts,
                        available_at, locked_until, locked_by, last_error, dead_reason,
                        created_at, published_at, failed_at
                   from ${sql(n.messages)} where 1 = 0`;
       await sql`select consumer, message_id, processed_at from ${sql(n.inbox)} where 1 = 0`;
+
       if (this.dialect.name === 'mysql')
         await sql`select message_key from ${sql(n.keys)} where 1 = 0`;
     } catch (error) {
@@ -135,10 +140,14 @@ export class OutboxStore {
 
   async insert(tx: SQL, rows: NewRow[]): Promise<void> {
     const keys = [...new Set(rows.map((r) => r.key).filter((k): k is string => k !== null))];
+
     if (keys.length > 0) await this.dialect.lockKeys(tx, this.names, keys.sort());
+
     const t = tx(this.names.messages);
+
     for (const r of rows) {
       const now = () => this.dialect.now(tx);
+
       if (r.availableAt !== undefined)
         await tx`insert into ${t} (id, topic, message_key, payload, headers, status, attempts, available_at, created_at)
                  values (${r.id}, ${r.topic}, ${r.key}, ${r.payload}, ${r.headers}, 'pending', 0, ${r.availableAt}, ${now()})`;
@@ -154,6 +163,7 @@ export class OutboxStore {
     const rows = await this.exec((sql) =>
       this.dialect.claim(sql, this.names, batch, leaseMs, token),
     );
+
     return [...rows].sort((a, b) => num(a.seq) - num(b.seq));
   }
 
@@ -166,6 +176,7 @@ export class OutboxStore {
         : await sql`update ${t}
              set status = 'published', published_at = ${this.now(sql)}, locked_until = null, locked_by = null
            where seq = ${seq} and locked_by = ${token} and status = 'pending'`;
+
       return changed(result) > 0;
     });
   }
@@ -184,6 +195,7 @@ export class OutboxStore {
              set available_at = ${now()} + ${outcome.delayMs}, last_error = ${outcome.error},
                  locked_until = null, locked_by = null
            where seq = ${seq} and locked_by = ${token} and status = 'pending'`;
+
       return changed(result) > 0;
     });
   }
@@ -191,10 +203,12 @@ export class OutboxStore {
   /** Hand claimed rows back unpublished; the attempt they were charged is refunded. */
   async release(seqs: number[], token: string): Promise<number> {
     if (seqs.length === 0) return 0;
+
     return this.exec(async (sql) => {
       const result = await sql`update ${sql(this.names.messages)}
            set locked_until = null, locked_by = null, attempts = attempts - 1
          where seq in ${sql(seqs)} and locked_by = ${token} and status = 'pending'`;
+
       return changed(result);
     });
   }
@@ -233,7 +247,9 @@ export class OutboxStore {
   /** MySQL: delete up to `limit` key-lock rows no pending message uses (0 elsewhere). */
   async deleteUnusedKeys(limit: number): Promise<number> {
     const sweep = this.dialect.sweepKeys;
+
     if (!sweep) return 0;
+
     return this.exec((sql) => sweep(sql, this.names, limit));
   }
 }
@@ -244,10 +260,13 @@ function resolveSql(
   fromModule: SQL | undefined,
 ): SQL {
   if (explicit) return explicit;
+
   if (fromModule) return fromModule;
+
   if (connection !== undefined)
     throw new Error(
       `OutboxModule: no SqlModule connection named "${connection}"; register it with SqlModule.forRoot({ name: '${connection}', ... })`,
     );
+
   return defaultSql;
 }

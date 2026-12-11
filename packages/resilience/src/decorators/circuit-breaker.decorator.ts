@@ -10,5 +10,6 @@ import { decorator } from './resilience.wrapper';
  */
 export function CircuitBreaker(options: CircuitBreakerOptions | false = {}): ResilienceDecorator {
   if (options !== false) resolveBreaker(options, {}, 'x', '@CircuitBreaker', true);
+
   return decorator('circuitBreaker', options);
 }

@@ -28,14 +28,18 @@ import {
 const quiet = { debug() {}, warn() {}, error() {} };
 const apps: Application[] = [];
 const clients: SQL[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
+
   while (clients.length) await clients.pop()!.close();
 });
 
 function memory(): SQL {
   const sql = new SQL(':memory:');
+
   clients.push(sql);
+
   return sql;
 }
 
@@ -53,18 +57,23 @@ async function boot(
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
 /** A function publisher that records what it was given. */
 function recorder(fail?: (m: OutboxMessage) => unknown) {
   const seen: OutboxMessage[] = [];
+
   const publish = async (m: OutboxMessage) => {
     seen.push(m);
+
     if (fail) await fail(m);
   };
+
   return { seen, publish };
 }
 
@@ -79,6 +88,7 @@ describe('Outbox.add and the relay (SQLite)', () => {
     const app = await boot({ sql, publishers: { fn: pub.publish } });
     const outbox = app.get(Outbox);
     let ids: string[] = [];
+
     await sql.begin(async (tx) => {
       await tx`create table orders (id text primary key)`;
       await tx`insert into orders (id) values ('o1')`;
@@ -91,6 +101,7 @@ describe('Outbox.add and the relay (SQLite)', () => {
     });
     expect(ids).toHaveLength(1);
     const result = await app.get(OutboxRelay).runOnce();
+
     expect(result).toMatchObject({ claimed: 1, published: 1, retried: 0 });
     expect(pub.seen).toHaveLength(1);
     expect(pub.seen[0]).toMatchObject({
@@ -110,12 +121,14 @@ describe('Outbox.add and the relay (SQLite)', () => {
     const pub = recorder();
     const app = await boot({ sql, publishers: { fn: pub.publish } });
     const outbox = app.get(Outbox);
+
     await sql`create table orders (id text primary key)`;
     const failing = sql.begin(async (tx) => {
       await tx`insert into orders (id) values ('o1')`;
       await outbox.add(tx, { topic: 'order.placed', payload: { id: 'o1' } });
       throw new Error('payment declined');
     });
+
     await expect(failing).rejects.toThrow('payment declined');
     // A savepoint rolled back on its own takes its messages with it, too.
     await sql.begin(async (tx) => {
@@ -136,6 +149,7 @@ describe('Outbox.add and the relay (SQLite)', () => {
     const sql = memory();
     const app = await boot({ sql });
     const outbox = app.get(Outbox);
+
     await expect(outbox.add(sql, { topic: 't', payload: 1 })).rejects.toBeInstanceOf(
       OutboxTransactionRequiredError,
     );
@@ -157,6 +171,7 @@ describe('Outbox.add and the relay (SQLite)', () => {
     const pub = recorder();
     const app = await boot({ sql, publishers: { fn: pub.publish } });
     const outbox = app.get(Outbox);
+
     await outbox.transaction(async (tx) => {
       await outbox.add(tx, [
         { topic: 'later', payload: 1, delay: 150 },
@@ -165,6 +180,7 @@ describe('Outbox.add and the relay (SQLite)', () => {
       ]);
     });
     const relay = app.get(OutboxRelay);
+
     expect((await relay.runOnce()).published).toBe(1);
     await Bun.sleep(200);
     expect((await relay.runOnce()).published).toBe(1);
@@ -179,6 +195,7 @@ describe('per-key ordering', () => {
     const pub = recorder();
     const app = await boot({ sql, publishers: { fn: pub.publish } });
     const outbox = app.get(Outbox);
+
     for (let i = 0; i < 3; i++)
       await outbox.transaction((tx) =>
         outbox.add(tx, [
@@ -187,13 +204,16 @@ describe('per-key ordering', () => {
           { topic: 'free', payload: i },
         ]),
       );
+
     const relay = app.get(OutboxRelay);
+
     // Round 1: the head of A and of B, and every keyless message.
     expect((await relay.runOnce()).claimed).toBe(5);
     expect((await relay.runOnce()).claimed).toBe(2);
     expect((await relay.runOnce()).claimed).toBe(2);
     expect((await relay.runOnce()).claimed).toBe(0);
     const order = (k: string) => pub.seen.filter((m) => m.key === k).map((m) => m.payload);
+
     expect(order('A')).toEqual([0, 1, 2]);
     expect(order('B')).toEqual([0, 1, 2]);
   });
@@ -203,6 +223,7 @@ describe('per-key ordering', () => {
     let failHead = 2;
     const pub = recorder((m) => {
       if (m.payload === 'head' && failHead-- > 0) throw new Error('down');
+
       if (m.payload === 'poison') throw new NonRetryableMessageError('bad payload');
     });
     const app = await boot({
@@ -211,6 +232,7 @@ describe('per-key ordering', () => {
       retry: { backoff: { delay: 1, jitter: 'none' } },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(tx, [
         { topic: 't', key: 'K', payload: 'head' },
@@ -220,11 +242,14 @@ describe('per-key ordering', () => {
       ]),
     );
     const relay = app.get(OutboxRelay);
+
     for (let i = 0; i < 6; i++) {
       await relay.runOnce();
       await Bun.sleep(5);
     }
+
     const order = (k: string) => pub.seen.filter((m) => m.key === k).map((m) => m.payload);
+
     expect(order('K')).toEqual(['head', 'head', 'head', 'next']);
     expect(order('P')).toEqual(['poison', 'after-poison']);
   });
@@ -246,6 +271,7 @@ describe('retries, backoff and dead letters', () => {
     const outbox = app.get(Outbox);
     const [id] = await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
     const relay = app.get(OutboxRelay);
+
     expect((await relay.runOnce()).retried).toBe(1);
     expect((await relay.runOnce()).claimed).toBe(0); // backing off 40ms
     await Bun.sleep(60);
@@ -265,6 +291,7 @@ describe('retries, backoff and dead letters', () => {
 
     const dead = app.get(OutboxDeadLetters);
     const [letter] = await dead.list();
+
     expect(letter).toMatchObject({
       id,
       attempts: 3,
@@ -293,6 +320,7 @@ describe('retries, backoff and dead letters', () => {
       retry: { retryIf: (error) => !(error instanceof TypeError) },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(tx, [
         { topic: 't', payload: 'refuse' },
@@ -301,6 +329,7 @@ describe('retries, backoff and dead letters', () => {
     );
     expect((await app.get(OutboxRelay).runOnce()).deadLettered).toBe(2);
     const letters = await app.get(OutboxDeadLetters).list({ topic: 't' });
+
     expect(letters.map((l) => l.reason)).toEqual(['rejected', 'rejected']);
     expect(await app.get(OutboxDeadLetters).purge(letters.map((l) => l.id))).toBe(2);
   });
@@ -323,6 +352,7 @@ describe('retries, backoff and dead letters', () => {
       },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
     expect((await app.get(OutboxRelay).runOnce()).retried).toBe(1);
     expect((aborted as Error).name).toBe('OutboxPublishTimeoutError');
@@ -339,12 +369,15 @@ describe('crash mid-publish', () => {
       relay: { enabled: false, lease: 100 },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
     const store = app.get(OutboxStore);
     // The "crashed" relay claimed it and never finished.
     const [claimed] = await store.claim(10, 100, 'crashed-relay');
+
     expect(claimed).toBeDefined();
     const relay = app.get(OutboxRelay);
+
     expect((await relay.runOnce()).claimed).toBe(0);
     await Bun.sleep(130);
     expect(await relay.runOnce()).toMatchObject({ claimed: 1, published: 1 });
@@ -374,6 +407,7 @@ describe('crash mid-publish', () => {
       publishers: {
         fn: async () => {
           published.push(name);
+
           if (name === 'a') {
             // A pause (GC, a hung socket) long enough for the lease to run out...
             await sql`update outbox_messages set locked_until = 0`;
@@ -384,8 +418,10 @@ describe('crash mid-publish', () => {
       },
     });
     const a = await boot(options('a'));
+
     b = await boot(options('b'));
     const outbox = a.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
     expect(await a.get(OutboxRelay).runOnce()).toMatchObject({
       claimed: 1,
@@ -401,10 +437,12 @@ describe('crash mid-publish', () => {
     const sql = memory();
     const handled: unknown[] = [];
     let slow = true;
+
     class Consumer {
       @OnOutboxMessage('order.placed', { consumer: 'emails' })
       async send(payload: unknown) {
         handled.push(payload);
+
         if (slow) {
           slow = false;
           await Bun.sleep(80); // past publishTimeout: the attempt fails, the work completes
@@ -420,8 +458,10 @@ describe('crash mid-publish', () => {
       [Consumer],
     );
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 'order.placed', payload: { id: 1 } }));
     const relay = app.get(OutboxRelay);
+
     expect((await relay.runOnce()).retried).toBe(1);
     await Bun.sleep(150);
     expect((await relay.runOnce()).published).toBe(1);
@@ -434,14 +474,17 @@ describe('inbox (idempotent consumer)', () => {
     const sql = memory();
     const app = await boot({ sql });
     const inbox = app.get(OutboxInbox);
+
     await sql`create table credits (id integer primary key autoincrement, amount integer)`;
     const credit = (id: string, consumer = 'billing') =>
       sql.begin((tx) =>
         inbox.processInTransaction(tx, consumer, id, async (t) => {
           await t`insert into credits (amount) values (10)`;
+
           return 'credited';
         }),
       );
+
     expect(await credit('m1')).toEqual({ duplicate: false, result: 'credited' });
     expect(await credit('m1')).toEqual({ duplicate: true });
     expect(await credit('m1', 'audit')).toEqual({ duplicate: false, result: 'credited' });
@@ -465,6 +508,7 @@ describe('inbox (idempotent consumer)', () => {
     const app = await boot({ sql });
     const inbox = app.get(OutboxInbox);
     let runs = 0;
+
     expect(await inbox.process('mailer', 'x', () => ++runs)).toEqual({
       duplicate: false,
       result: 1,
@@ -483,6 +527,7 @@ describe('inbox (idempotent consumer)', () => {
     const sql = memory();
     const calls: string[] = [];
     let failBilling = true;
+
     class Handlers {
       @OnOutboxMessage('order.placed', { consumer: 'email' })
       email() {
@@ -492,12 +537,14 @@ describe('inbox (idempotent consumer)', () => {
       @OnOutboxMessage('order.placed', { consumer: 'billing' })
       async billing(payload: { amount: number }, ctx: OutboxHandlerContext<{ amount: number }>) {
         calls.push(`billing#${ctx.attempt}`);
+
         // Fails before its transaction: Bun's SQLite client has one connection, so other
         // handlers' statements would run inside an open transaction (and roll back with it).
         if (failBilling) {
           failBilling = false;
           throw new Error('ledger locked');
         }
+
         await sql.begin((tx) =>
           ctx.processInTransaction(tx, async () => {
             expect(payload.amount).toBe(5);
@@ -512,10 +559,12 @@ describe('inbox (idempotent consumer)', () => {
     }
     const app = await boot({ sql, retry: { backoff: { delay: 1, jitter: 'none' } } }, [Handlers]);
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(tx, { topic: 'order.placed', payload: { amount: 5 } }),
     );
     const relay = app.get(OutboxRelay);
+
     expect((await relay.runOnce()).retried).toBe(1);
     await Bun.sleep(5);
     expect((await relay.runOnce()).published).toBe(1);
@@ -526,10 +575,13 @@ describe('inbox (idempotent consumer)', () => {
     const sql = memory();
     const app = await boot({ sql, retry: { backoff: { delay: 1, jitter: 'none' } } });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 'nobody', payload: 1 }));
     const relay = app.get(OutboxRelay);
+
     expect((await relay.runOnce()).retried).toBe(1);
     const [row] = await rows(sql);
+
     expect(row).toMatchObject({ status: 'pending' });
   });
 
@@ -564,18 +616,22 @@ describe('graceful shutdown', () => {
       },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(
         tx,
         [1, 2, 3, 4].map((n) => ({ topic: 't', payload: n })),
       ),
     );
+
     while (started.length === 0) await Bun.sleep(5);
+
     await app.close();
     apps.length = 0;
     expect(started).toEqual([1]);
     expect(finished).toEqual([1]);
     const after = await rows(sql);
+
     expect(after.map((r) => r.status)).toEqual(['published', 'pending', 'pending', 'pending']);
     // Handed back: no lease, and the claim's attempt refunded.
     expect(after.slice(1).every((r) => r.locked_by === null && r.attempts === 0)).toBe(true);
@@ -593,6 +649,7 @@ describe('graceful shutdown', () => {
       publishers: {
         fn: (_m, ctx) => {
           signals.push(ctx.signal);
+
           return new Promise((_, reject) =>
             ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason as Error)),
           );
@@ -600,14 +657,19 @@ describe('graceful shutdown', () => {
       },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
+
     while (signals.length === 0) await Bun.sleep(5);
+
     const t0 = performance.now();
+
     await app.close();
     apps.length = 0;
     expect(performance.now() - t0).toBeLessThan(2000);
     expect(signals[0]!.aborted).toBe(true);
     const [row] = await rows(sql);
+
     expect(row).toMatchObject({ status: 'pending', attempts: 0, locked_by: null });
     expect(events).toEqual([]);
   });
@@ -618,10 +680,12 @@ describe('publishers', () => {
     const sql = memory();
     const got: unknown[] = [];
     let fail = true;
+
     class Listener {
       @OnEvent('user.created', { suppressErrors: false })
       on(payload: unknown) {
         got.push(payload);
+
         if (fail) {
           fail = false;
           throw new Error('listener failed');
@@ -638,8 +702,10 @@ describe('publishers', () => {
       [EventsModule.forRoot()],
     );
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 'user.created', payload: { id: 7 } }));
     const relay = app.get(OutboxRelay);
+
     expect((await relay.runOnce()).retried).toBe(1);
     await Bun.sleep(5);
     expect((await relay.runOnce()).published).toBe(1);
@@ -655,14 +721,17 @@ describe('publishers', () => {
     );
     const sent: unknown[] = [];
     const client = app.get(Inngest);
+
     client.send = ((payload: unknown) => {
       sent.push(payload);
+
       return Promise.resolve({ ids: ['x'] });
     }) as typeof client.send;
     const outbox = app.get(Outbox);
     const [id] = await outbox.transaction((tx) =>
       outbox.add(tx, { topic: 'app/user.signup', payload: { u: 1 } }),
     );
+
     await app.get(OutboxRelay).runOnce();
     expect(sent).toEqual([{ id, name: 'app/user.signup', data: { u: 1 }, ts: expect.any(Number) }]);
   });
@@ -677,6 +746,7 @@ describe('publishers', () => {
       route: (m) => (m.topic.startsWith('a.') ? 'a' : 'b'),
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(tx, [
         { topic: 'a.one', payload: 1 },
@@ -698,15 +768,19 @@ describe('publishers', () => {
 describe('schema, retention, leader election, concurrency', () => {
   test('ensureSchema: false checks the tables; outboxSchemaSql ships the DDL per dialect', async () => {
     const sql = memory();
+
     await expect(boot({ sql, ensureSchema: false })).rejects.toBeInstanceOf(OutboxSchemaError);
     apps.length = 0;
     await sql.unsafe(outboxSchemaSql('sqlite'));
     await boot({ sql, ensureSchema: false });
+
     for (const d of ['postgres', 'mysql', 'sqlite'] as const) {
       const ddl = outboxSchemaSql(d, { table: 'events_out', inboxTable: 'events_in' });
+
       expect(ddl).toContain('events_out');
       expect(ddl).toContain('events_in');
     }
+
     expect(outboxSchemaSql('postgres')).toContain('generated always as identity');
     expect(outboxSchemaSql('mysql')).toContain('outbox_messages_keys');
   });
@@ -715,6 +789,7 @@ describe('schema, retention, leader election, concurrency', () => {
     const sql = memory();
     const app = await boot({ sql, publishers: { fn: () => {} }, retention: { published: 30 } });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(tx, [
         { topic: 't', payload: 1 },
@@ -722,6 +797,7 @@ describe('schema, retention, leader election, concurrency', () => {
       ]),
     );
     const relay = app.get(OutboxRelay);
+
     await relay.runOnce();
     expect(await relay.sweep()).toEqual({ published: 0, inbox: 0, keys: 0 });
     await Bun.sleep(50);
@@ -734,6 +810,7 @@ describe('schema, retention, leader election, concurrency', () => {
       retention: { published: 0 },
     });
     const outbox2 = app2.get(Outbox);
+
     await outbox2.transaction((tx) => outbox2.add(tx, { topic: 't', payload: 1 }));
     await app2.get(OutboxRelay).runOnce();
     expect(await rows(sql2)).toHaveLength(0);
@@ -751,21 +828,31 @@ describe('schema, retention, leader election, concurrency', () => {
     const locks = () => [LocksModule.forRoot({ store, ttl: 300, handoverGrace: 0, logger: quiet })];
     const a = await boot(options, [], locks());
     const b = await boot(options, [], locks());
+
     while (!a.get(OutboxRelay).active && !b.get(OutboxRelay).active) await Bun.sleep(5);
+
     expect([a, b].filter((x) => x.get(OutboxRelay).active)).toHaveLength(1);
     const outbox = a.get(Outbox);
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
+
     while (pub.seen.length === 0) await Bun.sleep(5);
+
     // The leader leaves; the other takes over within ttl / 3.
     const leader = a.get(OutboxRelay).active ? a : b;
     const other = leader === a ? b : a;
+
     await leader.close();
     apps.splice(apps.indexOf(leader), 1);
+
     while (!other.get(OutboxRelay).active) await Bun.sleep(10);
+
     await other
       .get(Outbox)
       .transaction((tx) => other.get(Outbox).add(tx, { topic: 't', payload: 2 }));
+
     while (pub.seen.length < 2) await Bun.sleep(5);
+
     expect(pub.seen.map((m) => m.payload)).toEqual([1, 2]);
   });
 
@@ -777,17 +864,22 @@ describe('schema, retention, leader election, concurrency', () => {
       publishers: { fn: pub.publish },
       relay: { enabled: true, pollInterval: 60_000 },
     });
+
     await Bun.sleep(20); // the first (empty) round is done; the loop waits for 60 s
     const outbox = app.get(Outbox);
     const t0 = performance.now();
+
     await outbox.transaction((tx) => outbox.add(tx, { topic: 't', payload: 1 }));
+
     while (pub.seen.length === 0) await Bun.sleep(2);
+
     expect(performance.now() - t0).toBeLessThan(500);
   });
 
   test('relays in two processes on one SQLite file never publish a message twice', async () => {
     const path = `${process.env.TMPDIR ?? '/tmp'}/outbox-${Bun.randomUUIDv7()}.db`;
     const s1 = new SQL(`sqlite://${path}`);
+
     clients.push(s1);
     const counts = new Map<string, number>();
     const app = await boot({
@@ -796,6 +888,7 @@ describe('schema, retention, leader election, concurrency', () => {
       relay: { enabled: false, batchSize: 7 },
     });
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(
         tx,
@@ -811,13 +904,17 @@ describe('schema, retention, leader election, concurrency', () => {
       stdout: 'pipe',
       stderr: 'inherit',
     });
+
     for (let idle = 0; idle < 3;) {
       idle = (await app.get(OutboxRelay).runOnce()).claimed ? 0 : idle + 1;
       await Bun.sleep(1);
     }
+
     expect(await child.exited).toBe(0);
     const theirs: string[] = JSON.parse((await new Response(child.stdout).text()).trim());
+
     for (const id of theirs) counts.set(id, (counts.get(id) ?? 0) + 1);
+
     expect(counts.size).toBe(120);
     expect([...counts.values()].every((n) => n === 1)).toBe(true);
     await Bun.file(path)
@@ -836,6 +933,7 @@ describe('outboxCheck (health)', () => {
     );
     const health = app.get(HealthCheckService);
     const outbox = app.get(Outbox);
+
     await outbox.transaction((tx) =>
       outbox.add(tx, [
         { topic: 't', payload: 1 },
@@ -843,6 +941,7 @@ describe('outboxCheck (health)', () => {
       ]),
     );
     const up = await health.check([outboxCheck()]);
+
     expect(up.status).toBe('ok');
     expect(up.info.outbox).toMatchObject({
       status: 'up',
@@ -853,6 +952,7 @@ describe('outboxCheck (health)', () => {
     });
     expect(up.info.outbox?.oldestPendingAgeMs).toBeGreaterThanOrEqual(0);
     const down = await health.check([outboxCheck({ maxBacklog: 1, name: 'outbox-backlog' })]);
+
     expect(down.status).toBe('error');
     expect(down.error['outbox-backlog']).toMatchObject({
       status: 'down',
@@ -861,6 +961,7 @@ describe('outboxCheck (health)', () => {
     });
     await Bun.sleep(30);
     const lag = await health.check([outboxCheck({ maxLagMs: 10, maxOldestPendingAgeMs: 10_000 })]);
+
     expect(lag.error.outbox?.message).toMatch(/^lag \d+ms > 10ms$/);
     await app.get(OutboxRelay).runOnce();
     expect((await health.check([outboxCheck({ maxBacklog: 0, maxDead: 0 })])).status).toBe('ok');

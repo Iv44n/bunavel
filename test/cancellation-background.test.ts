@@ -33,6 +33,7 @@ import { WebSocketGateway } from 'bunavel/ws';
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -41,9 +42,12 @@ async function boot(imports: unknown[], controllers: Class[], providers: Class[]
   @Module({ imports: imports as Class[], controllers, providers })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   const errors: unknown[] = [];
+
   app.onUnhandledError = (error) => errors.push(error);
+
   return { app, errors };
 }
 
@@ -56,11 +60,13 @@ class Deadline implements Interceptor {
 /** Where background work runs: 'outside' a call, or in one ('aborted' or 'live'). */
 const where = () => {
   const call = currentCall();
+
   return call === undefined ? 'outside' : call.aborted ? 'aborted' : 'live';
 };
 
 test('a job scheduled in a request runs outside it, before and after the request aborts', async () => {
   const runs: string[] = [];
+
   @Controller('/jobs')
   @UseInterceptors(Deadline)
   class Jobs {
@@ -69,10 +75,12 @@ test('a job scheduled in a request runs outside it, before and after the request
     async add() {
       this.registry.addInterval('tick', 10, () => void runs.push(where())).start();
       await Bun.sleep(40);
+
       return 'added';
     }
   }
   const { app } = await boot([ScheduleModule.forRoot()], [Jobs]);
+
   expect((await app.handle('/jobs')).status).toBe(503);
   await Bun.sleep(40);
   app.get(SchedulerRegistry).delete('tick');
@@ -82,6 +90,7 @@ test('a job scheduled in a request runs outside it, before and after the request
 
 test("an emitter's listeners and CQRS event handlers run outside the emitting request", async () => {
   const seen: string[] = [];
+
   class Placed {}
   class Notify extends Command<void> {}
   @CommandHandler(Notify)
@@ -109,6 +118,7 @@ test("an emitter's listeners and CQRS event handlers run outside the emitting re
       this.emitter.emit('placed', {});
       void this.bus.publish(new Placed());
       await Bun.sleep(40);
+
       return 'emitted';
     }
   }
@@ -117,6 +127,7 @@ test("an emitter's listeners and CQRS event handlers run outside the emitting re
     [Events],
     [NotifyHandler, OnPlaced],
   );
+
   app.get(EventEmitter).on('placed', async () => {
     await Bun.sleep(30);
     seen.push(`listener ${where()}`);
@@ -129,6 +140,7 @@ test("an emitter's listeners and CQRS event handlers run outside the emitting re
 
 test("a gateway's handleConnection runs outside the upgrade request", async () => {
   let seen: string | undefined;
+
   @WebSocketGateway('/ws')
   class Gateway {
     handleConnection() {
@@ -138,6 +150,7 @@ test("a gateway's handleConnection runs outside the upgrade request", async () =
   const { app } = await boot([], [], [Gateway]);
   const server = await listenLocal(app);
   const ws = new WebSocket(`${server.url.href.replace('http', 'ws')}ws`);
+
   await new Promise((resolve) => (ws.onopen = resolve));
   await Bun.sleep(10);
   ws.close();

@@ -22,6 +22,7 @@ const caught = async (p: PromiseLike<unknown>): Promise<unknown> => {
   } catch (error) {
     return error;
   }
+
   throw new Error('expected a rejection');
 };
 
@@ -47,6 +48,7 @@ class Echo {
   mutate(data: { list: number[] }) {
     data.list.push(99);
     seen.mutated = data;
+
     return data;
   }
   @MessagePattern('kept')
@@ -64,6 +66,7 @@ class Echo {
   @MessagePattern('slow')
   async slow(ms: number) {
     await Bun.sleep(ms);
+
     return `slept ${ms}`;
   }
   @MessagePattern('stream')
@@ -73,6 +76,7 @@ class Echo {
   @MessagePattern('forever')
   async *forever() {
     streamState.running++;
+
     try {
       // Never waits on I/O: only the transport's yields let timers run.
       for (let i = 0; ; i++) yield 'x'.repeat(1024);
@@ -113,6 +117,7 @@ describe('request–reply, events, streams', () => {
   test('replies, with the in-process context', async () => {
     const { bus } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
+
     expect(await client.send('echo', { a: 1 })).toEqual({
       data: { a: 1 },
       bus,
@@ -126,6 +131,7 @@ describe('request–reply, events, streams', () => {
     events.length = 0;
     const { bus, logs } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
+
     await client.emit('event', { n: 1 });
     await client.emit('nobody', 1);
     await until(() => events.length === 1 && logs.errors.length === 1);
@@ -137,7 +143,9 @@ describe('request–reply, events, streams', () => {
     const { bus } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
     const values: number[] = [];
+
     for await (const v of client.send<number>('stream', 3)) values.push(v);
+
     expect(values).toEqual([0, 1, 2]);
     expect(await client.send('stream', 3)).toBe(2);
   });
@@ -145,6 +153,7 @@ describe('request–reply, events, streams', () => {
   test('handlers limited to another transport are not registered', async () => {
     const { bus } = await startInProcess(EchoModule);
     const err = await caught(inProcessClient(bus).send('only-tcp', null));
+
     expect((err as RpcException).getError()).toBe(
       'There is no matching message handler defined in the remote service.',
     );
@@ -153,6 +162,7 @@ describe('request–reply, events, streams', () => {
   test('a handler runs outside the caller’s AsyncLocalStorage context', async () => {
     const { bus } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
+
     expect(await als.run('caller', () => client.send('store', null))).toBeNull();
   });
 });
@@ -162,13 +172,16 @@ describe('errors and pipeline', () => {
     const { bus, logs } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
     const rpc = (await caught(client.send('rpc-error', 7))) as RpcException;
+
     expect(rpc).toBeInstanceOf(RpcException);
     expect(rpc.getError()).toEqual({ code: 7 });
     const crash = (await caught(client.send('crash', null))) as RpcException;
+
     expect(crash.getError()).toEqual({ status: 'error', message: 'Internal server error' });
     expect(logs.errors.some((e) => (e.error as Error).message === 'secret detail')).toBe(true);
     expect(await client.send('guarded', {})).toBe('allowed');
     const denied = (await caught(client.send('guarded', { deny: true }))) as RpcException;
+
     expect(denied.getError()).toEqual({ status: 'error', message: 'Forbidden resource' });
   });
 });
@@ -179,10 +192,12 @@ describe('payload isolation', () => {
     const client = inProcessClient(bus);
     const mine = { list: [1] };
     const reply = await client.send<{ list: number[] }>('mutate', mine);
+
     expect(reply).toEqual({ list: [1, 99] });
     expect(mine).toEqual({ list: [1] });
     expect(reply).not.toBe(seen.mutated);
     const got = await client.send<{ list: number[] }>('kept', null);
+
     got.list.push(3);
     expect(kept.list).toEqual([1, 2]);
   });
@@ -190,23 +205,28 @@ describe('payload isolation', () => {
   test('values travel as JSON, as over TCP', async () => {
     const { bus } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
+
     expect(await client.send('types', null)).toEqual({
       date: '1970-01-01T00:00:00.000Z',
       nan: null,
     });
     const echoed = await client.send<{ data: unknown }>('echo', { d: new Date(0), u: undefined });
+
     expect(echoed.data).toEqual({ d: '1970-01-01T00:00:00.000Z' });
   });
 
   test('what JSON can’t hold fails: a TypeError to send, Internal server error to reply', async () => {
     const { bus, logs } = await startInProcess(EchoModule);
     const client = inProcessClient(bus, 200);
+
     expect(await caught(client.send('echo', { n: 1n }))).toBeInstanceOf(TypeError);
     const cycle: Record<string, unknown> = {};
+
     cycle.self = cycle;
     expect(await caught(client.send('echo', cycle))).toBeInstanceOf(TypeError);
     expect(client.emit('event', 1n)).rejects.toBeInstanceOf(TypeError);
     const reply = (await caught(client.send('bigint', null))) as RpcException;
+
     expect(reply.getError()).toEqual({ status: 'error', message: 'Internal server error' });
     expect(logs.errors[0]!.message).toBe('Could not reply to "bigint"');
   });
@@ -238,6 +258,7 @@ describe('buses', () => {
       inProcessClient(a.bus).send('who', null),
       inProcessClient(b.bus).send('who', null),
     ]);
+
     expect([ra, rb]).toEqual(['a', 'b']);
     await expect(startInProcess(BModule, undefined, a.bus)).rejects.toThrow(
       `An in-process microservice is already listening on bus "${a.bus}"`,
@@ -250,6 +271,7 @@ describe('buses', () => {
   test('before the server listens, the client fails clearly (as a refused TCP connection)', async () => {
     const client = inProcessClient('nobody-here');
     const err = await caught(client.send('echo', 1));
+
     expect(err).toBeInstanceOf(RpcConnectionError);
     expect((err as Error).message).toContain(
       'No in-process microservice is listening on bus "nobody-here"',
@@ -264,6 +286,7 @@ describe('buses', () => {
   test('the default bus is "default"', async () => {
     await startInProcess(EchoModule, undefined, 'default');
     const client = createClient({ transport: Transport.IN_PROCESS });
+
     try {
       expect(((await client.send('echo', 1)) as { bus: string }).bus).toBe('default');
     } finally {
@@ -277,9 +300,11 @@ describe('timeouts and abort', () => {
     const { bus } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
     const late = await caught(client.send('slow', 200, { timeout: 20 }));
+
     expect(late).toBeInstanceOf(RpcTimeoutError);
     const ac = new AbortController();
     const pending = client.send('slow', 200, { signal: ac.signal }).toPromise();
+
     ac.abort(new Error('stop'));
     expect(((await caught(pending)) as Error).message).toBe('stop');
   });
@@ -289,6 +314,7 @@ describe('timeouts and abort', () => {
     const { bus } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
     const err = await caught(client.send('forever', null, { signal: AbortSignal.timeout(50) }));
+
     expect((err as Error).name).toBe('TimeoutError');
     expect(streamState).toEqual({ running: 1, finished: 0 });
     await client.close();
@@ -301,15 +327,19 @@ describe('drain and close', () => {
     const { app, bus } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
     const inFlight = client.send('slow', 50).toPromise();
+
     await Bun.sleep(5);
     const closing = app.close();
+
     await Bun.sleep(5);
     const refused = (await caught(client.send('echo', 1))) as RpcException;
+
     expect(refused.getError()).toEqual({
       status: 'error',
       message: 'The remote service is shutting down',
     });
     const fresh = await caught(inProcessClient(bus).send('echo', 1));
+
     expect(fresh).toBeInstanceOf(RpcConnectionError);
     expect(await inFlight).toBe('slept 50');
     await closing;
@@ -319,9 +349,11 @@ describe('drain and close', () => {
     const { app, bus } = await startInProcess(EchoModule, undefined, undefined, 20);
     const client = inProcessClient(bus);
     const inFlight = client.send('slow', 300).toPromise();
+
     await Bun.sleep(5);
     await app.close();
     const err = await caught(inFlight);
+
     expect(err).toBeInstanceOf(RpcConnectionError);
     expect((err as Error).message).toBe('Connection closed');
     expect(client.connected).toBe(false);
@@ -331,9 +363,11 @@ describe('drain and close', () => {
     const { bus } = await startInProcess(EchoModule);
     const client = inProcessClient(bus);
     const inFlight = client.send('slow', 100).toPromise();
+
     await Bun.sleep(5);
     await client.close();
     const err = await caught(inFlight);
+
     expect(err).toBeInstanceOf(RpcConnectionError);
     expect((err as Error).message).toBe('Client closed');
     // And it connects again on next use.
@@ -352,6 +386,7 @@ describe('process exit', () => {
     );
     const timer = setTimeout(() => child.kill(), 5000);
     const code = await child.exited;
+
     clearTimeout(timer);
     expect(await new Response(child.stdout).text()).toBe('REPLY 3\n');
     expect(code).toBe(0);

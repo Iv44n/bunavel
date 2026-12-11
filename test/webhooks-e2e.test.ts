@@ -21,8 +21,10 @@ import { quiet } from './fixtures/webhooks-app';
  */
 const apps: Application[] = [];
 const clients: SQL[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
+
   while (clients.length) await clients.pop()!.close();
 });
 
@@ -34,13 +36,16 @@ class PartnerController {
   @VerifyWebhook('shop')
   receive(ctx: Ctx) {
     const w = incomingWebhook<{ type: string; data: unknown }>(ctx);
+
     received.push({ id: w.id, type: w.payload.type, data: w.payload.data });
+
     return null;
   }
 }
 
 async function receiver(secrets: string[]): Promise<{ app: Application; url: string }> {
   const sql = new SQL(':memory:');
+
   clients.push(sql);
   @Module({
     imports: [
@@ -55,13 +60,16 @@ async function receiver(secrets: string[]): Promise<{ app: Application; url: str
   })
   class ReceiverModule {}
   const app = await Bunavel.create(ReceiverModule);
+
   apps.push(app);
   const server = await app.listen({ port: 0, hostname: '127.0.0.1' });
+
   return { app, url: `http://127.0.0.1:${server.port}/webhooks/orders` };
 }
 
 async function sender(events: WebhookEvent[]): Promise<Application> {
   const sql = new SQL(':memory:');
+
   clients.push(sql);
   @Module({
     imports: [
@@ -78,15 +86,19 @@ async function sender(events: WebhookEvent[]): Promise<Application> {
   })
   class SenderModule {}
   const app = await Bunavel.create(SenderModule);
+
   apps.push(app);
   await app.init();
+
   return app;
 }
 
 async function until(fn: () => boolean, ms = 5000): Promise<void> {
   const end = Date.now() + ms;
+
   while (!fn()) {
     if (Date.now() > end) throw new Error('timed out');
+
     await Bun.sleep(10);
   }
 }
@@ -110,6 +122,7 @@ test('a dispatched webhook reaches a real receiver, verified, once; a rotation k
   const { id } = await outbox.transaction((tx) =>
     webhooks.dispatch(tx, { type: 'order.shipped', tenant: 'partner-1', data: { orderId: 'o1' } }),
   );
+
   webhooks.notify();
   await until(() => received.length === 1);
   expect(received[0]).toEqual({ id, type: 'order.shipped', data: { orderId: 'o1' } });
@@ -118,6 +131,7 @@ test('a dispatched webhook reaches a real receiver, verified, once; a rotation k
 
   // Rotate: the receiver still trusts only the old secret, and verifies (both signatures are sent).
   const { secret: next } = await endpoints.rotateSecret(scope, endpoint.id);
+
   await outbox.transaction((tx) =>
     webhooks.dispatch(tx, { type: 'order.shipped', tenant: 'partner-1', data: { orderId: 'o2' } }),
   );
@@ -126,6 +140,7 @@ test('a dispatched webhook reaches a real receiver, verified, once; a rotation k
 
   // A receiver that switched to the new secret verifies too.
   const switched = await receiver([next]);
+
   await endpoints.update(scope, endpoint.id, { url: switched.url });
   await outbox.transaction((tx) =>
     webhooks.dispatch(tx, { type: 'order.shipped', tenant: 'partner-1', data: { orderId: 'o3' } }),
@@ -139,6 +154,7 @@ test('a dispatched webhook reaches a real receiver, verified, once; a rotation k
 test('an endpoint resolving to a blocked address is never contacted', async () => {
   const events: WebhookEvent[] = [];
   const sql = new SQL(':memory:');
+
   clients.push(sql);
   @Module({
     imports: [
@@ -159,6 +175,7 @@ test('an endpoint resolving to a blocked address is never contacted', async () =
   })
   class StrictModule {}
   const app = await Bunavel.create(StrictModule);
+
   apps.push(app);
   await app.init();
   // The name passes when saved; at send time it resolves to loopback and is blocked.
@@ -171,6 +188,7 @@ test('an endpoint resolving to a blocked address is never contacted', async () =
   app.get(Webhooks).notify();
   await until(() => events.some((e) => e.type === 'delivery-failed'), 10_000);
   const blocked = events.find((e) => e.type === 'destination-blocked');
+
   expect(blocked).toMatchObject({ address: '127.0.0.1' });
   expect(events.find((e) => e.type === 'delivery-failed')).toMatchObject({
     reason: 'destination-blocked',

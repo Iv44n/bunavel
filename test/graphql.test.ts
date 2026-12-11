@@ -143,7 +143,9 @@ class RecipeResolver {
   @Args('id', () => ID)
   recipeOrThrow(id: string): Recipe {
     const r = this.service.recipes.find((x) => x.id === id);
+
     if (!r) throw new NotFoundException(`Recipe ${id} not found`);
+
     return r;
   }
 
@@ -183,9 +185,11 @@ class RecipeResolver {
   @Args('input', () => NewRecipe)
   addRecipe(input: NewRecipe): Recipe {
     const recipe = make(String(this.service.recipes.length + 1), input.title, 'a2');
+
     recipe.servings = input.servings;
     recipe.tags = input.tags ?? [];
     this.service.recipes.push(recipe);
+
     return recipe;
   }
 
@@ -227,6 +231,7 @@ class AuthorResolver {
 class AppModule {}
 
 let app: Application;
+
 beforeAll(async () => {
   app = await Bunavel.create(AppModule);
   app.use(requestId());
@@ -237,6 +242,7 @@ afterAll(() => app.close());
 describe('code-first schema', () => {
   test('prints the SDL the decorators describe', () => {
     const sdl = app.get(GraphQLSchemaHost).printSchema();
+
     expect(sdl).toContain('"""A recipe"""\ntype Recipe implements Node {');
     expect(sdl).toContain('interface Node {\n  id: ID!\n}');
     expect(sdl).toContain('type Author implements Node {');
@@ -272,6 +278,7 @@ describe('queries, mutations and field resolvers', () => {
       app,
       `{ recipes(take: 2) { id title upper: title(upper: true) notes tags servings difficulty createdAt slug titleLength maybeTags author { name } } }`,
     );
+
     expect(status).toBe(200);
     expect(body.errors).toBeUndefined();
     expect(body.data.recipes).toEqual([
@@ -299,6 +306,7 @@ describe('queries, mutations and field resolvers', () => {
       'query ($id: ID!) { recipe(id: $id) { title } none: recipe(id: "x") { title } echo }',
       { id: '3' },
     );
+
     expect(body.data).toEqual({ recipe: { title: 'Cake' }, none: null, echo: 'hi' });
   });
 
@@ -307,6 +315,7 @@ describe('queries, mutations and field resolvers', () => {
       app,
       '{ search(term: "a") { __typename ... on Recipe { title } ... on Author { name } } nodes { __typename id } }',
     );
+
     expect(body.errors).toBeUndefined();
     expect(body.data.search).toEqual([
       { __typename: 'Recipe', title: 'Bread' },
@@ -325,6 +334,7 @@ describe('queries, mutations and field resolvers', () => {
       app,
       'mutation { addRecipe(input: { title: "Pie", tags: ["sweet"] }) { title servings tags author { id } } }',
     );
+
     expect(body.data.addRecipe).toEqual({
       title: 'Pie',
       servings: 2,
@@ -335,6 +345,7 @@ describe('queries, mutations and field resolvers', () => {
 
   test('a method without parameter decorators gets the GqlExecutionContext', async () => {
     const { body } = await gql(app, '{ whoCalled }');
+
     expect(body.data.whoCalled).toBe('Query.whoCalled whoCalled graphql');
   });
 
@@ -342,6 +353,7 @@ describe('queries, mutations and field resolvers', () => {
     const { body } = await gql(app, 'query Q { requestInfo }', undefined, {
       'x-request-id': 'req-42',
     });
+
     expect(body.data.requestInfo).toBe('req-42 query');
   });
 
@@ -349,12 +361,14 @@ describe('queries, mutations and field resolvers', () => {
     const q = '{ nodes { ... on Author { a: requestNumber b: requestNumber } } }';
     const first = (await gql(app, q)).body.data.nodes[1];
     const second = (await gql(app, q)).body.data.nodes[1];
+
     expect(first.a).toBe(first.b);
     expect(second.a).toBe(first.a + 1);
   });
 
   test('a field resolver on a type reached through a list', async () => {
     const { body } = await gql(app, '{ nodes { ... on Author { recipes { title } } } }');
+
     expect(body.data.nodes[1].recipes.map((r: { title: string }) => r.title)).toEqual([
       'Soup',
       'Cake',
@@ -363,6 +377,7 @@ describe('queries, mutations and field resolvers', () => {
 
   test('an HttpException becomes an error with extensions.code', async () => {
     const { status, body } = await gql(app, '{ recipeOrThrow(id: "9") { id } }');
+
     expect(status).toBe(200);
     expect(body.data).toBeNull();
     expect(body.errors).toEqual([
@@ -381,6 +396,7 @@ describe('the HTTP endpoint', () => {
     const res = await app.handle(
       `/graphql?query=${encodeURIComponent('query ($id: ID!) { recipe(id: $id) { title } }')}&variables=${encodeURIComponent('{"id":"2"}')}`,
     );
+
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8');
     expect(await res.json()).toEqual({ data: { recipe: { title: 'Bread' } } });
@@ -390,6 +406,7 @@ describe('the HTTP endpoint', () => {
     const res = await app.handle(
       `/graphql?query=${encodeURIComponent('mutation { addRecipe(input: {title: "x"}) { id } }')}`,
     );
+
     expect(res.status).toBe(405);
     expect(res.headers.get('allow')).toBe('POST');
   });
@@ -398,11 +415,13 @@ describe('the HTTP endpoint', () => {
     const bad = await gql(app, '{ nope }', undefined, {
       accept: 'application/graphql-response+json',
     });
+
     expect(bad.status).toBe(400);
     expect(bad.body.errors![0].message).toContain('Cannot query field "nope"');
     const syntax = await gql(app, '{ recipes(', undefined, {
       accept: 'application/graphql-response+json',
     });
+
     expect(syntax.status).toBe(400);
     expect(syntax.body.errors![0].message).toStartWith('Syntax Error');
     const vars = await gql(
@@ -411,6 +430,7 @@ describe('the HTTP endpoint', () => {
       {},
       { accept: 'application/graphql-response+json' },
     );
+
     expect(vars.status).toBe(400);
     expect(vars.body.data).toBeUndefined();
   });
@@ -421,6 +441,7 @@ describe('the HTTP endpoint', () => {
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ query: '{ nope }' }),
     });
+
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8');
   });
@@ -428,6 +449,7 @@ describe('the HTTP endpoint', () => {
   test('malformed requests', async () => {
     const post = (body: string, type = 'application/json') =>
       app.handle('/graphql', { method: 'POST', headers: { 'content-type': type }, body });
+
     expect((await post('{not json')).status).toBe(400);
     expect((await post('[]')).status).toBe(400);
     expect((await post('{}')).status).toBe(400);
@@ -435,6 +457,7 @@ describe('the HTTP endpoint', () => {
     expect((await post('query', 'text/plain')).status).toBe(415);
     expect((await app.handle('/graphql?query={echo}&variables=oops')).status).toBe(400);
     const put = await app.handle('/graphql', { method: 'PUT' });
+
     expect(put.status).toBe(405);
     expect(put.headers.get('allow')).toBe('GET, POST');
     expect((await app.handle('/graphql', { method: 'OPTIONS' })).status).toBe(204);
@@ -442,8 +465,10 @@ describe('the HTTP endpoint', () => {
 
   test('a browser GET without a query gets GraphiQL', async () => {
     const res = await app.handle('/graphql', { headers: { accept: 'text/html' } });
+
     expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
     const html = await res.text();
+
     expect(html).toContain('graphiql@6');
     expect(html).toContain('"/graphql"');
   });
@@ -462,10 +487,12 @@ describe('the HTTP endpoint', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ query: q, operationName: 'B' }),
     });
+
     expect(((await res.json()) as { data: unknown }).data).toEqual({
       whoCalled: 'Query.whoCalled whoCalled graphql',
     });
     const none = await gql(app, q);
+
     expect(none.body.errors![0].message).toContain('Must provide operation name');
   });
 });
@@ -473,8 +500,10 @@ describe('the HTTP endpoint', () => {
 describe('module options', () => {
   test('path, autoSchemaFile, sortSchema and the document cache', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'bunavel-gql-'));
+
     try {
       const file = join(dir, 'nested', 'schema.gql');
+
       @Resolver()
       class Hello {
         @Query(() => String) zeta() {
@@ -497,6 +526,7 @@ describe('module options', () => {
       })
       class M {}
       const a = await Bunavel.create(M);
+
       try {
         expect((await gql(a, '{ alpha zeta }', undefined, {}, '/api/gql')).body.data).toEqual({
           alpha: 'a',
@@ -545,11 +575,14 @@ describe('module options', () => {
     })
     class M {}
     const a = await Bunavel.create(M);
+
     try {
       expect((await gql(a, '{ hi }', undefined, {}, '/g')).body.data).toEqual({ hi: 'hi' });
       const intro = await gql(a, '{ __schema { types { name } } }', undefined, {}, '/g');
+
       expect(intro.body.errors![0].message).toContain('introspection');
       const page = await a.handle('/g', { headers: { accept: 'text/html' } });
+
       expect(page.status).toBe(400);
       expect(await page.json()).toEqual({ errors: [{ message: 'Missing query' }] });
     } finally {
@@ -563,6 +596,7 @@ describe('boot errors', () => {
     @Module({ imports: [GraphQLModule.forRoot(options)], providers: providers as never[] })
     class M {}
     const a = await Bunavel.create(M);
+
     try {
       await a.init();
     } finally {
@@ -693,12 +727,14 @@ describe('boot errors', () => {
         // @ts-expect-error: a field is not a method
         @Query(() => String) notAMethod = 1;
       }
+
       return X;
     }).toThrow('only methods resolve fields');
     expect(() => {
       class X {
         @Field(() => String) static s = '';
       }
+
       return X;
     }).toThrow('fields must be public instance members');
   });
@@ -713,6 +749,7 @@ describe('boot errors', () => {
     @Module({ imports: [GraphQLModule.forRoot()], providers: [R] })
     class M {}
     const a = await Bunavel.create(M);
+
     try {
       expect(() => a.get(GraphQLSchemaHost).schema).toThrow(
         'call app.init(), listen() or handle() first',

@@ -16,9 +16,11 @@ export function InjectLogger(context?: string) {
   ) {
     if (ctx.static)
       throw new TypeError(`@InjectLogger() can't be used on static field ${String(ctx.name)}`);
+
     return function (this: This): V {
       const root = inject(Logger, { optional: true }) ?? Logger.fallback();
       const name = context ?? (this as { constructor?: { name?: string } }).constructor?.name;
+
       return (name ? root.child(name) : root) as V;
     };
   };

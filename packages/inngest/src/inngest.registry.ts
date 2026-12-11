@@ -43,13 +43,16 @@ export class InngestRegistry {
           { status: 503 },
         ),
       );
+
     // The SDK resolves req.url against `https://${Host}`, which throws without a Host header
     // (in-process app.handle() requests): give it the URL's own host.
     if (!req.headers.has('host')) {
       const headers = new Headers(req.headers);
+
       headers.set('host', new URL(req.url).host);
       req = new Request(req, { headers });
     }
+
     return this.handler(req);
   }
 
@@ -83,15 +86,19 @@ export class InngestRegistry {
             : "InngestModule isn't in connect mode (mode: 'connect')",
         ),
       );
+
     return this.conn.ready;
   }
 
   async onApplicationBootstrap(): Promise<void> {
     const mode: unknown = this.options.mode;
+
     if (mode !== undefined && mode !== 'serve' && mode !== 'connect')
       throw new Error(`InngestModule: mode must be 'serve' or 'connect', got ${String(mode)}`);
+
     if (mode !== 'connect' && this.options.connect)
       throw new Error("InngestModule: `connect` options need mode: 'connect'");
+
     this.collect();
     // Built in connect mode too: `path` may mount the HTTP handler alongside.
     this.handler ??= serve({
@@ -107,20 +114,28 @@ export class InngestRegistry {
       client: this.client,
       functions: this.list(),
     });
+
     if (this.options.mode !== 'connect' || this.conn) return;
+
     const conn = startConnection(this.client, this.list(), this.options.connect);
+
     this.conn = conn;
+
     if (!this.options.connect?.failOnError) return;
+
     // app.close() during boot waits for init(): stop waiting (and connecting) then, or a close
     // while Inngest is unreachable would hang as long as the outage lasts.
     const abort = () => void conn.close();
+
     if (this.shutdown.aborted) abort();
     else this.shutdown.addEventListener('abort', abort, { once: true });
+
     try {
       await conn.ready;
     } catch (error) {
       // A retried init() starts a new connection (unless the app is closing).
       if (!this.shutdown.aborted) this.conn = undefined;
+
       throw new Error(
         `Inngest Connect failed to connect: ${error instanceof Error ? error.message : String(error)}`,
         { cause: error },
@@ -145,10 +160,12 @@ export class InngestRegistry {
    */
   collect(): void {
     if (this.collected) return;
+
     const functions = collectFunctions(this.options, this.moduleRef.container.modules, this.client);
 
     // Only after every check passed, so a failed boot can be retried cleanly.
     for (const fn of functions) this.byId.set(fn.opts.id, fn);
+
     this.collected = true;
   }
 }

@@ -27,6 +27,7 @@ export function Session() {
   ): ClassAccessorDecoratorResult<This, V> => {
     if (context.kind !== 'accessor')
       throw new TypeError('@Session() decorates an accessor field: @Session() accessor session');
+
     return {
       get: () => currentSession() as V,
       set: () => {

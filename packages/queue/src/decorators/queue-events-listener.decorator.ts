@@ -13,7 +13,9 @@ import { queueNameOf } from '../utils/queue-name-of.util';
  */
 export function QueueEventsListener(queue: QueueRef, options: QueueEventsListenerOptions = {}) {
   const name = queueNameOf(queue);
+
   checkQueueName(name, '@QueueEventsListener');
+
   return (_target: Class, ctx: ClassDecoratorContext) => {
     ctx.metadata[EVENTS_LISTENER] = { queue: name, options } satisfies EventsListenerDef;
   };

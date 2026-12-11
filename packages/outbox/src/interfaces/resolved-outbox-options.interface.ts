@@ -29,8 +29,7 @@ export interface ResolvedOutboxOptions {
     readonly attempts: number;
     readonly backoff: (attempt: number, error: unknown) => number;
     readonly retryIf:
-      | ((error: unknown, attempt: number, message: OutboxMessage) => boolean)
-      | undefined;
+      ((error: unknown, attempt: number, message: OutboxMessage) => boolean) | undefined;
   };
   readonly retention: {
     readonly published: number;

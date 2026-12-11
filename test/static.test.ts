@@ -10,6 +10,7 @@ import { listenLocal } from './fixtures/listen';
 
 const base = mkdtempSync(join(tmpdir(), 'bunavel-static-'));
 const pub = join(base, 'public');
+
 mkdirSync(join(pub, 'docs'), { recursive: true });
 mkdirSync(join(pub, 'empty'));
 writeFileSync(join(pub, 'app.js'), 'console.log(1)');
@@ -48,7 +49,9 @@ class AppModule {
 
 async function create(native?: boolean) {
   const app = await Bunavel.create(AppModule);
+
   app.useStaticAssets(pub, { prefix: '/static', native });
+
   return app;
 }
 
@@ -56,8 +59,10 @@ describe('useStaticAssets', () => {
   test('serves files with Content-Type, ETag and 304s; routes take precedence (native: false)', async () => {
     const app = await create(false);
     const server = await listenLocal(app);
+
     try {
       const res = await fetch(new URL('/static/app.js', server.url));
+
       expect(res.status).toBe(200);
       expect(res.headers.get('content-type')).toContain('javascript');
       expect(await res.text()).toBe('console.log(1)');
@@ -65,6 +70,7 @@ describe('useStaticAssets', () => {
       const again = await fetch(new URL('/static/app.js', server.url), {
         headers: { 'if-none-match': etag },
       });
+
       expect(again.status).toBe(304);
       expect(await (await fetch(new URL('/static/api', server.url))).text()).toBe('controller');
     } finally {
@@ -76,6 +82,7 @@ describe('useStaticAssets', () => {
     const live = await create();
     const server = await listenLocal(live);
     const inProcess = await create();
+
     try {
       for (const path of [
         '/static/app.js',
@@ -92,6 +99,7 @@ describe('useStaticAssets', () => {
         // app.handle() takes a URL, which resolves '..' itself; send the same raw target.
         const mine = await inProcess.handle(new Request(`http://localhost${path}`));
         const body = await mine.text();
+
         expect({ path, status: mine.status, body: mine.status === 200 ? body : '' }).toEqual({
           path,
           status: real.status,
@@ -107,6 +115,7 @@ describe('useStaticAssets', () => {
     // (app.handle() takes a URL, which has already resolved them.)
     const app = await create();
     const server = await listenLocal(app);
+
     try {
       // Nothing outside the directory, however the path is spelled ('/static/docs/../app.js'
       // is just /static/app.js).
@@ -117,6 +126,7 @@ describe('useStaticAssets', () => {
         '/static/docs/..%5c..%5csecret.txt',
       ]) {
         const res = await raw(server, target);
+
         expect({ target, body: res.body }).not.toEqual({ target, body: 'secret' });
         expect({ target, ok: res.status === 200 }).toEqual({ target, ok: false });
       }
@@ -128,18 +138,21 @@ describe('useStaticAssets', () => {
   test('a directory without a trailing slash redirects', async () => {
     const app = await create();
     const res = await app.handle('/static/docs');
+
     expect(res.status).toBe(301);
     expect(res.headers.get('location')).toBe('/static/docs/');
   });
 
   test('symlinks cannot lead out of the directory, index.html included', async () => {
     const app = await create();
+
     expect((await app.handle('/static/escape.txt')).status).toBe(404);
     expect((await app.handle('/static/trap/')).status).toBe(404);
   });
 
   test('dotfiles are never served', async () => {
     const app = await create();
+
     for (const p of ['/static/.env', '/static/.git/config', '/static/%2eenv']) {
       expect({ p, status: (await app.handle(p)).status }).toEqual({ p, status: 404 });
     }
@@ -148,6 +161,7 @@ describe('useStaticAssets', () => {
   test('only GET and HEAD; other methods and misses get the app 404 and its middleware', async () => {
     const app = await create();
     const post = await app.handle('/static/app.js', { method: 'POST' });
+
     expect(post.status).toBe(404);
     expect(await post.json()).toEqual({ statusCode: 404, message: 'Not Found' });
     expect((await app.handle('/static/app.js', { method: 'HEAD' })).status).toBe(200);
@@ -159,6 +173,7 @@ describe('useStaticAssets', () => {
     const first = await app.handle('/static/app.js');
     const etag = first.headers.get('etag')!;
     const modified = first.headers.get('last-modified')!;
+
     expect(etag).toMatch(/^W\/"/);
     expect(
       (await app.handle('/static/app.js', { headers: { 'if-none-match': etag } })).status,
@@ -167,10 +182,12 @@ describe('useStaticAssets', () => {
       (await app.handle('/static/app.js', { headers: { 'if-modified-since': modified } })).status,
     ).toBe(304);
     const server = await listenLocal(app);
+
     try {
       const part = await fetch(new URL('/static/app.js', server.url), {
         headers: { range: 'bytes=0-6' },
       });
+
       expect(part.status).toBe(206);
       expect(await part.text()).toBe('console');
     } finally {
@@ -180,11 +197,13 @@ describe('useStaticAssets', () => {
 
   test('a dotfile reached through a symlink is refused', async () => {
     const app = await create();
+
     expect((await app.handle('/static/visible-link')).status).toBe(404);
   });
 
   test('percent-encoded names serve the file (as encodeURIComponent writes them)', async () => {
     const app = await create();
+
     for (const p of [
       '/static/logo%402x.png',
       '/static/logo@2x.png',
@@ -199,10 +218,13 @@ describe('useStaticAssets', () => {
     @Module({})
     class Plain {}
     const app = await Bunavel.create(Plain);
+
     app.useStaticAssets(pub, { prefix: '/static' });
     const server = await listenLocal(app);
+
     try {
       const status = await rawStatus(server, 'GET /static/missing HTTP/1.0\r\n\r\n');
+
       expect(status).toBe(404);
       expect(await raw(server, '/static/app.js').then((r) => r.status)).toBe(200);
     } finally {
@@ -213,6 +235,7 @@ describe('useStaticAssets', () => {
   test('a directory created after boot is served (a failed lookup is not cached)', async () => {
     const late = join(base, 'late');
     const app = await Bunavel.create(AppModule);
+
     mkdirSync(late);
     app.useStaticAssets(late, { prefix: '/late' });
     rmSync(late, { recursive: true });
@@ -225,6 +248,7 @@ describe('useStaticAssets', () => {
   test('the bare prefix redirects to the directory', async () => {
     const app = await create();
     const res = await app.handle('/static?v=2');
+
     expect(res.status).toBe(301);
     expect(res.headers.get('location')).toBe('/static/?v=2');
   });
@@ -240,6 +264,7 @@ describe('useStaticAssets', () => {
     @Module({ controllers: [Uploads] })
     class Root {}
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(pub, { prefix: '/uploads' });
     expect(await (await app.handle('/uploads/x', { method: 'POST' })).text()).toBe('stored');
     expect((await app.handle('/uploads/app.js')).status).toBe(200);
@@ -248,12 +273,16 @@ describe('useStaticAssets', () => {
   test('a prefix miss falls back to root-prefix files with or without middleware', async () => {
     mkdirSync(join(base, 'root', 'static'), { recursive: true });
     writeFileSync(join(base, 'root', 'static', 'fallback.txt'), 'fb');
+
     for (const withMiddleware of [false, true]) {
       const app = await Bunavel.create(AppModule);
+
       if (withMiddleware) app.use((_ctx: unknown, next: () => unknown) => next());
+
       app.useStaticAssets(pub, { prefix: '/static' });
       app.useStaticAssets(join(base, 'root'));
       const res = await app.handle('/static/fallback.txt');
+
       expect({ withMiddleware, status: res.status }).toEqual({ withMiddleware, status: 200 });
     }
   });
@@ -261,7 +290,9 @@ describe('useStaticAssets', () => {
   test('middleware on a path served by a root-prefix directory does not warn', async () => {
     const warnings: string[] = [];
     const original = console.warn;
+
     console.warn = (m: string) => void warnings.push(m);
+
     try {
       @Module({})
       class Root {
@@ -270,11 +301,13 @@ describe('useStaticAssets', () => {
         }
       }
       const app = await Bunavel.create(Root);
+
       app.useStaticAssets(pub);
       await app.init();
     } finally {
       console.warn = original;
     }
+
     expect(warnings).toEqual([]);
   });
 
@@ -286,11 +319,14 @@ describe('useStaticAssets', () => {
       }
     }
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(pub);
     const server = await listenLocal(app);
     const send = (head: string) => rawStatus(server, head);
+
     try {
       expect(await send('GET /private/secret.txt HTTP/1.0\r\n\r\n')).toBe(401);
+
       for (const target of [
         '/x/../private/secret.txt',
         '/./private/secret.txt',
@@ -299,6 +335,7 @@ describe('useStaticAssets', () => {
       ]) {
         for (const host of ['', 'Host: a b\r\n']) {
           const status = await send(`GET ${target} HTTP/1.0\r\n${host}\r\n`);
+
           expect({ target, host, status }).not.toEqual({ target, host, status: 200 });
         }
       }
@@ -318,6 +355,7 @@ describe('useStaticAssets', () => {
     @Module({ controllers: [Spa] })
     class Root {}
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(pub);
     await expect(app.init()).rejects.toThrow(/would shadow every file/);
   });
@@ -325,12 +363,14 @@ describe('useStaticAssets', () => {
   test('responses revalidate, and Content-Type follows the requested name', async () => {
     const app = await create();
     const res = await app.handle('/static/app.js');
+
     expect(res.headers.get('cache-control')).toBe('public, max-age=0');
     expect((await app.handle('/static/data.json')).headers.get('content-type')).toContain('json');
   });
 
   test('the bare-prefix redirect goes through middleware', async () => {
     const app = await Bunavel.create(AppModule);
+
     app.use(() => new Response(null, { status: 503 }));
     app.useStaticAssets(pub, { prefix: '/static' });
     expect((await app.handle('/static')).status).toBe(503);
@@ -344,8 +384,10 @@ describe('useStaticAssets', () => {
       }
     }
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(pub, { prefix: '/static' });
     expect((await app.handle('/static/private/secret.txt')).status).toBe(401);
+
     for (const p of [
       '/static/PRIVATE/secret.txt',
       '/static/Private/SECRET.txt',
@@ -353,6 +395,7 @@ describe('useStaticAssets', () => {
     ]) {
       expect({ p, status: (await app.handle(p)).status }).toEqual({ p, status: 404 });
     }
+
     expect((await app.handle('/static/data.json')).status).toBe(200); // in-directory symlink still fine
   });
 
@@ -367,6 +410,7 @@ describe('useStaticAssets', () => {
     @Module({ controllers: [Spa] })
     class Root {}
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(pub);
     await expect(app.init()).rejects.toThrow(/would shadow every file/);
   });
@@ -382,6 +426,7 @@ describe('useStaticAssets', () => {
     @Module({ controllers: [Api2] })
     class Root {}
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(pub, { prefix: '/api/files' });
     await expect(app.init()).rejects.toThrow(/sits under GET/);
   });
@@ -397,6 +442,7 @@ describe('useStaticAssets', () => {
     @Module({ controllers: [Spa] })
     class Root {}
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(pub, { prefix: '/assets' });
     app.useStaticAssets(join(pub, 'docs'), { prefix: '/assets/docs-root' });
     expect(await (await app.handle('/assets/app.js')).text()).toBe('console.log(1)');
@@ -406,11 +452,13 @@ describe('useStaticAssets', () => {
 
   test('a file written a moment after a listing is still served', async () => {
     const dir = join(base, 'fresh');
+
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'a.txt'), 'a');
     @Module({})
     class Root {}
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(dir, { prefix: '/fresh' });
     expect((await app.handle('/fresh/a.txt')).status).toBe(200);
     writeFileSync(join(dir, 'new.txt'), 'new');
@@ -419,11 +467,13 @@ describe('useStaticAssets', () => {
 
   test('several root directories are tried in order', async () => {
     const second = join(base, 'second');
+
     mkdirSync(second, { recursive: true });
     writeFileSync(join(second, 'only-here.txt'), 'second');
     @Module({})
     class Root {}
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(pub).useStaticAssets(second);
     expect(await (await app.handle('/app.js')).text()).toBe('console.log(1)');
     expect(await (await app.handle('/only-here.txt')).text()).toBe('second');
@@ -431,6 +481,7 @@ describe('useStaticAssets', () => {
 
   test('a directory redirect keeps the query string', async () => {
     const app = await create();
+
     expect((await app.handle('/static/docs?v=1')).headers.get('location')).toBe(
       '/static/docs/?v=1',
     );
@@ -442,12 +493,15 @@ describe('useStaticAssets', () => {
       configure(c: MiddlewareConsumer) {
         c.apply(async (_ctx: unknown, next: () => Response | Promise<Response>) => {
           const res = await next();
+
           res.headers.set('x-mw', '1');
+
           return res;
         }).forRoutes('/static/*');
       }
     }
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(pub, { prefix: '/static' });
     expect((await app.handle('/static/app.js')).headers.get('x-mw')).toBe('1');
   });
@@ -470,16 +524,21 @@ describe('useStaticAssets', () => {
       }
     }
     const app = await Bunavel.create(Root);
+
     app.useStaticAssets(pub);
     const server = await listenLocal(app);
+
     try {
       const at = (p: string, init?: RequestInit) => fetch(new URL(p, server.url), init);
+
       expect(await (await at('/app.js')).text()).toBe('console.log(1)');
       expect(await (await at('/cats')).json()).toEqual(['tom']);
       const preflight = await at('/cats', { method: 'OPTIONS' });
+
       expect(preflight.status).toBe(204);
       expect(preflight.headers.get('access-control-allow-origin')).toBe('*');
       const miss = await at('/nope', { method: 'POST' });
+
       expect(await miss.json()).toEqual({ statusCode: 404, message: 'Not Found' });
     } finally {
       await app.close();
@@ -488,6 +547,7 @@ describe('useStaticAssets', () => {
 
   test('bad configuration fails fast', async () => {
     const app = await Bunavel.create(AppModule);
+
     expect(() => app.useStaticAssets(join(base, 'nope'))).toThrow(/not a directory/);
     expect(() => app.useStaticAssets(pub, { prefix: '/assets/*' })).toThrow(/plain path/);
     expect(() => app.useStaticAssets(pub, { prefix: '/my files' })).toThrow(/plain path/);

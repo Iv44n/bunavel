@@ -24,6 +24,7 @@ import { createClient } from 'graphql-ws';
 import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
+
 afterEach(async () => {
   while (apps.length) await apps.pop()!.close();
 });
@@ -50,6 +51,7 @@ class Slow {
   async slow() {
     await Bun.sleep(60);
     log.push('resolver done');
+
     return 'late';
   }
 }
@@ -61,7 +63,9 @@ async function gqlApp() {
   })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
+
   return app;
 }
 
@@ -73,6 +77,7 @@ test('GraphQL over SSE, no scope: close() waits for the aborted resolver', async
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
     body: JSON.stringify({ query: '{ slow }' }),
   });
+
   expect(await res.text()).toContain('SERVICE_UNAVAILABLE');
   await app.close();
   apps.length = 0;
@@ -89,6 +94,7 @@ test('GraphQL over WebSocket, no scope: close() waits for the aborted resolver',
     retryAttempts: 0,
     lazy: true,
   });
+
   await new Promise<void>((resolve) =>
     client.subscribe({ query: '{ slow }' }, { next: () => {}, error: resolve, complete: resolve }),
   );
@@ -112,12 +118,14 @@ test("a 404 chain's request scope uses the app's HeldScopes: close() waits for i
     use(ctx: Context, next: Next) {
       // Work an abort left running, as an interceptor's next() holds it.
       ctx._callAbort().hold(Bun.sleep(60).then(() => void log.push('held done')));
+
       return next();
     }
   }
   @Module({ providers: [Hooks, PerRequest] })
   class AppModule {}
   const app = await Bunavel.create(AppModule);
+
   apps.push(app);
   app.use(Holding);
   expect((await app.handle('/missing')).status).toBe(404);

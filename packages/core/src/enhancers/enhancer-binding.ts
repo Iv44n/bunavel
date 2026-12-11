@@ -20,7 +20,9 @@ export const markScoped = (item: object): void => {
 
 export function scopeOf(ctx: ScopedContext): RequestScope {
   const scope = ctx._scope;
+
   if (!scope) throw new Error('No request scope on this context');
+
   return scope;
 }
 
@@ -34,10 +36,15 @@ export function bindEnhancer<T extends object, C extends ScopedContext>(
   delegate: (get: (ctx: C) => T, cls: Class<T>) => T,
 ): T {
   if (typeof item !== 'function') return item;
+
   const cls = item as Class<T>;
   const binding: Binding<T> = mod.binding(cls);
+
   if (!binding.scoped) return binding.instance;
+
   const standIn = delegate((ctx) => binding.get(scopeOf(ctx)), cls);
+
   scopedStandIns.add(standIn);
+
   return standIn;
 }

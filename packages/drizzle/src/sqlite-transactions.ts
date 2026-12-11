@@ -32,39 +32,53 @@ export class SqliteTransactions {
     turn: SqliteTurn,
   ): Promise<unknown> {
     const behavior = (config as { behavior?: string } | undefined)?.behavior ?? 'deferred';
+
     if (!BEHAVIORS.has(behavior))
       throw new TypeError(`SQLite transaction behavior must be deferred, immediate or exclusive`);
+
     const run = async () => {
       this.client.run(`begin ${behavior}`);
+
       try {
         const result = await fn(db);
+
         this.client.run('commit');
+
         return result;
       } catch (error) {
         if (this.client.inTransaction) this.client.run('rollback');
+
         throw error;
       }
     };
+
     const previous = this.tail;
     const next = waitTurn(previous, turn).then(run);
+
     // The next turn waits for this one, and for the previous one even if this one gave up.
     // Mapped to undefined so each turn doesn't keep the results (and the chain) alive.
     this.tail = Promise.allSettled([previous, next]).then(() => undefined);
+
     return next;
   }
 
   async savepoint(tx: unknown, fn: (tx: unknown) => Promise<unknown>): Promise<unknown> {
     const name = `bunavel_sp${++this.savepoints}`;
+
     this.client.run(`savepoint ${name}`);
+
     try {
       const result = await fn(tx);
+
       this.client.run(`release savepoint ${name}`);
+
       return result;
     } catch (error) {
       if (this.client.inTransaction) {
         this.client.run(`rollback to savepoint ${name}`);
         this.client.run(`release savepoint ${name}`);
       }
+
       throw error;
     }
   }
@@ -73,8 +87,10 @@ export class SqliteTransactions {
 async function waitTurn(previous: Promise<unknown>, turn: SqliteTurn): Promise<void> {
   if (turn.timeout === undefined) {
     await previous;
+
     return;
   }
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(
@@ -89,6 +105,7 @@ async function waitTurn(previous: Promise<unknown>, turn: SqliteTurn): Promise<v
       turn.timeout,
     );
   });
+
   try {
     await Promise.race([previous, expired]);
   } finally {
@@ -101,6 +118,8 @@ const shared = new WeakMap<Database, SqliteTransactions>();
 /** The turn-taking of a bun:sqlite Database, shared by every host on it. */
 export function sqliteTransactionsFor(client: Database): SqliteTransactions {
   let t = shared.get(client);
+
   if (!t) shared.set(client, (t = new SqliteTransactions(client)));
+
   return t;
 }

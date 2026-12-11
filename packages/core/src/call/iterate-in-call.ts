@@ -11,6 +11,7 @@ export function iterateInCall<T>(
   source: AsyncIterable<T>,
 ): AsyncIterableIterator<T> {
   const it = source[Symbol.asyncIterator]();
+
   return {
     next: (value?: unknown) => runInCall(call, () => it.next(value)),
     return: (value?: unknown) =>
@@ -18,6 +19,7 @@ export function iterateInCall<T>(
     throw: (error?: unknown) =>
       runInCall(call, async () => {
         if (it.throw) return it.throw(error);
+
         throw error;
       }),
     [Symbol.asyncIterator]() {

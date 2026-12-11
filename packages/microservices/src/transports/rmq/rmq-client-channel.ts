@@ -7,6 +7,7 @@ import { assertPublishOptions, publishFailure } from './rmq-publish-options';
 export async function declareClientChannel(ch: AmqpChannel, o: RmqTransportOptions): Promise<void> {
   if (!o.wildcards && o.exchangeType !== 'fanout') {
     if (!noAssertOf(o)) await ch.assertQueue(queueOf(o), o.queueOptions ?? {});
+
     if (o.exchange && o.routingKey) await ch.bindQueue(queueOf(o), o.exchange, o.routingKey);
   } else {
     await ch.assertExchange(exchangeOf(o), o.exchangeType ?? 'topic', {
@@ -14,6 +15,7 @@ export async function declareClientChannel(ch: AmqpChannel, o: RmqTransportOptio
       arguments: o.exchangeArguments ?? {},
     });
   }
+
   await ch.prefetch(o.prefetchCount || 0, o.isGlobalPrefetchCount || false);
 }
 
@@ -26,10 +28,12 @@ export function publishTo(
   pattern: string,
 ): Promise<unknown> {
   const viaExchange = o.wildcards === true || o.exchangeType === 'fanout';
+
   assertPublishOptions(options, viaExchange ? pattern : undefined);
   const published = viaExchange
     ? channel.publish(exchangeOf(o), pattern, content, options)
     : channel.sendToQueue(queueOf(o), content, options);
+
   return publishFailure(published, content);
 }
 
@@ -39,6 +43,8 @@ export function clientHeaders(
   options: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
   const own = options?.headers as Record<string, unknown> | undefined;
+
   if (!own && !o.headers) return undefined;
+
   return { ...o.headers, ...own };
 }

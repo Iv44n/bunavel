@@ -34,29 +34,37 @@ export const OpenApiModule = {
       document: () => {
         if (!document) {
           const built = createDocument(app, documentOptions);
+
           document = transform ? transform(built) : built;
         }
+
         return document;
       },
     };
+
     app.mount(
       specPath,
       getOnly(() => {
         json ??= JSON.stringify(handle.document());
+
         return new Response(json, {
           headers: { 'content-type': 'application/json; charset=utf-8' },
         });
       }),
       { exact: true },
     );
+
     if (docs !== false) {
       const docsPath = checkPath(docs.path ?? '/docs', 'docs path');
+
       if (docsPath === specPath) {
         throw new Error(
           `OpenApiModule.setup(): the docs page and the document can't share '${docsPath}'`,
         );
       }
+
       let html: string | undefined;
+
       app.mount(
         docsPath,
         getOnly(() => {
@@ -64,11 +72,13 @@ export const OpenApiModule = {
             ...docs,
             title: docs.title ?? handle.document().info.title,
           });
+
           return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
         }),
         { exact: true },
       );
     }
+
     return handle;
   },
 };

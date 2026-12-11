@@ -16,6 +16,7 @@ import { checkRouteTree } from './utils/flatten-route-tree';
 export class RouterModule {
   static register(routes: RouteTree[]): DynamicModule {
     checkRouteTree(routes);
+
     return { module: RouterModule, providers: [{ provide: ROUTE_TREE, useValue: routes }] };
   }
 }

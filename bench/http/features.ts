@@ -22,6 +22,7 @@ const encoded = (encoding: string) => (res: Response, text: string) => {
     throw new Error(
       `content-encoding is ${res.headers.get('content-encoding')}, expected ${encoding}`,
     );
+
   if (text.length < 9000) throw new Error(`body is ${text.length} bytes, expected about 10 KB`);
 };
 
@@ -30,9 +31,12 @@ const tracesRequests =
   (path: string, headers: Record<string, string> = {}) =>
   async (_res: Response, _text: string, base: string) => {
     const before = Number(await (await fetch(`${base}/debug/spans`)).text());
+
     for (let i = 0; i < 5; i++) await (await fetch(`${base}${path}`, { headers })).arrayBuffer();
+
     await Bun.sleep(5600);
     const after = Number(await (await fetch(`${base}/debug/spans`)).text());
+
     if (!(after - before >= 5)) throw new Error(`exported ${after - before} spans for 5 requests`);
   };
 
@@ -41,7 +45,9 @@ const fromServer = (path: string, tokenHeader?: string) => async (base: string) 
   const res = await fetch(`${base}${path}`);
   const json = (await res.json()) as { token?: string };
   const cookie = cookiesOf(res);
+
   if (!cookie) throw new Error(`GET ${path} set no cookie`);
+
   return { cookie, ...(tokenHeader && json.token && { [tokenHeader]: json.token }) };
 };
 
@@ -211,9 +217,12 @@ export const featureScenarios: Scenario[] = [
         body: '{"amount":100}',
         headers: { 'content-type': 'application/json', 'idempotency-key': '"replay-check"' },
       };
+
       await (await fetch(`${base}/payments`, init)).arrayBuffer();
       const again = await fetch(`${base}/payments`, init);
+
       await again.arrayBuffer();
+
       if (again.headers.get('idempotent-replayed') !== 'true')
         throw new Error('a repeated key was not replayed');
     },
@@ -228,7 +237,9 @@ export const featureScenarios: Scenario[] = [
     verify: (res, text) => {
       if (!res.headers.get('content-type')?.startsWith('text/event-stream'))
         throw new Error(`content-type is ${res.headers.get('content-type')}`);
+
       const events = text.split('\n').filter((l) => l.startsWith('data:'));
+
       if (events.length !== 10 || !events[9]!.includes('"i":9'))
         throw new Error(`expected 10 events, got ${events.length}: ${text.slice(0, 200)}`);
     },

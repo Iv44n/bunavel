@@ -24,14 +24,18 @@ const usable = (mod: unknown): mod is RenderModule =>
 function load(): Promise<{ render: RenderModule; createElement: CreateElement }> {
   loaded ??= (async () => {
     let createElement: CreateElement;
+
     try {
       // @ts-ignore optional peer dependency
       const react = (await import('react')) as { createElement: CreateElement };
+
       createElement = react.createElement;
     } catch (error) {
       throw missing(error);
     }
+
     let mod: unknown;
+
     // `react-email` is what React Email's docs install; it re-exports `@react-email/render`,
     // which also works on its own.
     try {
@@ -40,6 +44,7 @@ function load(): Promise<{ render: RenderModule; createElement: CreateElement }>
     } catch (error) {
       if (!isNotFound(error)) throw error;
     }
+
     if (!usable(mod)) {
       try {
         // @ts-ignore optional peer dependency
@@ -48,17 +53,21 @@ function load(): Promise<{ render: RenderModule; createElement: CreateElement }>
         if (!isNotFound(error)) throw error;
       }
     }
+
     if (!usable(mod)) throw missing();
+
     return { render: mod, createElement };
   })().catch((error: unknown) => {
     loaded = undefined; // installed later (or a transient failure): try again next time
     throw error;
   });
+
   return loaded;
 }
 
 function isNotFound(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
+
   return (
     code === 'ERR_MODULE_NOT_FOUND' ||
     code === 'MODULE_NOT_FOUND' ||
@@ -83,5 +92,6 @@ export async function renderReact(
   const element = TEMPLATE in content ? createElement(content.component, content.props) : content;
   const html = await render.render(element, options.pretty ? { pretty: true } : undefined);
   const text = options.plainText === false ? undefined : render.toPlainText(html);
+
   return { html, text };
 }

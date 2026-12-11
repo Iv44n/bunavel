@@ -40,7 +40,9 @@ class ZodPipe implements PipeTransform {
   constructor(private readonly schema: z.ZodType) {}
   transform(value: unknown) {
     const r = this.schema.safeParse(value);
+
     if (!r.success) throw new BadRequestException(r.error.issues);
+
     return r.data;
   }
 }
@@ -102,13 +104,16 @@ export class SignedController {
   @Get('signed/issue')
   issue(@Res({ passthrough: true }) res: Res) {
     platform.setSigned(res, 'sid', 'abc123');
+
     return {};
   }
 
   @Get('signed')
   signed(@Req() req: Req, @Res({ passthrough: true }) res: Res) {
     const sid = platform.readSigned(req, 'sid');
+
     platform.setSigned(res, 'seen', '1');
+
     return { sid };
   }
 }
@@ -118,6 +123,7 @@ export class SessionController {
   @Get('session/start')
   start(@Req() req: Req) {
     platform.sessionSet(req, 'user', 'u1');
+
     return {};
   }
 
@@ -129,6 +135,7 @@ export class SessionController {
   @Post('session')
   write(@Req() req: Req) {
     platform.sessionSet(req, 'views', ((platform.sessionGet(req, 'views') as number) ?? 0) + 1);
+
     return { ok: true };
   }
 }
@@ -167,9 +174,11 @@ export class StreamController {
 }
 
 type Upload = { size: number };
+
 const uploaded = (body: { name?: string }, file: Upload | undefined) => {
   if (!file || typeof body.name !== 'string')
     throw new BadRequestException('file and name are required');
+
   return { name: body.name, size: file.size };
 };
 
@@ -203,8 +212,11 @@ export class FastifyUploadController {
   @Post('upload')
   async upload(@Req() req: { file(): Promise<MultipartFile | undefined> }) {
     const data = await req.file();
+
     if (!data) throw new BadRequestException('file and name are required');
+
     const buffer = await data.toBuffer();
+
     return uploaded(
       { name: data.fields.name?.value as string | undefined },
       { size: buffer.length },

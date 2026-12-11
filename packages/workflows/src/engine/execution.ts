@@ -60,6 +60,7 @@ export class Execution {
   /** Stop it: steps see their signal abort; their results still count if they finish. */
   abort(reason: AbortReason): void {
     if (this.controller.signal.aborted) return;
+
     this.abortReason = reason;
     this.controller.abort(new WorkflowError(`workflow execution stopped: ${reason}`));
   }
@@ -74,10 +75,12 @@ export class Execution {
       version: this.def.version,
       execution: r.executions,
     };
+
     this.done = runOutsideCall(() => (instrument ? instrument(info, run) : run())).catch(
       (error: unknown) =>
         this.host.options.logger.error(`workflow instance "${r.id}" execution failed`, error),
     );
+
     return this;
   }
 
@@ -93,12 +96,16 @@ export class Execution {
       unwind ? 'unwind' : 'live',
       this.controller.signal,
     );
+
     this.state = s;
+
     s.onLeaseLost = () => {
       if (!this.controller.signal.aborted)
         this.host.events.emit({ type: 'lease-lost', id: r.id, workflow: r.name });
+
       this.abort('lease-lost');
     };
+
     if (!unwind)
       this.host.events.emit({
         type: 'workflow.started',
@@ -106,21 +113,30 @@ export class Execution {
         workflow: r.name,
         execution: r.executions,
       });
+
     const driven = await this.drive(s);
+
     if (s.crash !== undefined) return this.giveBack(s.crash);
+
     if (driven.kind === 'aborted') return this.handBack();
+
     // Non-determinism ends it as is (its compensations may not match the journal); any other
     // definition error still undoes the steps that completed.
     if (s.fatal)
       return s.fatal instanceof WorkflowNonDeterminismError
         ? this.finish('failed', s.fatal)
         : this.compensate(unwind?.status ?? 'failed', unwind?.reason ?? serializeError(s.fatal));
+
     if (unwind) return this.compensate(unwind.status, unwind.reason);
+
     if (driven.kind === 'threw') return this.compensate('failed', serializeError(driven.error));
+
     if (driven.kind === 'quiet' && s.suspend) return this.suspend();
+
     // Returned (or quiet with nothing to wait on): complete, unless the journal has entries
     // this run never asked for (steps removed without a new version).
     const extra = s.unvisited();
+
     if (extra.length > 0)
       return this.finish(
         'failed',
@@ -131,7 +147,9 @@ export class Execution {
             .join(', ')} it never asked for; steps were removed or renamed without a new version`,
         ),
       );
+
     let output: string | null;
+
     try {
       output = toJson(
         driven.kind === 'returned' ? driven.value : undefined,
@@ -140,21 +158,26 @@ export class Execution {
     } catch (error) {
       return this.finish('failed', error);
     }
+
     await this.save({ status: 'completed', output, error: null });
   }
 
   /** Run `run()` until it settles, goes quiet, or is aborted. */
   private drive(s: ExecutionState): Promise<Driven> {
     const r = this.record;
+
     return new Promise<Driven>((resolve) => {
       let settled = false;
+
       const end = (d: Driven) => {
         if (settled) return;
+
         settled = true;
         s.closed = true; // whatever run() does from now on runs nothing
         cancelDeadline?.();
         resolve(d);
       };
+
       s.onQuiet = () => end({ kind: 'quiet' });
       const cancelDeadline =
         s.mode === 'live' && r.deadlineAt !== undefined
@@ -163,6 +186,7 @@ export class Execution {
               Math.max(0, r.deadlineAt - this.host.clock.now()),
             )
           : undefined;
+
       this.controller.signal.addEventListener(
         'abort',
         () => void s.idle().then(() => end({ kind: 'aborted' })),
@@ -172,23 +196,29 @@ export class Execution {
       );
       const ctx = new WorkflowContextImpl(s);
       let result: Promise<unknown>;
+
       try {
         result = Promise.resolve(this.def.instance.run(ctx, r.input));
       } catch (error) {
         result = Promise.reject(error);
       }
+
       // Once run() settles, nothing new runs, but every branch finishes replaying from the journal
       // (registering its compensations, visiting its entries) before the outcome is decided.
       const settle = (d: Driven) => {
         s.onQuiet = undefined;
         s.draining = true;
+
         // Nothing in flight and every entry visited: nothing is left to replay (an answer from the
         // journal goes only to an operation visiting its entry). After a throw, sibling branches
         // may still reach a new operation: it halts quietly (it isn't run() awaiting outside ctx).
         if (d.kind === 'threw') s.warnedClosed = true;
+
         if (s.inflight === 0 && s.unvisited().length === 0) return end(d);
+
         void s.waitQuiet().then(() => end(d));
       };
+
       result.then(
         (value) => settle({ kind: 'returned', value }),
         (error: unknown) => settle({ kind: 'threw', error }),
@@ -200,16 +230,20 @@ export class Execution {
     const s = this.state!;
     const r = this.record;
     let wakeAt = s.suspend!.wakeAt;
+
     if (r.deadlineAt !== undefined)
       wakeAt = wakeAt === undefined ? r.deadlineAt : Math.min(wakeAt, r.deadlineAt);
+
     const saved = await this.save({
       status: 'suspended',
       availableAt: wakeAt ?? null,
       journal: [...s.takeNowValues(), ...s.pending],
       keyedWaits: s.keyedWaits,
     });
+
     if (saved) {
       this.host.events.emit({ type: 'workflow.suspended', id: r.id, workflow: r.name, wakeAt });
+
       if (wakeAt !== undefined) this.host.notify(wakeAt);
     }
   }
@@ -217,6 +251,7 @@ export class Execution {
   private async compensate(status: WorkflowStatus, reason: SerializedError): Promise<void> {
     const s = this.state!;
     const r = this.record;
+
     if (s.compensations.length > 0 && r.status !== 'compensating') {
       const held = await this.host.store.update(
         r.id,
@@ -227,31 +262,39 @@ export class Execution {
         },
         { token: this.token },
       );
+
       if (!held) return;
     }
+
     let result: UnwindResult;
+
     try {
       result = await runCompensations(s, reason);
     } catch (error) {
       // A definition error (a throwing backoff) ends it; a store failure runs it again later.
       if (!isDefinitionError(error)) return this.giveBack(error);
+
       return void (await this.save({
         status: 'compensation_failed',
         error: { ...serializeError(error), original: reason },
       }));
     }
+
     if (result.kind === 'aborted') return this.handBack();
+
     if (result.kind === 'retry')
       return void (await this.save({
         status: 'compensating',
         error: reason,
         availableAt: result.wakeAt,
       }));
+
     if (result.kind === 'failed')
       return void (await this.save({
         status: 'compensation_failed',
         error: { ...serializeError(result.error), original: reason },
       }));
+
     return this.finish(status, reason);
   }
 
@@ -266,6 +309,7 @@ export class Execution {
   /** Stopped from outside: hand it back to run now (unless the lease is gone anyway). */
   private async handBack(): Promise<void> {
     if (this.abortReason === 'lease-lost') return;
+
     await releaseExecution(this.host, this.state!, this.def, this.host.clock.now());
   }
 
@@ -276,6 +320,7 @@ export class Execution {
       error,
     );
     const now = this.host.clock.now();
+
     await releaseExecution(this.host, this.state!, this.def, now + 1000).catch(() => {});
   }
 }

@@ -25,6 +25,7 @@ export function bunPassword(
 ): BetterAuthPasswordHooks {
   const { fallback = betterAuthVerify, ...hashOptions } = options;
   const passwords = new Passwords(hashOptions);
+
   return {
     hash: (password) => passwords.hash(password.normalize('NFKC')),
     async verify({ hash, password }) {
@@ -36,12 +37,16 @@ export function bunPassword(
         password === ''
       )
         return false;
+
       if (passwordHashAlgorithm(hash) !== null) {
         const normalized = password.normalize('NFKC');
+
         if (await passwords.verify(normalized, hash)) return true;
+
         // Hashes imported from elsewhere, or made with Passwords/hashPassword, are of the raw input.
         return normalized !== password && passwords.verify(password, hash);
       }
+
       // The fallback gets the password as typed: Better Auth's verifier normalizes it itself.
       return (await fallback(password, hash)) === true;
     },
@@ -58,13 +63,16 @@ async function betterAuthVerify(password: string, hash: string): Promise<boolean
       typeof mod === 'object' && mod !== null && 'verifyPassword' in mod
         ? mod.verifyPassword
         : undefined;
+
     if (typeof verify !== 'function')
       throw new Error('bunPassword: better-auth/crypto has no verifyPassword export');
+
     return async (data) => (await verify(data)) === true;
   });
   // A failed load isn't cached: the next legacy verify tries again.
   defaultVerifier.catch(() => {
     defaultVerifier = undefined;
   });
+
   return (await defaultVerifier)({ hash, password });
 }

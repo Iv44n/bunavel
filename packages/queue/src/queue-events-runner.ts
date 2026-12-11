@@ -13,6 +13,7 @@ export function planListener(
   const entry = host.state.queues.get(def.queue);
   const { client, configKey, prefix, ...options } = def.options;
   const config = entry ? entry.config : host.config(configKey, where);
+
   return async () => {
     const opened = host.connect(config, 'events', client);
     const opts = {
@@ -27,25 +28,32 @@ export function planListener(
       (factory) => new QueueEvents(def.queue, opts, factory),
     );
     const handlers = getQueueEvents(l.cls);
+
     if (!handlers.some((h) => h.event === 'error'))
       events.on('error', (error) =>
         host.logger(config).error(`queue events for "${def.queue}" error`, error),
       );
+
     for (const h of handlers) {
       const fn = (l.instance as Record<string | symbol, unknown>)[h.key];
+
       if (typeof fn !== 'function') continue;
+
       events.on(h.event, (...a: unknown[]) =>
         host.safely(config, `${l.cls.name}.${String(h.key)}`, () =>
           Reflect.apply(fn, l.instance, a),
         ),
       );
     }
+
     const running = { component: events, disconnect: opened.close };
+
     host.state.listeners.push(running);
     events.run().catch((error: unknown) => {
       host.logger(config).error(`queue events for "${def.queue}" stopped`, error);
     });
     await events.waitUntilReady();
+
     return running;
   };
 }

@@ -16,6 +16,7 @@ import {
 import { z } from 'zod';
 
 const TAG = Symbol('tag');
+
 const Tag = (value: string) => (_target: unknown, context: ClassDecoratorContext) => {
   context.metadata[TAG] = [value];
 };
@@ -57,6 +58,7 @@ const app = await Bunavel.create(AppModule);
 const response = await (await app.handle('/things/7')).json();
 const invalid = (await app.handle('/things/abc')).status;
 const metadata = (TaggedService[Symbol.metadata] as Record<symbol, unknown> | null)?.[TAG];
+
 console.log(
   JSON.stringify({
     metadata,

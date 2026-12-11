@@ -27,8 +27,11 @@ export class TestingModule extends Application {
    */
   override resolve<T>(token: Token<T>, scope?: RequestScope): T {
     if (this.closed) throw new Error(`resolve(${tokenName(token)}): the testing module is closed`);
+
     if (scope !== undefined) return super.resolve(token, scope);
+
     const fresh = new RequestScope();
+
     try {
       return super.resolve(token, fresh);
     } finally {
@@ -62,7 +65,9 @@ export class TestingModule extends Application {
    */
   private warnUnused(): void {
     const unused = this.pendingOverrides.filter((t) => !this.container.usedOverrides.has(t));
+
     if (unused.length === 0) return;
+
     console.warn(
       `[bunavel] Override of ${unused.map(tokenName).join(', ')} was never used: no module provides it, ` +
         'and nothing built it (as a guard, interceptor, filter, controller or through resolve()). ' +

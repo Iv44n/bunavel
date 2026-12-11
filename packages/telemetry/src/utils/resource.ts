@@ -6,17 +6,24 @@ import { TELEMETRY_VERSION } from '../telemetry.constants';
 /** OTEL_RESOURCE_ATTRIBUTES: `key=value,key2=value2`, values percent-decoded. */
 export function parseResourceAttributes(value: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
+
   if (!value) return out;
+
   for (const pair of value.split(',')) {
     const i = pair.indexOf('=');
+
     if (i <= 0) continue;
+
     const key = pair.slice(0, i).trim();
     let v = pair.slice(i + 1).trim();
+
     try {
       v = decodeURIComponent(v);
     } catch {}
+
     if (key) out[key] = v;
   }
+
   return out;
 }
 
@@ -48,6 +55,8 @@ export function buildResource(options: {
     ...options.resource,
     'service.name': serviceName,
   };
+
   if (options.serviceVersion) attributes['service.version'] = options.serviceVersion;
+
   return { serviceName, attributes: keyValues(attributes) };
 }

@@ -24,6 +24,7 @@ export type FieldDecorator = (value: unknown, ctx: MemberContext) => void;
  */
 export function Field(type: TypeInput, options?: FieldOptions): FieldDecorator;
 export function Field(options?: FieldOptions): FieldDecorator;
+
 export function Field(
   typeOrOptions?: TypeInput | FieldOptions,
   maybe?: FieldOptions,
@@ -31,18 +32,22 @@ export function Field(
   const typed = isTypeInput(typeOrOptions);
   const options = (typed ? maybe : (typeOrOptions as FieldOptions | undefined)) ?? {};
   const type = typed ? (typeOrOptions as TypeInput) : options.type;
+
   return (_value, ctx) => {
     if (ctx.static || ctx.private) {
       throw new Error(
         `@Field() on ${ctx.static ? 'static' : 'private'} member ${String(ctx.name)}: fields must be public instance members`,
       );
     }
+
     if (typeof ctx.name !== 'string')
       throw new Error('@Field() on a symbol-named member: give fields string names');
+
     const list = ownList<FieldDef>(ctx.metadata, FIELDS);
     // An override in a subclass replaces the inherited declaration.
     const at = list.findIndex((f) => f.key === ctx.name);
     const def: FieldDef = { key: ctx.name, type, options };
+
     if (at === -1) list.push(def);
     else list[at] = def;
   };
@@ -59,15 +64,21 @@ type HideDecorator = (value: unknown, ctx: MemberContext | ClassDecoratorContext
 export function HideField(...keys: string[]): HideDecorator {
   return (_value, ctx) => {
     const names = ctx.kind === 'class' ? keys : [ctx.name];
+
     if (ctx.kind === 'class' && keys.length === 0)
       throw new Error("@HideField() on a class: name the fields to hide, @HideField('password')");
+
     const list = ownList<FieldDef>(ctx.metadata, FIELDS);
+
     for (const name of names) {
       if (typeof name !== 'string') throw new Error('@HideField() on a symbol-named member');
+
       const at = list.findIndex((f) => f.key === name);
+
       // A typo would otherwise leave the field in the schema without a word.
       if (at === -1)
         throw new Error(`@HideField('${name}'): no inherited @Field named '${name}' to hide`);
+
       list.splice(at, 1);
     }
   };

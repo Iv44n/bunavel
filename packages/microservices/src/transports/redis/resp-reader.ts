@@ -63,19 +63,27 @@ export class RespReader {
   /** Read `chunk`, handing every complete value to `onValue`, in order. */
   push(chunk: Uint8Array, onValue: (value: RespValue) => void): void {
     let i = 0;
+
     while (i < chunk.length) {
       if (this.bulk) {
         i = this.readBulk(chunk, i, onValue);
         continue;
       }
+
       const byte = chunk[i++]!;
+
       this.line.push(byte);
+
       if (byte !== LF) {
         if (this.line.length > MAX_LINE) throw new RespProtocolError('a header line too long');
+
         continue;
       }
+
       if (this.line.length < 2 || this.line[this.line.length - 2] !== CR) continue;
+
       const header = this.line;
+
       this.line = [];
       this.header(header, onValue);
     }
@@ -85,10 +93,13 @@ export class RespReader {
     // Every line and element counts against the frame's budget, not only bulk strings: a
     // frame of nested arrays or simple strings can't be skipped, so past it is an error.
     this.held += line.length + ELEMENT_COST;
+
     if (this.held > this.maxBytes + MAX_LINE)
       throw new RespProtocolError(`a reply over ${this.maxBytes} bytes`);
+
     const type = line[0];
     const text = this.decoder.decode(new Uint8Array(line.slice(1, -2)));
+
     switch (type) {
       case 0x2b: // + simple string
         return this.done(text, onValue);
@@ -98,26 +109,41 @@ export class RespReader {
         return this.done(integer(text), onValue);
       case 0x5f: // _ null (RESP3)
         return this.done(null, onValue);
+
       case 0x24: {
         // $ bulk string
         const size = integer(text);
+
         if (size < 0) return this.done(null, onValue);
+
         const keep = this.held + size <= this.maxBytes;
+
         if (keep) this.held += size;
+
         this.bulk = { bytes: keep ? new Uint8Array(size) : null, size, at: 0 };
+
         return;
       }
+
       case 0x2a: // * array
+
       case 0x3e: {
         // > push (RESP3)
         const count = integer(text);
+
         if (count < 0) return this.done(null, onValue);
+
         if (count > MAX_ELEMENTS) throw new RespProtocolError(`an array of ${count} elements`);
+
         if (this.stack.length >= MAX_DEPTH) throw new RespProtocolError('arrays nested too deep');
+
         if (count === 0) return this.done([], onValue);
+
         this.stack.push({ items: [], left: count });
+
         return;
       }
+
       default:
         throw new RespProtocolError(`an unknown reply type (byte ${type})`);
     }
@@ -129,11 +155,15 @@ export class RespReader {
     const take = Math.min(bulk.size + 2 - bulk.at, chunk.length - i);
     // The string's own bytes (copied, or skipped), then its CRLF.
     const data = Math.max(0, Math.min(take, bulk.size - bulk.at));
+
     if (bulk.bytes && data > 0) bulk.bytes.set(chunk.subarray(i, i + data), bulk.at);
+
     for (let k = data; k < take; k++)
       if (chunk[i + k] !== (bulk.at + k === bulk.size ? CR : LF))
         throw new RespProtocolError('a bulk string not ended by CRLF');
+
     bulk.at += take;
+
     if (bulk.at === bulk.size + 2) {
       this.bulk = undefined;
       this.done(
@@ -141,20 +171,27 @@ export class RespReader {
         onValue,
       );
     }
+
     return i + take;
   }
 
   /** A value is complete: into the array being read, or out. */
   private done(value: RespValue, onValue: (value: RespValue) => void): void {
     let complete = value;
+
     for (;;) {
       const open = this.stack.at(-1);
+
       if (!open) {
         this.held = 0;
+
         return onValue(complete);
       }
+
       open.items.push(complete);
+
       if (--open.left > 0) return;
+
       this.stack.pop();
       complete = open.items;
     }
@@ -164,6 +201,7 @@ export class RespReader {
 function integer(text: string): number {
   if (!/^-?\d{1,16}$/.test(text))
     throw new RespProtocolError(`not an integer: ${text.slice(0, 32)}`);
+
   return Number(text);
 }
 
@@ -173,17 +211,21 @@ export function encodeCommand(args: readonly string[]): Uint8Array {
   const parts = args.map((a) => encoder.encode(a));
   let head = `*${parts.length}\r\n`;
   const chunks: Uint8Array[] = [];
+
   for (const part of parts) {
     head += `$${part.length}\r\n`;
     chunks.push(encoder.encode(head), part);
     head = '\r\n';
   }
+
   chunks.push(encoder.encode(head));
   const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
   let at = 0;
+
   for (const c of chunks) {
     out.set(c, at);
     at += c.length;
   }
+
   return out;
 }

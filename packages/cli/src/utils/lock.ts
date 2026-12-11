@@ -19,6 +19,7 @@ const EMPTY_STALE_MS = 5_000;
 const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
+
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM';
@@ -28,11 +29,13 @@ const alive = (pid: number) => {
 /** A per-workspace file in the OS temp folder, keyed on the workspace's real path. */
 export function stateFile(root: string, suffix: string): string {
   let real = root;
+
   try {
     real = realpathSync(root);
   } catch {
     // not created yet
   }
+
   return join(tmpdir(), `bunavel-${Bun.hash(real).toString(16)}.${suffix}`);
 }
 
@@ -40,11 +43,14 @@ export function stateFile(root: string, suffix: string): string {
 function createExclusive(file: string, content: string): boolean {
   try {
     const fd = openSync(file, 'wx');
+
     writeSync(fd, content);
     closeSync(fd);
+
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+
     throw error;
   }
 }
@@ -54,6 +60,7 @@ function inspect(file: string): { owner: number; ageMs: number; ino: number } | 
   try {
     const stat = statSync(file);
     const text = readFileSync(file, 'utf8');
+
     return { owner: text ? Number(text) : 0, ageMs: Date.now() - stat.mtimeMs, ino: stat.ino };
   } catch {
     return undefined;
@@ -69,13 +76,18 @@ const isStale = (s: { owner: number; ageMs: number }) =>
  */
 function steal(file: string, seen: { ino: number }): void {
   const guard = `${file}.steal`;
+
   if (!createExclusive(guard, String(process.pid))) {
     const g = inspect(guard);
+
     if (g && isStale(g)) rmSync(guard, { force: true });
+
     return;
   }
+
   try {
     const now = inspect(file);
+
     if (now && now.ino === seen.ino && isStale(now)) rmSync(file, { force: true });
   } finally {
     rmSync(guard, { force: true });
@@ -91,22 +103,28 @@ function steal(file: string, seen: { ino: number }): void {
 export async function withLock<T>(root: string, fn: () => Promise<T>, timeoutMs = 30_000) {
   const file = stateFile(root, 'lock');
   const deadline = Date.now() + timeoutMs;
+
   while (!createExclusive(file, String(process.pid))) {
     const state = inspect(file);
+
     if (!state) continue; // released meanwhile
+
     if (Date.now() > deadline) {
       throw new CliError(
         `Another bunavel command (pid ${state.owner || '?'}) holds ${file}; try again.`,
       );
     }
+
     // Checked after the deadline, so a lock that keeps going stale can't hold us here forever.
     if (isStale(state)) {
       steal(file, state);
       await Bun.sleep(1);
       continue;
     }
+
     await Bun.sleep(10 + Math.random() * 20);
   }
+
   try {
     return await fn();
   } finally {

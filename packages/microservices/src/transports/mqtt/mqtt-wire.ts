@@ -22,14 +22,20 @@ export const stripShared = (filter: string): string =>
  */
 export function matchTopic(filter: string, topic: string): boolean {
   if (topic.startsWith('$') && (filter[0] === '#' || filter[0] === '+')) return false;
+
   const want = filter.split('/');
   const got = topic.split('/');
+
   for (let i = 0; i < want.length; i++) {
     const level = want[i]!;
+
     if (level === '#') return i === want.length - 1;
+
     if (got[i] === undefined) return false;
+
     if (level !== '+' && level !== got[i]) return false;
   }
+
   return want.length === got.length;
 }
 
@@ -46,7 +52,9 @@ export function isOwnReply(
 ): boolean {
   const clientTopic = replyPrefix !== undefined ? `${replyPrefix}/r/` : undefined;
   const onClientTopic = clientTopic !== undefined && topic.startsWith(clientTopic);
+
   if (!onClientTopic && !topic.endsWith(REPLY_SUFFIX)) return false;
+
   return (
     isRecord(value) &&
     (value.id !== undefined || onClientTopic) &&
@@ -54,6 +62,7 @@ export function isOwnReply(
     !routes.some((route) => {
       const filter = stripShared(route);
       const named = onClientTopic ? filter.startsWith(clientTopic) : filter.endsWith(REPLY_SUFFIX);
+
       return named && matchTopic(filter, topic);
     })
   );
@@ -77,10 +86,12 @@ export function toRequest(
   if (isRecord(value) && (value.pattern !== undefined || value.data !== undefined)) {
     // The trace context and request id a bunavel client added (see ReadPacket.headers).
     const headers = isRecord(value.headers) ? (value.headers as Record<string, string>) : undefined;
+
     return value.id === undefined
       ? { pattern: route, data: value.data, headers }
       : { pattern: route, data: value.data, id: value.id, headers };
   }
+
   return { pattern: route, data: value };
 }
 
@@ -91,9 +102,12 @@ export function toRequest(
 export function toReply(value: unknown): WritePacket {
   if (isRecord(value)) {
     const keys = Object.keys(value);
+
     if (keys.length > 0 && keys.every((key) => REPLY_KEYS.has(key))) return value as WritePacket;
   }
+
   const id = isRecord(value) ? (value.id as WritePacket['id']) : undefined;
+
   return { id, response: value, isDisposed: true };
 }
 
@@ -104,6 +118,7 @@ export function toReply(value: unknown): WritePacket {
 export function assertPublishTopic(topic: string): void {
   if (topic.includes('+') || topic.includes('#') || topic.includes('\u0000'))
     throw new Error(`MQTT: "${topic}" is not a topic name: it holds a wildcard (+ or #) or U+0000`);
+
   assertTopicLength(topic);
 }
 
@@ -111,6 +126,7 @@ export function assertPublishTopic(topic: string): void {
 export function isPublishTopic(topic: string): boolean {
   try {
     assertPublishTopic(topic);
+
     return true;
   } catch {
     return false;
@@ -119,6 +135,7 @@ export function isPublishTopic(topic: string): boolean {
 
 export function assertTopicLength(topic: string): void {
   const length = Buffer.byteLength(topic);
+
   if (length > MQTT_MAX_TOPIC_LENGTH)
     throw new Error(
       `MQTT: the topic is ${length} bytes long, past the ${MQTT_MAX_TOPIC_LENGTH} bytes MQTT allows`,

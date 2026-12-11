@@ -12,6 +12,7 @@ export function resolveBulkhead(
 ): ResolvedBulkhead {
   checkObject(input, what);
   const timeout = input.queueTimeout ?? defaults.queueTimeout;
+
   return {
     name: input.name ?? name,
     config: {

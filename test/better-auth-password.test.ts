@@ -14,7 +14,9 @@ function storedHash(db: Database, userId: string): string {
       "SELECT password FROM account WHERE providerId = 'credential' AND userId = ?",
     )
     .get(userId);
+
   if (!row) throw new Error('no credential account');
+
   return row.password;
 }
 
@@ -25,9 +27,11 @@ async function signUp(auth: Auth, email: string, password: string) {
 async function canSignIn(auth: Auth, email: string, password: string): Promise<boolean> {
   try {
     const result = await auth.api.signInEmail({ body: { email, password } });
+
     return typeof result.token === 'string';
   } catch (error) {
     if (error instanceof Error && 'statusCode' in error && error.statusCode === 401) return false;
+
     throw error;
   }
 }
@@ -41,6 +45,7 @@ async function sessionCookie(auth: Auth, email: string, password: string): Promi
     .getSetCookie()
     .map((c) => c.split(';')[0])
     .join('; ');
+
   return new Headers({ cookie });
 }
 
@@ -48,6 +53,7 @@ describe('bunPassword() (Better Auth password hook)', () => {
   test('hash and verify have the shape Better Auth expects', async () => {
     const hooks = bunPassword();
     const hash = await hooks.hash('password123');
+
     expect(hash).toStartWith('$argon2id$v=19$m=65536,t=2,p=1$');
     expect(await hooks.verify({ hash, password: 'password123' })).toBe(true);
     expect(await hooks.verify({ hash, password: 'password124' })).toBe(false);
@@ -57,8 +63,10 @@ describe('bunPassword() (Better Auth password hook)', () => {
 
   test("falls back to Better Auth's own verifier for its scrypt hashes", async () => {
     const legacy = await scryptHash('password123');
+
     expect(legacy).toMatch(/^[0-9a-f]{32}:[0-9a-f]{128}$/);
     const hooks = bunPassword();
+
     expect(await hooks.verify({ hash: legacy, password: 'password123' })).toBe(true);
     expect(await hooks.verify({ hash: legacy, password: 'password124' })).toBe(false);
   });
@@ -66,6 +74,7 @@ describe('bunPassword() (Better Auth password hook)', () => {
   test('bcrypt option, and existing bcrypt hashes from another system verify', async () => {
     const hooks = bunPassword({ algorithm: 'bcrypt', cost: 4 });
     const hash = await hooks.hash('password123');
+
     expect(hash).toStartWith('$2b$04$');
     expect(await hooks.verify({ hash, password: 'password123' })).toBe(true);
     // A PHP-style $2y$ hash, e.g. imported from a Laravel app.
@@ -81,9 +90,11 @@ describe('bunPassword() (Better Auth password hook)', () => {
       timeCost: 1,
       fallback: (password, hash) => {
         seen.push(hash);
+
         return hash === `md5-ish:${password}`;
       },
     });
+
     expect(await hooks.verify({ hash: 'md5-ish:pw', password: 'pw' })).toBe(true);
     expect(await hooks.verify({ hash: 'md5-ish:pw', password: 'px' })).toBe(false);
     await hooks.verify({ hash: await hooks.hash('pw'), password: 'pw' });
@@ -93,11 +104,13 @@ describe('bunPassword() (Better Auth password hook)', () => {
   test('NFKC-normalizes like Better Auth, so composed and decomposed input match', async () => {
     const hooks = bunPassword({ memoryCost: 8, timeCost: 1 });
     const hash = await hooks.hash('café-password');
+
     expect(await hooks.verify({ hash, password: 'café-password' })).toBe(true);
     // The stored hash is of the normalized form, so plain verifyPassword agrees on NFC input.
     expect(await verifyPassword('café-password', hash)).toBe(true);
     // And the scrypt fallback still normalizes (Better Auth does it itself).
     const legacy = await scryptHash('café-password');
+
     expect(await hooks.verify({ hash: legacy, password: 'café-password' })).toBe(true);
   });
 
@@ -109,16 +122,20 @@ describe('bunPassword() (Better Auth password hook)', () => {
 describe('bunPassword() review fixes', () => {
   test('hashes of raw (non-NFKC) input still verify: imported or made with hashPassword', async () => {
     const hooks = bunPassword({ memoryCost: 8, timeCost: 1 });
+
     for (const password of ['ｐａｓｓｗｏｒｄ１２３', 'ﬁsh-password']) {
       expect(password.normalize('NFKC')).not.toBe(password);
       const argon = await hashPassword(password, { memoryCost: 8, timeCost: 1 });
       const bcrypt = await hashPassword(password, { algorithm: 'bcrypt', cost: 4 });
+
       expect(await hooks.verify({ hash: argon, password })).toBe(true);
       expect(await hooks.verify({ hash: bcrypt, password })).toBe(true);
       expect(await hooks.verify({ hash: argon, password: password + '!' })).toBe(false);
     }
+
     // And the hook's own (normalized) hashes accept both forms.
     const own = await hooks.hash('ﬁsh-password');
+
     expect(await hooks.verify({ hash: own, password: 'ﬁsh-password' })).toBe(true);
     expect(await hooks.verify({ hash: own, password: 'fish-password' })).toBe(true);
   });
@@ -126,15 +143,18 @@ describe('bunPassword() review fixes', () => {
   test('a missing hash is false and never reaches the fallback', async () => {
     let calls = 0;
     const hooks = bunPassword({ fallback: () => (calls++, true) });
+
     // Better Auth types it as string, but a credential-less row can hand over null.
     for (const hash of [null, undefined, ''])
       expect(await hooks.verify({ hash: hash as unknown as string, password: 'pw' })).toBe(false);
+
     expect(calls).toBe(0);
   });
 
   test('$2x$ hashes go to the fallback', async () => {
     const seen: string[] = [];
     const hooks = bunPassword({ fallback: (_p, h) => (seen.push(h), false) });
+
     expect(await hooks.verify({ hash: '$2x$04$abcdefghijklmnopqrstuu', password: 'pw' })).toBe(
       false,
     );
@@ -148,6 +168,7 @@ describe('Better Auth with bunPassword() on bun:sqlite', () => {
     const auth = await createPasswordAuth(db, bunPassword());
     const { user } = await signUp(auth, 'ada@x.io', 'password123');
     const hash = storedHash(db, user.id);
+
     expect(hash).toStartWith('$argon2id$v=19$m=65536,t=2,p=1$');
     expect(await verifyPassword('password123', hash)).toBe(true);
     expect(await canSignIn(auth, 'ada@x.io', 'password123')).toBe(true);
@@ -161,10 +182,12 @@ describe('Better Auth with bunPassword() on bun:sqlite', () => {
     const before = await createPasswordAuth(db);
     const { user } = await signUp(before, 'grace@x.io', 'old-password');
     const legacy = storedHash(db, user.id);
+
     expect(legacy).toMatch(/^[0-9a-f]{32}:[0-9a-f]{128}$/);
 
     // After: same database, Bun.password hook.
     const after = await createPasswordAuth(db, bunPassword());
+
     expect(await canSignIn(after, 'grace@x.io', 'old-password')).toBe(true);
     expect(await canSignIn(after, 'grace@x.io', 'wrong-password')).toBe(false);
     expect(storedHash(db, user.id)).toBe(legacy); // a sign-in alone doesn't rewrite it
@@ -180,6 +203,7 @@ describe('Better Auth with bunPassword() on bun:sqlite', () => {
 
     // New users on the same database get argon2id straight away.
     const { user: newUser } = await signUp(after, 'linus@x.io', 'password123');
+
     expect(storedHash(db, newUser.id)).toStartWith('$argon2id$');
   });
 
@@ -197,6 +221,7 @@ describe('Better Auth with bunPassword() on bun:sqlite', () => {
     @Module({ imports: [BetterAuthModule.forRoot({ auth })], controllers: [MeController] })
     class App {}
     const app = await Bunavel.create(App);
+
     app.useGlobalGuards(AuthGuard);
 
     const post = (path: string, body: object) =>
@@ -211,8 +236,10 @@ describe('Better Auth with bunPassword() on bun:sqlite', () => {
       password: 'password123',
       name: 'Ada',
     });
+
     expect(up.status).toBe(200);
     const { user } = (await up.json()) as { user: { id: string } };
+
     expect(storedHash(db, user.id)).toStartWith('$argon2id$');
 
     expect(
@@ -222,12 +249,14 @@ describe('Better Auth with bunPassword() on bun:sqlite', () => {
       email: 'ada@x.io',
       password: 'password123',
     });
+
     expect(signIn.status).toBe(200);
     const cookie = signIn.headers
       .getSetCookie()
       .map((c) => c.split(';')[0])
       .join('; ');
     const me = await app.handle('/me', { headers: { cookie } });
+
     expect(await me.json()).toEqual({ email: 'ada@x.io' });
     await app.close();
   });

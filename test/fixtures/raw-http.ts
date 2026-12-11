@@ -53,12 +53,14 @@ export function rawRequest(
   options: RawOptions = {},
 ): Promise<RawResponse> {
   const { hostname, port } = target;
+
   if (hostname !== LOOPBACK || port === undefined) {
     throw new Error(
       `rawRequest needs a server listening on ${LOOPBACK} (got ${hostname}:${port}); ` +
         `listen with listenLocal(app) (test/fixtures/listen.ts)`,
     );
   }
+
   const timeout = options.timeout ?? 3000;
   const out = typeof request === 'string' ? new TextEncoder().encode(request) : request;
   const chunks: Uint8Array[] = [];
@@ -67,27 +69,36 @@ export function rawRequest(
 
   return new Promise<RawResponse>((resolve, reject) => {
     let settled = false;
+
     /** Settles once: with the response if one is complete, else with `error` or what's missing. */
     const finish = (error: Error | undefined, closed: boolean) => {
       if (settled) return;
+
       let parsed: RawResponse | undefined;
+
       try {
         parsed = error && !closed ? undefined : parse(concat(chunks), closed);
       } catch (e) {
         error = e as Error;
       }
+
       if (!parsed && !error && !closed) return; // incomplete: keep reading
+
       settled = true;
       clearTimeout(timer);
+
       if (parsed) {
         if (!closed) socket?.end();
+
         return resolve(parsed);
       }
+
       socket?.terminate();
       reject(
         error ?? new Error(`No complete HTTP response before the connection closed: ${received()}`),
       );
     };
+
     const received = () => JSON.stringify(new TextDecoder().decode(concat(chunks)).slice(0, 500));
     const timer = setTimeout(
       () =>
@@ -99,27 +110,34 @@ export function rawRequest(
         ),
       timeout,
     );
+
     // Bun's socket.write() doesn't buffer: it returns how much it took, the rest goes on drain.
     const flush = (s: Socket<undefined>) => {
       while (pending.byteLength > 0) {
         const n = s.write(pending);
+
         if (n <= 0) return;
+
         pending = pending.subarray(n);
       }
     };
+
     Bun.connect({
       hostname,
       port,
       socket: {
         open(s) {
           socket = s;
+
           // Already settled (timed out while connecting): don't send, just let go.
           if (settled) return void s.terminate();
+
           flush(s);
         },
         drain: flush,
         data(_s, data) {
           chunks.push(new Uint8Array(data));
+
           if (!options.untilClose) finish(undefined, false);
         },
         // The server half-closed: everything it will send has arrived.
@@ -149,13 +167,17 @@ export const rawGet = (path: string, host = 'localhost') =>
 
 function concat(chunks: Uint8Array[]): Uint8Array {
   if (chunks.length === 1) return chunks[0]!;
+
   const all = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
   let at = 0;
+
   for (const c of chunks) {
     all.set(c, at);
     at += c.byteLength;
   }
+
   chunks.splice(0, chunks.length, all);
+
   return all;
 }
 
@@ -164,8 +186,10 @@ const CRLF2 = new TextEncoder().encode('\r\n\r\n');
 function indexOf(bytes: Uint8Array, needle: Uint8Array, from = 0): number {
   outer: for (let i = from; i <= bytes.byteLength - needle.byteLength; i++) {
     for (let j = 0; j < needle.byteLength; j++) if (bytes[i + j] !== needle[j]) continue outer;
+
     return i;
   }
+
   return -1;
 }
 
@@ -176,22 +200,31 @@ function indexOf(bytes: Uint8Array, needle: Uint8Array, from = 0): number {
  */
 function parse(bytes: Uint8Array, closed: boolean): RawResponse | undefined {
   const headEnd = indexOf(bytes, CRLF2);
+
   if (headEnd === -1) return undefined;
+
   // An interim 1xx head (100 Continue, 103 Early Hints) precedes the real response: skip it.
   const interim = /^HTTP\/1\.[01] 1(?!01)\d\d/.test(
     new TextDecoder().decode(bytes.subarray(0, 12)),
   );
+
   if (interim) return parse(bytes.subarray(headEnd + 4), closed);
+
   const decoder = new TextDecoder();
   const [statusLine = '', ...lines] = decoder.decode(bytes.subarray(0, headEnd)).split('\r\n');
   const match = /^HTTP\/1\.[01] (\d{3})/.exec(statusLine);
+
   if (!match) throw new Error(`Not an HTTP response: ${JSON.stringify(statusLine)}`);
+
   const headers: Record<string, string> = {};
+
   for (const line of lines) {
     const colon = line.indexOf(':');
+
     if (colon > 0)
       headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
   }
+
   const rest = bytes.subarray(headEnd + 4);
   const status = Number(match[1]);
   const result = (body: Uint8Array): RawResponse => ({
@@ -202,18 +235,25 @@ function parse(bytes: Uint8Array, closed: boolean): RawResponse | undefined {
     body: decoder.decode(body),
     closed,
   });
+
   // No body: 101, 204, 304. Not HEAD, which this helper's callers don't send: a HEAD response's
   // Content-Length followed by a close would count as a truncated body here.
   if (status < 200 || status === 204 || status === 304) return result(new Uint8Array());
+
   if (headers['transfer-encoding']?.toLowerCase().includes('chunked')) {
     const body = dechunk(rest);
+
     return body ? result(body) : undefined;
   }
+
   const length = headers['content-length'];
+
   if (length !== undefined) {
     const n = Number(length);
+
     return rest.byteLength >= n ? result(rest.subarray(0, n)) : undefined;
   }
+
   // Neither: the body runs until the server closes the connection.
   return closed ? result(rest) : undefined;
 }
@@ -223,14 +263,22 @@ function dechunk(bytes: Uint8Array): Uint8Array | undefined {
   const parts: Uint8Array[] = [];
   const decoder = new TextDecoder();
   let at = 0;
+
   for (;;) {
     const lineEnd = indexOf(bytes, CRLF2.subarray(0, 2), at);
+
     if (lineEnd === -1) return undefined;
+
     const size = parseInt(decoder.decode(bytes.subarray(at, lineEnd)), 16);
+
     if (Number.isNaN(size)) throw new Error('Malformed chunked body');
+
     at = lineEnd + 2;
+
     if (size === 0) return concat(parts.length ? parts : [new Uint8Array()]);
+
     if (bytes.byteLength < at + size + 2) return undefined;
+
     parts.push(bytes.subarray(at, at + size));
     at += size + 2;
   }

@@ -10,6 +10,7 @@ import { WebSocketGateway, type OnGatewayConnection } from 'bunavel/ws';
 import { isSecretKey, observe } from '../packages/core/src/internal';
 
 const opened: Array<{ close(): Promise<void> }> = [];
+
 afterEach(async () => {
   for (const o of opened.splice(0).reverse()) await o.close().catch(() => {});
 });
@@ -23,6 +24,7 @@ function lines(options: Parameters<typeof Logger.create>[0] = {}) {
     destination: { write: (c: string) => void out.push(c) },
   });
   const raw = () => out.join('').trim().split('\n').filter(Boolean);
+
   return { logger, raw, json: () => raw().map((l) => JSON.parse(l) as Record<string, unknown>) };
 }
 
@@ -32,6 +34,7 @@ class C {
   @Get('/')
   c() {
     this.log.info('in route');
+
     return 'ok';
   }
 }
@@ -44,9 +47,11 @@ async function start(options = {}, setup?: (app: Application) => void, providers
   })
   class M {}
   const app = await Bunavel.create(M);
+
   opened.push(app);
   setup?.(app);
   await app.init();
+
   return app;
 }
 
@@ -58,12 +63,16 @@ describe('the redaction cache', () => {
       buffer: false,
       destination: { write: (s: string) => void (sink += s.length) },
     });
+
     Bun.gc(true);
     const before = process.memoryUsage().rss;
+
     for (let i = 0; i < 200; i++) {
       const big = `${i}:`.padEnd(5_000_000, 'x');
+
       logger.info('field', { part: big.slice(2, 42) + i });
     }
+
     Bun.gc(true);
     expect(process.memoryUsage().rss - before).toBeLessThan(300 * 1024 * 1024);
     expect(sink).toBeGreaterThan(0);
@@ -71,7 +80,9 @@ describe('the redaction cache', () => {
 
   test('a text with a credential is redacted every time (it is never cached)', () => {
     const { logger, json } = lines();
+
     for (let i = 0; i < 3; i++) logger.info('login token=abc123SECRET');
+
     expect(json().map((l) => l.msg)).toEqual(Array(3).fill('login token=[redacted]'));
   });
 });
@@ -83,6 +94,7 @@ describe('requestId() with LoggerModule', () => {
     );
     const logs = captureLogs(app.get(Logger));
     const res = await app.handle('/c', { headers: { 'x-request-id': 'client-chosen' } });
+
     expect(res.headers.get('x-request-id')).toBe('mw-generated-id');
     expect(logs.find('in route')!.fields.requestId).toBe('mw-generated-id');
     expect(logs.find('GET /c 200')!.fields.requestId).toBe('mw-generated-id');
@@ -93,6 +105,7 @@ describe('requestId() with LoggerModule', () => {
       a.use(requestId({ generate: () => 'only-mw' })),
     );
     const logs = captureLogs(app.get(Logger));
+
     await app.handle('/c');
     expect(logs.find('in route')!.fields.requestId).toBe('only-mw');
   });
@@ -101,6 +114,7 @@ describe('requestId() with LoggerModule', () => {
 describe('WebSocket open()', () => {
   test("a timer started in handleConnection doesn't carry the upgrade request's id", async () => {
     let log!: Logger;
+
     @WebSocketGateway('/ws')
     class Gw implements OnGatewayConnection {
       private readonly logger = inject(Logger);
@@ -113,8 +127,11 @@ describe('WebSocket open()', () => {
     const logs = captureLogs(app.get(Logger));
     const server = await app.listen({ port: 0, hostname: '127.0.0.1' });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+
     await new Promise((resolve) => ws.addEventListener('open', resolve, { once: true }));
+
     for (let i = 0; i < 100 && !logs.find('from timer'); i++) await Bun.sleep(10);
+
     ws.close();
     expect(log).toBeDefined();
     expect(logs.find('from timer')!.fields.requestId).toBeUndefined();
@@ -132,6 +149,7 @@ describe('observe()', () => {
       // oxlint-disable-next-line unicorn/no-thenable -- a lazy query builder's shape
       then(ok: (v: number) => unknown, ko: (e: unknown) => unknown) {
         runs++;
+
         return new Promise((r) => setTimeout(r, 20)).then(() =>
           fail ? ko(new Error('query failed')) : ok(5),
         );
@@ -139,6 +157,7 @@ describe('observe()', () => {
     });
     const begin = () => ({ kind: 'internal' as const, op: 'command' as const, name: 'Lazy' });
     const okResult = observe(instrumentation, begin, () => lazy(false));
+
     expect(logs.find('Lazy ok')).toBeUndefined(); // not ended before it settles
     expect(await okResult).toBe(5);
     await expect(observe(instrumentation, begin, () => lazy(true))).rejects.toThrow('query failed');
@@ -154,6 +173,7 @@ describe('deferred jobs', () => {
     const logs = captureLogs(app.get(Logger));
     const instrumentation = (app as unknown as { container: { instrumentation: never } }).container
       .instrumentation;
+
     class DelayedError extends Error {
       override name = 'DelayedError';
     }
@@ -166,8 +186,10 @@ describe('deferred jobs', () => {
       undefined,
       (e) => ((e as Error).name === 'DelayedError' ? { outcome: 'deferred' as const } : undefined),
     );
+
     await expect(run).rejects.toThrow('movedToDelayed');
     const line = logs.find('emails/send deferred')!;
+
     expect(line.level).toBe('info');
     expect(line.fields.outcome).toBe('deferred');
   });
@@ -177,6 +199,7 @@ describe('access log levels', () => {
   test("'silent' turns that access log off", async () => {
     const app = await start({ accessLog: { http: { level: 'silent' } } });
     const logs = captureLogs(app.get(Logger));
+
     await app.handle('/c');
     expect(logs.records.filter((r) => r.context === 'http')).toEqual([]);
     expect(JSON.stringify(logs.records)).not.toContain('undefined');
@@ -187,14 +210,18 @@ describe('reserved keys', () => {
   test("fields and bindings can't override or duplicate the line's own keys", () => {
     for (const viaTap of [false, true]) {
       const { logger, raw } = lines();
+
       if (viaTap) captureLogs(logger); // the record path
+
       logger
         .child({ level: 'fatal', context: 'Billing' })
         .info('real', { msg: 'fake', time: 1, err: 'x' });
       const line = raw()[0]!;
+
       expect(line.match(/"level":/g)).toHaveLength(1);
       expect(line.match(/"msg":/g)).toHaveLength(1);
       const parsed = JSON.parse(line);
+
       expect(parsed).toMatchObject({
         level: 'info',
         msg: 'real',
@@ -212,6 +239,7 @@ describe('detached methods', () => {
   test('work unbound', async () => {
     const { logger, json } = lines();
     const { info } = logger;
+
     info('detached');
     await Promise.reject(new Error('boom')).catch(logger.child({ s: 1 }).error);
     expect(json().map((l) => l.msg)).toEqual(['detached', 'boom']);
@@ -223,13 +251,18 @@ describe('serializers that log', () => {
   test("a nested line doesn't see the outer line's objects as cycles", () => {
     const { logger, json } = lines();
     const obj: Record<string, unknown> = { a: 1 };
+
     obj.toJSON = () => {
       logger.info('inner', { same: { a: 1, ref: other } });
+
       return { a: 1 };
     };
+
     const other = { b: 2 };
+
     logger.info('outer', { obj, other });
     const inner = json().find((l) => l.msg === 'inner')!;
+
     expect(inner.same).toEqual({ a: 1, ref: { b: 2 } });
   });
 });
@@ -248,9 +281,12 @@ describe('key redaction', () => {
       'key',
     ])
       expect(isSecretKey(key)).toBe(true);
+
     for (const key of ['cacheKey', 'sortKey', 'partitionKey', 'keys', 'monkey'])
       expect(isSecretKey(key)).toBe(false);
+
     const { logger, json } = lines();
+
     logger.info('loaded', { cacheKey: 'k1', apiKey: 'shh' });
     expect(json()[0]).toMatchObject({ cacheKey: 'k1', apiKey: '[redacted]' });
   });

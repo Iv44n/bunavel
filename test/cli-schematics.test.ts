@@ -6,13 +6,16 @@ import { join } from 'node:path';
 import { REPO, runCli, tempDir } from './fixtures/cli-harness';
 
 const { dir: base, cleanup } = tempDir('bunavel-cli-schematics-');
+
 afterAll(cleanup);
 
 let app = '';
 let n = 0;
+
 beforeEach(async () => {
   const name = `app${n++}`;
   const r = await runCli(['new', name, '--skip-install', '--skip-git'], base);
+
   expect(r.code).toBe(0);
   app = join(base, name);
 });
@@ -40,6 +43,7 @@ describe('new', () => {
     const pkg = JSON.parse(await read('package.json'));
     // bunavel at the framework's own version; zod unpinned; no typescript (bun check needs none).
     const framework = (await Bun.file(join(REPO, 'packages/bunavel/package.json')).json()).version;
+
     expect(pkg.dependencies).toEqual({ bunavel: `^${framework}`, zod: 'latest' });
     expect(pkg.devDependencies).toEqual({ '@types/bun': 'latest' });
     expect(pkg.scripts).toMatchObject({
@@ -48,6 +52,7 @@ describe('new', () => {
       typecheck: 'bun check',
     });
     const tsconfig = JSON.parse(await read('tsconfig.json'));
+
     expect(tsconfig.compilerOptions.experimentalDecorators).toBeUndefined();
     expect(tsconfig.compilerOptions.lib).toEqual(['ESNext', 'esnext.decorators']);
     expect(await read('bunavel.config.ts')).toContain(
@@ -61,6 +66,7 @@ describe('new', () => {
       "already exists and isn't empty",
     );
     const r = await runCli(['new', 'ghost', '--dry-run', '-p', 'npm'], base);
+
     expect(r.out).toContain('CREATE ghost/package.json');
     expect(existsSync(join(base, 'ghost'))).toBe(false);
     expect((await runCli(['new', 'x', '-p', 'deno'], base)).err).toContain(
@@ -72,12 +78,14 @@ describe('new', () => {
 describe('generate', () => {
   test('controller: file, spec, registered in app.module', async () => {
     const r = await g('controller', 'cats');
+
     expect(r.code).toBe(0);
     expect(files('src/cats')).toEqual(['cats.controller.spec.ts', 'cats.controller.ts']);
     expect(await read('src/cats/cats.controller.ts')).toContain(
       "@Controller('/cats')\nexport class CatsController",
     );
     const module = await read('src/app.module.ts');
+
     expect(module).toContain("import { CatsController } from './cats/cats.controller';");
     expect(module).toContain('controllers: [AppController, CatsController],');
     expect(r.out).toContain('UPDATE src/app.module.ts');
@@ -88,6 +96,7 @@ describe('generate', () => {
     expect(await read('src/app.module.ts')).toContain('imports: [UsersModule],');
     await g('service', 'users');
     const users = await read('src/users/users.module.ts');
+
     expect(users).toContain('@Module({ providers: [UsersService] })');
     expect(users).toContain("import { UsersService } from './users.service';");
     expect(await read('src/users/users.service.spec.ts')).toContain(
@@ -111,6 +120,7 @@ describe('generate', () => {
   test('--dry-run prints the tree and a diff, writes nothing', async () => {
     const before = await read('src/app.module.ts');
     const r = await g('resource', 'cats', '--dry-run');
+
     expect(r.out).toContain('CREATE src/cats/cats.module.ts');
     expect(r.out).toContain('UPDATE src/app.module.ts');
     expect(r.out).toContain("+import { CatsModule } from './cats/cats.module';");
@@ -122,6 +132,7 @@ describe('generate', () => {
 
   test('--skip-import leaves modules alone; unsafe modules get printed instructions', async () => {
     const before = await read('src/app.module.ts');
+
     await g('controller', 'quiet', '--skip-import');
     expect(await read('src/app.module.ts')).toBe(before);
     writeFileSync(
@@ -129,6 +140,7 @@ describe('generate', () => {
       "import { Module } from 'bunavel';\nconst providers = [];\n@Module({ providers })\nexport class AppModule {}\n",
     );
     const r = await g('service', 'loud');
+
     expect(r.code).toBe(0);
     expect(r.out).toContain("Not registered: couldn't edit src/app.module.ts safely");
     expect(r.out).toContain("import { LoudService } from './loud/loud.service';");
@@ -165,6 +177,7 @@ describe('generate', () => {
       'entities/category.entity.ts',
     ]);
     const controller = await read('src/categories/categories.controller.ts');
+
     expect(controller).toContain("@Post('/', { body: CreateCategoryDto })");
     expect(controller).toContain("create(ctx: Ctx<'/', { body: typeof CreateCategoryDto }>)");
     expect(controller).toContain("@Patch('/:id', { params: IdParams, body: UpdateCategoryDto })");
@@ -252,13 +265,19 @@ describe('generate', () => {
         'export function Welcome({ name }: WelcomeProps)',
       ],
     ];
+
     for (const [schematic, name, expected, snippet] of cases) {
       const r = await g(schematic, name);
+
       expect(r.code).toBe(0);
+
       for (const f of expected) expect(existsSync(join(app, 'src', f))).toBe(true);
+
       expect(await read(join('src', expected[0]!))).toContain(snippet);
     }
+
     const module = await read('src/app.module.ts');
+
     expect(module).toContain(
       'providers: [AppService, ChatGateway, AudioProcessor, OrderCreatedListener, CleanupTask],',
     );

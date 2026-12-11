@@ -33,9 +33,12 @@ class Tag implements Interceptor {
   constructor(private readonly name: string) {}
   async intercept(_ctx: Context, next: InterceptorNext) {
     trace.push(`${this.name} before`);
+
     try {
       const value = await next();
+
       trace.push(`${this.name} after`);
+
       return value;
     } catch (error) {
       trace.push(`${this.name} saw ${(error as Error).message}`);
@@ -49,6 +52,7 @@ class FailIn implements Interceptor {
   constructor(private readonly name: string) {}
   intercept(ctx: Context, next: InterceptorNext) {
     if (ctx.headers.get('x-fail') === this.name) throw new Error(`${this.name} refused`);
+
     return next();
   }
 }
@@ -56,7 +60,9 @@ class FailIn implements Interceptor {
 class Gate implements CanActivate {
   canActivate(ctx: Context) {
     trace.push('guard');
+
     if (ctx.headers.get('x-deny')) throw new ForbiddenException('denied');
+
     return true;
   }
 }
@@ -67,9 +73,11 @@ const filterOf = (name: string, types: Array<Class<Error>> = []) => {
     catch(error: Error, ctx: Context) {
       trace.push(`${name} filter caught ${error.message}`);
       ctx.status(418);
+
       return { by: name };
     }
   }
+
   return F;
 };
 
@@ -88,6 +96,7 @@ class OrderController {
   @UseFilters(MethodFilter)
   ok() {
     trace.push('handler');
+
     return 'ok';
   }
 
@@ -103,6 +112,7 @@ class OrderController {
   @UseInterceptors(new Tag('method'))
   body() {
     trace.push('handler');
+
     return 'ok';
   }
 }
@@ -112,11 +122,14 @@ class AppModule {}
 
 async function run(path: string, init?: RequestInit) {
   const app = await Bunavel.create(AppModule);
+
   app.useGlobalInterceptors(new Tag('global'));
   app.useGlobalFilters(new GlobalFilter());
   trace.length = 0;
   const res = await app.handle(path, init);
+
   await app.close();
+
   return { status: res.status, trace: [...trace] };
 }
 
@@ -179,6 +192,7 @@ describe('interceptor chain order', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ n: 'nope' }),
     });
+
     expect(bad.status).toBe(418);
     expect(bad.trace.slice(0, 4)).toEqual([
       'guard',

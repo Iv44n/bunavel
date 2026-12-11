@@ -46,17 +46,22 @@ export class VersionedRoutes {
   ): void {
     const key = `${method} ${path}`;
     let slot = this.slots.get(key);
+
     if (!slot)
       this.slots.set(key, (slot = { path, method, neutral: undefined, versions: new Map() }));
+
     const taken = version === undefined ? slot.neutral : slot.versions.get(version);
+
     if (taken) {
       throw new Error(
         `Duplicate route ${method} ${path} ${version === undefined ? '(unversioned or VERSION_NEUTRAL)' : `version '${version}'`} ` +
           `(in ${owner}, already served by ${taken.owner})`,
       );
     }
+
     const cors = metadata.get(CORS_OPTIONS);
     const other = slot.neutral ?? slot.versions.values().next().value;
+
     if (other && !Bun.deepEquals(other.cors, cors)) {
       throw new Error(
         `${method} ${path}: ${owner} and ${other.owner} serve versions of one route with different @Cors() ` +
@@ -64,7 +69,9 @@ export class VersionedRoutes {
           'give every version of a path and method the same @Cors()',
       );
     }
+
     const entry = { handler, owner, cors };
+
     if (version === undefined) slot.neutral = entry;
     else slot.versions.set(version, entry);
   }
@@ -83,12 +90,15 @@ export class VersionedRoutes {
     // Built on the first miss, over the route table (useHtml() pages are layered on later, so
     // a miss never falls through to a page).
     const fallback = () => (router ??= new Router(routes));
+
     for (const slot of this.slots.values()) {
       const methods = (routes[slot.path] ??= {});
+
       if (methods[slot.method])
         throw new Error(
           `Duplicate route ${slot.method} ${slot.path} (it conflicts with an existing route)`,
         );
+
       methods[slot.method] =
         slot.versions.size === 0
           ? slot.neutral!.handler
@@ -100,6 +110,7 @@ export class VersionedRoutes {
               misses.failed,
             );
     }
+
     this.slots.clear();
   }
 
@@ -122,13 +133,18 @@ const tried = new WeakMap<Request, Set<string>>();
 function passOn(fallback: () => Router, slot: Slot, notFound: BunHandler): BunHandler {
   return (req, server) => {
     let skip = tried.get(req);
+
     if (!skip) tried.set(req, (skip = new Set()));
+
     skip.add(slot.path);
     const match = fallback().match(req.method, pathnameOf(req.url), skip);
+
     if (!match) return notFound(req, server);
+
     // Each route is tried at most once per request, so a chain of misses always ends.
     skip.add(match.path);
     Object.defineProperty(req, 'params', { value: match.params, configurable: true });
+
     return match.handler(req as BunRequest, server);
   };
 }
@@ -142,17 +158,26 @@ function dispatcher(
 ): BunHandler {
   // Resolved now: what a request naming no version gets.
   let unnamed: BunHandler | undefined;
+
   for (const d of defaults) if ((unnamed = byVersion.get(d))) break;
+
   unnamed ??= fallback;
+
   return (req, server) => {
     const asked = extract(req);
+
     if (typeof asked === 'string') return (byVersion.get(asked) ?? fallback)(req, server);
+
     if (asked === undefined) return unnamed(req, server);
+
     if (asked instanceof VersionExtractionError) return failed(req, server, asked.error);
+
     for (const v of asked) {
       const handler = byVersion.get(v);
+
       if (handler) return handler(req, server);
     }
+
     return fallback(req, server);
   };
 }

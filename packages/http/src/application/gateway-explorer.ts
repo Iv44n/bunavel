@@ -76,6 +76,7 @@ export class GatewayExplorer {
     const def = getGateway(gatewayClass)!;
     // The global prefix applies to the upgrade path (unless excluded); versions don't.
     const path = this.paths.gatewayPath(def.path);
+
     this.registry.gatewayPaths.push({ path, written: joinPath(def.path) });
     const enhancers = getEnhancers(gatewayClass);
     const classDefs = enhancers.filter((e) => e.key === undefined);
@@ -95,12 +96,14 @@ export class GatewayExplorer {
     const stray = enhancers.find(
       (e) => e.key !== undefined && e.kind !== 'metadata' && !handlerKeys.has(e.key),
     );
+
     if (stray) {
       throw new Error(
         `${gatewayClass.name}.${String(stray.key)}: method-level @Use${KIND_NAMES[stray.kind]}() only applies to @SubscribeMessage handlers. ` +
           'Put it on the gateway class to run it on the upgrade request.',
       );
     }
+
     let messagesScoped = false;
     // Read once, outside the per-message loop: a compiled build reads these fields through a lookup.
     const { globalGuards, globalInterceptors, globalFilters } = this.config;
@@ -139,8 +142,11 @@ export class GatewayExplorer {
         guards.some(isScoped) ||
         interceptors.some(isScoped) ||
         filters.some(isScoped);
+
       if (scoped) messagesScoped = true;
+
       const where = `${gatewayClass.name} @SubscribeMessage('${m.event}')`;
+
       return compileMessage({
         info,
         handler: step,
@@ -197,6 +203,7 @@ export class GatewayExplorer {
         // before upgrading so another site can't ride the user's cookies (CSWSH).
         if (allowOrigin && !allowOrigin(ctx.req))
           return new Response('Origin not allowed', { status: 403 });
+
         const scope = connectionScoped ? ctx._scope : undefined;
         const data: SocketData = {
           gateway: index,
@@ -207,10 +214,13 @@ export class GatewayExplorer {
           user: ctx.user,
           scope,
         };
+
         if (!ctx.server.upgrade(ctx.req, { data }))
           return new Response('Expected a WebSocket upgrade', { status: 426 });
+
         // The connection owns the scope now; it ends when the socket closes.
         if (scope) scope.detached = true;
+
         return NO_RESPONSE;
       },
       schemas: undefined,
@@ -224,8 +234,10 @@ export class GatewayExplorer {
       scoped: connectionScoped || guards.some(isScoped) || filters.some(isScoped),
     });
     const slot = (routes[path] ??= {});
+
     if (slot.GET)
       throw new Error(`Gateway ${gatewayClass.name} conflicts with an existing GET ${path} route`);
+
     slot.GET = handler;
     this.registry.record(
       { method: 'GET', path, controller: gatewayClass.name, handler: 'websocket' },

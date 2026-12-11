@@ -26,14 +26,21 @@ export function frameworkLogger(
 ): FrameworkLogger {
   const pick = (level: keyof FrameworkLogger) => {
     const logger = source()?.logger?.forContext(context);
+
     if (logger) return logger[level].bind(logger);
+
     const own = fallback[level];
+
     if (own) return own.bind(fallback);
+
     // A console logger without debug() dropped debug lines; keep doing so.
     if (level === 'debug') return noop;
+
     const other = fallback.log ?? fallback.warn ?? fallback.error;
+
     return other ? other.bind(fallback) : noop;
   };
+
   const method =
     (level: keyof FrameworkLogger) =>
     (message: string, error?: unknown): void => {
@@ -42,6 +49,7 @@ export function frameworkLogger(
         else pick(level)(message, error);
       } catch {}
     };
+
   return {
     debug: method('debug'),
     log: method('log'),
@@ -57,11 +65,13 @@ export function frameworkLogger(
  */
 export function appLogger(context: string, fallback: Fallback): FrameworkLogger {
   const logger = frameworkLogger(instrumentationHere(), context, fallback);
+
   // Made outside any app (options resolved by forRoot()): bindLoggerOption() ties it to one.
   if (!currentModuleRef())
     Object.defineProperty(logger, REBIND, {
       value: (app: ModuleRef) => frameworkLogger(() => instrumentationOf(app), context, fallback),
     });
+
   return logger;
 }
 
@@ -72,6 +82,7 @@ export function appLogger(context: string, fallback: Fallback): FrameworkLogger 
  */
 export function instrumentationHere(): () => Instrumentation | undefined {
   const ref = currentModuleRef();
+
   return ref
     ? () => instrumentationOf(ref)
     : () => currentObservedCall()?.instrumentation ?? Instrumentation.latest;
@@ -88,6 +99,7 @@ export function bindLoggerOption<T extends { logger?: unknown }>(options: T, ref
   const rebind = (options.logger as { [REBIND]?: (app: ModuleRef) => FrameworkLogger } | null)?.[
     REBIND
   ];
+
   return rebind ? { ...options, logger: rebind(ref) } : options;
 }
 
@@ -102,7 +114,9 @@ export function boundToApp<T extends { logger?: unknown }>(
     // Read before the factory runs: an async one would lose it at its first await.
     const ref = currentModuleRef();
     const options = factory(...deps);
+
     if (!ref) return options;
+
     return options instanceof Promise
       ? options.then((o) => bindLoggerOption(o, ref))
       : bindLoggerOption(options, ref);

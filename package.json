@@ -11,9 +11,10 @@
     "test": "bun test",
     "test:graphql16": "bun test --preload ./test/fixtures/graphql16.preload.ts test/graphql test/cancellation-graphql test/cancellation-close test/cancellation-held test/cancellation-retry test/cancellation-shared test/telemetry-app",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json && tsc --noEmit -p tsconfig.graphql16.json && tsc -p test/types/enhancers",
-    "fmt": "oxfmt",
-    "fmt:check": "oxfmt --check",
-    "lint": "oxlint --deny-warnings"
+    "fmt": "bun fmt --no-script",
+    "fmt:check": "bun fmt --no-script --check",
+    "lint": "oxlint --deny-warnings",
+    "lint:padding": "eslint --max-warnings 0"
   },
   "dependencies": {
     "bunavel": "workspace:*"
@@ -27,20 +28,22 @@
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "@prisma/driver-adapter-utils": "7.10.1",
+    "@stylistic/eslint-plugin": "^6.1.0",
     "@types/bun": "latest",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@typescript-eslint/parser": "^8.75.0",
     "amqp-connection-manager": "^5.0.1",
     "amqplib": "^2.4.3",
     "better-auth": "^1.7.29",
     "drizzle-orm": "^0.45.4",
+    "eslint": "^10.16.0",
     "graphql": "^17.1.0",
     "graphql-ws": "^6.5.0",
     "graphql16": "npm:graphql@^16.8.1",
     "mongoose": "^9.13.2",
     "mqtt": "^5.17.0",
-    "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
     "pg": "^8.23.1",
     "prisma": "7.10.1",
@@ -50,5 +53,6 @@
     "typeorm": "^1.1.4",
     "typescript": "^5.9.0",
     "zod": "^4.6.7"
-  }
+  },
+  "packageManager": "bun@1.4.5"
 }

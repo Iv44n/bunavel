@@ -41,17 +41,21 @@ class Deadline implements Interceptor<RpcContext> {
 }
 
 let starts = 0;
+
 class CountStarts implements Interceptor<RpcContext> {
   intercept(_ctx: RpcContext, next: InterceptorNext) {
     starts++;
+
     return next();
   }
 }
 
 const timing: string[] = [];
+
 class LogTiming implements Interceptor<RpcContext> {
   async intercept(_ctx: RpcContext, next: InterceptorNext) {
     const started = performance.now();
+
     try {
       return await next();
     } finally {
@@ -66,6 +70,7 @@ class Store {
   @Timeout('5s')
   async write(value: string, ms = 0) {
     if (ms) await Bun.sleep(ms);
+
     this.written.push(value);
   }
 }
@@ -82,6 +87,7 @@ class Handlers {
     seen.signal = rpc.signal;
     await this.store.write('a', 40);
     await this.store.write('b');
+
     return 'done';
   }
 
@@ -92,6 +98,7 @@ class Handlers {
     await Bun.sleep(40);
     await this.store.write('after cancel');
     seen.finished = true;
+
     return 'late';
   }
 
@@ -100,6 +107,7 @@ class Handlers {
   @CancelOnDisconnect()
   async logged() {
     await Bun.sleep(80);
+
     return 'late';
   }
 
@@ -107,6 +115,7 @@ class Handlers {
   @UseInterceptors(LogTiming)
   async loggedDefault() {
     await Bun.sleep(80);
+
     return 'late';
   }
 
@@ -115,6 +124,7 @@ class Handlers {
   async *ticks(_data: unknown, _t: unknown, rpc: RpcContext) {
     seen.signal = rpc.signal;
     seen.finished = false;
+
     try {
       for (let i = 0; ; i++) {
         yield i;
@@ -154,6 +164,7 @@ afterAll(async () => {
 
 function dispatch(pattern: string, signal?: AbortSignal) {
   const replies: WritePacket[] = [];
+
   dispatcher.dispatch(
     { pattern, id: '1', data: null },
     () => ({}),
@@ -161,14 +172,17 @@ function dispatch(pattern: string, signal?: AbortSignal) {
     undefined,
     signal,
   );
+
   return replies;
 }
 
 describe('message handlers', () => {
   test('a timeout interceptor answers at once; the next write never happens', async () => {
     const store = app.get(Store);
+
     store.written.length = 0;
     const replies = dispatch('two-writes');
+
     await until(() => replies.length > 0);
     expect(replies[0]).toMatchObject({
       err: { message: 'The call was aborted' },
@@ -183,10 +197,12 @@ describe('message handlers', () => {
 
   test("the transport's cancel aborts ctx.signal and services' callSignal(); no reply is sent", async () => {
     const store = app.get(Store);
+
     store.written.length = 0;
     seen.finished = false;
     const cancel = new AbortController();
     const replies = dispatch('wait', cancel.signal);
+
     await Bun.sleep(10);
     expect(seen.service).toBe(seen.signal);
     cancel.abort(new Error('The client cancelled the call'));
@@ -203,6 +219,7 @@ describe('cancelOnDisconnect', () => {
   test('a cancel rejects the outermost next() at once only when the handler opts in', async () => {
     timing.length = 0;
     const cancel = new AbortController();
+
     dispatch('logged', cancel.signal);
     await Bun.sleep(10);
     cancel.abort(new Error('The client cancelled the call'));
@@ -211,6 +228,7 @@ describe('cancelOnDisconnect', () => {
 
     timing.length = 0;
     const other = new AbortController();
+
     dispatch('logged-default', other.signal);
     await Bun.sleep(10);
     other.abort(new Error('The client cancelled the call'));
@@ -225,10 +243,13 @@ describe('cancelOnDisconnect', () => {
 describe('streamed replies', () => {
   test('an interceptor sees the start only; a cancel stops the generator and aborts ctx.signal', async () => {
     const { bus } = await startInProcess(HandlersModule);
+
     starts = 0;
     const client = inProcessClient(bus, 5000);
     const it = client.send<number>('ticks', null, { credit: 2 })[Symbol.asyncIterator]();
+
     for (let i = 0; i < 10; i++) expect((await it.next()).value).toBe(i);
+
     await it.return?.();
     await until(() => seen.finished === true);
     expect(starts).toBe(1);

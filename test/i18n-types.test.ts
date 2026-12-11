@@ -7,6 +7,7 @@ describe('i18n key types', () => {
     const committed = await Bun.file(
       new URL('./types/i18n-keys.generated.d.ts', import.meta.url),
     ).text();
+
     expect(committed).toBe(
       renderKeyTypes(['greeting', 'items', 'nested.deep.key'], 'bunavel/i18n'),
     );
@@ -14,6 +15,7 @@ describe('i18n key types', () => {
 
   test('the generator writes the keys of every language, sorted and deduplicated', async () => {
     const path = `${process.env.TMPDIR ?? '/tmp'}/bunavel-i18n-keys-${crypto.randomUUID()}.d.ts`;
+
     try {
       await i18nContext({
         translations: { en: { b: 'B', a: { x: 'X' } }, fr: { b: 'B', c: "it's" } },

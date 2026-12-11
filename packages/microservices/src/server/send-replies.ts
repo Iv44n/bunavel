@@ -13,7 +13,9 @@ function streamOf(
   warn?: (message: string) => void,
 ): AsyncIterable<unknown> | undefined {
   if (isAsyncIterable(value)) return value;
+
   if (isSubscribable(value)) return fromSubscribable(value, warn);
+
   return undefined;
 }
 
@@ -21,12 +23,14 @@ function streamOf(
 function endPacket(end: StreamEnd, id: string | number) {
   if (end === 'closing')
     return { err: { status: 'error', message: SHUTTING_DOWN_MESSAGE }, isDisposed: true, id };
+
   if (end === 'timeout')
     return {
       err: { status: 'error', message: 'The stream was stopped: its client took no more of it' },
       isDisposed: true,
       id,
     };
+
   return undefined;
 }
 
@@ -58,13 +62,18 @@ export async function sendReplies(
   if (!outcome.ok) {
     onFailure?.(outcome);
     await reply({ err: outcome.err, isDisposed: true, id });
+
     return outcome.internal === true;
   }
+
   const value = outcome.value;
+
   if (!isAsyncIterable(value) && !isSubscribable(value)) {
     await reply({ response: value, isDisposed: true, id });
+
     return false;
   }
+
   // Its items are pulled in the call (a generator's body sees currentCall(), callSignal()).
   return runInCall(ctx, () =>
     streamReplies(streamOf(value, warn)!, id, reply, handleError, ctx, onFailure, openFlow),
@@ -87,31 +96,43 @@ async function streamReplies(
   // unsubscribes and its pending next() ends. An async generator stuck on an `await` takes
   // the return() once that settles (then its finally runs).
   let ended = false;
+
   void flow?.stopped().then(() => {
     if (!ended) void it.return?.()?.catch(() => {});
   });
+
   const stop = async (): Promise<false> => {
     ended = true;
     await it.return?.();
     const last = flow?.ended && endPacket(flow.ended, id);
+
     if (last) await reply(last);
+
     return false;
   };
+
   for (let first = true; ; first = false) {
     if (flow) {
       const go = flow.take();
+
       if (!(go === true || (go !== false && (await go)))) return stop();
     }
+
     let step: IteratorResult<unknown>;
+
     try {
       step = await it.next();
     } catch (error) {
       if (flow?.ended) return stop();
+
       failure = await handleError(error, ctx);
       break;
     }
+
     if (flow?.ended) return stop();
+
     if (step.done) break;
+
     try {
       await reply(
         flow?.credit !== undefined && first
@@ -125,17 +146,23 @@ async function streamReplies(
       throw error;
     }
   }
+
   ended = true;
+
   if (failure === undefined) {
     await reply({ isDisposed: true, id });
+
     return false;
   }
+
   if (!failure.ok) onFailure?.(failure);
+
   await reply(
     failure.ok
       ? { response: failure.value, isDisposed: true, id }
       : { err: failure.err, isDisposed: true, id },
   );
+
   return !failure.ok && failure.internal === true;
 }
 
@@ -153,10 +180,14 @@ export async function drainEvent(
 ): Promise<boolean> {
   if (!outcome.ok) {
     onFailure?.(outcome);
+
     return outcome.internal === true;
   }
+
   const value = outcome.value;
+
   if (!isAsyncIterable(value) && !isSubscribable(value)) return false;
+
   // Drained in the call, as a request's stream is (see sendReplies).
   return runInCall(ctx, () => drain(streamOf(value, warn)!, handleError, ctx, onFailure));
 }
@@ -171,8 +202,11 @@ async function drain(
     for await (const _ of stream);
   } catch (error) {
     const failure = await handleError(error, ctx);
+
     if (!failure.ok) onFailure?.(failure);
+
     return !failure.ok && failure.internal === true;
   }
+
   return false;
 }

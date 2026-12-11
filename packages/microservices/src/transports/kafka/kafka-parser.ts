@@ -44,14 +44,17 @@ export class KafkaMessageTooLargeError extends Error {
 /** A platformatic record's headers as an object, repeated keys as arrays. */
 export function rawHeaders(message: PlatformaticMessage): Record<string, RawHeaderValue> {
   const headers: Record<string, RawHeaderValue> = Object.create(null);
+
   for (const [key, value] of message.headerEntries) {
     const name = key.toString();
     const item = value ?? null;
     const current = headers[name];
+
     if (current === undefined) headers[name] = item;
     else if (Array.isArray(current)) current.push(item);
     else headers[name] = [current, item];
   }
+
   return headers;
 }
 
@@ -72,6 +75,7 @@ export class KafkaParser {
   ) {
     this.keepBinary = config.keepBinary ?? false;
     const max = config.maxMessageSize;
+
     this.maxMessageSize =
       max === undefined || max === null || Number.isNaN(max) ? KAFKA_DEFAULT_MAX_MESSAGE_SIZE : max;
   }
@@ -88,16 +92,22 @@ export class KafkaParser {
   } {
     const raw = rawHeaders(message);
     const reading = kafkaReading(this.wire, raw);
+
     if (reading.kind === 'refused') throw new Error(reading.reason);
+
     const size = this.sizeOf(message, raw);
+
     if (size > this.maxMessageSize) throw new KafkaMessageTooLargeError(size);
+
     const headers: Record<string, unknown> = {};
+
     for (const [name, value] of Object.entries(raw))
       headers[name] = TRANSPORT_HEADERS.has(name)
         ? decodeAsString(value)
         : Array.isArray(value)
           ? value.map(decode)
           : decode(value);
+
     return {
       raw,
       reading,
@@ -123,10 +133,13 @@ export class KafkaParser {
 
   private sizeOf(message: PlatformaticMessage, headers: Record<string, RawHeaderValue>): number {
     let size = (message.key?.length ?? 0) + (this.keepBinary ? 0 : (message.value?.length ?? 0));
+
     for (const [name, value] of Object.entries(headers)) {
       size += name.length;
+
       for (const item of Array.isArray(value) ? value : [value]) size += item?.length ?? 0;
     }
+
     return size;
   }
 }
@@ -134,6 +147,7 @@ export class KafkaParser {
 /** A native record's value, decoded with its codec (a null value is null). */
 function decodeValue({ codec }: Readable, value: Buffer | null): unknown {
   if (value === null) return null;
+
   try {
     return decodeBytes(codec, value);
   } catch (cause) {
@@ -143,9 +157,12 @@ function decodeValue({ codec }: Readable, value: Buffer | null): unknown {
 
 export function decode(value: Buffer | null | undefined): unknown {
   if (value === null || value === undefined) return null;
+
   if (value.length > 0 && value[0] === 0) return value;
+
   const text = value.toString();
   const first = text.charAt(0);
+
   if (first === '{' || first === '[') {
     try {
       return JSON.parse(text);
@@ -153,11 +170,13 @@ export function decode(value: Buffer | null | undefined): unknown {
       // Not JSON after all: the text.
     }
   }
+
   return text;
 }
 
 function decodeAsString(value: RawHeaderValue): string | null {
   if (value === null) return null;
+
   // A repeated transport header: its values joined.
   return Array.isArray(value) ? value.map((v) => v?.toString() ?? '').join(',') : value.toString();
 }

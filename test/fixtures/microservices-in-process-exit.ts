@@ -15,8 +15,10 @@ class Math {
 class AppModule {}
 
 const app = await Bunavel.createMicroservice(AppModule, { transport: Transport.IN_PROCESS });
+
 await app.listen();
 const client = createClient({ transport: Transport.IN_PROCESS });
+
 // A payload JSON can't hold rejects at once, and leaves no 30s timeout armed behind it.
 await client.send('sum', 1n).then(
   () => console.log('UNEXPECTED'),

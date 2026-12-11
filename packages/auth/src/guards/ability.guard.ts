@@ -20,6 +20,7 @@ export abstract class AbilityGuard implements CanActivate {
   // Each step stays synchronous unless it returns a promise (authenticator, args resolver, policy).
   canActivate(ctx: Context): boolean | Promise<boolean> {
     const user = lookupUser(ctx, this.authenticator);
+
     return user instanceof Promise
       ? user.then((u) => this.withUser(ctx, u))
       : this.withUser(ctx, user);
@@ -28,7 +29,9 @@ export abstract class AbilityGuard implements CanActivate {
   private withUser(ctx: Context, user: User | undefined): boolean | Promise<boolean> {
     // 401 before loading anything: an anonymous caller must not learn whether a resource exists.
     if (user === undefined) throw new UnauthorizedException();
+
     const args: unknown = this.resolveArgs ? this.resolveArgs(ctx) : NO_ARGS;
+
     return isThenable(args)
       ? Promise.resolve(args).then((a) => this.authorize(ctx, user, a as unknown[]))
       : this.authorize(ctx, user, args as unknown[]);
@@ -49,6 +52,7 @@ export abstract class AbilityGuard implements CanActivate {
               ...rest: unknown[]
             ) => Promise<void>
           )(ctx, this.ability, ...args);
+
     return isThenable(done) ? Promise.resolve(done).then(() => true) : true;
   }
 }

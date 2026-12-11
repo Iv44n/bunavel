@@ -98,6 +98,7 @@ const expected = {
 };
 
 const cleanup: Array<() => unknown> = [];
+
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
 });
@@ -115,8 +116,11 @@ async function runNestClient(kind: Kind, target: string, queue = ''): Promise<un
     new Response(child.stderr).text(),
     child.exited,
   ]);
+
   if (code !== 0) throw new Error(`Reference client failed (${code}): ${err}`);
+
   const line = out.split('\n').find((l) => l.startsWith('RESULT '));
+
   return JSON.parse(line!.slice('RESULT '.length));
 }
 
@@ -126,30 +130,40 @@ async function startNestServer(kind: Kind, target: string, queue = '') {
     stdout: 'pipe',
     stderr: 'pipe',
   });
+
   cleanup.push(async () => {
     child.kill('SIGTERM');
     // A Kafka server can take seconds to leave its group: don't outlast the hook.
     const killer = setTimeout(() => child.kill('SIGKILL'), 3000);
+
     await child.exited;
     clearTimeout(killer);
   });
   const reader = child.stdout.getReader();
   let out = '';
+
   while (!out.includes('READY')) {
     const { value, done } = await reader.read();
+
     if (done)
       throw new Error(`Reference server exited: ${await new Response(child.stderr).text()}`);
+
     out += new TextDecoder().decode(value);
   }
+
   // Keep draining stdout (events are printed there).
   const lines: string[] = [];
+
   void (async () => {
     for (;;) {
       const { value, done } = await reader.read();
+
       if (done) return;
+
       lines.push(...new TextDecoder().decode(value).split('\n'));
     }
   })();
+
   return lines;
 }
 
@@ -161,6 +175,7 @@ async function runBunavelClient(
 ) {
   const SUM = kind === 'mqtt' || P('sum') === 'sum' ? { cmd: P('sum') } : P('sum');
   const out: Record<string, unknown> = {};
+
   const settle = async (name: string, fn: () => Promise<unknown>) => {
     try {
       out[name] = { ok: await fn() };
@@ -168,35 +183,44 @@ async function runBunavelClient(
       out[name] = { err: e instanceof RpcException ? e.getError() : String(e) };
     }
   };
+
   await settle('sum', () => client.send(SUM, [1, 2, 3, 4]).toPromise());
   await settle('obj', () => client.send(P('obj'), { a: [1, { b: null }] }).toPromise());
   await settle('stream', async () => {
     const items: unknown[] = [];
+
     for await (const i of client.send(P('stream'), 4)) items.push(i);
+
     return items;
   });
   await settle('fail', () => client.send(P('fail'), null).toPromise());
   await settle('failString', () => client.send(P('failString'), null).toPromise());
   await settle('crash', () => client.send(P('crash'), null).toPromise());
   await settle('unicode', () => client.send(P('unicode'), 'héllo').toPromise());
+
   if (kind === 'nats')
     await settle('headers', () =>
       client.send('headers', new NatsRecord({}, { 'x-version': '7' })).toPromise(),
     );
+
   if (kind === 'mqtt') {
     const record = new MqttRecordBuilder({})
       .setQoS(1)
       .setProperties({ userProperties: { 'x-version': '7' } })
       .build();
+
     await settle('props', () => client.send(P('props'), record).toPromise());
   }
+
   await settle('missing', () => client.send(P('missing'), null).toPromise());
   const many = await Promise.all(
     Array.from({ length: 200 }, (_, i) => client.send<number>(SUM, [i, 1]).toPromise()),
   );
+
   // Over Kafka numbers arrive as text.
   out.many = many.every((v, i) => Number(v) === i + 1);
   await client.emit(P('ev'), { hello: 'world' });
+
   return out;
 }
 
@@ -225,7 +249,9 @@ const describeWire = ({ wire, codec }: (typeof serverWires)[number]) =>
 const freePort = () => {
   const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
   const port = s.port;
+
   s.stop(true);
+
   return port;
 };
 
@@ -237,6 +263,7 @@ describe.skipIf(!NEST_DIR)('interop with @nestjs/microservices over TCP', () => 
         ...wire,
         options: { host: '127.0.0.1', port: 0 },
       });
+
       app.logger = captureLogs().logger;
       cleanup.push(() => app.close());
       await app.listen();
@@ -254,6 +281,7 @@ describe.skipIf(!NEST_DIR)('interop with @nestjs/microservices over TCP', () => 
       wire: 'nest',
       options: { host: '127.0.0.1', port },
     });
+
     cleanup.push(() => client.close());
     expect(await runBunavelClient(client)).toEqual(expected);
     await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
@@ -261,12 +289,14 @@ describe.skipIf(!NEST_DIR)('interop with @nestjs/microservices over TCP', () => 
 
   test('a native bunavel client is told the reference server needs the nest wire', async () => {
     const port = freePort();
+
     await startNestServer('tcp', String(port));
     const client = createClient({
       transport: Transport.TCP,
       wire: 'native',
       options: { host: '127.0.0.1', port, connectTimeout: 2000 },
     });
+
     cleanup.push(() => client.close());
     await expect(client.connect()).rejects.toThrow(
       `127.0.0.1:${port} did not answer the bunavel hello; a @nestjs/microservices server needs wire: 'nest'`,
@@ -281,6 +311,7 @@ describe.skipIf(!NEST_DIR || !REDIS_URL)('interop with @nestjs/microservices ove
       wire: 'nest',
       options: { url: REDIS_URL },
     });
+
     app.logger = captureLogs().logger;
     cleanup.push(() => app.close());
     await app.listen();
@@ -288,6 +319,7 @@ describe.skipIf(!NEST_DIR || !REDIS_URL)('interop with @nestjs/microservices ove
     const result = (await runNestClient('redis', REDIS_URL!)) as Record<string, unknown>;
     // Over Redis, the reference client times out on a pattern nobody serves rather than getting an answer.
     const { missing: _m, ...rest } = expected;
+
     expect({ ...result, missing: undefined }).toEqual({ ...rest, missing: undefined });
     await until(() => events.length === 1);
   });
@@ -300,9 +332,11 @@ describe.skipIf(!NEST_DIR || !REDIS_URL)('interop with @nestjs/microservices ove
       options: { url: REDIS_URL },
       timeout: 2000,
     });
+
     cleanup.push(() => client.close());
     const result = await runBunavelClient(client);
     const { missing: _m, ...rest } = expected;
+
     expect({ ...result, missing: undefined }).toEqual({ ...rest, missing: undefined });
     await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
   });
@@ -319,6 +353,7 @@ describe.skipIf(!NEST_DIR || !NATS_URL)('interop with @nestjs/microservices over
         ...wire,
         options: { servers: NATS_URL },
       });
+
       app.logger = captureLogs().logger;
       cleanup.push(() => app.close());
       await app.listen();
@@ -342,6 +377,7 @@ describe.skipIf(!NEST_DIR || !NATS_URL)('interop with @nestjs/microservices over
         wire,
         options: { servers: NATS_URL },
       });
+
       cleanup.push(() => client.close());
       expect(await runBunavelClient(client, 'nats')).toEqual({
         ...expected,
@@ -368,6 +404,7 @@ describe.skipIf(!NEST_DIR || !RMQ_URL)('interop with @nestjs/microservices over 
         ...wire,
         options: rmqOptions(q),
       });
+
       app.logger = captureLogs().logger;
       cleanup.push(() => app.close());
       await app.listen();
@@ -383,6 +420,7 @@ describe.skipIf(!NEST_DIR || !RMQ_URL)('interop with @nestjs/microservices over 
       const q = queue();
       const lines = await startNestServer('rmq', RMQ_URL!, q);
       const client = createClient({ transport: Transport.RMQ, wire, options: rmqOptions(q) });
+
       cleanup.push(() => client.close());
       expect(await runBunavelClient(client)).toEqual(expected);
       await until(() => lines.some((l) => l === 'EVENT {"hello":"world"}'));
@@ -404,12 +442,16 @@ describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(
       'missing',
       'ev',
     ];
+
     const namespace = async () => {
       const ns = `interop${crypto.randomUUID().slice(0, 8)}`;
+
       // The reference server fixture also reads `headers`, `props` (NATS and MQTT cases) and `trace`.
       await createTopics([...names, 'headers', 'props', 'trace'].map((n) => `${ns}.${n}`));
+
       return { ns, P: (name: string) => `${ns}.${name}` };
     };
+
     afterAll(dropTopics);
 
     /** The mirror module with namespaced Kafka patterns. */
@@ -451,6 +493,7 @@ describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(
       }
       @Module({ controllers: [KafkaMirror] })
       class KafkaMirrorModule {}
+
       return KafkaMirrorModule;
     }
 
@@ -471,6 +514,7 @@ describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(
           ...wire,
           options: kafkaOptions(),
         });
+
         app.logger = captureLogs().logger;
         cleanup.push(() => app.close());
         await app.listen();
@@ -491,8 +535,10 @@ describe.skipIf(!NEST_DIR || !KAFKA_BROKERS)(
         options: kafkaOptions({ subscribeToResponseOf: names.slice(0, -1).map(P) }),
         timeout: 3000,
       });
+
       cleanup.push(() => client.close());
       const result = await runBunavelClient(client, undefined, P);
+
       expect(result).toEqual(
         kafkaExpected({ err: `RpcTimeoutError: No reply to "${P('missing')}" within 3000ms` }),
       );
@@ -506,9 +552,11 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
   () => {
     // User properties travel over MQTT 5; the server subscribes with QoS 0, so that's what arrives.
     const props = { ok: { version: '7', qos: 0 } };
+
     // Topics are namespaced per test: one broker serves parallel runs.
     const namespace = () => {
       const ns = `interop${crypto.randomUUID().slice(0, 8)}`;
+
       return { ns, P: (name: string) => `${ns}/${name}` };
     };
 
@@ -547,6 +595,7 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
         @MessagePattern(P('props'))
         props(_: unknown, ctx: MqttContext) {
           const packet = ctx.getPacket();
+
           return {
             version: packet.properties?.userProperties?.['x-version'] ?? null,
             qos: packet.qos,
@@ -559,6 +608,7 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
       }
       @Module({ controllers: [MqttMirror] })
       class MqttMirrorModule {}
+
       return MqttMirrorModule;
     }
 
@@ -571,6 +621,7 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
           ...wire,
           options: { url: MQTT_URL, protocolVersion: 5 },
         });
+
         app.logger = captureLogs().logger;
         cleanup.push(() => app.close());
         await app.listen();
@@ -594,6 +645,7 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
         options: { url: MQTT_URL, protocolVersion: 5 },
         timeout: 1500,
       });
+
       cleanup.push(() => client.close());
       expect(await runBunavelClient(client, 'mqtt', P)).toEqual({
         ...expected,
@@ -605,6 +657,7 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
 
     test('a native bunavel client is told the reference server needs the nest wire', async () => {
       const { ns, P } = namespace();
+
       await startNestServer('mqtt', MQTT_URL!, ns);
       const client = createClient({
         transport: Transport.MQTT,
@@ -612,6 +665,7 @@ describe.skipIf(!NEST_DIR || !MQTT_URL)(
         options: { url: MQTT_URL },
         timeout: 1500,
       });
+
       cleanup.push(() => client.close());
       // The reference server answers on <topic>/reply, which a native client doesn't read.
       await expect(Promise.resolve(client.send({ cmd: P('sum') }, [1]))).rejects.toThrow(

@@ -32,13 +32,18 @@ function fakeSocket(capacity: number) {
       // As Bun's socket does, a string is written as its UTF-8 bytes.
       const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
       const n = Math.min(bytes.length, fake.capacity);
+
       fake.capacity -= n;
+
       for (let i = 0; i < n; i++) taken.push(bytes[i]!);
+
       return n;
     },
   };
+
   return fake;
 }
+
 const asSocket = (fake: ReturnType<typeof fakeSocket>) => fake as unknown as Socket<unknown>;
 const text = (bytes: number[]) => new TextDecoder().decode(new Uint8Array(bytes));
 
@@ -46,6 +51,7 @@ describe('SocketWriter', () => {
   test('queues what the socket did not take and sends it, in order, on drain()', async () => {
     const fake = fakeSocket(3);
     const writer = new SocketWriter(asSocket(fake));
+
     writer.write('abc');
     writer.write('def');
     writer.write('ghé');
@@ -66,17 +72,22 @@ describe('SocketWriter', () => {
     const fake = fakeSocket(0);
     const writer = new SocketWriter(asSocket(fake), { highWaterMark: Infinity });
     const frame = 'x'.repeat(100);
+
     for (let i = 0; i < 20_000; i++) {
       writer.write(frame);
+
       // A tick per frame, so each one is its own queued chunk.
       if (i % 100 === 0) await Bun.sleep(0);
     }
+
     await Bun.sleep(0);
     const started = performance.now();
+
     while (writer.buffered > 0) {
       fake.capacity = 1000;
       writer.drain();
     }
+
     expect(performance.now() - started).toBeLessThan(1000);
     expect(fake.taken.length).toBe(2_000_000);
   });
@@ -88,9 +99,11 @@ describe('SocketWriter', () => {
       highWaterMark: 10,
       onWritable: () => writable++,
     });
+
     writer.write('x'.repeat(20));
     expect(writer.backlogged).toBe(true);
     let woke = false;
+
     void writer.writable().then(() => (woke = true));
     await Bun.sleep(0);
     expect(woke).toBe(false);
@@ -109,8 +122,10 @@ describe('SocketWriter', () => {
       maxSendBuffer: 100,
       onOverflow: (bytes) => overflows.push(bytes),
     });
+
     expect(writer.write('x'.repeat(60))).toBe(true);
     const flushed = writer.flushed();
+
     expect(writer.write('x'.repeat(60))).toBe(false);
     expect(overflows).toEqual([120]);
     expect(writer.isClosed).toBe(true);
@@ -128,11 +143,13 @@ class Big {
   @MessagePattern('big')
   big(n: number) {
     handled++;
+
     return 'x'.repeat(n);
   }
   @MessagePattern('stream')
   async *stream(n: number) {
     const chunk = 'y'.repeat(1000);
+
     for (let i = 0; i < n; i++) {
       streamed++;
       yield chunk;
@@ -163,7 +180,9 @@ async function lazyReader(port: number) {
       error() {},
     },
   });
+
   socket.pause();
+
   return {
     socket,
     get received() {
@@ -179,10 +198,13 @@ describe('backpressure (TCP server)', () => {
   test('a peer that stops reading stops being served until it reads again', async () => {
     const { port } = await startTcp(BigModule);
     const peer = await lazyReader(port);
+
     handled = 0;
     let frames = '';
+
     for (let i = 0; i < 100; i++)
       frames += encodeFrame({ pattern: 'big', data: 1_000_000, id: `${i}` });
+
     peer.socket.write(frames);
     await Bun.sleep(500);
     // Kernel buffers take a few replies; the rest wait, unhandled.
@@ -194,11 +216,13 @@ describe('backpressure (TCP server)', () => {
   test('a streamed reply pauses while the peer is not reading', async () => {
     const { port } = await startTcp(BigModule);
     const peer = await lazyReader(port);
+
     streamed = 0;
     peer.socket.write(encodeFrame({ pattern: 'stream', data: 100_000, id: 's' }));
     await Bun.sleep(500);
     expect(streamed).toBeLessThan(20_000);
     const paused = streamed;
+
     await Bun.sleep(200);
     expect(streamed - paused).toBeLessThan(100);
     peer.socket.resume();
@@ -212,23 +236,30 @@ describe('backpressure (TCP server)', () => {
       drainTimeout: 200,
     });
     const logs = captureLogs();
+
     app.logger = logs.logger;
     await app.listen();
+
     return { app, logs };
   }
 
   test('a peer that reads nothing for writeStallTimeout is dropped, with a warning', async () => {
     const { app, logs } = await startStalling(300);
+
     try {
       const requests = await lazyReader(app.port!);
       let frames = '';
+
       for (let i = 0; i < 20; i++)
         frames += encodeFrame({ pattern: 'big', data: 1_000_000, id: `${i}` });
+
       requests.socket.write(frames);
       const stream = await lazyReader(app.port!);
+
       stream.socket.write(encodeFrame({ pattern: 'stream', data: 100_000, id: 's' }));
       await until(() => requests.closed && stream.closed, 3000);
       const warned = logs.warnings.filter((w) => w.includes('(writeStallTimeout)'));
+
       expect(warned).toHaveLength(2);
     } finally {
       await app.close();
@@ -239,6 +270,7 @@ describe('backpressure (TCP server)', () => {
   async function throttledReader(port: number, gap: number, stopAfter = Infinity) {
     const peer = await lazyReader(port);
     let stopped = false;
+
     void (async () => {
       while (!peer.closed && peer.received < stopAfter) {
         peer.socket.resume();
@@ -246,16 +278,20 @@ describe('backpressure (TCP server)', () => {
         peer.socket.pause();
         await Bun.sleep(gap);
       }
+
       stopped = true;
     })();
+
     return Object.assign(peer, { stopped: () => stopped });
   }
 
   test('a throttled peer drains one reply far larger than its rate × writeStallTimeout', async () => {
     const { app, logs } = await startStalling(300);
+
     try {
       // ~2-5 MB/s against a 300ms timeout: the reply takes seconds, each read comes in time.
       const peer = await throttledReader(app.port!, 100);
+
       peer.socket.write(encodeFrame({ pattern: 'big', data: 20_000_000, id: '1' }));
       await until(() => peer.received >= 20_000_000 || peer.closed, 20_000);
       expect(peer.closed).toBe(false);
@@ -267,11 +303,14 @@ describe('backpressure (TCP server)', () => {
 
   test('a peer that reads part of a reply and then stops is dropped', async () => {
     const { app, logs } = await startStalling(300);
+
     try {
       const peer = await throttledReader(app.port!, 50, 1_000_000);
+
       peer.socket.write(encodeFrame({ pattern: 'big', data: 20_000_000, id: '1' }));
       await until(() => peer.stopped());
       const stoppedAt = Date.now();
+
       await until(() => peer.closed, 3000);
       expect(Date.now() - stoppedAt).toBeLessThan(1000);
       expect(logs.warnings.some((w) => w.includes('took none of the'))).toBe(true);
@@ -282,18 +321,22 @@ describe('backpressure (TCP server)', () => {
 
   test('a slow peer that keeps reading is not dropped', async () => {
     const { app, logs } = await startStalling(300);
+
     try {
       const peer = await lazyReader(app.port!);
+
       streamed = 0;
       peer.socket.write(encodeFrame({ pattern: 'stream', data: 20_000, id: 's' }));
       const started = Date.now();
       const producing = () => streamed < 20_000;
+
       while (producing() && Date.now() - started < 15_000) {
         peer.socket.resume();
         await Bun.sleep(5);
         peer.socket.pause();
         await Bun.sleep(150);
       }
+
       peer.socket.resume();
       await until(() => streamed === 20_000, 5000);
       expect(peer.closed).toBe(false);
@@ -309,14 +352,17 @@ describe('backpressure (TCP server)', () => {
       options: { host: '127.0.0.1', port: 0, maxSendBuffer: 64 * 1024 },
     });
     const logs = captureLogs();
+
     app.logger = logs.logger;
     await app.listen();
+
     try {
       const client = tcpClient(app.port!);
       const error = await client
         .send('big', 1_000_000)
         .toPromise()
         .catch((e: unknown) => e);
+
       expect(error).toBeInstanceOf(RpcConnectionError);
       expect(logs.warnings.some((w) => w.includes('maxSendBuffer'))).toBe(true);
       expect(await client.send('big', 10)).toBe('x'.repeat(10));
@@ -340,6 +386,7 @@ function deafServer() {
       data() {},
     },
   });
+
   return {
     port: server.port,
     drop: () => {
@@ -352,10 +399,12 @@ function deafServer() {
 describe('client against a peer that stops reading', () => {
   test('emit() rejects when the connection drops before the event was sent', async () => {
     const server = deafServer();
+
     try {
       const client = tcpClient(server.port);
       const sent = client.emit('event', 'z'.repeat(32 * 1024 * 1024));
       let settled = false;
+
       void sent.catch(() => {}).finally(() => (settled = true));
       await Bun.sleep(200);
       expect(settled).toBe(false);
@@ -368,6 +417,7 @@ describe('client against a peer that stops reading', () => {
 
   test('close() gives up flushing after a second', async () => {
     const server = deafServer();
+
     try {
       const client = createClient({
         transport: Transport.TCP,
@@ -375,9 +425,11 @@ describe('client against a peer that stops reading', () => {
         wire: 'nest',
         options: { host: '127.0.0.1', port: server.port },
       });
+
       void client.emit('event', 'z'.repeat(32 * 1024 * 1024)).catch(() => {});
       await Bun.sleep(100);
       const started = Date.now();
+
       await client.close();
       expect(Date.now() - started).toBeLessThan(1600);
     } finally {
@@ -391,8 +443,10 @@ describe('client against a peer that stops reading', () => {
       // TEST-NET-1 (RFC 5737): nothing answers, so the connect hangs or fails.
       options: { host: '192.0.2.1', port: 9, connectTimeout: 200 },
     });
+
     try {
       const started = Date.now();
+
       expect(await client.connect().catch((e: unknown) => e)).toBeInstanceOf(RpcConnectionError);
       expect(await client.emit('event', 1).catch((e: unknown) => e)).toBeInstanceOf(
         RpcConnectionError,

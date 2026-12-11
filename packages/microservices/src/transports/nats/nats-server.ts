@@ -77,6 +77,7 @@ export class NatsServerTransport implements ServerTransport {
   /** The nats.js connection, once listening: `(app.transport as NatsServerTransport).unwrap()`. */
   unwrap(): NatsConnection {
     if (!this.nc) throw new Error('NATS: not listening yet (call listen() first)');
+
     return this.nc;
   }
 
@@ -86,12 +87,14 @@ export class NatsServerTransport implements ServerTransport {
       ...this.options,
       maxReconnectAttempts: this.options.maxReconnectAttempts ?? -1,
     }));
+
     void this.watch(nc);
     this.routes = new Set(routes);
     this.peer = {
       controlAddress: `${this.options.inboxPrefix ?? '_INBOX'}.${crypto.randomUUID()}.control`,
     };
     this.nativePeer = nativePeer(this.peer);
+
     try {
       for (const route of routes)
         this.subscriptions.push(
@@ -100,6 +103,7 @@ export class NatsServerTransport implements ServerTransport {
             callback: (error, msg) => this.onMessage(dispatcher, route, error, msg),
           }),
         );
+
       // Kept through stopAccepting(): streams in flight while draining still get credit.
       // close() drains the connection, this subscription with it.
       nc.subscribe(this.peer.controlAddress, {
@@ -107,15 +111,20 @@ export class NatsServerTransport implements ServerTransport {
           if (error) {
             // Refused (the server may not subscribe there): its streams go unpaced.
             this.peer.controlAddress = '';
+
             return this.logger.debug?.(
               `NATS: no control subject, streamed replies are not paced: ${error.message}`,
             );
           }
+
           const reading = natsReading(this.wire, msg);
+
           if (reading.kind === 'refused') return;
+
           try {
             const control = decodeBytes(reading.codec, msg.data);
             const peer = this.peerOf(readEnvelope(this.wire, reading, control));
+
             dispatcher.dispatch(control, () => ({}), noReply, undefined, undefined, peer);
           } catch {}
         },
@@ -134,6 +143,7 @@ export class NatsServerTransport implements ServerTransport {
    */
   async stopAccepting(): Promise<void> {
     const subs = this.subscriptions.splice(0);
+
     await Promise.allSettled(subs.map((sub) => sub.drain()));
   }
 
@@ -141,8 +151,11 @@ export class NatsServerTransport implements ServerTransport {
     this.closing = true;
     await this.stopAccepting();
     const nc = this.nc;
+
     this.nc = undefined;
+
     if (!nc || nc.isClosed()) return;
+
     // drain() sends what is still buffered (replies too) before closing.
     await nc.drain().catch(() => nc.close().catch(() => {}));
   }
@@ -154,9 +167,13 @@ export class NatsServerTransport implements ServerTransport {
     msg: NatsMsg,
   ): void {
     if (error) return this.logger.error(`NATS: the subscription to "${route}" failed`, error);
+
     const reading = natsReading(this.wire, msg);
+
     if (reading.kind === 'refused') return this.refuse(msg, reading.reason);
+
     let value: unknown;
+
     try {
       value = decodeBytes(reading.codec, msg.data);
     } catch {
@@ -164,15 +181,21 @@ export class NatsServerTransport implements ServerTransport {
         `NATS: dropped a message that is not ${codecLabel(reading.codec)} on "${msg.subject}"`,
       );
     }
+
     const read = readEnvelope(this.wire, reading, value);
+
     // A reply packet published on a subject a handler listens to.
     if (isNestReply(value)) return;
+
     let packet = toRequest(value, route);
+
     if (packet.id !== undefined && this.options.queue === undefined) {
       const answers = (r: string) => dispatcher.hasMessageHandler?.(r) ?? true;
+
       // NATS delivers to every matching subscription (one per queue group). A subject that
       // has a message handler of its own is answered by it alone, not again by a wildcard.
       if (route !== msg.subject && this.routes.has(msg.subject) && answers(msg.subject)) return;
+
       // An event handler gets a request another subscription's message handler answers as
       // an event.
       if (
@@ -181,10 +204,12 @@ export class NatsServerTransport implements ServerTransport {
       )
         packet = { pattern: packet.pattern, data: packet.data, headers: packet.headers };
     }
+
     const reply =
       msg.reply && packet.id !== undefined
         ? (out: WritePacket) => this.respond(msg, out, read)
         : noReply;
+
     dispatcher.dispatch(
       packet,
       (pattern) => new NatsContext(msg.subject, () => msg.headers, pattern),
@@ -206,7 +231,9 @@ export class NatsServerTransport implements ServerTransport {
    */
   private refuse(msg: NatsMsg, reason: string): void {
     this.logger.warn(`${reason}: dropped a message on "${msg.subject}"`);
+
     if (!msg.reply) return;
+
     try {
       msg.respond(jsonCodec.encode({ err: reason, status: 'error', isDisposed: true }));
     } catch {}
@@ -229,14 +256,18 @@ export class NatsServerTransport implements ServerTransport {
       reading.kind === 'native' && reading.codec !== jsonCodec ? reading.codec : undefined;
     const headers = this.nats ? markNats(this.nats, own, marked) : own;
     const nc = this.nc;
+
     if (!nc || nc.isClosed()) throw new ReplyClosedError();
+
     try {
       msg.respond(body, headers ? { headers } : undefined);
     } catch (error) {
       if (nc.isClosed()) throw new ReplyClosedError();
+
       // Over the server's max_payload, most likely: answer with an error instead.
       throw new ReplySerializationError(asError(error));
     }
+
     return this.pacer.sent(nc, body.length)?.catch(() => {
       // Disconnected or closed: what was buffered is lost.
       throw new ReplyClosedError();
@@ -256,6 +287,7 @@ export class NatsServerTransport implements ServerTransport {
     } catch (error) {
       this.logger.error('NATS: status updates failed', error);
     }
+
     if (!this.closing && this.nc === nc)
       this.logger.error(
         'NATS: the connection closed for good (see maxReconnectAttempts); no more messages will arrive',

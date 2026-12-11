@@ -36,31 +36,42 @@ export function exploreLocks(
     for (const { cls, reason } of mod.nonSingletons()) {
       const method = getLockedMethods(cls)[0];
       const leader = getLeader(cls);
+
       if (method || leader) {
         const what = method
           ? `${cls.name}.${String(method.key)} is lock-decorated`
           : `${cls.name} has @LeaderElection`;
+
         throw new Error(
           `${what}, but ${cls.name} is ${reason}. Locks need a singleton: move it to a class without request-scoped dependencies`,
         );
       }
     }
   }
+
   for (const mod of modules) {
     for (const instance of mod.instances()) {
       if (typeof instance !== 'object' || instance === null || host.seen.has(instance)) continue;
+
       host.seen.add(instance);
       const ctor: unknown = instance.constructor;
+
       // A useValue object may have no constructor (Object.create(null)).
       if (typeof ctor !== 'function') continue;
+
       const leader = getLeader(ctor);
+
       if (getLockedMethods(ctor).length === 0 && !leader) continue;
+
       const bound = bindings.get(instance);
+
       if (bound && bound !== host.runner)
         throw new Error(
           `${ctor.name}: this object is already a provider of another app's LocksModule; give each app its own instance`,
         );
+
       bindings.set(instance, host.runner);
+
       if (leader) {
         host.elections.push(
           new Election(

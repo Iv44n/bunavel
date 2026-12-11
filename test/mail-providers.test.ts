@@ -29,10 +29,13 @@ function fakeApi(ok: (req: Recorded) => Response) {
         body: await req.json().catch(() => undefined),
         at: Date.now(),
       };
+
       requests.push(rec);
+
       return (script.shift() ?? ok)(rec);
     },
   });
+
   return {
     url: server.url.origin,
     requests,
@@ -82,6 +85,7 @@ const postmarkApi = fakeApi((req) =>
         Message: 'OK',
       }),
 );
+
 afterAll(() => {
   resendApi.stop();
   postmarkApi.stop();
@@ -127,8 +131,10 @@ describe('resend()', () => {
       { ...full, provider: { resend: { scheduled_at: 'in 1 min' } } },
       { idempotencyKey: 'order-42' },
     );
+
     expect(result).toMatchObject({ id: 're_123', transport: 'resend', attempts: 1 });
     const [req] = resendApi.requests;
+
     expect(req!.method).toBe('POST');
     expect(req!.path).toBe('/emails');
     expect(req!.headers.authorization).toBe('Bearer re_test');
@@ -156,12 +162,14 @@ describe('resend()', () => {
 
   test('a React template is sent as rendered html and text', async () => {
     const m = new Mailer({ from: FROM, transport: re() });
+
     await m.send({
       to: 'ada@example.com',
       subject: 'Hi',
       react: template(Welcome, { name: 'Ada', url: 'https://x.dev' }),
     });
     const body = resendApi.requests[0]!.body as { html: string; text: string };
+
     expect(body.html).toContain('Welcome, <!-- -->Ada');
     expect(body.text).toContain('WELCOME, ADA!');
   });
@@ -177,6 +185,7 @@ describe('resend()', () => {
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toBeInstanceOf(MailSendError);
     expect(error).toMatchObject({
       transport: 'resend',
@@ -201,8 +210,10 @@ describe('resend()', () => {
     );
     const m = new Mailer({ from: FROM, transport: re(), retries: fast });
     const result = await m.send({ to: 'a@x.dev', subject: 's', text: 't' });
+
     expect(result.attempts).toBe(2);
     const [first, second] = resendApi.requests;
+
     expect(second!.at - first!.at).toBeGreaterThanOrEqual(190);
     expect(second!.headers['idempotency-key']).toBe(first!.headers['idempotency-key']!);
   });
@@ -213,6 +224,7 @@ describe('resend()', () => {
       transport: re(),
       retries: { ...fast, maxRetryAfter: 1000 },
     });
+
     resendApi.reply(
       Response.json(
         { statusCode: 429, name: 'daily_quota_exceeded', message: 'quota' },
@@ -237,11 +249,13 @@ describe('resend()', () => {
       { statusCode: 500, name: 'application_error', message: 'oops' },
       { status: 500 },
     );
+
     resendApi.reply(boom, boom, boom);
     const m = new Mailer({ from: FROM, transport: re(), retries: fast });
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error.failures).toHaveLength(3);
     expect(error).toMatchObject({
       status: 500,
@@ -264,8 +278,10 @@ describe('resend()', () => {
       },
       { to: 'c@x.dev', subject: 'c', text: 'c' },
     ]);
+
     expect(results.map((r) => r.id)).toEqual(['re_b0', 're_123', 're_b1']);
     const batch = resendApi.requests.find((r) => r.path === '/emails/batch')!;
+
     expect((batch.body as Array<{ to: string[] }>).map((b) => b.to)).toEqual([
       ['a@x.dev'],
       ['c@x.dev'],
@@ -279,6 +295,7 @@ describe('resend()', () => {
     const error = await m
       .send({ to: 'a@x.dev', subject: 's', text: 't', tags: { 'bad tag': 'x' } })
       .catch((e: unknown) => e);
+
     expect(error).toBeInstanceOf(MailValidationError);
     expect(resendApi.requests).toHaveLength(0);
   });
@@ -291,8 +308,10 @@ describe('postmark()', () => {
       ...full,
       provider: { postmark: { TrackOpens: true, Tag: 'invoice' } },
     });
+
     expect(result).toMatchObject({ id: 'pm-123', transport: 'postmark' });
     const [req] = postmarkApi.requests;
+
     expect(req!.path).toBe('/email');
     expect(req!.headers['x-postmark-server-token']).toBe('pm-token');
     expect(req!.headers.accept).toBe('application/json');
@@ -329,6 +348,7 @@ describe('postmark()', () => {
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toMatchObject({
       transport: 'postmark',
       status: 422,
@@ -344,6 +364,7 @@ describe('postmark()', () => {
       Response.json({ ErrorCode: 10, Message: 'Bad or missing API token' }, { status: 401 }),
     );
     const m = new Mailer({ from: FROM, transport: pm(), retries: fast });
+
     await expect(m.send({ to: 'a@x.dev', subject: 's', text: 't' })).rejects.toThrow(
       'postmark: HTTP 401 10: Bad or missing API token',
     );
@@ -365,6 +386,7 @@ describe('postmark()', () => {
         { to: 'b@x.dev', subject: 'b', text: 'b' },
       ])
       .catch((e: unknown) => e)) as MailBatchError;
+
     expect(error).toBeInstanceOf(MailBatchError);
     expect(error.results[0]).toMatchObject({ id: 'pm-1', transport: 'postmark' });
     expect(error.failed[0]!.index).toBe(1);
@@ -378,6 +400,7 @@ describe('postmark()', () => {
   test('more than 50 recipients is refused before sending', async () => {
     const m = new Mailer({ from: FROM, transport: pm() });
     const to = Array.from({ length: 51 }, (_, i) => `u${i}@x.dev`);
+
     await expect(m.send({ to, subject: 's', text: 't' })).rejects.toBeInstanceOf(
       MailValidationError,
     );
@@ -391,6 +414,7 @@ describe('fallback', () => {
     );
     const m = new Mailer({ from: FROM, transports: [re(), pm()], retries: fast });
     const result = await m.send({ to: 'a@x.dev', subject: 's', text: 't' });
+
     expect(result).toMatchObject({ transport: 'postmark', id: 'pm-123', attempts: 2 });
   });
 
@@ -399,9 +423,11 @@ describe('fallback', () => {
       { name: 'rate_limit_exceeded' },
       { status: 429, headers: { 'retry-after': '0' } },
     );
+
     resendApi.reply(limited, limited, limited);
     const m = new Mailer({ from: FROM, transports: [re(), pm()], retries: fast });
     const result = await m.send({ to: 'a@x.dev', subject: 's', text: 't' });
+
     expect(result).toMatchObject({ transport: 'postmark', attempts: 4 });
   });
 
@@ -409,16 +435,19 @@ describe('fallback', () => {
     const dead = resend({ apiKey: 'k', baseUrl: 'http://127.0.0.1:1' });
     const m = new Mailer({ from: FROM, transports: [dead, pm()], retries: 0 });
     const result = await m.send({ to: 'a@x.dev', subject: 's', text: 't' });
+
     expect(result.transport).toBe('postmark');
   });
 
   test('an unknown outcome (500) stops, unless fallbackOnUnknown', async () => {
     const boom = Response.json({ name: 'application_error' }, { status: 500 });
+
     resendApi.reply(boom);
     const m = new Mailer({ from: FROM, transports: [re(), pm()], retries: 0 });
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toMatchObject({ transport: 'resend', status: 500, delivery: 'unknown' });
     expect(postmarkApi.requests).toHaveLength(0);
 
@@ -429,6 +458,7 @@ describe('fallback', () => {
       retries: 0,
       fallbackOnUnknown: true,
     });
+
     expect((await m2.send({ to: 'a@x.dev', subject: 's', text: 't' })).transport).toBe('postmark');
   });
 
@@ -443,6 +473,7 @@ describe('fallback', () => {
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error.failures.map((f) => f.transport)).toEqual(['a', 'b']);
     expect(error.transport).toBe('b');
   });
@@ -454,6 +485,7 @@ describe('fallback', () => {
       { to: 'a@x.dev', subject: 'a', text: 'a' },
       { to: 'b@x.dev', subject: 'b', text: 'b' },
     ]);
+
     expect(results.map((r) => r.transport)).toEqual(['postmark', 'postmark']);
     expect(postmarkApi.requests[0]!.path).toBe('/email/batch');
   });
@@ -478,6 +510,7 @@ describe('timeouts and cancellation', () => {
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toBeInstanceOf(MailSendError);
     expect(error.failures).toHaveLength(2);
     expect(error).toMatchObject({ code: 'timeout', delivery: 'unknown', transport: 'slow' });
@@ -487,9 +520,11 @@ describe('timeouts and cancellation', () => {
   test('fetch is aborted on timeout (per-send override)', async () => {
     resendApi.reply(async () => {
       await Bun.sleep(500);
+
       return Response.json({ id: 'late' });
     });
     const m = new Mailer({ from: FROM, transport: re(), retries: 0 });
+
     await expect(
       m.send({ to: 'a@x.dev', subject: 's', text: 't' }, { timeout: 50 }),
     ).rejects.toThrow('resend: timed out after 50 ms');
@@ -497,9 +532,11 @@ describe('timeouts and cancellation', () => {
 
   test("the caller's signal cancels retries and rejects with its reason", async () => {
     const boom = Response.json({ name: 'application_error' }, { status: 500 });
+
     resendApi.reply(boom, boom, boom);
     const m = new Mailer({ from: FROM, transport: re(), retries: { retries: 5, minDelay: 200 } });
     const controller = new AbortController();
+
     setTimeout(() => controller.abort(new Error('user cancelled')), 50);
     await expect(
       m.send({ to: 'a@x.dev', subject: 's', text: 't' }, { signal: controller.signal }),
@@ -513,6 +550,7 @@ test('parseRetryAfter: seconds and HTTP dates', () => {
   expect(parseRetryAfter(null)).toBeUndefined();
   expect(parseRetryAfter('soon')).toBeUndefined();
   const now = Date.parse('2026-12-05T00:00:00Z');
+
   expect(parseRetryAfter('Sat, 05 Dec 2026 00:00:10 GMT', now)).toBe(10_000);
 });
 
@@ -527,6 +565,7 @@ describe('unknown outcomes on a transport without idempotency keys', () => {
     postmarkApi.reply(
       ...Array.from({ length: 5 }, () => async (req: Recorded) => {
         await Bun.sleep(150);
+
         return Array.isArray(req.body)
           ? Response.json(req.body.map((_, i) => ({ ErrorCode: 0, MessageID: `pm-${i}` })))
           : Response.json({ ErrorCode: 0, MessageID: 'pm-late' });
@@ -539,6 +578,7 @@ describe('unknown outcomes on a transport without idempotency keys', () => {
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toMatchObject({ code: 'timeout', delivery: 'unknown', retrySafe: false });
     expect(error.failures).toHaveLength(1);
     await Bun.sleep(200);
@@ -551,6 +591,7 @@ describe('unknown outcomes on a transport without idempotency keys', () => {
     const error = (await m
       .sendBatch(['a', 'b', 'c'].map((n) => ({ to: `${n}@x.dev`, subject: 's', text: 't' })))
       .catch((e: unknown) => e)) as MailBatchError;
+
     expect(error).toBeInstanceOf(MailBatchError);
     expect(error.failed).toHaveLength(3);
     await Bun.sleep(200);
@@ -569,19 +610,23 @@ describe('unknown outcomes on a transport without idempotency keys', () => {
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error.failures).toHaveLength(3);
     expect(error.retrySafe).toBe(true);
   });
 
   test('Resend (idempotent) still retries a 500, and the error is retry-safe', async () => {
     const boom = Response.json({ name: 'application_error' }, { status: 500 });
+
     resendApi.reply(boom);
     const m = new Mailer({ from: FROM, transport: re(), retries: fast });
+
     expect((await m.send({ to: 'a@x.dev', subject: 's', text: 't' })).attempts).toBe(2);
     resendApi.reply(boom, boom, boom);
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toMatchObject({ delivery: 'unknown', retrySafe: true });
   });
 });
@@ -592,11 +637,13 @@ describe('Resend idempotency conflicts', () => {
       { name: 'concurrent_idempotent_requests', message: 'in progress' },
       { status: 409 },
     );
+
     resendApi.reply(busy, busy, busy);
     const m = new Mailer({ from: FROM, transports: [re(), pm()], retries: fast });
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toMatchObject({ code: 'concurrent_idempotent_requests', delivery: 'unknown' });
     expect(resendApi.requests).toHaveLength(3);
     expect(postmarkApi.requests).toHaveLength(0);
@@ -613,6 +660,7 @@ describe('Resend idempotency conflicts', () => {
     const error = (await m
       .send({ to: 'a@x.dev', subject: 's', text: 't' })
       .catch((e: unknown) => e)) as MailSendError;
+
     expect(error).toMatchObject({ code: 'invalid_idempotent_request', delivery: 'unknown' });
     expect(resendApi.requests).toHaveLength(1);
     expect(postmarkApi.requests).toHaveLength(0);
@@ -632,6 +680,7 @@ test('a message refused inside a Postmark batch falls back alone to the next tra
     { to: 'a@x.dev', subject: 'a', text: 'a' },
     { to: 'b@x.dev', subject: 'b', text: 'b' },
   ]);
+
   expect(results.map((r) => r.transport)).toEqual(['postmark', 'backup']);
   expect(results[1]!.attempts).toBe(2);
   expect(backup.sent.map((s) => s.to[0]!.address)).toEqual(['b@x.dev']);
@@ -641,6 +690,7 @@ test('a message refused inside a Postmark batch falls back alone to the next tra
 test('resend attachment fields follow the API reference (content_type, content_id)', async () => {
   // https://github.com/resend/resend-openapi (Attachment: content, filename, path, content_type, content_id)
   const m = new Mailer({ from: FROM, transport: re() });
+
   await m.send({
     to: 'a@x.dev',
     subject: 's',
@@ -656,5 +706,6 @@ test('resend attachment fields follow the API reference (content_type, content_i
   });
   const att = (resendApi.requests[0]!.body as { attachments: Array<Record<string, unknown>> })
     .attachments[0]!;
+
   expect(Object.keys(att).sort()).toEqual(['content', 'content_id', 'content_type', 'filename']);
 });

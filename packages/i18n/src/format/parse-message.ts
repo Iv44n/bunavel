@@ -25,9 +25,12 @@ export class MessageSyntaxError extends SyntaxError {
 export function parseMessage(source: string): Message {
   // The common case: plain text, nothing to quote.
   if (!/[{}']/.test(source)) return source;
+
   const parser = new Parser(source);
   const parts = parser.parts(false, false);
+
   if (parser.i < source.length) parser.fail("Unexpected '}'");
+
   return parts.length === 1 && typeof parts[0] === 'string' ? parts[0] : parts;
 }
 
@@ -45,41 +48,54 @@ class Parser {
     const src = this.src;
     const out: Part[] = [];
     let text = '';
+
     while (this.i < src.length) {
       const c = src[this.i]!;
+
       if (c === '{') {
         if (text) out.push(text);
+
         text = '';
         out.push(this.placeholder(plural));
         continue;
       }
+
       if (c === '}') {
         if (!nested) this.fail("Unexpected '}'");
+
         break;
       }
+
       if (c === '#' && plural) {
         if (text) out.push(text);
+
         text = '';
         out.push(POUND);
         this.i++;
         continue;
       }
+
       if (c === "'") {
         const next = src[this.i + 1];
+
         if (next === "'") {
           text += "'";
           this.i += 2;
           continue;
         }
+
         if (next === '{' || next === '}' || (plural && next === '#')) {
           text += this.quoted();
           continue;
         }
       }
+
       text += c;
       this.i++;
     }
+
     if (text) out.push(text);
+
     return out;
   }
 
@@ -87,7 +103,9 @@ class Parser {
   private quoted(): string {
     const src = this.src;
     let text = '';
+
     this.i++;
+
     while (this.i < src.length) {
       if (src[this.i] === "'") {
         if (src[this.i + 1] === "'") {
@@ -95,11 +113,15 @@ class Parser {
           this.i += 2;
           continue;
         }
+
         this.i++;
+
         return text;
       }
+
       text += src[this.i++];
     }
+
     return text;
   }
 
@@ -107,36 +129,52 @@ class Parser {
     this.i++; // {
     this.space();
     const name = this.name('an argument name');
+
     this.space();
+
     if (this.eat('}')) return { k: 0, name };
+
     this.expect(',');
     this.space();
     const type = this.name('a type');
+
     this.space();
+
     switch (type) {
       case 'number':
       case 'date':
+
       case 'time': {
         const style = this.eat(',') ? this.style() : undefined;
+
         this.expect('}');
+
         return type === 'number'
           ? { k: 1, name, style }
           : { k: 2, name, style, time: type === 'time' };
       }
+
       case 'plural':
       case 'selectordinal':
         this.expect(',');
+
         return this.plural(name, type === 'selectordinal');
+
       case 'select': {
         this.expect(',');
         const options: Record<string, Message> = Object.create(null);
+
         for (const [key, body] of this.branches(plural)) {
           if (Object.hasOwn(options, key)) this.fail(`Duplicate select selector "${key}"`);
+
           options[key] = body;
         }
+
         this.requireOther(options);
+
         return { k: 4, name, options };
       }
+
       default:
         return this.fail(`Unknown placeholder type "${type}"`);
     }
@@ -145,29 +183,42 @@ class Parser {
   private plural(name: string, ordinal: boolean): PluralPart {
     this.space();
     let offset = 0;
+
     if (this.src.startsWith('offset:', this.i)) {
       this.i += 7;
       this.space();
       const start = this.i;
+
       while (/\d/.test(this.src[this.i] ?? '')) this.i++;
+
       if (start === this.i) this.fail('Expected a number after offset:');
+
       offset = Number(this.src.slice(start, this.i));
+
       if (!/\s/.test(this.src[this.i] ?? '')) this.fail('Expected a space after the offset');
     }
+
     let exact: Map<number, Message> | undefined;
     const options: Record<string, Message> = Object.create(null);
+
     for (const [key, body] of this.branches(true)) {
       if (key.startsWith('=')) {
         if (!/^=-?\d+(?:\.\d+)?$/.test(key)) this.fail(`Bad plural selector "${key}"`);
+
         const n = Number(key.slice(1));
+
         if (exact?.has(n)) this.fail(`Duplicate plural selector "${key}"`);
+
         (exact ??= new Map()).set(n, body);
       } else if (PLURAL_CATEGORIES.has(key)) {
         if (Object.hasOwn(options, key)) this.fail(`Duplicate plural selector "${key}"`);
+
         options[key] = body;
       } else this.fail(`Unknown plural category "${key}"`);
     }
+
     this.requireOther(options);
+
     return { k: 3, name, offset, ordinal, exact, options };
   }
 
@@ -175,14 +226,21 @@ class Parser {
   private *branches(plural: boolean): Generator<[string, Message]> {
     for (;;) {
       this.space();
+
       if (this.eat('}')) return;
+
       const start = this.i;
+
       while (this.i < this.src.length && !/[\s{}]/.test(this.src[this.i]!)) this.i++;
+
       const key = this.src.slice(start, this.i);
+
       if (!key) this.fail('Expected a selector');
+
       this.space();
       this.expect('{');
       const parts = this.parts(true, plural);
+
       this.expect('}');
       yield [key, parts.length === 1 && typeof parts[0] === 'string' ? parts[0] : parts];
     }
@@ -194,16 +252,23 @@ class Parser {
 
   private style(): string {
     const start = this.i;
+
     while (this.i < this.src.length && this.src[this.i] !== '}') this.i++;
+
     const style = this.src.slice(start, this.i).trim();
+
     if (!style) this.fail('Expected a style');
+
     return style;
   }
 
   private name(what: string): string {
     const start = this.i;
+
     while (this.i < this.src.length && NAME.test(this.src[this.i]!)) this.i++;
+
     if (start === this.i) this.fail(`Expected ${what}`);
+
     return this.src.slice(start, this.i);
   }
 
@@ -213,7 +278,9 @@ class Parser {
 
   private eat(c: string): boolean {
     if (this.src[this.i] !== c) return false;
+
     this.i++;
+
     return true;
   }
 

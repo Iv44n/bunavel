@@ -1,10 +1,6 @@
 /** A transaction isolation level, as TypeORM takes it. */
 export type IsolationLevel =
-  | 'READ UNCOMMITTED'
-  | 'READ COMMITTED'
-  | 'REPEATABLE READ'
-  | 'SERIALIZABLE'
-  | 'SNAPSHOT';
+  'READ UNCOMMITTED' | 'READ COMMITTED' | 'REPEATABLE READ' | 'SERIALIZABLE' | 'SNAPSHOT';
 
 /**
  * How a transaction relates to one already running (in the same host):

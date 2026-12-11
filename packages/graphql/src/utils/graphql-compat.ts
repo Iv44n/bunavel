@@ -16,11 +16,13 @@ export function versionProblem(info: {
 }): { fatal: boolean; message: string } | undefined {
   const { major, minor, patch } = info;
   const v = `${major}.${minor}.${patch}`;
+
   if (major !== 16 && major !== 17)
     return {
       fatal: true,
       message: `bunavel/graphql needs graphql 16 (16.8.1 or later) or 17; ${v} is installed`,
     };
+
   if (
     major === 16 &&
     (minor < FLOOR_16.minor || (minor === FLOOR_16.minor && patch < FLOOR_16.patch))
@@ -29,6 +31,7 @@ export function versionProblem(info: {
       fatal: false,
       message: `graphql ${v} is installed: upgrade to 16.8.1 or later (CVE-2023-26144, a denial of service in validation)`,
     };
+
   return undefined;
 }
 
@@ -37,9 +40,13 @@ let checked = false;
 /** Checks the installed graphql-js once: throws outside 16 and 17, warns below 16.8.1. */
 export function checkGraphQLVersion(): void {
   if (checked) return;
+
   const problem = versionProblem(versionInfo);
+
   if (problem?.fatal) throw new Error(problem.message);
+
   checked = true;
+
   if (problem) console.warn(`[bunavel] ${problem.message}`);
 }
 
@@ -79,15 +86,22 @@ const QUOTES: Array<[RegExp, string]> = [
  */
 export function withoutEchoedValue(message: string, cause: string | undefined): string | undefined {
   if (cause === undefined || !message.endsWith(cause)) return undefined;
+
   let header = message.slice(0, message.length - cause.length);
   const old = HEADER_16.exec(header);
+
   if (old) {
     // The path into the variable, when the invalid value is nested: ` at "at.when"`.
     const at = / at "[^"\\]*"$/.exec(old[2]!)?.[0] ?? '';
+
     header = `${old[1]}${at}; `;
   } else if (!HEADER_17.test(header)) return undefined;
+
   let reason = cause;
+
   for (const [quote, replacement] of QUOTES) reason = reason.replace(quote, replacement);
+
   const out = header + reason;
+
   return out === message ? undefined : out;
 }

@@ -33,12 +33,15 @@ export class ReplyTopics {
   /** Count one more request on `topic`; resolves once it is subscribed. */
   retain(topic: string): Promise<void> {
     let sub = this.topics.get(topic);
+
     if (sub) {
       sub.count++;
       clearTimeout(sub.idle);
       sub.idle = undefined;
+
       return sub.ready;
     }
+
     // `mqtt` fails a SUBSCRIBE made while disconnected at its next failed reconnect attempt:
     // made once connected instead, it waits for the reconnect (as long as its request does).
     const ready = this.connected().then(
@@ -46,24 +49,32 @@ export class ReplyTopics {
         new Promise<void>((resolve, reject) =>
           this.client.subscribe(topic, { qos: 0 }, (error, granted) => {
             const refused = granted?.some((g) => g.qos === 128);
+
             if (!error && !refused) return resolve();
+
             // Failed: the next request on it subscribes again.
             if (this.topics.get(topic) === sub) this.topics.delete(topic);
+
             reject(error ?? new Error(`the broker refused the subscription to "${topic}"`));
           }),
         ),
     );
+
     sub = { count: 1, ready };
     this.topics.set(topic, sub);
+
     return ready;
   }
 
   /** One request less on `topic`: unsubscribed once none waited on it for `idleTimeout` ms. */
   release(topic: string): void {
     const sub = this.topics.get(topic);
+
     if (!sub || --sub.count > 0) return;
+
     sub.idle = setTimeout(() => {
       if (this.topics.get(topic) !== sub || sub.count > 0) return;
+
       this.topics.delete(topic);
       // After its SUBACK, so the UNSUBSCRIBE can't overtake it.
       sub.ready.then(
@@ -80,13 +91,17 @@ export class ReplyTopics {
   /** Every topic subscribed, forgetting them and their timers (close() unsubscribes them at once). */
   takeAll(): string[] {
     for (const sub of this.topics.values()) clearTimeout(sub.idle);
+
     const topics = [...this.topics.keys()];
+
     this.topics.clear();
+
     return topics;
   }
 
   private connected(): Promise<void> {
     if (this.client.connected) return Promise.resolve();
+
     return (this.up ??= new Promise<void>((resolve) =>
       this.client.once('connect', () => {
         this.up = undefined;

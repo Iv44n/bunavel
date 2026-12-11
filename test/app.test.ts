@@ -21,6 +21,7 @@ const key = { 'x-api-key': 'secret' };
 beforeAll(async () => {
   app = await Bunavel.create(AppModule);
   const server = await listenLocal(app, { reusePort: false });
+
   base = server.url.href.replace(/\/$/, '');
 });
 afterAll(() => app.close());
@@ -28,12 +29,14 @@ afterAll(() => app.close());
 describe('routing + DI', () => {
   test('sync handler returning a string', async () => {
     const res = await fetch(`${base}/health`);
+
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('ok');
   });
 
   test('path params and a service from an imported module using a global async config', async () => {
     const res = await fetch(`${base}/hello/ada`);
+
     expect(await res.json()).toEqual({ message: 'Hello, ada' });
   });
 
@@ -43,6 +46,7 @@ describe('routing + DI', () => {
 
   test('unknown route → 404 JSON', async () => {
     const res = await fetch(`${base}/nope`);
+
     expect(res.status).toBe(404);
   });
 
@@ -54,6 +58,7 @@ describe('routing + DI', () => {
 describe('guards, validation, interceptors, filters', () => {
   test('guard rejects without api key', async () => {
     const res = await fetch(`${base}/users`);
+
     expect(res.status).toBe(401);
   });
 
@@ -63,8 +68,10 @@ describe('guards, validation, interceptors, filters', () => {
       headers: { ...key, 'content-type': 'application/json' },
       body: JSON.stringify({ name: '', email: 'not-an-email' }),
     });
+
     expect(res.status).toBe(400);
     const body = (await res.json()) as { issues: Array<{ in: string; path: string }> };
+
     expect(body.issues.map((i) => i.path).sort()).toEqual(['email', 'name']);
     expect(body.issues[0]!.in).toBe('body');
   });
@@ -75,6 +82,7 @@ describe('guards, validation, interceptors, filters', () => {
       headers: { ...key, 'content-type': 'application/json' },
       body: '{nope',
     });
+
     expect(res.status).toBe(400);
   });
 
@@ -84,28 +92,34 @@ describe('guards, validation, interceptors, filters', () => {
       headers: { ...key, 'content-type': 'application/json' },
       body: JSON.stringify({ name: 'Ada', email: 'ada@example.com' }),
     });
+
     expect(res.status).toBe(201);
     expect(res.headers.get('x-response-time')).toMatch(/ms$/);
     const user = (await res.json()) as { id: number };
 
     const got = await fetch(`${base}/users/${user.id}`, { headers: key });
+
     expect(await got.json()).toMatchObject({ id: user.id, name: 'Ada' });
   });
 
   test('query coercion + defaults', async () => {
     const res = await fetch(`${base}/users?limit=1`, { headers: key });
+
     expect(((await res.json()) as unknown[]).length).toBeLessThanOrEqual(1);
     const bad = await fetch(`${base}/users?limit=abc`, { headers: key });
+
     expect(bad.status).toBe(400);
   });
 
   test('params validation', async () => {
     const res = await fetch(`${base}/users/-5`, { headers: key });
+
     expect(res.status).toBe(400);
   });
 
   test('HttpException → status + JSON', async () => {
     const res = await fetch(`${base}/users/999`, { headers: key });
+
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ statusCode: 404, message: 'User 999 not found' });
   });
@@ -119,11 +133,13 @@ describe('guards, validation, interceptors, filters', () => {
       })
     ).json()) as { id: number };
     const res = await fetch(`${base}/users/${created.id}`, { method: 'DELETE', headers: key });
+
     expect(res.status).toBe(204);
   });
 
   test('@Public metadata bypasses guard; exception filter maps custom error', async () => {
     const res = await fetch(`${base}/users/legacy/ada`);
+
     expect(res.status).toBe(410);
     expect(await res.json()).toEqual({ statusCode: 410, message: 'ada has moved on' });
   });
@@ -135,6 +151,7 @@ describe('testing module', () => {
       .overrideProvider(CONFIG)
       .useValue({ apiKey: 'test', greeting: 'Yo' })
       .compile();
+
     expect(testApp.get(UsersService).greet('ada')).toBe('Yo, ada');
   });
 });
@@ -198,6 +215,7 @@ describe('controller inheritance does not leak routes into the parent', () => {
       .routeList()
       .map((r) => r.path)
       .sort();
+
     expect(paths).toEqual(['/base/a', '/child/a', '/child/b']);
   });
 });
@@ -212,6 +230,7 @@ class TypeChecks {
   @Get('/:id')
   ok(ctx: Ctx<'/:id'>) {
     const id: string = ctx.params.id;
+
     return id;
   }
 

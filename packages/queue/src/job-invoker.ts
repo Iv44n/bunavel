@@ -17,16 +17,20 @@ async function run(target: Target, key: string | symbol, args: Args): Promise<un
     const fn = (target.instance as Record<string | symbol, unknown>)[key] as (
       ...a: Args
     ) => unknown;
+
     return fn.apply(target.instance, args);
   }
+
   // One scope per job: REQUEST / JOB_REF is the job, and the scope ends when it settles.
   const scope = new RequestScope(args[0]);
+
   try {
     const instance = target.mod.resolve(target.cls as never, scope) as Record<
       string | symbol,
       unknown
     >;
     const fn = instance[key] as (...a: Args) => unknown;
+
     return await fn.apply(instance, args);
   } finally {
     await scope.end();

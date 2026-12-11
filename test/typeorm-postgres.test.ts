@@ -11,6 +11,7 @@ import { typeormSuite } from './fixtures/typeorm/suite';
  *   TEST_PG_URL=postgres://postgres@127.0.0.1:5432/test
  */
 const PG_URL = process.env.TEST_PG_URL;
+
 if (process.env.TEST_REQUIRE_SERVICES && !PG_URL)
   throw new Error('TEST_PG_URL is required when TEST_REQUIRE_SERVICES is set');
 
@@ -36,12 +37,15 @@ describe.skipIf(!PG_URL)('TypeORM on Postgres (TEST_PG_URL)', () => {
     })
     class AppModule {}
     const app = await Bunavel.create(AppModule);
+
     await app.init();
     const host = app.get(getTransactionHostToken());
     const level = await host.withTransaction({ isolationLevel: 'SERIALIZABLE' }, async () => {
       const [row] = await host.tx.query(`select current_setting('transaction_isolation') as level`);
+
       return row.level;
     });
+
     expect(level).toBe('serializable');
     await app.close();
 
@@ -69,11 +73,13 @@ describe.skipIf(!PG_URL)('TypeORM on Postgres (TEST_PG_URL)', () => {
     })
     class AppModule {}
     const app = await Bunavel.create(AppModule);
+
     await app.init();
     await app.get(DataSource).destroy();
     const down = await app
       .get(HealthCheckService)
       .check([typeormCheck(), typeormCheck({ dataSource: 'nope' })]);
+
     expect(down.status).toBe('error');
     expect(Object.keys(down.error ?? {}).sort()).toEqual(['typeorm', 'typeorm:nope']);
     await app.close();
@@ -81,6 +87,7 @@ describe.skipIf(!PG_URL)('TypeORM on Postgres (TEST_PG_URL)', () => {
 
   afterAll(async () => {
     const ds = new DataSource({ type: 'postgres', url: PG_URL! });
+
     await ds.initialize();
     await ds.query('drop table if exists to_posts, to_tags, to_users cascade');
     await ds.destroy();

@@ -12,13 +12,17 @@ export class StaticHandlers {
 
   get(def: StaticDef): StaticHandler {
     let handler = this.handlers.get(def);
+
     if (!handler) this.handlers.set(def, (handler = serveStatic(def, this.watcher(def))));
+
     return handler;
   }
 
   watcher(def: StaticDef): DirWatcher {
     let watcher = this.watchers.get(def);
+
     if (!watcher) this.watchers.set(def, (watcher = new DirWatcher(def.dir)));
+
     return watcher;
   }
 

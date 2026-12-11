@@ -24,7 +24,9 @@ export function Saga() {
         `@Saga can't be used on ${ctx.static ? 'static' : 'private'} member ${String(ctx.name)}: ` +
           'sagas are public instance methods or properties',
       );
+
     const defs = ownList<SagaDef>(ctx.metadata, SAGAS);
+
     if (!defs.some((d) => d.key === ctx.name)) defs.push({ key: ctx.name });
   };
 }

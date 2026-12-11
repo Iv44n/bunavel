@@ -51,6 +51,7 @@ class Orders {
   async place(order: { id: number }) {
     this.log.info('placing', order);
     await this.queue?.add('confirm', order);
+
     return { placed: order.id };
   }
 }
@@ -73,7 +74,9 @@ class Gateway {
   @Get('/')
   async checkout() {
     const out = await this.orders.send<{ placed: number }>('order.place', { id: 7 });
+
     await this.audit?.emit('audit', { order: 7 });
+
     return out;
   }
 }
@@ -155,10 +158,13 @@ afterAll(async () => {
   await audit?.close();
   await orders?.close();
   await collector.stop();
+
   if (REDIS_URL) {
     const redis = new RedisClient(REDIS_URL);
     const keys = (await redis.send('KEYS', [`${prefix}:*`])) as string[];
+
     if (keys.length > 0) await redis.send('DEL', keys);
+
     redis.close();
   }
 });
@@ -168,16 +174,22 @@ describe('propagation across services', () => {
     const res = await gateway.handle('/checkout', {
       headers: { traceparent: `00-${TRACE}-${PARENT}-01`, 'x-request-id': 'req-abc' },
     });
+
     expect(await res.json()).toEqual({ placed: 7 });
+
     if (REDIS_URL) await waitFor(() => logs.orders!.find('mailing') !== undefined, 10_000);
+
     if (RMQ_URL) await waitFor(() => audited.length === 1, 10_000);
+
     for (const app of [gateway, orders, audit]) await app?.get(Telemetry).forceFlush();
 
     const http = collector.span('GET /checkout')!;
+
     expect(http.traceId).toBe(TRACE);
     expect(http.parentSpanId).toBe(PARENT);
     const send = collector.span('send order.place')!;
     const process = collector.span('process order.place')!;
+
     expect(send.kind).toBe(3);
     expect(send.parentSpanId).toBe(http.spanId);
     expect(process.kind).toBe(2);
@@ -186,6 +198,7 @@ describe('propagation across services', () => {
 
     expect(logs.gateway!.find('GET /checkout 200')?.fields.requestId).toBe('req-abc');
     const placing = logs.orders!.find('placing')!;
+
     expect(placing.fields).toMatchObject({
       requestId: 'req-abc',
       traceId: TRACE,
@@ -194,6 +207,7 @@ describe('propagation across services', () => {
 
     if (REDIS_URL) {
       const job = collector.span('process mail/confirm')!;
+
       expect(job.kind).toBe(5);
       expect(job.traceId).toBe(TRACE);
       expect(job.parentSpanId).toBe(process.spanId);
@@ -204,6 +218,7 @@ describe('propagation across services', () => {
       // The job's duration and outcome, as a metric.
       const metrics = await orders.get(Metrics).collect();
       const jobs = metrics.find((m) => m.name === 'messaging.process.duration')!;
+
       expect(jobs.points.map((p) => p.attributes)).toContainEqual({
         'messaging.system': 'bullmq',
         'messaging.destination.name': 'mail',
@@ -211,9 +226,11 @@ describe('propagation across services', () => {
         'bunavel.outcome': 'ok',
       });
     }
+
     if (RMQ_URL) {
       const emit = collector.span('send audit')!;
       const consume = collector.span('process audit')!;
+
       expect(emit.kind).toBe(4);
       expect(consume.kind).toBe(5);
       expect(consume.parentSpanId).toBe(emit.spanId);

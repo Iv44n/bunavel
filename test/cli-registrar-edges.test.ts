@@ -13,22 +13,30 @@ const H = "import { Module } from 'bunavel';\nimport { AppService } from './app.
 const M = '\n@Module({ providers: [AppService] })\nexport class AppModule {}\n';
 
 const edit = (src: string) => addToModule(src, svc);
+
 const refused = (src: string) => {
   const r = edit(src);
+
   expect(r.ok).toBe(false);
+
   return r.ok ? '' : r.reason;
 };
+
 const added = (src: string) => {
   const r = edit(src);
+
   if (!r.ok) throw new Error(r.reason);
+
   expect(r.content).toContain('providers: [AppService, CatsService]');
   new Bun.Transpiler({ loader: 'ts' }).transformSync(r.content);
+
   return r.content;
 };
 
 describe('how the class name is already bound', () => {
   test('imported under an alias: the class itself is still free, and gets imported', () => {
     const out = added(`${H}import { CatsService as CS } from './cats/cats.service';\n${M}`);
+
     expect(out).toContain("import { CatsService as CS, CatsService } from './cats/cats.service';");
   });
 
@@ -63,6 +71,7 @@ describe('how the class name is already bound', () => {
 
   test('already listed: nothing to do, whatever the name is bound to', () => {
     const src = `${H}\nclass CatsService {}\n@Module({ providers: [AppService, CatsService] })\nexport class AppModule {}\n`;
+
     expect(edit(src)).toEqual({ ok: true, content: src, changed: false });
   });
 
@@ -72,6 +81,7 @@ describe('how the class name is already bound', () => {
     added(`${H}const o = { import: 1 };\nconsole.log(o.import);\n${M}`);
     added(`${H}type T = import('./cats/cats.service').CatsService;\n${M}`);
     const attr = added(`${H}import data from './data.json' with { type: 'json' };\n${M}`);
+
     expect(attr).toContain(
       "import data from './data.json' with { type: 'json' };\nimport { CatsService } from './cats/cats.service';",
     );
@@ -112,16 +122,21 @@ describe('bytes around the edit', () => {
   test('CRLF line endings are kept everywhere', () => {
     const src = `${H}${M}`.replaceAll('\n', '\r\n');
     const r = edit(src);
+
     if (!r.ok) throw new Error(r.reason);
+
     expect(r.content).toContain('providers: [AppService, CatsService]');
     expect(r.content.replaceAll('\r\n', '')).not.toContain('\n');
   });
 
   test('a BOM stays first, a shebang stays on line one', () => {
     const r = edit(`﻿${H}${M}`);
+
     expect(r.ok && r.content.startsWith("﻿import { Module } from 'bunavel';")).toBe(true);
     const s = edit(`#!/usr/bin/env bun\n${M}`);
+
     if (!s.ok) throw new Error(s.reason);
+
     expect(
       s.content.startsWith(
         "#!/usr/bin/env bun\nimport { CatsService } from './cats/cats.service';",
