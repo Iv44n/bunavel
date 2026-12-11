@@ -3390,7 +3390,21 @@ Thousands of req/s on an Apple M2 Max (12 cores, 32 GB), macOS 26.5, Bun 1.4.5, 
 
 ¹ `@nestjs/throttler` 6.8 keeps one timestamp per hit and filters the whole list on every request. Within the 60 s window no hit expires, so each request costs more than the last: in consecutive 2 s slices it fell from 9.2k to 4.5k, 3.5k and 3.0k req/s. These cells are averages over the 5 s run that follows a 1 s warm-up (which already fills the list), so with a longer `SECONDS` they come out lower, and the gap to the other servers depends on it. Every request comes from one IP into one key, which is this store's worst case, not the typical cost of a rate limit in Nest.
 
-On routing, guards, validation and middleware, bunavel is within 9% of hand-written `Bun.serve` (0.92× to 0.97×) and level with Elysia (0.97× to 1.03×). Hono is faster on most of these routes. bunavel serves 0.86× Hono's rate on `POST /users`, 0.87× on `/orders`, 0.92× to 0.94× on `/me`, `/projects/:id` and `/boom`, and 0.96× on `/users/:id`. It is level on `/health` (1.01×) and ahead on `/mw` (1.14×). On `POST /users` and `/orders` Hono is also ahead of the raw server (93k against 85k, 79k against 74k). Against Nest, bunavel is 1.3 to 2.7 times faster, depending on the adapter and route, and 1.56 to 1.93 times faster than Nest on Fastify under Node. Middleware compiled into the route costs nothing measurable. The `Scope.REQUEST` route, which builds its instances on every request, runs at 96k req/s. That is level with bunavel's own singleton routes (110k on `/users/:id`, 93k on `/me`) and 2.1 to 3.5 times Nest's request scope.
+On routing, guards, validation and middleware, bunavel is within 9% of hand-written `Bun.serve` (0.92× to 0.97×) and level with Elysia (0.97× to 1.03×). Against Hono, bunavel is level on `/health` (1.01×) and ahead on `/mw` (1.14×); on the other six routes this run is not conclusive (see below). Against Nest, bunavel is 1.3 to 2.7 times faster, depending on the adapter and route, and 1.56 to 1.93 times faster than Nest on Fastify under Node. Middleware compiled into the route costs nothing measurable. The `Scope.REQUEST` route, which builds its instances on every request, runs at 96k req/s. That is level with bunavel's own singleton routes (110k on `/users/:id`, 93k on `/me`) and 2.1 to 3.5 times Nest's request scope.
+
+In this run Hono came out ahead of bunavel on most of the first seven routes: bunavel served 0.86× Hono's rate on `POST /users`, 0.87× on `/orders`, 0.92× to 0.94× on `/me`, `/projects/:id` and `/boom`, and 0.96× on `/users/:id`. Hono was also ahead of the raw server on `POST /users` and `/orders` (93k against 85k, 79k against 74k), which is not expected of a framework that runs on `Bun.serve`. A second run later the same day, with `run.ts` filtered to raw, bunavel and Hono (same harness and settings, the same seven routes, three passes with a rotated order, other desktop apps running), gave the opposite:
+
+| Scenario                   | raw | bunavel | hono |
+| -------------------------- | --: | ------: | ---: |
+| GET /health (text)         | 109 |     107 |  103 |
+| GET /users/:id (json)      | 104 |     102 |   91 |
+| POST /users (zod)          |  76 |      72 |   71 |
+| GET /me (guard+intercept)  |  89 |      85 |   77 |
+| GET /projects/:id (policy) |  89 |      82 |   72 |
+| POST /orders (full stack)  |  66 |      61 |   61 |
+| GET /boom (filter → 422)   |  95 |      90 |   84 |
+
+There, bunavel served 1.00× to 1.14× Hono's rate on every route, and raw was ahead of both. One cell (bunavel on `/health`) had runs more than 10% apart. The machine wasn't idle, and all three servers were slower than in the first run, Hono most of all. Until a full run on an idle machine settles it, treat the order of bunavel and Hono on these routes as undecided.
 
 Static files are served by Bun itself (`useStaticAssets()`'s default `native: true`): 39k req/s for 1 KB and 25k for 100 KB. That is ahead of raw `Bun.file()` and Elysia (31k and 23k each) and Hono (19k and 15k). An app with global middleware gets the same speed by opting a directory out of middleware with `{ middleware: false }`. A root directory next to module middleware on `/api/*` (a single-page app with API auth) is served natively without any option. In interleaved runs both came within 3% of the plain native numbers.
 
