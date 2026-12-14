@@ -1,76 +1,137 @@
-/**
- * The tables, created at boot when they don't exist. Kept in a TypeScript string rather than a
- * .sql file so `bunavel build` bundles it. A larger app would run versioned migrations instead.
- */
-export const SCHEMA = /* sql */ `
-  create table if not exists users (
-    id int generated always as identity primary key,
-    email text not null unique,
-    name text not null,
-    password_hash text not null
-  );
+import { sql } from 'drizzle-orm';
+import {
+  check,
+  index,
+  integer,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+} from 'drizzle-orm/pg-core';
 
-  create table if not exists sessions (
-    token_hash text primary key,
-    user_id int not null references users (id) on delete cascade,
-    expires_at timestamptz not null
-  );
+// Instants are timestamptz, read as Dates.
+const instant = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
+const id = () => integer('id').primaryKey().generatedAlwaysAsIdentity();
 
-  create table if not exists projects (
-    id int generated always as identity primary key,
-    name text not null,
-    created_at timestamptz not null default now()
-  );
+export const users = pgTable('users', {
+  id: id(),
+  email: text('email').notNull().unique(),
+  name: text('name').notNull(),
+  passwordHash: text('password_hash').notNull(),
+});
 
-  create table if not exists project_members (
-    project_id int not null references projects (id) on delete cascade,
-    user_id int not null references users (id) on delete cascade,
-    role text not null check (role in ('owner', 'member')),
-    primary key (project_id, user_id)
-  );
+export const sessions = pgTable('sessions', {
+  tokenHash: text('token_hash').primaryKey(),
+  userId: integer('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  expiresAt: instant('expires_at').notNull(),
+});
 
-  create table if not exists invitations (
-    id int generated always as identity primary key,
-    project_id int not null references projects (id) on delete cascade,
-    email text not null,
-    invited_by int not null references users (id) on delete cascade,
-    created_at timestamptz not null default now(),
-    unique (project_id, email)
-  );
+export const projects = pgTable('projects', {
+  id: id(),
+  name: text('name').notNull(),
+  createdAt: instant('created_at').notNull().defaultNow(),
+});
 
-  create index if not exists invitations_by_email on invitations (email);
+export const projectMembers = pgTable(
+  'project_members',
+  {
+    projectId: integer('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role', { enum: ['owner', 'member'] }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.projectId, t.userId] }),
+    check('project_members_role_check', sql`${t.role} in ('owner', 'member')`),
+  ],
+);
 
-  create table if not exists tasks (
-    id int generated always as identity primary key,
-    project_id int not null references projects (id) on delete cascade,
-    title text not null,
-    description text not null default '',
-    status text not null default 'todo' check (status in ('todo', 'doing', 'done')),
-    assignee_id int references users (id) on delete set null,
-    due_at timestamptz,
-    reminded_at timestamptz,
-    created_at timestamptz not null default now(),
-    updated_at timestamptz not null default now()
-  );
+export const invitations = pgTable(
+  'invitations',
+  {
+    id: id(),
+    projectId: integer('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    email: text('email').notNull(),
+    invitedBy: integer('invited_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: instant('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    // One invitation per address and project: inviting again changes nothing.
+    unique('invitations_project_email').on(t.projectId, t.email),
+    index('invitations_by_email').on(t.email),
+  ],
+);
 
-  create index if not exists tasks_by_project on tasks (project_id, id);
-  create index if not exists tasks_due on tasks (due_at)
-    where reminded_at is null and status <> 'done' and assignee_id is not null;
+export const tasks = pgTable(
+  'tasks',
+  {
+    id: id(),
+    projectId: integer('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    status: text('status', { enum: ['todo', 'doing', 'done'] })
+      .notNull()
+      .default('todo'),
+    assigneeId: integer('assignee_id').references(() => users.id, { onDelete: 'set null' }),
+    dueAt: instant('due_at'),
+    remindedAt: instant('reminded_at'),
+    createdAt: instant('created_at').notNull().defaultNow(),
+    updatedAt: instant('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    check('tasks_status_check', sql`${t.status} in ('todo', 'doing', 'done')`),
+    // A project's tasks in id order: the keyset pages.
+    index('tasks_by_project').on(t.projectId, t.id),
+    // Only the tasks the reminder job may still claim.
+    index('tasks_due')
+      .on(t.dueAt)
+      .where(
+        sql`${t.remindedAt} is null and ${t.status} <> 'done' and ${t.assigneeId} is not null`,
+      ),
+  ],
+);
 
-  create table if not exists comments (
-    id int generated always as identity primary key,
-    task_id int not null references tasks (id) on delete cascade,
-    author_id int not null references users (id) on delete cascade,
-    body text not null,
-    created_at timestamptz not null default now()
-  );
+export const comments = pgTable(
+  'comments',
+  {
+    id: id(),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    authorId: integer('author_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    body: text('body').notNull(),
+    createdAt: instant('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('comments_by_task').on(t.taskId, t.id)],
+);
 
-  create table if not exists notifications (
-    id int generated always as identity primary key,
-    user_id int not null references users (id) on delete cascade,
-    task_id int not null references tasks (id) on delete cascade,
-    message text not null,
-    created_at timestamptz not null default now(),
-    read_at timestamptz
-  );
-`;
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: id(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    message: text('message').notNull(),
+    createdAt: instant('created_at').notNull().defaultNow(),
+    readAt: instant('read_at'),
+  },
+  (t) => [index('notifications_by_user').on(t.userId, t.id)],
+);

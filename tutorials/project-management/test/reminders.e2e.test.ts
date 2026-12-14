@@ -1,9 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { SchedulerRegistry } from 'bunavel/schedule';
 import type { TestingModule } from 'bunavel/testing';
+import { eq, like } from 'drizzle-orm';
 import { ProjectEvents } from '../src/events/project-events.service';
-import { RemindersService } from '../src/reminders/reminders.service';
-import { PG_URL, as, bootApp, createProject, signUp, type TestUser } from './support';
+import { CLAIM_BATCH, RemindersService } from '../src/reminders/reminders.service';
+import type { Db } from '../src/database/db';
+import { notifications, tasks } from '../src/database/schema';
+import { PG_URL, as, bootApp, createProject, signUp, type TestUser } from './support/app';
 
 type Read = { readAt: string | null };
 
@@ -22,6 +25,7 @@ class ReachableRemindersService extends RemindersService {
 describe.skipIf(!PG_URL)('due-date reminders (TEST_PG_URL)', () => {
   let app: TestingModule;
   let apps: TestingModule[];
+  let db: Db;
   let close: () => Promise<void>;
   let owner: TestUser;
   let projectId: number;
@@ -37,7 +41,7 @@ describe.skipIf(!PG_URL)('due-date reminders (TEST_PG_URL)', () => {
 
   beforeAll(async () => {
     // Two instances on one database, as a deployment would run them: both run the job.
-    ({ app, apps, close } = await bootApp('reminders', {}, 2, (builder) =>
+    ({ app, apps, db, close } = await bootApp({}, 2, (builder) =>
       builder.overrideProvider(RemindersService).useClass(ReachableRemindersService),
     ));
 
@@ -97,17 +101,15 @@ describe.skipIf(!PG_URL)('due-date reminders (TEST_PG_URL)', () => {
       events.publish = original;
     }
 
-    const notifications = await as(app, owner)
+    const inbox = await as(app, owner)
       .get('/notifications')
       .expect(200)
       .json<Array<{ id: number; taskId: number; message: string; readAt: string | null }>>();
 
-    expect(notifications.map((n) => n.taskId).sort()).toEqual([soon.id, overdue.id].sort());
-    expect(notifications.find((n) => n.taskId === soon.id)?.message).toStartWith(
-      '"Due soon" is due at ',
-    );
+    expect(inbox.map((n) => n.taskId).sort()).toEqual([soon.id, overdue.id].sort());
+    expect(inbox.find((n) => n.taskId === soon.id)?.message).toStartWith('"Due soon" is due at ');
 
-    await as(app, owner).post(`/notifications/${notifications[0]!.id}/read`).expect(204);
+    await as(app, owner).post(`/notifications/${inbox[0]!.id}/read`).expect(204);
 
     const after = await as(app, owner).get('/notifications').json<Read[]>();
 
@@ -131,7 +133,7 @@ describe.skipIf(!PG_URL)('due-date reminders (TEST_PG_URL)', () => {
     const [unassigned] = await as(app, owner)
       .get(`/projects/${projectId}/tasks?status=todo`)
       .json<Array<{ id: number; title: string }>>()
-      .then((tasks) => tasks.filter((t) => t.title === 'Unassigned'));
+      .then((list) => list.filter((t) => t.title === 'Unassigned'));
 
     await as(app, owner)
       .patch(`/tasks/${unassigned!.id}`)
@@ -140,10 +142,59 @@ describe.skipIf(!PG_URL)('due-date reminders (TEST_PG_URL)', () => {
     expect((await reminders.sendDueReminders()).map((t) => t.id)).toEqual([unassigned!.id]);
   });
 
+  test('a task another instance has locked is skipped, not waited for', async () => {
+    const reminders = ReachableRemindersService.instances[0]!;
+    const held = await task('Held', inMinutes(10));
+    const free = await task('Free', inMinutes(10));
+    let release!: () => void;
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+
+    // Another instance in the middle of its claim: it holds the row lock on "Held".
+    const holder = db.transaction(async (tx) => {
+      await tx.select().from(tasks).where(eq(tasks.id, held.id)).for('update');
+      locked();
+      await new Promise<void>((resolve) => (release = resolve));
+    });
+
+    await isLocked;
+
+    const first = await Promise.race([
+      reminders.sendDueReminders().then((due) => due.map((t) => t.id)),
+      Bun.sleep(2000).then(() => 'waited for the lock'),
+    ]);
+
+    release();
+    await holder;
+    expect(first).toEqual([free.id]);
+    // Once released, the next run claims it.
+    expect((await reminders.sendDueReminders()).map((t) => t.id)).toEqual([held.id]);
+  });
+
   test("someone else's notification reads as missing", async () => {
     const other = await signUp(app, 'otto');
     const [mine] = await as(app, owner).get('/notifications').json<Array<{ id: number }>>();
 
     await as(app, other).post(`/notifications/${mine!.id}/read`).expect(404);
+  });
+
+  test('a backlog larger than one batch is claimed in batches, all of it', async () => {
+    const backlog = CLAIM_BATCH + 7;
+
+    // Straight into the table: a backlog left while the job wasn't running.
+    await db.insert(tasks).values(
+      Array.from({ length: backlog }, (_, i) => ({
+        projectId,
+        title: `Backlog ${i}`,
+        assigneeId: owner.user.id,
+        dueAt: new Date(Date.now() - 60_000),
+      })),
+    );
+
+    const due = await ReachableRemindersService.instances[0]!.sendDueReminders();
+    const stored = await db.$count(notifications, like(notifications.message, '"Backlog %'));
+
+    expect(due).toHaveLength(backlog);
+    expect(stored).toBe(backlog);
   });
 });

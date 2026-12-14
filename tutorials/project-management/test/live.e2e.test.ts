@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { TestingModule } from 'bunavel/testing';
 import { ProjectEvents } from '../src/events/project-events.service';
-import { openStream } from './sse';
-import { PG_URL, as, bootApp, createProject, signUp, type TestUser } from './support';
+import { openStream } from './support/sse';
+import { PG_URL, as, bootApp, createProject, signUp, type TestUser } from './support/app';
 
 describe.skipIf(!PG_URL)('live updates over Server-Sent Events (TEST_PG_URL)', () => {
   let app: TestingModule;
@@ -19,7 +19,7 @@ describe.skipIf(!PG_URL)('live updates over Server-Sent Events (TEST_PG_URL)', (
   }
 
   beforeAll(async () => {
-    ({ app, close } = await bootApp('live'));
+    ({ app, close } = await bootApp());
     base = (await app.listen({ port: 0, hostname: '127.0.0.1' })).url;
     owner = await signUp(app, 'olive');
     outsider = await signUp(app, 'otto');

@@ -1,37 +1,27 @@
-import { SQL } from 'bun';
+import { getDrizzleToken } from 'bunavel/drizzle';
 import { Test, request, type TestingModule, type TestingModuleBuilder } from 'bunavel/testing';
-import { AppModule } from '../src/app.module';
+import { AppModule } from '../../src/app.module';
+import type { Db } from '../../src/database/db';
+import { createTestDatabase } from './database';
 
-export const PG_URL = process.env.TEST_PG_URL;
+export { PG_URL, inRollback } from './database';
 
 /**
- * Boots the app on a database of its own on the TEST_PG_URL server, named after the example,
- * the test file and the process id, so parallel runs never share one. Sign-ups are limited
- * per IP and every test request shares one, so the limit is raised unless `env` sets it.
- * `instances` boots more than one app on the same database, as a deployment would run them, and
- * `configure` can override providers before each compiles.
+ * Boots the app on a migrated database of its own (see createTestDatabase()), which `close()`
+ * drops again, so what a file's `beforeAll` or a committed test wrote goes with it. Tests run
+ * from any folder: nothing depends on a preload or the working directory.
+ *
+ * Sign-ups are limited per IP and every test request shares one, so the limit is raised unless
+ * `env` sets it. `instances` boots more than one app on the same database, as a deployment
+ * would run them, and `configure` can override providers before each compiles.
  */
 export async function bootApp(
-  suffix: string,
   env: Record<string, string> = {},
   instances = 1,
   configure: (builder: TestingModuleBuilder) => TestingModuleBuilder = (builder) => builder,
 ) {
-  const name = `example_project_management_${suffix}_${process.pid}`;
-  const admin = new SQL(PG_URL!);
-
-  try {
-    await admin.unsafe(`drop database if exists ${name} with (force)`);
-    await admin.unsafe(`create database ${name}`);
-  } finally {
-    await admin.close();
-  }
-
-  const url = new URL(PG_URL!);
-
-  url.pathname = `/${name}`;
-
-  const vars = { AUTH_RATE_LIMIT: '1000', ...env, DATABASE_URL: url.href };
+  const database = await createTestDatabase();
+  const vars = { AUTH_RATE_LIMIT: '1000', ...env, DATABASE_URL: database.url };
   const saved = Object.fromEntries(Object.keys(vars).map((key) => [key, process.env[key]]));
 
   Object.assign(process.env, vars);
@@ -48,16 +38,13 @@ export async function bootApp(
   return {
     app: apps[0]!,
     apps,
+    /** The app's injected database: inside `inRollback()` it is the test's transaction. */
+    db: apps[0]!.get(getDrizzleToken<Db>()),
     async close() {
       for (const app of apps) await app.close();
 
-      const cleanup = new SQL(PG_URL!);
-
-      try {
-        await cleanup.unsafe(`drop database if exists ${name} with (force)`);
-      } finally {
-        await cleanup.close();
-      }
+      // `with (force)` ends any connection a stuck test left open, so this never waits.
+      await database.drop();
 
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];

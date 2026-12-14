@@ -1,6 +1,9 @@
 import { Injectable, inject } from 'bunavel';
-import { Sql } from 'bunavel/sql';
+import { InjectDrizzle } from 'bunavel/drizzle';
+import { and, asc, eq, gt } from 'drizzle-orm';
 import type { Page } from '../common/id.schema';
+import type { Db } from '../database/db';
+import { comments, users } from '../database/schema';
 import { ProjectEvents } from '../events/project-events.service';
 import { TasksService } from '../tasks/tasks.service';
 import type { AuthUser } from '../users/interfaces/auth-user.interface';
@@ -8,15 +11,16 @@ import type { Comment } from './interfaces/comment.interface';
 
 @Injectable()
 export class CommentsService {
-  private readonly sql = inject(Sql);
+  @InjectDrizzle() private readonly db!: Db;
   private readonly tasks = inject(TasksService);
   private readonly events = inject(ProjectEvents);
 
   async add(taskId: number, author: AuthUser, body: string): Promise<Comment> {
     const task = await this.tasks.get(taskId, author);
-    const [row] = await this.sql<Array<{ id: number; createdAt: Date }>>`
-      insert into comments (task_id, author_id, body) values (${taskId}, ${author.id}, ${body})
-      returning id, created_at as "createdAt"`;
+    const [row] = await this.db
+      .insert(comments)
+      .values({ taskId, authorId: author.id, body })
+      .returning({ id: comments.id, createdAt: comments.createdAt });
     const comment: Comment = {
       id: row!.id,
       taskId,
@@ -33,15 +37,20 @@ export class CommentsService {
   async list(taskId: number, user: AuthUser, page: Page): Promise<Comment[]> {
     await this.tasks.get(taskId, user);
 
-    const rows = await this.sql<
-      Array<Omit<Comment, 'author'> & { authorName: string; authorId: number }>
-    >`
-      select c.id, c.task_id as "taskId", c.body, c.created_at as "createdAt",
-        u.id as "authorId", u.name as "authorName"
-      from comments c join users u on u.id = c.author_id
-      where c.task_id = ${taskId} and c.id > ${page.after ?? 0}
-      order by c.id
-      limit ${page.limit}`;
+    const rows = await this.db
+      .select({
+        id: comments.id,
+        taskId: comments.taskId,
+        body: comments.body,
+        createdAt: comments.createdAt,
+        authorId: users.id,
+        authorName: users.name,
+      })
+      .from(comments)
+      .innerJoin(users, eq(users.id, comments.authorId))
+      .where(and(eq(comments.taskId, taskId), gt(comments.id, page.after ?? 0)))
+      .orderBy(asc(comments.id))
+      .limit(page.limit);
 
     return rows.map(({ authorId, authorName, ...comment }) => ({
       ...comment,

@@ -1,13 +1,14 @@
 import { Module } from 'bunavel';
 import { AuthModule, PasswordsModule } from 'bunavel/auth';
 import { ConfigModule } from 'bunavel/config';
+import { DrizzleModule } from 'bunavel/drizzle';
 import { ScheduleModule } from 'bunavel/schedule';
 import { SqlModule } from 'bunavel/sql';
 import { ThrottlerModule, minutes } from 'bunavel/throttler';
 import { AccountsModule } from './accounts/accounts.module';
 import { CommentsModule } from './comments/comments.module';
 import { AppConfig } from './config/app.config';
-import { SchemaService } from './database/schema.service';
+import { dbSchema } from './database/db';
 import { EventsModule } from './events/events.module';
 import { InvitationsModule } from './invitations/invitations.module';
 import { ProjectsModule } from './projects/projects.module';
@@ -24,6 +25,8 @@ import { bearerToken } from './users/utils/bearer-token';
       inject: [AppConfig],
       useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
     }),
+    // Drizzle runs on SqlModule's pool. The tables come from migrations (`bun run migrate`).
+    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
     ScheduleModule.forRoot(),
     PasswordsModule.forRoot(),
     // The session token in `Authorization: Bearer` becomes ctx.user, for AuthGuard.
@@ -55,6 +58,5 @@ import { bearerToken } from './users/utils/bearer-token';
     CommentsModule,
     RemindersModule,
   ],
-  providers: [SchemaService],
 })
 export class AppModule {}

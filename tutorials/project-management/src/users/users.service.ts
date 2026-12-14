@@ -1,21 +1,28 @@
 import { ConflictException, Injectable, inject } from 'bunavel';
 import { Passwords } from 'bunavel/auth';
-import { Sql } from 'bunavel/sql';
+import { InjectDrizzle } from 'bunavel/drizzle';
+import { eq } from 'drizzle-orm';
+import type { Db } from '../database/db';
+import { users } from '../database/schema';
 import type { AuthUser } from './interfaces/auth-user.interface';
+
+const publicColumns = { id: users.id, name: users.name, email: users.email };
 
 @Injectable()
 export class UsersService {
-  private readonly sql = inject(Sql);
+  @InjectDrizzle() private readonly db!: Db;
   private readonly passwords = inject(Passwords);
   // Checked when the email is unknown, so a miss takes as long as a wrong password.
   private dummyHash?: Promise<string>;
 
   async register(email: string, name: string, password: string): Promise<AuthUser> {
     const passwordHash = await this.passwords.hash(password);
-    const [user] = await this.sql<AuthUser[]>`
-      insert into users (email, name, password_hash) values (${email}, ${name}, ${passwordHash})
-      on conflict (email) do nothing
-      returning id, name, email`;
+    // `on conflict do nothing` reports a taken email as no row, without a failed statement.
+    const [user] = await this.db
+      .insert(users)
+      .values({ email, name, passwordHash })
+      .onConflictDoNothing({ target: users.email })
+      .returning(publicColumns);
 
     if (!user) throw new ConflictException('That email is already registered');
 
@@ -24,8 +31,10 @@ export class UsersService {
 
   /** The user with this email and password, or undefined. */
   async verify(email: string, password: string): Promise<AuthUser | undefined> {
-    const [row] = await this.sql<Array<AuthUser & { passwordHash: string }>>`
-      select id, name, email, password_hash as "passwordHash" from users where email = ${email}`;
+    const [row] = await this.db
+      .select({ ...publicColumns, passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.email, email));
 
     if (!row) {
       await this.passwords.verify(password, await this.dummy());
@@ -39,8 +48,7 @@ export class UsersService {
   }
 
   async findByEmail(email: string): Promise<AuthUser | undefined> {
-    const [user] = await this.sql<AuthUser[]>`
-      select id, name, email from users where email = ${email}`;
+    const [user] = await this.db.select(publicColumns).from(users).where(eq(users.email, email));
 
     return user;
   }

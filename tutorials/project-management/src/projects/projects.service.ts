@@ -1,5 +1,4 @@
 import { Injectable, NotFoundException, inject } from 'bunavel';
-import type { Sql } from 'bunavel/sql';
 import type { AuthUser } from '../users/interfaces/auth-user.interface';
 import type { ProjectRole } from './interfaces/project.interface';
 import { ProjectsRepository } from './projects.repository';
@@ -40,7 +39,7 @@ export class ProjectsService {
     return (await this.projects.role(projectId, userId)) !== undefined;
   }
 
-  addMember(projectId: number, userId: number, tx?: Sql): Promise<void> {
-    return this.projects.addMember(projectId, userId, tx);
+  addMember(projectId: number, userId: number): Promise<void> {
+    return this.projects.addMember(projectId, userId);
   }
 }
