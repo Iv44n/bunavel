@@ -2,6 +2,7 @@ import { SetMetadata, UseInterceptors } from '@bunavel/http';
 import { IDEMPOTENT } from '../idempotency.constants';
 import { IdempotencyInterceptor } from '../idempotency.interceptor';
 import type { IdempotentOptions } from '../interfaces/module-options.interface';
+import { isThenable } from '@bunavel/core/internal';
 import { requestStates } from '../utils/request-state';
 import { checkInFlight, checkMs } from '../utils/resolve-options';
 
@@ -42,18 +43,25 @@ export function Idempotent(options: IdempotentOptions = {}) {
       const state =
         args[0] === null || typeof args[0] !== 'object' ? undefined : requestStates.get(args[0]);
 
-      if (state?.claim !== undefined && out instanceof Promise) {
-        const record = { promise: out, settled: false };
+      if (state?.claim === undefined) return out;
 
-        const done = () => {
-          record.settled = true;
-        };
+      // Any thenable is watched: one resolved once here, and that promise is what the caller
+      // gets, so a lazy thenable (a query builder) never runs twice.
+      const promise =
+        out instanceof Promise ? out : isThenable(out) ? Promise.resolve(out) : undefined;
 
-        out.then(done, done);
-        state.handler = record;
-      }
+      if (promise === undefined) return out;
 
-      return out;
+      const record = { promise, settled: false };
+
+      const done = () => {
+        record.settled = true;
+      };
+
+      promise.then(done, done);
+      state.handler = record;
+
+      return promise;
     };
 
     Object.defineProperty(watched, 'name', { value: original.name });

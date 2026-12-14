@@ -23,6 +23,7 @@ import {
   type IdempotencyStore,
 } from 'bunavel/idempotency';
 import { z } from 'zod';
+import { lazy } from './thenable';
 
 /** What the routes did, reset after each test. */
 export const t = { runs: 0, gate: undefined as Promise<void> | undefined };
@@ -192,6 +193,17 @@ class Payments {
     if (++t.runs === 1) throw new Error('transient');
 
     return { run: t.runs };
+  }
+  @Post('/slow-lazy')
+  @UseInterceptors(Timeout)
+  @Idempotent()
+  slowLazy() {
+    // A lazy thenable (a query builder), not a native promise.
+    return lazy(async () => {
+      await sleep(100);
+
+      return { run: ++t.runs };
+    });
   }
   @Post('/slow-outer')
   @Idempotent()

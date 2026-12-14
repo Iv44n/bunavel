@@ -122,6 +122,7 @@ describe('idempotency: failures, retries and what is stored', () => {
 
   for (const [order, path] of [
     ['inner', '/pay/slow'],
+    ['inner, a lazy thenable', '/pay/slow-lazy'],
     ['outer', '/pay/slow-outer'],
   ] as const)
     test(`a timeout (${order}): held while the handler runs, then "completed, result unavailable"`, async () => {

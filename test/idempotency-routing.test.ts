@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Bunavel, Controller, Module, Post, Version, type Application } from 'bunavel';
 import { IdempotencyModule, Idempotent } from 'bunavel/idempotency';
+import { lazy, type Lazy } from './fixtures/thenable';
 
 let runs = 0;
+const queries: Lazy<unknown>[] = [];
 const apps: Application[] = [];
 
 afterEach(async () => {
@@ -24,6 +26,15 @@ class Orders {
   @Idempotent({ fingerprint: false })
   v2() {
     return { v: 2, run: ++runs };
+  }
+  @Post('/lazy')
+  @Idempotent({ fingerprint: false })
+  query() {
+    const query = lazy(() => ({ run: ++runs }));
+
+    queries.push(query);
+
+    return query;
   }
 }
 
@@ -66,5 +77,18 @@ describe('idempotency keys and the served route', () => {
     const v2 = await post(app, '/orders', { 'x-api-version': '2' });
 
     expect(await v2.json()).toEqual({ v: 2, run: 2 });
+  });
+
+  test('a handler returning a lazy thenable: run once, stored, then replayed', async () => {
+    queries.length = 0;
+    const app = await make((a) => a.enableVersioning({ type: 'header', header: 'X-API-Version' }));
+
+    expect(await (await post(app, '/orders/lazy')).json()).toEqual({ run: 1 });
+    expect(queries.map((q) => q.calls)).toEqual([1]);
+    const again = await post(app, '/orders/lazy');
+
+    expect(again.headers.get('idempotent-replayed')).toBe('true');
+    expect(await again.json()).toEqual({ run: 1 });
+    expect(queries.map((q) => q.calls)).toEqual([1]);
   });
 });
