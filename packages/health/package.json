@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/health",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Health checks for bunavel: liveness and readiness endpoints, a HealthCheckService, and SQL, Redis, S3, queue, outbox, Drizzle, Prisma, Mongoose, TypeORM, microservice, memory, disk and HTTP indicators.",
   "keywords": [
     "bun",

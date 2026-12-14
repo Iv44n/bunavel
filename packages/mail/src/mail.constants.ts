@@ -10,4 +10,4 @@ export const MAIL_QUEUE = new InjectionToken<MailQueueLink>('MAIL_QUEUE');
 /** @internal */
 export const QUEUE = Symbol('bunavel:mail:queue');
 
-export const USER_AGENT = 'bunavel-mail/0.0.1';
+export const USER_AGENT = 'bunavel-mail/0.1.0';

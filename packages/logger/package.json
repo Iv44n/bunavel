@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/logger",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Structured logging for bunavel: LoggerModule, an injectable Logger with levels, child loggers and per-call context, JSON and pretty output through a buffered Bun FileSink, redaction, request ids and access logs. No dependencies.",
   "keywords": [
     "bun",

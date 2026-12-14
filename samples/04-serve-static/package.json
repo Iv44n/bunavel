@@ -7,6 +7,6 @@
     "test": "bun test"
   },
   "dependencies": {
-    "bunavel": "^0.0.1"
+    "bunavel": "^0.1.0"
   }
 }

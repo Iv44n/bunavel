@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/locks",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Distributed locks for bunavel: leases with fencing tokens, @OnOneInstance, @WithoutOverlapping and @LeaderElection, with Postgres (Bun.sql), Redis (Bun.redis) and in-memory stores.",
   "keywords": [
     "bun",

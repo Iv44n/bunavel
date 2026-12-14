@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/config",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Typed configuration validated with Standard Schema.",
   "keywords": [
     "bun",

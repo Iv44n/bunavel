@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/schedule",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "@Cron, @Interval and @Timeout on Bun's native cron.",
   "keywords": [
     "bun",

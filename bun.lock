@@ -51,7 +51,7 @@
     },
     "packages/auth": {
       "name": "@bunavel/auth",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -67,7 +67,7 @@
     },
     "packages/bunavel": {
       "name": "bunavel",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "bin": {
         "bunavel": "./src/bin.ts",
       },
@@ -158,11 +158,11 @@
     },
     "packages/cli": {
       "name": "@bunavel/cli",
-      "version": "0.0.1",
+      "version": "0.1.0",
     },
     "packages/config": {
       "name": "@bunavel/config",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
       },
@@ -172,11 +172,11 @@
     },
     "packages/core": {
       "name": "@bunavel/core",
-      "version": "0.0.1",
+      "version": "0.1.0",
     },
     "packages/cqrs": {
       "name": "@bunavel/cqrs",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
       },
@@ -186,7 +186,7 @@
     },
     "packages/drizzle": {
       "name": "@bunavel/drizzle",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/sql": "workspace:*",
@@ -203,7 +203,7 @@
     },
     "packages/events": {
       "name": "@bunavel/events",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -215,7 +215,7 @@
     },
     "packages/graphql": {
       "name": "@bunavel/graphql",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -235,7 +235,7 @@
     },
     "packages/health": {
       "name": "@bunavel/health",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/drizzle": "workspace:*",
@@ -279,7 +279,7 @@
     },
     "packages/http": {
       "name": "@bunavel/http",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
       },
@@ -289,7 +289,7 @@
     },
     "packages/i18n": {
       "name": "@bunavel/i18n",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -301,7 +301,7 @@
     },
     "packages/idempotency": {
       "name": "@bunavel/idempotency",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -317,7 +317,7 @@
     },
     "packages/inngest": {
       "name": "@bunavel/inngest",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -337,7 +337,7 @@
     },
     "packages/locks": {
       "name": "@bunavel/locks",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/redis": "workspace:*",
@@ -351,7 +351,7 @@
     },
     "packages/logger": {
       "name": "@bunavel/logger",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
       },
@@ -361,7 +361,7 @@
     },
     "packages/mail": {
       "name": "@bunavel/mail",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/queue": "workspace:*",
@@ -382,7 +382,7 @@
     },
     "packages/microservices": {
       "name": "@bunavel/microservices",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -420,7 +420,7 @@
     },
     "packages/mongoose": {
       "name": "@bunavel/mongoose",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "mongoose": "^9.13.2",
@@ -435,7 +435,7 @@
     },
     "packages/openapi": {
       "name": "@bunavel/openapi",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -447,7 +447,7 @@
     },
     "packages/outbox": {
       "name": "@bunavel/outbox",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/events": "workspace:*",
@@ -478,7 +478,7 @@
     },
     "packages/prisma": {
       "name": "@bunavel/prisma",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -497,7 +497,7 @@
     },
     "packages/queue": {
       "name": "@bunavel/queue",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "bullmq": "^6.7.12",
@@ -515,7 +515,7 @@
     },
     "packages/redis": {
       "name": "@bunavel/redis",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -530,7 +530,7 @@
     },
     "packages/resilience": {
       "name": "@bunavel/resilience",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/events": "workspace:*",
@@ -547,7 +547,7 @@
     },
     "packages/schedule": {
       "name": "@bunavel/schedule",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
       },
@@ -557,7 +557,7 @@
     },
     "packages/session": {
       "name": "@bunavel/session",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -573,7 +573,7 @@
     },
     "packages/sql": {
       "name": "@bunavel/sql",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
       },
@@ -583,7 +583,7 @@
     },
     "packages/storage": {
       "name": "@bunavel/storage",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
       },
@@ -593,7 +593,7 @@
     },
     "packages/telemetry": {
       "name": "@bunavel/telemetry",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -609,7 +609,7 @@
     },
     "packages/testing": {
       "name": "@bunavel/testing",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -621,7 +621,7 @@
     },
     "packages/throttler": {
       "name": "@bunavel/throttler",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
@@ -633,7 +633,7 @@
     },
     "packages/typeorm": {
       "name": "@bunavel/typeorm",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "typeorm": "^1.1.4",
@@ -648,7 +648,7 @@
     },
     "packages/webhooks": {
       "name": "@bunavel/webhooks",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/events": "workspace:*",
@@ -669,7 +669,7 @@
     },
     "packages/workflows": {
       "name": "@bunavel/workflows",
-      "version": "0.0.1",
+      "version": "0.1.0",
       "devDependencies": {
         "@bunavel/core": "workspace:*",
         "@bunavel/events": "workspace:*",

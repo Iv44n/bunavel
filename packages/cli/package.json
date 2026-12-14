@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/cli",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "The bunavel command line: new, generate, start, build and info, with monorepos of apps and libraries.",
   "keywords": [
     "bun",

@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/mail",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Email for bunavel: MailModule and Mailer with Resend, Postmark, test and log transports over fetch, React Email templates, retries, fallback and queued sending.",
   "keywords": [
     "bun",

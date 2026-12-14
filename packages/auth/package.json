@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/auth",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Authentication guards, a Laravel-style Gate with policies, and Better Auth integration for bunavel.",
   "keywords": [
     "bun",

@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/events",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "In-process events for bunavel: EventsModule, EventEmitter and @OnEvent, with wildcards and typed payloads.",
   "keywords": [
     "bun",

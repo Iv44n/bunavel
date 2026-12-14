@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/throttler",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Rate limiting for bunavel: ThrottlerModule, ThrottlerGuard, @Throttle and @SkipThrottle, with in-memory and Bun.redis stores.",
   "keywords": [
     "bun",

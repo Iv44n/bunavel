@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/typeorm",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "TypeOrmModule for bunavel: forRoot/forRootAsync/forFeature, several data sources, autoLoadEntities, @InjectRepository/@InjectDataSource/@InjectEntityManager, @Transactional() with AsyncLocalStorage that injected repositories follow, TypeORM's entity decorators adapted to standard decorators, and a bun:sqlite driver.",
   "keywords": [
     "bun",

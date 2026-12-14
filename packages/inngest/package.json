@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/inngest",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Inngest durable functions for bunavel: InngestModule, @InngestFunction on providers, typed events, the serve handler mounted on the app or a Connect worker, and a testing helper.",
   "keywords": [
     "bun",

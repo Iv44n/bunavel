@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/redis",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "RedisModule and CacheModule on Bun's native Redis client.",
   "keywords": [
     "bun",

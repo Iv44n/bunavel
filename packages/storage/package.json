@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/storage",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "StorageModule on Bun's native S3 client.",
   "keywords": [
     "bun",
