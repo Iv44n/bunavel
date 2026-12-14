@@ -49,6 +49,29 @@ function computedLimit(plan: Plan, ctx: Context): number {
 }
 
 /**
+ * Whether `skipIf` skips this request. It must be synchronous: a promise (from an async
+ * function) is truthy and would switch throttling off, so it fails the request instead, as an
+ * invalid limit does.
+ */
+function skips(skipIf: ((ctx: Context) => unknown) | undefined, ctx: Context, where: string) {
+  if (skipIf === undefined) return false;
+
+  const value = skipIf(ctx);
+
+  if (isThenable(value)) {
+    // A native promise we refuse may still reject later: keep that from being unhandled. Not
+    // other thenables, whose then() may start work.
+    if (value instanceof Promise) value.catch(() => {});
+
+    throw new Error(
+      `Throttler ${where}: skipIf must be synchronous: return a boolean, not a promise`,
+    );
+  }
+
+  return !!value;
+}
+
+/**
  * Enforces the configured limits. Apply app-wide with
  * `app.useGlobalGuards(ThrottlerGuard)` or per controller with `@UseGuards(ThrottlerGuard)`.
  * Stays synchronous with the memory store and a synchronous tracker. On a gateway message
@@ -70,7 +93,7 @@ export class ThrottlerGuard implements CanActivate {
   private readonly plans = new WeakMap<RouteInfo, Plan[]>();
 
   canActivate(ctx: Context): boolean | Promise<boolean> {
-    if (this.options.skipIf?.(ctx)) return true;
+    if (skips(this.options.skipIf, ctx, 'options')) return true;
 
     const plans = this.plansFor(ctx.route);
 
@@ -119,7 +142,7 @@ export class ThrottlerGuard implements CanActivate {
     for (let i = start; i < plans.length; i++) {
       const plan = plans[i]!;
 
-      if (plan.skipIf?.(ctx)) continue;
+      if (skips(plan.skipIf, ctx, `'${plan.name}'`)) continue;
 
       const limit = typeof plan.limit === 'function' ? computedLimit(plan, ctx) : plan.limit;
       const record = this.storage.increment(this.generateKey(ctx, tracker, plan.name), plan.ttl);
