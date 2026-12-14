@@ -198,7 +198,7 @@ export class ReportsService {
 }
 ```
 
-The schedule is a cron pattern (5 or 6 fields, parsed by BullMQ's cron-parser), `{ pattern }`, or `{ every: ms }`. The class only needs to be a provider in some module.
+The schedule is a cron pattern (5 or 6 fields, parsed by BullMQ's cron-parser), `{ pattern }`, or `{ every: ms }`. The class only needs to be a provider in some module. An `{ every }` schedule runs its first job as soon as it is created; a cron pattern waits for its next tick unless you pass `immediately: true`.
 
 Under the hood each method upserts a BullMQ job scheduler, keyed `ClassName.method` (or the `name` option), on an internal queue, `bunavel-scheduled` by default. Each tick becomes one job, which one instance runs. Ticks retry with `jobOptions`, survive restarts and show up in the [status handler](#status).
 
@@ -217,15 +217,15 @@ A few details:
 
 `@Scheduled` options:
 
-| Option        | Type                          | Default            | Description                                                         |
-| ------------- | ----------------------------- | ------------------ | ------------------------------------------------------------------- |
-| `name`        | `string`                      | `ClassName.method` | Job scheduler id and job name. Must be unique per config.           |
-| `tz`          | `string`                      | local time zone    | IANA time zone for a cron pattern, e.g. `'UTC'`.                    |
-| `data`        | `unknown`                     |                    | Data for every job; the method gets it as `job.data`.               |
-| `jobOptions`  | `JobSchedulerTemplateOptions` |                    | Options for every job: `attempts`, `backoff`, `removeOnComplete`... |
-| `immediately` | `boolean`                     |                    | Run the first job straight away instead of at the next tick.        |
-| `limit`       | `number`                      |                    | Stop after this many runs.                                          |
-| `configKey`   | `string`                      | the default config | The config whose scheduler queue runs it.                           |
+| Option        | Type                          | Default            | Description                                                                           |
+| ------------- | ----------------------------- | ------------------ | ------------------------------------------------------------------------------------- |
+| `name`        | `string`                      | `ClassName.method` | Job scheduler id and job name. Must be unique per config.                             |
+| `tz`          | `string`                      | local time zone    | IANA time zone for a cron pattern, e.g. `'UTC'`.                                      |
+| `data`        | `unknown`                     |                    | Data for every job; the method gets it as `job.data`.                                 |
+| `jobOptions`  | `JobSchedulerTemplateOptions` |                    | Options for every job: `attempts`, `backoff`, `removeOnComplete`...                   |
+| `immediately` | `boolean`                     |                    | Cron only: run the first job at once, not at the next tick (`{ every }` always does). |
+| `limit`       | `number`                      |                    | Stop after this many runs.                                                            |
+| `configKey`   | `string`                      | the default config | The config whose scheduler queue runs it.                                             |
 
 ## Request-scoped processors
 

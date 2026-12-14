@@ -12,7 +12,11 @@ export interface ScheduledOptions {
   data?: unknown;
   /** Job options for every job: attempts, backoff, removeOnComplete... */
   jobOptions?: JobSchedulerTemplateOptions;
-  /** Run the first job straight away instead of at the next tick (BullMQ `immediately`). */
+  /**
+   * Run the first job straight away instead of at the next tick (BullMQ `immediately`). For a
+   * cron pattern only: an `{ every }` schedule always runs its first job at once, so it is
+   * ignored there.
+   */
   immediately?: boolean;
   /** Stop after this many runs. */
   limit?: number;

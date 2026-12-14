@@ -68,11 +68,13 @@ export function planSchedules(
         // reset `limit`'s count or fire `immediately` again.
         if (sameScheduler(await queue.getJobScheduler(id), repeat, template)) continue;
 
+        // An `every` schedule always runs its first job at once: BullMQ ignores `immediately`
+        // there (and warns), so it only goes with a cron pattern.
+        const immediately = 'pattern' in def.schedule ? def.options.immediately : undefined;
+
         await queue.upsertJobScheduler(
           id,
-          def.options.immediately !== undefined
-            ? { ...repeat, immediately: def.options.immediately }
-            : repeat,
+          immediately !== undefined ? { ...repeat, immediately } : repeat,
           template,
         );
       }
