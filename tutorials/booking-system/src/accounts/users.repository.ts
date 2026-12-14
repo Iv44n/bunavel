@@ -1,42 +1,44 @@
-import { Injectable, inject } from 'bunavel';
-import { Sql } from 'bunavel/sql';
+import { Injectable } from 'bunavel';
+import { InjectDrizzle } from 'bunavel/drizzle';
+import { eq } from 'drizzle-orm';
+import type { Db } from '../database/db';
+import { users } from '../database/schema';
 import type { Role, User } from './interfaces/user.interface';
 
 export interface UserRecord extends User {
   passwordHash: string;
 }
 
+const publicColumns = { id: users.id, email: users.email, role: users.role };
+
 @Injectable()
 export class UsersRepository {
-  private readonly sql = inject(Sql);
+  @InjectDrizzle() private readonly db!: Db;
 
-  async create(email: string, passwordHash: string, role: Role): Promise<User> {
-    const [user] = await this.sql<User[]>`
-      insert into users (email, password_hash, role)
-      values (${email}, ${passwordHash}, ${role})
-      returning id, email, role`;
+  /**
+   * Creates the user unless the email is taken; resolves undefined when it is. `on conflict do
+   * nothing` reports that without a failed statement, which would abort the transaction.
+   */
+  async create(email: string, passwordHash: string, role: Role): Promise<User | undefined> {
+    const [user] = await this.db
+      .insert(users)
+      .values({ email, passwordHash, role })
+      .onConflictDoNothing({ target: users.email })
+      .returning(publicColumns);
 
-    return user!;
-  }
-
-  /** Creates the user unless the email is taken; resolves whether it did. */
-  async createIfMissing(email: string, passwordHash: string, role: Role): Promise<boolean> {
-    const result = await this.sql`
-      insert into users (email, password_hash, role)
-      values (${email}, ${passwordHash}, ${role})
-      on conflict (email) do nothing`;
-
-    return result.count > 0;
+    return user;
   }
 
   async findByEmail(email: string): Promise<UserRecord | undefined> {
-    const [user] = await this.sql<UserRecord[]>`
-      select id, email, role, password_hash as "passwordHash" from users where email = ${email}`;
+    const [user] = await this.db
+      .select({ ...publicColumns, passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.email, email));
 
     return user;
   }
 
   async updatePasswordHash(id: number, passwordHash: string): Promise<void> {
-    await this.sql`update users set password_hash = ${passwordHash} where id = ${id}`;
+    await this.db.update(users).set({ passwordHash }).where(eq(users.id, id));
   }
 }

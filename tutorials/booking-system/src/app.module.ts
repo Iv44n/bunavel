@@ -1,5 +1,6 @@
 import { Module } from 'bunavel';
 import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { DrizzleModule } from 'bunavel/drizzle';
 import { HealthModule, sqlCheck } from 'bunavel/health';
 import { SqlModule } from 'bunavel/sql';
 import { ThrottlerModule } from 'bunavel/throttler';
@@ -8,7 +9,7 @@ import { AccountsService } from './accounts/accounts.service';
 import { authRateLimit } from './accounts/auth-rate-limit';
 import { BookingsModule } from './bookings/bookings.module';
 import { databaseUrl } from './database/database-url';
-import { SchemaService } from './database/schema.service';
+import { dbSchema } from './database/db';
 import { ResourcesModule } from './resources/resources.module';
 
 @Module({
@@ -17,6 +18,8 @@ import { ResourcesModule } from './resources/resources.module';
     SqlModule.forRootAsync({
       useFactory: () => ({ url: databaseUrl() }),
     }),
+    // Drizzle runs on SqlModule's pool. The tables come from migrations (`bun run migrate`).
+    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
     PasswordsModule.forRoot(),
     AuthModule.forRootAsync({
       imports: [AccountsModule],
@@ -31,6 +34,5 @@ import { ResourcesModule } from './resources/resources.module';
     ResourcesModule,
     BookingsModule,
   ],
-  providers: [SchemaService],
 })
 export class AppModule {}
