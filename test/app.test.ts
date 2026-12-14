@@ -11,7 +11,7 @@ import {
   type Application,
   type Ctx,
 } from 'bunavel';
-import { AppModule, CONFIG, UsersService } from '../examples/basic/app';
+import { AppModule, CONFIG, UsersService } from './fixtures/basic-app';
 import { listenLocal } from './fixtures/listen';
 
 let app: Application;
