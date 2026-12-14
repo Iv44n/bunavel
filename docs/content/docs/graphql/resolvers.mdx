@@ -128,7 +128,11 @@ The options are `name` (the field's name, default the method name), `description
 ## Arguments
 
 `@Args()` declares the method's parameters. Each `@Args()` (and each `@Parent()`, `@Context()` and
-`@Info()` below) stands for one parameter, in the order you list them:
+`@Info()` below) stands for one parameter, in the order you list them. A parameter value that is a promise, or
+any other thenable (a lazy query builder, another library's promise), is awaited before the method runs: a
+context property set to `loadUser()` arrives as the user, not the promise. Awaiting a lazy query builder runs
+its query, so one placed in the context is executed for each resolver that takes it as a parameter; put the
+builder behind a function if the resolver should decide when to run it.
 
 ```ts title="src/cats/cats.resolver.ts"
 @Query(() => Cat, { nullable: true })

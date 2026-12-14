@@ -1,5 +1,11 @@
 import type { StandardSchemaV1 } from '@bunavel/core';
-import { type Binding, handlerMarksWanted, markHandler, scopeOf } from '@bunavel/core/internal';
+import {
+  type Binding,
+  handlerMarksWanted,
+  isThenable,
+  markHandler,
+  scopeOf,
+} from '@bunavel/core/internal';
 import { ValidationException } from '@bunavel/http';
 import { validationMessage } from '@bunavel/http/internal';
 import type { ParamDef } from '../interfaces/resolver-options.interface';
@@ -33,8 +39,8 @@ function validator(schema: StandardSchemaV1, prefix: string | undefined) {
   return (value: unknown): unknown => {
     const result = schema['~standard'].validate(value);
 
-    return result instanceof Promise
-      ? result.then((r) => unwrap(r, prefix))
+    return isThenable(result)
+      ? Promise.resolve(result).then((r) => unwrap(r, prefix))
       : unwrap(result, prefix);
   };
 }
@@ -106,7 +112,8 @@ export function callMethod(
   return (ctx) => {
     const values = fns.map((fn) => fn(ctx));
 
-    return values.some((v) => v instanceof Promise)
+    // Any thenable (a lazy query builder, another library's promise), not only native ones.
+    return values.some(isThenable)
       ? Promise.all(values).then((resolved) => invoke(ctx, resolved))
       : invoke(ctx, values);
   };

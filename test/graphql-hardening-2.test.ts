@@ -1,9 +1,10 @@
 // Follow-up hardening: memoized limits within bounds, WebSocket failures, DateTime input,
-// mapped types, @HideField mistakes and body limits behind middleware.
+// mapped types, @HideField mistakes, body limits behind middleware and thenable parameters.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Bunavel, Module, type Application, type Context as HttpContext } from 'bunavel';
 import {
   Args,
+  Context,
   DateTime,
   Field,
   GraphQLModule,
@@ -253,5 +254,29 @@ describe('bodies with a declared length', () => {
 
       expect(res.status).toBe(413);
     }
+  });
+});
+
+describe('thenable parameters', () => {
+  /** A thenable that isn't a native promise, as lazy query builders return. */
+  const lazy = <T>(value: T): PromiseLike<T> => ({
+    // oxlint-disable-next-line unicorn/no-thenable -- deliberately a non-native thenable
+    then: (resolve, reject) => Promise.resolve(value).then(resolve, reject),
+  });
+
+  @Resolver()
+  class Me {
+    @Query(() => String)
+    @Context('user')
+    me(user: string): string {
+      return `user is ${typeof user === 'string' ? user : 'a thenable'}`;
+    }
+  }
+
+  test('a context value that is any thenable is awaited before the method runs', async () => {
+    const app = await create([Me], { context: () => ({ user: lazy('ada') }) });
+    const { body } = await gql(app, '{ me }');
+
+    expect(body).toEqual({ data: { me: 'user is ada' } });
   });
 });
