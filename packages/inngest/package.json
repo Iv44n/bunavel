@@ -2,28 +2,54 @@
   "name": "@bunavel/inngest",
   "version": "0.0.1",
   "description": "Inngest durable functions for bunavel: InngestModule, @InngestFunction on providers, typed events, the serve handler mounted on the app or a Connect worker, and a testing helper.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "inngest",
+    "durable-functions",
+    "workflows",
+    "background-jobs"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/testing.ts"
   },
-  "dependencies": {
-    "inngest": "^4.27.0"
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",
     "@bunavel/http": "workspace:*",
-    "@inngest/test": "1.0.0"
+    "@inngest/test": "1.0.0",
+    "inngest": "^4.27.0"
   },
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
     "@bunavel/http": "workspace:^",
-    "@inngest/test": "^1.0.0"
+    "@inngest/test": "^1.0.0",
+    "inngest": "^4.27.0"
   },
   "peerDependenciesMeta": {
     "@inngest/test": {
       "optional": true
+    },
+    "inngest": {
+      "optional": true
     }
+  },
+  "bunavel": {
+    "staticPeers": [
+      "inngest"
+    ]
   }
 }

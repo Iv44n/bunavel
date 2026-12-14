@@ -2,10 +2,30 @@
   "name": "@bunavel/core",
   "version": "0.0.1",
   "description": "DI container, modules and metadata for bunavel.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "dependency-injection",
+    "di",
+    "ioc",
+    "modules",
+    "decorators"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./internal": "./src/internal.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

@@ -430,10 +430,11 @@ and invoices, the common case, fit.
 mailer.queue() needs a queue: MailModule.forRoot({ ..., queue: {} })...
 ```
 
-A `queue` option without the `@bunavel/queue` package installed fails at boot:
+A `queue` option without BullMQ and ioredis installed (the optional peers of `bunavel/queue`) fails at
+boot:
 
 ```text
-MailModule: queue needs @bunavel/queue (bun add @bunavel/queue)
+MailModule: `queue` needs @bunavel/queue with bullmq and ioredis (bun add bullmq ioredis), plus QueueModule.forRoot() in your app
 ```
 
 ## Async configuration

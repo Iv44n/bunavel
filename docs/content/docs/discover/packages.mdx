@@ -5,7 +5,9 @@ description: Every package bunavel is made of, what it provides, and the import 
 
 bunavel is split into small packages under the `@bunavel/` scope. You rarely install them one by one: the
 `bunavel` package depends on all of them and re-exports each from a subpath, so one install gives you the
-framework, every integration and the CLI.
+framework, every integration and the CLI. Third-party SDKs that only one feature needs are optional peers
+you add with that feature (`bun add inngest`, `bun add bullmq ioredis`, `bun add graphql graphql-ws`), so
+an app that doesn't use them doesn't download them.
 
 ```ts title="src/app.module.ts"
 import { Module } from 'bunavel'; // @bunavel/core and @bunavel/http
@@ -32,7 +34,7 @@ and imported on its own as `@bunavel/<name>`.
 | ------------------------ | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@bunavel/core`          | `bunavel`                                                                                                   | The DI container, modules, metadata, `DiscoveryService` and `LazyModuleLoader`. No dependencies.                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `@bunavel/http`          | `bunavel`, `bunavel/ws`                                                                                     | Controllers, the `Bun.serve({ routes })` compiler and the application lifecycle; `bunavel/ws` (`@bunavel/http/ws`) for WebSocket gateways.                                                                                                                                                                                                                                                                                                                                                                    |
-| `@bunavel/cli`           | the `bunavel` bin, `bunavel/cli`                                                                            | The CLI: `new`, `generate` (modules, controllers, services, resources, guards, interceptors, filters, pipes, middleware, decorators, gateways, apps and libraries, plus queue, events, schedule, health and mail ones, with module auto-registration), `start` (`bun --watch`/`--hot`), `build` (`Bun.build`, `--compile`, `--bytecode`, `--aot`), `info`; monorepos with Bun workspace libraries.                                                                                                            |
+| `@bunavel/cli`           | `bunavel/cli` (the `bunavel` bin is on the `bunavel` package)                                               | The CLI: `new`, `generate` (modules, controllers, services, resources, guards, interceptors, filters, pipes, middleware, decorators, gateways, apps and libraries, plus queue, events, schedule, health and mail ones, with module auto-registration), `start` (`bun --watch`/`--hot`), `build` (`Bun.build`, `--compile`, `--bytecode`, `--aot`), `info`; monorepos with Bun workspace libraries.                                                                                                            |
 | `@bunavel/config`        | `bunavel/config`                                                                                            | Typed configuration validated with Standard Schema.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `@bunavel/testing`       | `bunavel/testing`                                                                                           | `Test.createTestingModule()` with provider, guard, interceptor, filter and module overrides, `useMocker` and scoped `resolve()`; the `request(app)` helper; `connectWs()` for gateways.                                                                                                                                                                                                                                                                                                                       |
 | `@bunavel/auth`          | `bunavel/auth`, `bunavel/auth/better-auth`                                                                  | `AuthModule`, `AuthGuard`, `@Public`, `@Roles`, `@Can`, a `Gate` with policies (`@Policy`), `Passwords` and `Encryption` services; Better Auth integration from `bunavel/auth/better-auth`.                                                                                                                                                                                                                                                                                                                   |
@@ -75,10 +77,10 @@ optional peers with `import()` only when the feature that needs them runs:
   decorators), `@bunavel/webhooks`, `@bunavel/idempotency`, `@bunavel/session`, `@bunavel/i18n` (for the
   validation message hook) and `@bunavel/workflows` (for the shutdown signal). `@bunavel/events` uses it
   only for the `Register` type.
-- **`@bunavel/inngest`** depends on the `inngest` SDK, with `@inngest/test` as an optional peer loaded only
-  by `bunavel/inngest/testing`.
-- **`@bunavel/queue`** depends on `bullmq` and `ioredis`; only its subpath `bunavel/queue` loads them, not
-  the root `bunavel` import.
+- **`@bunavel/inngest`** has the `inngest` SDK as an optional peer (`bun add inngest`), with `@inngest/test`
+  as another, loaded only by `bunavel/inngest/testing`.
+- **`@bunavel/queue`** has `bullmq` and `ioredis` as optional peers (`bun add bullmq ioredis`); only its
+  subpath `bunavel/queue` loads them, not the root `bunavel` import.
 - **`@bunavel/mail`** has no dependencies. React Email, React and `@bunavel/queue` are optional peers,
   imported only when used.
 - **`@bunavel/resilience`** has `@bunavel/events` as an optional peer.
@@ -103,10 +105,23 @@ optional peers with `import()` only when the feature that needs them runs:
   (`@bunavel/events`, `@bunavel/inngest`, `@bunavel/locks`, `@bunavel/microservices`, `@bunavel/queue`) as
   optional peers.
 - **`@bunavel/auth`** has `better-auth` as an optional peer, used by `bunavel/auth/better-auth`.
-- **`@bunavel/graphql`** has `graphql` (graphql-js) as a peer and depends on `graphql-ws`.
+- **`@bunavel/graphql`** has `graphql` (graphql-js) and `graphql-ws` as optional peers
+  (`bun add graphql graphql-ws`).
 - **`@bunavel/typeorm`** has `typeorm` as a peer, and **`@bunavel/mongoose`** `mongoose`.
 - **`@bunavel/logger`** and **`@bunavel/telemetry`** have no dependencies; `@opentelemetry/api` is an
   optional peer of the latter, imported only when present.
+
+An optional peer is optional for the install, not for the feature: importing `bunavel/inngest`,
+`bunavel/queue` or `bunavel/graphql` without its peers fails at startup with Bun's
+`Cannot find package 'inngest'` (or `bullmq`, `ioredis`, `graphql`, `graphql-ws`), naming the package to add.
+
+Every package declares `"engines": { "bun": ">=1.4.5" }` and ships its TypeScript sources: your compiler
+type-checks them with your `tsconfig.json`. They compile under `strict` and `noUncheckedIndexedAccess`
+(what `bunavel new` writes), and under `noImplicitReturns` if you add it. Two stricter flags are not
+supported yet:
+`exactOptionalPropertyTypes` and `noPropertyAccessFromIndexSignature` report errors inside bunavel's
+sources. Use `"moduleResolution": "bundler"` (also what `bunavel new` writes): the sources import each
+other without file extensions, which `nodenext` resolution rejects.
 
 When you build, `bunavel build` bundles optional peers that are installed and leaves out those that
 aren't; see [Deployment](/docs/deployment#optional-peers).

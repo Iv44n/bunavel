@@ -2,10 +2,30 @@
   "name": "@bunavel/cqrs",
   "version": "0.0.1",
   "description": "Commands, queries and events for bunavel: CqrsModule, CommandBus, QueryBus, EventBus, sagas on async iterables, AggregateRoot and typed results.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "cqrs",
+    "commands",
+    "queries",
+    "events",
+    "sagas"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*"

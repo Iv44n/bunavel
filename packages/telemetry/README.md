@@ -1,0 +1,47 @@
+# @bunavel/telemetry
+
+OpenTelemetry tracing and metrics without dependencies: spans for requests, messages, jobs and handlers, W3C trace context propagation, OTLP/HTTP export over `fetch`, samplers and Prometheus metrics. An optional bridge connects to `@opentelemetry/api`.
+
+## Install
+
+```sh
+bun add bunavel
+```
+
+`bunavel` re-exports it as `bunavel/telemetry`. Add `@opentelemetry/api` only if you use the bridge. To install it on its own: `bun add @bunavel/telemetry @bunavel/core @bunavel/http`.
+
+## Example
+
+```ts
+import { Injectable, Module } from 'bunavel';
+import { Span, TelemetryModule, trace } from 'bunavel/telemetry';
+
+@Injectable()
+export class CatsService {
+  @Span() // 'CatsService.findOne'
+  async findOne(id: string) {
+    trace.active()?.setAttribute('cat.id', id);
+    return { id };
+  }
+}
+
+@Module({
+  imports: [
+    TelemetryModule.forRoot({
+      serviceName: 'cats', // else OTEL_SERVICE_NAME
+      tracing: { exporter: { endpoint: 'http://collector:4318' } },
+    }),
+  ],
+  providers: [CatsService],
+})
+export class AppModule {}
+```
+
+## Documentation
+
+- [/docs/observability/tracing](/docs/observability/tracing)
+- [/docs/observability/metrics](/docs/observability/metrics)
+
+## License
+
+MIT

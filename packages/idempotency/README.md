@@ -1,0 +1,35 @@
+# @bunavel/idempotency
+
+Idempotency keys for bunavel HTTP routes, following the IETF `Idempotency-Key` header: the first request runs and its response is stored, repeats are replayed with `Idempotent-Replayed`, a reused key with another payload answers 422, and a concurrent duplicate answers 409 (or waits). Memory, Redis (`Bun.redis`) and SQL (`Bun.sql`) stores.
+
+## Install
+
+```sh
+bun add bunavel
+```
+
+`bunavel` re-exports it as `bunavel/idempotency`. To install it on its own: `bun add @bunavel/idempotency @bunavel/core @bunavel/http @bunavel/redis @bunavel/sql`.
+
+## Example
+
+```ts
+import { Module } from 'bunavel';
+import { IdempotencyModule, redisStore } from 'bunavel/idempotency';
+import { hours } from 'bunavel/throttler';
+import { PaymentsModule } from './payments/payments.module';
+
+@Module({
+  imports: [IdempotencyModule.forRoot({ store: redisStore(), ttl: hours(24) }), PaymentsModule],
+})
+export class AppModule {}
+```
+
+Then mark a route with `@Idempotent()` (from `bunavel/idempotency`).
+
+## Documentation
+
+- [/docs/reliability/idempotency-keys](/docs/reliability/idempotency-keys)
+
+## License
+
+MIT

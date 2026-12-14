@@ -2,10 +2,30 @@
   "name": "@bunavel/outbox",
   "version": "0.0.1",
   "description": "Transactional outbox and inbox for bunavel on Bun.sql (Postgres, MySQL, SQLite): Outbox.add(tx), a relay with SKIP LOCKED claims, per-key ordering, retries, dead letters and LISTEN/NOTIFY wakeups, publishing to BullMQ, Inngest, in-process events, a microservice or a function.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "outbox",
+    "transactional-outbox",
+    "inbox",
+    "messaging",
+    "sql"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { dirname, sep } from 'node:path';
 import type { BunPlugin } from 'bun';
 import { UNDECLARED_LAZY_IMPORTS } from '../cli.constants';
-import { bunavelPackages, resolves, type PackageInfo } from './packages';
+import { bunavelPackages, findPackage, resolves, type PackageInfo } from './packages';
 
 /**
  * The optional peers of bunavel packages (react, react-email, better-auth, `@bunavel/queue`...).
@@ -25,10 +25,31 @@ export function lazyPeerSpecs(packages: PackageInfo[]): string[] {
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
+/** `@scope/name` or `name` out of a specifier with a subpath. */
+const packageName = (spec: string) =>
+  spec
+    .split('/')
+    .slice(0, spec.startsWith('@') ? 2 : 1)
+    .join('/');
+
+/**
+ * Whether an optional peer that resolves can load: a peer that is itself a package with
+ * `staticPeers` (`@bunavel/queue` imports bullmq and ioredis) fails to bundle when one of those
+ * is missing, as surely as a peer that isn't installed.
+ */
+function loadable(spec: string, from: string): boolean {
+  const pkg = findPackage(packageName(spec), from);
+
+  if (!pkg) return true;
+
+  return (pkg.json.bunavel?.staticPeers ?? []).every((peer) => resolves(peer, pkg.dir + sep));
+}
+
 /**
  * A Bun.build plugin that leaves an optional peer external where, and only where, a bunavel
- * package imports it with `import()` and it doesn't resolve from there. Static imports, and
- * imports from the app's own code, are never touched: a missing package there is a real error
+ * package imports it with `import()` and it doesn't resolve from there, or can't load because
+ * its own `staticPeers` are missing (a lazy `@bunavel/queue` without bullmq). Static imports,
+ * and imports from the app's own code, are never touched: a missing package there is a real error
  * the build must report. Bundling would otherwise fail on an unresolvable
  * `import('react-email')` the app never reaches; left external, it fails only if reached,
  * which is the contract of running unbundled. Peers that resolve are bundled (so a `--compile`
@@ -53,7 +74,9 @@ export function lazyPeersPlugin(root: string): { plugin: BunPlugin; externalized
       build.onResolve({ filter }, (args) => {
         if (args.kind !== 'dynamic-import' || !inBunavel(args.importer)) return undefined;
 
-        if (resolves(args.path, dirname(args.importer) + '/')) return undefined;
+        const from = dirname(args.importer) + '/';
+
+        if (resolves(args.path, from) && loadable(args.path, from)) return undefined;
 
         externalized.add(args.path);
 

@@ -2,11 +2,30 @@
   "name": "@bunavel/logger",
   "version": "0.0.1",
   "description": "Structured logging for bunavel: LoggerModule, an injectable Logger with levels, child loggers and per-call context, JSON and pretty output through a buffered Bun FileSink, redaction, request ids and access logs. No dependencies.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "logger",
+    "logging",
+    "structured-logging",
+    "json"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./testing": "./src/testing.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*"

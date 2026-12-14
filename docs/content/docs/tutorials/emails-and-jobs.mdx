@@ -67,9 +67,10 @@ installs `bunavel` and `zod`, and runs `git init`. The generated `tsconfig.json`
 </Step>
 <Step>
 
-Add React Email for the templates:
+Add BullMQ and ioredis for the queue, and React Email for the templates:
 
 ```sh
+bun add bullmq ioredis
 bun add react react-dom react-email
 bun add -d @types/react
 ```

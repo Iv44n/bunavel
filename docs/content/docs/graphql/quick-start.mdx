@@ -20,16 +20,16 @@ This page builds a small code-first API for cats. Later pages extend it.
 
 ## Installation
 
-`graphql` is a peer dependency. Install version 16 or 17:
+`graphql` and `graphql-ws` are optional peers of `bunavel`: add both. Install graphql-js 16 or 17:
 
 ```sh
-bun add graphql@16
+bun add graphql@16 graphql-ws
 # or
-bun add graphql@17
+bun add graphql@17 graphql-ws
 ```
 
-The package's only other dependency is `graphql-ws`, which has no dependencies of its own; bunavel uses only
-its transport-agnostic server core.
+`graphql-ws` has no dependencies of its own; bunavel uses only its transport-agnostic server core, for
+subscriptions.
 
 bunavel imports your app's copy of `graphql`, so the schema and execution share one graphql-js. Boot fails
 on any other major version, and logs a warning for a 16 older than 16.8.1 (CVE-2023-26144, a denial of

@@ -2,10 +2,28 @@
   "name": "@bunavel/events",
   "version": "0.0.1",
   "description": "In-process events for bunavel: EventsModule, EventEmitter and @OnEvent, with wildcards and typed payloads.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "events",
+    "event-emitter",
+    "pubsub"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

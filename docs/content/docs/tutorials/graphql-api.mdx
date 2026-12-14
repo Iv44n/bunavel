@@ -53,11 +53,11 @@ rm src/app.controller.ts src/app.controller.spec.ts src/app.service.ts test/app.
 
 ### Add graphql-js
 
-`bunavel/graphql` runs on your app's copy of graphql-js. The tests use the `graphql-ws` client too:
+`bunavel/graphql` runs on your app's copy of graphql-js, and serves subscriptions with `graphql-ws`
+(the tests use its client too):
 
 ```sh
-bun add graphql
-bun add -d graphql-ws
+bun add graphql graphql-ws
 ```
 
 </Step>

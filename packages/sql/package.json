@@ -2,10 +2,30 @@
   "name": "@bunavel/sql",
   "version": "0.0.1",
   "description": "SqlModule on Bun's native SQL client.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "sql",
+    "postgres",
+    "mysql",
+    "sqlite",
+    "database"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*"

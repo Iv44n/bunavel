@@ -23,11 +23,13 @@ export async function mailQueueModule(options: ResolvedMailQueue): Promise<Dynam
   let q: QueueApi;
 
   try {
-    // @ts-ignore optional peer dependency
-    q = (await import('@bunavel/queue')) as unknown as QueueApi;
+    // `as string`: TypeScript doesn't follow it into a package that may be missing its own
+    // peers (bun check would type-check them); Bun still bundles the literal.
+    q = (await import('@bunavel/queue' as string)) as unknown as QueueApi;
   } catch (error) {
     throw new MailError(
-      'MailModule: `queue` needs @bunavel/queue (bun add @bunavel/queue), plus QueueModule.forRoot() in your app',
+      'MailModule: `queue` needs @bunavel/queue with bullmq and ioredis (bun add bullmq ioredis), ' +
+        'plus QueueModule.forRoot() in your app',
       { cause: error },
     );
   }

@@ -33,10 +33,16 @@ export interface QueueRegistryLike {
   getWorker(name: string): WorkerLike | undefined;
 }
 
-function missing(pkg: string, module: string, error: unknown): Error {
-  return new Error(`${pkg} is not installed; install it and register ${module}`, {
-    cause: error,
-  });
+/**
+ * The error for a peer that doesn't load. `sdk`: the packages it needs itself (its own optional
+ * peers), named with the command to install them, since `bunavel` already brings the package.
+ */
+function missing(pkg: string, module: string, error: unknown, sdk?: string[]): Error {
+  const install = sdk
+    ? `${pkg} needs ${sdk.join(' and ')}: bun add ${sdk.join(' ')}, and register ${module}`
+    : `${pkg} is not installed; install it and register ${module}`;
+
+  return new Error(install, { cause: error });
 }
 
 export async function loadSql(): Promise<{ SqlModule: { token(name?: string): Token<SQL> } }> {
@@ -93,10 +99,11 @@ export async function loadOutbox(): Promise<{ Outbox: Token<OutboxLike> }> {
 
 export async function loadQueue(): Promise<{ QueueRegistry: Token<QueueRegistryLike> }> {
   try {
-    // @ts-ignore optional peer, may not be installed
-    return await import('@bunavel/queue');
+    // `as string`: TypeScript doesn't follow it into a package that may be missing its own
+    // peers (bun check would type-check them); Bun still bundles the literal.
+    return await import('@bunavel/queue' as string);
   } catch (error) {
-    throw missing('@bunavel/queue', 'QueueModule', error);
+    throw missing('@bunavel/queue', 'QueueModule', error, ['bullmq', 'ioredis']);
   }
 }
 
@@ -109,8 +116,8 @@ export async function loadDrizzle(): Promise<{
   getConnectionManagerToken(name?: string): Token<DrizzleManagerLike>;
 }> {
   try {
-    // @ts-ignore optional peer, may not be installed
-    return await import('@bunavel/drizzle');
+    // `as string`: TypeScript doesn't follow it into @bunavel/drizzle, which types drizzle-orm.
+    return await import('@bunavel/drizzle' as string);
   } catch (error) {
     throw missing('@bunavel/drizzle', 'DrizzleModule', error);
   }

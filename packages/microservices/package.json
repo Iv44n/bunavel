@@ -2,8 +2,25 @@
   "name": "@bunavel/microservices",
   "version": "0.0.1",
   "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP, Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC, plus an in-process transport.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "microservices",
+    "rpc",
+    "redis",
+    "nats",
+    "rabbitmq",
+    "kafka",
+    "mqtt",
+    "grpc"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./redis": "./src/redis.ts",
@@ -13,6 +30,12 @@
     "./mqtt": "./src/mqtt.ts",
     "./grpc": "./src/grpc.ts",
     "./all": "./src/all.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

@@ -2,10 +2,30 @@
   "name": "@bunavel/health",
   "version": "0.0.1",
   "description": "Health checks for bunavel: liveness and readiness endpoints, a HealthCheckService, and SQL, Redis, S3, queue, outbox, Drizzle, Prisma, Mongoose, TypeORM, microservice, memory, disk and HTTP indicators.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "health",
+    "healthcheck",
+    "liveness",
+    "readiness",
+    "monitoring"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

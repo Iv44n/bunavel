@@ -5,7 +5,7 @@ description: Serve durable, multi-step Inngest functions from provider methods, 
 
 [Inngest](https://www.inngest.com/docs) runs durable, multi-step workflows. It stores the result of each `step.run()`, retries a failed step on its own, and lets a function sleep for days or wait for another event, with no worker or Redis of yours involved. Use it for workflows that span time or services: onboarding sequences, payment flows, fan-out with retries.
 
-`bunavel/inngest` turns provider methods into Inngest functions, with dependency injection, mounts the route Inngest calls, and gives you a client whose `send()` is typed and validated by your event schemas. The `inngest` SDK comes with `bunavel`.
+`bunavel/inngest` turns provider methods into Inngest functions, with dependency injection, mounts the route Inngest calls, and gives you a client whose `send()` is typed and validated by your event schemas. The `inngest` SDK is an optional peer: add it to your app with `bun add inngest`.
 
 <Callout title="Hint">
   For plain background jobs on your own Redis, see [Queues](/docs/application/queues).

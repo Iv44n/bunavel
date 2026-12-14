@@ -2,10 +2,31 @@
   "name": "@bunavel/telemetry",
   "version": "0.0.1",
   "description": "OpenTelemetry tracing and metrics for bunavel without dependencies: spans for requests, messages, jobs and handlers, W3C trace context propagation, OTLP/HTTP export over fetch, samplers, Prometheus metrics, and an optional bridge to @opentelemetry/api.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "telemetry",
+    "opentelemetry",
+    "tracing",
+    "metrics",
+    "prometheus",
+    "otlp"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

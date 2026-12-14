@@ -1,0 +1,43 @@
+# @bunavel/storage
+
+`StorageModule` on Bun's native S3 client, for S3 and S3-compatible object storage.
+
+## Install
+
+```sh
+bun add bunavel
+```
+
+`bunavel` re-exports it as `bunavel/storage`. To install it on its own: `bun add @bunavel/storage @bunavel/core`.
+
+## Example
+
+```ts
+import { Injectable, Module, inject } from 'bunavel';
+import { Storage, StorageModule } from 'bunavel/storage';
+
+@Injectable()
+export class CatPhotos {
+  private readonly storage = inject(Storage);
+
+  async save(id: string, file: File) {
+    await this.storage.write(`cats/${id}`, file, { type: file.type });
+
+    return this.storage.presign(`cats/${id}`, { expiresIn: 3600 });
+  }
+}
+
+@Module({
+  imports: [StorageModule.forRoot()],
+  providers: [CatPhotos],
+})
+export class AppModule {}
+```
+
+## Documentation
+
+- [/docs/application/file-storage](/docs/application/file-storage)
+
+## License
+
+MIT

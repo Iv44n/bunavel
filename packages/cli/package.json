@@ -2,14 +2,31 @@
   "name": "@bunavel/cli",
   "version": "0.0.1",
   "description": "The bunavel command line: new, generate, start, build and info, with monorepos of apps and libraries.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "cli",
+    "scaffold",
+    "generator",
+    "build",
+    "monorepo"
+  ],
   "license": "MIT",
-  "bin": {
-    "bunavel": "./src/bin.ts"
-  },
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./main": "./src/cli.ts",
     "./config": "./src/config/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

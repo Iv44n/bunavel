@@ -2,10 +2,29 @@
   "name": "@bunavel/throttler",
   "version": "0.0.1",
   "description": "Rate limiting for bunavel: ThrottlerModule, ThrottlerGuard, @Throttle and @SkipThrottle, with in-memory and Bun.redis stores.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "throttler",
+    "rate-limit",
+    "rate-limiting",
+    "redis"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

@@ -12,7 +12,13 @@ Queues move slow or bursty work out of the request that triggers it. A handler a
 - `@Scheduled`, which runs a method once per tick across every instance of the app,
 - a JSON status handler for every queue.
 
-It supports BullMQ only, not the older Bull package. BullMQ and ioredis come with `bunavel`, so there is nothing else to install.
+It supports BullMQ only, not the older Bull package. BullMQ and ioredis are optional peers of `bunavel`, so add them to your app:
+
+```sh
+bun add bullmq ioredis
+```
+
+Queues and flow producers run on Bun's Redis client through BullMQ; workers and `QueueEvents` use ioredis.
 
 <Callout title="Hint">
   For durable, multi-step workflows that sleep for days or wait for other events, see

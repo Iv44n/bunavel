@@ -2,22 +2,55 @@
   "name": "@bunavel/graphql",
   "version": "0.0.1",
   "description": "GraphQL for bunavel: code-first and schema-first resolvers over graphql-js, served on Bun.serve routes, with guards, interceptors, filters, Standard Schema args and graphql-ws subscriptions on Bun's native WebSocket.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "graphql",
+    "graphql-ws",
+    "subscriptions",
+    "resolvers",
+    "api"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
   },
-  "dependencies": {
-    "graphql-ws": "^6.5.0"
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",
     "@bunavel/http": "workspace:*",
-    "graphql": "^17.1.0"
+    "graphql": "^17.1.0",
+    "graphql-ws": "^6.5.0"
   },
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
     "@bunavel/http": "workspace:^",
-    "graphql": "^16.8.1 || ^17.1.0"
+    "graphql": "^16.8.1 || ^17.1.0",
+    "graphql-ws": "^6.5.0"
+  },
+  "peerDependenciesMeta": {
+    "graphql": {
+      "optional": true
+    },
+    "graphql-ws": {
+      "optional": true
+    }
+  },
+  "bunavel": {
+    "staticPeers": [
+      "graphql",
+      "graphql-ws"
+    ]
   }
 }

@@ -31,8 +31,9 @@ export async function loadTypeOrm(): Promise<{
   getConnectionManagerToken(name?: string): Token<PingableManager>;
 }> {
   try {
-    // @ts-ignore optional peer, may not be installed
-    return await import('@bunavel/typeorm');
+    // `as string`: TypeScript doesn't follow it into a package that may be missing its own
+    // peers (bun check would type-check them); Bun still bundles the literal.
+    return await import('@bunavel/typeorm' as string);
   } catch (error) {
     throw missing('@bunavel/typeorm', 'TypeOrmModule', error);
   }
@@ -42,8 +43,9 @@ export async function loadMongoose(): Promise<{
   getConnectionManagerToken(name?: string): Token<PingableManager>;
 }> {
   try {
-    // @ts-ignore optional peer, may not be installed
-    return await import('@bunavel/mongoose');
+    // `as string`: TypeScript doesn't follow it into a package that may be missing its own
+    // peers (bun check would type-check them); Bun still bundles the literal.
+    return await import('@bunavel/mongoose' as string);
   } catch (error) {
     throw missing('@bunavel/mongoose', 'MongooseModule', error);
   }

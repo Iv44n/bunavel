@@ -1,0 +1,36 @@
+# @bunavel/prisma
+
+`PrismaModule` for Prisma 7: your generated `PrismaClient` is connected at boot and disconnected on shutdown, with named clients and `@Transactional()` over interactive transactions with AsyncLocalStorage. `PrismaBunSql` is a driver adapter on Bun.sql that can share a `@bunavel/sql` pool.
+
+## Install
+
+```sh
+bun add bunavel @prisma/client
+```
+
+`bunavel` re-exports it as `bunavel/prisma`; you pass the `PrismaClient` generated in your own project. To install it on its own: `bun add @bunavel/prisma @bunavel/core @bunavel/sql @prisma/client`.
+
+## Example
+
+```ts
+import { Module } from 'bunavel';
+import { PrismaModule } from 'bunavel/prisma';
+import { SqlModule } from 'bunavel/sql';
+import { PrismaClient } from './generated/prisma/client';
+
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!),
+    PrismaModule.forRoot({ client: PrismaClient, sql: 'default' }),
+  ],
+})
+export class AppModule {}
+```
+
+## Documentation
+
+- [/docs/data/prisma](/docs/data/prisma)
+
+## License
+
+MIT

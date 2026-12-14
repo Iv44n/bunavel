@@ -2,10 +2,29 @@
   "name": "@bunavel/storage",
   "version": "0.0.1",
   "description": "StorageModule on Bun's native S3 client.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "storage",
+    "s3",
+    "files",
+    "uploads"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*"

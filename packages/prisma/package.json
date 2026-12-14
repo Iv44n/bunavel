@@ -2,10 +2,29 @@
   "name": "@bunavel/prisma",
   "version": "0.0.1",
   "description": "PrismaModule for bunavel on Prisma 7: a generated PrismaClient connected at boot and disconnected on shutdown, named clients, @Transactional() with AsyncLocalStorage over interactive transactions, and PrismaBunSql, a driver adapter on Bun.sql that can share a @bunavel/sql pool and carry outbox writes in a Prisma transaction.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "prisma",
+    "orm",
+    "database",
+    "transactions"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

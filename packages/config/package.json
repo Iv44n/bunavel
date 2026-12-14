@@ -2,10 +2,29 @@
   "name": "@bunavel/config",
   "version": "0.0.1",
   "description": "Typed configuration validated with Standard Schema.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "config",
+    "configuration",
+    "env",
+    "standard-schema"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*"

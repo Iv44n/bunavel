@@ -12,6 +12,7 @@
     "@prisma/client": "7.10.1",
     "bunavel": "^0.0.1",
     "graphql": "^17.1.0",
+    "graphql-ws": "^6.5.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

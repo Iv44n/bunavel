@@ -1,0 +1,51 @@
+# @bunavel/microservices
+
+Message and event handlers (`@MessagePattern`, `@EventPattern`), `ClientProxy` and `ClientsModule` over TCP, Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC, plus an in-process transport. TCP and in-process work out of the box; every other transport has its own entry.
+
+## Install
+
+```sh
+bun add bunavel
+```
+
+`bunavel` re-exports it as `bunavel/microservices`; the Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC transports live in `bunavel/microservices/redis`, `/nats`, `/rmq`, `/kafka`, `/mqtt` and `/grpc` (or `/all`), each needing its own peer (for example `bun add @nats-io/transport-node` for NATS). To install it on its own: `bun add @bunavel/microservices @bunavel/core @bunavel/http`, plus the peers of the transports you use.
+
+## Example
+
+```ts
+import { Bunavel, Controller, Module } from 'bunavel';
+import { EventPattern, MessagePattern, Transport } from 'bunavel/microservices';
+
+@Controller()
+export class CatsController {
+  private readonly cats: string[] = [];
+
+  @MessagePattern({ cmd: 'cats.count' })
+  count() {
+    return this.cats.length;
+  }
+
+  @EventPattern('cat.adopted')
+  async onAdopted(name: string) {
+    this.cats.push(name);
+  }
+}
+
+@Module({ controllers: [CatsController] })
+export class CatsModule {}
+
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.TCP,
+  options: { host: '0.0.0.0', port: 3001 },
+});
+await app.listen();
+```
+
+## Documentation
+
+- [/docs/microservices/overview](/docs/microservices/overview)
+- [/docs/microservices/tcp](/docs/microservices/tcp)
+
+## License
+
+MIT

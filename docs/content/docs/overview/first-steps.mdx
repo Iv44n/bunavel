@@ -63,6 +63,12 @@ project-name/
 The dependencies are `bunavel`, `zod` and `@types/bun`. There is no `typescript` dependency: Bun runs
 TypeScript as is, and `bun check` type-checks without it.
 
+bunavel's packages ship their TypeScript sources, so your compiler settings apply to them too. Keep
+`"moduleResolution": "bundler"` and `"module": "Preserve"` from the generated `tsconfig.json`: under
+`nodenext` resolution, the sources' extensionless relative imports don't resolve. `exactOptionalPropertyTypes`
+and `noPropertyAccessFromIndexSignature` aren't supported yet (see
+[Packages](/docs/discover/packages#dependencies-between-packages)).
+
 ## The entry file
 
 `main.ts` boots the application:

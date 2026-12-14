@@ -1,0 +1,48 @@
+# @bunavel/sql
+
+`SqlModule` on Bun's native SQL client: Postgres, MySQL and SQLite behind one injectable `Sql`.
+
+## Install
+
+```sh
+bun add bunavel
+```
+
+`bunavel` re-exports it as `bunavel/sql`. To install it on its own: `bun add @bunavel/sql @bunavel/core`.
+
+## Example
+
+```ts
+import { Module, inject } from 'bunavel';
+import { Sql, SqlModule } from 'bunavel/sql';
+
+export interface Cat {
+  id: number;
+  name: string;
+  age: number;
+}
+
+export class CatsRepository {
+  private readonly sql = inject(Sql);
+
+  async findOne(id: number): Promise<Cat | undefined> {
+    const [cat] = await this.sql<Cat[]>`select id, name, age from cats where id = ${id}`;
+
+    return cat;
+  }
+}
+
+@Module({
+  imports: [SqlModule.forRoot(process.env.DATABASE_URL!)],
+  providers: [CatsRepository],
+})
+export class AppModule {}
+```
+
+## Documentation
+
+- [/docs/data/sql](/docs/data/sql)
+
+## License
+
+MIT

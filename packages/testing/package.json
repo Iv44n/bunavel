@@ -2,10 +2,29 @@
   "name": "@bunavel/testing",
   "version": "0.0.1",
   "description": "Testing modules (overrides, auto-mocking, scoped resolve) and a fetch-native request helper for bunavel.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "testing",
+    "test",
+    "mocking",
+    "e2e"
+  ],
   "license": "MIT",
   "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.4.5"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

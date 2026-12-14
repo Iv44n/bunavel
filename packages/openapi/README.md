@@ -1,0 +1,48 @@
+# @bunavel/openapi
+
+OpenAPI 3.1 documents generated from bunavel routes and their Standard Schemas, with a docs UI.
+
+## Install
+
+```sh
+bun add bunavel
+```
+
+`bunavel` re-exports it as `bunavel/openapi`. To install it on its own: `bun add @bunavel/openapi @bunavel/core @bunavel/http`.
+
+## Example
+
+```ts
+import { Bunavel, Controller, Get, type Ctx } from 'bunavel';
+import { ApiOkResponse, OpenApiModule } from 'bunavel/openapi';
+import { z } from 'zod';
+import { AppModule } from './app.module';
+
+export const Cat = z.object({ id: z.string(), name: z.string() }).meta({ id: 'Cat' });
+export const CatParams = z.object({ id: z.uuid().describe('Cat id') });
+
+@Controller('/cats')
+export class CatsController {
+  @Get('/:id', { params: CatParams })
+  @ApiOkResponse({ type: Cat })
+  find(ctx: Ctx<'/:id', { params: typeof CatParams }>) {
+    return { id: ctx.params.id, name: 'Tom' };
+  }
+}
+
+const app = await Bunavel.create(AppModule);
+
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+});
+
+await app.listen(3000);
+```
+
+## Documentation
+
+- [/docs/openapi/introduction](/docs/openapi/introduction)
+
+## License
+
+MIT

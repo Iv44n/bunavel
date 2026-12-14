@@ -1,0 +1,42 @@
+# @bunavel/resilience
+
+`@Retry`, `@Timeout`, `@CircuitBreaker`, `@Bulkhead` and `@Fallback` with presets, usable on routes, gateways, queue processors and any provider method, plus programmatic policies.
+
+## Install
+
+```sh
+bun add bunavel
+```
+
+`bunavel` re-exports it as `bunavel/resilience`. To install it on its own: `bun add @bunavel/resilience @bunavel/core @bunavel/http`.
+
+## Example
+
+```ts
+import { Module } from 'bunavel';
+import { Retry, ResilienceModule, Timeout, currentAttempt } from 'bunavel/resilience';
+
+@Module({
+  imports: [ResilienceModule.forRoot()],
+})
+export class AppModule {}
+
+export class CarrierClient {
+  private readonly base = 'https://carrier.example.com';
+
+  @Retry() // 3 attempts in all, 200ms then 400ms apart, with jitter
+  @Timeout('2s')
+  async rates(currency: string) {
+    const { signal } = currentAttempt(); // before any await
+    return (await fetch(`${this.base}/rates/${currency}`, { signal })).json();
+  }
+}
+```
+
+## Documentation
+
+- [/docs/reliability/resilience](/docs/reliability/resilience)
+
+## License
+
+MIT

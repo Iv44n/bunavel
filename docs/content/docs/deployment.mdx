@@ -59,6 +59,21 @@ without loading it at boot. A peer that isn't installed is left external, so the
 app fails only if it reaches that feature, as it would unbundled. The build output lists the peers it left
 external.
 
+The SDK peers of whole features (`inngest` for `bunavel/inngest`, `bullmq` and `ioredis` for
+`bunavel/queue`, `graphql` and `graphql-ws` for `bunavel/graphql`) are imported statically instead: install
+them with the feature (see [Packages](/docs/discover/packages#dependencies-between-packages)). If your code
+imports one of those features without them, the build fails with `Could not resolve`, at the file, line and
+column of the import, like any other build error.
+
+Another bunavel package can still import such a feature lazily: `bunavel/health` for its queue indicator,
+`bunavel/mail` for queued sending, `bunavel/outbox` for its BullMQ and Inngest publishers (and so
+`bunavel/webhooks`, which runs on the outbox). Since `bunavel` installs `@bunavel/queue` and
+`@bunavel/inngest` whether or not you use them, `build` checks that such a package can load: when its SDK
+peers are missing, the `import()` is left external too, and listed. The same goes for `bunavel/health`'s
+TypeORM and Mongoose indicators, whose packages need `typeorm` and `mongoose`. The app builds and runs; only the
+indicator, publisher or queued mail that needs it fails, with an error naming the packages to add
+(`bun add bullmq ioredis`, `bun add inngest`).
+
 This is decided per import, by a `Bun.build` plugin, and only for an `import()` inside a bunavel package.
 It doesn't use the global `external` list: a global external would also cut the module out of packages
 that depend on it, and would hide a missing package in your own code, which still fails the build.
@@ -131,9 +146,27 @@ validation, a gateway and embedded assets.
 `bunavel build --aot` compiles the app to machine code with Bun's ahead-of-time compiler (`bun compile`,
 `compile: { aot: true }` in `Bun.build`). It implies `--compile`.
 
-The compiler is experimental and, for now, only in Bun canary builds (1.4.6-canary.1 or later,
-`bun upgrade --canary`). A Bun without it would quietly build a JIT executable instead, so the CLI asks the
-running Bun first and refuses with that message.
+The compiler is experimental and, for now, only in Bun canary builds (1.4.6-canary.1 or later). A Bun
+without it would quietly build a JIT executable instead, so the CLI asks the running Bun first and refuses,
+naming that Bun (its version and path) and the command to run on a canary instead.
+
+### Running a canary next to your Bun
+
+You don't have to switch your machine to canary (`bun upgrade --canary`) to build with `--aot`. Download a
+canary into a folder of its own and run the CLI with it:
+
+```sh
+mkdir -p ~/.bun-canary && cd ~/.bun-canary
+curl -fsSLO https://github.com/oven-sh/bun/releases/download/canary/bun-darwin-aarch64.zip  # your platform's zip
+unzip -o bun-darwin-aarch64.zip
+cd -   # back to the app
+~/.bun-canary/bun-darwin-aarch64/bun x --bun bunavel build --aot
+```
+
+`--bun` matters: the `bunavel` bin's shebang is `#!/usr/bin/env -S bun --no-env-file`, so without it `bun x` runs the CLI on
+the `bun` on your `PATH` (the stable one), which can't compile ahead of time. When the CLI sees it was
+started that way (the launching Bun's version is in `npm_config_user_agent`), its refusal says to add
+`--bun`. Your project, lockfile and `bun install` stay on the stable Bun; only the build uses the canary.
 
 ```sh
 bunavel build --aot                       # dist/<app>, machine code

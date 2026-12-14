@@ -1,0 +1,51 @@
+# @bunavel/cqrs
+
+Commands, queries and events for bunavel: `CqrsModule`, `CommandBus`, `QueryBus` and `EventBus`, handlers that are ordinary providers, sagas on async iterables, `AggregateRoot` and typed results. In-process, no dependencies.
+
+## Install
+
+```sh
+bun add bunavel
+```
+
+`bunavel` re-exports it as `bunavel/cqrs`. To install it on its own: `bun add @bunavel/cqrs @bunavel/core`.
+
+## Example
+
+```ts
+import { NotFoundException, inject } from 'bunavel';
+import { Command, CommandHandler, type ICommandHandler } from 'bunavel/cqrs';
+import { CatsRepository, type Cat } from '../cats.repository';
+
+export class AdoptCat extends Command<Cat> {
+  constructor(
+    readonly catId: number,
+    readonly owner: string,
+  ) {
+    super();
+  }
+}
+
+@CommandHandler(AdoptCat)
+export class AdoptCatHandler implements ICommandHandler<AdoptCat> {
+  private readonly repository = inject(CatsRepository);
+
+  async execute({ catId, owner }: AdoptCat) {
+    const cat = this.repository.findOne(catId);
+    if (!cat) throw new NotFoundException(`Cat ${catId} not found`);
+
+    cat.owner = owner;
+    await this.repository.save(cat);
+    return cat;
+  }
+}
+```
+
+## Documentation
+
+- [/docs/recipes/cqrs](/docs/recipes/cqrs)
+- [/docs/recipes/cqrs-aggregates-and-sagas](/docs/recipes/cqrs-aggregates-and-sagas)
+
+## License
+
+MIT
