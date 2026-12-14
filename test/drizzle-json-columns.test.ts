@@ -12,6 +12,21 @@ import { VALUES } from './fixtures/drizzle-json';
  */
 const ours = pgTable('t', { b: jsonb('b'), j: json('j') });
 
+// --experimental-strip-types needs Node 22.6 or later.
+function nodeStripsTypes(): boolean {
+  const node = Bun.which('node');
+
+  if (!node) return false;
+
+  const [major = 0, minor = 0] = Bun.spawnSync([node, '--version'])
+    .stdout.toString()
+    .replace('v', '')
+    .split('.')
+    .map(Number);
+
+  return major > 22 || (major === 22 && minor >= 6);
+}
+
 describe('bunavel/drizzle/pg json columns', () => {
   test('bind a marker that JSON.stringify()s to the value', () => {
     for (const [name, value] of VALUES)
@@ -73,5 +88,36 @@ describe('bunavel/drizzle/pg json columns', () => {
     await visit(root);
     expect(seen.size).toBeGreaterThan(5);
     expect(statics).toEqual([]);
+  });
+
+  // drizzle-kit loads schema files under Node, where there is no 'bun' module.
+  test.skipIf(!nodeStripsTypes())('the columns load under Node', async () => {
+    const file = resolve(import.meta.dir, '../packages/drizzle/src/columns/json-columns.ts');
+    const proc = Bun.spawn(
+      [
+        'node',
+        '--experimental-strip-types',
+        '--input-type=module',
+        '-e',
+        [
+          'const { pgTable } = await import("drizzle-orm/pg-core");',
+          `const m = await import(${JSON.stringify(file)});`,
+          'const t = pgTable("t", { c: m.jsonb("c") });',
+          'let e = ""; try { t.c.mapToDriverValue({}); } catch (x) { e = x.message; }',
+          'console.log(typeof m.jsonb, typeof m.json, e.includes("need the Bun runtime"));',
+        ].join(' '),
+      ],
+      { stdout: 'pipe', stderr: 'pipe' },
+    );
+    const [out, err, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+
+    expect(err).not.toContain('Cannot find');
+    expect(code).toBe(0);
+    // Loading works; a write explains that it needs Bun.
+    expect(out.trim()).toBe('function function true');
   });
 });

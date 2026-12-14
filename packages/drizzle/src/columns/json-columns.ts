@@ -1,4 +1,3 @@
-import { SQL } from 'bun';
 import { customType } from 'drizzle-orm/pg-core';
 
 /*
@@ -28,8 +27,16 @@ let marker: ((value: unknown) => unknown) | undefined;
  * Bun still parses the PG* environment variables when it builds the client.
  */
 function makeMarker(): (value: unknown) => unknown {
+  // Looked up on first write, not imported: drizzle-kit loads schemas under Node, where there is
+  // no `bun` module, and only reads the columns' SQL types.
+  if (typeof globalThis.Bun === 'undefined') {
+    throw new Error(
+      "bunavel/drizzle/pg json columns write through Bun.sql and need the Bun runtime; under Node, keep drizzle-orm's json() and jsonb()",
+    );
+  }
+
   try {
-    return new SQL('postgres://localhost').json;
+    return new globalThis.Bun.SQL('postgres://localhost').json;
   } catch (error) {
     throw new Error('bunavel/drizzle/pg json columns: could not build a Bun.sql Postgres client', {
       cause: error,

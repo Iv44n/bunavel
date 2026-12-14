@@ -178,6 +178,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # test/drizzle-json-columns.test.ts loads a schema file under Node, as drizzle-kit does.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
       - run: bun install --frozen-lockfile
       - run: bun run prisma:generate
       # test/microservices-mqtt*.test.ts. Not a service: the broker needs its no-auth config
