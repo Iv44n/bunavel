@@ -1,0 +1,1706 @@
+---
+title: REST API with JWT authentication
+description: Build a notes API on PostgreSQL with sign-up, JWT access tokens, rotating refresh tokens with reuse detection, rate limiting, OpenAPI docs, health checks and tests.
+---
+
+In this tutorial you build a notes API from an empty folder to a Docker image. Users sign up with an
+email and a password and get two tokens back:
+
+- an **access token**, a JWT that lives for 15 minutes and goes in `Authorization: Bearer <token>` on
+  every request. The API checks its signature and reads the user from it.
+- a **refresh token**, an opaque random string that trades for a new pair at `POST /auth/refresh`.
+  It works once: each refresh replaces it, and presenting a used one again signs the user out
+  everywhere, because only a copy could still be using it.
+
+[Better Auth](https://www.better-auth.com) stores users and password hashes in PostgreSQL and
+signs the JWTs. The refresh tokens are the app's own, in two small tables. `bunavel/auth` turns a
+valid access token into `ctx.user`, a global `AuthGuard` turns everything else away, and
+`bunavel/throttler` limits how fast anyone can guess passwords. Each user's notes are theirs
+alone. The finished app also serves an OpenAPI document with an interactive reference, answers
+liveness and readiness probes, and has tests that boot it against a real database.
+
+The finished app is in `examples/rest-api-jwt` in the bunavel repository; every file on this page
+matches it.
+
+## What you'll build
+
+| Method   | Path             | Auth          | What it does                                 |
+| -------- | ---------------- | ------------- | -------------------------------------------- |
+| `POST`   | `/auth/sign-up`  | none          | Create an account, answer a token pair       |
+| `POST`   | `/auth/sign-in`  | none          | Check the password, answer a token pair      |
+| `POST`   | `/auth/refresh`  | refresh token | Trade the refresh token for a new pair       |
+| `POST`   | `/auth/sign-out` | refresh token | End the sign-in                              |
+| `GET`    | `/auth/me`       | access token  | The signed-in user                           |
+| `GET`    | `/auth/jwks`     | none          | The public keys that verify access tokens    |
+| `GET`    | `/notes`         | access token  | List your notes: newest first, paged, search |
+| `POST`   | `/notes`         | access token  | Create a note                                |
+| `GET`    | `/notes/:id`     | access token  | Read one of your notes                       |
+| `PATCH`  | `/notes/:id`     | access token  | Change its title or body                     |
+| `DELETE` | `/notes/:id`     | access token  | Delete it                                    |
+| `GET`    | `/health/live`   | none          | Liveness probe                               |
+| `GET`    | `/health/ready`  | none          | Readiness probe (checks PostgreSQL)          |
+| `GET`    | `/docs`          | none          | API reference, from `/openapi.json`          |
+
+The `/auth` routes that take credentials or tokens are rate-limited per client IP.
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later.
+- A PostgreSQL server you can create a database on (13 or later, for `gen_random_uuid()`).
+- Basic familiarity with bunavel's [controllers](/docs/overview/controllers),
+  [providers](/docs/overview/providers) and [modules](/docs/overview/modules). The
+  [Overview](/docs/overview/first-steps) chapter covers them.
+
+## How the tokens work
+
+**Access tokens** are signed by Better Auth's `jwt` plugin with an Ed25519 key pair that it creates
+on first use and keeps in a `jwks` table, its private half encrypted with your secret. The plugin
+rotates the key on a schedule you set, and keeps old public keys around long enough for tokens they
+signed to expire. To verify a token, the API looks the public key up in that table by the token's
+`kid` and checks the signature, expiry, issuer and audience. There is no per-user session lookup,
+which is the point of a JWT, and also its limit: a token stays valid until it expires, even after
+sign-out. That is why it lives only 15 minutes.
+
+**Refresh tokens** last longer, so they must be revocable and must not be replayable. The app keeps
+them in its own tables:
+
+- `refresh_sessions` has one row per sign-in, with the time the user signed in and an absolute
+  expiry (30 days). Deleting the row ends that sign-in.
+- `refresh_tokens` holds only a SHA-256 hash of each token, its session, an idle expiry (7 days)
+  and when it was used.
+
+A refresh marks the token used and issues the next one of the same session, in one SQL statement,
+so of two requests racing with the same token exactly one wins. A token that comes back after it
+was used has been copied: the app then deletes every session of that user.
+
+Better Auth also opens a session of its own at every sign-in. The API deletes it right away, so the
+only long-lived credentials are the hashed refresh tokens.
+
+bunavel doesn't need to know any of this. `bunavel/auth` asks one question per request, "who is
+this?", through an `authenticate(ctx)` function you give `AuthModule`. Here that function verifies
+the bearer token. See [Authentication](/docs/security/authentication) for how the user is resolved
+and shared between guards.
+
+<Steps>
+<Step>
+
+### Create the project
+
+Scaffold an app with the CLI and add Better Auth and the `pg` driver it uses for PostgreSQL:
+
+```sh
+bunx bunavel new rest-api-jwt
+cd rest-api-jwt
+bun add better-auth@~1.7.29 pg
+bun add -d @types/pg
+```
+
+Better Auth is pinned to patch releases: the app reads and deletes rows in Better Auth's `session` and
+`user` tables with SQL, and those columns can change in a minor release.
+
+`new` writes `src/main.ts`, an `AppModule` with a hello-world controller and service, a test for
+each, and the package scripts (see the [CLI overview](/docs/cli/overview)). Delete
+`src/app.controller.ts`, `src/app.service.ts` and their two tests: this app has no root route.
+
+You'll end up with this layout:
+
+<Files>
+  <Folder name="src" defaultOpen>
+    <Folder name="config">
+      <File name="app.config.ts" />
+    </Folder>
+    <Folder name="database">
+      <File name="database.module.ts" />
+      <File name="migrations.service.ts" />
+      <File name="pg-pool.ts" />
+    </Folder>
+    <Folder name="identity">
+      <Folder name="dto" />
+      <Folder name="interfaces" />
+      <File name="better-auth.ts" />
+      <File name="better-auth-errors.ts" />
+      <File name="identity.constants.ts" />
+      <File name="identity.controller.ts" />
+      <File name="identity.module.ts" />
+      <File name="refresh-tokens.service.ts" />
+      <File name="tokens.module.ts" />
+      <File name="tokens.service.ts" />
+    </Folder>
+    <Folder name="notes">
+      <Folder name="dto" />
+      <Folder name="interfaces" />
+      <File name="notes.controller.ts" />
+      <File name="notes.module.ts" />
+      <File name="notes.service.ts" />
+    </Folder>
+    <File name="app.module.ts" />
+    <File name="main.ts" />
+    <File name="types.d.ts" />
+  </Folder>
+  <Folder name="test" />
+  <File name=".env.example" />
+  <File name="Dockerfile" />
+</Files>
+
+</Step>
+<Step>
+
+### Validate the configuration
+
+Describe the environment with a zod schema and `defineConfig()` from `bunavel/config`, so the app
+refuses to start when a variable is missing or wrong, and the rest of the code gets typed values:
+
+```ts title="src/config/app.config.ts"
+import { defineConfig } from 'bunavel/config';
+import { z } from 'zod';
+
+const EnvSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+    PORT: z.coerce.number().int().default(3000),
+    DATABASE_URL: z.url().default('postgres://bunavel:bunavel@localhost:5432/bunavel'),
+    // Encrypts the JWT signing keys at rest: a long random value, never a shared placeholder.
+    BETTER_AUTH_SECRET: z.string().min(32),
+    // The API's public URL: the issuer and audience of its access tokens.
+    BETTER_AUTH_URL: z.url().optional(),
+    // Seconds. Access tokens live 15 minutes; a refresh token unused for 7 days expires; a
+    // sign-in lasts 30 days at most, however often it is refreshed.
+    ACCESS_TOKEN_TTL: z.coerce.number().int().positive().default(900),
+    REFRESH_TOKEN_TTL: z.coerce.number().int().positive().default(604_800),
+    SESSION_MAX_AGE: z.coerce.number().int().positive().default(2_592_000),
+    // Requests a client IP may make per minute to each route that checks credentials, and
+    // (looser) to refresh and sign-out, which legitimate clients call more often.
+    AUTH_RATE_LIMIT: z.coerce.number().int().positive().default(10),
+    TOKEN_RATE_LIMIT: z.coerce.number().int().positive().default(60),
+    // How many proxies sit in front of the app, so the rate limits see the client's IP in
+    // X-Forwarded-For. Leave 0 when clients reach the app directly.
+    TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+  })
+  .refine((env) => env.NODE_ENV !== 'production' || env.BETTER_AUTH_URL !== undefined, {
+    message: 'Required in production',
+    path: ['BETTER_AUTH_URL'],
+  })
+  .transform((env) => ({
+    ...env,
+    BETTER_AUTH_URL: env.BETTER_AUTH_URL ?? 'http://localhost:3000',
+  }));
+
+/** The environment, validated at boot. A missing or invalid variable stops the app. */
+export class AppConfig extends defineConfig(EnvSchema) {}
+```
+
+Two variables have no safe default. `BETTER_AUTH_SECRET` encrypts the signing keys, so a guessable
+one would let anyone sign tokens. `BETTER_AUTH_URL` is the tokens' issuer and audience, so in
+production the app refuses to fall back to `localhost`. Bun loads `.env` by itself:
+
+```sh title=".env.example"
+PORT=3000
+DATABASE_URL=postgres://bunavel:bunavel@localhost:5432/bunavel
+# Required, at least 32 characters. Generate one with: openssl rand -base64 32
+BETTER_AUTH_SECRET=
+# The API's public URL: issuer and audience of its access tokens. Required in production.
+BETTER_AUTH_URL=http://localhost:3000
+# Seconds: access token, idle refresh token, and the longest a sign-in lasts.
+ACCESS_TOKEN_TTL=900
+REFRESH_TOKEN_TTL=604800
+SESSION_MAX_AGE=2592000
+# Requests a client IP may make per minute to each credential route, and to refresh/sign-out.
+AUTH_RATE_LIMIT=10
+TOKEN_RATE_LIMIT=60
+# Proxies in front of the app (0: clients connect directly; never more than you really run).
+TRUST_PROXY=0
+```
+
+```sh
+cp .env.example .env
+```
+
+Set `DATABASE_URL` to your server and generate a secret with `openssl rand -base64 32`.
+[Configuration](/docs/application/configuration) covers `defineConfig()` in full.
+
+</Step>
+<Step>
+
+### Connect to PostgreSQL
+
+The app's queries use Bun's own SQL client, which `SqlModule` from `bunavel/sql` registers as the
+injectable `Sql`. Better Auth reaches PostgreSQL through its Kysely adapter, which takes a `pg`
+pool. Give that pool a class of its own, so it can be injected and is closed on shutdown:
+
+```ts title="src/database/pg-pool.ts"
+import { Injectable, inject, type OnApplicationShutdown } from 'bunavel';
+import { Pool } from 'pg';
+import { AppConfig } from '../config/app.config';
+
+/**
+ * A `pg` pool for Better Auth, whose Kysely adapter speaks to Postgres through it. The app's
+ * own queries use Bun's SQL client (SqlModule); both point at the same database.
+ */
+@Injectable()
+export class PgPool extends Pool implements OnApplicationShutdown {
+  constructor() {
+    super({ connectionString: inject(AppConfig).DATABASE_URL, max: 5 });
+  }
+
+  async onApplicationShutdown() {
+    await this.end();
+  }
+}
+```
+
+Group both connections in a global module. `forRootAsync()` lets `SqlModule` read the URL from
+`AppConfig`:
+
+```ts title="src/database/database.module.ts"
+import { Module } from 'bunavel';
+import { SqlModule } from 'bunavel/sql';
+import { AppConfig } from '../config/app.config';
+import { PgPool } from './pg-pool';
+
+/** Both connections to Postgres, available app-wide. */
+@Module({
+  imports: [
+    SqlModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
+    }),
+  ],
+  providers: [PgPool],
+  exports: [PgPool],
+  global: true,
+})
+export class DatabaseModule {}
+```
+
+At boot `SqlModule` runs `select 1`, so a wrong URL fails startup right away. See
+[SQL](/docs/data/sql).
+
+</Step>
+<Step>
+
+### Create the Better Auth instance
+
+Configure Better Auth with email and password sign-up and its `jwt` plugin, which signs the access
+tokens:
+
+```ts title="src/identity/better-auth.ts"
+import { betterAuth } from 'better-auth';
+import { jwt } from 'better-auth/plugins';
+import { bunPassword } from 'bunavel/auth/better-auth';
+import type { Pool } from 'pg';
+import type { AppConfig } from '../config/app.config';
+
+const DAY = 24 * 60 * 60;
+
+/**
+ * Better Auth owns users and password hashes, and its jwt plugin signs the access tokens with
+ * a key pair it keeps (encrypted with the secret) in the database. Refresh tokens are the app's.
+ */
+export function createBetterAuth(config: AppConfig, pool: Pool) {
+  return betterAuth({
+    database: pool,
+    baseURL: config.BETTER_AUTH_URL,
+    secret: config.BETTER_AUTH_SECRET,
+    logger: { disabled: config.NODE_ENV === 'test' },
+    emailAndPassword: { enabled: true, password: bunPassword() },
+    plugins: [
+      jwt({
+        jwt: { expirationTime: `${config.ACCESS_TOKEN_TTL}s` },
+        // A new signing key every 30 days; the old one keeps verifying for another 30.
+        jwks: { rotationInterval: 30 * DAY, gracePeriod: 30 * DAY },
+      }),
+    ],
+  });
+}
+
+export type BetterAuth = ReturnType<typeof createBetterAuth>;
+```
+
+`bunPassword()` from `bunavel/auth/better-auth` hashes passwords with `Bun.password` (argon2id)
+instead of Better Auth's default; see
+[Encryption and hashing](/docs/security/encryption-and-hashing#with-better-auth). With `baseURL`
+set, the tokens' issuer and audience are that URL, and verification checks both.
+
+Provide the instance under a typed token, so services get Better Auth's full API, plugin endpoints
+included:
+
+```ts title="src/identity/identity.constants.ts"
+import { InjectionToken } from 'bunavel';
+import type { BetterAuth } from './better-auth';
+
+/** The Better Auth instance, typed with its plugins' endpoints. */
+export const BETTER_AUTH = new InjectionToken<BetterAuth>('BETTER_AUTH');
+```
+
+<Callout type="warn" title="Email verification">
+  This app doesn't verify email addresses, and sign-up answers 422 for an email that already has an
+  account, which tells anyone whether an address is registered. Before you rely on emails, turn on
+  Better Auth's [email
+  verification](https://www.better-auth.com/docs/concepts/email#email-verification) and send the
+  emails with [Mail](/docs/application/mail); then sign-up can answer the same way for new and
+  existing addresses.
+</Callout>
+
+</Step>
+<Step>
+
+### Keep the refresh tokens
+
+The tables come first. `MigrationsService` runs Better Auth's own migrations, then creates the
+app's tables in one transaction: the two for refresh tokens, and the notes table you'll use later.
+It's safe to run again:
+
+```ts title="src/database/migrations.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { getMigrations } from 'better-auth/db/migration';
+import { BETTER_AUTH } from '../identity/identity.constants';
+
+/** Creates or updates the schema: Better Auth's tables first, then the app's. Safe to rerun. */
+@Injectable()
+export class MigrationsService {
+  private readonly sql = inject(Sql);
+  private readonly auth = inject(BETTER_AUTH);
+
+  async run(): Promise<void> {
+    // user, session, account, verification and the jwt plugin's jwks table.
+    const { runMigrations } = await getMigrations(this.auth.options);
+
+    await runMigrations();
+    await this.sql.begin(async (tx) => {
+      // One row per sign-in. Deleting it revokes every refresh token it handed out.
+      await tx`
+        create table if not exists refresh_sessions (
+          id uuid primary key default gen_random_uuid(),
+          user_id text not null references "user" (id) on delete cascade,
+          authenticated_at timestamptz not null default now(),
+          expires_at timestamptz not null
+        )`;
+      await tx`
+        create index if not exists refresh_sessions_user on refresh_sessions (user_id)`;
+      await tx`
+        create table if not exists refresh_tokens (
+          token_hash text primary key,
+          session_id uuid not null references refresh_sessions (id) on delete cascade,
+          expires_at timestamptz not null,
+          used_at timestamptz
+        )`;
+      await tx`
+        create index if not exists refresh_tokens_session on refresh_tokens (session_id)`;
+      await tx`
+        create table if not exists notes (
+          id uuid primary key default gen_random_uuid(),
+          user_id text not null references "user" (id) on delete cascade,
+          title text not null,
+          body text not null default '',
+          created_at timestamptz not null default now(),
+          updated_at timestamptz not null default now()
+        )`;
+      await tx`
+        create index if not exists notes_user_created on notes (user_id, created_at desc)`;
+    });
+  }
+}
+```
+
+`RefreshTokensService` owns those two tables. Tokens are 32 random bytes, and only their SHA-256
+hash (`Bun.CryptoHasher`) is stored:
+
+```ts title="src/identity/interfaces/refresh-grant.interface.ts"
+/** What a valid refresh token stands for. */
+export interface RefreshGrant {
+  /** The refresh session (one per sign-in); the access token carries it as `sid`. */
+  sessionId: string;
+  userId: string;
+  /** When the user last proved who they are: the sign-in, not the latest refresh. */
+  authTime: Date;
+}
+```
+
+```ts title="src/identity/refresh-tokens.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Cron } from 'bunavel/schedule';
+import { Sql } from 'bunavel/sql';
+import { AppConfig } from '../config/app.config';
+import type { RefreshGrant } from './interfaces/refresh-grant.interface';
+
+/** Only a SHA-256 hash is stored: a database leak doesn't hand out working refresh tokens. */
+const hash = (token: string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
+
+const newToken = () =>
+  Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+
+/**
+ * Refresh tokens, grouped in sessions: one per sign-in. Each refresh consumes the token and
+ * hands out the next one of the same session. Presenting a consumed token again means it was
+ * copied, so every session of that user is revoked.
+ */
+@Injectable()
+export class RefreshTokensService {
+  private readonly sql = inject(Sql);
+  private readonly config = inject(AppConfig);
+
+  /** A new session for a user who just proved who they are, and its first token. */
+  async start(userId: string): Promise<{ token: string; grant: RefreshGrant }> {
+    const [session] = await this.sql<RefreshGrant[]>`
+      insert into refresh_sessions (user_id, expires_at)
+      values (${userId}, now() + make_interval(secs => ${this.config.SESSION_MAX_AGE}))
+      returning id as "sessionId", user_id as "userId", authenticated_at as "authTime"`;
+
+    return { token: await this.issue(session!.sessionId), grant: session! };
+  }
+
+  /** Consumes a refresh token and returns the next one, or null when it can't be used. */
+  async rotate(token: string): Promise<{ token: string; grant: RefreshGrant } | null> {
+    const next = newToken();
+    // One statement marks the token used and inserts the next one. Of two requests racing with
+    // the same token, the second waits for the first to commit, then finds it used.
+    const [grant] = await this.sql<RefreshGrant[]>`
+      with used as (
+        update refresh_tokens t set used_at = now()
+        from refresh_sessions s
+        where t.token_hash = ${hash(token)} and t.used_at is null and t.expires_at > now()
+          and s.id = t.session_id and s.expires_at > now()
+        returning s.id, s.user_id, s.authenticated_at, s.expires_at
+      ), issued as (
+        insert into refresh_tokens (token_hash, session_id, expires_at)
+        select ${hash(next)}, id,
+          least(now() + make_interval(secs => ${this.config.REFRESH_TOKEN_TTL}), expires_at)
+        from used
+        returning session_id
+      )
+      select used.id as "sessionId", used.user_id as "userId", used.authenticated_at as "authTime"
+      from used join issued on issued.session_id = used.id`;
+
+    if (grant) return { token: next, grant };
+
+    await this.revokeAllIfReused(token);
+
+    return null;
+  }
+
+  /** Whether a session (an access token's `sid`) is still signed in. */
+  async isActive(sessionId: string): Promise<boolean> {
+    const [row] = await this.sql`
+      select 1 from refresh_sessions where id = ${sessionId} and expires_at > now()`;
+
+    return row !== undefined;
+  }
+
+  /**
+   * Hourly: drop ended sessions (their tokens go with them) and expired tokens. Used tokens stay
+   * until they expire, so a replay is still recognised as one until then.
+   */
+  @Cron('0 * * * *', { name: 'refresh-tokens-cleanup' })
+  async removeExpired(): Promise<void> {
+    await this.sql`delete from refresh_sessions where expires_at <= now()`;
+    await this.sql`delete from refresh_tokens where expires_at <= now()`;
+  }
+
+  /** Ends the session a refresh token belongs to (sign-out). */
+  async revoke(token: string): Promise<void> {
+    await this.sql`
+      delete from refresh_sessions
+      where id = (select session_id from refresh_tokens where token_hash = ${hash(token)})`;
+  }
+
+  /** Ends every session of a user but one: after a change to how they sign in. */
+  async revokeOthers(userId: string, keepSessionId: string): Promise<void> {
+    await this.sql`
+      delete from refresh_sessions where user_id = ${userId} and id <> ${keepSessionId}`;
+  }
+
+  private async issue(sessionId: string): Promise<string> {
+    const token = newToken();
+
+    // A token expires when unused for REFRESH_TOKEN_TTL, and never outlives its session.
+    await this.sql`
+      insert into refresh_tokens (token_hash, session_id, expires_at)
+      select ${hash(token)}, id,
+        least(now() + make_interval(secs => ${this.config.REFRESH_TOKEN_TTL}), expires_at)
+      from refresh_sessions where id = ${sessionId}`;
+
+    return token;
+  }
+
+  private async revokeAllIfReused(token: string): Promise<void> {
+    await this.sql`
+      delete from refresh_sessions where user_id = (
+        select s.user_id from refresh_tokens t join refresh_sessions s on s.id = t.session_id
+        where t.token_hash = ${hash(token)} and t.used_at is not null)`;
+  }
+}
+```
+
+- **`rotate()` is one statement.** A `with` clause marks the token used (`update ... returning`)
+  and inserts the next one from the rows it returned, so either both happen or neither does. The
+  `used_at is null` condition is checked again when a concurrent update commits first, so a token
+  can't be spent twice.
+- **No row back** means the token is unknown, expired, revoked or used. If it was used,
+  `revokeAllIfReused()` deletes all of that user's sessions: the legitimate client and the thief are
+  both signed out, and only the one who knows the password gets back in. Two tabs refreshing at
+  the same moment trip this too, so clients should refresh one request at a time.
+- **Two expiries.** A token expires 7 days after it was issued, so an unused sign-in lapses, and
+  never after its session's absolute expiry, so a sign-in can't be stretched forever by refreshing.
+- **Cleanup.** `removeExpired()` runs every hour with `@Cron()` from `bunavel/schedule` (see
+  [Task scheduling](/docs/application/task-scheduling)) and deletes ended sessions and expired
+  tokens. Used tokens stay until they expire, so a replay is still recognised as one. With several
+  instances each runs it, which is harmless: the deletes are idempotent.
+
+</Step>
+<Step>
+
+### Issue and verify tokens
+
+`TokensService` ties it together. Sign-up and sign-in go through Better Auth, which checks the
+input and the password; its session is deleted at once, and a refresh session starts instead.
+`pair()` asks the `jwt` plugin to sign an access token:
+
+```ts title="src/identity/tokens.service.ts"
+import { Injectable, UnauthorizedException, inject, type RequestContext } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { AppConfig } from '../config/app.config';
+import type { SignInDto, SignUpDto } from './dto/credentials.dto';
+import { AccessTokenClaims, type CurrentUser, type TokenPair } from './dto/tokens.dto';
+import { BETTER_AUTH } from './identity.constants';
+import type { RefreshGrant } from './interfaces/refresh-grant.interface';
+import { RefreshTokensService } from './refresh-tokens.service';
+
+const BEARER = /^bearer +(\S+)$/i;
+
+interface User {
+  id: string;
+  email: string;
+  name: string;
+}
+
+/**
+ * Sign-up, sign-in and tokens. Better Auth checks credentials and signs access tokens (short
+ * JWTs, verified on every request); RefreshTokensService keeps the refresh tokens.
+ */
+@Injectable()
+export class TokensService {
+  private readonly auth = inject(BETTER_AUTH);
+  private readonly refreshTokens = inject(RefreshTokensService);
+  private readonly sql = inject(Sql);
+  private readonly config = inject(AppConfig);
+
+  async signUp(input: SignUpDto): Promise<TokenPair> {
+    const { user, token } = await this.auth.api.signUpEmail({ body: input });
+
+    await this.dropBetterAuthSession(token);
+
+    return this.startSession(user);
+  }
+
+  async signIn(input: SignInDto): Promise<TokenPair> {
+    const { user, token } = await this.auth.api.signInEmail({ body: input });
+
+    await this.dropBetterAuthSession(token);
+
+    return this.startSession(user);
+  }
+
+  async refresh(refreshToken: string): Promise<TokenPair> {
+    const next = await this.refreshTokens.rotate(refreshToken);
+
+    if (!next) throw new UnauthorizedException('Invalid or expired refresh token');
+
+    const [user] = await this.sql<User[]>`
+      select id, email, name from "user" where id = ${next.grant.userId}`;
+
+    if (!user) throw new UnauthorizedException('Invalid or expired refresh token');
+
+    return this.pair(user, next.grant, next.token);
+  }
+
+  /** Ends the sign-in behind a refresh token. Access tokens already issued run out on their own. */
+  revoke(refreshToken: string): Promise<void> {
+    return this.refreshTokens.revoke(refreshToken);
+  }
+
+  /** The user behind a valid access token, or null. Runs once per request, for AuthGuard. */
+  async authenticate(ctx: RequestContext): Promise<CurrentUser | null> {
+    const token = BEARER.exec(ctx.headers.get('authorization') ?? '')?.[1];
+
+    if (!token) return null;
+
+    // Checks the signature against the jwks table, then expiry, issuer and audience.
+    const { payload } = await this.auth.api.verifyJWT({ body: { token } });
+    const claims = AccessTokenClaims.safeParse(payload);
+
+    if (!claims.success) return null;
+
+    const { sub, email, name, sid, auth_time } = claims.data;
+
+    return { id: sub, email, name, sessionId: sid, authTime: auth_time };
+  }
+
+  /** The public keys that verify access tokens, for other services. */
+  jwks() {
+    return this.auth.api.getJwks();
+  }
+
+  async startSession(user: User): Promise<TokenPair> {
+    const { token, grant } = await this.refreshTokens.start(user.id);
+
+    return this.pair(user, grant, token);
+  }
+
+  /**
+   * Better Auth opens a session of its own on every sign-in. The API doesn't use it (its
+   * refresh tokens are its own), so it is deleted right away rather than left valid.
+   */
+  async dropBetterAuthSession(token: string | null): Promise<void> {
+    if (token) await this.sql`delete from "session" where token = ${token}`;
+  }
+
+  private async pair(user: User, grant: RefreshGrant, refreshToken: string): Promise<TokenPair> {
+    const { token } = await this.auth.api.signJWT({
+      body: {
+        payload: {
+          iat: Math.floor(Date.now() / 1000),
+          sub: user.id,
+          email: user.email,
+          name: user.name,
+          sid: grant.sessionId,
+          auth_time: Math.floor(grant.authTime.getTime() / 1000),
+        },
+      },
+    });
+
+    return {
+      tokenType: 'Bearer',
+      accessToken: token,
+      expiresIn: this.config.ACCESS_TOKEN_TTL,
+      refreshToken,
+    };
+  }
+}
+```
+
+- **The claims** are the user (`sub`, `email`, `name`), the refresh session (`sid`) and the time
+  of the sign-in (`auth_time`), which a refresh keeps. The [next tutorial](/docs/tutorials/google-login)
+  uses those two for sensitive changes.
+- **`authenticate()`** accepts the `Bearer` scheme in any case, has the plugin verify the token,
+  and checks the claims with a zod schema. Anything else, a refresh token included, is an
+  anonymous request.
+- **Errors.** Better Auth throws an `APIError` for a taken email or a wrong password. Map those
+  to HTTP responses once, with an [error mapper](/docs/http/error-mapping), instead of a
+  `try`/`catch` in every handler:
+
+```ts title="src/identity/better-auth-errors.ts"
+import { ErrorMappers, HttpException, Injectable, inject } from 'bunavel';
+import { isAPIError } from 'better-auth/api';
+
+/**
+ * Better Auth reports client errors (a taken email, a wrong password) as APIError. Answer
+ * those with their own status and message instead of a 500.
+ */
+@Injectable()
+export class BetterAuthErrors {
+  constructor() {
+    inject(ErrorMappers).add((error) => {
+      if (!isAPIError(error) || error.statusCode >= 500) return undefined;
+
+      return new HttpException(
+        error.statusCode,
+        { message: error.body?.message ?? error.message, code: error.body?.code },
+        { cause: error },
+      );
+    });
+  }
+}
+```
+
+Register everything in a module:
+
+```ts title="src/identity/tokens.module.ts"
+import { Module } from 'bunavel';
+import { AppConfig } from '../config/app.config';
+import { PgPool } from '../database/pg-pool';
+import { createBetterAuth } from './better-auth';
+import { BetterAuthErrors } from './better-auth-errors';
+import { BETTER_AUTH } from './identity.constants';
+import { RefreshTokensService } from './refresh-tokens.service';
+import { TokensService } from './tokens.service';
+
+@Module({
+  providers: [
+    {
+      provide: BETTER_AUTH,
+      inject: [AppConfig, PgPool],
+      useFactory: (config: AppConfig, pool: PgPool) => createBetterAuth(config, pool),
+    },
+    RefreshTokensService,
+    TokensService,
+    BetterAuthErrors,
+  ],
+  exports: [BETTER_AUTH, TokensService, RefreshTokensService],
+})
+export class TokensModule {}
+```
+
+</Step>
+<Step>
+
+### Add the auth endpoints
+
+The request and response bodies are zod schemas. Routes validate against them, and each
+`.meta({ id })` becomes a named schema in the OpenAPI document:
+
+```ts title="src/identity/dto/credentials.dto.ts"
+import { z } from 'zod';
+
+export const SignUpDto = z
+  .object({
+    email: z.email(),
+    password: z.string().min(8).max(128),
+    name: z.string().trim().min(1).max(100),
+  })
+  .meta({ id: 'SignUp' });
+
+export type SignUpDto = z.output<typeof SignUpDto>;
+
+export const SignInDto = z
+  .object({ email: z.email(), password: z.string().min(1).max(128) })
+  .meta({ id: 'SignIn' });
+
+export type SignInDto = z.output<typeof SignInDto>;
+
+export const RefreshDto = z.object({ refreshToken: z.string().min(1) }).meta({ id: 'Refresh' });
+```
+
+```ts title="src/identity/dto/tokens.dto.ts"
+import { z } from 'zod';
+
+/** What sign-up, sign-in and refresh answer with. */
+export const TokenPair = z
+  .object({
+    tokenType: z.literal('Bearer'),
+    accessToken: z.string().describe('A JWT: send it as `Authorization: Bearer <token>`'),
+    expiresIn: z.number().int().describe('Seconds until the access token expires'),
+    refreshToken: z.string().describe('Trade it, once, for a new pair at /auth/refresh'),
+  })
+  .meta({ id: 'TokenPair' });
+
+export type TokenPair = z.output<typeof TokenPair>;
+
+/** The claims the API reads from a verified access token. */
+export const AccessTokenClaims = z.object({
+  sub: z.string(),
+  email: z.string(),
+  name: z.string(),
+  sid: z.string(),
+  auth_time: z.number(),
+});
+
+/** ctx.user: who is calling, and which sign-in their token comes from. */
+export interface CurrentUser {
+  id: string;
+  email: string;
+  name: string;
+  sessionId: string;
+  /** When they last signed in (not refreshed), in seconds since the epoch. */
+  authTime: number;
+}
+
+export const Me = z
+  .object({ id: z.string(), email: z.string(), name: z.string() })
+  .meta({ id: 'Me' });
+```
+
+The controller is thin. The global guard you add in a moment protects every route, so the routes
+that must work without an access token say so with `@Public()`. `ThrottlerGuard` counts each
+client IP on each route against two named limits: `credentials` (`AUTH_RATE_LIMIT`, 10 a minute)
+for the routes that check a password, so passwords can't be guessed at speed, and the looser
+`tokens` (`TOKEN_RATE_LIMIT`, 60 a minute) for refresh and sign-out, which apps call routinely.
+`@SkipThrottle()` picks which limit applies, and the profile and the key set skip both:
+
+```ts title="src/identity/identity.controller.ts"
+import { Controller, Get, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import { Public } from 'bunavel/auth';
+import {
+  ApiCreatedResponse,
+  ApiNoContentResponse,
+  ApiOkResponse,
+  ApiTags,
+  ApiTooManyRequestsResponse,
+  ApiUnauthorizedResponse,
+} from 'bunavel/openapi';
+import { SkipThrottle, ThrottlerGuard } from 'bunavel/throttler';
+import { RefreshDto, SignInDto, SignUpDto } from './dto/credentials.dto';
+import { Me, TokenPair } from './dto/tokens.dto';
+import { TokensService } from './tokens.service';
+
+/**
+ * Rate-limited per client IP and route: routes that check credentials by the `credentials` limit
+ * (against password guessing), refresh and sign-out by the looser `tokens` limit.
+ */
+@Controller('/auth')
+@UseGuards(ThrottlerGuard)
+@ApiTags('Auth')
+@ApiTooManyRequestsResponse({ description: 'Too many attempts: wait for Retry-After seconds' })
+export class IdentityController {
+  private readonly tokens = inject(TokensService);
+
+  @Post('/sign-up', { body: SignUpDto })
+  @Public()
+  @SkipThrottle({ tokens: true })
+  @ApiCreatedResponse({ type: TokenPair })
+  async signUp(ctx: Ctx<'/sign-up', { body: typeof SignUpDto }>) {
+    const tokens = await this.tokens.signUp(ctx.body);
+
+    ctx.status(201);
+
+    return tokens;
+  }
+
+  @Post('/sign-in', { body: SignInDto })
+  @Public()
+  @SkipThrottle({ tokens: true })
+  @ApiOkResponse({ type: TokenPair })
+  @ApiUnauthorizedResponse({ description: 'Wrong email or password' })
+  signIn(ctx: Ctx<'/sign-in', { body: typeof SignInDto }>) {
+    return this.tokens.signIn(ctx.body);
+  }
+
+  @Post('/refresh', { body: RefreshDto })
+  @Public()
+  @SkipThrottle({ credentials: true })
+  @ApiOkResponse({ type: TokenPair })
+  @ApiUnauthorizedResponse({ description: 'Unknown, expired or already used refresh token' })
+  refresh(ctx: Ctx<'/refresh', { body: typeof RefreshDto }>) {
+    return this.tokens.refresh(ctx.body.refreshToken);
+  }
+
+  @Post('/sign-out', { body: RefreshDto })
+  @Public()
+  @SkipThrottle({ credentials: true })
+  @ApiNoContentResponse({ description: 'The refresh token no longer works' })
+  async signOut(ctx: Ctx<'/sign-out', { body: typeof RefreshDto }>) {
+    await this.tokens.revoke(ctx.body.refreshToken);
+  }
+
+  @Get('/me')
+  @SkipThrottle()
+  @ApiOkResponse({ type: Me })
+  me(ctx: Ctx<'/me'>) {
+    const { id, email, name } = ctx.user!;
+
+    return { id, email, name };
+  }
+
+  @Get('/jwks')
+  @Public()
+  @SkipThrottle()
+  @ApiOkResponse({ description: 'The public keys that verify access tokens' })
+  jwks() {
+    return this.tokens.jwks();
+  }
+}
+```
+
+Wire `AuthModule` from `bunavel/auth` to `TokensService`, and register the two limits with
+`ThrottlerModule`:
+
+```ts title="src/identity/identity.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule } from 'bunavel/auth';
+import { ThrottlerModule, minutes } from 'bunavel/throttler';
+import { AppConfig } from '../config/app.config';
+import { IdentityController } from './identity.controller';
+import { TokensModule } from './tokens.module';
+import { TokensService } from './tokens.service';
+
+@Module({
+  imports: [
+    TokensModule,
+    // ctx.user comes from the access token; AuthGuard, @Public() and @Roles() read it.
+    AuthModule.forRootAsync({
+      imports: [TokensModule],
+      inject: [TokensService],
+      useFactory: (tokens: TokensService) => ({ authenticate: (ctx) => tokens.authenticate(ctx) }),
+    }),
+    // The limits ThrottlerGuard applies where it is used: the auth controllers.
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        throttlers: [
+          { name: 'credentials', ttl: minutes(1), limit: config.AUTH_RATE_LIMIT },
+          { name: 'tokens', ttl: minutes(1), limit: config.TOKEN_RATE_LIMIT },
+        ],
+        trustProxy: config.TRUST_PROXY || false,
+      }),
+    }),
+  ],
+  controllers: [IdentityController],
+  exports: [TokensModule],
+})
+export class IdentityModule {}
+```
+
+<Callout title="Behind a proxy or load balancer">
+  The limits count by client IP, read from the socket. Behind a proxy every client shares the
+  proxy's address, so set `TRUST_PROXY` to the number of proxies in front of the app; the limits
+  then read the client's address from `X-Forwarded-For`. Only do that when clients can't reach the
+  app directly: otherwise anyone can send their own `X-Forwarded-For` and pick a fresh bucket for
+  every request. With several instances, keep the counts in Redis. See [Rate
+  limiting](/docs/security/rate-limiting#behind-a-proxy).
+</Callout>
+
+Limits per IP don't stop an attacker who spreads guesses for one account over many addresses. For
+that, add a limit per account: extend `ThrottlerGuard` and count sign-in attempts by email
+([Counting by something else](/docs/security/rate-limiting#counting-by-something-else)), or lock an
+account for a while after repeated failures.
+
+Tell bunavel what `ctx.user` is, once, by augmenting `Register`:
+
+```ts title="src/types.d.ts"
+import type { CurrentUser } from './identity/dto/tokens.dto';
+
+// Types ctx.user app-wide: what TokensService.authenticate() returns.
+declare module 'bunavel' {
+  interface Register {
+    user: CurrentUser;
+  }
+}
+```
+
+</Step>
+<Step>
+
+### Checkpoint: try the auth endpoints
+
+Before the notes, wire up what you have. A first `AppModule` loads the config, the database and
+the identity module, and turns the guard on for every route:
+
+```ts title="src/app.module.ts"
+import { Module, type Application } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { AppConfig } from './config/app.config';
+import { DatabaseModule } from './database/database.module';
+import { MigrationsService } from './database/migrations.service';
+import { IdentityModule } from './identity/identity.module';
+
+@Module({
+  imports: [ConfigModule.forRoot({ load: [AppConfig] }), DatabaseModule, IdentityModule],
+  providers: [MigrationsService],
+})
+export class AppModule {}
+
+export function configureApp(app: Application): Application {
+  app.useGlobalGuards(AuthGuard);
+
+  return app;
+}
+```
+
+`main.ts` either migrates or serves, so one bundle does both in production:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule, configureApp } from './app.module';
+import { AppConfig } from './config/app.config';
+import { MigrationsService } from './database/migrations.service';
+
+const app = configureApp(await Bunavel.create(AppModule));
+
+if (process.argv[2] === 'migrate') {
+  // `bun src/main.ts migrate` (or `bun dist/main.js migrate`): update the schema and exit.
+  await app.get(MigrationsService).run();
+  await app.close();
+  console.log('Database is up to date');
+} else {
+  app.enableShutdownHooks();
+
+  const server = await app.listen(app.get(AppConfig).PORT);
+
+  console.log(`Notes API is running on ${server.url}`);
+}
+```
+
+Add a script for the migration to `package.json`:
+
+```json title="package.json"
+{
+  "scripts": {
+    "db:migrate": "bun src/main.ts migrate"
+  }
+}
+```
+
+Migrate, start the app, and sign up:
+
+```sh
+bun run db:migrate
+bun run start:dev
+curl -X POST localhost:3000/auth/sign-up -H 'content-type: application/json' \
+  -d '{"email":"ada@example.com","password":"correct horse battery","name":"Ada"}'
+```
+
+```text
+Database is up to date
+Notes API is running on http://localhost:3000/
+{"tokenType":"Bearer","accessToken":"eyJhbGciOiJFZERTQSIsImtpZCI6InZySTRBbWVscDVOeDN1RHBVTFV5OGE1NjhMN2xZRXY0In0.eyJpYXQiOjE3OTcyNjAzMjksInN1YiI6IkJHZHAzR0d6a3p2aHZSb1NQYndzVjBXZHNKSGlYWnN1IiwiZW1haWwiOiJhZGFAZXhhbXBsZS5jb20iLCJuYW1lIjoiQWRhIiwic2lkIjoiZWNlOGQ2ZGItY2RmYy00Y2RkLWExNTYtNWM4ZTA1MDkzZjE0IiwiYXV0aF90aW1lIjoxNzk3MjYwMzI5LCJleHAiOjE3OTcyNjEyMjksImlzcyI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzAwMCIsImF1ZCI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzAwMCJ9.3TqWctE3Xra0jtCPRpEMl7o4_a6wH_eqGCab2XaKN90STgRJK5uxVtkiFKeSVI10GEcOQufGuJ75jbSvwR8RCw","expiresIn":900,"refreshToken":"FRnU2shj1acLz8Em4A4jOI3hztwl-d7R4KCMRacuy0k"}
+```
+
+Decoded, the access token's header and claims are:
+
+```json
+{"alg":"EdDSA","kid":"vrI4Amelp5Nx3uDpULUy8a568L7lYEv4"}
+{"iat":1797260329,"sub":"BGdp3GGzkzvhvRoSPbwsV0WdsJHiXZsu","email":"ada@example.com","name":"Ada","sid":"ece8d6db-cdfc-4cdd-a156-5c8e05093f14","auth_time":1797260329,"exp":1797261229,"iss":"http://localhost:3000","aud":"http://localhost:3000"}
+```
+
+Without a token the profile is a 401; with one, it is you:
+
+```sh
+curl -i localhost:3000/auth/me
+TOKEN=eyJhbGciOiJFZERTQSIs...   # your accessToken
+curl localhost:3000/auth/me -H "authorization: Bearer $TOKEN"
+```
+
+```text
+HTTP/1.1 401 Unauthorized
+{"statusCode":401,"message":"Unauthorized"}
+
+{"id":"BGdp3GGzkzvhvRoSPbwsV0WdsJHiXZsu","email":"ada@example.com","name":"Ada"}
+```
+
+A taken email and a wrong password come back as proper responses through the error mapper:
+
+```text
+{"statusCode":422,"message":"User already exists. Use another email.","code":"USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL"}
+{"statusCode":401,"message":"Invalid email or password","code":"INVALID_EMAIL_OR_PASSWORD"}
+```
+
+</Step>
+<Step>
+
+### Store the notes
+
+A note belongs to a user, and every query filters by that user: someone else's note is simply not
+found. The table was created by the migration above. The service is plain SQL with Bun's client.
+Interpolated values are sent as parameters, so `${pattern}` and `${id}` are safe; fragments such
+as `this.columns` and `search` compose into a query, and `this.sql(object)` expands into the
+columns of an insert or an update:
+
+```ts title="src/notes/interfaces/note.interface.ts"
+/** A row of the notes table, as the service returns it. */
+export interface Note {
+  id: string;
+  title: string;
+  body: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface NotesPage {
+  items: Note[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+```
+
+```ts title="src/notes/notes.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { CreateNoteDto, ListNotesQuery, UpdateNoteDto } from './dto/note.dto';
+import type { Note, NotesPage } from './interfaces/note.interface';
+
+/** Notes in Postgres. Every query is scoped to its owner: another user's note doesn't exist. */
+@Injectable()
+export class NotesService {
+  private readonly sql = inject(Sql);
+  private readonly columns = this.sql`
+    id, title, body, created_at as "createdAt", updated_at as "updatedAt"`;
+
+  async list(userId: string, { q, limit, offset }: ListNotesQuery): Promise<NotesPage> {
+    // `%` and `_` are wildcards in ilike: escape them so they match themselves.
+    const pattern = q && `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+    const search = pattern
+      ? this.sql`and (title ilike ${pattern} or body ilike ${pattern})`
+      : this.sql``;
+    const [items, [count]] = await Promise.all([
+      this.sql<Note[]>`
+        select ${this.columns} from notes where user_id = ${userId} ${search}
+        order by created_at desc, id limit ${limit} offset ${offset}`,
+      this.sql<{ total: number }[]>`
+        select count(*)::int as total from notes where user_id = ${userId} ${search}`,
+    ]);
+
+    return { items, total: count?.total ?? 0, limit, offset };
+  }
+
+  async create(userId: string, dto: CreateNoteDto): Promise<Note> {
+    const [note] = await this.sql<Note[]>`
+      insert into notes ${this.sql({ user_id: userId, ...dto })} returning ${this.columns}`;
+
+    return note!;
+  }
+
+  async findOne(userId: string, id: string): Promise<Note | undefined> {
+    const [note] = await this.sql<Note[]>`
+      select ${this.columns} from notes where id = ${id} and user_id = ${userId}`;
+
+    return note;
+  }
+
+  async update(userId: string, id: string, dto: UpdateNoteDto): Promise<Note | undefined> {
+    const changes = Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined));
+    const [note] = await this.sql<Note[]>`
+      update notes set ${this.sql(changes)}, updated_at = now()
+      where id = ${id} and user_id = ${userId} returning ${this.columns}`;
+
+    return note;
+  }
+
+  async remove(userId: string, id: string): Promise<boolean> {
+    const deleted = await this.sql`delete from notes where id = ${id} and user_id = ${userId}`;
+
+    return deleted.count > 0;
+  }
+}
+```
+
+`%` and `_` are wildcards in `ilike`, so the search escapes them: `?q=100%` finds "100%", not
+everything that starts with "100". Postgres's `count(*)` is a `bigint`, which Bun returns as a
+string, hence the `::int` cast.
+
+</Step>
+<Step>
+
+### Add the notes endpoints
+
+The DTOs validate the body, the `:id` parameter and the query string. Query values arrive as
+strings, so `z.coerce` turns `limit` and `offset` into numbers, with defaults and bounds. An empty
+`?q=` means no search rather than an error:
+
+```ts title="src/notes/dto/note.dto.ts"
+import { z } from 'zod';
+
+export const CreateNoteDto = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+    body: z.string().max(10_000).default(''),
+  })
+  .meta({ id: 'CreateNote' });
+
+export type CreateNoteDto = z.output<typeof CreateNoteDto>;
+
+export const UpdateNoteDto = z
+  .object({
+    title: z.string().trim().min(1).max(200).optional(),
+    body: z.string().max(10_000).optional(),
+  })
+  .refine((dto) => dto.title !== undefined || dto.body !== undefined, 'Nothing to update')
+  .meta({ id: 'UpdateNote' });
+
+export type UpdateNoteDto = z.output<typeof UpdateNoteDto>;
+
+export const NoteParams = z.object({ id: z.uuid() });
+
+export const ListNotesQuery = z.object({
+  q: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .transform((q) => q || undefined) // `?q=` searches nothing rather than failing
+    .describe('Search in titles and bodies'),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+export type ListNotesQuery = z.output<typeof ListNotesQuery>;
+
+export const Note = z
+  .object({
+    id: z.uuid(),
+    title: z.string(),
+    body: z.string(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ id: 'Note' });
+
+export const NotesPage = z
+  .object({ items: z.array(Note), total: z.number().int(), limit: z.number(), offset: z.number() })
+  .meta({ id: 'NotesPage' });
+```
+
+```ts title="src/notes/notes.controller.ts"
+import { Controller, Delete, Get, NotFoundException, Patch, Post, inject, type Ctx } from 'bunavel';
+import {
+  ApiCreatedResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiTags,
+} from 'bunavel/openapi';
+import {
+  CreateNoteDto,
+  ListNotesQuery,
+  Note,
+  NoteParams,
+  NotesPage,
+  UpdateNoteDto,
+} from './dto/note.dto';
+import { NotesService } from './notes.service';
+
+/** Every route needs an access token (the global AuthGuard); a user sees only their notes. */
+@Controller('/notes')
+@ApiTags('Notes')
+export class NotesController {
+  private readonly notes = inject(NotesService);
+
+  @Get('/', { query: ListNotesQuery })
+  @ApiOkResponse({ type: NotesPage })
+  list(ctx: Ctx<'/', { query: typeof ListNotesQuery }>) {
+    return this.notes.list(ctx.user!.id, ctx.query);
+  }
+
+  @Post('/', { body: CreateNoteDto })
+  @ApiCreatedResponse({ type: Note })
+  async create(ctx: Ctx<'/', { body: typeof CreateNoteDto }>) {
+    const note = await this.notes.create(ctx.user!.id, ctx.body);
+
+    ctx.status(201).header('location', `/notes/${note.id}`);
+
+    return note;
+  }
+
+  @Get('/:id', { params: NoteParams })
+  @ApiOkResponse({ type: Note })
+  @ApiNotFoundResponse()
+  async findOne(ctx: Ctx<'/:id', { params: typeof NoteParams }>) {
+    const note = await this.notes.findOne(ctx.user!.id, ctx.params.id);
+
+    if (!note) throw new NotFoundException('Note not found');
+
+    return note;
+  }
+
+  @Patch('/:id', { params: NoteParams, body: UpdateNoteDto })
+  @ApiOkResponse({ type: Note })
+  @ApiNotFoundResponse()
+  async update(ctx: Ctx<'/:id', { params: typeof NoteParams; body: typeof UpdateNoteDto }>) {
+    const note = await this.notes.update(ctx.user!.id, ctx.params.id, ctx.body);
+
+    if (!note) throw new NotFoundException('Note not found');
+
+    return note;
+  }
+
+  @Delete('/:id', { params: NoteParams })
+  @ApiNoContentResponse()
+  @ApiNotFoundResponse()
+  async remove(ctx: Ctx<'/:id', { params: typeof NoteParams }>) {
+    if (!(await this.notes.remove(ctx.user!.id, ctx.params.id))) {
+      throw new NotFoundException('Note not found');
+    }
+  }
+}
+```
+
+```ts title="src/notes/notes.module.ts"
+import { Module } from 'bunavel';
+import { NotesController } from './notes.controller';
+import { NotesService } from './notes.service';
+
+@Module({ controllers: [NotesController], providers: [NotesService] })
+export class NotesModule {}
+```
+
+`ctx.user!` is safe here: the global `AuthGuard` has already refused requests without a user. Its
+type is `CurrentUser`, from the `Register` augmentation.
+
+</Step>
+<Step>
+
+### Assemble the app
+
+The final root module adds the notes, `ScheduleModule` for the token cleanup, the
+[health checks](/docs/reliability/health-checks) and the
+[OpenAPI document](/docs/openapi/introduction), with a bearer security scheme that the guarded
+routes reference. `configureApp()` holds the setup that `main.ts` and the tests share:
+
+```ts title="src/app.module.ts"
+import { Module, type Application } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { HealthModule, sqlCheck } from 'bunavel/health';
+import { OpenApiModule } from 'bunavel/openapi';
+import { ScheduleModule } from 'bunavel/schedule';
+import { AppConfig } from './config/app.config';
+import { DatabaseModule } from './database/database.module';
+import { MigrationsService } from './database/migrations.service';
+import { IdentityModule } from './identity/identity.module';
+import { NotesModule } from './notes/notes.module';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    DatabaseModule,
+    IdentityModule,
+    NotesModule,
+    // Runs the hourly cleanup of expired refresh tokens.
+    ScheduleModule.forRoot(),
+    // GET /health/live and GET /health/ready (503 while Postgres is unreachable).
+    HealthModule.forRoot({ checks: [sqlCheck({ name: 'database' })] }),
+  ],
+  providers: [MigrationsService],
+})
+export class AppModule {}
+
+/** App-wide setup shared by main.ts and the tests. */
+export function configureApp(app: Application): Application {
+  // Every route needs a valid access token unless it is marked @Public().
+  app.useGlobalGuards(AuthGuard);
+  OpenApiModule.setup(app, {
+    info: { title: 'Notes API', version: '1.0.0', description: 'Notes behind JWT access tokens' },
+    securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
+    security: [{ bearer: [] }],
+  });
+
+  return app;
+}
+```
+
+<Callout type="warn" title="Public documentation">
+  `/docs` and `/openapi.json` are open to anyone, which suits a public API. For an internal one,
+  pass `docs: false` or serve them only outside production.
+</Callout>
+
+</Step>
+<Step>
+
+### Use the notes
+
+Restart the app (watch mode does it for you), then create a note with your access token:
+
+```sh
+curl -i -X POST localhost:3000/notes -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"title":"Groceries","body":"Milk, eggs"}'
+```
+
+```text
+HTTP/1.1 201 Created
+Location: /notes/75d19a2e-7399-4028-bda7-5d2f1536f1fe
+Content-Type: application/json;charset=utf-8
+
+{"id":"75d19a2e-7399-4028-bda7-5d2f1536f1fe","title":"Groceries","body":"Milk, eggs","createdAt":"2026-12-14T14:58:49.626Z","updatedAt":"2026-12-14T14:58:49.626Z"}
+```
+
+After a second note, list and search:
+
+```sh
+curl "localhost:3000/notes?limit=10" -H "authorization: Bearer $TOKEN"
+curl "localhost:3000/notes?q=milk" -H "authorization: Bearer $TOKEN"
+```
+
+```json
+{"items":[{"id":"bd2083fe-356e-4c6d-abdc-fc0188742352","title":"Ideas","body":"A notes API with bunavel","createdAt":"2026-12-14T14:58:49.649Z","updatedAt":"2026-12-14T14:58:49.649Z"},{"id":"75d19a2e-7399-4028-bda7-5d2f1536f1fe","title":"Groceries","body":"Milk, eggs","createdAt":"2026-12-14T14:58:49.626Z","updatedAt":"2026-12-14T14:58:49.626Z"}],"total":2,"limit":10,"offset":0}
+{"items":[{"id":"75d19a2e-7399-4028-bda7-5d2f1536f1fe","title":"Groceries","body":"Milk, eggs","createdAt":"2026-12-14T14:58:49.626Z","updatedAt":"2026-12-14T14:58:49.626Z"}],"total":1,"limit":20,"offset":0}
+```
+
+Update, delete, and the note is gone:
+
+```sh
+curl -X PATCH localhost:3000/notes/75d19a2e-7399-4028-bda7-5d2f1536f1fe \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"body":"Milk, eggs, bread"}'
+curl -i -X DELETE localhost:3000/notes/75d19a2e-7399-4028-bda7-5d2f1536f1fe -H "authorization: Bearer $TOKEN"
+curl localhost:3000/notes/75d19a2e-7399-4028-bda7-5d2f1536f1fe -H "authorization: Bearer $TOKEN"
+```
+
+```text
+{"id":"75d19a2e-7399-4028-bda7-5d2f1536f1fe","title":"Groceries","body":"Milk, eggs, bread","createdAt":"2026-12-14T14:58:49.626Z","updatedAt":"2026-12-14T14:58:49.689Z"}
+HTTP/1.1 204 No Content
+{"statusCode":404,"message":"Note not found"}
+```
+
+Invalid input never reaches a handler:
+
+```json
+{
+  "statusCode": 400,
+  "message": "Validation failed",
+  "issues": [
+    {
+      "in": "body",
+      "path": "title",
+      "message": "Too small: expected string to have >=1 characters"
+    }
+  ]
+}
+```
+
+</Step>
+<Step>
+
+### Refresh, reuse and sign out
+
+When the access token expires, trade the refresh token for a new pair:
+
+```sh
+curl -X POST localhost:3000/auth/refresh -H 'content-type: application/json' \
+  -d '{"refreshToken":"FRnU2shj1acLz8Em4A4jOI3hztwl-d7R4KCMRacuy0k"}'
+```
+
+```text
+{"tokenType":"Bearer","accessToken":"eyJhbGciOiJFZERTQSIs...","expiresIn":900,"refreshToken":"XzrYZmMKJcf2RTDTr9fOITlVBWAGdKjrFENl2ZVIWrk"}
+```
+
+Send the old refresh token again, as a thief who copied it would. It is refused, and so is the
+new one, because the reuse signed the user out everywhere:
+
+```text
+POST /auth/refresh with FRnU2shj... (used)
+{"statusCode":401,"message":"Invalid or expired refresh token"}
+
+POST /auth/refresh with XzrYZmMK... (the latest)
+{"statusCode":401,"message":"Invalid or expired refresh token"}
+```
+
+Sign in again, and sign out: the refresh token of that sign-in stops working.
+
+```sh
+curl -i -X POST localhost:3000/auth/sign-out -H 'content-type: application/json' \
+  -d '{"refreshToken":"<the refresh token>"}'
+```
+
+```text
+HTTP/1.1 204 No Content
+```
+
+Other services can verify access tokens themselves, without calling this API, with the public key
+from `/auth/jwks`:
+
+```json
+{
+  "keys": [
+    {
+      "alg": "EdDSA",
+      "crv": "Ed25519",
+      "kty": "OKP",
+      "x": "ch_IFa_ICqJsQ-JEi9BUuxoPdGlh3eVQcjKd_RiDh4Q",
+      "kid": "vrI4Amelp5Nx3uDpULUy8a568L7lYEv4"
+    }
+  ]
+}
+```
+
+</Step>
+<Step>
+
+### Watch the rate limit
+
+Ten requests a minute per client on each credential route is the default (refresh and sign-out
+allow 60). Keep guessing a password, and the eleventh attempt is turned away before Better Auth
+even checks it:
+
+```text
+HTTP/1.1 429 Too Many Requests
+retry-after: 59
+
+{"statusCode":429,"message":"Too Many Requests"}
+```
+
+</Step>
+<Step>
+
+### Browse the API reference
+
+Open `http://localhost:3000/docs` for the interactive reference, or fetch the document from
+`/openapi.json`. The bearer scheme is attached to the guarded routes only, because the OpenAPI
+module reads the guards (see [Security](/docs/openapi/security)). Each operation's `security`,
+listed from `/openapi.json`:
+
+```text
+POST    /auth/sign-up    open
+POST    /auth/sign-in    open
+POST    /auth/refresh    open
+POST    /auth/sign-out   open
+GET     /auth/me         [{"bearer":[]}]
+GET     /auth/jwks       open
+GET     /notes           [{"bearer":[]}]
+POST    /notes           [{"bearer":[]}]
+GET     /notes/{id}      [{"bearer":[]}]
+PATCH   /notes/{id}      [{"bearer":[]}]
+DELETE  /notes/{id}      [{"bearer":[]}]
+```
+
+The probes need no token, and readiness checks the database:
+
+```json
+{"status":"ok","info":{},"error":{},"details":{}}
+{"status":"ok","info":{"database":{"status":"up"}},"error":{},"details":{"database":{"status":"up"}}}
+```
+
+</Step>
+<Step>
+
+### Test it
+
+The end-to-end tests boot the real app on a database of their own, created for the run and dropped
+afterwards, and send requests with `request(app)` from `bunavel/testing`, which calls the app
+without opening a port (see [Testing](/docs/fundamentals/testing)). Here is the rate limit test.
+`bootApp()` is the helper in `test/support/app.ts`; it takes environment overrides, here limits of
+three and five:
+
+```ts title="test/rate-limit.e2e.test.ts"
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { request } from 'bunavel/testing';
+import { PG_URL, bearer, bootApp, signUp, type TestApp } from './support/app';
+
+describe.skipIf(!PG_URL)('rate limiting on /auth (e2e, TEST_PG_URL)', () => {
+  let t: TestApp;
+
+  beforeAll(async () => {
+    t = await bootApp({ AUTH_RATE_LIMIT: '3', TOKEN_RATE_LIMIT: '5' });
+  });
+
+  afterAll(() => t.close());
+
+  test('the fourth sign-in attempt in a minute gets 429 with Retry-After', async () => {
+    const tokens = await signUp(t.app, 'ada@example.com');
+    const guess = { email: 'ada@example.com', password: 'guess guess' };
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await request(t.app).post('/auth/sign-in').send(guess).expect(401);
+    }
+
+    const res = await request(t.app).post('/auth/sign-in').send(guess).expect(429);
+
+    expect(Number(res.headers.get('retry-after'))).toBeGreaterThan(0);
+    // Even the right password waits now.
+    await request(t.app)
+      .post('/auth/sign-in')
+      .send({ ...guess, password: 'correct horse battery' })
+      .expect(429);
+    // The profile and the notes aren't limited.
+    await request(t.app).get('/auth/me').set(bearer(tokens)).expect(200);
+    await request(t.app).get('/notes').set(bearer(tokens)).expect(200);
+  });
+
+  test('refresh has a looser limit of its own', async () => {
+    const refresh = () => request(t.app).post('/auth/refresh').send({ refreshToken: 'nope' });
+
+    for (let attempt = 1; attempt <= 5; attempt++) await refresh().expect(401);
+
+    await refresh().expect(429);
+  });
+});
+```
+
+The other files, in `examples/rest-api-jwt/test`:
+
+- `auth.e2e.test.ts`: sign-up, sign-in, and every way an access token is refused (expired, another
+  issuer or audience, a changed payload, `alg: "none"`, another key under the same `kid`); refresh
+  rotation, reuse detection, two concurrent refreshes (the loser's reuse also revokes the winner's
+  new token), the idle and absolute expiries, the cleanup job, hashed storage and sign-out.
+- `notes.e2e.test.ts`: the CRUD routes, one user unable to reach another's notes, pagination,
+  search (with `%` in it) and validation.
+- `app.e2e.test.ts`: the probes and the OpenAPI document.
+- `tokens.service.test.ts` and `app.config.test.ts`: unit tests that need no database, for
+  `authenticate()` with a fake Better Auth and for the config rules.
+
+The e2e tests read `TEST_PG_URL`, a server where they may create databases, and skip without it:
+
+```sh
+TEST_PG_URL=postgres://postgres@localhost:5432/postgres bun test
+```
+
+```text
+ 31 pass
+ 0 fail
+ 43 expect() calls
+Ran 31 tests across 6 files. [3.00s]
+```
+
+</Step>
+<Step>
+
+### Deploy
+
+`bunavel build` bundles the app and its dependencies into one file, `dist/main.js`. The same file
+migrates and serves:
+
+```sh
+bun run build
+bun dist/main.js migrate
+```
+
+```text
+  dist/main.js  2.2 MB
+Built rest-api-jwt (bundle) in 201 ms → dist
+Database is up to date
+```
+
+In production the app insists on knowing its public URL, since it is the tokens' issuer:
+
+```sh
+NODE_ENV=production bun dist/main.js
+```
+
+```text
+ConfigValidationError: Invalid configuration for AppConfig:
+  BETTER_AUTH_URL: Required in production
+```
+
+```sh
+NODE_ENV=production BETTER_AUTH_URL=https://api.example.com bun dist/main.js
+```
+
+For a container, build the bundle in one stage and run it on the slim image:
+
+```dockerfile title="Dockerfile"
+FROM oven/bun:1 AS build
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY . .
+ENV NODE_ENV=production
+RUN bun run build
+
+FROM oven/bun:1-slim
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/dist ./dist
+USER bun
+EXPOSE 3000
+# Run `bun dist/main.js migrate` once per release, before the new version takes traffic.
+CMD ["bun", "dist/main.js"]
+```
+
+```text title=".dockerignore"
+node_modules
+dist
+.env
+.env.*
+!.env.example
+.git
+```
+
+The `COPY` expects the `bun.lock` that `bunavel new` and `bun install` create in your project. (The
+copy of this app in the bunavel repository has none, because the repository keeps one lockfile at
+its root: run `bun install` in a standalone copy first.)
+
+Run the migration once per release (`docker run --env-file .env <image> bun dist/main.js migrate`)
+before the new version takes traffic. Keep `BETTER_AUTH_SECRET` stable: the signing keys are
+encrypted with it. Point your orchestrator's probes at `/health/live` and `/health/ready`.
+`app.enableShutdownHooks()` in `main.ts` drains requests and closes both pools on SIGTERM.
+[Deployment](/docs/deployment) covers single-file executables and the rest.
+
+</Step>
+</Steps>
+
+## Next steps
+
+- Let users sign in with Google too: [Google login](/docs/tutorials/google-login) builds on this app.
+- Restrict routes by role or ownership with `@Roles()` and policies: [Authorization](/docs/security/authorization).
+- Share rate-limit counts between instances with Redis: [Rate limiting](/docs/security/rate-limiting#several-instances).
+- Generate a client SDK from `/openapi.json`: [OpenAPI](/docs/openapi/introduction#writing-the-document-to-a-file).
+- Compare with a document database: [CRUD REST API with MongoDB](/docs/tutorials/crud-mongodb).

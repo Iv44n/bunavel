@@ -1,0 +1,27 @@
+{
+  "name": "google-login",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bunavel start",
+    "start:dev": "bunavel start --watch",
+    "start:debug": "bunavel start --watch --debug",
+    "build": "bunavel build",
+    "build:compile": "bunavel build --compile --minify --bytecode",
+    "start:prod": "bun dist/main.js",
+    "db:migrate": "bun src/main.ts migrate",
+    "test": "bun test",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "better-auth": "~1.7.29",
+    "bunavel": "^0.0.1",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/pg": "^8.23.1"
+  }
+}

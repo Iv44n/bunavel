@@ -1,0 +1,1034 @@
+---
+title: CRUD REST API with MongoDB
+description: Build a product catalog on MongoDB with bunavel/mongoose, with create, paged and filtered lists, get, update and delete, validation, OpenAPI docs and tests.
+---
+
+In this tutorial you build a product catalog API on MongoDB, from `bunavel new` to a Docker image.
+It covers what most CRUD services need: validated input, a list endpoint with pagination,
+filters, search and sorting, proper status codes for missing records and duplicates, an OpenAPI
+document, health checks and tests against a real database.
+
+The data layer is [Mongoose](https://mongoosejs.com) through `bunavel/mongoose`: a product is a
+class decorated with `@Schema()` and `@Prop()`, and the service receives its model by injection.
+
+The finished app is in `examples/crud-mongodb` in the bunavel repository; every file on this page
+matches it.
+
+## What you'll build
+
+| Method   | Path            | What it does                                                 |
+| -------- | --------------- | ------------------------------------------------------------ |
+| `POST`   | `/products`     | Create a product (409 when the SKU is taken)                 |
+| `GET`    | `/products`     | List products: pages, filters, name search, sort             |
+| `GET`    | `/products/:id` | Read one product                                             |
+| `PATCH`  | `/products/:id` | Change some of its fields                                    |
+| `DELETE` | `/products/:id` | Delete it                                                    |
+| `GET`    | `/health/ready` | Readiness probe (pings MongoDB); `/health/live` for liveness |
+| `GET`    | `/docs`         | API reference, from `/openapi.json`                          |
+
+The list takes these query parameters:
+
+| Parameter              | Example           | Meaning                                                |
+| ---------------------- | ----------------- | ------------------------------------------------------ |
+| `page`, `limit`        | `page=2&limit=20` | Which page (up to 1000), and its size (at most 100)    |
+| `sort`                 | `sort=-price`     | `name`, `price` or `createdAt`; a `-` sorts descending |
+| `q`                    | `q=cable`         | Words in the name, case-insensitive                    |
+| `category`, `tag`      | `category=audio`  | Exact category, or products carrying a tag             |
+| `minPrice`, `maxPrice` | `minPrice=1000`   | A price range, in cents                                |
+| `inStock`              | `inStock=true`    | Only products with stock (or, with `false`, without)   |
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later.
+- MongoDB 6 or later, local or hosted. A standalone server is enough: this app doesn't use
+  transactions.
+- Basic familiarity with bunavel's [controllers](/docs/overview/controllers),
+  [providers](/docs/overview/providers) and [modules](/docs/overview/modules).
+
+<Steps>
+<Step>
+
+### Create the project
+
+Scaffold the app and add Mongoose:
+
+```sh
+bunx bunavel new crud-mongodb
+cd crud-mongodb
+bun add mongoose
+```
+
+Delete `src/app.controller.ts`, `src/app.service.ts` and their two tests. You'll end up with:
+
+<Files>
+  <Folder name="src" defaultOpen>
+    <Folder name="common">
+      <File name="mongo-errors.ts" />
+    </Folder>
+    <Folder name="config">
+      <File name="app.config.ts" />
+    </Folder>
+    <Folder name="products" defaultOpen>
+      <Folder name="dto">
+        <File name="list-products.dto.ts" />
+        <File name="product.dto.ts" />
+      </Folder>
+      <Folder name="schemas">
+        <File name="product.schema.ts" />
+      </Folder>
+      <File name="product-filter.ts" />
+      <File name="products.controller.ts" />
+      <File name="products.module.ts" />
+      <File name="products.service.ts" />
+    </Folder>
+    <File name="app.module.ts" />
+    <File name="main.ts" />
+  </Folder>
+  <Folder name="test">
+    <File name="product-filter.test.ts" />
+    <File name="products.e2e.test.ts" />
+  </Folder>
+  <File name=".env.example" />
+  <File name="Dockerfile" />
+</Files>
+
+</Step>
+<Step>
+
+### Configure the connection
+
+Validate the environment at boot with `defineConfig()` from `bunavel/config`. The database name
+is part of the URL:
+
+```ts title="src/config/app.config.ts"
+import { defineConfig } from 'bunavel/config';
+import { z } from 'zod';
+
+const EnvSchema = z.object({
+  PORT: z.coerce.number().int().default(3000),
+  // The database name is part of the URL (here `catalog`).
+  MONGO_URL: z.string().startsWith('mongodb').default('mongodb://localhost:27017/catalog'),
+});
+
+/** The environment, validated at boot. A missing or invalid variable stops the app. */
+export class AppConfig extends defineConfig(EnvSchema) {}
+```
+
+```sh title=".env.example"
+PORT=3000
+# The database name is the path: here `catalog`.
+MONGO_URL=mongodb://localhost:27017/catalog
+```
+
+Bun loads `.env` by itself. [Configuration](/docs/application/configuration) covers the rest.
+
+</Step>
+<Step>
+
+### Describe a product
+
+A schema is a class. `@Prop()` records each field with its Mongoose options, `@Schema()` the
+schema's options, and `SchemaFactory.createForClass()` builds the `mongoose.Schema`:
+
+```ts title="src/products/schemas/product.schema.ts"
+import { Prop, Schema, SchemaFactory } from 'bunavel/mongoose';
+import type { HydratedDocument } from 'mongoose';
+
+@Schema({
+  timestamps: true,
+  versionKey: false,
+  // Responses show `id` (a string) instead of Mongo's `_id`.
+  toJSON: {
+    transform: (_doc, ret: Record<string, unknown>) => {
+      const { _id, ...rest } = ret;
+
+      return { id: String(_id), ...rest };
+    },
+  },
+})
+export class Product {
+  @Prop({ type: String, required: true, trim: true }) name!: string;
+  @Prop({ type: String, required: true, unique: true, uppercase: true, trim: true }) sku!: string;
+  @Prop({ type: String, default: '' }) description!: string;
+  /** In cents, so prices add up exactly. */
+  @Prop({ type: Number, required: true, min: 0 }) price!: number;
+  @Prop({ type: String, required: true, lowercase: true, trim: true, index: true })
+  category!: string;
+  @Prop({ type: [String], default: [] }) tags!: string[];
+  @Prop({ type: Number, default: 0, min: 0 }) stock!: number;
+  createdAt!: Date;
+  updatedAt!: Date;
+}
+
+export const ProductSchema = SchemaFactory.createForClass(Product);
+
+// Listing a category sorted by price is the common query.
+ProductSchema.index({ category: 1, price: 1 });
+
+export type ProductDocument = HydratedDocument<Product>;
+```
+
+- **Give every `@Prop()` its `type`.** Standard decorators carry no type metadata, so bunavel can't
+  infer it from the TypeScript type.
+- **Mongoose normalizes**: `uppercase` on the SKU and `lowercase` on the category store
+  `aud-1` as `AUD-1` and `Audio` as `audio`, so lookups and the unique index don't depend on how a
+  client typed them.
+- **`unique: true`** creates a unique index on `sku`. Other indexes go on the schema itself, like
+  the compound one for "a category, sorted by price".
+- **Prices are integers in cents.** Floating-point money doesn't add up.
+- **`toJSON`** shapes every response: `id` as a string instead of `_id`, and no `__v`
+  (`versionKey: false`). `timestamps: true` maintains `createdAt` and `updatedAt`.
+
+See [MongoDB](/docs/data/mongodb#defining-a-schema) for everything `@Prop()` accepts.
+
+</Step>
+<Step>
+
+### Validate the input
+
+Mongoose validates documents, but only once a query runs. Validating at the route instead means a
+bad request never reaches the database and gets a `400` listing every problem. The schemas are zod;
+`.meta({ id })` names them in the OpenAPI document:
+
+```ts title="src/products/dto/product.dto.ts"
+import { z } from 'zod';
+
+export const CreateProductDto = z
+  .object({
+    name: z.string().trim().min(1).max(200),
+    sku: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9-]{3,32}$/, 'Letters, digits and dashes, 3 to 32 characters'),
+    // Optional, without zod defaults: the schema fills them in on create, and an update that
+    // leaves them out must not reset them.
+    description: z.string().max(5000).optional(),
+    price: z.number().int().min(0).describe('In cents'),
+    category: z.string().trim().min(1).max(50),
+    tags: z.array(z.string().trim().min(1).max(30)).max(20).optional(),
+    stock: z.number().int().min(0).optional(),
+  })
+  .meta({ id: 'CreateProduct' });
+
+export type CreateProductDto = z.output<typeof CreateProductDto>;
+
+export const UpdateProductDto = CreateProductDto.partial()
+  .refine((dto) => Object.values(dto).some((v) => v !== undefined), 'Nothing to update')
+  .meta({ id: 'UpdateProduct' });
+
+export type UpdateProductDto = z.output<typeof UpdateProductDto>;
+
+/** A MongoDB ObjectId: 24 hex characters. Anything else is a 400, not a cast error. */
+export const ProductParams = z.object({ id: z.string().regex(/^[0-9a-f]{24}$/i, 'Invalid id') });
+
+/** The product as the API returns it. */
+export const Product = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    sku: z.string(),
+    description: z.string(),
+    price: z.number().int(),
+    category: z.string(),
+    tags: z.array(z.string()),
+    stock: z.number().int(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .meta({ id: 'Product' });
+```
+
+Note what is **not** there: zod defaults on the optional fields. `UpdateProductDto` is
+`CreateProductDto.partial()`, and a `.default(0)` on `stock` would survive `partial()`, so a PATCH
+that only changes the price would also reset the stock to 0. Mongoose's schema defaults fill those
+fields in on create instead.
+
+`ProductParams` checks that `:id` is an ObjectId. Without it, `findById('nope')` throws a cast
+error, which would be a 500.
+
+The list's query string arrives as strings. `z.coerce` turns numbers into numbers,
+`z.stringbool()` accepts `true`/`false`, `1`/`0` and the like, and every value gets bounds and a
+default. `page` is bounded because MongoDB's `skip()` walks past every skipped document: a request
+for page one million would scan the whole collection. An empty `?q=` means no search:
+
+```ts title="src/products/dto/list-products.dto.ts"
+import { z } from 'zod';
+import { Product } from './product.dto';
+
+export const SORTS = ['name', '-name', 'price', '-price', 'createdAt', '-createdAt'] as const;
+
+/** Query strings are strings: coerce numbers and booleans, bound them, and give defaults. */
+export const ListProductsQuery = z
+  .object({
+    // Bounded: skipping is linear in MongoDB, so page 1,000,000 would scan the collection.
+    page: z.coerce.number().int().min(1).max(1000).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    sort: z.enum(SORTS).default('-createdAt'),
+    q: z
+      .string()
+      .trim()
+      .max(100)
+      .optional()
+      .transform((q) => q || undefined) // `?q=` searches nothing rather than failing
+      .describe('Words in the name'),
+    category: z.string().trim().toLowerCase().optional(),
+    tag: z.string().trim().optional(),
+    minPrice: z.coerce.number().int().min(0).optional(),
+    maxPrice: z.coerce.number().int().min(0).optional(),
+    inStock: z.stringbool().optional().describe('true: only products with stock'),
+  })
+  .refine(
+    (query) =>
+      query.minPrice === undefined ||
+      query.maxPrice === undefined ||
+      query.minPrice <= query.maxPrice,
+    { message: 'minPrice must not exceed maxPrice', path: ['minPrice'] },
+  );
+
+export type ListProductsQuery = z.output<typeof ListProductsQuery>;
+
+export const ProductsPage = z
+  .object({
+    items: z.array(Product),
+    total: z.number().int(),
+    page: z.number().int(),
+    limit: z.number().int(),
+    pages: z.number().int(),
+  })
+  .meta({ id: 'ProductsPage' });
+```
+
+</Step>
+<Step>
+
+### Turn the query into a MongoDB filter
+
+Building the filter is a pure function of the validated query, so it gets unit tests of its own
+without a database:
+
+```ts title="src/products/product-filter.ts"
+import type { QueryFilter, SortOrder } from 'mongoose';
+import type { ListProductsQuery } from './dto/list-products.dto';
+import type { Product } from './schemas/product.schema';
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Turns the validated query string into a MongoDB filter. Pure, so it is unit-tested alone. */
+export function productFilter(query: ListProductsQuery): QueryFilter<Product> {
+  const filter: QueryFilter<Product> = {};
+
+  if (query.category) filter.category = query.category;
+
+  if (query.tag) filter.tags = query.tag;
+
+  // User input in a regex: escape it, or `.*` would match everything (and worse).
+  if (query.q) filter.name = { $regex: escapeRegExp(query.q), $options: 'i' };
+
+  if (query.minPrice !== undefined || query.maxPrice !== undefined) {
+    filter.price = {
+      ...(query.minPrice !== undefined && { $gte: query.minPrice }),
+      ...(query.maxPrice !== undefined && { $lte: query.maxPrice }),
+    };
+  }
+
+  if (query.inStock !== undefined) filter.stock = query.inStock ? { $gt: 0 } : 0;
+
+  return filter;
+}
+
+/** `-price` is price descending. `_id` breaks ties (in the same direction), so pages never overlap. */
+export function productSort(sort: ListProductsQuery['sort']): Record<string, SortOrder> {
+  const descending = sort.startsWith('-');
+  const order = descending ? -1 : 1;
+
+  return { [descending ? sort.slice(1) : sort]: order, _id: order };
+}
+```
+
+Two details:
+
+- **Escape user input before it goes into `$regex`.** Unescaped, `q=.*` matches every product, and a
+  crafted pattern can make the server backtrack for a long time.
+- **Sort on a unique field last.** Many products share a price, and without the `_id` tiebreaker
+  MongoDB may return equal ones in a different order on each page, so a product could show up on
+  two pages or none.
+
+</Step>
+<Step>
+
+### Write the service
+
+Inject the model with `@InjectModel(Product.name)`. Mongoose queries are thenables, not promises,
+so every query ends in `.exec()`:
+
+```ts title="src/products/products.service.ts"
+import { Injectable, NotFoundException, type OnModuleInit } from 'bunavel';
+import { InjectModel } from 'bunavel/mongoose';
+import type { Model } from 'mongoose';
+import type { ListProductsQuery } from './dto/list-products.dto';
+import type { CreateProductDto, UpdateProductDto } from './dto/product.dto';
+import { productFilter, productSort } from './product-filter';
+import { Product, type ProductDocument } from './schemas/product.schema';
+
+export interface ProductsPage {
+  items: ProductDocument[];
+  total: number;
+  page: number;
+  limit: number;
+  pages: number;
+}
+
+@Injectable()
+export class ProductsService implements OnModuleInit {
+  @InjectModel(Product.name) private readonly products!: Model<Product>;
+
+  /** Waits for the indexes (the unique SKU among them) before the app takes requests. */
+  async onModuleInit() {
+    await this.products.init();
+  }
+
+  create(dto: CreateProductDto): Promise<ProductDocument> {
+    return this.products.create(dto);
+  }
+
+  async list(query: ListProductsQuery): Promise<ProductsPage> {
+    const filter = productFilter(query);
+    const { page, limit } = query;
+    // Queries are thenables, not promises: exec() makes them real promises.
+    const [items, total] = await Promise.all([
+      this.products
+        .find(filter)
+        .sort(productSort(query.sort))
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .exec(),
+      this.products.countDocuments(filter).exec(),
+    ]);
+
+    return { items, total, page, limit, pages: Math.ceil(total / limit) };
+  }
+
+  async findOne(id: string): Promise<ProductDocument> {
+    const product = await this.products.findById(id).exec();
+
+    if (!product) throw new NotFoundException('Product not found');
+
+    return product;
+  }
+
+  async update(id: string, dto: UpdateProductDto): Promise<ProductDocument> {
+    const product = await this.products
+      .findByIdAndUpdate(id, dto, { returnDocument: 'after', runValidators: true })
+      .exec();
+
+    if (!product) throw new NotFoundException('Product not found');
+
+    return product;
+  }
+
+  async remove(id: string): Promise<void> {
+    const { deletedCount } = await this.products.deleteOne({ _id: id }).exec();
+
+    if (deletedCount === 0) throw new NotFoundException('Product not found');
+  }
+}
+```
+
+- `list()` runs the page query and the count in parallel.
+- `findByIdAndUpdate()` with `returnDocument: 'after'` returns the updated product, and
+  `runValidators: true` applies the schema's rules (`min: 0`) to updates too.
+- A missing product is a `NotFoundException`, which becomes a `404`.
+- `onModuleInit()` waits for Mongoose to build the indexes, so the unique SKU is enforced from the
+  first request. See [Lifecycle events](/docs/fundamentals/lifecycle-events).
+
+<Callout type="warn" title="Indexes in production">
+  `Model.init()` creates missing indexes, and building one on a large collection takes time and
+  load. That suits development. In production, create indexes as a deploy step (or with your
+  hosting's tools) and pass `autoIndex: false` to `MongooseModule`, so a boot never starts a build.
+</Callout>
+
+</Step>
+<Step>
+
+### Add the controller
+
+```ts title="src/products/products.controller.ts"
+import { Controller, Delete, Get, Patch, Post, inject, type Ctx } from 'bunavel';
+import {
+  ApiConflictResponse,
+  ApiCreatedResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiTags,
+} from 'bunavel/openapi';
+import { ListProductsQuery, ProductsPage } from './dto/list-products.dto';
+import { CreateProductDto, Product, ProductParams, UpdateProductDto } from './dto/product.dto';
+import { ProductsService } from './products.service';
+
+@Controller('/products')
+@ApiTags('Products')
+export class ProductsController {
+  private readonly products = inject(ProductsService);
+
+  @Post('/', { body: CreateProductDto })
+  @ApiCreatedResponse({ type: Product })
+  @ApiConflictResponse({ description: 'The SKU is taken' })
+  async create(ctx: Ctx<'/', { body: typeof CreateProductDto }>) {
+    const product = await this.products.create(ctx.body);
+
+    ctx.status(201).header('location', `/products/${product.id}`);
+
+    return product;
+  }
+
+  @Get('/', { query: ListProductsQuery })
+  @ApiOkResponse({ type: ProductsPage })
+  list(ctx: Ctx<'/', { query: typeof ListProductsQuery }>) {
+    return this.products.list(ctx.query);
+  }
+
+  @Get('/:id', { params: ProductParams })
+  @ApiOkResponse({ type: Product })
+  @ApiNotFoundResponse()
+  findOne(ctx: Ctx<'/:id', { params: typeof ProductParams }>) {
+    return this.products.findOne(ctx.params.id);
+  }
+
+  @Patch('/:id', { params: ProductParams, body: UpdateProductDto })
+  @ApiOkResponse({ type: Product })
+  @ApiNotFoundResponse()
+  @ApiConflictResponse({ description: 'The SKU is taken' })
+  update(ctx: Ctx<'/:id', { params: typeof ProductParams; body: typeof UpdateProductDto }>) {
+    return this.products.update(ctx.params.id, ctx.body);
+  }
+
+  @Delete('/:id', { params: ProductParams })
+  @ApiNoContentResponse()
+  @ApiNotFoundResponse()
+  remove(ctx: Ctx<'/:id', { params: typeof ProductParams }>) {
+    return this.products.remove(ctx.params.id);
+  }
+}
+```
+
+Each route declares its schemas, and the `Ctx` type names the same ones, so `ctx.body`,
+`ctx.params` and `ctx.query` are typed with the schemas' output. The handlers return Mongoose
+documents; their `toJSON` turns them into the response bodies. `remove()` returns nothing, which
+bunavel answers with `204 No Content`.
+
+`forFeature()` compiles the model on the connection and makes it injectable in this module:
+
+```ts title="src/products/products.module.ts"
+import { Module } from 'bunavel';
+import { MongooseModule } from 'bunavel/mongoose';
+import { ProductsController } from './products.controller';
+import { ProductsService } from './products.service';
+import { Product, ProductSchema } from './schemas/product.schema';
+
+@Module({
+  imports: [MongooseModule.forFeature([{ name: Product.name, schema: ProductSchema }])],
+  controllers: [ProductsController],
+  providers: [ProductsService],
+})
+export class ProductsModule {}
+```
+
+</Step>
+<Step>
+
+### Answer duplicates with 409
+
+The unique index rejects a second `AUD-1` with MongoDB error `11000`. Left alone, that is a 500. An
+[error mapper](/docs/http/error-mapping) turns it into a `409` once, for every route, without a
+`try`/`catch` in the service:
+
+```ts title="src/common/mongo-errors.ts"
+import { ConflictException, ErrorMappers, Injectable, inject } from 'bunavel';
+
+interface DuplicateKeyError {
+  code: 11000;
+  keyValue?: Record<string, unknown>;
+}
+
+const isDuplicateKey = (error: unknown): error is DuplicateKeyError =>
+  typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 11000;
+
+/** A unique index refused a write (MongoDB error 11000): answer 409 naming the field. */
+@Injectable()
+export class MongoErrors {
+  constructor() {
+    inject(ErrorMappers).add((error) => {
+      if (!isDuplicateKey(error)) return undefined;
+
+      const field = Object.keys(error.keyValue ?? {})[0] ?? 'value';
+
+      return new ConflictException(`This ${field} is already taken`, { cause: error });
+    });
+  }
+}
+```
+
+</Step>
+<Step>
+
+### Assemble the app
+
+The root module opens the connection, registers the products and the error mapper, and adds
+[health checks](/docs/reliability/health-checks). `mongooseCheck()` pings MongoDB for the
+readiness probe. `configureApp()` sets up the [OpenAPI document](/docs/openapi/introduction), and
+the tests call it too:
+
+```ts title="src/app.module.ts"
+import { Module, type Application } from 'bunavel';
+import { ConfigModule } from 'bunavel/config';
+import { HealthModule, mongooseCheck } from 'bunavel/health';
+import { MongooseModule } from 'bunavel/mongoose';
+import { OpenApiModule } from 'bunavel/openapi';
+import { MongoErrors } from './common/mongo-errors';
+import { AppConfig } from './config/app.config';
+import { ProductsModule } from './products/products.module';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    MongooseModule.forRootAsync({
+      inject: [AppConfig],
+      // Fail fast at boot when MongoDB is unreachable, instead of after 30 s.
+      useFactory: (config: AppConfig) => ({
+        uri: config.MONGO_URL,
+        serverSelectionTimeoutMS: 5000,
+      }),
+    }),
+    ProductsModule,
+    // GET /health/live and GET /health/ready (503 while MongoDB doesn't answer a ping).
+    HealthModule.forRoot({ checks: [mongooseCheck({ name: 'mongodb' })] }),
+  ],
+  providers: [MongoErrors],
+})
+export class AppModule {}
+
+/** App-wide setup shared by main.ts and the tests. */
+export function configureApp(app: Application): Application {
+  OpenApiModule.setup(app, {
+    info: { title: 'Catalog API', version: '1.0.0', description: 'A product catalog on MongoDB' },
+  });
+
+  return app;
+}
+```
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule, configureApp } from './app.module';
+import { AppConfig } from './config/app.config';
+
+const app = configureApp(await Bunavel.create(AppModule));
+
+app.enableShutdownHooks();
+
+const server = await app.listen(app.get(AppConfig).PORT);
+
+console.log(`Catalog API is running on ${server.url}`);
+```
+
+`MongooseModule` connects at boot, so a wrong URL stops the app at startup, after
+`serverSelectionTimeoutMS`. It closes the connection on shutdown, and `enableShutdownHooks()`
+makes SIGTERM run that shutdown.
+
+<Callout type="warn" title="Anyone can write">
+  This API has no authentication: anyone who can reach it can create, change and delete products.
+  Before you expose it, put the writes behind a guard, as the [REST API with JWT
+  authentication](/docs/tutorials/rest-api-jwt) tutorial does, or behind your gateway's
+  authentication.
+</Callout>
+
+</Step>
+<Step>
+
+### Run it
+
+```sh
+bun run start:dev
+```
+
+```text
+Catalog API is running on http://localhost:3000/
+```
+
+Create a product. The response has a `Location` header, the normalized SKU and category, and the
+schema's defaults:
+
+```sh
+curl -i -X POST localhost:3000/products -H 'content-type: application/json' \
+  -d '{"name":"Wireless Earbuds","sku":"aud-1","price":7900,"category":"Audio","tags":["wireless"],"stock":8}'
+```
+
+```text
+HTTP/1.1 201 Created
+Location: /products/6b1ffb8a0088d182621f6275
+
+{"id":"6b1ffb8a0088d182621f6275","name":"Wireless Earbuds","sku":"AUD-1","description":"","price":7900,"category":"audio","tags":["wireless"],"stock":8,"createdAt":"2026-12-14T14:22:02.133Z","updatedAt":"2026-12-14T14:22:02.133Z"}
+```
+
+After adding three more (a USB-C cable, an HDMI cable with no stock, and speakers), the first page
+of two, newest first:
+
+```sh
+curl "localhost:3000/products?limit=2"
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "6b1ffb8a0088d182621f6278",
+      "name": "Bookshelf Speakers",
+      "sku": "AUD-2",
+      "description": "",
+      "price": 19900,
+      "category": "audio",
+      "tags": [],
+      "stock": 2,
+      "createdAt": "2026-12-14T14:22:02.195Z",
+      "updatedAt": "2026-12-14T14:22:02.195Z"
+    },
+    {
+      "id": "6b1ffb8a0088d182621f6277",
+      "name": "HDMI Cable",
+      "sku": "CAB-2",
+      "description": "",
+      "price": 1200,
+      "category": "cables",
+      "tags": [],
+      "stock": 0,
+      "createdAt": "2026-12-14T14:22:02.182Z",
+      "updatedAt": "2026-12-14T14:22:02.182Z"
+    }
+  ],
+  "total": 4,
+  "page": 1,
+  "limit": 2,
+  "pages": 2
+}
+```
+
+Audio products in stock, most expensive first:
+
+```sh
+curl "localhost:3000/products?category=audio&inStock=true&sort=-price"
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "6b1ffb8a0088d182621f6278",
+      "name": "Bookshelf Speakers",
+      "sku": "AUD-2",
+      "description": "",
+      "price": 19900,
+      "category": "audio",
+      "tags": [],
+      "stock": 2,
+      "createdAt": "2026-12-14T14:22:02.195Z",
+      "updatedAt": "2026-12-14T14:22:02.195Z"
+    },
+    {
+      "id": "6b1ffb8a0088d182621f6275",
+      "name": "Wireless Earbuds",
+      "sku": "AUD-1",
+      "description": "",
+      "price": 7900,
+      "category": "audio",
+      "tags": ["wireless"],
+      "stock": 8,
+      "createdAt": "2026-12-14T14:22:02.133Z",
+      "updatedAt": "2026-12-14T14:22:02.133Z"
+    }
+  ],
+  "total": 2,
+  "page": 1,
+  "limit": 20,
+  "pages": 1
+}
+```
+
+A price range works the same way: `?minPrice=1000&maxPrice=2000&sort=price` returns the two
+cables, cheapest first. A search matches words in the name, whatever their case:
+
+```sh
+curl "localhost:3000/products?q=cable&sort=name"
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "6b1ffc2ace34fd8155db8925",
+      "name": "HDMI Cable",
+      "sku": "CAB-2",
+      "description": "",
+      "price": 1200,
+      "category": "cables",
+      "tags": [],
+      "stock": 0,
+      "createdAt": "2026-12-14T14:24:42.198Z",
+      "updatedAt": "2026-12-14T14:24:42.198Z"
+    },
+    {
+      "id": "6b1ffc2ace34fd8155db8924",
+      "name": "USB-C Cable (2m)",
+      "sku": "CAB-1",
+      "description": "",
+      "price": 1500,
+      "category": "cables",
+      "tags": [],
+      "stock": 50,
+      "createdAt": "2026-12-14T14:24:42.183Z",
+      "updatedAt": "2026-12-14T14:24:42.183Z"
+    }
+  ],
+  "total": 2,
+  "page": 1,
+  "limit": 20,
+  "pages": 1
+}
+```
+
+Change the price. Only the fields you send change, and `updatedAt` moves:
+
+```sh
+curl -X PATCH localhost:3000/products/6b1ffb8a0088d182621f6275 \
+  -H 'content-type: application/json' -d '{"price":6900}'
+```
+
+```json
+{
+  "id": "6b1ffb8a0088d182621f6275",
+  "name": "Wireless Earbuds",
+  "sku": "AUD-1",
+  "description": "",
+  "price": 6900,
+  "category": "audio",
+  "tags": ["wireless"],
+  "stock": 8,
+  "createdAt": "2026-12-14T14:22:02.133Z",
+  "updatedAt": "2026-12-14T14:22:02.311Z"
+}
+```
+
+Delete it, and it's gone:
+
+```sh
+curl -i -X DELETE localhost:3000/products/6b1ffb8a0088d182621f6275
+curl localhost:3000/products/6b1ffb8a0088d182621f6275
+```
+
+```text
+HTTP/1.1 204 No Content
+{"statusCode":404,"message":"Product not found"}
+```
+
+And the errors:
+
+```text
+POST /products with the SKU "AUD-1" again
+{"statusCode":409,"message":"This sku is already taken"}
+
+POST /products {"name":"","sku":"x","price":-5}
+{"statusCode":400,"message":"Validation failed","issues":[{"in":"body","path":"name","message":"Too small: expected string to have >=1 characters"},{"in":"body","path":"sku","message":"Letters, digits and dashes, 3 to 32 characters"},{"in":"body","path":"price","message":"Too small: expected number to be >=0"},{"in":"body","path":"category","message":"Invalid input: expected string, received undefined"}]}
+
+GET /products?minPrice=500&maxPrice=100
+{"statusCode":400,"message":"Validation failed","issues":[{"in":"query","path":"minPrice","message":"minPrice must not exceed maxPrice"}]}
+
+GET /products/nope
+{"statusCode":400,"message":"Validation failed","issues":[{"in":"params","path":"id","message":"Invalid id"}]}
+```
+
+Open `http://localhost:3000/docs` for the API reference, generated from the routes and their
+schemas. Readiness reports MongoDB:
+
+```json
+{
+  "status": "ok",
+  "info": { "mongodb": { "status": "up" } },
+  "error": {},
+  "details": { "mongodb": { "status": "up" } }
+}
+```
+
+</Step>
+<Step>
+
+### Test it
+
+The filter tests run without a database, so they always run. They parse query strings with the
+route's own schema, then check the filter it produces:
+
+```ts title="test/product-filter.test.ts"
+import { describe, expect, test } from 'bun:test';
+import { ListProductsQuery } from '../src/products/dto/list-products.dto';
+import { productFilter, productSort } from '../src/products/product-filter';
+
+// No database: the query string is parsed by the route's schema, then turned into a filter.
+const parse = (query: Record<string, string>) => ListProductsQuery.parse(query);
+
+describe('ListProductsQuery', () => {
+  test('defaults and coercion', () => {
+    expect(parse({})).toEqual({ page: 1, limit: 20, sort: '-createdAt', q: undefined });
+    expect(parse({ page: '3', limit: '5', inStock: 'false' })).toMatchObject({
+      page: 3,
+      limit: 5,
+      inStock: false,
+    });
+  });
+
+  test('refuses out-of-range values', () => {
+    expect(() => parse({ limit: '500' })).toThrow();
+    expect(() => parse({ page: '0' })).toThrow();
+    expect(() => parse({ page: '1001' })).toThrow();
+    expect(() => parse({ q: 'x'.repeat(101) })).toThrow();
+    expect(() => parse({ sort: 'stock' })).toThrow();
+    expect(() => parse({ minPrice: '500', maxPrice: '100' })).toThrow('minPrice must not exceed');
+  });
+});
+
+describe('productFilter', () => {
+  test('no query (or an empty q), no filter', () => {
+    expect(productFilter(parse({}))).toEqual({});
+    expect(productFilter(parse({ q: '  ' }))).toEqual({});
+  });
+
+  test('combines every filter', () => {
+    const filter = productFilter(
+      parse({
+        category: 'Audio',
+        tag: 'wireless',
+        minPrice: '1000',
+        maxPrice: '5000',
+        inStock: 'true',
+      }),
+    );
+
+    expect(filter).toEqual({
+      category: 'audio',
+      tags: 'wireless',
+      price: { $gte: 1000, $lte: 5000 },
+      stock: { $gt: 0 },
+    });
+  });
+
+  test('escapes the search text', () => {
+    expect(productFilter(parse({ q: 'USB-C (2m).*' }))).toEqual({
+      name: { $regex: 'USB-C \\(2m\\)\\.\\*', $options: 'i' },
+    });
+  });
+
+  test('one price bound, out of stock', () => {
+    expect(productFilter(parse({ maxPrice: '999', inStock: 'false' }))).toEqual({
+      price: { $lte: 999 },
+      stock: 0,
+    });
+  });
+});
+
+describe('productSort', () => {
+  test('a leading dash sorts descending; _id breaks ties the same way', () => {
+    expect(productSort('-price')).toEqual({ price: -1, _id: -1 });
+    expect(productSort('name')).toEqual({ name: 1, _id: 1 });
+  });
+});
+```
+
+`test/products.e2e.test.ts` boots the whole app on a database of its own, named for the run, and
+drops it at the end. It restores `MONGO_URL` afterwards, so other test files see the environment
+unchanged, and skips when `TEST_MONGO_URL` isn't set. It covers the CRUD routes (including that a
+PATCH only changes what it sends and that a lowercase SKU is stored uppercase), the duplicate SKU
+on create and update, validation, every list filter and sort, and the health and OpenAPI
+endpoints.
+
+```sh
+TEST_MONGO_URL=mongodb://localhost:27017 bun test
+```
+
+```text
+ 15 pass
+ 0 fail
+ 35 expect() calls
+Ran 15 tests across 2 files. [530.00ms]
+```
+
+Without MongoDB:
+
+```text
+ 7 pass
+ 11 skip
+ 0 fail
+ 15 expect() calls
+Ran 18 tests across 2 files. [163.00ms]
+```
+
+See [Testing](/docs/fundamentals/testing) for `request(app)` and testing modules.
+
+</Step>
+<Step>
+
+### Deploy
+
+Bundle the app into `dist/main.js` and run it:
+
+```sh
+bun run build
+MONGO_URL=mongodb://db.internal:27017/catalog NODE_ENV=production bun dist/main.js
+```
+
+```text
+  dist/main.js  3.3 MB
+Built crud-mongodb (bundle) in 158 ms → dist
+```
+
+A two-stage image builds the bundle and runs it on the slim image:
+
+```dockerfile title="Dockerfile"
+FROM oven/bun:1 AS build
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY . .
+ENV NODE_ENV=production
+RUN bun run build
+
+FROM oven/bun:1-slim
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/dist ./dist
+USER bun
+EXPOSE 3000
+CMD ["bun", "dist/main.js"]
+```
+
+```text title=".dockerignore"
+node_modules
+dist
+.env
+.env.*
+!.env.example
+.git
+```
+
+The `COPY` expects the `bun.lock` that `bunavel new` creates in your project. (The copy of this app
+in the bunavel repository has none, because the repository keeps one lockfile at its root.)
+
+Point your orchestrator's probes at `/health/live` and `/health/ready`. More options, such as a
+single-file executable, are in [Deployment](/docs/deployment).
+
+</Step>
+</Steps>
+
+## Next steps
+
+- Keep two writes consistent with `@Transactional()` (on a replica set): [MongoDB transactions](/docs/data/mongodb#transactions).
+- Put the catalog behind sign-in: the [REST API with JWT authentication](/docs/tutorials/rest-api-jwt) tutorial shows the auth side.
+- Cache popular list queries: [Caching](/docs/application/caching).
+- Limit how fast clients can call the API: [Rate limiting](/docs/security/rate-limiting).

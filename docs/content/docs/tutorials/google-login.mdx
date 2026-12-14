@@ -1,0 +1,966 @@
+---
+title: Google login
+description: Add Google sign-in to the notes API by exchanging Google ID tokens for the API's own tokens, with connected accounts, re-authentication for sensitive changes, and tests that never call Google.
+---
+
+This tutorial adds "Sign in with Google" to the notes API from
+[REST API with JWT authentication](/docs/tutorials/rest-api-jwt). The browser or mobile app does
+the Google part: Google Identity Services shows the button, signs the user in and hands the client
+an **ID token**, a JWT signed by Google that says who the user is. The client posts that token to
+the API, and the API answers with its own access and refresh tokens, exactly as after a password
+sign-in. From there on nothing in the API knows or cares how the user signed in.
+
+You'll also give users **connected accounts**: their password and their Google account, which they
+can connect and disconnect, guarded the way sensitive account changes should be. And the tests will
+verify real RS256 signatures without ever calling Google.
+
+The finished app is in `examples/google-login` in the bunavel repository. This page shows the
+files that are new and, for the ones the first tutorial already wrote, only the parts that change.
+
+## What you'll build
+
+On top of the routes of the first tutorial:
+
+| Method   | Path                     | Auth         | What it does                                   |
+| -------- | ------------------------ | ------------ | ---------------------------------------------- |
+| `POST`   | `/auth/google`           | none         | Trade a Google ID token for a token pair       |
+| `GET`    | `/me/accounts`           | access token | The user's sign-in methods                     |
+| `POST`   | `/me/accounts/google`    | access token | Connect the Google account behind an ID token  |
+| `DELETE` | `/me/accounts/:provider` | access token | Disconnect a method, unless it is the last one |
+
+## Prerequisites
+
+- The app from [REST API with JWT authentication](/docs/tutorials/rest-api-jwt), and what it
+  needs: Bun and PostgreSQL.
+- A Google Cloud project with an **OAuth client ID** of type "Web application" (APIs & Services,
+  Credentials). Add your front end's origin under "Authorized JavaScript origins". The API needs
+  only the client ID.
+
+## How it works
+
+Verifying an ID token means checking that:
+
+1. its signature is RS256 by one of the keys Google publishes at
+   `https://www.googleapis.com/oauth2/v3/certs` (Google rotates them, so cache them for as long as
+   the response's `Cache-Control` says),
+2. its issuer `iss` is `accounts.google.com` or `https://accounts.google.com`,
+3. its audience `aud` is your client ID, so a token Google issued to another app is refused,
+4. it is within its validity window (`iat`, `exp`), and carries the nonce if you sent one,
+5. its email is verified (`email_verified`), since an unverified address may belong to someone else.
+
+Better Auth's Google provider accepts an ID token in `signInSocial`, finds the user by their
+Google account (or creates one), and records the Google account in its `account` table, next to
+the `credential` account of a password user. It ships its own ID token verification, which fetches
+Google's keys itself. This tutorial replaces it through the provider's `verifyIdToken` option with
+a verifier of about 100 lines on Web Crypto, for two reasons: the key URL becomes configurable, so
+the tests can run their own fake Google, and you see every check a verifier must make. If you
+don't need either, leave `verifyIdToken` out and Better Auth's built-in check applies.
+
+<Steps>
+<Step>
+
+### Start from the notes API
+
+Copy the first tutorial's app and rename it in `package.json`:
+
+```sh
+cp -R rest-api-jwt google-login
+cd google-login
+```
+
+These are the files you'll add:
+
+<Files>
+  <Folder name="src" defaultOpen>
+    <Folder name="accounts" defaultOpen>
+      <Folder name="dto">
+        <File name="connected-account.dto.ts" />
+      </Folder>
+      <Folder name="interfaces">
+        <File name="connected-account.interface.ts" />
+      </Folder>
+      <File name="accounts.controller.ts" />
+      <File name="accounts.module.ts" />
+      <File name="accounts.service.ts" />
+    </Folder>
+    <Folder name="identity" defaultOpen>
+      <Folder name="dto">
+        <File name="google.dto.ts" />
+      </Folder>
+      <Folder name="google">
+        <File name="google-id-token.verifier.ts" />
+      </Folder>
+    </Folder>
+  </Folder>
+  <Folder name="test" defaultOpen>
+    <Folder name="support">
+      <File name="fake-google.ts" />
+    </Folder>
+    <File name="google-id-token.verifier.test.ts" />
+    <File name="google.e2e.test.ts" />
+  </Folder>
+</Files>
+
+The connected accounts are rows of Better Auth's `account` table, which the app reads and writes
+with SQL. The first tutorial already pins Better Auth to patch releases (`~1.7.29`); keep it that
+way here.
+
+<Callout type="warn" title="Better Auth's tables">
+  Writing Better Auth's `account` table directly ties `AccountsService` to its column names
+  (`providerId`, `accountId`, `userId`). Check them against the changelog and your migrations before
+  you move the pin.
+</Callout>
+
+</Step>
+<Step>
+
+### Configure the Google client
+
+Add four variables to the config schema, after `TRUST_PROXY`. Only the client ID is required: ID
+token sign-in needs no client secret.
+
+```ts title="src/config/app.config.ts"
+    // The OAuth client id from Google Cloud: ID tokens must be issued for it (their `aud`).
+    GOOGLE_CLIENT_ID: z.string().min(1),
+    // Only needed for the redirect flow; ID token sign-in doesn't use it.
+    GOOGLE_CLIENT_SECRET: z.string().default(''),
+    // Where Google publishes the keys that sign ID tokens. Tests point it at a local server.
+    GOOGLE_JWKS_URL: z.url().default('https://www.googleapis.com/oauth2/v3/certs'),
+    // Connecting or disconnecting a sign-in method needs a sign-in this recent (seconds).
+    RECENT_AUTH_MAX_AGE: z.coerce.number().int().positive().default(300),
+```
+
+```sh title=".env.example"
+# The OAuth client id from Google Cloud (APIs & Services > Credentials, a "Web application").
+GOOGLE_CLIENT_ID=
+```
+
+</Step>
+<Step>
+
+### Verify Google ID tokens
+
+The verifier is an injectable class. It splits the token, finds the signing key by the header's
+`kid`, checks the signature with `crypto.subtle.verify()`, then validates the claims with a zod
+schema and checks each rule from the list above:
+
+```ts title="src/identity/google/google-id-token.verifier.ts"
+import { Injectable, inject } from 'bunavel';
+import { z } from 'zod';
+import { AppConfig } from '../../config/app.config';
+
+const ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
+const CLOCK_SKEW_SECONDS = 30;
+/** However keys are missing or stale, Google is asked at most this often. */
+const MIN_REFETCH_MS = 30_000;
+const FETCH_TIMEOUT_MS = 5_000;
+
+const Header = z.object({ alg: z.literal('RS256'), kid: z.string() });
+
+/** The claims of a Google ID token that the API relies on. */
+export const GoogleClaims = z.object({
+  iss: z.string(),
+  aud: z.string(),
+  sub: z.string(),
+  iat: z.number(),
+  exp: z.number(),
+  nbf: z.number().optional(),
+  email: z.email(),
+  email_verified: z.boolean(),
+  name: z.string().optional(),
+  picture: z.string().optional(),
+  nonce: z.string().optional(),
+});
+
+export type GoogleClaims = z.output<typeof GoogleClaims>;
+
+const Jwks = z.object({
+  keys: z.array(z.object({ kid: z.string(), kty: z.literal('RSA'), n: z.string(), e: z.string() })),
+});
+
+const decode = (part: string) => JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+
+/**
+ * Verifies Google ID tokens with Web Crypto: an RS256 signature by one of Google's keys (from
+ * GOOGLE_JWKS_URL), then issuer, audience (your client id), times, nonce and a verified email.
+ * Returns the claims, or null for any token that fails a check.
+ */
+@Injectable()
+export class GoogleIdTokenVerifier {
+  private readonly config = inject(AppConfig);
+  private keys = new Map<string, CryptoKey>();
+  private keysExpireAt = 0;
+  private lastFetchAt = Number.NEGATIVE_INFINITY;
+  private inFlight: Promise<void> | undefined;
+
+  async verify(token: string, nonce?: string): Promise<GoogleClaims | null> {
+    const [header, payload, signature, extra] = token.split('.');
+
+    if (!header || !payload || !signature || extra !== undefined) return null;
+
+    try {
+      const { kid } = Header.parse(decode(header));
+      const key = await this.key(kid);
+      const signed =
+        key !== undefined &&
+        (await crypto.subtle.verify(
+          'RSASSA-PKCS1-v1_5',
+          key,
+          Buffer.from(signature, 'base64url'),
+          new TextEncoder().encode(`${header}.${payload}`),
+        ));
+
+      if (!signed) return null;
+
+      const claims = GoogleClaims.parse(decode(payload));
+      const now = Date.now() / 1000;
+      const valid =
+        ISSUERS.includes(claims.iss) &&
+        claims.aud === this.config.GOOGLE_CLIENT_ID &&
+        claims.exp + CLOCK_SKEW_SECONDS >= now &&
+        claims.iat - CLOCK_SKEW_SECONDS <= now &&
+        (claims.nbf === undefined || claims.nbf - CLOCK_SKEW_SECONDS <= now) &&
+        (nonce === undefined || claims.nonce === nonce) &&
+        // An unverified address could belong to someone else.
+        claims.email_verified === true;
+
+      return valid ? claims : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The public key for `kid`. The key set is refetched when it is stale or lacks `kid` (Google
+   * rotated), at most once per MIN_REFETCH_MS, with one request shared by concurrent callers.
+   * A failed fetch keeps the keys we have until they expire.
+   */
+  private async key(kid: string): Promise<CryptoKey | undefined> {
+    const stale = Date.now() >= this.keysExpireAt;
+
+    if ((stale || !this.keys.has(kid)) && Date.now() - this.lastFetchAt >= MIN_REFETCH_MS) {
+      this.lastFetchAt = Date.now();
+      this.inFlight ??= this.fetchKeys().finally(() => (this.inFlight = undefined));
+    }
+
+    await this.inFlight?.catch(() => undefined);
+
+    return Date.now() < this.keysExpireAt ? this.keys.get(kid) : undefined;
+  }
+
+  private async fetchKeys(): Promise<void> {
+    const res = await fetch(this.config.GOOGLE_JWKS_URL, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+
+    if (!res.ok) throw new Error(`Google JWKS answered ${res.status}`);
+
+    const { keys } = Jwks.parse(await res.json());
+    const maxAge = /max-age=(\d+)/.exec(res.headers.get('cache-control') ?? '')?.[1];
+    const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+    const imported = await Promise.all(
+      keys.map(async (jwk) => {
+        const key = await crypto.subtle.importKey('jwk', jwk, algorithm, false, ['verify']);
+
+        return [jwk.kid, key] as const;
+      }),
+    );
+
+    this.keys = new Map(imported);
+    this.keysExpireAt = Date.now() + Number(maxAge ?? 300) * 1000;
+  }
+}
+```
+
+Some details matter for security and for staying up:
+
+- **The algorithm is fixed.** The header must say `RS256`, and the key is imported for
+  RSASSA-PKCS1-v1_5 with SHA-256 only. A token can't talk the verifier into another algorithm,
+  `none` included.
+- **The audience is your client ID.** Without that check, any app's Google sign-in would work on
+  yours.
+- **The key set is fetched carefully.** It is kept for the `max-age` Google sends. A stale set or an
+  unknown `kid` (Google rotated) triggers a refetch, but never more than once every 30 seconds, so
+  made-up key ids can't turn your API into a load generator against Google. Concurrent requests
+  share one fetch, which gives up after 5 seconds, and a failed fetch keeps the keys you have until
+  they expire.
+- **Every failure is `null`.** The caller never has to tell a bad signature from a malformed token.
+
+</Step>
+<Step>
+
+### Add Google to Better Auth
+
+Register the Google provider with your verifier as its `verifyIdToken`, and turn off implicit
+linking:
+
+```ts title="src/identity/better-auth.ts"
+    socialProviders: {
+      google: {
+        clientId: config.GOOGLE_CLIENT_ID,
+        clientSecret: config.GOOGLE_CLIENT_SECRET,
+        // Our own check, against GOOGLE_JWKS_URL, so tests can use a local key set.
+        verifyIdToken: async (token, nonce) => (await google.verify(token, nonce)) !== null,
+      },
+    },
+    account: {
+      // A Google sign-in never joins an existing account by email: the account's owner
+      // connects Google while signed in (POST /me/accounts/google).
+      accountLinking: { disableImplicitLinking: true },
+    },
+```
+
+Implicit linking means that a Google sign-in whose email matches an existing user is added to that
+user. But nobody has proved they own that account's email: whoever registered it with a password
+could be an attacker waiting for the real owner to sign in with Google, and would then share their
+account. With `disableImplicitLinking`, Better Auth refuses (`OAUTH_LINK_ERROR`), and the owner
+connects Google while signed in instead, which the accounts module below handles.
+
+`createBetterAuth()` now takes the verifier as a third parameter. Provide it in `TokensModule`,
+pass it to the factory, and export it for the accounts module:
+
+```ts title="src/identity/tokens.module.ts"
+@Module({
+  providers: [
+    GoogleIdTokenVerifier,
+    {
+      provide: BETTER_AUTH,
+      inject: [AppConfig, PgPool, GoogleIdTokenVerifier],
+      useFactory: (config: AppConfig, pool: PgPool, google: GoogleIdTokenVerifier) =>
+        createBetterAuth(config, pool, google),
+    },
+    RefreshTokensService,
+    TokensService,
+    BetterAuthErrors,
+  ],
+  exports: [BETTER_AUTH, TokensService, RefreshTokensService, GoogleIdTokenVerifier],
+})
+export class TokensModule {}
+```
+
+</Step>
+<Step>
+
+### Exchange the ID token for the API's tokens
+
+The request body is the ID token, and the nonce if the client asked Google for one:
+
+```ts title="src/identity/dto/google.dto.ts"
+import { z } from 'zod';
+
+/** An ID token from Google Identity Services (the `credential` of its sign-in callback). */
+export const GoogleIdTokenDto = z
+  .object({
+    idToken: z.string().min(1).max(4096).describe('A Google ID token (a JWT)'),
+    nonce: z
+      .string()
+      .min(1)
+      .max(256)
+      .optional()
+      .describe('The nonce the client passed to Google, if any: the token must carry it'),
+  })
+  .meta({ id: 'GoogleIdToken' });
+```
+
+Add `signInWithGoogle()` to `TokensService`. `signInSocial()` verifies the token through your
+verifier, finds or creates the user, and opens a Better Auth session. As with passwords, that
+session is deleted and a refresh session starts:
+
+```ts title="src/identity/tokens.service.ts"
+  /**
+   * Signs in with a Google ID token: the Google account's user, created on first sign-in. An
+   * email that already has an account is refused until its owner connects Google.
+   */
+  async signInWithGoogle(idToken: string, nonce?: string): Promise<TokenPair> {
+    const result = await this.auth.api
+      .signInSocial({ body: { provider: 'google', idToken: { token: idToken, nonce } } })
+      .catch((error: unknown) => {
+        if (isAPIError(error) && error.body?.code === 'OAUTH_LINK_ERROR') {
+          throw new ConflictException(
+            'This email already has an account: sign in to it, then connect Google',
+          );
+        }
+
+        throw error;
+      });
+
+    if (!('user' in result) || !result.token) throw new UnauthorizedException('Invalid ID token');
+
+    await this.dropBetterAuthSession(result.token);
+
+    return this.startSession(result.user);
+  }
+```
+
+It needs two more imports at the top of the file: `isAPIError` from `better-auth/api`, and
+`ConflictException` from `bunavel`.
+
+Add the route to the auth controller, next to sign-in. It is `@Public()` and rate-limited like the
+other `/auth` routes:
+
+```ts title="src/identity/identity.controller.ts"
+  @Post('/google', { body: GoogleIdTokenDto })
+  @Public()
+  @SkipThrottle({ tokens: true })
+  @ApiOkResponse({ type: TokenPair })
+  @ApiUnauthorizedResponse({ description: 'Invalid ID token' })
+  @ApiConflictResponse({ description: 'The email has an account: connect Google to it instead' })
+  signInWithGoogle(ctx: Ctx<'/google', { body: typeof GoogleIdTokenDto }>) {
+    return this.tokens.signInWithGoogle(ctx.body.idToken, ctx.body.nonce);
+  }
+```
+
+</Step>
+<Step>
+
+### Manage connected accounts
+
+A connected account is a row in Better Auth's `account` table: `credential` for the password,
+`google` for a Google account, keyed by Google's stable user id (`sub`). Make the database refuse a
+Google account on two users, with a unique index in `MigrationsService`, at the start of the
+transaction:
+
+```ts title="src/database/migrations.service.ts"
+    await this.sql.begin(async (tx) => {
+      // One user per Google account, enforced by the database rather than by a lookup first.
+      await tx`
+        create unique index if not exists account_provider_account
+        on account ("providerId", "accountId")`;
+```
+
+The service reads and writes accounts with SQL, each change in a transaction:
+
+```ts title="src/accounts/interfaces/connected-account.interface.ts"
+/** A sign-in method connected to a user. */
+export interface ConnectedAccount {
+  provider: string;
+  accountId: string;
+  connectedAt: Date;
+}
+```
+
+```ts title="src/accounts/accounts.service.ts"
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+  inject,
+} from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { AppConfig } from '../config/app.config';
+import type { CurrentUser } from '../identity/dto/tokens.dto';
+import { GoogleIdTokenVerifier } from '../identity/google/google-id-token.verifier';
+import { RefreshTokensService } from '../identity/refresh-tokens.service';
+import type { ConnectedAccount } from './interfaces/connected-account.interface';
+
+interface AccountRow {
+  id: string;
+  provider: string;
+  accountId: string;
+  connectedAt: Date;
+}
+
+/** Postgres' unique_violation, as Bun's SQL client reports it. */
+const isUniqueViolation = (error: unknown) =>
+  typeof error === 'object' && error !== null && (error as { errno?: unknown }).errno === '23505';
+
+/**
+ * The sign-in methods connected to a user: `credential` (email and password) and `google`.
+ * They are rows of Better Auth's `account` table, which this service reads and writes with SQL.
+ */
+@Injectable()
+export class AccountsService {
+  private readonly sql = inject(Sql);
+  private readonly google = inject(GoogleIdTokenVerifier);
+  private readonly refreshTokens = inject(RefreshTokensService);
+  private readonly config = inject(AppConfig);
+
+  async list(userId: string): Promise<ConnectedAccount[]> {
+    const rows = await this.accounts(userId, this.sql);
+
+    return rows.map(({ provider, accountId, connectedAt }) => ({
+      provider,
+      accountId,
+      connectedAt,
+    }));
+  }
+
+  /** Connects the Google account behind a fresh ID token to the signed-in user. */
+  async connectGoogle(user: CurrentUser, idToken: string, nonce?: string) {
+    await this.requireRecentSignIn(user);
+
+    const claims = await this.google.verify(idToken, nonce);
+
+    if (!claims) throw new UnauthorizedException('Invalid ID token');
+
+    const alreadyConnected = await this.sql
+      .begin(async (tx) => {
+        const accounts = await this.lockAccounts(user.id, tx);
+        const current = accounts.find((a) => a.provider === 'google');
+
+        if (current?.accountId === claims.sub) return true;
+
+        if (current) throw new ConflictException('Disconnect your Google account first');
+
+        await tx`
+          insert into account (id, "accountId", "providerId", "userId", "createdAt", "updatedAt")
+          values (${crypto.randomUUID()}, ${claims.sub}, 'google', ${user.id}, now(), now())`;
+
+        return false;
+      })
+      .catch((error: unknown) => {
+        // The unique index on (providerId, accountId): another user has this Google account.
+        if (isUniqueViolation(error)) {
+          throw new ConflictException('This Google account is connected to another user');
+        }
+
+        throw error;
+      });
+
+    return alreadyConnected ? this.list(user.id) : this.changed(user);
+  }
+
+  /** Disconnects a provider, as long as the user keeps another way to sign in. */
+  async disconnect(user: CurrentUser, provider: string): Promise<ConnectedAccount[]> {
+    await this.requireRecentSignIn(user);
+    await this.sql.begin(async (tx) => {
+      const accounts = await this.lockAccounts(user.id, tx);
+      const account = accounts.find((a) => a.provider === provider);
+
+      if (!account) throw new NotFoundException(`No ${provider} account is connected`);
+
+      if (accounts.length === 1) throw new ConflictException("Can't disconnect the last account");
+
+      await tx`delete from account where id = ${account.id}`;
+    });
+
+    return this.changed(user);
+  }
+
+  /**
+   * A stolen access token must not be enough to add an attacker's Google account: changes need
+   * a sign-in (not a refresh) from the last RECENT_AUTH_MAX_AGE seconds, that is still signed in.
+   */
+  private async requireRecentSignIn(user: CurrentUser) {
+    if (!(await this.refreshTokens.isActive(user.sessionId))) {
+      throw new UnauthorizedException('This sign-in has ended');
+    }
+
+    if (Date.now() / 1000 - user.authTime > this.config.RECENT_AUTH_MAX_AGE) {
+      throw new ForbiddenException('Sign in again to change how you sign in');
+    }
+  }
+
+  /**
+   * Locks the user's row for the transaction, so two concurrent changes to the same user's
+   * accounts run one after the other (both can't remove "the other" method, for instance).
+   */
+  private async lockAccounts(userId: string, tx: Sql): Promise<AccountRow[]> {
+    await tx`select id from "user" where id = ${userId} for no key update`;
+
+    return this.accounts(userId, tx);
+  }
+
+  private accounts(userId: string, sql: Sql): Promise<AccountRow[]> {
+    return sql<AccountRow[]>`
+      select id, "providerId" as provider, "accountId" as "accountId", "createdAt" as "connectedAt"
+      from account where "userId" = ${userId} order by "createdAt", id`;
+  }
+
+  /** How the user signs in changed: sign out every other session. */
+  private async changed(user: CurrentUser): Promise<ConnectedAccount[]> {
+    await this.refreshTokens.revokeOthers(user.id, user.sessionId);
+
+    return this.list(user.id);
+  }
+}
+```
+
+- **Changes need a recent, live sign-in.** An access token can be stolen, and a refresh keeps it
+  going. So connecting or disconnecting checks the token's `auth_time`, the moment the user last
+  proved who they are (a refresh keeps the original), and answers 403 when it is older than five
+  minutes. The client then asks the user to sign in again. It also checks that the token's sign-in
+  (`sid`) still exists, so a token from a signed-out session gets a 401 here at once.
+- **One change at a time per user.** Each change locks the user's row (`select ... for no key update`)
+  before it reads the accounts, so two concurrent requests can't both remove "the other" method
+  and leave the user with none.
+- **Connecting** needs a fresh ID token too: it proves the user controls that Google account. One
+  Google account per user, and one user per Google account (the unique index turns a race into a 409).
+- **Disconnecting** refuses to remove the last method, which would lock the user out.
+- **After a change, other sessions end.** `revokeOthers()` deletes every refresh session but the
+  current one (`sid`), so a thief's session doesn't survive the owner securing the account.
+
+<Callout title="Sign-out and access tokens">
+  Only these account changes check that the sign-in is still live. Every other route trusts the
+  access token alone, as JWTs are meant to be used, so after sign-out an access token keeps working
+  for the rest of its 15 minutes. For immediate sign-out everywhere, call
+  `refreshTokens.isActive(sid)` in `TokensService.authenticate()`, at the cost of a query per
+  request.
+</Callout>
+
+The DTOs describe the responses for the OpenAPI document and restrict `:provider` to the two known
+values. The controller is rate-limited like the auth routes:
+
+```ts title="src/accounts/dto/connected-account.dto.ts"
+import { z } from 'zod';
+
+export const ConnectedAccount = z
+  .object({
+    provider: z.string().describe('`credential` for email and password, or `google`'),
+    accountId: z.string().describe("The provider's id for the account"),
+    connectedAt: z.iso.datetime(),
+  })
+  .meta({ id: 'ConnectedAccount' });
+
+export const ConnectedAccounts = z.array(ConnectedAccount).meta({ id: 'ConnectedAccounts' });
+
+export const ProviderParams = z.object({ provider: z.enum(['credential', 'google']) });
+```
+
+```ts title="src/accounts/accounts.controller.ts"
+import { Controller, Delete, Get, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import {
+  ApiConflictResponse,
+  ApiForbiddenResponse,
+  ApiOkResponse,
+  ApiTags,
+  ApiUnauthorizedResponse,
+} from 'bunavel/openapi';
+import { SkipThrottle, ThrottlerGuard } from 'bunavel/throttler';
+import { GoogleIdTokenDto } from '../identity/dto/google.dto';
+import { AccountsService } from './accounts.service';
+import { ConnectedAccounts, ProviderParams } from './dto/connected-account.dto';
+
+/** The signed-in user's connected accounts. Needs an access token, like every route. */
+@Controller('/me/accounts')
+@UseGuards(ThrottlerGuard)
+@ApiTags('Accounts')
+@ApiForbiddenResponse({ description: 'Changes need a sign-in from the last few minutes' })
+export class AccountsController {
+  private readonly accounts = inject(AccountsService);
+
+  @Get('/')
+  @SkipThrottle()
+  @ApiOkResponse({ type: ConnectedAccounts })
+  list(ctx: Ctx<'/'>) {
+    return this.accounts.list(ctx.user!.id);
+  }
+
+  @Post('/google', { body: GoogleIdTokenDto })
+  @ApiOkResponse({ type: ConnectedAccounts })
+  @ApiUnauthorizedResponse({ description: 'Invalid ID token' })
+  @ApiConflictResponse({ description: 'Another Google account is connected, or this one is taken' })
+  connectGoogle(ctx: Ctx<'/google', { body: typeof GoogleIdTokenDto }>) {
+    return this.accounts.connectGoogle(ctx.user!, ctx.body.idToken, ctx.body.nonce);
+  }
+
+  @Delete('/:provider', { params: ProviderParams })
+  @ApiOkResponse({ type: ConnectedAccounts })
+  @ApiConflictResponse({ description: 'It is the only way left to sign in' })
+  disconnect(ctx: Ctx<'/:provider', { params: typeof ProviderParams }>) {
+    return this.accounts.disconnect(ctx.user!, ctx.params.provider);
+  }
+}
+```
+
+```ts title="src/accounts/accounts.module.ts"
+import { Module } from 'bunavel';
+import { TokensModule } from '../identity/tokens.module';
+import { AccountsController } from './accounts.controller';
+import { AccountsService } from './accounts.service';
+
+@Module({
+  imports: [TokensModule],
+  controllers: [AccountsController],
+  providers: [AccountsService],
+})
+export class AccountsModule {}
+```
+
+Import `AccountsModule` from `./accounts/accounts.module` in `AppModule`, and list it after `NotesModule`:
+
+```ts title="src/app.module.ts"
+    NotesModule,
+    AccountsModule,
+```
+
+</Step>
+<Step>
+
+### Try it
+
+Set `GOOGLE_CLIENT_ID`, migrate (for the new index) and start the app:
+
+```sh
+bun run db:migrate
+bun run start:dev
+```
+
+In the front end, the ID token is the `credential` field that Google Identity Services passes to
+your sign-in callback; see Google's
+[Sign in with Google](https://developers.google.com/identity/gsi/web/guides/overview) guide. Post
+it to the API:
+
+```sh
+curl -X POST localhost:3000/auth/google -H 'content-type: application/json' \
+  -d "{\"idToken\":\"$ID_TOKEN\"}"
+```
+
+The outputs below come from a run with `GOOGLE_JWKS_URL` pointing at the test suite's fake Google
+(next step), so the ids are made up:
+
+```text
+{"tokenType":"Bearer","accessToken":"eyJhbGciOiJFZERTQSIsImtpZCI6ImxDMGN6TDA1Q2x6Szk5V29JV0tIZm81UmI4M2ZsUlJaIn0.eyJpYXQiOjE3OTcyNjAzNjksInN1YiI6IkZka0hvTHl0Y0hFSUFXb3Raa2JPbVRmcjhqMWpZNUtDIiwiZW1haWwiOiJhZGFAZ21haWwuY29tIiwibmFtZSI6IkFkYSBMb3ZlbGFjZSIsInNpZCI6IjI0NGYxNjQ5LTE5MTUtNDA4NS05OTFlLTdlNDhhZWYyODI1MiIsImF1dGhfdGltZSI6MTc5NzI2MDM2OSwiZXhwIjoxNzk3MjYxMjY5LCJpc3MiOiJodHRwOi8vbG9jYWxob3N0OjMwMDAiLCJhdWQiOiJodHRwOi8vbG9jYWxob3N0OjMwMDAifQ.YmQVTk2GxbGFqPw3S1pK6kEbNjZbAgMw286Vcjl8p56IfF0FwPO52gKjek1HR4AiTwTLF3xSV-2FT4y8C_MeDw","expiresIn":900,"refreshToken":"Hg42cKKKJAOQ2kpu8KCaAhq1pPuA2AzIUZHGl0Vex_I"}
+```
+
+The access token is the API's own, signed with its own key, so `/auth/me` and the notes work as
+before. The user and their Google account now exist:
+
+```sh
+curl localhost:3000/auth/me -H "authorization: Bearer $TOKEN"
+curl localhost:3000/me/accounts -H "authorization: Bearer $TOKEN"
+```
+
+```text
+{"id":"FdkHoLytcHEIAWotZkbOmTfr8j1jY5KC","email":"ada@gmail.com","name":"Ada Lovelace"}
+[{"provider":"google","accountId":"109876543210987654321","connectedAt":"2026-12-14T14:59:29.867Z"}]
+```
+
+A token issued for another client ID, or one whose email Google hasn't verified, is refused:
+
+```json
+{ "statusCode": 401, "message": "Invalid token", "code": "INVALID_TOKEN" }
+```
+
+Grace signed up with a password as `grace@example.com`, on her laptop and then on her phone. A
+Google sign-in with that email is refused:
+
+```json
+{
+  "statusCode": 409,
+  "message": "This email already has an account: sign in to it, then connect Google"
+}
+```
+
+Signed in on her phone a moment ago, she connects her Google account:
+
+```sh
+curl -X POST localhost:3000/me/accounts/google -H "authorization: Bearer $PHONE_TOKEN" \
+  -H 'content-type: application/json' -d "{\"idToken\":\"$GRACE_ID_TOKEN\"}"
+```
+
+```json
+[
+  {
+    "provider": "credential",
+    "accountId": "RzOoGu087UU8SnLWH06YGBRFm4wepx75",
+    "connectedAt": "2026-12-14T14:59:30.037Z"
+  },
+  {
+    "provider": "google",
+    "accountId": "101111111111111111111",
+    "connectedAt": "2026-12-14T14:59:30.201Z"
+  }
+]
+```
+
+The laptop's session ended with that change: its refresh token is refused. And from now on,
+`POST /auth/google` with her Google account signs her in to that same user:
+
+```text
+{"statusCode":401,"message":"Invalid or expired refresh token"}
+{"id":"RzOoGu087UU8SnLWH06YGBRFm4wepx75","email":"grace@example.com","name":"Grace Hopper"}
+```
+
+The other rules, as the API answers them:
+
+```text
+Grace connects a second Google account
+{"statusCode":409,"message":"Disconnect your Google account first"}
+
+Ada disconnects Google, her only sign-in method
+{"statusCode":409,"message":"Can't disconnect the last account"}
+
+Grace disconnects Google an hour after signing in, with a refreshed access token
+{"statusCode":403,"message":"Sign in again to change how you sign in"}
+
+The same right after signing in again
+[{"provider":"credential","accountId":"RzOoGu087UU8SnLWH06YGBRFm4wepx75","connectedAt":"2026-12-14T14:59:30.037Z"}]
+```
+
+</Step>
+<Step>
+
+### Test without Google
+
+The tests need ID tokens that the verifier accepts, without Google's private keys. So they play
+Google: generate an RSA key pair with Web Crypto, serve its public half as a JWKS from a local
+`Bun.serve()` on a free port, and sign tokens with the private half. Each token gets sensible
+default claims that a test can override, and the fake can rotate its key or go down:
+
+```ts title="test/support/fake-google.ts"
+/**
+ * A stand-in for Google in tests: an RSA key pair, its public half served as a JWKS by a local
+ * Bun.serve, and ID tokens signed with the private half. Nothing reaches the real Google.
+ */
+export const CLIENT_ID = 'test-client.apps.googleusercontent.com';
+
+const algorithm = {
+  name: 'RSASSA-PKCS1-v1_5',
+  modulusLength: 2048,
+  publicExponent: new Uint8Array([1, 0, 1]),
+  hash: 'SHA-256',
+};
+
+interface SigningKey {
+  kid: string;
+  privateKey: CryptoKey;
+  jwk: { n?: string; e?: string };
+}
+
+export interface FakeGoogle {
+  jwksUrl: string;
+  /** Requests the JWKS endpoint has answered. */
+  jwksRequests: () => number;
+  /** An ID token with sensible claims, overridden by `claims`; `kid` changes only the header. */
+  idToken: (claims?: Record<string, unknown>, options?: { kid?: string }) => Promise<string>;
+  /** Google rotates: a new key signs, and the JWKS lists only it. */
+  rotate: () => Promise<void>;
+  /** The JWKS answers 503 while true. */
+  setDown: (down: boolean) => void;
+  stop: () => Promise<void>;
+}
+
+let keys = 0;
+
+async function newKey(): Promise<SigningKey> {
+  const { publicKey, privateKey } = (await crypto.subtle.generateKey(algorithm, true, [
+    'sign',
+    'verify',
+  ])) as CryptoKeyPair;
+
+  return {
+    kid: `test-key-${++keys}`,
+    privateKey,
+    jwk: await crypto.subtle.exportKey('jwk', publicKey),
+  };
+}
+
+const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+export async function startFakeGoogle(): Promise<FakeGoogle> {
+  let key = await newKey();
+  let requests = 0;
+  let down = false;
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      requests++;
+
+      if (down) return new Response('unavailable', { status: 503 });
+
+      const { kid, jwk } = key;
+
+      return Response.json(
+        { keys: [{ kid, kty: 'RSA', alg: 'RS256', use: 'sig', n: jwk.n, e: jwk.e }] },
+        { headers: { 'cache-control': 'public, max-age=3600' } },
+      );
+    },
+  });
+
+  return {
+    jwksUrl: server.url.href,
+    jwksRequests: () => requests,
+    async idToken(claims = {}, options = {}) {
+      const now = Math.floor(Date.now() / 1000);
+      const header = encode({ alg: 'RS256', kid: options.kid ?? key.kid, typ: 'JWT' });
+      const payload = encode({
+        iss: 'https://accounts.google.com',
+        aud: CLIENT_ID,
+        sub: '1000001',
+        email: 'ada@gmail.com',
+        email_verified: true,
+        name: 'Ada Lovelace',
+        iat: now,
+        exp: now + 3600,
+        ...claims,
+      });
+      const signature = await crypto.subtle.sign(
+        'RSASSA-PKCS1-v1_5',
+        key.privateKey,
+        new TextEncoder().encode(`${header}.${payload}`),
+      );
+
+      return `${header}.${payload}.${Buffer.from(signature).toString('base64url')}`;
+    },
+    async rotate() {
+      key = await newKey();
+    },
+    setDown(value) {
+      down = value;
+    },
+    stop: () => server.stop(true),
+  };
+}
+```
+
+The e2e helper from the first tutorial starts the fake too and points the app at it through
+`GOOGLE_JWKS_URL`. The new test files, in `examples/google-login/test`:
+
+- `google-id-token.verifier.test.ts` needs neither a database nor the network, so it always runs.
+  Each test gets a fresh verifier. It covers every reason to refuse a token (audience, issuer,
+  expired, issued in the future, not yet valid, nonce, unverified email, a changed payload,
+  another algorithm, `alg: "none"`, another key under Google's `kid`), and the key cache:
+  one fetch for concurrent requests, rotation followed at most every 30 seconds (with
+  `setSystemTime()` from `bun:test`), refetching at `max-age`, and serving unexpired keys while
+  the key server is down.
+- `google.e2e.test.ts` signs in with Google, checks the nonce, the takeover rule, connecting
+  (which signs other sessions out), the recent and live sign-in requirements, one Google account per
+  user and per Google account, two concurrent disconnects, and disconnecting.
+
+```sh
+TEST_PG_URL=postgres://postgres@localhost:5432/postgres bun test
+```
+
+```text
+ 56 pass
+ 0 fail
+ 97 expect() calls
+Ran 56 tests across 8 files. [4.71s]
+```
+
+Without `TEST_PG_URL`, the e2e suites skip and the unit tests still run:
+
+```text
+ 17 pass
+ 50 skip
+ 0 fail
+ 40 expect() calls
+Ran 67 tests across 8 files. [512.00ms]
+```
+
+</Step>
+<Step>
+
+### Deploy
+
+Nothing changes from the [first tutorial's deployment](/docs/tutorials/rest-api-jwt): build the
+bundle, run `bun dist/main.js migrate`, then `bun dist/main.js`. Set `GOOGLE_CLIENT_ID` in the
+environment, leave `GOOGLE_JWKS_URL` at its default, and make sure the server can reach
+`www.googleapis.com` to fetch the keys. Add your production front end's origin to the OAuth
+client's authorized JavaScript origins in Google Cloud.
+
+</Step>
+</Steps>
+
+## Next steps
+
+- Restrict sign-in to your Google Workspace domain: check the `hd` claim in the verifier. Google
+  documents it in
+  [Verify the Google ID token](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token).
+- Ask Google for a nonce on the client and send it with the ID token, so a token can't be replayed
+  into another sign-in.
+- Add roles and ownership rules: [Authorization](/docs/security/authorization).
+- Read how `ctx.user` is resolved and shared: [Authentication](/docs/security/authentication).
