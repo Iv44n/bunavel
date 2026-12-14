@@ -14,7 +14,7 @@ You'll also give users **connected accounts**: their password and their Google a
 can connect and disconnect, guarded the way sensitive account changes should be. And the tests will
 verify real RS256 signatures without ever calling Google.
 
-The finished app is in `examples/google-login` in the bunavel repository. This page shows the
+The finished app is in `tutorials/google-login` in the bunavel repository. This page shows the
 files that are new and, for the ones the first tutorial already wrote, only the parts that change.
 
 ## What you'll build
@@ -907,7 +907,7 @@ export async function startFakeGoogle(): Promise<FakeGoogle> {
 ```
 
 The e2e helper from the first tutorial starts the fake too and points the app at it through
-`GOOGLE_JWKS_URL`. The new test files, in `examples/google-login/test`:
+`GOOGLE_JWKS_URL`. The new test files, in `tutorials/google-login/test`:
 
 - `google-id-token.verifier.test.ts` needs neither a database nor the network, so it always runs.
   Each test gets a fresh verifier. It covers every reason to refuse a token (audience, issuer,

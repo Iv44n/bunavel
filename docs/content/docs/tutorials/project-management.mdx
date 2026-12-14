@@ -8,7 +8,7 @@ invite members, and track tasks with assignees, statuses and due dates. Everyone
 sees changes as they happen, over Server-Sent Events, and a scheduled job reminds assignees when a task
 falls due, safely even when several instances of the app run the job at once.
 
-The finished app is in the bunavel repository under `examples/project-management`. Code blocks show its
+The finished app is in the bunavel repository under `tutorials/project-management`. Code blocks show its
 files; a block marked as an earlier step shows a file as it is at that point.
 
 ## What you'll build
@@ -1903,7 +1903,7 @@ sign-out over [Redis](/docs/application/redis) pub/sub if that window matters, a
 ## 10. Test it
 
 The e2e tests create a database of their own on the `TEST_PG_URL` server and drop it afterwards; without
-the variable they skip. `examples/project-management/test/support.ts` holds the helpers: `bootApp()` boots
+the variable they skip. `tutorials/project-management/test/support.ts` holds the helpers: `bootApp()` boots
 one or more app instances on that database (and puts the environment back afterwards), and `signUp()`,
 `as()`, `createProject()` and `addMember()` drive the API.
 
@@ -1970,7 +1970,7 @@ test('reminds once for open tasks due within the lead time', async () => {
 });
 ```
 
-The rest, in `examples/project-management/test/`:
+The rest, in `tutorials/project-management/test/`:
 
 - `reminders.e2e.test.ts`: also the schedule, re-arming on a new due date or assignee, and notifications.
 - `projects.e2e.test.ts`: accounts, the sign-in limit, outsiders, oversized ids, and invitations.

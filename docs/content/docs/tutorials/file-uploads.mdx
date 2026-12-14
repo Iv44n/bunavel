@@ -10,7 +10,7 @@ server while you develop and to an S3-compatible bucket (AWS S3, Cloudflare R2, 
 production, and switching between the two is a single environment variable.
 
 The finished app is in the repository under
-[`examples/file-uploads`](https://github.com/bunavel/bunavel/tree/main/examples/file-uploads).
+[`tutorials/file-uploads`](https://github.com/bunavel/bunavel/tree/main/tutorials/file-uploads).
 
 ## What you'll build
 
@@ -319,7 +319,7 @@ The rest of the class is short: `text()`, `bytes()`, `stream()`, `exists()`, `st
 `delete()` wrap `Bun.file()` and `node:fs/promises`, a missing file rejects with
 `code: 'NoSuchKey'` as S3 does, `list()` reads the directory, and `presign()` throws, since only
 the app can serve a local file. The full file is
-[`src/storage/local-disk.ts`](https://github.com/bunavel/bunavel/tree/main/examples/file-uploads/src/storage/local-disk.ts).
+[`src/storage/local-disk.ts`](https://github.com/bunavel/bunavel/tree/main/tutorials/file-uploads/src/storage/local-disk.ts).
 
 Register one disk, `files`, in the root module. It is a `LocalDisk` or a set of S3 options,
 depending on the configuration; nothing else in the app knows which:
@@ -1561,7 +1561,7 @@ test('parallel uploads through two instances never add up to more than the quota
 ```
 
 The other test files cover the rest, each in
-[`examples/file-uploads/test`](https://github.com/bunavel/bunavel/tree/main/examples/file-uploads/test):
+[`tutorials/file-uploads/test`](https://github.com/bunavel/bunavel/tree/main/tutorials/file-uploads/test):
 
 | File                          | What it proves                                                               |
 | ----------------------------- | ---------------------------------------------------------------------------- |

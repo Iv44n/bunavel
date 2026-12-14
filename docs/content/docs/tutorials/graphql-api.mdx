@@ -8,7 +8,7 @@ can see, publish them to a public feed, and readers comment. Clients page throug
 cursors and watch a post's comments arrive live. Everything is served from one GraphQL endpoint,
 backed by PostgreSQL through Bun's own SQL client.
 
-The finished app is in the bunavel repository under `examples/graphql-api`. Code blocks show its files;
+The finished app is in the bunavel repository under `tutorials/graphql-api`. Code blocks show its files;
 a block marked as an earlier step shows a file as it is at that point, before later steps add to it.
 
 ## What you'll build
@@ -1688,7 +1688,7 @@ subscription already running keeps streaming after its token is signed out; it d
 
 The tests run against a real PostgreSQL, on a database of their own that they create and drop. They read
 the server's URL from `TEST_PG_URL` and skip, with that reason in the test name, when it isn't set.
-`examples/graphql-api/test/support.ts` holds the helpers: `bootApp()` creates the database, sets the
+`tutorials/graphql-api/test/support.ts` holds the helpers: `bootApp()` creates the database, sets the
 environment (and puts it back afterwards) and lets a test override providers; `gql()` posts an operation;
 `signUp()` makes an account.
 
@@ -1712,7 +1712,7 @@ test('aliased fields in one request each count against the limit', async () => {
 });
 ```
 
-The rest, in `examples/graphql-api/test/`:
+The rest, in `tutorials/graphql-api/test/`:
 
 - `limits.e2e.test.ts`: also the sign-in limit, and `maxComplexity` refusing aliased `signIn` fields and an
   oversized query.

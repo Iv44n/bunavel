@@ -29,7 +29,7 @@ pages, and `content/docs/meta.json` orders the categories. Site name, routes and
 - **One running example.** The Overview pages build one app (cats); later pages reuse it where they can.
 - **Name the file** of every code block that belongs in one: ` ```ts title="src/cats/cats.controller.ts" `.
 - **Only what exists.** Every API on a page is in `packages/*/src`; non-trivial examples are
-  type-checked before they're published. Adapt examples from `test/` and `examples/` where possible.
+  type-checked before they're published. Adapt examples from `test/`, `samples/` and `tutorials/` where possible.
 - **Stand alone.** Describe bunavel on its own terms, without comparisons to other frameworks. Mention
   another framework only where bunavel interoperates with it.
 - **Callouts:** `<Callout title="Hint">` for tips, `<Callout type="warn">` for pitfalls.

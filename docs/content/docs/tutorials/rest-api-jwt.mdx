@@ -19,7 +19,7 @@ valid access token into `ctx.user`, a global `AuthGuard` turns everything else a
 alone. The finished app also serves an OpenAPI document with an interactive reference, answers
 liveness and readiness probes, and has tests that boot it against a real database.
 
-The finished app is in `examples/rest-api-jwt` in the bunavel repository; every file on this page
+The finished app is in `tutorials/rest-api-jwt` in the bunavel repository; every file on this page
 matches it.
 
 ## What you'll build
@@ -1595,7 +1595,7 @@ describe.skipIf(!PG_URL)('rate limiting on /auth (e2e, TEST_PG_URL)', () => {
 });
 ```
 
-The other files, in `examples/rest-api-jwt/test`:
+The other files, in `tutorials/rest-api-jwt/test`:
 
 - `auth.e2e.test.ts`: sign-up, sign-in, and every way an access token is refused (expired, another
   issuer or audience, a changed payload, `alg: "none"`, another key under the same `kid`); refresh

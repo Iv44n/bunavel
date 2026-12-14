@@ -15,7 +15,7 @@ harder than they look, and the app solves both:
   resource has an IANA time zone, instants are stored in UTC, the API accepts only times with an
   offset, and every response shows both.
 
-The finished app is in the bunavel repository under `examples/booking-system`.
+The finished app is in the bunavel repository under `tutorials/booking-system`.
 
 ## Prerequisites
 
@@ -47,7 +47,7 @@ Copy these from the e-commerce app (or follow its steps 2 and 3): `src/accounts/
 </Step>
 <Step>
 
-Create `.env` from `examples/booking-system/.env.example`, with your `DATABASE_URL` and a real
+Create `.env` from `tutorials/booking-system/.env.example`, with your `DATABASE_URL` and a real
 `STAFF_PASSWORD`: the `change-me` placeholder is too short on purpose, so the app won't boot with it.
 
 </Step>
@@ -1035,7 +1035,7 @@ its own transaction and commits. With the lock in place the request then answers
   });
 ```
 
-The rest of `examples/booking-system/test`:
+The rest of `tutorials/booking-system/test`:
 
 - `bookings.e2e.test.ts`: the slot leaving the free list, the same instant in another offset,
   refused times, the per-customer limit under concurrency, the exclusion constraint on a direct

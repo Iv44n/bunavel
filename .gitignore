@@ -21,4 +21,4 @@ docs/.vercel/
 
 # Prisma clients generated inside samples and tutorial apps
 samples/*/src/generated/
-examples/*/src/generated/
+tutorials/*/src/generated/

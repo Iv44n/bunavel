@@ -29,7 +29,7 @@ bun test
 | `HOST`, `PORT`        | `127.0.0.1`, `3000`                                                                              |
 
 To use it from an MCP client over stdio, configure the command `bun` with the argument
-`/absolute/path/to/examples/mcp-server/src/stdio.ts`, or build an executable with
+`/absolute/path/to/tutorials/mcp-server/src/stdio.ts`, or build an executable with
 `bun run build:stdio` and point the client at `dist/helpdesk-mcp`.
 
 ## Try it

@@ -8,7 +8,7 @@ one-time ticket, join rooms, and talk. Each room keeps its recent messages, show
 passes typing indicators along. All state lives in Redis, so you can run as many instances of the server
 as you like: a message sent to one reaches room members connected to any other.
 
-The finished app is in the bunavel repository under `examples/realtime-chat`. Code blocks show its files;
+The finished app is in the bunavel repository under `tutorials/realtime-chat`. Code blocks show its files;
 a block marked as an earlier step shows a file as it is at that point.
 
 ## What you'll build
@@ -1336,7 +1336,7 @@ Clients should clear a typing indicator on their own after a few seconds without
 
 The e2e tests use the test Redis from `TEST_REDIS_URL` under a prefix of their own, delete their keys
 afterwards and restore the environment, and skip when the variable isn't set.
-`examples/realtime-chat/test/support.ts` holds the helpers: `useTestRedis()`, `startInstance()` (an app on
+`tutorials/realtime-chat/test/support.ts` holds the helpers: `useTestRedis()`, `startInstance()` (an app on
 a free port with the Redis adapter, whose `PresenceService` and `ConnectionsService` the test can reach
 through subclass overrides), and `connectAs()`, which signs up, takes a ticket and connects.
 
@@ -1377,7 +1377,7 @@ test('a user connected twice goes offline only when the last connection leaves',
 });
 ```
 
-The rest, in `examples/realtime-chat/test/`:
+The rest, in `tutorials/realtime-chat/test/`:
 
 - `instances.e2e.test.ts`: also messages and presence crossing instances, and a shut-down instance taking
   its users out of presence.

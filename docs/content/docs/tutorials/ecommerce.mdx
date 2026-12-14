@@ -14,7 +14,7 @@ after every step. By the end you have:
 - **Cancellations** that put the stock back, and **shipping** by staff.
 - Tests against a real Postgres, and a production build.
 
-The finished app is in the bunavel repository under `examples/ecommerce`. Each step shows the
+The finished app is in the bunavel repository under `tutorials/ecommerce`. Each step shows the
 files that carry the idea and lists the small ones (DTO types, interfaces, module classes) to copy
 from there. The [Payments with webhooks](/docs/tutorials/payments-webhooks) tutorial continues from
 this app.
@@ -1742,7 +1742,7 @@ fails, because the three checkouts all read the cart before any of them empties 
   });
 ```
 
-The other tests in `examples/ecommerce/test`:
+The other tests in `tutorials/ecommerce/test`:
 
 - `checkout.e2e.test.ts`: totals and shipping, prices kept on the order, empty carts and missing
   stock, five customers racing for the last unit, a cart change during a checkout, the cart limit
