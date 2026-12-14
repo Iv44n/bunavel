@@ -1,0 +1,3 @@
+# Messages for zod issues: validation.<code>_<origin>, then validation.<code>.
+too_small_number: '{field} must be at least {minimum}'
+invalid_type: '{field} is missing or has the wrong type'

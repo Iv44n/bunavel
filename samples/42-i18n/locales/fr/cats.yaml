@@ -1,0 +1,5 @@
+# Keys under `cats.`
+count: '{count, plural, =0 {Aucun chat au refuge} one {# chat au refuge} other {# chats au refuge}}'
+created: '{name} est arrivé au refuge'
+fee: "Frais d''adoption pour {name} : {amount, number, currency/EUR}"
+not_found: 'Chat {id} introuvable'

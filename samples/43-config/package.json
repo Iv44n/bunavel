@@ -1,0 +1,14 @@
+{
+  "name": "sample-43-config",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "check-config": "bun src/check-config.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "bunavel": "^0.0.1",
+    "zod": "^4.6.7"
+  }
+}

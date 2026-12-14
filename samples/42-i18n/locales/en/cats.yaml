@@ -1,0 +1,5 @@
+# Keys under `cats.`
+count: '{count, plural, =0 {No cats in the shelter} one {# cat in the shelter} other {# cats in the shelter}}'
+created: '{name} joined the shelter'
+fee: 'Adoption fee for {name}: {amount, number, currency/EUR}'
+not_found: 'Cat {id} not found'

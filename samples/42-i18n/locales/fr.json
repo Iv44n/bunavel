@@ -1,0 +1,6 @@
+{
+  "greeting": "Bonjour, {name} !",
+  "errors": {
+    "name_short": "{field} : au moins {minimum, plural, one {# caractère} other {# caractères}}"
+  }
+}
