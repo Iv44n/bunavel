@@ -176,7 +176,32 @@ GraphQLModule.forRoot({
 
 `connectionParams` reaches resolvers and enhancers as `context.connectionParams`. `context.http` is an HTTP
 `Context` for the upgrade request, but the upgrade skips `app.use()` and module middleware, so check
-credentials in `onConnect` or in a guard rather than relying on middleware:
+credentials in `onConnect` or in a guard rather than relying on middleware.
+
+`onConnect` runs once per socket, and a socket can stay open for hours, so check who the user is per
+operation too. Each operation gets an HTTP `Context` of its own (the upgrade request's, with its own
+`user` and `state`), so `AuthGuard` from `bunavel/auth` resolves the user again for every operation, once
+for all of its resolvers. When a token is signed out or a session expires, the next operation on the open
+socket is `UNAUTHENTICATED`. A subscription already running keeps the user it started with, until the
+client completes it or the socket closes.
+
+Each operation also gets its own instances of request-scoped providers, where `inject(REQUEST)` is the
+operation's `Context`; they are destroyed (`onRequestDestroy`) when the operation completes. Error mappers
+and `onUnhandledError` get the operation's `Context` for its errors. `ip()` (the address the socket was opened
+from) and `requestId` belong to the connection.
+
+```ts title="src/app.module.ts"
+AuthModule.forRoot({
+  // The guard's ctx: connectionParams over WebSocket (browsers can't set headers there).
+  authenticate: (ctx) => {
+    const params = ctx instanceof GqlExecutionContext ? ctx.context.connectionParams : undefined;
+
+    return typeof params?.token === 'string' ? sessions.findUser(params.token) : null;
+  },
+});
+```
+
+A guard of your own can read `connectionParams` the same way:
 
 ```ts title="src/cats/no-guests.guard.ts"
 import type { CanActivate } from 'bunavel';

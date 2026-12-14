@@ -52,6 +52,8 @@ describe.skipIf(!PG_URL)('comment subscriptions (TEST_PG_URL)', () => {
       url: new URL('/graphql', base).href.replace('http', 'ws'),
       connectionParams: token ? { authorization: `Bearer ${token}` } : {},
       retryAttempts: 0,
+      // One socket for the client's whole life, not one per operation.
+      lazy: false,
     });
 
     clients.push(client);

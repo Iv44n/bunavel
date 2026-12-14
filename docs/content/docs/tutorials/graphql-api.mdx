@@ -447,51 +447,11 @@ export function bearerToken(ctx: Pick<RequestContext, 'headers'>): string | unde
 }
 ```
 
-Now the guard that protects resolvers. It looks the session up on every operation and never keeps the user
-on the connection. A GraphQL WebSocket can stay open for hours; when its token is signed out or expires,
-the next operation on that socket is refused, not the next connection:
-
-```ts title="src/users/guards/session.guard.ts"
-import { Injectable, UnauthorizedException, inject, type CanActivate } from 'bunavel';
-import type { GqlExecutionContext } from 'bunavel/graphql';
-import { ALLOW_ANONYMOUS } from '../decorators/allow-anonymous.decorator';
-import { SessionsService } from '../sessions.service';
-import { bearerToken } from '../utils/bearer-token';
-
-/**
- * Puts the token's user on `ctx.user`, or refuses with UNAUTHENTICATED.
- *
- * It looks the session up on every operation, never caching the user on the connection: a
- * WebSocket can stay open for hours, and a token signed out (or expired) in the meantime must
- * stop working on it at once, not when the socket closes.
- */
-@Injectable()
-export class SessionGuard implements CanActivate<GqlExecutionContext> {
-  private readonly sessions = inject(SessionsService);
-
-  async canActivate(ctx: GqlExecutionContext): Promise<boolean> {
-    const token = bearerToken(ctx);
-    const user = token ? await this.sessions.findUser(token) : undefined;
-
-    ctx.user = user;
-
-    if (!user && ctx.route.metadata.get(ALLOW_ANONYMOUS) !== true) {
-      throw new UnauthorizedException();
-    }
-
-    return true;
-  }
-}
-```
-
-```ts title="src/users/decorators/allow-anonymous.decorator.ts"
-import { SetMetadata } from 'bunavel';
-
-export const ALLOW_ANONYMOUS = Symbol('allow-anonymous');
-
-/** Lets `SessionGuard` through without a user; the viewer is still resolved when there is one. */
-export const AllowAnonymous = () => SetMetadata(ALLOW_ANONYMOUS, true);
-```
+`AuthModule` turns the token into `ctx.user` (it is registered in the root module below), and `AuthGuard`
+from `bunavel/auth` protects resolvers with it. The user is looked up once per HTTP request, and once per
+operation on a GraphQL WebSocket: a socket can stay open for hours, and when its token is signed out or
+expires, the next operation on it is refused, not the next connection. `@Public()` lets a resolver through
+without a user; the user is still resolved when a token is sent.
 
 Resolvers read the user through a helper that fails loudly if a guard was forgotten:
 
@@ -500,7 +460,7 @@ import { UnauthorizedException } from 'bunavel';
 import type { GraphQLContext } from 'bunavel/graphql';
 import type { AuthUser } from '../interfaces/auth-user.interface';
 
-/** The operation's user, as `SessionGuard` set it. Throws if a resolver forgot the guard. */
+/** The operation's user, as `AuthGuard` resolved it. Throws if a resolver forgot the guard. */
 export function currentUser(context: GraphQLContext): AuthUser {
   const user = context.http.user;
 
@@ -581,29 +541,10 @@ export class AuthPayload {
 ```
 
 A sign-in endpoint without a limit invites password guessing. `bunavel/throttler` counts calls per client
-in fixed windows ([Rate limiting](/docs/security/rate-limiting)). On a resolver, the guard reads the client
-address from the operation's HTTP request; this subclass says so, and keeps a shared bucket for requests
-without an address (tests calling `app.handle()`) rather than no limit:
-
-```ts title="src/accounts/guards/gql-throttler.guard.ts"
-import { Injectable, type Context } from 'bunavel';
-import { GqlExecutionContext } from 'bunavel/graphql';
-import { ThrottlerGuard, clientIp } from 'bunavel/throttler';
-
-/**
- * ThrottlerGuard for resolvers: counts each call against the client's IP, read from the
- * operation's HTTP request (with the module's `trustProxy`), and each field separately.
- */
-@Injectable()
-export class GqlThrottlerGuard extends ThrottlerGuard {
-  protected override getTracker(ctx: Context): string {
-    const http = ctx instanceof GqlExecutionContext ? ctx.http : ctx;
-
-    // No address at all (a test calling app.handle()): one shared bucket rather than no limit.
-    return clientIp(http, this.options) ?? 'unknown';
-  }
-}
-```
+in fixed windows ([Rate limiting](/docs/security/rate-limiting)). `ThrottlerGuard` works on resolvers as it
+does on routes: it reads the client address from the operation's HTTP request (with the module's
+`trustProxy`), and requests without an address (tests calling `app.handle()`) share one bucket rather
+than going unlimited.
 
 Guards on resolvers run per field, so `{ a: signIn(...) b: signIn(...) }` counts twice, and the window
 fills just as fast with aliases. Each credential field also has a `complexity` of 25: with `maxComplexity`
@@ -611,6 +552,7 @@ at 150 (set in the root module below), one request can't even carry more than fi
 
 ```ts title="src/accounts/accounts.resolver.ts"
 import { UnauthorizedException, UseGuards, inject } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
 import {
   Args,
   Context,
@@ -620,8 +562,7 @@ import {
   type GqlExecutionContext,
   type GraphQLContext,
 } from 'bunavel/graphql';
-import { GqlThrottlerGuard } from './guards/gql-throttler.guard';
-import { SessionGuard } from '../users/guards/session.guard';
+import { ThrottlerGuard } from 'bunavel/throttler';
 import { User } from '../users/models/user.model';
 import { SessionsService } from '../users/sessions.service';
 import { UsersService, toUser } from '../users/users.service';
@@ -642,12 +583,12 @@ export class AccountsResolver {
   private readonly users = inject(UsersService);
   private readonly sessions = inject(SessionsService);
 
-  // GqlThrottlerGuard counts every call per client IP, aliased fields of one request included.
+  // ThrottlerGuard counts every call per client IP, aliased fields of one request included.
   @Mutation(() => AuthPayload, {
     description: 'Create an account and sign in',
     complexity: CREDENTIAL_COST,
   })
-  @UseGuards(GqlThrottlerGuard)
+  @UseGuards(ThrottlerGuard)
   @Args('input', () => SignUpInput, { schema: SignUpSchema })
   async signUp(input: SignUp): Promise<AuthPayload> {
     const user = await this.users.register(input.email, input.name, input.password);
@@ -659,7 +600,7 @@ export class AccountsResolver {
     description: 'Exchange an email and password for a token',
     complexity: CREDENTIAL_COST,
   })
-  @UseGuards(GqlThrottlerGuard)
+  @UseGuards(ThrottlerGuard)
   @Args('input', () => SignInInput, { schema: SignInSchema })
   async signIn(input: SignIn): Promise<AuthPayload> {
     const user = await this.users.verify(input.email, input.password);
@@ -671,7 +612,7 @@ export class AccountsResolver {
   }
 
   @Mutation(() => Boolean, { description: 'Revoke the token this request was sent with' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   async signOut(ctx: GqlExecutionContext): Promise<boolean> {
     await this.sessions.revoke(bearerToken(ctx)!);
 
@@ -679,7 +620,7 @@ export class AccountsResolver {
   }
 
   @Query(() => User, { description: 'The signed-in user' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   @Context()
   me(context: GraphQLContext): User {
     return toUser(currentUser(context));
@@ -702,7 +643,7 @@ import { AccountsResolver } from './accounts.resolver';
 export class AccountsModule {}
 ```
 
-The root module gains the password hasher, the throttler and GraphQL. `AUTH_RATE_LIMIT` (10 a minute by
+The root module gains the password hasher, authentication, the throttler and GraphQL. `AUTH_RATE_LIMIT` (10 a minute by
 default) sets the window's size, and `TRUST_PROXY` tells the throttler how many proxies stand in front of
 the app, so behind a load balancer each client is counted by its own address instead of the balancer's.
 The GraphQL module writes the generated SDL to `schema.gql` in development only, and rejects operations
@@ -711,7 +652,7 @@ deeper than 8 or costlier than 150 before any resolver runs:
 ```ts title="src/app.module.ts (step 5)"
 import { join } from 'node:path';
 import { Module } from 'bunavel';
-import { PasswordsModule } from 'bunavel/auth';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
 import { ConfigModule } from 'bunavel/config';
 import { GraphQLModule } from 'bunavel/graphql';
 import { SqlModule } from 'bunavel/sql';
@@ -719,6 +660,9 @@ import { ThrottlerModule, minutes } from 'bunavel/throttler';
 import { AccountsModule } from './accounts/accounts.module';
 import { AppConfig } from './config/app.config';
 import { SchemaService } from './database/schema.service';
+import { SessionsService } from './users/sessions.service';
+import { UsersModule } from './users/users.module';
+import { bearerToken } from './users/utils/bearer-token';
 
 @Module({
   imports: [
@@ -728,6 +672,19 @@ import { SchemaService } from './database/schema.service';
       useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
     }),
     PasswordsModule.forRoot(),
+    // ctx.user from the bearer token, looked up once per HTTP request and once per WebSocket
+    // operation: a token signed out (or expired) stops working on an open socket too.
+    AuthModule.forRootAsync({
+      imports: [UsersModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: (ctx) => {
+          const token = bearerToken(ctx);
+
+          return token === undefined ? null : sessions.findUser(token);
+        },
+      }),
+    }),
     // Counts in memory, per instance; see the tutorial's last step for several instances.
     ThrottlerModule.forRootAsync({
       inject: [AppConfig],
@@ -1071,12 +1028,13 @@ export class PostConnection {
 }
 ```
 
-The resolver. `post` combines `SessionGuard` with `@AllowAnonymous()`: readers without a token get in, and
+The resolver. `post` combines `AuthGuard` with `@Public()`: readers without a token get in, and
 the viewer is still resolved when one is sent, so authors see their own drafts. `feed` costs 10 against
 `maxComplexity`, since a page is more work than a field:
 
 ```ts title="src/posts/posts.resolver.ts"
 import { UseGuards, inject } from 'bunavel';
+import { AuthGuard, Public } from 'bunavel/auth';
 import {
   Args,
   Context,
@@ -1091,8 +1049,6 @@ import {
 } from 'bunavel/graphql';
 import { z } from 'zod';
 import { IdSchema } from '../common/id.schema';
-import { AllowAnonymous } from '../users/decorators/allow-anonymous.decorator';
-import { SessionGuard } from '../users/guards/session.guard';
 import { User } from '../users/models/user.model';
 import { UsersService } from '../users/users.service';
 import { currentUser } from '../users/utils/current-user';
@@ -1117,10 +1073,10 @@ export class PostsResolver {
     return this.posts.feed(first, after);
   }
 
-  // @AllowAnonymous() lets readers without a token in; the viewer is resolved when there is one.
+  // @Public() lets readers without a token in; the viewer is resolved when there is one.
   @Query(() => Post, { nullable: true, description: 'A published post, or your own draft' })
-  @UseGuards(SessionGuard)
-  @AllowAnonymous()
+  @UseGuards(AuthGuard)
+  @Public()
   @Args('id', () => ID, { schema: IdSchema })
   @Context()
   post(id: number, context: GraphQLContext): Promise<Post | undefined> {
@@ -1128,14 +1084,14 @@ export class PostsResolver {
   }
 
   @Query(() => [Post], { description: 'Your unpublished posts' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   @Context()
   myDrafts(context: GraphQLContext): Promise<Post[]> {
     return this.posts.drafts(currentUser(context));
   }
 
   @Mutation(() => Post, { description: 'Write a draft' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   @Args('input', () => CreatePostInput, { schema: CreatePostSchema })
   @Context()
   createPost(input: CreatePost, context: GraphQLContext): Promise<Post> {
@@ -1143,7 +1099,7 @@ export class PostsResolver {
   }
 
   @Mutation(() => Post, { description: 'Publish one of your drafts' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   @Args('id', () => ID, { schema: IdSchema })
   @Context()
   publishPost(id: number, context: GraphQLContext): Promise<Post> {
@@ -1178,7 +1134,7 @@ export class PostsModule {}
 ```ts title="src/app.module.ts (step 7)"
 import { join } from 'node:path';
 import { Module } from 'bunavel';
-import { PasswordsModule } from 'bunavel/auth';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
 import { ConfigModule } from 'bunavel/config';
 import { GraphQLModule } from 'bunavel/graphql';
 import { SqlModule } from 'bunavel/sql';
@@ -1187,6 +1143,9 @@ import { AccountsModule } from './accounts/accounts.module';
 import { AppConfig } from './config/app.config';
 import { SchemaService } from './database/schema.service';
 import { PostsModule } from './posts/posts.module';
+import { SessionsService } from './users/sessions.service';
+import { UsersModule } from './users/users.module';
+import { bearerToken } from './users/utils/bearer-token';
 
 @Module({
   imports: [
@@ -1196,6 +1155,19 @@ import { PostsModule } from './posts/posts.module';
       useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
     }),
     PasswordsModule.forRoot(),
+    // ctx.user from the bearer token, looked up once per HTTP request and once per WebSocket
+    // operation: a token signed out (or expired) stops working on an open socket too.
+    AuthModule.forRootAsync({
+      imports: [UsersModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: (ctx) => {
+          const token = bearerToken(ctx);
+
+          return token === undefined ? null : sessions.findUser(token);
+        },
+      }),
+    }),
     // Counts in memory, per instance; see the tutorial's last step for several instances.
     ThrottlerModule.forRootAsync({
       inject: [AppConfig],
@@ -1489,6 +1461,7 @@ The comments resolver holds the mutation, the subscription and the `author` fiel
 
 ```ts title="src/comments/comments.resolver.ts"
 import { UseGuards, inject } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
 import {
   Args,
   Context,
@@ -1502,7 +1475,6 @@ import {
 } from 'bunavel/graphql';
 import { IdSchema } from '../common/id.schema';
 import { PostsService } from '../posts/posts.service';
-import { SessionGuard } from '../users/guards/session.guard';
 import { User } from '../users/models/user.model';
 import { UsersService } from '../users/users.service';
 import { currentUser } from '../users/utils/current-user';
@@ -1517,7 +1489,7 @@ export class CommentsResolver {
   private readonly users = inject(UsersService);
 
   @Mutation(() => Comment, { description: 'Comment on a published post' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   @Args('input', () => AddCommentInput, { schema: AddCommentSchema })
   @Context()
   addComment(input: AddComment, context: GraphQLContext): Promise<Comment> {
@@ -1575,7 +1547,7 @@ The root module is now complete:
 ```ts title="src/app.module.ts"
 import { join } from 'node:path';
 import { Module } from 'bunavel';
-import { PasswordsModule } from 'bunavel/auth';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
 import { ConfigModule } from 'bunavel/config';
 import { GraphQLModule } from 'bunavel/graphql';
 import { SqlModule } from 'bunavel/sql';
@@ -1585,6 +1557,9 @@ import { CommentsModule } from './comments/comments.module';
 import { AppConfig } from './config/app.config';
 import { SchemaService } from './database/schema.service';
 import { PostsModule } from './posts/posts.module';
+import { SessionsService } from './users/sessions.service';
+import { UsersModule } from './users/users.module';
+import { bearerToken } from './users/utils/bearer-token';
 
 @Module({
   imports: [
@@ -1594,6 +1569,19 @@ import { PostsModule } from './posts/posts.module';
       useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
     }),
     PasswordsModule.forRoot(),
+    // ctx.user from the bearer token, looked up once per HTTP request and once per WebSocket
+    // operation: a token signed out (or expired) stops working on an open socket too.
+    AuthModule.forRootAsync({
+      imports: [UsersModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: (ctx) => {
+          const token = bearerToken(ctx);
+
+          return token === undefined ? null : sessions.findUser(token);
+        },
+      }),
+    }),
     // Counts in memory, per instance; see the tutorial's last step for several instances.
     ThrottlerModule.forRootAsync({
       inject: [AppConfig],
@@ -1680,7 +1668,7 @@ for await (const result of client.iterate({
 ```
 
 After `signOut`, the next operation on that same socket that needs a user is `UNAUTHENTICATED`, because
-`SessionGuard` looks the session up each time. One limit to know: `commentAdded` is public, so a
+the user is looked up again for each operation. One limit to know: `commentAdded` is public, so a
 subscription already running keeps streaming after its token is signed out; it depends on no user.
 [Subscriptions](/docs/graphql/subscriptions) covers both transports and their options.
 

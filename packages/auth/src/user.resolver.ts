@@ -33,32 +33,34 @@ export function lookupUser(
   if (ctx.user !== undefined) return ctx.user;
 
   // Share the in-flight lookup (and a settled "anonymous"): concurrent gate checks
-  // must not see "anonymous" while the first one is still authenticating.
-  const known = lookups.get(ctx);
+  // must not see "anonymous" while the first one is still authenticating. A resolver's
+  // context (one per field call) shares its request's: parallel fields authenticate once.
+  const key = (ctx as { http?: RequestContext }).http ?? ctx;
+  const known = lookups.get(key);
 
   if (known !== undefined) return known === ANONYMOUS ? undefined : known;
 
   const result: unknown = authenticator.authenticate(ctx);
 
-  if (!isThenable(result)) return settle(ctx, result);
+  if (!isThenable(result)) return settle(ctx, key, result);
 
   // Any thenable (Prisma/Drizzle/Knex queries...), not just native promises: it must be awaited, not taken as the user.
-  const lookup = Promise.resolve(result).then((value) => settle(ctx, value));
+  const lookup = Promise.resolve(result).then((value) => settle(ctx, key, value));
 
-  lookups.set(ctx, lookup);
+  lookups.set(key, lookup);
   // A failed lookup is not remembered as "anonymous": the error propagates and a retry can succeed.
-  lookup.catch(() => lookups.delete(ctx));
+  lookup.catch(() => lookups.delete(key));
 
   return lookup;
 }
 
-function settle(ctx: RequestContext, value: unknown): User | undefined {
+function settle(ctx: RequestContext, key: RequestContext, value: unknown): User | undefined {
   const user = asUser(value);
 
   if (user !== undefined) {
     ctx.user = user;
-    lookups.delete(ctx);
-  } else lookups.set(ctx, ANONYMOUS);
+    lookups.delete(key);
+  } else lookups.set(key, ANONYMOUS);
 
   return user;
 }

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { Module } from 'bunavel';
-import { PasswordsModule } from 'bunavel/auth';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
 import { ConfigModule } from 'bunavel/config';
 import { GraphQLModule } from 'bunavel/graphql';
 import { SqlModule } from 'bunavel/sql';
@@ -10,6 +10,9 @@ import { CommentsModule } from './comments/comments.module';
 import { AppConfig } from './config/app.config';
 import { SchemaService } from './database/schema.service';
 import { PostsModule } from './posts/posts.module';
+import { SessionsService } from './users/sessions.service';
+import { UsersModule } from './users/users.module';
+import { bearerToken } from './users/utils/bearer-token';
 
 @Module({
   imports: [
@@ -19,6 +22,19 @@ import { PostsModule } from './posts/posts.module';
       useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
     }),
     PasswordsModule.forRoot(),
+    // ctx.user from the bearer token, looked up once per HTTP request and once per WebSocket
+    // operation: a token signed out (or expired) stops working on an open socket too.
+    AuthModule.forRootAsync({
+      imports: [UsersModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: (ctx) => {
+          const token = bearerToken(ctx);
+
+          return token === undefined ? null : sessions.findUser(token);
+        },
+      }),
+    }),
     // Counts in memory, per instance; see the tutorial's last step for several instances.
     ThrottlerModule.forRootAsync({
       inject: [AppConfig],

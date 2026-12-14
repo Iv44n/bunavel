@@ -1,4 +1,5 @@
 import { UseGuards, inject } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
 import {
   Args,
   Context,
@@ -12,7 +13,6 @@ import {
 } from 'bunavel/graphql';
 import { IdSchema } from '../common/id.schema';
 import { PostsService } from '../posts/posts.service';
-import { SessionGuard } from '../users/guards/session.guard';
 import { User } from '../users/models/user.model';
 import { UsersService } from '../users/users.service';
 import { currentUser } from '../users/utils/current-user';
@@ -27,7 +27,7 @@ export class CommentsResolver {
   private readonly users = inject(UsersService);
 
   @Mutation(() => Comment, { description: 'Comment on a published post' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   @Args('input', () => AddCommentInput, { schema: AddCommentSchema })
   @Context()
   addComment(input: AddComment, context: GraphQLContext): Promise<Comment> {

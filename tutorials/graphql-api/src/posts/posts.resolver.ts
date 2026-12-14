@@ -1,4 +1,5 @@
 import { UseGuards, inject } from 'bunavel';
+import { AuthGuard, Public } from 'bunavel/auth';
 import {
   Args,
   Context,
@@ -13,8 +14,6 @@ import {
 } from 'bunavel/graphql';
 import { z } from 'zod';
 import { IdSchema } from '../common/id.schema';
-import { AllowAnonymous } from '../users/decorators/allow-anonymous.decorator';
-import { SessionGuard } from '../users/guards/session.guard';
 import { User } from '../users/models/user.model';
 import { UsersService } from '../users/users.service';
 import { currentUser } from '../users/utils/current-user';
@@ -39,10 +38,10 @@ export class PostsResolver {
     return this.posts.feed(first, after);
   }
 
-  // @AllowAnonymous() lets readers without a token in; the viewer is resolved when there is one.
+  // @Public() lets readers without a token in; the viewer is resolved when there is one.
   @Query(() => Post, { nullable: true, description: 'A published post, or your own draft' })
-  @UseGuards(SessionGuard)
-  @AllowAnonymous()
+  @UseGuards(AuthGuard)
+  @Public()
   @Args('id', () => ID, { schema: IdSchema })
   @Context()
   post(id: number, context: GraphQLContext): Promise<Post | undefined> {
@@ -50,14 +49,14 @@ export class PostsResolver {
   }
 
   @Query(() => [Post], { description: 'Your unpublished posts' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   @Context()
   myDrafts(context: GraphQLContext): Promise<Post[]> {
     return this.posts.drafts(currentUser(context));
   }
 
   @Mutation(() => Post, { description: 'Write a draft' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   @Args('input', () => CreatePostInput, { schema: CreatePostSchema })
   @Context()
   createPost(input: CreatePost, context: GraphQLContext): Promise<Post> {
@@ -65,7 +64,7 @@ export class PostsResolver {
   }
 
   @Mutation(() => Post, { description: 'Publish one of your drafts' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   @Args('id', () => ID, { schema: IdSchema })
   @Context()
   publishPost(id: number, context: GraphQLContext): Promise<Post> {

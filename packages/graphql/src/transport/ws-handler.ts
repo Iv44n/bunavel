@@ -5,12 +5,20 @@ import type { GraphQLError } from 'graphql';
 import { makeServer } from 'graphql-ws';
 import type { GraphQLEngine } from '../execution/graphql-engine';
 import { GRAPHQL_TRANSPORT_WS } from '../graphql.constants';
+import type { GraphQLContext } from '../interfaces/graphql-context.interface';
 import type { SubscriptionsOptions } from '../interfaces/graphql-module-options.interface';
+import { isAbort } from './is-abort';
+import { operationContext } from './operation-context';
 
-/** Per connection: the upgrade request's Context and the connection's abort signal. */
+/**
+ * Per connection: the upgrade request's Context, the connection's abort signal and each
+ * running operation's own Context (see operationContext), keyed by its Subscribe payload,
+ * not its id: a client may reuse an id after Complete while the first operation still runs.
+ */
 interface Extra {
   http: Context;
   signal: AbortSignal;
+  ops: Map<object, Context>;
 }
 
 /**
@@ -40,6 +48,22 @@ export function createWsUpgrade(
   const formatErrors = (errors: readonly GraphQLError[], http: Context) =>
     engine.format({ errors }, http).errors ?? [];
 
+  /**
+   * The operation is over: its request scope ends once work an abort left running settled.
+   * Operations share the connection's CallAbort, so that is held work of any operation on
+   * the socket, not only this one's.
+   */
+  const endOperation = (extra: Extra, payload: object) => {
+    const op = extra.ops.get(payload);
+
+    if (op === undefined) return;
+
+    extra.ops.delete(payload);
+    const scope = op._scope;
+
+    if (scope) engine.held.endWhenSettled(op, () => void scope.end());
+  };
+
   const server = makeServer<Record<string, unknown> | undefined, Extra>({
     connectionInitWaitTimeout: options.connectionInitWaitTimeout ?? 3000,
     onConnect: onConnect
@@ -64,18 +88,38 @@ export function createWsUpgrade(
 
       if (!planned.ok) return planned.errors;
 
+      // A Context per operation: its user is resolved afresh (see operationContext).
+      const http = operationContext(ctx.extra.http);
+
+      engine.enterScope(http);
+      ctx.extra.ops.set(payload, http);
+
       try {
-        const context = await engine.context(ctx.extra.http, ctx.connectionParams ?? undefined);
+        const context = await engine.context(http, ctx.connectionParams ?? undefined);
 
         return planned.args(context, ctx.extra.signal);
       } catch (error) {
+        endOperation(ctx.extra, payload);
+
         // The `context` option threw: an Error message for this operation (mapped, masked).
         return [engine.toGraphQLError(error)];
       }
     },
-    // graphql-ws sends these as the Error message: map them like any result's errors.
-    onError: (ctx, _id, _payload, errors) => formatErrors(errors, ctx.extra.http),
-    onNext: (ctx, _id, _payload, _args, result) => engine.format(result, ctx.extra.http),
+    // graphql-ws sends these as the Error message: map them like any result's errors, with
+    // the operation's Context (its user and state) once it has one.
+    onError: (ctx, _id, payload, errors) => {
+      const signal = ctx.extra.signal;
+      // A subscription the closing socket aborted fails with that abort: nobody is listening,
+      // and nothing went wrong, so it isn't formatted (or reported as unhandled).
+      const real = signal.aborted ? errors.filter((e) => !isAbort(e, signal)) : errors;
+
+      return real.length === 0
+        ? []
+        : formatErrors(real, ctx.extra.ops.get(payload) ?? ctx.extra.http);
+    },
+    onNext: (_ctx, _id, _payload, args, result) =>
+      engine.format(result, (args.contextValue as GraphQLContext).http),
+    onComplete: (ctx, _id, payload) => endOperation(ctx.extra, payload),
   });
 
   return (req, bunServer) => {
@@ -88,10 +132,15 @@ export function createWsUpgrade(
     // Without the subprotocol graphql-ws closes the socket with 4406 right after it opens.
     const protocol = offered.includes(GRAPHQL_TRANSPORT_WS) ? GRAPHQL_TRANSPORT_WS : '';
     const http = new Context(req as Context['req'], bunServer, info);
-    const scope = engine.enterScope(http);
+    // Bun forgets an upgraded request's address: keep it for `ip()` (and ThrottlerGuard) on
+    // the socket's operations.
+    const address = bunServer.requestIP(req)?.address;
+
+    http.ip = () => address;
     const abort = new AbortController();
     let closed: ((code?: number, reason?: string) => Promise<void>) | undefined;
     let deliver: ((data: string) => Promise<void>) | undefined;
+    const extra: Extra = { http, signal: abort.signal, ops: new Map() };
     const report = (error: unknown) => engine.reportError(error, http);
     const handler: RawSocketHandler = {
       open(ws) {
@@ -106,7 +155,7 @@ export function createWsUpgrade(
               deliver = cb;
             },
           },
-          { http, signal: abort.signal },
+          extra,
         );
       },
       message(ws, data) {
@@ -139,17 +188,17 @@ export function createWsUpgrade(
               abort.abort();
             } catch {}
 
-            // Work an aborted resolver left running holds the upgrade request's scope.
-            if (scope) engine.held.endWhenSettled(http, () => void scope.end());
-            else engine.held.track(http); // close() still waits for that work
+            // Operations that never completed (one whose execution threw) end here.
+            for (const payload of extra.ops.keys()) endOperation(extra, payload);
+
+            // close() still waits for work an aborted resolver left running.
+            engine.held.track(http);
           });
       },
     };
     const headers = protocol ? { 'sec-websocket-protocol': protocol } : undefined;
 
     if (upgradeRaw(bunServer, req, handler, headers)) return undefined;
-
-    void scope?.end();
 
     return new Response('Expected a WebSocket upgrade', { status: 426 });
   };

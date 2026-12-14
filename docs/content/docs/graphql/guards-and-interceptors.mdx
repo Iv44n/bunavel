@@ -80,7 +80,9 @@ export class AuthGuard implements CanActivate<Context> {
 ```
 
 `user` and `state` are the request's, shared by every resolver of the operation, so a user an outer guard
-set is visible to field resolvers below it.
+set is visible to field resolvers below it. Over graphql-ws, each operation on the socket gets its own
+`user` and `state`, as each HTTP request does: `AuthGuard` from `bunavel/auth` looks the user up again for
+every operation, so a token signed out while the socket is open is refused on its next operation.
 
 A guard written for resolvers types its context as `GqlExecutionContext`. `route` describes the field:
 `path` is like `'Query.cats'` or `'Cat.owner'`, `method` is `'QUERY'`, `'MUTATION'`, `'SUBSCRIPTION'` or

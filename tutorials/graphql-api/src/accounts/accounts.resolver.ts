@@ -1,4 +1,5 @@
 import { UnauthorizedException, UseGuards, inject } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
 import {
   Args,
   Context,
@@ -8,8 +9,7 @@ import {
   type GqlExecutionContext,
   type GraphQLContext,
 } from 'bunavel/graphql';
-import { GqlThrottlerGuard } from './guards/gql-throttler.guard';
-import { SessionGuard } from '../users/guards/session.guard';
+import { ThrottlerGuard } from 'bunavel/throttler';
 import { User } from '../users/models/user.model';
 import { SessionsService } from '../users/sessions.service';
 import { UsersService, toUser } from '../users/users.service';
@@ -30,12 +30,12 @@ export class AccountsResolver {
   private readonly users = inject(UsersService);
   private readonly sessions = inject(SessionsService);
 
-  // GqlThrottlerGuard counts every call per client IP, aliased fields of one request included.
+  // ThrottlerGuard counts every call per client IP, aliased fields of one request included.
   @Mutation(() => AuthPayload, {
     description: 'Create an account and sign in',
     complexity: CREDENTIAL_COST,
   })
-  @UseGuards(GqlThrottlerGuard)
+  @UseGuards(ThrottlerGuard)
   @Args('input', () => SignUpInput, { schema: SignUpSchema })
   async signUp(input: SignUp): Promise<AuthPayload> {
     const user = await this.users.register(input.email, input.name, input.password);
@@ -47,7 +47,7 @@ export class AccountsResolver {
     description: 'Exchange an email and password for a token',
     complexity: CREDENTIAL_COST,
   })
-  @UseGuards(GqlThrottlerGuard)
+  @UseGuards(ThrottlerGuard)
   @Args('input', () => SignInInput, { schema: SignInSchema })
   async signIn(input: SignIn): Promise<AuthPayload> {
     const user = await this.users.verify(input.email, input.password);
@@ -59,7 +59,7 @@ export class AccountsResolver {
   }
 
   @Mutation(() => Boolean, { description: 'Revoke the token this request was sent with' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   async signOut(ctx: GqlExecutionContext): Promise<boolean> {
     await this.sessions.revoke(bearerToken(ctx)!);
 
@@ -67,7 +67,7 @@ export class AccountsResolver {
   }
 
   @Query(() => User, { description: 'The signed-in user' })
-  @UseGuards(SessionGuard)
+  @UseGuards(AuthGuard)
   @Context()
   me(context: GraphQLContext): User {
     return toUser(currentUser(context));
