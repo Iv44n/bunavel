@@ -5,8 +5,8 @@ description: Register your generated Prisma 7 client, run it on Bun.sql, and car
 
 `bunavel/prisma` registers your generated [Prisma](https://www.prisma.io) 7 client as a provider.
 `PrismaModule.forRoot()` builds the client, connects it at boot and disconnects it on shutdown, and
-a `PrismaTransactionHost` with `@Transactional()` carries an interactive transaction through every
-service a call reaches.
+`@Transactional()` carries an interactive transaction through every service a call reaches: the
+injected client runs in it.
 
 It also ships `PrismaBunSql`, a Prisma driver adapter on `Bun.sql`. With it Prisma runs on Bun's own
 Postgres driver, can share `SqlModule`'s pool, and an outbox message can commit inside a Prisma
@@ -114,18 +114,19 @@ Without the decorator: `private readonly prisma = inject(getPrismaToken<PrismaCl
 
 ## Transactions
 
-Inject the host with `@InjectTransactionHost()` and query through `host.tx`. Inside a transaction
-it is Prisma's transaction client; everywhere else it is the client:
+`@Transactional()` runs a method in `$transaction(async (tx) => ...)`, and the injected client
+follows it: inside the transaction each `this.prisma.cat` is the transaction client's `cat`,
+everywhere else the client's. A repository written against the client needs no change to join:
 
 ```ts title="src/owners/owners.repository.ts"
-import { InjectTransactionHost, PrismaTransactionHost } from 'bunavel/prisma';
+import { InjectPrisma } from 'bunavel/prisma';
 import type { PrismaClient } from '../generated/prisma/client';
 
 export class OwnersRepository {
-  @InjectTransactionHost() private readonly host!: PrismaTransactionHost<PrismaClient>;
+  @InjectPrisma() private readonly prisma!: PrismaClient;
 
   addCat(ownerId: number) {
-    return this.host.tx.owner.update({
+    return this.prisma.owner.update({
       where: { id: ownerId },
       data: { catCount: { increment: 1 } },
     });
@@ -133,29 +134,72 @@ export class OwnersRepository {
 }
 ```
 
-`@Transactional()` runs a method in `$transaction(async (tx) => ...)`, and every `host.tx` the call
-reaches is that transaction:
-
 ```ts title="src/cats/cats.service.ts"
 import { inject } from 'bunavel';
-import { InjectTransactionHost, PrismaTransactionHost, Transactional } from 'bunavel/prisma';
+import { InjectPrisma, Transactional } from 'bunavel/prisma';
 import type { PrismaClient } from '../generated/prisma/client';
 import { OwnersRepository } from '../owners/owners.repository';
 
 export class CatsService {
-  @InjectTransactionHost() private readonly host!: PrismaTransactionHost<PrismaClient>;
+  @InjectPrisma() private readonly prisma!: PrismaClient;
   private readonly owners = inject(OwnersRepository);
 
   @Transactional()
   async adopt(catId: number, ownerId: number) {
-    await this.host.tx.cat.update({ where: { id: catId }, data: { ownerId } });
+    await this.prisma.cat.update({ where: { id: catId }, data: { ownerId } });
     await this.owners.addCat(ownerId); // same transaction
   } // throws? both updates roll back
 }
 ```
 
-`host.withTransaction(fn)` does the same without a decorator. The method must return a promise, and
-its class must be built by the container.
+The method must return a promise, and its class must be built by the container. Concurrent calls
+each see their own transaction, or none, and a named client follows only its own transactions.
+
+### The transaction host
+
+For explicit control, inject the `PrismaTransactionHost` with `@InjectTransactionHost()`.
+`host.withTransaction(fn)` does what the decorator does, `host.tx` is the transaction client in
+progress (or the client), `host.isTransactionActive()` tells whether there is one, and `host.sql` is
+the `Bun.sql` handle under it on `PrismaBunSql`:
+
+```ts
+@InjectTransactionHost() private readonly host!: PrismaTransactionHost<PrismaClient>;
+
+await this.host.withTransaction(async () => {
+  await this.prisma.cat.create({ data }); // in the transaction
+  await this.host.tx.owner.update({ where: { id }, data: { catCount: { increment: 1 } } }); // same
+});
+```
+
+### What the injected client does in a transaction
+
+Prisma's transaction client lacks some of the client's methods, so inside a transaction:
+
+| Call                                          | Runs                                                                                       |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `cat.create()`, `$queryRaw`, `$executeRaw`... | In the transaction.                                                                        |
+| `$transaction(async (tx) => ...)`             | A savepoint, through the host; the injected client follows it in the callback. No options. |
+| `$transaction([...queries])`                  | A savepoint, through the host: the queries in order, all or none. No options.              |
+| `$connect()`, `$disconnect()`, `$on()`        | On the client.                                                                             |
+| `$extends()`                                  | On the client: the extended client, and its `$transaction()`, don't follow transactions.   |
+
+Outside a transaction, `this.prisma.$transaction(async (tx) => ..., options)` starts one through the
+host, so the injected client follows it in the callback too, and `$transaction([...])` is Prisma's
+batch. Each top-level read (`this.prisma.cat`) picks the client once; keep a delegate in a variable
+only within one transaction.
+
+To use an extended client everywhere, extend it before registering it,
+`PrismaModule.forRoot({ client: new PrismaClient({ adapter }).$extends(ext) })`: the injected
+client is then the extended one, and it follows transactions.
+
+<Callout title="What changed">
+  The injected client used to be the plain client everywhere, so code could use it to write outside
+  a transaction in progress. It now joins the transaction: wrap such writes in
+  `host.withoutTransaction()`, or give them `@Transactional({ propagation: 'requiresNew' })`.
+  `this.prisma.$transaction(fn, options)` inside a transaction is a savepoint, so `options` there
+  throws. `app.get(getPrismaToken())` is the transaction-aware client, not the instance you passed
+  as `client`; that one is `host.client`.
+</Callout>
 
 ### Propagation and transaction config
 
@@ -176,21 +220,22 @@ async transfer() {}
   default. Raise it in `config`, or for every transaction in the client's `transactionOptions`.
 </Callout>
 
-`host.afterCommit(fn)`, `host.withoutTransaction(fn)`, `host.isTransactionActive()`, cancellation and
-`TransactionFinishedError` behave as on every host; see the [overview](/docs/data/overview).
+`host.afterCommit(fn)`, `host.withoutTransaction(fn)` (the injected client is the client in it),
+cancellation and `TransactionFinishedError` behave as on every host; see the
+[overview](/docs/data/overview).
 `@Transactional('audit')`, or `{ connection: 'audit' }`, picks a named client.
 
 ## Outbox writes
 
 On `PrismaBunSql` (`connection` or `sql`), each transaction the host opens is bound to the
-`Bun.sql` transaction under it. So `outbox.add(host.tx, ...)` writes in Prisma's transaction,
-savepoints included:
+`Bun.sql` transaction under it. So `outbox.add(this.prisma, ...)` inside a transaction writes in
+Prisma's transaction, savepoints included (`host.tx` works too):
 
 ```ts title="src/cats/cats.service.ts"
 @Transactional()
 async adopt(catId: number, ownerId: number) {
-  await this.host.tx.cat.update({ where: { id: catId }, data: { ownerId } });
-  await this.outbox.add(this.host.tx, {
+  await this.prisma.cat.update({ where: { id: catId }, data: { ownerId } });
+  await this.outbox.add(this.prisma, {
     topic: 'cat.adopted',
     key: String(catId),
     payload: { catId, ownerId },
@@ -198,13 +243,13 @@ async adopt(catId: number, ownerId: number) {
 }
 ```
 
-`inbox.processInTransaction(host.tx, ...)` works the same way, and `host.sql` is the `Bun.sql`
+`inbox.processInTransaction(this.prisma, ...)` works the same way, and `host.sql` is the `Bun.sql`
 handle for any other `Bun.sql` API. Point Prisma and the outbox at one connection, ideally
 `sql: 'default'` and the outbox's default. See the
 [transactional outbox](/docs/reliability/transactional-outbox).
 
-A transaction Prisma opened itself (`prisma.$transaction()` outside the host) has no such binding,
-and on another adapter `host.sql` throws.
+A transaction Prisma opened itself (`$transaction()` on a client you hold, not the injected one)
+has no such binding, and on another adapter `host.sql` throws.
 
 ## PrismaBunSql without the module
 
@@ -271,6 +316,24 @@ naming the client; `verifyConnection: false` skips the query. A class the module
 disconnected on shutdown, which closes the pool `PrismaBunSql` opened for `connection`; with `sql`,
 `SqlModule` closes its pool. A client you built is left connected unless `autoDisconnect: true`.
 
+## Testing
+
+A client you swap in with `overrideProvider(getPrismaToken())` is injected as you give it. Wrap it
+with `transactionAware()` so it follows the module's transactions, like the client it replaces:
+
+```ts title="test/cats.spec.ts"
+import { PrismaBunSql, getPrismaToken, transactionAware } from 'bunavel/prisma';
+import { Test } from 'bunavel/testing';
+
+const moduleRef = await Test.createTestingModule(AppModule)
+  .overrideProvider(getPrismaToken())
+  .useValue(transactionAware(new PrismaClient({ adapter: new PrismaBunSql(testUrl) })))
+  .compile();
+```
+
+The module's transaction host then runs on that client, under the module's name. See
+[testing](/docs/fundamentals/testing).
+
 ## Health checks
 
 `prismaCheck({ connection? })` in `bunavel/health` runs `SELECT 1` through the client. Prisma can't
@@ -316,4 +379,7 @@ for a URL or options, `false` for a `Bun.SQL` you pass), and `closeTimeout` (sec
   instant is shifted and only Prisma reads it back right. Keep that session in UTC, or use
   `PrismaBunSql`. For the same reason, moving an existing non-UTC database from
   `@prisma/adapter-pg` to `PrismaBunSql` shifts the `timestamptz` values adapter-pg wrote.
+- **The injected client** is a proxy over the client: each top-level read (`prisma.cat`) looks up
+  the host's `AsyncLocalStorage`, a few nanoseconds, and `instanceof`, keys and writes are the
+  client's. `host.client` is the client itself.
 - **On Bun**, both `PrismaBunSql` and `@prisma/adapter-pg` (`pg` on Bun's `node:net`) work.

@@ -11,7 +11,8 @@ import { getPrismaToken } from '../prisma.constants';
  *   }
  *
  * The field's annotation is its type. `inject(getPrismaToken<PrismaClient>())` does the same
- * in a field initializer or constructor.
+ * in a field initializer or constructor. Inside a `@Transactional()` call (or
+ * `withTransaction()`) of its client, the injected client runs in that transaction.
  */
 export function InjectPrisma(name?: string) {
   return function <This, V>(_value: undefined, ctx: ClassFieldDecoratorContext<This, V>) {

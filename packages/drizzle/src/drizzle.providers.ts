@@ -1,6 +1,6 @@
 import type { SQL } from 'bun';
 import { InjectionToken, type Provider, type Token } from '@bunavel/core';
-import { currentModuleRef } from '@bunavel/core/internal';
+import { currentModuleRef, rootOf } from '@bunavel/core/internal';
 import { SqlModule } from '@bunavel/sql';
 import {
   DEFAULT_CONNECTION,
@@ -15,6 +15,7 @@ import type { DrizzleDatabase } from './drizzle.types';
 import type { DrizzleModuleOptions } from './interfaces/drizzle-module-options.interface';
 import { claimName } from './utils/claim-name';
 import { createDatabase } from './utils/create-database';
+import { linkHost, transactionAware } from './utils/transaction-aware-db';
 
 /** The `@bunavel/sql` token for `sql: true | 'default' | name`. */
 export function sqlTokenFor(sql: true | string): Token<SQL> {
@@ -43,19 +44,29 @@ export function drizzleProviders(
     options,
     {
       provide: dbToken,
-      useFactory: (opts: DrizzleModuleOptions, borrowed?: SQL) =>
-        createDatabase(opts, borrowed, label),
+      // The database as injected: it follows the transactions of the host built below.
+      useFactory: async (opts: DrizzleModuleOptions, borrowed?: SQL) =>
+        transactionAware(await createDatabase(opts, borrowed, label)),
       inject: sql === undefined ? [optionsToken] : [optionsToken, sqlTokenFor(sql)],
     },
     {
       provide: getTransactionHostToken(name),
-      useFactory: (db: DrizzleDatabase, opts: DrizzleModuleOptions) =>
-        new DrizzleTransactionHost(label, db, { acquireTimeout: opts.acquireTimeout }),
+      // On the database itself; the injected database (or an override from drizzleInMemory()
+      // or transactionAware()) follows this host's transactions.
+      useFactory: (db: DrizzleDatabase, opts: DrizzleModuleOptions) => {
+        const host = new DrizzleTransactionHost(label, rootOf(db), {
+          acquireTimeout: opts.acquireTimeout,
+        });
+
+        linkHost(db, host);
+
+        return host;
+      },
       inject: [dbToken, optionsToken],
     },
     {
       provide: getConnectionManagerToken(name),
-      useFactory: (db: DrizzleDatabase) => new DrizzleConnectionManager(label, db),
+      useFactory: (db: DrizzleDatabase) => new DrizzleConnectionManager(label, rootOf(db)),
       inject: [dbToken],
     },
     // Not exported or injected: claims the name at boot, so two databases can't share one.

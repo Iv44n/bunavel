@@ -164,7 +164,7 @@ describe.skipIf(!PG_URL)('PrismaModule transactions on Postgres (TEST_PG_URL)', 
     expect(active).toBe(false);
     expect(hook).toBeInstanceOf(TransactionFinishedError);
     await host.withTransaction(async () => {
-      expect(host.withoutTransaction(() => host.tx)).toBe(svc.prisma);
+      expect(host.withoutTransaction(() => host.tx)).toBe(host.client);
       await expect(
         host.withTransaction({ config: { isolationLevel: 'Serializable' } }, async () => {}),
       ).rejects.toThrow(/joins the one in progress/);

@@ -3,6 +3,7 @@ import type { DrizzleDatabase, DrizzleFactory } from '../drizzle.types';
 import { guardSqliteTransaction } from './guard-sqlite-transaction';
 import { loadDriver } from './load-driver';
 import { markOwnership } from './ownership';
+import { transactionAware } from './transaction-aware-db';
 
 export interface DrizzleInMemoryOptions {
   schema?: Record<string, unknown>;
@@ -23,6 +24,9 @@ export interface DrizzleInMemoryOptions {
  *     .useFactory(() => drizzleInMemory({ schema, setup: (db) => db.run(DDL) }))
  *     .compile();
  *
+ * Like the database it replaces, it follows the module's transactions (`@Transactional()`):
+ * see `transactionAware()`.
+ *
  * Drizzle tables are per dialect (`sqliteTable`, `pgTable`), so this doesn't stand in for a
  * Postgres database: test those against Postgres.
  */
@@ -41,5 +45,5 @@ export async function drizzleInMemory<D = DrizzleDatabase>(
   markOwnership(db, { owned: true, closeTimeout: 0 });
   guardSqliteTransaction(db, 'drizzleInMemory');
 
-  return db as D;
+  return transactionAware(db) as D;
 }

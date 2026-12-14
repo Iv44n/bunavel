@@ -11,7 +11,8 @@ import { getDrizzleToken } from '../drizzle.constants';
  *   }
  *
  * The field's annotation is its type. `inject(getDrizzleToken<Db>())` does the same in a
- * field initializer or constructor.
+ * field initializer or constructor. Inside a `@Transactional()` call (or `withTransaction()`)
+ * of its database, the injected database runs in that transaction.
  */
 export function InjectDrizzle(name?: string) {
   return function <This, V>(_value: undefined, ctx: ClassFieldDecoratorContext<This, V>) {

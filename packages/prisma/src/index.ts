@@ -12,6 +12,7 @@ export { InjectTransactionHost } from './decorators/inject-transaction-host.deco
 export { Transactional } from './decorators/transactional.decorator';
 export { NoTransactionError, TransactionFinishedError } from './errors';
 export { PrismaBunSql, type PrismaBunSqlOptions } from './adapter/prisma-bun-sql';
+export { transactionAware } from './utils/transaction-aware-client';
 export type {
   PrismaModuleOptions,
   PrismaModuleAsyncOptions,

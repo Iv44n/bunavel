@@ -286,7 +286,7 @@ describe('transactions (bun:sqlite)', () => {
   test('host.tx is the database outside a transaction and inside withoutTransaction', async () => {
     const { users: svc } = await setup();
 
-    expect(svc.host.tx).toBe(svc.db);
+    expect(svc.host.tx).toBe(svc.host.db);
     expect(svc.host.isTransactionActive()).toBe(false);
     await svc.host.withTransaction(async () => {
       expect(svc.host.isTransactionActive()).toBe(true);
@@ -422,7 +422,17 @@ describe('testing and health (bun:sqlite)', () => {
 
     expect(app.get(Both).decorated).toBe(fake);
     expect(app.get(Both).injected).toBe(fake);
-    expect(app.get(getTransactionHostToken<Db>()).db).toBe(fake);
+    // drizzleInMemory() follows the module's transactions, like the database it replaces.
+    const host = app.get(getTransactionHostToken<Db>());
+
+    await host
+      .withTransaction(async () => {
+        await fake.insert(users).values({ id: 1, name: 'rolled back' });
+        expect(await fake.select().from(users)).toHaveLength(1);
+        throw new Error('roll back');
+      })
+      .catch(() => {});
+    expect(await fake.select().from(users)).toEqual([]);
     await app.close();
   });
 

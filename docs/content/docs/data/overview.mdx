@@ -53,17 +53,23 @@ All five follow the same shape, so moving between them is mostly a matter of nam
 ## Transactions without passing them around
 
 The four ORM modules each come with a **transaction host**. Mark a method `@Transactional()` (or
-call `host.withTransaction(fn)`), and inside it `host.tx` is the transaction, in every service the
-call reaches. Outside a transaction, `host.tx` is the plain client, so a repository can always use
-`host.tx` and works both ways.
+call `host.withTransaction(fn)`), and every service the call reaches runs in the transaction
+through what it injected: the Drizzle database, the Prisma client, TypeORM repositories and
+Mongoose models all follow it. Outside a transaction they are the plain client, so a repository
+written against the injected client works both ways.
 
 ```ts title="src/cats/cats.service.ts"
+@InjectDrizzle() private readonly db!: Db;
+
 @Transactional()
 async adopt(catId: number, ownerId: number) {
-  await this.host.tx.update(cats).set({ ownerId }).where(eq(cats.id, catId));
-  await this.owners.addCat(ownerId); // uses host.tx too: the same transaction
+  await this.db.update(cats).set({ ownerId }).where(eq(cats.id, catId));
+  await this.owners.addCat(ownerId); // its injected database: the same transaction
 } // throws? both writes roll back
 ```
+
+For explicit control, inject the host with `@InjectTransactionHost()`: `host.tx` is the transaction
+in progress, or the plain client outside one.
 
 The host keeps the transaction in an `AsyncLocalStorage` of its own, used only inside these calls.
 The hosts agree on the rest:
@@ -86,8 +92,9 @@ Cancellation is described in [Cancellation](/docs/fundamentals/cancellation).
 
 ## Outbox and health checks
 
-Drizzle and Prisma transactions on `Bun.sql` can carry an outbox message: pass `host.tx` to
-`outbox.add()` and the message commits or rolls back with your rows. See the
+Drizzle and Prisma transactions on `Bun.sql` can carry an outbox message: inside the transaction,
+pass the injected client (or `host.tx`) to `outbox.add()` and the message commits or rolls back
+with your rows. See the
 [transactional outbox](/docs/reliability/transactional-outbox).
 
 Each module has a health indicator in `bunavel/health`: `sqlCheck()`, `drizzleCheck()`,

@@ -1,6 +1,6 @@
 import type { SQL } from 'bun';
 import { InjectionToken, type Provider, type Token } from '@bunavel/core';
-import { currentModuleRef } from '@bunavel/core/internal';
+import { currentModuleRef, rootOf } from '@bunavel/core/internal';
 import { SqlModule } from '@bunavel/sql';
 import type { PrismaModuleOptions } from './interfaces/prisma-module-options.interface';
 import { PrismaConnectionManager } from './prisma-connection-manager';
@@ -15,6 +15,7 @@ import {
 import type { PrismaClientLike } from './prisma.types';
 import { claimName } from './utils/claim-name';
 import { createClient } from './utils/create-client';
+import { linkHost, transactionAware } from './utils/transaction-aware-client';
 
 /** The `@bunavel/sql` token for `sql: true | 'default' | name`. */
 function sqlTokenFor(sql: true | string): Token<SQL> {
@@ -43,18 +44,27 @@ export function prismaProviders(
     options,
     {
       provide: clientToken,
-      useFactory: (opts: PrismaModuleOptions, borrowed?: SQL) =>
-        createClient(opts, borrowed, label),
+      // The client as injected: it follows the transactions of the host built below.
+      useFactory: async (opts: PrismaModuleOptions, borrowed?: SQL) =>
+        transactionAware(await createClient(opts, borrowed, label)),
       inject: sql === undefined ? [optionsToken] : [optionsToken, sqlTokenFor(sql)],
     },
     {
       provide: getTransactionHostToken(name),
-      useFactory: (client: PrismaClientLike) => new PrismaTransactionHost(label, client),
+      // On the client itself; the injected client (or an override wrapped with
+      // transactionAware()) follows this host's transactions.
+      useFactory: (client: PrismaClientLike) => {
+        const host = new PrismaTransactionHost(label, rootOf(client));
+
+        linkHost(client, host);
+
+        return host;
+      },
       inject: [clientToken],
     },
     {
       provide: getConnectionManagerToken(name),
-      useFactory: (client: PrismaClientLike) => new PrismaConnectionManager(label, client),
+      useFactory: (client: PrismaClientLike) => new PrismaConnectionManager(label, rootOf(client)),
       inject: [clientToken],
     },
     // Not exported or injected: claims the name at boot, so two clients can't share one.

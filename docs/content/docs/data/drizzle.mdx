@@ -5,8 +5,8 @@ description: Run Drizzle ORM on Bun's own drivers, with injected databases and t
 
 `bunavel/drizzle` registers a typed [Drizzle ORM](https://orm.drizzle.team) database as a provider.
 It runs on Bun's own drivers: Drizzle's `bun-sql` driver for Postgres, and `bun-sqlite` for
-bun:sqlite. A `DrizzleTransactionHost` with `@Transactional()` carries a transaction through every
-service a call reaches, and the database can share `SqlModule`'s pool, so Drizzle queries, raw
+bun:sqlite. `@Transactional()` carries a transaction through every service a call reaches (the
+injected database runs in it), and the database can share `SqlModule`'s pool, so Drizzle queries, raw
 `Bun.sql` and outbox writes use one set of connections and one transaction.
 
 It works with drizzle-orm 0.45 (the `latest` tag) and 1.0 (the `rc` tag). Postgres and bun:sqlite
@@ -126,23 +126,23 @@ Without the decorator, inject the token: `private readonly db = inject(getDrizzl
 
 ## Transactions
 
-Drizzle's own `db.transaction(async (tx) => ...)` works, but `tx` then has to be passed to every
-function that should join the transaction. The **transaction host** removes that.
-
-Inject the host with `@InjectTransactionHost()`, and use `host.tx` for queries. Inside a
-transaction it is the transaction; everywhere else it is the database:
+Drizzle's own `db.transaction(async (tx) => ...)` hands you `tx`, which then has to be passed to
+every function that should join the transaction. With `@Transactional()` there is nothing to pass:
+the injected database follows the transaction. Inside it, each read such as `this.db.update` is the
+transaction's; everywhere else it is the database's. A repository written against the database
+joins without change:
 
 ```ts title="src/owners/owners.repository.ts"
-import { DrizzleTransactionHost, InjectTransactionHost } from 'bunavel/drizzle';
+import { InjectDrizzle } from 'bunavel/drizzle';
 import { eq, sql } from 'drizzle-orm';
 import type { Db } from '../db/db';
 import { owners } from '../db/schema';
 
 export class OwnersRepository {
-  @InjectTransactionHost() private readonly host!: DrizzleTransactionHost<Db>;
+  @InjectDrizzle() private readonly db!: Db;
 
   async addCat(ownerId: number) {
-    await this.host.tx
+    await this.db
       .update(owners)
       .set({ cats: sql`${owners.cats} + 1` })
       .where(eq(owners.id, ownerId));
@@ -154,35 +154,67 @@ Mark the method that owns the unit of work `@Transactional()`:
 
 ```ts title="src/cats/cats.service.ts"
 import { inject } from 'bunavel';
-import { DrizzleTransactionHost, InjectTransactionHost, Transactional } from 'bunavel/drizzle';
+import { InjectDrizzle, Transactional } from 'bunavel/drizzle';
 import { eq } from 'drizzle-orm';
 import type { Db } from '../db/db';
 import { cats } from '../db/schema';
 import { OwnersRepository } from '../owners/owners.repository';
 
 export class CatsService {
-  @InjectTransactionHost() private readonly host!: DrizzleTransactionHost<Db>;
+  @InjectDrizzle() private readonly db!: Db;
   private readonly owners = inject(OwnersRepository);
 
   @Transactional()
   async adopt(catId: number, ownerId: number) {
-    await this.host.tx.update(cats).set({ ownerId }).where(eq(cats.id, catId));
-    await this.owners.addCat(ownerId); // host.tx is the same transaction here
+    await this.db.update(cats).set({ ownerId }).where(eq(cats.id, catId));
+    await this.owners.addCat(ownerId); // the same transaction
   } // throws? both updates roll back
 }
 ```
 
 `OwnersRepository.addCat()` works inside and outside a transaction without change. The method must
-return a promise, and its class must be built by the container.
+return a promise, and its class must be built by the container. Concurrent calls each see their own
+transaction, or none, and a named database follows only its own transactions.
 
-`host.withTransaction(fn)` does the same without a decorator, and returns what `fn` returns:
+### The transaction host
+
+For explicit control, inject the `DrizzleTransactionHost` with `@InjectTransactionHost()`.
+`host.withTransaction(fn)` does what the decorator does and returns what `fn` returns, `host.tx` is
+the transaction in progress (or the database), `host.isTransactionActive()` tells whether there is
+one, and `host.sql` is its `Bun.sql` handle:
 
 ```ts
+@InjectTransactionHost() private readonly host!: DrizzleTransactionHost<Db>;
+
 const ok = await this.host.withTransaction(async () => {
   await this.owners.addCat(ownerId);
   return true;
 });
 ```
+
+### What the injected database does in a transaction
+
+- Queries (`select`, `insert`, `update`, `delete`, `execute`, `db.query.*`...) run in it.
+- `this.db.transaction(async (tx) => ...)` goes through the host: outside a transaction it starts
+  one, inside one it is a savepoint (which takes no `config`), and the injected database follows
+  it in the callback too.
+- What only the database has (`$client`, `batch()`...) is the database's.
+- What only a transaction has (`rollback()`, `setTransaction()`) is there only inside one; the
+  types are the database's, so call `rollback()` on the callback's `tx`, or throw.
+- On bun:sqlite the host's transaction is the database itself, and `this.db.transaction()` stays
+  Drizzle's synchronous one (see [SQLite](#sqlite)).
+
+Each top-level read (`this.db.select`) picks the database or the transaction once; a query builder
+belongs to the one it was started on.
+
+<Callout title="What changed">
+  The injected database used to be the plain database everywhere, so code could use it to write
+  outside a transaction in progress. It now joins the transaction: wrap such writes in
+  `host.withoutTransaction()`, or give them `@Transactional({ propagation: 'requiresNew' })`.
+  `this.db.transaction(fn, config)` inside a transaction is a savepoint, so `config` there throws.
+  `app.get(getDrizzleToken())` is the transaction-aware database, not the `db` you passed; that one
+  is `host.db`.
+</Callout>
 
 ### Propagation and transaction config
 
@@ -222,8 +254,9 @@ await this.host.afterCommit(() => this.mailer.send(adoptionMail));
 
 ### Without a transaction
 
-`host.withoutTransaction(fn)` runs `fn` with no transaction: `host.tx` is the database inside it,
-and on Postgres and MySQL its queries go to the pool, so they survive a rollback.
+`host.withoutTransaction(fn)` runs `fn` with no transaction: the injected database and `host.tx`
+are the database inside it, and on Postgres and MySQL its queries go to the pool, so they survive a
+rollback.
 
 ### Several databases
 
@@ -235,16 +268,17 @@ and on Postgres and MySQL its queries go to the pool, so they survive a rollback
 On Postgres, a Drizzle transaction sits on a `Bun.sql` transaction, so anything that takes a
 `Bun.sql` handle can write in it.
 
-`outbox.add()` takes `host.tx` (or any Drizzle transaction or savepoint) directly. Your rows and
-the outbox message then commit or roll back together:
+`outbox.add()` takes the injected database inside a transaction (or `host.tx`, or any Drizzle
+transaction or savepoint) directly. Your rows and the outbox message then commit or roll back
+together:
 
 ```ts title="src/cats/cats.service.ts"
 private readonly outbox = inject(Outbox);
 
 @Transactional()
 async adopt(catId: number, ownerId: number) {
-  await this.host.tx.update(cats).set({ ownerId }).where(eq(cats.id, catId));
-  await this.outbox.add(this.host.tx, {
+  await this.db.update(cats).set({ ownerId }).where(eq(cats.id, catId));
+  await this.outbox.add(this.db, {
     topic: 'cat.adopted',
     key: String(catId),
     payload: { catId, ownerId },
@@ -331,9 +365,25 @@ const moduleRef = await Test.createTestingModule(AppModule)
   .compile();
 ```
 
-The host follows the override, and nothing connects to the real database. Drizzle tables are per
-dialect (`sqliteTable`, `pgTable`), so this suits SQLite schemas only; test Postgres code against
-Postgres. See [testing](/docs/fundamentals/testing).
+The module's transaction host runs on it, under the module's name and `acquireTimeout`, the
+injected database follows its transactions, and nothing connects to the real database. Drizzle
+tables are per dialect (`sqliteTable`, `pgTable`), so this suits SQLite schemas only; test
+Postgres code against Postgres.
+
+Another database you swap in is injected as you give it. Wrap it with `transactionAware()` so it
+follows the module's transactions too:
+
+```ts title="test/cats.spec.ts"
+import { getDrizzleToken, transactionAware } from 'bunavel/drizzle';
+import { drizzle } from 'drizzle-orm/bun-sql';
+
+const moduleRef = await Test.createTestingModule(AppModule)
+  .overrideProvider(getDrizzleToken())
+  .useValue(transactionAware(drizzle(new SQL(testUrl), { schema })))
+  .compile();
+```
+
+See [testing](/docs/fundamentals/testing).
 
 ## Health checks
 
@@ -392,7 +442,9 @@ registrations with one name fail boot; importing the same `forRoot()` result twi
   once it has ended: `host.tx` is the database, `withTransaction()` starts a new transaction, and
   `afterCommit()` throws `TransactionFinishedError`.
 - **Where the transaction lives.** Each database's host keeps one `AsyncLocalStorage`, used only
-  inside its transactions; outside them, `host.tx` costs one empty lookup.
+  inside its transactions; outside them, `host.tx` costs one empty lookup. The injected database
+  is a proxy that makes that lookup on each top-level read, a few nanoseconds; `instanceof`, its
+  keys and writes are the database's.
 - **MySQL** needs drizzle-orm 1.0, which adds `drizzle-orm/bun-sql/mysql`. Its MySQL driver runs
   transactions on a reserved connection with a hand-written `START TRANSACTION`, so the handle
   isn't a `Bun.sql` transaction and `outbox.add()` refuses it. Injection, the host,

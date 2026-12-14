@@ -14,6 +14,7 @@ export { NoTransactionError, TransactionFinishedError } from './errors';
 export type { TransactionHostOptions } from './drizzle-transaction-host';
 export { bunSqlOf } from './utils/bun-sql-of';
 export { drizzleInMemory, type DrizzleInMemoryOptions } from './utils/drizzle-in-memory';
+export { transactionAware } from './utils/transaction-aware-db';
 export type {
   DrizzleModuleOptions,
   DrizzleConnectionSource,

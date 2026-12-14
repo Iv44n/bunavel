@@ -50,6 +50,14 @@ function liveFrame(frame: TransactionFrame): TransactionFrame | undefined {
   return live;
 }
 
+// Each host's transaction lookup, for the database @InjectDrizzle() injects (not public API).
+const lookups = new WeakMap<object, () => object | undefined>();
+
+/** @internal The transaction in progress for `host` in this async context, if any. */
+export function transactionLookup(host: object): () => object | undefined {
+  return lookups.get(host)!;
+}
+
 type Begin = (fn: (tx: unknown) => Promise<unknown>, config?: unknown) => Promise<unknown>;
 
 /** `DrizzleTransactionHost` options, from `DrizzleModule.forRoot()`. */
@@ -64,7 +72,7 @@ export interface TransactionHostOptions {
 /**
  * Carries a database's transaction through async calls (AsyncLocalStorage). Inside
  * `withTransaction()` or a `@Transactional()` method, `host.tx` is the transaction; anywhere
- * else it is the database.
+ * else it is the database. The database injected with `@InjectDrizzle()` follows it too.
  *
  *   class Orders {
  *     private readonly host = inject(getTransactionHostToken<Db>());
@@ -85,6 +93,8 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
   // its first await. Those databases get BEGIN/COMMIT around the awaited callback instead,
   // with turns shared by every host on the same Database.
   private readonly sqlite: SqliteTransactions | undefined;
+  // Transactions open in any context: none, and the injected database skips the ALS lookup.
+  private open = 0;
 
   constructor(
     readonly name: string,
@@ -95,6 +105,10 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
 
     if (clientKind(client) === 'bun-sqlite')
       this.sqlite = sqliteTransactionsFor(client as Database);
+
+    lookups.set(this, () =>
+      this.open === 0 ? undefined : (this.live()?.tx as object | undefined),
+    );
   }
 
   /** The transaction in progress in this async context, else the database. */
@@ -223,6 +237,8 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
 
     let result: unknown;
 
+    this.open++;
+
     try {
       result = this.sqlite
         ? await this.sqlite.begin(this.db, enter, options.config, {
@@ -236,6 +252,7 @@ export class DrizzleTransactionHost<D = DrizzleDatabase> {
           );
     } finally {
       frame.done = true;
+      this.open--;
     }
 
     // After the commit, whatever the call does now: they run outside it.

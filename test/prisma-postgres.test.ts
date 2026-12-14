@@ -7,6 +7,7 @@ import {
   PrismaModule,
   getConnectionManagerToken,
   getPrismaToken,
+  getTransactionHostToken,
   type PrismaOptionsFactory,
 } from 'bunavel/prisma';
 import { Sql, SqlModule } from 'bunavel/sql';
@@ -118,7 +119,7 @@ describe.skipIf(!PG_URL)('PrismaModule on Postgres (TEST_PG_URL)', () => {
     const client = new PrismaClient({ adapter: new PrismaBunSql(PG_URL!) });
     const app = await boot([PrismaModule.forRoot({ client })]);
 
-    expect(app.get(getPrismaToken())).toBe(client);
+    expect(app.get(getTransactionHostToken()).client).toBe(client);
     expect(app.get(getConnectionManagerToken()).owned).toBe(false);
     await app.close();
     apps.length = 0;

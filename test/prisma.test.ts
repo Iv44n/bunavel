@@ -104,7 +104,9 @@ describe('PrismaModule', () => {
     const app = await boot([PrismaModule.forRoot({ client: FakeClass, options: { adapter } })]);
     const built = FakeClass.built[0]!;
 
-    expect(app.get(getPrismaToken())).toBe(built);
+    // Injected, it follows transactions; the host holds the client itself.
+    expect(app.get(getTransactionHostToken()).client).toBe(built);
+    expect(app.get(getPrismaToken())).toBeInstanceOf(FakeClass);
     expect(built.options).toEqual({ adapter });
     expect(built.calls).toEqual(['connect']);
     await app.close();

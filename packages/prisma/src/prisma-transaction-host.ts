@@ -27,6 +27,14 @@ interface TransactionFrame {
   parent?: TransactionFrame;
 }
 
+// Each host's transaction lookup, for the client @InjectPrisma() injects (not public API).
+const lookups = new WeakMap<object, () => object | undefined>();
+
+/** @internal The transaction client in progress for `host` in this async context, if any. */
+export function transactionLookup(host: object): () => object | undefined {
+  return lookups.get(host)!;
+}
+
 type Begin = (fn: (tx: unknown) => Promise<unknown>, config?: unknown) => Promise<unknown>;
 
 function rootEnded(frame: TransactionFrame): boolean {
@@ -49,7 +57,7 @@ function liveFrame(frame: TransactionFrame): TransactionFrame | undefined {
 /**
  * Carries a client's interactive transaction through async calls (AsyncLocalStorage). Inside
  * `withTransaction()` or a `@Transactional()` method, `host.tx` is the transaction client;
- * anywhere else it is the client.
+ * anywhere else it is the client. The client injected with `@InjectPrisma()` follows it too.
  *
  *   class Orders {
  *     private readonly host = inject(getTransactionHostToken<PrismaClient>());
@@ -66,11 +74,17 @@ function liveFrame(frame: TransactionFrame): TransactionFrame | undefined {
  */
 export class PrismaTransactionHost<P = PrismaClientLike> {
   private readonly als = new AsyncLocalStorage<TransactionFrame>();
+  // Transactions open in any context: none, and the injected client skips the ALS lookup.
+  private open = 0;
 
   constructor(
     readonly name: string,
     readonly client: P,
-  ) {}
+  ) {
+    lookups.set(this, () =>
+      this.open === 0 ? undefined : (this.live()?.tx as object | undefined),
+    );
+  }
 
   /** The transaction in progress in this async context, else the client. */
   get tx(): PrismaClientOf<P> {
@@ -175,6 +189,8 @@ export class PrismaTransactionHost<P = PrismaClientLike> {
     const slot: TransactionSlot = {};
     let result: unknown;
 
+    this.open++;
+
     try {
       result = await transactionSlots.run(slot, () =>
         ((this.client as PrismaClientLike).$transaction as unknown as Begin).call(
@@ -185,6 +201,7 @@ export class PrismaTransactionHost<P = PrismaClientLike> {
       );
     } finally {
       frame.done = true;
+      this.open--;
     }
 
     // After the commit, whatever the call does now: they run outside it.

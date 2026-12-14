@@ -81,6 +81,13 @@ export {
 export { nextOf } from './call/call-next';
 export { guardTransaction } from './call/transaction-guard';
 export {
+  currentOf,
+  followTransaction,
+  isStand,
+  rootOf,
+  type TransactionLink,
+} from './utils/follow-transaction';
+export {
   callSignal,
   currentCall,
   runInCall,
