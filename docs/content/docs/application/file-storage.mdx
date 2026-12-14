@@ -99,13 +99,15 @@ const uploadUrl = this.storage.presign('uploads/new.png', { method: 'PUT', expir
 ### Missing keys
 
 A missing key rejects with an error whose `code` is `'NoSuchKey'`, as S3 does. `delete()` of a missing
-key succeeds.
+key succeeds. `isNoSuchKey(error)` recognises that rejection from every disk:
 
 ```ts
+import { isNoSuchKey } from 'bunavel/storage';
+
 try {
   return await this.storage.text(key);
 } catch (error) {
-  if ((error as { code?: string }).code === 'NoSuchKey') return null;
+  if (isNoSuchKey(error)) return null;
 
   throw error;
 }
@@ -118,6 +120,48 @@ slashes are dropped, so `dir/` is stored as `dir`. `list()` prefixes get the sam
 
 Empty keys, `.` and `..` segments, and URL-like keys (`s3://`, `https://`, any `scheme://`) are
 rejected, so a key built from user input can't leave the bucket path.
+
+## Custom disks
+
+Implement `Disk` to store files somewhere else (a local directory, another object store). Two exports keep
+a custom disk consistent with the built-in ones:
+
+- `normalizeKey(key)` returns the key as the S3 disk addresses it and throws a `TypeError` for the keys
+  rejected above, so a key can't leave the disk's root. It keeps empty segments (`a//b`), which S3 allows;
+  a disk on a file system, where `a//b` is the same file as `a/b`, should refuse them, as below.
+- `NoSuchKeyError` is what `MemoryDisk` rejects with for a missing key: `code` is `'NoSuchKey'`, so
+  `isNoSuchKey()` and callers checking `code` treat it like a missing S3 object.
+
+```ts title="src/storage/local-disk.ts"
+import { join } from 'node:path';
+import { normalizeKey, NoSuchKeyError, type Disk } from 'bunavel/storage';
+
+export class LocalDisk implements Disk {
+  constructor(readonly root: string) {}
+
+  private path(key: string): string {
+    const normalized = normalizeKey(key);
+
+    // On S3, a//b and a/b are different objects; on a file system, the same file.
+    if (normalized.includes('//')) throw new TypeError(`LocalDisk: invalid key "${key}"`);
+
+    return join(this.root, normalized);
+  }
+
+  async text(key: string): Promise<string> {
+    const file = Bun.file(this.path(key));
+
+    if (!(await file.exists())) throw new NoSuchKeyError(key);
+
+    return file.text();
+  }
+
+  // write, json, bytes, stream, exists, stat, delete, list, presign...
+}
+```
+
+Register it as a disk like any other (`disks: { local: new LocalDisk('./storage') }`). A full version, with
+atomic writes and S3-style paging, is in `samples/41-file-storage`.
 
 ## Serving files
 
@@ -234,6 +278,6 @@ should run against both should use `stream()` and `bytes()`.
 | `global`  | `true`                                  | Inject `Storage` everywhere without importing.      |
 
 The package exports `Storage`, `StorageModule`, `S3Disk` (an `S3Client` wrapped as a disk, with `client`
-and `file()`), `MemoryDisk`, and the types `Disk`, `StorageOptions`, `StorageAsyncOptions`,
-`StorageDiskConfig`, `StorageData` and `StorageListInput`. Implement `Disk` to store files somewhere
-else.
+and `file()`), `MemoryDisk`, `NoSuchKeyError`, `isNoSuchKey()`, `normalizeKey()`, and the types `Disk`,
+`StorageOptions`, `StorageAsyncOptions`, `StorageDiskConfig`, `StorageData` and `StorageListInput`.
+Implement `Disk` to store files somewhere else (see [Custom disks](#custom-disks)).

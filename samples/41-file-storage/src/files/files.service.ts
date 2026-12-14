@@ -1,9 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException, inject } from 'bunavel';
-import { S3Disk, Storage, type Disk, type StorageData } from 'bunavel/storage';
+import { isNoSuchKey, S3Disk, Storage, type Disk, type StorageData } from 'bunavel/storage';
 import { FILES_OPTIONS } from './files.constants';
 import type { StoredFile } from './interfaces/stored-file.interface';
-
-const isMissing = (error: unknown) => (error as { code?: string }).code === 'NoSuchKey';
 
 @Injectable()
 export class FilesService {
@@ -57,7 +55,7 @@ export class FilesService {
 
       return { body: from.stream(this.key(name)), type };
     } catch (error) {
-      if (isMissing(error)) throw new NotFoundException(`No file "${name}" on ${disk}`);
+      if (isNoSuchKey(error)) throw new NotFoundException(`No file "${name}" on ${disk}`);
 
       throw error;
     }

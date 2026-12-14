@@ -2,8 +2,13 @@ import type { S3FilePresignOptions, S3ListObjectsResponse, S3Options, S3Stats } 
 import type { Stats } from 'node:fs';
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
-import type { Disk, StorageData, StorageListInput } from 'bunavel/storage';
-import { NoSuchKeyError } from './no-such-key.error';
+import {
+  normalizeKey,
+  NoSuchKeyError,
+  type Disk,
+  type StorageData,
+  type StorageListInput,
+} from 'bunavel/storage';
 
 /** Continuation tokens record whether the last entry was a key or a common prefix. */
 const KEY_TOKEN = 'k:';
@@ -33,20 +38,18 @@ export class LocalDisk implements Disk {
   constructor(readonly root: string) {}
 
   /**
-   * The file for a key. Keys are normalized as on S3 (backslashes become `/`, leading and
-   * trailing slashes are dropped); empty, `.` and `..` segments are refused, so a key can't
-   * leave `root`.
+   * The file for a key. `normalizeKey()` addresses keys as the S3 disk does (backslashes become
+   * `/`, leading and trailing slashes are dropped) and refuses empty keys, URLs and `.` or `..`
+   * segments, so a key can't leave `root`. Empty segments are refused here too: on S3 `a//b` and
+   * `a/b` are different objects, but on a file system they are the same file.
    */
   private path(key: string): string {
-    const parts = key
-      .replace(/\\/g, '/')
-      .replace(/^\/+|\/+$/g, '')
-      .split('/');
+    const normalized = normalizeKey(key);
 
-    if (parts.some((part) => part === '' || part === '.' || part === '..'))
-      throw new TypeError(`LocalDisk: invalid key "${key}"`);
+    if (normalized.includes('//'))
+      throw new TypeError(`LocalDisk: invalid key "${key}" (empty segments are not allowed)`);
 
-    return join(this.root, ...parts);
+    return join(this.root, normalized);
   }
 
   /** A file that exists, or a NoSuchKey rejection. */

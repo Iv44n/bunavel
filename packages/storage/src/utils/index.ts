@@ -1,6 +1,7 @@
 export { byUtf8 } from './by-utf8';
 export { defined } from './defined';
 export { isDisk } from './is-disk';
+export { isNoSuchKey } from './is-no-such-key';
 export { listOptions } from './list-options';
 export { normalizeKey } from './normalize-key';
 export { normalizePrefix } from './normalize-prefix';

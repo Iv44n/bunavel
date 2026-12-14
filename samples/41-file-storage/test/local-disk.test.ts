@@ -102,6 +102,8 @@ describe('LocalDisk (unit)', () => {
     await expect(local.write('../escape.txt', 'x')).rejects.toThrow(/invalid key/);
     await expect(local.write('a\\..\\..\\b', 'x')).rejects.toThrow(/invalid key/);
     expect(() => local.stream('a/../../b')).toThrow(/invalid key/);
+    // a//b would be the same file as a/b, but another object on S3.
+    await expect(local.write('a//b.txt', 'x')).rejects.toThrow(/empty segments/);
   });
 
   test('streams are pulled chunk by chunk and can be cancelled', async () => {

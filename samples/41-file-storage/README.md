@@ -6,6 +6,10 @@ local disk is `src/storage/local-disk.ts`, a small class implementing the `Disk`
 `Bun.file()` and `Bun.write()`, so `FilesService` reads, writes, lists, streams and deletes on both
 disks with the same calls. Only the S3 disk can hand out presigned URLs.
 
+The local disk uses two helpers `bunavel/storage` exports for custom disks: `normalizeKey()` turns a
+key into the path the S3 disk would address, and a missing file rejects with `NoSuchKeyError`, so
+`FilesService` tells a missing file apart with `isNoSuchKey()` on either disk.
+
 Docs: [File storage](/docs/application/file-storage) (`docs/content/docs/application/file-storage.mdx`).
 
 ## Run
@@ -67,7 +71,7 @@ curl -X DELETE localhost:3000/files/s3/hello.txt   # 204
 ```
 
 File names are flat (letters, digits, `.`, `_`, `-`), so a name from the URL can't reach another
-folder; the local disk also refuses `..` segments in keys. Downloads are sent with
+folder; the local disk also refuses `.` and `..` segments (through `normalizeKey()`) and empty segments (`a//b`, the same file as `a/b` locally but another object on S3) in keys. Downloads are sent with
 `content-disposition: attachment` and `x-content-type-options: nosniff`, so an uploaded HTML file
 is never rendered as a page of the app.
 
