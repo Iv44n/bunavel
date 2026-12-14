@@ -17,6 +17,9 @@ for await (const f of new Glob('**/*.mdx').scan(dir)) {
 
     if (fence || i < 4) return;
 
+    // A line that is only an MDX comment, such as {/* prettier-ignore */}, is meant as one.
+    if (/^\s*\{\/\*.*\*\/\}\s*$/.test(line)) return;
+
     const stripped = line.replace(/(`+)[\s\S]*?\1/g, '');
 
     if (/[{}<]/.test(stripped) && !/^<\/?[A-Z][A-Za-z]*\b/.test(line.trim()))
