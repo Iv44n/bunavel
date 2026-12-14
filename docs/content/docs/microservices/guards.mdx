@@ -1,0 +1,109 @@
+---
+title: Guards
+description: Decide whether a message handler runs, with guards typed for RpcContext or shared with HTTP routes.
+---
+
+Guards work on message handlers as they do on HTTP routes (see [Guards](/docs/overview/guards)). A guard
+runs before the handler and returns whether it may run. On a message handler it receives the
+`RpcContext` instead of the HTTP `Context`.
+
+## A guard for messages
+
+Type the guard `CanActivate<RpcContext>`. It can read the payload, the pattern, headers, and the
+handler's metadata through `ctx.route.metadata`:
+
+```ts title="src/common/role.guard.ts"
+import type { CanActivate } from 'bunavel';
+import type { RpcContext } from 'bunavel/microservices';
+
+export const ROLE = Symbol('role');
+
+export class RoleGuard implements CanActivate<RpcContext> {
+  canActivate(ctx: RpcContext) {
+    const need = ctx.route.metadata.get(ROLE);
+    return need === undefined || (ctx.data as { role?: string } | null)?.role === need;
+  }
+}
+```
+
+Bind it with `@UseGuards()` on a controller or a handler, and set metadata with `@SetMetadata()`:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, SetMetadata, UseGuards } from 'bunavel';
+import { MessagePattern } from 'bunavel/microservices';
+import { ROLE, RoleGuard } from '../common/role.guard';
+
+@Controller()
+@UseGuards(RoleGuard)
+export class CatsController {
+  @MessagePattern('cats.list')
+  list() {
+    return [];
+  }
+
+  @MessagePattern('cats.remove')
+  @SetMetadata(ROLE, 'admin')
+  remove(id: number) {
+    return { removed: id };
+  }
+}
+```
+
+A guard returning false replies `{ status: 'error', message: 'Forbidden resource' }`, and the client's
+`send()` rejects with an `RpcException` holding it. A guard that throws replies its error. Filters see
+both (see [Exception filters](/docs/microservices/exception-filters)).
+
+A guard may be async. It can set `ctx.user`, which the handler reads from its `RpcContext` argument, and
+pass data on through `ctx.state`.
+
+## One guard for HTTP and messages
+
+A guard that serves both types its context `CanActivate<Context | RpcContext>` and tells them apart:
+
+```ts title="src/common/api-key.guard.ts"
+import type { CanActivate, Context } from 'bunavel';
+import { RpcContext } from 'bunavel/microservices';
+
+export class ApiKeyGuard implements CanActivate<Context | RpcContext> {
+  canActivate(ctx: Context | RpcContext) {
+    if (ctx instanceof RpcContext) return ctx.header('x-api-key') === process.env.API_KEY;
+    return ctx.req.headers.get('x-api-key') === process.env.API_KEY;
+  }
+}
+```
+
+`RpcContext.getType()` returns `'rpc'`, another way to tell it apart.
+
+## Inline guards
+
+Annotate the context of an inline guard on a message handler. Unannotated, it's typed as the HTTP
+`Context` but receives an `RpcContext`:
+
+```ts title="src/cats/cats.controller.ts"
+@MessagePattern('cats.remove')
+@UseGuards({ canActivate: (ctx: RpcContext) => ctx.kind === 'message' })
+remove(id: number) {
+  return { removed: id };
+}
+```
+
+## Global guards
+
+Bind a guard to every handler of a microservice with `useGlobalGuards()`:
+
+```ts title="src/main.ts"
+app.useGlobalGuards(ApiKeyGuard);
+```
+
+In a hybrid app, the HTTP app's global guards apply to message handlers only with
+`inheritAppConfig: true` on `connectMicroservice()`. Guards run global first, then class, then method.
+
+## Details
+
+- Guards run after [pre-request hooks](/docs/microservices/pre-request-hooks) and before interceptors,
+  validation and the handler.
+- A request-scoped guard gets one instance per message.
+- `overrideGuard()` in the testing module takes guards written for `RpcContext`. See
+  [In-process](/docs/microservices/in-process#testing-message-handlers).
+- On RabbitMQ, a message a guard refuses is nacked without requeue. On Kafka, an event a guard refuses
+  retries like any failure (without limit by default).

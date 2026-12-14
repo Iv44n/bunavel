@@ -1,0 +1,182 @@
+---
+title: Introduction
+description: Generate an OpenAPI 3.1 document from your routes and serve it with an interactive docs page.
+---
+
+The [OpenAPI](https://spec.openapis.org/oas/v3.1.0) specification describes an HTTP API in a
+language-agnostic way: its paths, parameters, request bodies, responses and security. Tools read
+the document to render interactive reference pages, generate client SDKs and run contract tests.
+
+`bunavel/openapi` builds an OpenAPI 3.1 document from what your app already declares. Routes give it
+the paths and methods, the validation schemas on each route give it parameters and request bodies,
+and guards tell it which routes need credentials. Decorators such as `@ApiTags()` and
+`@ApiOkResponse()` fill in what the code can't say on its own, like what a route returns.
+
+## Installation
+
+The module ships with the `bunavel` package, so there is nothing extra to install. Import it from
+the `bunavel/openapi` entry point:
+
+```ts
+import { OpenApiModule } from 'bunavel/openapi';
+```
+
+Your schemas need to be convertible to JSON Schema. Libraries that implement
+[Standard JSON Schema](https://standardschema.dev/json-schema) work without configuration: zod 4.2
+or later, ArkType 2.1.28 or later and Valibot (through its `toStandardJsonSchema()`). Nothing in the
+module depends on zod. For any other library, see
+[Other schema libraries](/docs/openapi/types-and-parameters#other-schema-libraries).
+
+## Bootstrap
+
+Call `OpenApiModule.setup()` on the application before `listen()`:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { OpenApiModule } from 'bunavel/openapi';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0', description: 'The cats API' },
+});
+
+await app.listen(3000);
+```
+
+Start the app and you have two new endpoints:
+
+- `http://localhost:3000/openapi.json` serves the document as JSON.
+- `http://localhost:3000/docs` serves an interactive reference page, rendered by
+  [Scalar](https://scalar.com).
+
+Without `info`, the document is titled `API` with version `1.0.0`.
+
+<Callout type="warn">
+  Call `setup()` before `listen()`, `init()` or `handle()`. Once the routes are compiled, `setup()`
+  throws.
+</Callout>
+
+## What gets documented
+
+Take a controller from the cats app that validates its input with zod:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get, Post, type Ctx } from 'bunavel';
+import { ApiCreatedResponse, ApiOkResponse } from 'bunavel/openapi';
+import { z } from 'zod';
+
+export const Cat = z
+  .object({ id: z.string(), name: z.string(), age: z.number().int() })
+  .meta({ id: 'Cat' });
+
+export const CreateCat = z.object({
+  name: z.string().min(1).describe('Display name'),
+  age: z.number().int().min(0),
+});
+
+export const CatParams = z.object({ id: z.uuid().describe('Cat id') });
+
+@Controller('/cats')
+export class CatsController {
+  @Post('/', { body: CreateCat })
+  @ApiCreatedResponse({ type: Cat })
+  create(ctx: Ctx<'/', { body: typeof CreateCat }>) {
+    return { id: crypto.randomUUID(), ...ctx.body };
+  }
+
+  @Get('/:id', { params: CatParams })
+  @ApiOkResponse({ type: Cat })
+  find(ctx: Ctx<'/:id', { params: typeof CatParams }>) {
+    return { id: ctx.params.id, name: 'Tom', age: 3 };
+  }
+}
+```
+
+Without any further work, the document lists:
+
+- `POST /cats` with a JSON request body described by `CreateCat`, a `201` response whose body is
+  the `Cat` schema, and a `400` response for validation errors.
+- `GET /cats/{id}` with a required `id` path parameter (a UUID string, described as "Cat id"), a
+  `200` response with a `Cat` body, and a `400` response.
+- Both operations tagged `Cats` (the controller name without `Controller`), with the operation ids
+  `CatsController_create` and `CatsController_find`.
+- `Cat` once, under `components.schemas`, referenced by both responses. Schemas with an id (zod's
+  `.meta({ id })`) become named components.
+
+The next pages build on this: [Types and parameters](/docs/openapi/types-and-parameters) covers how
+schemas become parameters and bodies, [Operations](/docs/openapi/operations) covers responses, tags
+and operation ids, and [Security](/docs/openapi/security) covers guarded routes.
+
+## Choosing the docs page
+
+Scalar is the default. Switch to [Swagger UI](https://swagger.io/tools/swagger-ui/) with `docs.ui`,
+or move either endpoint:
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+  path: '/api/openapi.json',
+  docs: { path: '/api/docs', ui: 'swagger-ui', title: 'Cats API' },
+});
+```
+
+Both UIs load from a CDN in the visitor's browser; nothing is installed in your app. The CDN URLs
+pin a major version (`@scalar/api-reference@1`, `swagger-ui-dist@5`) so a breaking release can't
+change your page. To pin an exact version or self-host the files, set `docs.scriptUrl` (and
+`docs.cssUrl` for Swagger UI's stylesheet).
+
+To serve only the JSON document, pass `docs: false`.
+
+## Writing the document to a file
+
+SDK generators and CI checks usually want the document as a file rather than a URL.
+`OpenApiModule.createDocument()` returns the document without serving anything:
+
+```ts title="scripts/openapi.ts"
+import { Bunavel } from 'bunavel';
+import { OpenApiModule } from 'bunavel/openapi';
+import { AppModule } from '../src/app.module';
+
+const app = await Bunavel.create(AppModule);
+const document = OpenApiModule.createDocument(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+});
+
+await Bun.write('openapi.json', JSON.stringify(document, null, 2));
+```
+
+`createDocument()` accepts every document option `setup()` does (everything except `path`, `docs`
+and `transform`). It is also exported on its own as `createDocument` from `bunavel/openapi`.
+
+<Callout title="Hint">
+  If you both serve and export the document, call `setup()` first: `createDocument()` compiles the
+  routes, and `setup()` must run before that happens.
+</Callout>
+
+## Setup options
+
+`setup()` takes every option of the document (see
+[Document options](/docs/openapi/other-features#document-options)) plus these:
+
+| Option      | Default                           | Description                                                                            |
+| ----------- | --------------------------------- | -------------------------------------------------------------------------------------- |
+| `path`      | `'/openapi.json'`                 | Where the JSON document is served.                                                     |
+| `docs`      | `{ path: '/docs', ui: 'scalar' }` | The docs page options below, or `false` to serve only the JSON.                        |
+| `transform` | none                              | `(document) => document`: edits the generated document before it is served. Runs once. |
+
+The `docs` object:
+
+| Option      | Default               | Description                                                                                  |
+| ----------- | --------------------- | -------------------------------------------------------------------------------------------- |
+| `path`      | `'/docs'`             | Where the docs page is served. It can't be the same path as the document.                    |
+| `ui`        | `'scalar'`            | `'scalar'` or `'swagger-ui'`.                                                                |
+| `title`     | the document's title  | The page's `<title>`.                                                                        |
+| `scriptUrl` | the pinned CDN script | The UI's script, to pin a version or self-host it.                                           |
+| `cssUrl`    | the pinned CDN sheet  | Swagger UI's stylesheet.                                                                     |
+| `specUrl`   | `path`                | The document's URL as the browser fetches it. Set it behind a proxy that adds a path prefix. |
+
+`setup()` returns a handle whose `document()` method returns the served document. See
+[Other features](/docs/openapi/other-features) for `transform`, the handle and how the two endpoints
+behave.

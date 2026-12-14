@@ -1,0 +1,152 @@
+---
+title: Exception filters
+description: How errors in gateway handlers become exception events, and how filters answer them with a reply or a custom message.
+---
+
+An error in a message's handler, guards or interceptors never closes the connection. It is answered with an
+`exception` event to the sender, carrying the message's `id` when it had one:
+
+```json
+{ "event": "exception", "data": { "status": "error", "message": "..." }, "id": 7 }
+```
+
+This page covers what that event says for each kind of error, and how exception filters change it. Filters
+themselves are introduced in [Exception filters](/docs/overview/exception-filters).
+
+## WsException
+
+`WsException` is the error meant for the client. Pass a message, or an object with a `message` and any other
+fields:
+
+```ts title="src/chat/chat.gateway.ts"
+import { WsException } from 'bunavel/ws';
+
+throw new WsException('Room is full');
+// { "status": "error", "message": "Room is full" }
+
+throw new WsException({ message: 'Room is full', code: 'ROOM_FULL', room: 'lobby' });
+// { "message": "Room is full", "code": "ROOM_FULL", "room": "lobby", "status": "error" }
+```
+
+It works from handlers, guards, interceptors and filters. `getError()` returns what you passed.
+
+## Other errors
+
+Without a filter, each error is answered as follows:
+
+| Error                               | `exception` data                                                     |
+| ----------------------------------- | -------------------------------------------------------------------- |
+| `WsException`                       | `{ status: 'error', message, ...fields }`                            |
+| `HttpException`                     | `{ status: 'error', message }` with the exception's message          |
+| Validation failure                  | `{ status: 'error', message: 'Validation failed', issues }`          |
+| A guard that returns `false`        | `{ status: 'error', message: 'Forbidden resource' }`                 |
+| An abort by an interceptor's signal | `{ status: 'error', message: 'The call was aborted' }`, not logged   |
+| Anything else                       | logged, then `{ status: 'error', message: 'Internal server error' }` |
+
+So the exceptions your services already throw for HTTP routes (`NotFoundException`,
+`ForbiddenException`...) answer sensibly on messages too, and an unexpected error never leaks its message.
+A `WsException` whose fields JSON can't encode (a `BigInt`, a cycle) is logged and answered
+`Internal server error` as well.
+
+The protocol's own errors are `exception` events too: a malformed frame, an unknown event
+(`Unknown event "nope"`) and a bad `id`.
+
+## Filters
+
+A filter handles errors your way. On a message, a filter receives the error and the `WsContext`:
+
+- what it **returns** is sent as the message's reply, with its `id`;
+- what it **throws** becomes an `exception`, by the rules above.
+
+```ts title="src/chat/room-full.filter.ts"
+import { Catch, type ExceptionFilter } from 'bunavel';
+import type { WsContext } from 'bunavel/ws';
+
+export class RoomFull extends Error {}
+
+@Catch(RoomFull)
+export class RoomFullFilter implements ExceptionFilter<RoomFull, WsContext> {
+  catch(_error: RoomFull, ctx: WsContext) {
+    return { joined: false, room: (ctx.data as { room: string }).room };
+  }
+}
+```
+
+```ts title="src/chat/chat.gateway.ts"
+import { UseFilters } from 'bunavel';
+
+@SubscribeMessage('join', Join)
+@UseFilters(RoomFullFilter)
+join(ctx: WsCtx<typeof Join>) {
+  if (this.rooms.isFull(ctx.data.room)) throw new RoomFull();
+
+  ctx.client.join(ctx.data.room);
+
+  return { joined: ctx.data.room };
+}
+```
+
+The client that joins a full room gets an ordinary reply instead of an exception:
+
+```json
+{ "event": "join", "data": { "joined": false, "room": "lobby" }, "id": 7 }
+```
+
+To rewrite the error, throw from the filter:
+
+```ts title="src/chat/domain.filter.ts"
+@Catch(DomainError)
+export class DomainFilter implements ExceptionFilter<DomainError, WsContext> {
+  catch(error: DomainError) {
+    throw new WsException({ message: error.message, code: error.code });
+  }
+}
+```
+
+To send something other than a reply, call `ctx.client.send()` in the filter and return nothing:
+
+```ts title="src/chat/notice.filter.ts"
+@Catch()
+export class NoticeFilter implements ExceptionFilter<unknown, WsContext> {
+  catch(error: unknown, ctx: WsContext) {
+    ctx.client.send('notice', { message: 'Something went wrong' });
+  }
+}
+```
+
+In a streamed handler, a filter's value is the stream's last item, followed by the end marker, so the
+client's stream still ends.
+
+## Where filters apply
+
+- **Method-level** filters run on their handler's messages.
+- **Class-level** filters run on the upgrade request (with an HTTP `Context`) and on every message (with a
+  `WsContext`).
+- The app's **global** filters run on the upgrade, and on messages only with `inheritAppConfig: true`.
+
+On a message, filters are tried from the most specific: the method's, then the class's, then the global
+ones. The first whose `@Catch()` matches handles the error.
+
+A filter applied at class level runs on the upgrade too, so one written for routes may return an HTTP
+`Response`. On a message there is no response to send: such a value is reported, and the message is answered
+`Internal server error`. Keep message filters returning plain values, or check the context:
+
+```ts title="src/common/shared.filter.ts"
+import { Catch, type Context, type ExceptionFilter } from 'bunavel';
+import { WsContext } from 'bunavel/ws';
+
+@Catch()
+export class SharedFilter implements ExceptionFilter<unknown, Context | WsContext> {
+  catch(error: unknown, ctx: Context | WsContext) {
+    if (ctx instanceof WsContext) return { failed: true };
+
+    return Response.json({ failed: true }, { status: 500 });
+  }
+}
+```
+
+A method-level `@UseFilters()` on a method that isn't a `@SubscribeMessage` handler (`handleConnection`,
+say) fails at startup, since it would never run.
+
+Errors thrown by the lifecycle hooks (`handleConnection`, `handleDisconnect`, `handleDrain`) don't go
+through filters; they are reported to the app's `onUnhandledError`.

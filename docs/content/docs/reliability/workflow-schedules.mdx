@@ -1,0 +1,116 @@
+---
+title: Workflow schedules
+description: Start workflow instances on a cron expression or a fixed interval, with rules for missed and overlapping occurrences.
+---
+
+A schedule starts a workflow instance at set times: a report every morning, a cleanup every hour. Schedules live in the workflow store, so they fire once across all your instances, and the store remembers what has already fired.
+
+## Declaring a schedule
+
+Put `schedules` on `@Workflow`:
+
+```ts title="src/reports/daily-report.workflow.ts"
+import { Workflow, type WorkflowContext, type WorkflowRunner } from 'bunavel/workflows';
+
+@Workflow('report.daily', {
+  schedules: [
+    {
+      id: 'daily-report',
+      cron: '0 6 * * *',
+      tz: 'Europe/Berlin',
+      input: (occurrence) => ({ day: occurrence.at.toISOString() }),
+    },
+  ],
+})
+export class DailyReport implements WorkflowRunner<{ day: string }, void> {
+  async run(ctx: WorkflowContext, input: { day: string }) {
+    await ctx.step('build', () => this.reports.build(input.day));
+  }
+}
+```
+
+Each occurrence starts an instance with the id `<scheduleId>@<ISO time>`, so a time is never started twice, even after a crash or with several workers. Inside `run()`, `ctx.schedule` holds `{ scheduleId, id, at }`.
+
+**Timing.** `cron` takes 5 fields, or 6 with seconds first, read by `Bun.cron.parse()` in `tz` (default `'UTC'`); nicknames such as `@daily` work. `every` is a fixed interval (`'15m'`) counted from `startAt`, or from the schedule's creation.
+
+**Input.** A declared `input` may be a value or a function of the occurrence, as above.
+
+Declared schedules are confirmed every minute by the processes that declare them. A schedule left unconfirmed for five minutes (you removed it from the code) is removed, and only by workers that register its workflow.
+
+## Managing schedules at runtime
+
+`client.schedules` (also injectable as `WorkflowSchedules`) manages schedules from code:
+
+```ts title="src/reports/reports.service.ts"
+const schedules = inject(WorkflowClient).schedules;
+
+await schedules.upsert({
+  id: 'hourly-sync',
+  workflow: SyncAccounts,
+  every: '1h',
+  input: { full: false },
+});
+await schedules.pause('hourly-sync');
+await schedules.resume('hourly-sync');
+await schedules.trigger('hourly-sync'); // start one occurrence now
+await schedules.preview({ cron: '0 6 * * *', tz: 'Europe/Berlin' }, 3); // the next 3 times
+```
+
+| Method                        | What it does                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `upsert(schedule)`            | Creates or replaces a schedule. An unchanged one keeps its progress.                                         |
+| `remove(id)`                  | Deletes it.                                                                                                  |
+| `pause(id)` / `resume(id)`    | Pausing skips occurrences; `resume()` picks up from the next occurrence after now.                           |
+| `preview(idOrOptions, n = 5)` | The next `n` occurrence times of a stored schedule (by id) or of options.                                    |
+| `get(id)` / `list(workflow?)` | The stored schedules, with `nextAt`, `lastAt`, `fired`, `lastInstanceId` and `source` (`'code'` or `'api'`). |
+| `trigger(id)`                 | Starts an occurrence now, outside the schedule's timing and limits.                                          |
+
+A schedule set with `upsert()` stores a plain `input` value; only declared schedules take an `input` function.
+
+## Missed occurrences
+
+`missed` decides what happens to occurrences that came due while no worker ran (downtime, a long pause):
+
+| `missed`           | Effect                                                            |
+| ------------------ | ----------------------------------------------------------------- |
+| `'skip'` (default) | starts none of them                                               |
+| `'once'`           | starts the latest                                                 |
+| `'all'`            | starts each one, at most the latest 100; needs `overlap: 'allow'` |
+
+Changing a schedule's spec keeps its count and counts the change as its last occurrence, so `missed: 'all'` backfills nothing the new spec never had due.
+
+## Overlapping runs
+
+`overlap` decides what happens when an occurrence comes due while the previous occurrence's instance is still unfinished:
+
+| `overlap`           | Effect                                                 |
+| ------------------- | ------------------------------------------------------ |
+| `'skip'` (default)  | skips this occurrence                                  |
+| `'allow'`           | runs it alongside the previous one                     |
+| `'cancel-previous'` | cancels the previous instance and starts this one      |
+| `'buffer-one'`      | starts it once the previous ends (one at most is held) |
+
+Skipped occurrences emit a `schedule-skipped` event with a reason of `missed`, `overlap` or `buffered`; started ones emit `schedule-fired`.
+
+## Options
+
+| Option     | Default  | Meaning                                                               |
+| ---------- | -------- | --------------------------------------------------------------------- |
+| `id`       | required | The schedule's id; part of every instance id it starts.               |
+| `cron`     |          | 5 or 6 fields, or a nickname. Give exactly one of `cron` and `every`. |
+| `every`    |          | A fixed interval.                                                     |
+| `tz`       | `'UTC'`  | IANA time zone the cron is read in.                                   |
+| `startAt`  |          | No occurrence before this (`Date`, epoch ms or a date string).        |
+| `endAt`    |          | No occurrence after this.                                             |
+| `limit`    |          | Stop after this many started occurrences.                             |
+| `missed`   | `'skip'` | See above.                                                            |
+| `overlap`  | `'skip'` | See above.                                                            |
+| `priority` |          | Priority of the instances it starts.                                  |
+| `input`    |          | A value, or (declared schedules) a function of the occurrence.        |
+| `paused`   | `false`  | Create it paused.                                                     |
+
+An occurrence that already exists with another input (an `input()` that isn't deterministic, fired again after a crash) counts as fired.
+
+## Testing schedules
+
+With a `ManualWorkflowClock`, `WorkflowWorker.drain()` fires schedules as the clock passes their times. Schedules never pull the clock forward themselves, or a recurring one would drain forever. See [Testing](/docs/reliability/workflow-operations#testing).

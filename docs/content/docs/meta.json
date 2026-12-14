@@ -1,0 +1,24 @@
+{
+  "title": "bunavel",
+  "pages": [
+    "index",
+    "overview",
+    "fundamentals",
+    "application",
+    "data",
+    "security",
+    "http",
+    "observability",
+    "reliability",
+    "graphql",
+    "websockets",
+    "microservices",
+    "deployment",
+    "standalone-applications",
+    "cli",
+    "openapi",
+    "recipes",
+    "faq",
+    "discover"
+  ]
+}

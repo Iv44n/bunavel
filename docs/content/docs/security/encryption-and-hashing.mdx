@@ -1,0 +1,338 @@
+---
+title: Encryption and hashing
+description: Hash passwords with Bun.password and encrypt values at rest with AES-256-GCM, key rotation and blind indexes.
+---
+
+Two different jobs, two services in `bunavel/auth`:
+
+- **Hashing** is one-way. You store a password's hash and can only check whether a guess matches.
+  `Passwords` does this with `Bun.password`.
+- **Encryption** is two-way. You store a value you need to read back, such as a national ID number
+  or an OAuth token, and only holders of the key can. `Encryption` does this with AES-256-GCM.
+
+## Passwords
+
+Import `PasswordsModule` once; it is global and provides `Passwords` everywhere:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { PasswordsModule } from 'bunavel/auth';
+
+@Module({ imports: [PasswordsModule.forRoot()] })
+export class AppModule {}
+```
+
+`Passwords` hashes with `Bun.password`, which runs on Bun's worker threads, off the event loop, and
+needs no native addon. The default algorithm is argon2id.
+
+```ts title="src/users/users.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Passwords } from 'bunavel/auth';
+
+@Injectable()
+export class UsersService {
+  private readonly passwords = inject(Passwords);
+
+  async register(email: string, password: string) {
+    const passwordHash = await this.passwords.hash(password); // $argon2id$v=19$m=65536,t=2,p=1$...
+
+    return this.users.create({ email, passwordHash });
+  }
+
+  async login(user: User, password: string) {
+    return this.passwords.verify(password, user.passwordHash);
+  }
+}
+```
+
+### Upgrading hashes on login
+
+Hashing settings change over time: a higher cost, or a move from bcrypt to argon2id. Use
+`verifyAndRehash()` at login. When the password matches but the stored hash was made with other
+settings, `rehash` is a fresh hash to store; otherwise it is `null`:
+
+```ts title="src/users/users.service.ts"
+const { valid, rehash } = await this.passwords.verifyAndRehash(input, user.passwordHash);
+
+if (rehash) await this.users.update(user.id, { passwordHash: rehash });
+```
+
+`needsRehash(hash)` is the same test on its own. It is synchronous: it only parses the hash.
+
+### Choosing the algorithm
+
+```ts title="src/app.module.ts"
+PasswordsModule.forRoot({ algorithm: 'bcrypt', cost: 12 });
+PasswordsModule.forRoot({ algorithm: 'argon2id', memoryCost: 65536, timeCost: 3 });
+```
+
+Bad settings (an unknown `algorithm`, `memoryCost` or `timeCost` outside Bun's range, a bcrypt
+`cost` outside 4 to 31) throw at boot, not at the first login. Use
+`forRootAsync({ imports, inject, useFactory })` to read them from configuration.
+
+### Verifying hashes from elsewhere
+
+`verify()` accepts any argon2 hash (`argon2id`, `argon2i`, `argon2d`) and any bcrypt hash (`$2a$`,
+`$2b$`, `$2y$`), whatever its cost, so hashes imported from other systems keep working.
+
+- **Long bcrypt passwords.** Bun pre-hashes bcrypt input longer than 72 bytes with SHA-512, but most
+  other bcrypt libraries cut it at 72 bytes. When a longer password fails against a bcrypt hash, its
+  first 72 UTF-8 bytes are tried too.
+- **`$2x$` hashes** come from crypt_blowfish's sign-extension bug, and Bun would check them wrongly.
+  They aren't treated as bcrypt: they go to `fallback`, or throw.
+- **Missing hashes.** A `null`, `undefined` or empty hash (for example a user who only signs in with
+  OAuth) returns `false`. So does an empty password.
+- **Malformed hashes** throw, so a corrupt row surfaces instead of reading as a wrong password.
+
+For hashes from an older scheme, pass a `fallback` verifier. `needsRehash()` flags those hashes, so
+`verifyAndRehash()` replaces them on the user's next login:
+
+```ts title="src/app.module.ts"
+PasswordsModule.forRoot({
+  fallback: (password, hash) => legacyScheme.verify(password, hash),
+});
+```
+
+Without a fallback, a hash in an unknown format throws instead of reading as a wrong password.
+
+Passwords are hashed exactly as given, with no Unicode normalization.
+
+### Outside dependency injection
+
+`hashPassword(password, options?)`, `verifyPassword(password, hash)` and
+`needsRehash(hash, options?)` are plain functions with the same behaviour, for scripts and seeds. You
+can also construct the service directly: `new Passwords({ algorithm: 'bcrypt' })`.
+
+### With Better Auth
+
+`bunPassword()` from `bunavel/auth/better-auth` plugs `Bun.password` into Better Auth's
+`emailAndPassword.password` hook:
+
+```ts title="src/auth.ts"
+import { betterAuth } from 'better-auth';
+import { bunPassword } from 'bunavel/auth/better-auth';
+
+export const auth = betterAuth({
+  emailAndPassword: { enabled: true, password: bunPassword() },
+});
+```
+
+- New and changed passwords are stored as argon2id (or what you pass:
+  `bunPassword({ algorithm: 'bcrypt', cost: 12 })`).
+- Existing Better Auth scrypt hashes go to Better Auth's own verifier (loaded from
+  `better-auth/crypto` on first use), so current users can still sign in. Pass `fallback` to verify
+  another legacy scheme instead.
+- Each user moves to argon2id the next time their password is set, changed or reset. Better Auth's
+  hook only answers yes or no, so a plain sign-in can't rewrite the hash.
+- Input is NFKC-normalized, the same as Better Auth's default. If the normalized form fails against
+  an argon2 or bcrypt hash, the raw input is tried too, for hashes made without normalization
+  (imported, or from `Passwords`).
+
+<Callout type="warn">
+  While users are migrating, response timing is uneven: sign-ins for unknown emails cost an argon2id
+  hash, while legacy users cost a scrypt check. Timing can therefore hint at which accounts are
+  still unmigrated.
+</Callout>
+
+## Encryption
+
+`Encryption` encrypts values with AES-256-GCM, rotates keys, and computes blind indexes for looking
+up encrypted rows. It is synchronous: under Bun, `node:crypto`'s cipher runs inline and is about ten
+times faster than the async `crypto.subtle` for small values.
+
+### Setting it up
+
+Generate a key and put it in your environment:
+
+```sh
+APP_KEY=$(bun -e "console.log(require('bunavel/auth').generateKey())")
+```
+
+Then import `EncryptionModule`, which is global:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { EncryptionModule } from 'bunavel/auth';
+
+@Module({
+  imports: [EncryptionModule.forRoot({ keys: [{ id: '2025', key: process.env.APP_KEY! }] })],
+})
+export class AppModule {}
+```
+
+### Encrypting and decrypting
+
+```ts title="src/users/users.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Encryption } from 'bunavel/auth';
+
+@Injectable()
+export class UsersService {
+  private readonly encryption = inject(Encryption);
+
+  seal(user: UserRow, ssn: string) {
+    user.ssn = this.encryption.encrypt(ssn, { aad: user.id }); // 'v1.2025.<base64url>'
+  }
+
+  open(user: UserRow) {
+    return this.encryption.decrypt(user.ssn, { aad: user.id });
+  }
+}
+```
+
+A token is `v1.<key id>.<base64url(iv ‖ ciphertext ‖ tag)>`, with a random 12-byte IV and a 16-byte
+tag. The version and key id are authenticated too, so relabelling a token fails.
+
+`aad` (additional authenticated data) is not stored in the token, but decrypting needs it. Passing
+the row id stops a token copied onto another row from opening there. An empty `aad` (`''`) is the
+same as none.
+
+- `encrypt()` takes a string (encoded as UTF-8) or bytes.
+- `decrypt()` returns text exactly as it went in, a leading U+FEFF included.
+- `decryptBytes()` returns bytes.
+- `encryptJson()` and `decryptJson()` handle JSON values. `decryptJson()` takes an optional
+  `schema` (any synchronous Standard Schema, such as zod or valibot) the value must pass:
+
+```ts
+const prefs = this.encryption.decryptJson(row.prefs, { schema: Prefs });
+```
+
+Only canonical base64url is accepted.
+
+### Rotating keys
+
+List every key that may still decrypt. New tokens use `current` (default: the first key), and
+`decrypt()` picks the key by the id in the token. To rotate:
+
+1. Put the new key first.
+2. Re-encrypt rows where `needsReencrypt(token)` is true with `reencrypt(token, { aad })`.
+3. Drop the old key.
+
+```ts
+if (this.encryption.needsReencrypt(user.ssn)) {
+  user.ssn = this.encryption.reencrypt(user.ssn, { aad: user.id });
+}
+```
+
+`reencrypt()` always decrypts first, so a token already under the current key is verified before it
+comes back unchanged. `encryption.currentKeyId` is the id new tokens use.
+
+To keep the keyring in one environment variable, `keysFromEnv()` reads `id:key` pairs separated by
+commas, current first:
+
+```ts title="src/app.module.ts"
+// APP_KEYS=2026:base64...,2025:base64...
+EncryptionModule.forRoot({ keys: keysFromEnv(process.env.APP_KEYS, 'APP_KEYS') });
+```
+
+Key ids are letters, digits, `_` and `-` (up to 64). A key without an id is named by a fingerprint
+(the start of its SHA-256). Keep each key under about 2³² encryptions: IVs are random.
+
+### Blind indexes
+
+You can't query an encrypted column by value, since the same value encrypts differently each time.
+Store a blind index next to it and query by that:
+
+```ts title="src/app.module.ts"
+EncryptionModule.forRoot({
+  keys: keysFromEnv(process.env.APP_KEYS, 'APP_KEYS'),
+  hashKey: deriveKey(process.env.INDEX_SECRET!, { info: 'blind-index' }),
+});
+```
+
+```ts
+user.emailIndex = this.encryption.hash(email.trim().toLowerCase(), { context: 'users.email' });
+```
+
+`hash(value, { context })` is HMAC-SHA256 over the context, a NUL byte and the value, as 43
+base64url characters. The context keeps two columns' indexes apart, so equal values in two columns
+can't be matched with each other.
+
+It needs `hashKey`, a key of its own that is never derived from the encryption keys, so rotating
+those leaves every stored hash valid. Without it, `hash()` throws.
+
+### Errors
+
+Every failure throws an `EncryptionError`, whose `code` says only what's safe to say:
+
+| `code`            | Meaning                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| `malformed`       | Not a token of this format (or another version).                                                    |
+| `unknown_key`     | The token's key id isn't configured.                                                                |
+| `failed`          | The tag didn't verify: tampered with, encrypted with another key under the same id, or another aad. |
+| `invalid_content` | Decrypted, but not UTF-8, JSON, or what the schema expects.                                         |
+
+Which byte was wrong is never known. A schema failure gives only the number of issues, never paths,
+keys or messages. Errors never carry a `cause`, the token, the key or the plaintext.
+
+```ts
+try {
+  return this.encryption.decrypt(user.ssn, { aad: user.id });
+} catch (error) {
+  if (error instanceof EncryptionError && error.code === 'failed') return null;
+  throw error;
+}
+```
+
+### Keys
+
+A key is 32 bytes. Pass the bytes, or text holding them as base64, base64url or 64 hex characters.
+A `hex:` or `base64:` prefix restricts reading to that encoding. Bad keys throw at boot, and the
+options (the raw keys) are never registered as a provider anyone can look up.
+
+- `generateKey()` makes a random key, as base64 (default), `'base64url'` or `'hex'`.
+- `deriveKey(secret, { info, salt? })` derives independent keys from one high-entropy secret with
+  HKDF-SHA256, for example `{ info: 'blind-index' }`. Its `secret` is raw bytes: a string counts as
+  its UTF-8 and is never decoded from base64 or hex the way a key is.
+- `deriveKeyFromPassphrase(passphrase, salt, { cost? })` is for a passphrase a person typed. It uses
+  scrypt (N=2¹⁵ by default, a power of two of at least 2¹⁴), since HKDF alone would make a weak
+  passphrase cheap to guess. The salt must be at least 16 bytes; keep it beside what it encrypts.
+
+Use `EncryptionModule.forRootAsync({ imports, inject, useFactory })` to read keys from configuration.
+
+### Outside dependency injection
+
+`encrypt`, `decrypt`, `decryptBytes`, `encryptJson`, `decryptJson`, `needsReencrypt` and
+`blindIndex` are plain functions taking a key, `{ id, key }`, or a keyring (current first) in place
+of the service:
+
+```ts
+import { blindIndex, decrypt, encrypt } from 'bunavel/auth';
+
+const token = encrypt('secret', process.env.APP_KEY!, { aad: 'row-1' });
+const value = decrypt(token, process.env.APP_KEY!, { aad: 'row-1' });
+const index = blindIndex('ada@example.com', hashKey, { context: 'users.email' });
+```
+
+Keys given as text are checked once and cached. `needsReencrypt` reads only the token's header.
+
+### Comparing secrets
+
+`safeEqual(a, b)` compares two strings (as UTF-8) or byte arrays in constant time. Use it for API
+keys, signatures and tokens instead of `===`. A string with a lone surrogate never compares equal;
+it returns `false` rather than throwing. Only a value of the wrong type throws.
+
+### Speed
+
+On an Apple M-series machine with Bun 1.4: 64-byte strings at about 670k encrypts and 670k decrypts
+per second, 1 KB at about 430k/s, 64 KB at about 35k/s, and `hash()` at about 3M/s.
+
+## Options
+
+`PasswordsModule.forRoot(options)`:
+
+| Option       | Default      | Description                                                         |
+| ------------ | ------------ | ------------------------------------------------------------------- |
+| `algorithm`  | `'argon2id'` | `'argon2id'`, `'argon2i'`, `'argon2d'` or `'bcrypt'`.               |
+| `memoryCost` | `65536`      | argon2 memory in KiB.                                               |
+| `timeCost`   | `2`          | argon2 iterations.                                                  |
+| `cost`       | `10`         | bcrypt cost, 4 to 31.                                               |
+| `fallback`   | none         | `(password, hash) => boolean` for hashes that aren't argon2/bcrypt. |
+
+`EncryptionModule.forRoot(options)`:
+
+| Option    | Default       | Description                                       |
+| --------- | ------------- | ------------------------------------------------- |
+| `keys`    | required      | `{ id?, key }[]`: every key that may decrypt.     |
+| `current` | the first key | The id of the key new tokens are encrypted with.  |
+| `hashKey` | none          | The key for `hash()`; `hash()` throws without it. |

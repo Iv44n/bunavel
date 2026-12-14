@@ -1,0 +1,271 @@
+---
+title: Events
+description: Decouple parts of an app with typed in-process events, decorated listeners and wildcard patterns.
+---
+
+Events let one part of an app announce that something happened without knowing who cares. When a cat is
+created, the cats service emits `cat.created`; a notifications service, an audit log and a search
+indexer each listen for it, and the cats service never imports any of them.
+
+`bunavel/events` is an in-process event bus with no dependencies. It isn't a queue: events live in
+memory, and nothing is persisted or retried. For work that must survive a crash or run elsewhere, use
+[queues](/docs/application/queues) or [Inngest](/docs/application/inngest).
+
+## Getting started
+
+Import `EventsModule.forRoot()` in the root module. It is global, so every module can emit and listen.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { EventsModule } from 'bunavel/events';
+import { CatsModule } from './cats/cats.module';
+
+@Module({
+  imports: [EventsModule.forRoot(), CatsModule],
+})
+export class AppModule {}
+```
+
+## Emitting events
+
+Inject `EventEmitter` and call `emit(name, payload)`:
+
+```ts title="src/cats/cats.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { EventEmitter } from 'bunavel/events';
+
+@Injectable()
+export class CatsService {
+  private readonly events = inject(EventEmitter);
+
+  async create(name: string): Promise<Cat> {
+    const cat = await this.save(name);
+
+    this.events.emit('cat.created', cat);
+
+    return cat;
+  }
+}
+```
+
+`emit()` calls the listeners synchronously and returns whether any listener ran. It never throws because
+of a listener.
+
+When you need to wait for the listeners, including async ones, use `emitAsync()`. It resolves with every
+listener's result, in order:
+
+```ts
+const results = await this.events.emitAsync('cat.created', cat);
+```
+
+## Listening for events
+
+Decorate a provider or controller method with `@OnEvent(name)`. The listener receives the payload, and
+the event name as a second argument:
+
+```ts title="src/cats/cat-notifications.service.ts"
+import { Injectable } from 'bunavel';
+import { OnEvent } from 'bunavel/events';
+
+@Injectable()
+export class CatNotifications {
+  @OnEvent('cat.created')
+  welcome(cat: Cat) {
+    // send a welcome message
+  }
+
+  @OnEvent(['cat.created', 'cat.adopted'])
+  audit(payload: unknown, event: string | symbol) {
+    // one listener for several names
+  }
+}
+```
+
+Register the class as a provider in any module, and its listeners are registered at boot.
+
+Listeners run synchronously, in the order they were registered. `@OnEvent()` takes options:
+
+- `async: true` runs the listener after the current task (`setImmediate`), so `emit()` returns first.
+- `prependListener: true` puts the listener before those already registered.
+- `suppressErrors: false` makes the listener's error reject `emitAsync()` (see [Errors](/docs/application/events#errors)).
+
+```ts
+@OnEvent('cat.created', { async: true })
+async indexCat(cat: Cat) {}
+```
+
+## Typed events
+
+Register your event names and payloads once, in the app's `Register` interface, and `emit()`,
+`emitAsync()`, `on()` and `@OnEvent()` check payloads for those names:
+
+```ts title="src/events.d.ts"
+import type { Cat } from './cats/cat.entity';
+
+declare module 'bunavel' {
+  interface Register {
+    events: {
+      'cat.created': Cat;
+      'cat.adopted': { id: number; at: Date };
+    };
+  }
+}
+```
+
+Now `this.events.emit('cat.created', { id: 'x' })` is a compile error, and so is a `@OnEvent('cat.created')`
+listener whose parameter doesn't accept a `Cat`. Listing several names gives the listener a union.
+
+Registering is optional. Names you haven't registered, and every wildcard pattern, still work with an
+`unknown` payload, and their listeners may declare whatever type they expect.
+
+<Callout type="warn">
+  A name typed as a union (`'cat.created' | 'cat.adopted'`) isn't correlated with its payload, a
+  TypeScript limitation: a payload for either name is accepted. Emit with a literal name.
+</Callout>
+
+## Wildcards
+
+Listener names can be patterns. With the default `.` delimiter, `*` matches one segment and `**` matches
+any number of segments, including none:
+
+| Pattern  | Matches                               |
+| -------- | ------------------------------------- |
+| `cat.*`  | `cat.created`, `cat.adopted`, `cat.`  |
+| `cat.**` | `cat`, `cat.created`, `cat.toy.added` |
+| `**`     | every string name                     |
+
+Only whole segments are wildcards: `cat*` is a plain name. `*` also matches an empty segment, so `cat.*`
+matches `cat.`. Symbol names are exact and never match a pattern.
+
+```ts
+@OnEvent('cat.**')
+everything(payload: unknown, event: string | symbol) {}
+```
+
+An exact name costs one `Map` lookup. With wildcard listeners, the list of matching listeners for each
+emitted name is computed once and cached until listeners change.
+
+`forRoot({ wildcard: false })` turns patterns off, and `delimiter` changes the separator:
+
+```ts
+EventsModule.forRoot({ delimiter: ':' }); // 'cat:created', 'cat:*'
+```
+
+## Listeners at runtime
+
+`on()` and `once()` add a listener from code and return a function that removes it:
+
+```ts title="src/cats/cat-notifications.service.ts"
+const off = this.events.on('cat.*', (payload, event) => {});
+
+off();
+
+this.events.once('cat.adopted', (adoption) => console.log(adoption.at));
+```
+
+Both take a name or a list of names, and the same `async`, `prependListener` and `suppressErrors`
+options, plus `name`, the label used in error logs (default: the function's name). A `once` listener is
+removed after its first call, for any of its names.
+
+`off(name, listener)` removes a listener from the name or pattern it was registered with.
+`removeAllListeners(name?)` removes every listener of one name, or all of them. `listenerCount(name)`
+says how many listeners an emit of that name would call, wildcards included, and `eventNames()` lists
+the names and patterns that have listeners.
+
+A listener added or removed during an emit, `once` listeners included, takes effect from the next emit. A
+`once` listener is never called twice, even by a nested emit.
+
+## Errors
+
+A listener that throws or rejects never stops the other listeners. The error is logged with the event and
+the listener (`listener CatNotifications.welcome for "cat.created" failed`). `emit()` never throws and
+never leaves an unhandled rejection because of a listener.
+
+`emitAsync()` resolves with every result, with `undefined` for a listener that failed. A listener with
+`suppressErrors: false` makes `emitAsync()` reject with its error once every listener has settled;
+further failures are logged. `emit()` still only logs it.
+
+Errors go through [`LoggerModule`](/docs/application/logging) under the context `bunavel:events`, or to
+the console without it. Pass `logger` to `forRoot()` to route them elsewhere.
+
+## When listeners are ready
+
+Every provider and controller is built before the first `onModuleInit` hook runs, so their `@OnEvent`
+listeners are registered by then. Guards, interceptors and filters that only routes use are built by
+`app.init()` (or `listen()`) and registered at the latest when bootstrap starts. Until bootstrap is over,
+every `emit()` first registers the listeners of anything built since, so you don't need to wait for a
+ready signal.
+
+- An event emitted from an `onModuleInit` hook reaches every provider and controller listener. Route-only
+  guards, interceptors and filters don't exist yet then, so they hear events from `onApplicationBootstrap`
+  on.
+- A listener's own `onModuleInit` may not have run yet either. Emit in `onApplicationBootstrap` when
+  listeners depend on their own initialization.
+- Don't emit from a constructor: providers built after it aren't registered yet.
+
+## Listener classes
+
+Listeners must live on singletons. A class with `@OnEvent` that is transient, or request-scoped (declared,
+or because it injects a request-scoped provider), fails boot with an error naming the chain.
+`@OnEvent` on a static or `#private` method throws.
+
+In a subclass, an override decorated with `@OnEvent` again replaces all of the parent's events for that
+method, so list again any you still want. An override without the decorator keeps the parent's events
+and runs the override.
+
+## Shutdown
+
+On shutdown, in its `beforeApplicationShutdown` hook, the emitter waits for listeners still running
+(async ones and returned promises) for up to `shutdownTimeout` (10 seconds by default). Events you emit
+from `onModuleDestroy` are drained this way. Listeners started later, from another provider's
+`beforeApplicationShutdown` that runs after the emitter's or from `onApplicationShutdown`, aren't waited
+for and may find no listeners.
+
+In `onApplicationShutdown` the emitter removes every listener, decorated or added at runtime, so nothing
+outlives the app and apps in the same process (tests) never share listeners. After that, `emit()` does
+nothing and `on()` and `once()` throw.
+
+In tests, `await events.idle()` waits for the listeners still running.
+
+<Callout type="warn">
+  A listener that awaits `app.close()` is still running while the emitter drains, so shutdown waits
+  for it until `shutdownTimeout` and then logs a timeout. Call `void app.close()` without awaiting
+  it, or use `enableShutdownHooks()` and send a signal.
+</Callout>
+
+## Options
+
+`EventsModule.forRoot(options?)`:
+
+| Option            | Type           | Default                                | Description                                                    |
+| ----------------- | -------------- | -------------------------------------- | -------------------------------------------------------------- |
+| `wildcard`        | `boolean`      | `true`                                 | Treat `*` and `**` segments in listener names as patterns.     |
+| `delimiter`       | `string`       | `'.'`                                  | Segment separator for patterns; must not be empty.             |
+| `logger`          | `EventsLogger` | the app's `LoggerModule`, else console | An object with `error(message, error)`.                        |
+| `shutdownTimeout` | `number`       | `10_000`                               | Milliseconds to wait for running listeners; finite and `>= 0`. |
+
+Listener options (`@OnEvent(names, options)`, `on()`, `once()`):
+
+| Option            | Default             | Description                                            |
+| ----------------- | ------------------- | ------------------------------------------------------ |
+| `async`           | `false`             | Run after the current task, so `emit()` returns first. |
+| `prependListener` | `false`             | Put the listener first.                                |
+| `suppressErrors`  | `true`              | With `false`, the error rejects `emitAsync()`.         |
+| `name`            | the function's name | Label in error logs (`on()` and `once()` only).        |
+
+`EventEmitter`:
+
+| Member                            | Description                                            |
+| --------------------------------- | ------------------------------------------------------ |
+| `emit(name, payload?)`            | Calls the listeners; returns whether any ran.          |
+| `emitAsync(name, payload?)`       | Waits for every listener; resolves with their results. |
+| `on(names, listener, options?)`   | Adds a listener; returns an unsubscribe function.      |
+| `once(names, listener, options?)` | Adds a listener removed after its first call.          |
+| `off(name, listener)`             | Removes a listener; returns whether it was found.      |
+| `removeAllListeners(name?)`       | Removes the listeners of one name, or all.             |
+| `listenerCount(name)`             | How many listeners an emit would call.                 |
+| `eventNames()`                    | Names and patterns with listeners.                     |
+| `idle()`                          | Resolves when running listeners settle.                |
+
+The package also exports the types `EventMap`, `EventName`, `EventPayload`, `EmitArgs`, `EventListener`,
+`Unsubscribe`, `ListenerOptions`, `OnEventOptions` and `EventsModuleOptions`.

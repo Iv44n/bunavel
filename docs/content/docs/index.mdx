@@ -1,0 +1,89 @@
+---
+title: Introduction
+description: bunavel is a decorator, module and dependency-injection framework built directly on Bun's own primitives.
+---
+
+bunavel gives you controllers, providers and modules for building server-side applications on
+[Bun](https://bun.com). It is built straight on Bun's primitives: routes go to `Bun.serve({ routes })`,
+validation uses [Standard Schema](https://standardschema.dev), decorators are TC39 standard decorators,
+and the CLI runs and bundles your code with Bun itself. There is no compatibility layer in between, and
+no compile step during development.
+
+## Philosophy
+
+Structure and speed don't have to be a trade-off. bunavel keeps the parts that make a large codebase
+easy to work in (modules with clear boundaries, dependency injection, declarative guards, interceptors
+and filters) and does the expensive work once, at boot, so that each request pays only for what its
+route uses.
+
+- **Routing.** Every controller route compiles at boot to one flat function, handed to
+  `Bun.serve({ routes })`, so Bun's native router does the matching.
+- **Dependency injection.** Modules with imports, exports, global modules and dynamic `forRoot()`
+  modules, and an `inject()` function to ask for dependencies. There is no `reflect-metadata` and no
+  `experimentalDecorators`.
+- **Per request.** One `Context` allocation per request. Stages a route doesn't use don't exist in its
+  compiled function, and a route that is synchronous from end to end allocates no promises.
+- **Validation.** Any Standard Schema library works: zod, valibot or arktype.
+  `Ctx<'/users/:id', { body: typeof Schema }>` types the handler from its path and schemas, and a
+  mismatch is a compile error.
+- **Guards, interceptors, filters.** Guards, onion-style async interceptors and exception filters, with
+  filter selection cached per error type. Also `SetMetadata` and lifecycle hooks.
+- **Testing.** `bunavel/testing` has `Test.createTestingModule()`, with provider, guard, interceptor,
+  filter and module overrides, and a fetch-native `request(app)` helper that needs no port.
+- **CLI.** `bunavel new`, `generate`, `start`, `build` and `info`, with generators and a monorepo mode.
+
+## Installation
+
+Scaffold a new project with the CLI. You don't need to install anything first:
+
+```sh
+bunx bunavel new project-name
+cd project-name
+bun run start:dev
+```
+
+The app listens on port 3000. [First steps](/docs/overview/first-steps) walks through what was
+generated and builds a small application from there.
+
+## Where to go next
+
+<Cards>
+  <Card title="Overview" href="/docs/overview/first-steps">
+    Controllers, providers, modules, middleware, guards, interceptors, filters and validation, built
+    up one step at a time.
+  </Card>
+  <Card title="Fundamentals" href="/docs/fundamentals/custom-providers">
+    Custom and async providers, dynamic modules, scopes, lifecycle events, cancellation and testing.
+  </Card>
+  <Card title="HTTP" href="/docs/http/routing">
+    Versioning, the global prefix, cookies, sessions, uploads, compression, SSE and static files.
+  </Card>
+  <Card title="Application" href="/docs/application/configuration">
+    Configuration, logging, events, scheduling, queues, mail, storage and Redis.
+  </Card>
+  <Card title="Data" href="/docs/data/overview">
+    Bun.sql, TypeORM, Drizzle, MongoDB and Prisma.
+  </Card>
+  <Card title="Security" href="/docs/security/authentication">
+    Authentication, authorization, encryption, security headers, CORS, CSRF and rate limiting.
+  </Card>
+  <Card title="Reliability" href="/docs/reliability/resilience">
+    Resilience policies, idempotency keys, the transactional outbox, durable workflows, locks and
+    health checks.
+  </Card>
+  <Card title="Observability" href="/docs/observability/overview">
+    Tracing and metrics for every request and message.
+  </Card>
+  <Card title="GraphQL" href="/docs/graphql/quick-start">
+    Resolvers, mutations, subscriptions and scalars.
+  </Card>
+  <Card title="WebSockets" href="/docs/websockets/gateways">
+    Gateways on Bun's native WebSocket server.
+  </Card>
+  <Card title="Microservices" href="/docs/microservices/overview">
+    Message handlers over Redis, NATS, RabbitMQ, Kafka, MQTT, gRPC and TCP.
+  </Card>
+  <Card title="CLI" href="/docs/cli/overview">
+    Scaffold, generate, run and bundle applications.
+  </Card>
+</Cards>

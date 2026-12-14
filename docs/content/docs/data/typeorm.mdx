@@ -1,0 +1,344 @@
+---
+title: TypeORM
+description: Register TypeORM data sources and repositories, with entity decorators adapted to standard decorators and SQLite on bun:sqlite.
+---
+
+`bunavel/typeorm` registers [TypeORM](https://typeorm.io) data sources as providers.
+`TypeOrmModule.forRoot()` builds and initializes a `DataSource` and destroys it on shutdown,
+`forFeature()` registers repositories, and a `TypeOrmTransactionHost` with `@Transactional()`
+carries a transaction through async calls, injected repositories included.
+
+Two things make TypeORM fit bunavel: its entity decorators are re-exported adapted to the standard
+decorators bunavel uses, and its SQLite driver runs on bun:sqlite.
+
+## Installation
+
+```sh
+bun add typeorm
+bun add pg # for Postgres; SQLite needs nothing extra
+```
+
+TypeORM 1.x runs on Bun with its `postgres` driver and, through bun:sqlite, with SQLite. Migrations
+and the TypeORM CLI are unchanged; this module doesn't run them (`migrationsRun` in the options
+does).
+
+## Defining entities
+
+Import the decorators from `bunavel/typeorm`, not from `typeorm`:
+
+```ts title="src/cats/cat.entity.ts"
+import { Column, Entity, ManyToOne, PrimaryGeneratedColumn } from 'bunavel/typeorm';
+import { Owner } from '../owners/owner.entity';
+
+@Entity('cats')
+export class Cat {
+  @PrimaryGeneratedColumn() id!: number;
+  @Column('varchar') name!: string;
+  @Column('int') age!: number;
+  @ManyToOne(() => Owner, (owner) => owner.cats, { nullable: true }) owner!: Owner | null;
+}
+```
+
+```ts title="src/owners/owner.entity.ts"
+import { Column, Entity, OneToMany, PrimaryGeneratedColumn } from 'bunavel/typeorm';
+import { Cat } from '../cats/cat.entity';
+
+@Entity('owners')
+export class Owner {
+  @PrimaryGeneratedColumn() id!: number;
+  @Column('varchar') name!: string;
+  @Column('int', { default: 0 }) catCount!: number;
+  @OneToMany(() => Cat, (cat) => cat.owner) cats!: Cat[];
+}
+```
+
+<Callout type="warn">
+  Give every `@Column()` its type: `@Column('varchar')`, `@Column('int')`. Standard decorators emit
+  no type metadata for TypeORM to read. Relations, generated, date and version columns don't need
+  one.
+</Callout>
+
+## Registering a data source
+
+`forRoot()` takes TypeORM's `DataSourceOptions`. `forFeature()` provides a repository per entity to
+the module that imports it:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { TypeOrmModule } from 'bunavel/typeorm';
+import { CatsModule } from './cats/cats.module';
+
+@Module({
+  imports: [
+    TypeOrmModule.forRoot({
+      type: 'postgres',
+      url: process.env.DATABASE_URL,
+      autoLoadEntities: true,
+    }),
+    CatsModule,
+  ],
+})
+export class AppModule {}
+```
+
+```ts title="src/cats/cats.module.ts"
+import { Module } from 'bunavel';
+import { TypeOrmModule } from 'bunavel/typeorm';
+import { Owner } from '../owners/owner.entity';
+import { Cat } from './cat.entity';
+import { CatsService } from './cats.service';
+
+@Module({
+  imports: [TypeOrmModule.forFeature([Cat, Owner])],
+  providers: [CatsService],
+})
+export class CatsModule {}
+```
+
+With `autoLoadEntities: true`, the entities of the `forFeature()` calls the app imports are added to
+the data source's `entities` (a list or an object map), so you don't list them twice. Each app
+gets only the entities it imports, not every `forFeature()` the process has seen. Data sources are
+global.
+
+## Injecting repositories
+
+Put `@InjectRepository(Entity)` on a field:
+
+```ts title="src/cats/cats.service.ts"
+import { InjectRepository } from 'bunavel/typeorm';
+import type { Repository } from 'typeorm';
+import { Cat } from './cat.entity';
+
+export class CatsService {
+  @InjectRepository(Cat) private readonly cats!: Repository<Cat>;
+
+  findAll() {
+    return this.cats.find({ relations: { owner: true } });
+  }
+}
+```
+
+Without the decorator: `private readonly cats = inject(getRepositoryToken(Cat))`. A tree entity
+(`@Tree()`) gets a `TreeRepository`.
+
+`@InjectDataSource()` and `@InjectEntityManager()` inject the data source and its manager. The
+default data source is also injectable as the `DataSource` and `EntityManager` classes.
+
+## Transactions
+
+`@Transactional()` runs a method in `dataSource.transaction()`. Injected repositories follow the
+transaction: each is a view of the data source's repository whose manager is the transaction in
+progress, so the same `this.cats` writes in the transaction inside one and on the pool outside.
+
+```ts title="src/cats/cats.service.ts"
+import {
+  InjectRepository,
+  InjectTransactionHost,
+  Transactional,
+  TypeOrmTransactionHost,
+} from 'bunavel/typeorm';
+import type { Repository } from 'typeorm';
+import { Owner } from '../owners/owner.entity';
+import { Cat } from './cat.entity';
+
+export class CatsService {
+  @InjectRepository(Cat) private readonly cats!: Repository<Cat>;
+  @InjectTransactionHost() private readonly host!: TypeOrmTransactionHost;
+
+  @Transactional()
+  async adopt(catId: number, ownerId: number) {
+    await this.cats.update(catId, { owner: { id: ownerId } }); // in the transaction
+    await this.host.tx.increment(Owner, { id: ownerId }, 'catCount', 1); // same transaction
+  } // throws? both roll back
+}
+```
+
+`host.tx` is the transaction's `EntityManager` inside a transaction and `dataSource.manager`
+elsewhere, and `host.getRepository(Entity)` is a repository on it. A custom repository built from an
+injected one with `extend()` follows the transaction too. `@InjectEntityManager()` is
+`dataSource.manager` and doesn't; use `host.tx` there.
+
+`host.withTransaction(fn)` does the same without a decorator. The method must return a promise, and
+its class must be built by the container.
+
+### Propagation and isolation
+
+```ts
+@Transactional({ propagation: 'nested' }) // a savepoint (TypeORM's nested manager.transaction())
+async tag() {}
+
+@Transactional({ propagation: 'requiresNew' }) // a transaction on another connection
+async audit() {}
+
+@Transactional({ isolationLevel: 'SERIALIZABLE' })
+async transfer() {}
+```
+
+`isolationLevel` applies when a transaction starts, and is refused on a call that joins or nests.
+
+`host.afterCommit(fn)`, `host.withoutTransaction(fn)`, `host.isTransactionActive()`, cancellation and
+`TransactionFinishedError` behave as on every host; see the [overview](/docs/data/overview).
+
+## Several data sources
+
+Name the second one, and pass the name wherever you pick a data source:
+
+```ts title="src/app.module.ts"
+TypeOrmModule.forRoot({ name: 'cache', type: 'better-sqlite3', database: 'cache.db' }),
+TypeOrmModule.forFeature([Cat], 'cache'),
+```
+
+```ts
+@InjectRepository(Cat, 'cache') private readonly cachedCats!: Repository<Cat>;
+@InjectDataSource('cache') private readonly cache!: DataSource;
+
+@Transactional('cache') // or { dataSource: 'cache' }
+async warm() {}
+```
+
+The tokens are `getDataSourceToken(name)`, `getRepositoryToken(Entity, name)`,
+`getEntityManagerToken(name)` and `getTransactionHostToken(name)`.
+
+## SQLite on bun:sqlite
+
+TypeORM's SQLite drivers need a native addon (`better-sqlite3`) or WebAssembly (`sqljs`).
+`BunSqliteDriver` gives TypeORM's `better-sqlite3` driver bun:sqlite instead. With
+`type: 'better-sqlite3'`, `forRoot()` uses it unless you pass `driver`:
+
+```ts title="src/app.module.ts"
+TypeOrmModule.forRoot({ type: 'better-sqlite3', database: 'cats.db', synchronize: true });
+```
+
+With plain TypeORM, outside the module, pass it yourself:
+
+```ts
+import { BunSqliteDriver } from 'bunavel/typeorm';
+import { DataSource } from 'typeorm';
+
+const dataSource = new DataSource({
+  type: 'better-sqlite3',
+  database: 'cats.db',
+  driver: BunSqliteDriver,
+});
+```
+
+### One connection, in turns
+
+TypeORM runs a SQLite data source on one connection. Two transactions at once would share it (the
+second becoming a savepoint of the first), and a write from elsewhere while a transaction is open
+would land in it and roll back with it. So on SQLite the host makes them take turns: each host
+transaction, each `save`, `remove`, `softRemove`, `recover` and `transaction` of
+`dataSource.manager`, and each query from outside the transaction in progress waits for the one
+before to settle.
+
+`acquireTimeout` (ms, default 30000, `Infinity` for no limit) fails a wait longer than that with
+`AcquireTimeoutError`, instead of hanging behind a transaction that never settles, or one that
+awaits work in another async context (which waits for the transaction's turn, and so for itself).
+
+## Async configuration
+
+```ts title="src/app.module.ts"
+TypeOrmModule.forRootAsync({
+  imports: [ConfigModule],
+  inject: [DatabaseConfig],
+  useFactory: (config: DatabaseConfig) => ({
+    type: 'postgres' as const,
+    url: config.url,
+    autoLoadEntities: true,
+  }),
+});
+```
+
+It also takes `useClass` or `useExisting` (a `TypeOrmOptionsFactory` whose
+`createTypeOrmOptions(name)` receives the data source's name), and `dataSourceFactory(options)` to
+build the `DataSource` yourself; the module still initializes and destroys it.
+
+## Lifecycle
+
+The data source is initialized at boot, so a bad URL fails startup naming it, after `retryAttempts`
+retries, and destroyed on shutdown. When a data source fails to initialize, or a name is registered
+twice, the data sources the app already initialized are destroyed, since the app never gets to
+close them. `manualInitialization: true` builds the data source without initializing it.
+
+## Health checks
+
+`typeormCheck({ dataSource?, query? })` in `bunavel/health` runs `query` on the data source: by
+default `SELECT 1`, `SELECT 1 FROM DUAL` on Oracle and `SELECT 1 FROM DUMMY` on SAP HANA. TypeORM
+can't cancel a query, so a ping past its timeout is abandoned and reported down. See
+[health checks](/docs/reliability/health-checks).
+
+## Options
+
+`forRoot()` takes TypeORM's `DataSourceOptions` plus:
+
+| Option                 | Default     | Description                                                       |
+| ---------------------- | ----------- | ----------------------------------------------------------------- |
+| `name`                 | `'default'` | Names a second data source.                                       |
+| `autoLoadEntities`     | `false`     | Add the entities of the app's `forFeature()` calls to `entities`. |
+| `retryAttempts`        | `0`         | Times to retry `initialize()` at boot.                            |
+| `retryDelay`           | `3000`      | ms between retries.                                               |
+| `manualInitialization` | `false`     | Build the data source without initializing it.                    |
+| `acquireTimeout`       | `30000`     | SQLite: ms a transaction or outside write may wait for its turn.  |
+
+Two registrations with one name fail boot before either connects.
+
+### Transaction options
+
+| Option           | Default      | Description                                                                                      |
+| ---------------- | ------------ | ------------------------------------------------------------------------------------------------ |
+| `propagation`    | `'required'` | `'required'`, `'nested'` or `'requiresNew'`.                                                     |
+| `isolationLevel` |              | `'READ UNCOMMITTED'`, `'READ COMMITTED'`, `'REPEATABLE READ'`, `'SERIALIZABLE'` or `'SNAPSHOT'`. |
+| `cancellable`    | `true`       | Roll back when the request was aborted.                                                          |
+| `dataSource`     | `'default'`  | `@Transactional()` only: which data source.                                                      |
+
+### Decorators in detail
+
+`bunavel/typeorm` exports TypeORM's entity, column, relation, tree and listener decorators, adapted,
+under the same names and arguments: `Entity`, `ViewEntity`, `ChildEntity`, `TableInheritance`,
+`Column`, `PrimaryColumn`, `PrimaryGeneratedColumn`, `CreateDateColumn`, `UpdateDateColumn`,
+`DeleteDateColumn`, `VersionColumn`, `ViewColumn`, `Generated`, `Index`, `Unique`, `Check`,
+`OneToOne`, `OneToMany`, `ManyToOne`, `ManyToMany`, `JoinColumn`, `JoinTable`, `RelationId`,
+`BeforeInsert`, `AfterInsert`, `BeforeUpdate`, `AfterUpdate`, `BeforeRemove`, `AfterRemove`,
+`AfterLoad`, `Tree`, `TreeChildren`, `TreeParent` and `TreeLevelColumn`. `legacy(decorator)` adapts
+any other one.
+
+- A member decorator is recorded and applied when the class decorator runs, so columns on a base
+  class reach the entities extending it. An embedded class's columns (`@Column(() => Address)`, no
+  class decorator) are applied when TypeORM first reads it.
+- Columns on `accessor` fields come before plain-field columns in the table, as standard decorators
+  apply accessors first.
+- A lazy relation needs `{ lazy: true }`, since there is no `Promise` type to read. Its class field
+  hides the accessor TypeORM puts on the prototype, so an entity built with `new Post()` saves a
+  lazy relation assigned to it as `NULL`. When assigning one, build the entity with
+  `repo.create()`.
+- Listeners such as `@BeforeInsert()` run for entity instances (`repo.create()`, `new Cat()`), not
+  plain objects.
+- Decorator-free `EntitySchema` entities work too.
+
+### `BunSqliteDriver` in detail
+
+It provides the part of better-sqlite3's API TypeORM calls (`prepare`, `pragma`, `close`), maps
+`timeout` to `busy_timeout`, and returns BLOBs as `Buffer`. Like better-sqlite3, `prepare()` refuses
+a string with more than one statement. It differs in a few places: an object or `undefined`
+parameter binds `NULL`, `verbose` and `nativeBinding` are ignored, `prepareDatabase` receives the
+`BunSqliteDriver` (its bun:sqlite `Database` is `.native`), and there is no SQLCipher, so the `key`
+option fails boot rather than writing the database in plain text. better-sqlite3 itself is not
+needed.
+
+### SQLite turns in detail
+
+- The async context holding the turn runs its queries at once.
+- A transaction begun on the query runner directly (`queryRunner.startTransaction()`, as
+  `synchronize()`, migrations, `createEntityManager().save()` or a query builder with
+  `useTransaction(true)` do) also takes a turn, held until it commits or rolls back. While it is
+  open, other queries run as in plain TypeORM.
+- Inside such a transaction use `queryRunner.manager`: an injected repository's `save()`,
+  `dataSource.transaction()` or `host.withTransaction()` there waits for the transaction's own turn,
+  until `acquireTimeout`. Two of them at once still nest, the second becoming a savepoint of the
+  first.
+- A `startTransaction()` followed only by `release()` holds the turn for good; end it with
+  `commitTransaction()` or `rollbackTransaction()`.
+- The turns survive `destroy()` and `initialize()`.
+- Inside a transaction, `withoutTransaction()` only makes `host.tx` the data source's manager: its
+  queries still land in the open transaction, and starting a transaction in it, or `requiresNew`
+  inside one, throws.

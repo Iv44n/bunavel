@@ -1,0 +1,152 @@
+---
+title: Discovery service
+description: Find the app's providers and controllers, and the values your own decorators put on them, with DiscoveryService.
+---
+
+Some modules act on classes they don't know in advance: a command runner that finds every `@Command()`
+method, a scheduler that finds every `@Cron()` job, an event bus that finds every handler. `DiscoveryService`
+lists the app's providers and controllers and reads what decorators say about them. Together with
+`DiscoveryService.createDecorator()`, it is how you build such a module.
+
+## A decorator discovery can query
+
+`DiscoveryService.createDecorator<T>()` makes a typed decorator for classes and public methods. The type
+parameter is the value it takes.
+
+```ts title="src/commands/command.decorator.ts"
+import { DiscoveryService } from 'bunavel';
+
+export const Command = DiscoveryService.createDecorator<{ name: string }>('Command');
+```
+
+The optional argument names the decorator's metadata key in logs. Use it on the methods to find:
+
+```ts title="src/cats/cats.commands.ts"
+import { Command } from '../commands/command.decorator';
+
+export class CatsCommands {
+  @Command({ name: 'cats:count' })
+  count() {
+    return 9;
+  }
+}
+```
+
+`CatsCommands` is an ordinary provider in some module's `providers`.
+
+## Finding the decorated methods
+
+Inject `DiscoveryService` (no module import needed) and query it from a lifecycle hook:
+
+```ts title="src/commands/commands.registry.ts"
+import { DiscoveryService, inject, type OnModuleInit } from 'bunavel';
+import { Command } from './command.decorator';
+
+export class CommandsRegistry implements OnModuleInit {
+  private readonly discovery = inject(DiscoveryService);
+  readonly table = new Map<string, () => unknown>();
+
+  onModuleInit() {
+    for (const { wrapper, methodName, metadata } of this.discovery.getDecoratedMethods(Command)) {
+      const instance = wrapper.instance as Record<string | symbol, () => unknown>;
+
+      this.table.set(metadata.name, () => instance[methodName]!());
+    }
+  }
+
+  run(name: string) {
+    return this.table.get(name)?.();
+  }
+}
+```
+
+`getDecoratedMethods(decorator)` returns every method the decorator is on, across providers and controllers
+(providers first), each with its `wrapper`, `methodName` and the `metadata` it was given.
+
+Every provider is built before the first `onModuleInit` runs, so look from a lifecycle hook or later. Before
+that, `wrapper.instance` is `undefined`.
+
+## Listing providers and controllers
+
+`getProviders()` and `getControllers()` list the app's classes, in module order (imports first). Narrow them
+with options:
+
+```ts
+// classes the decorator is on (on the class, or on one of its methods)
+discovery.getProviders({ metadataKey: Command.KEY });
+
+// controllers with a key your own decorator writes to ctx.metadata
+discovery.getControllers({ metadataKey: MY_KEY });
+
+// only some modules
+discovery.getProviders({ include: [CatsModule] });
+
+// module class instances, and the guards, interceptors and filters the app built
+discovery.getProviders({ includeModuleClasses: true, includeEnhancers: true });
+```
+
+`getMetadataByDecorator(decorator, wrapper, methodName?)` reads one value: the method's when you pass a method
+name, else the class's.
+
+```ts
+discovery.getMetadataByDecorator(Command, wrapper, 'count'); // { name: 'cats:count' }
+```
+
+## The instance wrapper
+
+Each result is an `InstanceWrapper`:
+
+| Field          | Meaning                                                                                                                                         |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `token`        | The token it is registered under (the class itself for a class provider or a controller).                                                       |
+| `name`         | The token's name.                                                                                                                               |
+| `metatype`     | The class discovery reads metadata from: the provider's class, `useClass`, or the constructor of a `useValue` / `useFactory` object once built. |
+| `instance`     | The singleton instance once built; always `undefined` for request-scoped and transient providers.                                               |
+| `host`         | The module that declares it, a [`ModuleRef`](/docs/fundamentals/module-reference).                                                              |
+| `scope`        | `'default'`, `'request'` (also for one that injects something request-scoped) or `'transient'`.                                                 |
+| `requestChain` | For a provider that is request-scoped through what it injects, the tokens on the way there.                                                     |
+| `isController` | Whether it came from `getControllers()`.                                                                                                        |
+
+Aliases (`useExisting`) are left out, and an object registered in several modules comes back once.
+
+## Scoped classes
+
+Request-scoped and transient providers have no single instance to call, so `instance` is `undefined` for them.
+Don't skip them silently: a decorated method that never runs is hard to debug. Check `scope` and fail the
+boot instead, naming the reason:
+
+```ts
+for (const { wrapper } of this.discovery.getDecoratedMethods(Command)) {
+  if (wrapper.scope !== 'default') {
+    const why = wrapper.requestChain
+      ? `it injects ${wrapper.requestChain.join(' → ')}`
+      : wrapper.scope;
+
+    throw new Error(`@Command() on ${wrapper.name} needs a singleton (${why})`);
+  }
+}
+```
+
+The framework's own explorers do this: `@Cron`, `@OnEvent` and `@Policy` classes that are request-scoped or
+transient fail the boot. `moduleRef.nonSingletons()` gives the same information per module.
+
+## Metadata keys
+
+`metadataKey` matches a class that has metadata under that key:
+
+- a discoverable decorator's `KEY`, which matches classes it is on, or that have a method it is on;
+- a key your own decorator sets on `ctx.metadata`. Standard decorators keep metadata on the class, and
+  subclasses inherit it.
+
+A discoverable decorator's method values are inherited too. It refuses static and private methods, which
+discovery can't call, with a `TypeError` at decoration time.
+
+## Details
+
+- **One per app.** `inject(DiscoveryService)`, a factory's `inject: [DiscoveryService]` and
+  `app.get(DiscoveryService)` all work without importing a module.
+- **Testing.** `overrideProvider(DiscoveryService)` replaces it like any provider.
+- **Lazy modules.** Discovery sees the modules loaded so far. Explorers that run at boot don't see modules
+  [loaded later](/docs/fundamentals/lazy-loading-modules).
+- The schedule module finds its `@Cron`, `@Interval` and `@Timeout` methods through `DiscoveryService`, on
+  module classes and guards too.

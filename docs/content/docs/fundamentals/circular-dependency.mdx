@@ -1,0 +1,108 @@
+---
+title: Circular dependency
+description: How bunavel reports providers that depend on each other, and the ways to break such a cycle.
+---
+
+A circular dependency is two providers that need each other to be built: `A` injects `B` and `B` injects
+`A`. Since `inject()` runs while a constructor or field initializer runs, neither can finish first. The
+container doesn't try to hand out a half-built object: it stops and tells you where the loop is.
+
+```ts
+class CatsService {
+  private readonly owners = inject(OwnersService);
+}
+
+class OwnersService {
+  private readonly cats = inject(CatsService);
+}
+```
+
+Booting a module with both fails:
+
+```text
+Circular dependency detected: CatsService → OwnersService → CatsService
+```
+
+The chain lists every token from the first one being built to the one that closed the loop, so longer cycles
+(`A → B → C → A`) show their whole path. The same check covers request-scoped and transient providers, and
+async factories (`useFactory` whose `inject` leads back to itself).
+
+bunavel has no forward references: there is no wrapper that defers a token until it exists. Instead, break
+the cycle. The options below go from the most to the least preferred.
+
+## Extract what both need
+
+A cycle usually means two services share some logic. Move that logic into a third provider that both inject,
+and the loop disappears:
+
+```ts
+class CatOwnership {
+  ownerOf(catId: number) {
+    /* ... */
+  }
+}
+
+class CatsService {
+  private readonly ownership = inject(CatOwnership);
+}
+
+class OwnersService {
+  private readonly ownership = inject(CatOwnership);
+}
+```
+
+## Look one side up lazily
+
+When one side only needs the other inside its methods, not while it is being built, inject
+[`ModuleRef`](/docs/fundamentals/module-reference) and look the other provider up when you call it.
+`ModuleRef` is the module the provider is registered in; injecting it creates no dependency.
+
+```ts title="src/cats/cats.service.ts"
+import { inject, ModuleRef } from 'bunavel';
+
+export class CatsService {
+  private readonly moduleRef = inject(ModuleRef);
+
+  private get owners() {
+    return this.moduleRef.get(OwnersService)!;
+  }
+
+  describe(catId: number) {
+    return `Owned by ${this.owners.nameOf(catId)}`;
+  }
+}
+
+export class OwnersService {
+  private readonly cats = inject(CatsService); // a normal dependency
+
+  nameOf(catId: number) {
+    return 'Ada';
+  }
+}
+```
+
+Boot builds `CatsService` without touching `OwnersService`, then `OwnersService` with its `CatsService`. By the
+time `describe()` runs, both exist and `moduleRef.get()` returns the singleton. Don't call the getter from a
+constructor or field initializer: that would rebuild the cycle.
+
+`moduleRef.get()` looks the token up the way `inject()` would in that module: its own providers, its imports'
+exports, then global modules.
+
+## Decouple with events
+
+If one side only needs to tell the other that something happened, publish an event instead of calling it.
+With `bunavel/events`, `CatsService` emits `cat.adopted` and `OwnersService` listens with `@OnEvent()`;
+neither injects the other. See [Events](/docs/application/events).
+
+## Modules
+
+The container reads each module once, however many modules import it, so two modules that import each other
+don't make it loop, and each sees the other's exports. Only providers can deadlock on each other.
+
+Watch for the JavaScript side of such a pair, though: when two files import each other, one of them can see
+the other's class as `undefined` while the decorators run. Moving the shared providers into a third module
+avoids both problems.
+
+[Lazy-loaded modules](/docs/fundamentals/lazy-loading-modules) have a cycle check of their own: a lifecycle
+hook in module `A` that awaits loading `B`, whose hook awaits loading `A`, is rejected with
+`circular lazy load B → A → B`.

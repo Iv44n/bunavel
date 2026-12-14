@@ -1,0 +1,210 @@
+---
+title: SQL
+description: Inject Bun's built-in SQL client for Postgres, MySQL and SQLite with SqlModule.
+---
+
+Bun ships a SQL client of its own, `Bun.sql`, with tagged-template queries, connection pooling and
+transactions for Postgres, MySQL and SQLite. `SqlModule` from `bunavel/sql` registers one as a
+provider: it opens the connection at boot, checks it, hands it to anything that injects `Sql`, and
+closes it on shutdown.
+
+There is nothing between you and Bun's client. What you inject is a `Bun.SQL` instance, so
+everything in [Bun's SQL documentation](https://bun.com/docs/runtime/sql) applies as written.
+
+## Registering the connection
+
+Import `SqlModule.forRoot()` once, in the root module, with a connection URL:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { SqlModule } from 'bunavel/sql';
+import { CatsModule } from './cats/cats.module';
+
+@Module({
+  imports: [SqlModule.forRoot(process.env.DATABASE_URL!), CatsModule],
+})
+export class AppModule {}
+```
+
+The URL picks the database: `postgres://...`, `mysql://...`, or `sqlite://...`. Instead of a URL
+you can pass Bun's connection options, plus the few that `SqlModule` adds:
+
+```ts title="src/app.module.ts"
+SqlModule.forRoot({
+  url: process.env.DATABASE_URL,
+  max: 20, // pool size
+  idleTimeout: 30,
+  closeTimeout: 10, // seconds to let queries finish on shutdown
+});
+
+// SQLite, in memory or in a file
+SqlModule.forRoot({ adapter: 'sqlite', filename: ':memory:' });
+```
+
+The module is global: once the root module imports it, every module can inject the connection.
+
+## Running queries
+
+Inject the client with `inject(Sql)`. `Sql` is both the injection token and the type of the
+client:
+
+```ts title="src/cats/cats.repository.ts"
+import { inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+
+export interface Cat {
+  id: number;
+  name: string;
+  age: number;
+}
+
+export class CatsRepository {
+  private readonly sql = inject(Sql);
+
+  findAll(): Promise<Cat[]> {
+    return this.sql`select id, name, age from cats order by id`;
+  }
+
+  async findOne(id: number): Promise<Cat | undefined> {
+    const [cat] = await this.sql<Cat[]>`select id, name, age from cats where id = ${id}`;
+
+    return cat;
+  }
+
+  async create(cat: Omit<Cat, 'id'>): Promise<Cat> {
+    const [row] = await this.sql<Cat[]>`insert into cats ${this.sql(cat)} returning *`;
+
+    return row!;
+  }
+}
+```
+
+Interpolated values are sent as parameters, never spliced into the SQL text, so `${id}` is safe
+from injection. `this.sql(cat)` expands an object into a column list and values for an insert.
+
+Register the repository as a provider like any other:
+
+```ts title="src/cats/cats.module.ts"
+import { Module } from 'bunavel';
+import { CatsRepository } from './cats.repository';
+
+@Module({ providers: [CatsRepository], exports: [CatsRepository] })
+export class CatsModule {}
+```
+
+## Transactions
+
+Use Bun's `sql.begin()`. Queries on the `tx` handle run in the transaction; it commits when the
+callback resolves and rolls back when it throws:
+
+```ts title="src/cats/cats.repository.ts"
+async adopt(catId: number, ownerId: number) {
+  await this.sql.begin(async (tx) => {
+    await tx`update cats set owner_id = ${ownerId} where id = ${catId}`;
+    await tx`update owners set cats = cats + 1 where id = ${ownerId}`;
+  });
+}
+```
+
+To carry a transaction through several services without passing `tx` along, use an ORM module's
+transaction host (see [Drizzle](/docs/data/drizzle) or [Prisma](/docs/data/prisma)), which can run
+on this same connection.
+
+## Several connections
+
+Give a second connection a `name`, and inject it with the token `SqlModule.token(name)`:
+
+```ts title="src/app.module.ts"
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!),
+    SqlModule.forRoot({ name: 'analytics', url: process.env.ANALYTICS_URL }),
+  ],
+})
+export class AppModule {}
+```
+
+```ts title="src/reports/reports.service.ts"
+import { inject } from 'bunavel';
+import { SqlModule } from 'bunavel/sql';
+
+export class ReportsService {
+  private readonly analytics = inject(SqlModule.token('analytics'));
+
+  visits() {
+    return this.analytics`select count(*) from visits`;
+  }
+}
+```
+
+The connection without a name is the default one, injected as `Sql`.
+
+## Async configuration
+
+When the options come from another provider, such as a config service, use `forRootAsync()`.
+`imports` lists the modules the factory needs, `inject` the providers it receives:
+
+```ts title="src/app.module.ts"
+SqlModule.forRootAsync({
+  imports: [ConfigModule],
+  inject: [DatabaseConfig],
+  useFactory: (config: DatabaseConfig) => ({ url: config.url }),
+});
+```
+
+The factory returns the same options as `forRoot()`. For a named connection, `name` goes on
+`forRootAsync()` itself, next to `useFactory`.
+
+## Lifecycle
+
+At boot the module runs `select 1` on the new connection. If it fails, startup fails with
+`SqlModule: could not connect (name): ...`, so a wrong URL shows up before the first request.
+`verifyConnection: false` skips the check.
+
+On shutdown the pool is closed with `sql.close({ timeout })`, waiting up to `closeTimeout` seconds
+(default 5) for queries in flight.
+
+Each connection also has a manager, `SqlModule.manager(name?)`, which exposes the shutdown timeout
+and a `check()` that runs `select 1` and reports `{ name, status, latencyMs?, error? }`:
+
+```ts
+const result = await app.get(SqlModule.manager()).check(); // { name: 'default', status: 'up', ... }
+```
+
+For a health endpoint, use `sqlCheck()` from `bunavel/health`, which cancels the query on timeout.
+See [health checks](/docs/reliability/health-checks).
+
+## Who else uses this connection
+
+Several bunavel modules store their data in SQL and default to `SqlModule`'s connection, or take
+the name of another:
+
+- [Transactional outbox](/docs/reliability/transactional-outbox)
+- [Distributed locks](/docs/reliability/distributed-locks) (`postgresLockStore()`)
+- [Durable workflows](/docs/reliability/durable-workflows)
+- [Webhooks](/docs/http/webhooks)
+- [Sessions](/docs/http/session) and [idempotency keys](/docs/reliability/idempotency-keys)
+  (`sqlStore()`)
+
+Errors that `Bun.sql` raises in a request (a unique violation, a missing foreign key) are mapped to
+HTTP responses by default; see [error mapping](/docs/http/error-mapping).
+
+## Options
+
+| Option             | Default | Description                                                                                |
+| ------------------ | ------- | ------------------------------------------------------------------------------------------ |
+| `name`             | none    | Names a second connection; inject it with `SqlModule.token(name)`.                         |
+| `verifyConnection` | `true`  | Runs `select 1` at boot, so a bad URL fails startup.                                       |
+| `closeTimeout`     | `5`     | Seconds to wait for queries in flight when the pool closes on shutdown.                    |
+| anything else      |         | Passed to `new SQL(options)`: `url`, `adapter`, `filename`, `max`, `idleTimeout`, `tls`... |
+
+`forRootAsync()` takes `name`, `imports`, `inject` and `useFactory`.
+
+### Wrapped handles
+
+Other packages sometimes need the `Bun.sql` handle under an ORM object, for example to write an
+outbox message inside a Drizzle or Prisma transaction. `unwrapSql(value)` returns it: the value
+itself when it already is a `Bun.SQL` (a pool, a reserved connection, a `sql.begin()` handle), the
+handle under a Drizzle database or transaction on its `bun-sql` drivers, or one registered with
+`bindSqlHandle(wrapper, sql)`. It returns `undefined` when there is none. You rarely call these
+yourself; the Drizzle module's `bunSqlOf()` and the hosts' `host.sql` are built on them.

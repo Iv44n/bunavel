@@ -1,0 +1,219 @@
+---
+title: Exception filters
+description: Answer errors with HTTP exceptions, and shape error responses with exception filters.
+---
+
+When something throws during a request, in a middleware, a guard, an interceptor, validation or the
+handler, bunavel turns the error into a response. Out of the box:
+
+- An `HttpException` becomes a JSON response with its status.
+- Any other error is logged and answered with a `500`:
+
+```json
+{ "statusCode": 500, "message": "Internal Server Error" }
+```
+
+Exception filters let you take over that step for the errors you choose.
+
+## Throwing standard exceptions
+
+`HttpException` takes a status and a body:
+
+```ts title="src/cats/cats.controller.ts"
+import { HttpException } from 'bunavel';
+
+@Get('/')
+findAll() {
+  throw new HttpException(403, 'Forbidden');
+}
+```
+
+A client calling this route gets:
+
+```json
+{ "statusCode": 403, "message": "Forbidden" }
+```
+
+The body can also be an object. Its fields are merged into the response, after `statusCode`:
+
+```ts title="src/cats/cats.controller.ts"
+throw new HttpException(403, { message: 'This cat is private', reason: 'owner-only' });
+// → { "statusCode": 403, "message": "This cat is private", "reason": "owner-only" }
+```
+
+The third argument takes options:
+
+- `headers`: extra response headers, such as `Retry-After` or `WWW-Authenticate`.
+- `cause`: the underlying error. It is kept for logging and never sent to the client.
+
+```ts title="src/cats/cats.service.ts"
+try {
+  await this.store.save(cat);
+} catch (error) {
+  throw new HttpException(503, 'Cat store unavailable', {
+    cause: error,
+    headers: { 'Retry-After': '30' },
+  });
+}
+```
+
+The exception's `message` is the body when it is a string, or the body's `message` field.
+
+## Built-in HTTP exceptions
+
+Each common status has a subclass. Its body defaults to the status's name, and it takes the same body
+and options as `HttpException`:
+
+| Exception                       | Status |
+| ------------------------------- | ------ |
+| `BadRequestException`           | 400    |
+| `UnauthorizedException`         | 401    |
+| `ForbiddenException`            | 403    |
+| `NotFoundException`             | 404    |
+| `ConflictException`             | 409    |
+| `PayloadTooLargeException`      | 413    |
+| `UnsupportedMediaTypeException` | 415    |
+| `UnprocessableEntityException`  | 422    |
+| `TooManyRequestsException`      | 429    |
+| `InternalServerErrorException`  | 500    |
+| `ServiceUnavailableException`   | 503    |
+| `GatewayTimeoutException`       | 504    |
+
+```ts title="src/cats/cats.controller.ts"
+throw new NotFoundException(`Cat ${ctx.params.id} not found`);
+// → 404 { "statusCode": 404, "message": "Cat 7 not found" }
+```
+
+`ValidationException`, a `BadRequestException` with the list of issues, is what failed validation
+throws; see [Validation](/docs/overview/validation).
+
+## Custom exceptions
+
+Extend `HttpException`, or one of its subclasses, for errors of your own:
+
+```ts title="src/cats/cat-asleep.exception.ts"
+import { HttpException } from 'bunavel';
+
+export class CatAsleepException extends HttpException {
+  constructor(name: string) {
+    super(409, { message: `${name} is asleep`, retryIn: '2h' });
+  }
+}
+```
+
+Since it is an `HttpException`, it is answered with its status and body without any filter.
+
+## Exception filters
+
+An exception filter is a class with a `catch(error, ctx)` method and a `@Catch()` decorator listing the
+error types it handles. Say every HTTP error from the cats API should carry the request path and a
+timestamp:
+
+```ts title="src/common/http-exception.filter.ts"
+import { Catch, HttpException, type Context, type ExceptionFilter } from 'bunavel';
+
+@Catch(HttpException)
+export class HttpExceptionFilter implements ExceptionFilter<HttpException> {
+  catch(error: HttpException, ctx: Context) {
+    ctx.status(error.status);
+    return {
+      statusCode: error.status,
+      message: error.message,
+      path: new URL(ctx.req.url).pathname,
+      timestamp: new Date().toISOString(),
+    };
+  }
+}
+```
+
+`bunavel generate filter http-exception` writes a filter like this one.
+
+`catch()` gets the error and the request context. What it returns becomes the response, exactly like a
+handler's return value: an object is sent as JSON, a `Response` as is, and `ctx.status()` and
+`ctx.header()` set the status and headers. It can be `async`.
+
+If a filter throws, its error is answered the default way: an `HttpException` with its own response,
+anything else logged with a `500`.
+
+## Binding filters
+
+`@UseFilters()` binds filters to one route or to a whole controller. Pass the class and bunavel creates
+it with DI, so the filter can `inject()` what its module sees:
+
+```ts title="src/cats/cats.controller.ts"
+@Get('/:id')
+@UseFilters(HttpExceptionFilter)
+findOne(ctx: Ctx<'/:id'>) {
+  const cat = this.catsService.findOne(Number(ctx.params.id));
+  if (!cat) throw new NotFoundException(`Cat ${ctx.params.id} not found`);
+  return cat;
+}
+```
+
+```ts title="src/cats/cats.controller.ts"
+@Controller('cats')
+@UseFilters(HttpExceptionFilter)
+export class CatsController {}
+```
+
+You can also pass an instance, `@UseFilters(new HttpExceptionFilter())`, which is used as is.
+
+## Global filters
+
+To use a filter on every route, register it on the app before `listen()`:
+
+```ts title="src/main.ts"
+const app = await Bunavel.create(AppModule);
+app.useGlobalFilters(HttpExceptionFilter);
+await app.listen();
+```
+
+## Catching everything
+
+`@Catch()` with no types catches every error. Use one to answer unknown errors your own way:
+
+```ts title="src/common/catch-everything.filter.ts"
+import { Catch, HttpException, type Context, type ExceptionFilter } from 'bunavel';
+
+@Catch()
+export class CatchEverythingFilter implements ExceptionFilter {
+  catch(error: unknown, ctx: Context) {
+    if (error instanceof HttpException) return error.toResponse();
+
+    ctx.status(500);
+    return { statusCode: 500, message: 'Something went wrong' };
+  }
+}
+```
+
+`error.toResponse()` builds the default response for an `HttpException`, which is handy when a filter
+only wants to change some errors. Errors a catch-everything filter answers are not logged as unhandled,
+so log them yourself if you need to.
+
+## Which filter runs
+
+Filters are tried from the most specific to the least: the route's, then the controller's, then the
+global ones. The first whose `@Catch()` matches the error (by `instanceof`) handles it, and no other
+filter runs. Within one `@UseFilters()`, the order you list them in is the order they are tried. The
+choice is cached per error class, so the `instanceof` checks run once per type of error, not once per
+request.
+
+An error no filter matches gets the default handling.
+
+## Details
+
+- **Unhandled errors** (those answered with the default `500`) go to
+  `app.onUnhandledError(error, ctx)`. By default it logs through the app's `LoggerModule` when there is one (the line carries the
+  request id), else to the console. Assign your own function to change that.
+- **Aborted requests.** An error that is the request's own abort reason isn't a bug: a client that went
+  away gets a `499` nobody reads, and any other abort (an interceptor's timeout signal) a `503`. See
+  [Cancellation](/docs/fundamentals/cancellation).
+- **Errors in middleware** go through the same filters as the route's other stages, and the outer
+  middleware still receive a response from `next()`.
+- **Mapping non-HTTP errors.** `app.mapErrors()` turns errors such as database constraint violations into
+  HTTP exceptions before filters see them. Filters that handle `HttpException` then see the mapped
+  exception, while a filter whose `@Catch()` names the original type still receives the original.
+  See [Error mapping](/docs/http/error-mapping).
+- **Other transports.** WebSocket gateways and microservices use the same `@Catch()` and `@UseFilters()`
+  with their own context; see [WebSockets](/docs/websockets/exception-filters) and
+  [Microservices](/docs/microservices/exception-filters).

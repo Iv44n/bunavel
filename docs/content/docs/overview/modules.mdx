@@ -1,0 +1,186 @@
+---
+title: Modules
+description: Organize an application into modules that declare their controllers and providers and share them through exports.
+---
+
+A module is a class decorated with `@Module()`. It groups the controllers and providers of one part of
+the application and decides which of its providers the rest of the app can use. Every application has
+a root module, the one passed to `Bunavel.create()`, and bunavel builds the application graph from it by
+following each module's imports.
+
+Small apps can live in the root module alone. As an app grows, give each feature its own module.
+
+`@Module()` takes one object:
+
+| Property      | What it holds                                                                |
+| ------------- | ---------------------------------------------------------------------------- |
+| `providers`   | The providers this module creates. They can inject one another.              |
+| `controllers` | The controllers this module serves.                                          |
+| `imports`     | Modules whose exported providers this module needs.                          |
+| `exports`     | The providers (or imported modules) that modules importing this one can use. |
+| `global`      | `true` makes the exports visible everywhere, without importing the module.   |
+
+A module is encapsulated: a provider that isn't exported is visible only inside its own module.
+Importing a class without `@Module()` fails the boot with
+`X is not a module. Did you forget @Module()?` and the import path that led to it.
+
+## Feature modules
+
+`CatsController` and `CatsService` belong together. Move them into a `CatsModule`:
+
+```ts title="src/cats/cats.module.ts"
+import { Module } from 'bunavel';
+import { CatsController } from './cats.controller';
+import { CatsService } from './cats.service';
+
+@Module({
+  controllers: [CatsController],
+  providers: [CatsService],
+})
+export class CatsModule {}
+```
+
+Then import it into the root module:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { CatsModule } from './cats/cats.module';
+
+@Module({
+  imports: [CatsModule],
+})
+export class AppModule {}
+```
+
+The project now looks like this:
+
+```text title="src/"
+src/
+├── cats/
+│   ├── dto/
+│   │   └── create-cat.dto.ts
+│   ├── interfaces/
+│   │   └── cat.interface.ts
+│   ├── cats.controller.ts
+│   ├── cats.module.ts
+│   └── cats.service.ts
+├── app.module.ts
+└── main.ts
+```
+
+`bunavel generate module cats` writes the module and adds it to the parent module's `imports`.
+`bunavel generate resource cats` goes further and writes the module, a CRUD controller, a service and
+zod DTOs in one go.
+
+## Shared modules
+
+Modules are singletons: however many modules import `CatsModule`, there is one `CatsModule`, and so one
+`CatsService`. To let other modules use that instance, export it:
+
+```ts title="src/cats/cats.module.ts"
+@Module({
+  controllers: [CatsController],
+  providers: [CatsService],
+  exports: [CatsService],
+})
+export class CatsModule {}
+```
+
+Any module that imports `CatsModule` can now `inject(CatsService)` and gets the same instance as
+`CatsController`. A module that doesn't import it gets the boot error from
+[Providers](/docs/overview/providers#registering-providers).
+
+## Re-exporting modules
+
+A module can export a module it imports. Importers then see that module's exports as well:
+
+```ts title="src/core/core.module.ts"
+@Module({
+  imports: [CommonModule],
+  exports: [CommonModule],
+})
+export class CoreModule {}
+```
+
+Importing `CoreModule` now gives access to everything `CommonModule` exports.
+
+## Injecting into a module class
+
+A module class can inject providers too, for example to run setup code:
+
+```ts title="src/cats/cats.module.ts"
+@Module({
+  controllers: [CatsController],
+  providers: [CatsService],
+})
+export class CatsModule {
+  private readonly catsService = inject(CatsService);
+}
+```
+
+## Global modules
+
+Some providers are needed nearly everywhere: configuration, a database connection, a logger. Instead
+of importing their module in every feature module, make it global:
+
+```ts title="src/cats/cats.module.ts"
+@Module({
+  controllers: [CatsController],
+  providers: [CatsService],
+  exports: [CatsService],
+  global: true,
+})
+export class CatsModule {}
+```
+
+A global module still has to be imported once, usually by the root module. After that its exports
+are visible to every module. Use this sparingly: imports make a module's dependencies visible at a
+glance, and globals hide them.
+
+## Dynamic modules
+
+So far every module is the same wherever it is imported. A dynamic module is built by a function, so
+the importer can configure it. By convention the function is a static `forRoot()` that returns a
+`DynamicModule`: the module class plus the same properties `@Module()` takes, which extend the
+module's own.
+
+Here is a small config module that takes its options from the importer:
+
+```ts title="src/config/config.module.ts"
+import { InjectionToken, Module, type DynamicModule } from 'bunavel';
+
+export type ConfigOptions = { greeting: string };
+
+export const CONFIG_OPTIONS = new InjectionToken<ConfigOptions>('CONFIG_OPTIONS');
+
+@Module({})
+export class ConfigModule {
+  static forRoot(options: ConfigOptions): DynamicModule {
+    return {
+      module: ConfigModule,
+      global: true,
+      providers: [{ provide: CONFIG_OPTIONS, useValue: options }],
+      exports: [CONFIG_OPTIONS],
+    };
+  }
+}
+```
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { CatsModule } from './cats/cats.module';
+import { ConfigModule } from './config/config.module';
+
+@Module({
+  imports: [ConfigModule.forRoot({ greeting: 'Hello' }), CatsModule],
+})
+export class AppModule {}
+```
+
+Any provider can now `inject(CONFIG_OPTIONS)`. `imports` also accepts a promise of a dynamic module, for
+a `forRoot()` that has to do async work first. Each registration is a module of its own:
+`ConfigModule.forRoot(a)` and `ConfigModule.forRoot(b)` don't share providers.
+
+Most of bunavel's packages are configured this way (`LoggerModule.forRoot()`, `SqlModule.forRoot()` and
+so on). [Dynamic modules](/docs/fundamentals/dynamic-modules) covers the pattern in depth, and
+[Lazy-loading modules](/docs/fundamentals/lazy-loading-modules) shows how to load a module after boot.

@@ -1,0 +1,251 @@
+---
+title: Health checks
+description: Serve liveness and readiness endpoints, check databases, Redis, S3, queues and more, and drain traffic cleanly on shutdown.
+---
+
+An orchestrator such as Kubernetes asks two questions of every instance: **is the process alive** (or should it be restarted), and **is it ready for traffic** (or should requests go elsewhere). `bunavel/health` answers both with two endpoints, and gives you `HealthCheckService` for endpoints of your own.
+
+Its indicators check SQL, Drizzle databases, Prisma clients, TypeORM data sources, Mongoose connections, Redis, S3, queues, microservice clients, the outbox backlog, memory, disk and HTTP. The SQL, Drizzle, Prisma, TypeORM, Mongoose, Redis, S3, queue and outbox indicators import their bunavel package the first time they run, so those packages are optional peers.
+
+## Liveness and readiness
+
+Import `HealthModule.forRoot()` and list what readiness depends on:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { HealthModule, redisCheck, sqlCheck } from 'bunavel/health';
+import { RedisModule } from 'bunavel/redis';
+import { SqlModule } from 'bunavel/sql';
+
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!),
+    RedisModule.forRoot(),
+    HealthModule.forRoot({
+      checks: [sqlCheck({ name: 'database' }), redisCheck()],
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+No controller is needed. The app now serves:
+
+- `GET /health/live` answers `{ status: 'ok', info: {}, error: {}, details: {} }` with a 200 while the process can serve a request. It checks no dependency, so a database outage doesn't make Kubernetes restart every pod.
+- `GET /health/ready` runs `checks` and answers 200 when all are up, or 503 with the failures under `error`.
+
+With Redis not answering, `GET /health/ready` responds 503:
+
+```json
+{
+  "status": "error",
+  "info": { "database": { "status": "up" } },
+  "error": {
+    "redis": { "status": "down", "message": "timed out after 1000ms" }
+  },
+  "details": {
+    "database": { "status": "up" },
+    "redis": { "status": "down", "message": "timed out after 1000ms" }
+  }
+}
+```
+
+Both endpoints answer `HEAD` and send `cache-control: no-store`; other methods get a 405. `path` (default `'/health'`) sets their prefix, and `path: null` serves neither. The endpoints are mounts, so guards don't run on them, they don't appear in the OpenAPI document, and the access log skips them.
+
+## The response
+
+- `info` holds the checks that are up, `error` the ones that are down, and `details` all of them, in order.
+- Each entry is `{ status: 'up' | 'down', ...data }`. A down entry also has a `message` and, when the error has one, a `code`.
+- The overall `status` is `ok` (200), `error` (503) or `shutting_down` (503). There is no `degraded` status.
+
+## Adding checks
+
+Indicators are plain functions that return a check. Add as many as readiness needs; the name is the key in the response:
+
+```ts title="src/app.module.ts"
+HealthModule.forRoot({
+  checks: [
+    sqlCheck({ name: 'database' }),
+    redisCheck(),
+    s3Check({ disk: 'uploads' }),
+    queueCheck(),
+    diskCheck({ path: '/', thresholdPercent: 0.9 }),
+    httpCheck('https://api.stripe.com/healthcheck', { name: 'stripe', timeout: 3000 }),
+  ],
+}),
+```
+
+For anything else, `custom(name, fn, { timeout? })` wraps a function. It gets the check's `AbortSignal`. Returning `true` or nothing means up, an object is data to report, and returning `false` or throwing means down. Throw `HealthCheckError(message, data)` to report data with the failure:
+
+```ts title="src/app.module.ts"
+import { HealthCheckError, custom } from 'bunavel/health';
+
+custom('ledger', async (signal) => {
+  const res = await fetch('https://ledger.internal/ping', { signal });
+  if (!res.ok) throw new HealthCheckError('ledger unhappy', { status: res.status });
+  return { latencyMs: 3 };
+});
+```
+
+The full list is in [Indicators](#indicators).
+
+## Timeouts
+
+Every check runs concurrently under its own timeout: the indicator's `timeout`, otherwise `check(checks, { timeout })`, otherwise `forRoot({ timeout })`, which defaults to 1000 ms. A check still pending at its timeout is reported down with `timed out after 1000ms`, and the response doesn't wait for it.
+
+Each indicator gets an `AbortSignal` that aborts at the timeout. `httpCheck` passes it to `fetch`, and `sqlCheck` cancels its query with it.
+
+## Caching
+
+A readiness result is reused for `cacheTtl` ms (default 1000), and concurrent readiness requests share one run. Probers ask every few seconds, so a second of staleness changes nothing for them. Without it, every request to a busy or public `/ready` would hit the database, Redis and S3; with it, they get at most one round of checks per second.
+
+`cacheTtl: 0` runs the checks per request (concurrent requests still share a run). `check()` is never cached, and shutdown is never served from the cache.
+
+## Your own endpoints
+
+`inject(HealthCheckService)` runs checks anywhere. `check([...])` resolves to the result and doesn't throw when a check fails. `respond([...])` returns it as a `Response` with a 200 or 503:
+
+```ts title="src/status/status.controller.ts"
+import { Controller, Get, UseGuards, inject } from 'bunavel';
+import { HealthCheckService, memoryCheck, sqlCheck } from 'bunavel/health';
+import { AdminGuard } from '../auth/admin.guard';
+
+@Controller('/status')
+export class StatusController {
+  private readonly health = inject(HealthCheckService);
+  // Built once: single flight is keyed by the indicator object.
+  private readonly checks = [sqlCheck(), memoryCheck({ heapUsed: '512mb' })];
+
+  @Get('/')
+  status() {
+    return this.health.respond(this.checks, { timeout: 2000 });
+  }
+
+  @Get('/full')
+  @UseGuards(AdminGuard)
+  full() {
+    return this.health.check(this.checks, { details: true });
+  }
+}
+```
+
+`check()` also takes plain functions that return `{ [name]: { status, ...data } }`. One that throws is reported down under its function name. `toResponse(result)` turns a result into the same 200/503 `Response`, and `health.isShuttingDown` tells you whether shutdown has started.
+
+### Writing an indicator
+
+For a reusable indicator, implement `HealthIndicator`: `{ name, timeout?, check({ signal, timeout, resolve }) }`. Resolving means up (with its data); throwing means down. `resolve(token)` returns a provider from the app (from any module), or `undefined`:
+
+```ts title="src/health/replication.indicator.ts"
+import type { HealthIndicator } from 'bunavel/health';
+
+export const replicationCheck: HealthIndicator = {
+  name: 'replication',
+  timeout: 500,
+  async check({ signal, resolve }) {
+    // ...read the lag with `signal`
+    return { lagMs: 12 };
+  },
+};
+```
+
+The optional peers are typed with local interfaces, so `@bunavel/health` typechecks without them installed.
+
+## Shutdown
+
+Readiness flips the moment shutdown starts. `HealthCheckService` listens to `SHUTDOWN_SIGNAL` (see [HTTP server](/docs/http/http-server)), which aborts before any hook runs, whatever the import order. From then on readiness answers 503 `shutting_down` at once without running any check, while liveness stays 200, so an orchestrator stops sending traffic without restarting the pod. `check()` answers `shutting_down` too, unless you pass `{ ignoreShutdown: true }` (use that for a custom liveness endpoint).
+
+`shutdownDelay` (ms, default 0) holds shutdown in a `beforeShutdown` hook, which is awaited before any module's `onModuleDestroy`. So the server keeps serving, with every resource still open, for that long after the flip. Load balancers need a few probe intervals to notice. Keep it below `app.beforeShutdownTimeout` (30 s by default), which cuts the phase short.
+
+<Callout type="warn">
+  All of this needs `app.enableShutdownHooks()`, so that SIGTERM runs `app.close()`. Without it, the
+  process exits on SIGTERM without serving `shutting_down`.
+</Callout>
+
+On Kubernetes:
+
+```yaml title="deployment.yaml"
+# The pod is removed from the Service when readiness fails
+livenessProbe:
+  httpGet: { path: /health/live, port: 3000 }
+  periodSeconds: 10
+readinessProbe:
+  httpGet: { path: /health/ready, port: 3000 }
+  periodSeconds: 5
+  failureThreshold: 1
+lifecycle:
+  preStop: { sleep: { seconds: 5 } } # or shutdownDelay: 5000 in HealthModule
+terminationGracePeriodSeconds: 45 # > preStop/shutdownDelay + drain + shutdownTimeout
+```
+
+Kubernetes sends SIGTERM and starts removing the pod from its Services at the same time, so for a few seconds traffic can still arrive. A `preStop` sleep holds SIGTERM back during that window. `shutdownDelay` instead keeps serving after SIGTERM, with readiness already failing. Use one or the other. See [Deployment](/docs/deployment) for the rest.
+
+## Single flight
+
+Bun's Redis and S3 clients take no signal, so a timed-out `PING` or `ListObjectsV2` stays open until the server answers or the connection drops. To stop probes from piling such requests up (with S3, enough of them reach Bun's cap on concurrent requests and stall every outbound `fetch` in the process), each indicator runs once at a time:
+
+- A check that starts while the previous run is still pending joins it.
+- Once a caller has timed out waiting for that run, later checks answer straight away with `previous check still pending`, without sending anything.
+- That lasts until the stuck request ends, or until it is `staleAfter` old (default 5 × the check's timeout; `forRoot({ staleAfter })`). Then one fresh run starts, so a dependency that has recovered shows as up even while the old request is still open (Bun's S3 client can keep one for about 6 minutes).
+- If that run gets stuck too, the next waits 2 × `staleAfter`, then 4 ×, and 8 × at most, so a long outage costs one request per indicator every 8 × `staleAfter` (40 s with the defaults). The first fresh run that answers shows recovery, and from then on the stuck requests no longer hold checks back.
+- At most 16 runs per indicator are pending at any time, stuck ones included (far below Bun's limit of 256 concurrent requests). Past that, checks keep answering `previous check still pending` until the oldest stuck requests end. With the defaults, reaching 16 takes about 9 minutes of outage, longer than Bun keeps a request open.
+
+`queueCheck` single-flights each queue and worker part as well. This applies to every indicator, including `custom()` and plain indicator functions, and is keyed by the indicator object. So reuse one object, as `forRoot({ checks })` does, rather than building a new indicator per request.
+
+## Security
+
+Error messages are redacted before they're reported or logged:
+
+- Anything URL-shaped, `user:password@host`, credentials after an authorization scheme (`Bearer`, `Basic`, `Token`, `ApiKey`, `Negotiate`, `NTLM`, `Digest`), bare JWTs, and the values of `key=value` / `key: value` / `"key": "value"` pairs whose key names a secret become `[redacted]`.
+- A key names a secret when it ends with `password`, `passwd` or `secret` (`dbpassword`, `clientsecret`); when it is, or ends after a `_`, `-`, `.` or camelCase hump in, one of `key`, `keyid`, `pass`, `pwd`, `token`, `auth`, `authorization`, `session`, `cookie`, `signature`, `credential(s)` (so `client_secret`, `x-api-key`, `apiKey`, `AWSAccessKeyId`); or when it is `apikey`. Whole keys are matched, not substrings, so `monkey=3`, `keys: 4000`, `author=bob` and the `NoSuchKey:` code stay readable.
+- A quoted value is redacted to its closing quote, JSON escapes included. An unquoted one is redacted to the line end, a `,` `;` `&`, or the next `key=` pair, so `password = my secret phrase` loses the whole phrase.
+- For `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie`, everything to the line end is redacted, every cookie included.
+- Without a scheme, `user:password@host` is always redacted when the host has a dot or a port or is `localhost`. With a single-label host (`postgres:hunter2@db`), it is redacted only when the password looks like a credential (6 characters or more, mixing letters with digits, cases or symbols) or the user is a common account (`postgres`, `root`, `admin`, `user`...). So `job 12:retry@worker-3` stays readable, but a plain-word password for another user (`app:secret@db`) gets through.
+- Only the first 2000 characters are looked at, with bounded patterns, so a hostile message can't stall the event loop. Messages are capped at 300 characters.
+
+That is pattern matching, not a guarantee: a message can still name things that aren't secrets but that you may not want public. Postgres errors, for example, name the database or role (`database "app_prod" does not exist`). `httpCheck` reports neither its URL nor its host: a failed request reports only its error code (`ECONNREFUSED`, `ENOTFOUND`...).
+
+`details` defaults to `false` when `NODE_ENV=production`, which reduces every entry to `{ status }`. Set `details: true` to show data and messages there (behind a private probe port), or pass `check(checks, { details: true })` from a guarded controller, as above.
+
+When a check goes down or comes back up, the change is logged once through `logger` (by default `LoggerModule` when it is imported, else the console; `false` for none), with the same redacted message.
+
+## Metrics
+
+With [`TelemetryModule`](/docs/observability/metrics), the readiness checks are also exported as the `health.status` and `health.check.status` metrics (1 up, 0 down), read at collection and cached for `cacheTtl`.
+
+## Indicators
+
+Each takes `name` and `timeout`; the name is the key in the response.
+
+| Indicator                                                                   | Up when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Default name                            |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `sqlCheck({ connection?, client? })`                                        | `select 1` succeeds on the SqlModule connection (or the `Bun.sql` client you pass). On timeout the query is cancelled with `query.cancel()`.                                                                                                                                                                                                                                                                                                                                                                                  | `sql`, `sql:<connection>`               |
+| `drizzleCheck({ connection? })`                                             | `select 1` on a DrizzleModule database's client: Bun.sql (cancelled on timeout) or bun:sqlite. A database sharing SqlModule's pool (`sql: 'default'`) is the pool `sqlCheck()` pings.                                                                                                                                                                                                                                                                                                                                         | `drizzle`, `drizzle:<connection>`       |
+| `prismaCheck({ connection? })`                                              | `SELECT 1` through a PrismaModule client. Prisma cannot cancel a query, so on timeout the ping is abandoned.                                                                                                                                                                                                                                                                                                                                                                                                                  | `prisma`, `prisma:<connection>`         |
+| `typeormCheck({ dataSource?, query? })`                                     | `SELECT 1` (or `query`; `FROM DUAL` on Oracle, `FROM DUMMY` on SAP HANA) on a TypeOrmModule data source (SQL drivers). TypeORM cannot cancel a query, so on timeout the ping is abandoned.                                                                                                                                                                                                                                                                                                                                    | `typeorm`, `typeorm:<dataSource>`       |
+| `mongooseCheck({ connection? })`                                            | A `ping` command on a MongooseModule connection, cancelled on timeout. Down while the connection is not connected.                                                                                                                                                                                                                                                                                                                                                                                                            | `mongoose`, `mongoose:<connection>`     |
+| `redisCheck({ connection?, client? })`                                      | `PING` answers `PONG` on the RedisModule connection, named connections included (or the `RedisClient` you pass).                                                                                                                                                                                                                                                                                                                                                                                                              | `redis`, `redis:<conn>`                 |
+| `s3Check({ disk?, client? })`                                               | A `ListObjectsV2` with `maxKeys: 1` succeeds on the StorageModule disk (or the `Bun.S3Client` / disk you pass), so the bucket exists and the credentials can list it (`s3:ListBucket`). Down reports S3's code: `NoSuchBucket`, `SignatureDoesNotMatch`, `ConnectionRefused`... StorageModule is found even when it isn't global.                                                                                                                                                                                             | `s3`, `s3:<disk>`                       |
+| `queueCheck({ queues?, workers? })`                                         | Every QueueModule queue (or those named) answers a read over its own connection. With `workers` (default true), every `@Processor` worker for those queues is also either paused (`worker.pause()`, reported up with `paused: true`) or running, not closing, with its connection answering. `data.queues` and `data.workers` give each part's state. Each part has 80% of the timeout, so when one hangs the others are still reported. No registered queue means up. Set `workers: false` in a process that only adds jobs. | `queue`                                 |
+| `outboxCheck({ maxBacklog?, maxOldestPendingAgeMs?, maxLagMs?, maxDead? })` | One stats query on the OutboxModule tables, reporting `pending`, `ready`, `inFlight`, `dead`, `oldestPendingAgeMs` and `lagMs`. Down when a limit you set is passed (the message names which), or when the query fails. With no limits it's up while the table answers. Dead letters count only with `maxDead`. See [Transactional outbox](/docs/reliability/transactional-outbox).                                                                                                                                           | `outbox`                                |
+| `memoryCheck({ heapUsed?, rss? })`                                          | `process.memoryUsage()` is under each threshold you set, in bytes or as `'150mb'`. On Bun, `heapUsed` is JavaScriptCore's heap. Watch `rss` on a liveness-style endpoint, not readiness: taking a leaking pod out of rotation doesn't restart it.                                                                                                                                                                                                                                                                             | `memory`                                |
+| `diskCheck({ path = '/', thresholdPercent?, minFree? })`                    | `statfs(path)` from `node:fs/promises`, which Bun implements, shows at most `thresholdPercent` of the space used (a fraction: `0.9` is 90%) and at least `minFree` free. Free means space unprivileged users can write (`bavail`).                                                                                                                                                                                                                                                                                            | `disk`                                  |
+| `httpCheck(url, { expectStatus?, method?, headers?, redirect? })`           | `fetch(url)` with the timeout as its signal returns a status in `expectStatus` (a number, a list or a predicate; default any 2xx). `method` defaults to GET and `redirect` to `'follow'`. The body is discarded and `statusCode` is reported. A failed request reports only its error code. A malformed URL fails at boot.                                                                                                                                                                                                    | `http`                                  |
+| `microserviceCheck({ client?, transport?, options? })`                      | The `ClientsModule` client (or a client made from the options, closed after the check) connects to the microservice. With `transport` beyond TCP and in-process, import its entry (`bunavel/microservices/kafka`...) before the module that builds the check: `microserviceCheck()` throws at once, naming the import, when it is missing.                                                                                                                                                                                    | `microservice`, `microservice:<client>` |
+| `custom(name, (signal) => ..., { timeout? })`                               | The function returns `true`, nothing, or an object of data to report. It's down if it returns `false` or throws. Throw `new HealthCheckError(message, data)` to report data with the failure.                                                                                                                                                                                                                                                                                                                                 | (required)                              |
+
+Sizes (`heapUsed`, `rss`, `minFree`) are bytes or strings such as `'150mb'` or `'1.5GB'`, in binary units.
+
+## Options
+
+| Option          | Default                        | Description                                                           |
+| --------------- | ------------------------------ | --------------------------------------------------------------------- |
+| `path`          | `'/health'`                    | Prefix of `<path>/live` and `<path>/ready`; `null` serves neither.    |
+| `checks`        | `[]`                           | What `<path>/ready` checks.                                           |
+| `timeout`       | 1000                           | ms each check may take; indicators can override it.                   |
+| `details`       | `true` (`false` in production) | Report each check's data and message; otherwise only `{ status }`.    |
+| `cacheTtl`      | 1000                           | ms a readiness result is reused for.                                  |
+| `staleAfter`    | 5 × the check's timeout        | ms after which a stuck run no longer holds back a fresh one.          |
+| `shutdownDelay` | 0                              | ms to keep serving after shutdown starts, with readiness already 503. |
+| `logger`        | `LoggerModule`, else `console` | Where checks going down (and back up) are logged; `false` for none.   |
+
+`check()` and `respond()` take `{ timeout?, details?, ignoreShutdown? }`.

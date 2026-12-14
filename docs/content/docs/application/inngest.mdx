@@ -1,0 +1,277 @@
+---
+title: Inngest
+description: Serve durable, multi-step Inngest functions from provider methods, with typed and validated events.
+---
+
+[Inngest](https://www.inngest.com/docs) runs durable, multi-step workflows. It stores the result of each `step.run()`, retries a failed step on its own, and lets a function sleep for days or wait for another event, with no worker or Redis of yours involved. Use it for workflows that span time or services: onboarding sequences, payment flows, fan-out with retries.
+
+`bunavel/inngest` turns provider methods into Inngest functions, with dependency injection, mounts the route Inngest calls, and gives you a client whose `send()` is typed and validated by your event schemas. The `inngest` SDK comes with `bunavel`.
+
+<Callout title="Hint">
+  For plain background jobs on your own Redis, see [Queues](/docs/application/queues).
+</Callout>
+
+## Declaring events
+
+Events are the SDK's own `eventType()`, with any Standard Schema (zod, valibot...) or `staticSchema<T>()` for a type with no runtime check:
+
+```ts title="src/orders/orders.events.ts"
+import { eventType, staticSchema } from 'bunavel/inngest';
+import { z } from 'zod';
+
+export const orderPlaced = eventType('shop/order.placed', {
+  schema: z.object({ orderId: z.string() }),
+});
+
+export const orderApproved = eventType('shop/order.approved', {
+  schema: staticSchema<{ orderId: string; by: string }>(),
+});
+
+export const events = [orderPlaced, orderApproved];
+
+declare module 'bunavel' {
+  interface Register {
+    inngestEvents: typeof events;
+  }
+}
+```
+
+Registering the list in `Register['inngestEvents']` types the whole app: `send()` then accepts only those event names, each with its data, and string triggers such as `{ event: 'shop/order.approved' }` are typed like their `eventType()`. The list can also be a record of event types.
+
+## Writing a function
+
+Mark a provider method with `@InngestFunction()`. `this` is the provider instance, so injected services work as anywhere else:
+
+```ts title="src/orders/orders.workflow.ts"
+import { inject } from 'bunavel';
+import { InngestFunction, type InngestContext } from 'bunavel/inngest';
+import { orderApproved, orderPlaced } from './orders.events';
+import { PaymentsService } from './payments.service';
+
+export class OrdersWorkflow {
+  private readonly payments = inject(PaymentsService);
+
+  @InngestFunction({ id: 'process-order', triggers: [orderPlaced], retries: 3, concurrency: 10 })
+  async process({ event, step }: InngestContext<[typeof orderPlaced]>) {
+    const charge = await step.run('charge', () => this.payments.charge(event.data.orderId));
+
+    await step.sleep('wait-a-day', '1d');
+
+    const approval = await step.waitForEvent('wait-for-approval', {
+      event: orderApproved,
+      timeout: '2d',
+      match: 'data.orderId',
+    });
+
+    if (!approval) return { status: 'expired' };
+
+    await step.run('follow-up', () => this.payments.receipt(charge.id));
+
+    return { status: 'shipped', by: approval.data.by };
+  }
+}
+```
+
+`@InngestFunction(options)` takes everything the SDK's `createFunction()` does: `id`, `name`, `triggers` (`eventType()`, `cron()`, `invoke()` or plain trigger objects), `concurrency`, `throttle`, `debounce`, `rateLimit`, `retries`, `priority`, `batchEvents`, `cancelOn`, `timeouts` and the rest. `id` is required.
+
+The method gets the SDK's handler context (`event`, `events`, `step`, `runId`, `attempt`, `logger`...). Type it with `InngestContext<triggers>`, passing the same triggers: a context that doesn't match them is a compile error.
+
+`cron`, `eventType`, `invoke`, `staticSchema`, `referenceFunction`, `NonRetriableError` and `RetryAfterError` are re-exported from `bunavel/inngest`, so one import covers a function:
+
+```ts title="src/reports/reports.workflow.ts"
+import { InngestFunction, NonRetriableError, cron, type InngestContext } from 'bunavel/inngest';
+
+const nightly = cron('0 3 * * *');
+
+export class ReportsWorkflow {
+  @InngestFunction({ id: 'nightly-report', triggers: [nightly] })
+  async build({ step }: InngestContext<[typeof nightly]>) {
+    const rows = await step.run('load', () => loadRows());
+
+    if (rows.length === 0) throw new NonRetriableError('nothing to report');
+  }
+}
+```
+
+### Failure handlers
+
+An `onFailure` in the options runs with the provider instance as `this` too, so it can use injected services. Declare its `this` type:
+
+```ts title="src/orders/orders.workflow.ts"
+@InngestFunction({
+  id: 'process-order',
+  triggers: [orderPlaced],
+  onFailure(this: OrdersWorkflow, { error }) {
+    this.alerts.notify(`process-order failed: ${error.message}`);
+  },
+})
+```
+
+## Registering the module
+
+Import `InngestModule.forRoot()` once, and list the providers that hold functions:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { InngestModule } from 'bunavel/inngest';
+import { events } from './orders/orders.events';
+import { OrdersWorkflow } from './orders/orders.workflow';
+import { PaymentsService } from './orders/payments.service';
+
+@Module({
+  imports: [InngestModule.forRoot({ id: 'my-app', events })], // serves /api/inngest
+  providers: [PaymentsService, OrdersWorkflow],
+})
+export class AppModule {}
+```
+
+`forRoot()` takes every option of the SDK's `Inngest` client (`id`, `isDev`, `signingKey`, `eventKey`, `logger`, `appVersion`...), plus the module's own options listed in [Options](#options). `events` is the same list you registered in `Register`; passing it here turns on runtime validation of plain `{ name, data }` payloads (see [Sending events](#sending-events)).
+
+The module is global. To read options from DI, use `forRootAsync({ imports, inject, useFactory })`.
+
+Methods are collected at bootstrap. Boot fails if:
+
+- a class holding `@InngestFunction` methods is request-scoped or transient,
+- two functions share an id.
+
+A subclass that re-decorates an overridden method replaces the function it inherited. A decorated base method inherited by two providers registers the same id twice, which fails boot.
+
+### Functions made with `createFunction()`
+
+Functions written with `inngest.createFunction()`, as in Inngest's own guides, go in `functions`. Create them on a client with the same `id`; their ids are checked against the methods' too:
+
+```ts title="src/hello.ts"
+import { Inngest } from 'bunavel/inngest';
+
+const inngest = new Inngest({ id: 'my-app' });
+
+export const helloWorld = inngest.createFunction(
+  { id: 'hello-world', triggers: [{ event: 'test/hello.world' }] },
+  async ({ event }) => `Hello ${String(event.name)}`,
+);
+```
+
+```ts title="src/app.module.ts"
+InngestModule.forRoot({ id: 'my-app', events, functions: [helloWorld] });
+```
+
+`inject(InngestRegistry)` lists every served function: `list()`, and `get(id)` for one.
+
+## Sending events
+
+`inject(Inngest)` is the SDK's `Inngest` client (`send()`, `createFunction()`...), with `send()` typed by the registered events:
+
+```ts title="src/orders/orders.controller.ts"
+import { Controller, Post, inject, type Ctx } from 'bunavel';
+import { Inngest } from 'bunavel/inngest';
+import { z } from 'zod';
+import { orderPlaced } from './orders.events';
+
+const PlaceOrder = z.object({ orderId: z.string() });
+
+@Controller('/orders')
+export class OrdersController {
+  private readonly inngest = inject(Inngest);
+
+  @Post('/', { body: PlaceOrder })
+  async place({ body }: Ctx<'/', { body: typeof PlaceOrder }>) {
+    await this.inngest.send({ name: 'shop/order.placed', data: { orderId: body.orderId } });
+    // or: await this.inngest.send(orderPlaced.create({ orderId: body.orderId }));
+  }
+}
+```
+
+`send()` accepts only registered names with their data, plus any `eventType().create()` result, one payload or an array.
+
+Data that fails its schema makes `send()` reject with an `InngestEventValidationError`, and nothing is sent. The error has `eventName` and the schema's `issues` (`{ message, path }`). With `app.mapErrors(validationErrors())`, a handler that lets the error through answers 400 with those issues, like any other schema error. See [Error mapping](/docs/http/error-mapping).
+
+## The route
+
+The SDK's Bun handler (`inngest/bun`) is mounted at `path`, `/api/inngest` by default, on that exact path, for `GET` (introspection), `POST` (runs) and `PUT` (sync). `path: null` mounts nothing, for an app that only sends events.
+
+Some things to know about it:
+
+- **Middleware.** `app.use()` middleware runs on the route, so an auth middleware must let it through (Inngest signs its requests instead). Middleware that reads the raw `ctx.req` body breaks mounted routes, this one included, because a body can only be read once.
+- **Body size.** The route has no body limit of its own: only `listen({ maxRequestBodySize })` applies. Bun's default is 128 MB, and an Inngest run's state is at most 32 MiB.
+- **Idle timeout.** For a run (`POST`), the idle timeout is turned off once the request body has been read in full, because a step can run longer than Bun's `idleTimeout`; an upload that stalls is still reset. After the run it is set back to the module's `idleTimeout` (default 10 s, Bun's default), so keep that equal to `listen({ idleTimeout })`.
+
+## Local development
+
+Run the Inngest dev server and point it at the app:
+
+```sh
+bunx inngest-cli@latest dev -u http://localhost:3000/api/inngest
+# or with Docker
+docker run -p 8288:8288 inngest/inngest inngest dev -u http://host.docker.internal:3000/api/inngest
+```
+
+Start the app with `INNGEST_DEV=1` (or the `isDev: true` client option), since the SDK defaults to cloud mode. The dev UI is at http://localhost:8288.
+
+## Production
+
+Set `INNGEST_SIGNING_KEY` and `INNGEST_EVENT_KEY` from the Inngest dashboard, plus `INNGEST_SIGNING_KEY_FALLBACK` while you rotate keys. The client reads them from the environment; the `signingKey` and `eventKey` options also work.
+
+In cloud mode, every request to the route (runs, introspection and syncs) must carry Inngest's signature; unsigned ones get a 401.
+
+The SDK on its own accepts unsigned syncs and registers the URL built from the request's `Host` header, so anyone could point Inngest at another host. bunavel turns that off unless you set `serve: { enableUnauthedSync: true }` or `INNGEST_ENABLE_UNAUTHED_SYNC=true` (or `1`; any other value, empty included, leaves it off).
+
+After a deploy, sync the app from the Inngest dashboard or with Inngest's REST API (`POST /v2/apps/{appId}/syncs`). Inngest then calls the route, and the SDK accepts the signed sync. If a sync gets a 401, check that `INNGEST_SIGNING_KEY` is the key of the environment you're syncing to before reaching for `enableUnauthedSync`.
+
+Behind a proxy, set the URL Inngest is given from config rather than the `Host` header:
+
+```ts title="src/app.module.ts"
+InngestModule.forRoot({
+  id: 'my-app',
+  events,
+  serve: { serveOrigin: 'https://api.example.com' }, // or INNGEST_SERVE_ORIGIN
+});
+```
+
+That also gets the scheme right behind a proxy that terminates TLS. Add `servePath` if the proxy changes the path.
+
+To run functions over an outbound WebSocket instead of an HTTP route, see [Inngest Connect](/docs/application/inngest-connect). To test functions without Inngest, see [Testing Inngest functions](/docs/application/inngest-testing).
+
+## Forwarding in-process events
+
+This is a short recipe, not a feature: an `@OnEvent` listener (see [Events](/docs/application/events)) that turns an in-process event into an Inngest event.
+
+```ts title="src/orders/forward-orders.listener.ts"
+import { inject } from 'bunavel';
+import { OnEvent } from 'bunavel/events';
+import { Inngest } from 'bunavel/inngest';
+
+export class ForwardOrders {
+  private readonly inngest = inject(Inngest);
+
+  @OnEvent('order.placed', { suppressErrors: false })
+  async forward(order: Order) {
+    await this.inngest.send({ name: 'shop/order.placed', data: { orderId: order.id } });
+  }
+}
+```
+
+```ts title="src/orders/orders.service.ts"
+// after the transaction has committed:
+await db.transaction(async (tx) => saveOrder(tx, order));
+this.events.emit('order.placed', order); // or `await this.events.emitAsync(...)` to see a failed send
+```
+
+It adds no durability. The in-process event lives in memory, so a crash or deploy between `emit()` and `send()` loses it, and a failed `send()` is only logged (or rejects `emitAsync()`, with `suppressErrors: false`). Emit after the database commit, never inside the transaction, so a rolled-back write sends nothing.
+
+When an event must not be lost, write it to an outbox table in the same transaction and send from there (a `@Cron` or queue job that sends and marks rows sent; see [Transactional outbox](/docs/reliability/transactional-outbox)), or call `inngest.send()` directly where losing it is acceptable.
+
+## Options
+
+`InngestModule.forRoot()` takes the SDK's client options plus:
+
+| Option        | Default                                          | Description                                                                                                        |
+| ------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `events`      |                                                  | `eventType()`s (a list or a record) whose plain `{ name, data }` payloads `send()` validates.                      |
+| `functions`   |                                                  | Functions made with `inngest.createFunction()`, served alongside the `@InngestFunction` methods.                   |
+| `path`        | `'/api/inngest'` (`null` with `mode: 'connect'`) | Where the serve handler is mounted; `null` mounts nothing.                                                         |
+| `serve`       |                                                  | The SDK's `serve()` options: `serveOrigin`, `servePath`, `enableUnauthedSync` (default `false`)...                 |
+| `idleTimeout` | `10`                                             | The app's `listen({ idleTimeout })` in seconds, restored on the socket after a run.                                |
+| `mode`        | `'serve'`                                        | `'serve'`: Inngest calls the app over HTTP. `'connect'`: see [Inngest Connect](/docs/application/inngest-connect). |
+| `connect`     |                                                  | Options for `mode: 'connect'`. Setting it without that mode fails boot.                                            |
+
+`INNGEST_OPTIONS` is the injection token of these options.

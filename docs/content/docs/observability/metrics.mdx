@@ -1,0 +1,186 @@
+---
+title: Metrics
+description: Record counters, gauges and histograms, get request, message and runtime metrics automatically, and expose them to Prometheus or export them over OTLP.
+---
+
+Logs and traces describe single requests. Metrics describe the service over time: how many requests per second, how long the slowest 1% take, how deep a queue is, how much memory the process holds. They are cheap to keep because they are aggregated as they are recorded.
+
+`TelemetryModule` from `bunavel/telemetry` keeps metrics with OpenTelemetry's names and semantics, and with no dependencies. They are on as soon as the module is imported. Getting them out of the process is opt-in: a Prometheus endpoint to scrape, OTLP export to a collector, or both.
+
+## Getting started
+
+Import `TelemetryModule` and choose how metrics leave the process.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { TelemetryModule } from 'bunavel/telemetry';
+import { CatsModule } from './cats/cats.module';
+
+@Module({
+  imports: [
+    TelemetryModule.forRoot({
+      serviceName: 'cats',
+      metrics: {
+        prometheus: { port: 9464, hostname: '127.0.0.1' }, // a private port for your scraper
+        // exporter: { endpoint: 'http://collector:4318' }, // or push over OTLP every `interval` ms
+      },
+    }),
+    CatsModule,
+  ],
+})
+export class AppModule {}
+```
+
+Start the app, send a few requests, and scrape the endpoint:
+
+```sh
+curl http://127.0.0.1:9464/metrics
+```
+
+```text
+# HELP http_server_request_duration_seconds Duration of HTTP server requests.
+# TYPE http_server_request_duration_seconds histogram
+http_server_request_duration_seconds_bucket{http_request_method="GET",http_response_status_code="200",http_route="/cats/:id",url_scheme="http",le="0.005"} 3
+...
+```
+
+Every HTTP request, microservice message, queue job, scheduled run and CQRS handler is already measured. The next section lists what you get; after that, how to add your own.
+
+## Automatic metrics
+
+| Metric                                                                                               | Recorded for                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `http.server.request.duration` (s), by method, route template, status, scheme, `error.type`          | HTTP requests                                                                                                                           |
+| `http.server.active_requests`                                                                        | HTTP requests in flight                                                                                                                 |
+| `messaging.process.duration` (s), by system, destination, `bunavel.outcome`, `error.type`            | Microservice messages handled, and queue jobs (`messaging.system` `bullmq`)                                                             |
+| `messaging.client.operation.duration` (s)                                                            | Microservice requests and events sent (a request until its reply)                                                                       |
+| `http.client.request.duration` (s)                                                                   | `trace.fetch()`                                                                                                                         |
+| `bunavel.handler.duration` (s), by `bunavel.handler.kind`, `bunavel.handler.name`, `bunavel.outcome` | Scheduled runs, CQRS commands, queries and events                                                                                       |
+| `nodejs.eventloop.delay.p50`, `.p90`, `.p99`, `.max`, `.mean` (s)                                    | The event loop over the last minute, from a timer sampled every 100 ms (`monitorEventLoopDelay` costs about 3% of a busy server in Bun) |
+| `process.memory.usage` (bytes), `bunavel.runtime.heap`, `process.cpu.time`, `process.uptime`         | The process                                                                                                                             |
+| `health.status`, `health.check.status` by `health.check.name` (1 up, 0 down)                         | `bunavel/health`'s readiness checks, read at collection (cached for the health module's `cacheTtl`)                                     |
+
+The route attribute is the template (`/cats/:id`), never the raw path, so one route is one series whatever ids it is called with.
+
+To turn a group off, set it to `false` under `metrics.instrument`:
+
+```ts
+TelemetryModule.forRoot({
+  metrics: { instrument: { runtime: false, health: false } }, // http, rpc, jobs, handlers, fetch, runtime, health
+});
+```
+
+Not covered: connection pool statistics, since `Bun.sql` and the ORMs don't expose them.
+
+## Your own metrics
+
+Inject `Metrics` and create instruments once, as fields. Asking twice for the same name returns the same instrument; asking for a name that already exists as another kind throws.
+
+```ts title="src/cats/cats.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Metrics } from 'bunavel/telemetry';
+
+@Injectable()
+export class CatsService {
+  private readonly adopted = inject(Metrics).counter('cats.adopted', {
+    description: 'Cats adopted.',
+  });
+
+  adopt(cat: Cat) {
+    // ...
+    this.adopted.add(1, { breed: cat.breed });
+  }
+}
+```
+
+`Metrics` is always injectable once `TelemetryModule` is imported. With `metrics: false` it hands out instruments that record nothing, so your code never has to check.
+
+### Instruments
+
+| Instrument                                  | Method                       | Use it for                                                                     |
+| ------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------ |
+| `counter(name, options?)`                   | `add(value, attributes?)`    | Totals that only go up: requests, orders, errors. Negative values are ignored. |
+| `upDownCounter(name, options?)`             | `add(value, attributes?)`    | Totals that go up and down: open connections, items in a cart.                 |
+| `gauge(name, options?)`                     | `record(value, attributes?)` | The last value of something you sample: queue depth, temperature.              |
+| `histogram(name, options?)`                 | `record(value, attributes?)` | Distributions: durations, sizes. Gives counts per bucket, a sum and a count.   |
+| `observableGauge(name, callback, options?)` | (none)                       | A value read at collection time, such as a cache size. Returns nothing.        |
+
+Options are `description` and `unit`. Histograms also take `boundaries`. Without them a histogram uses OpenTelemetry's default buckets (`DEFAULT_BOUNDARIES`, 0 to 10 000), or its seconds buckets (`SECONDS_BOUNDARIES`, 5 ms to 10 s) when the unit is `s`.
+
+```ts
+const lookup = inject(Metrics).histogram('cats.lookup.duration', { unit: 's' });
+
+const started = performance.now();
+const cat = await this.repo.find(id);
+lookup.record((performance.now() - started) / 1000, { found: cat !== undefined });
+```
+
+An observable gauge's callback returns one number, or one value per attribute set:
+
+```ts
+inject(Metrics).observableGauge('cats.cache.size', () => [
+  { value: this.cache.size, attributes: { cache: 'cats' } },
+  { value: this.breeds.size, attributes: { cache: 'breeds' } },
+]);
+```
+
+All values are cumulative: a counter reports its total since the series began, and a histogram its counts since then.
+
+### Attributes and cardinality
+
+Attributes split an instrument into series, one per distinct set. Keep them to a few bounded values (a region, a status, a breed), never ids.
+
+Each instrument keeps at most `cardinalityLimit` (2000) attribute sets. Past that, new sets go to one series marked `otel.metric.overflow`, so a runaway attribute (a user id) can't grow memory without bound.
+
+A series is keyed by its attributes in sorted key order, so `{ a, b }` and `{ b, a }` are one series. An attribute value that isn't a string, number or boolean is left out.
+
+## Prometheus
+
+The Prometheus endpoint is off until you set `metrics.prometheus`, because it has no authentication. There are two ways to serve it.
+
+**On a port of its own** (recommended). `prometheus: { port, hostname }` starts a separate `Bun.serve` that answers only the metrics path, and stops it with the app. Bind it to a private interface that only your scraper reaches. `inject(Telemetry).metricsPort` holds the port, which helps when you pass `port: 0` in tests.
+
+```ts
+TelemetryModule.forRoot({ metrics: { prometheus: { port: 9464, hostname: '127.0.0.1' } } });
+```
+
+**On the app's server.** `prometheus: true` (or `{ path }`) serves it on the app's own server, at `/metrics` by default. A route already on that path fails the app's start with `Duplicate route GET /metrics`. The endpoint is a mount that isn't observed: a scrape writes no access log line and makes no span or request metric. It answers `GET` and `HEAD`, and 405 to anything else.
+
+The endpoint answers the text format 0.0.4:
+
+- Names have dots replaced by underscores, a unit suffix (`_seconds` for `s`, `_bytes` for `By`, `_milliseconds` for `ms`), and `_total` for counters.
+- Histograms are written as cumulative `_bucket{le="..."}` lines, plus `_sum` and `_count`.
+- Labels are written in sorted order. Label names that sanitize alike (`a.b`, `a_b`) are written once, the first in sorted order, and never contain `:`. Metric names that sanitize alike are written once, the first collected. A histogram attribute named `le` is left out of its lines, since `le` is the bucket label.
+- An observable gauge or package source whose reading isn't a finite number (`undefined`, `null`, a BigInt, NaN) is dropped, so one bad callback can't break the scrape.
+- A cumulative series' start time is taken once, when it begins, so it never moves between scrapes.
+
+## OTLP export
+
+To push metrics to a collector instead of (or as well as) being scraped, give an `exporter`. Metrics are then exported over OTLP/HTTP every `interval` ms (default 60 000), as JSON, or protobuf with `protocol: 'http/protobuf'`.
+
+```ts
+TelemetryModule.forRoot({
+  metrics: { exporter: { endpoint: 'http://collector:4318' }, interval: 15_000 },
+});
+```
+
+Setting `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`) turns export on without the option, and `OTEL_METRICS_EXPORTER=none` turns it off. Failed exports are retried with backoff, the export timer never keeps the process alive, and `app.close()` exports one last time within the export timeout (past it the export is aborted and counted as failed). Integer values past 2^53 are sent as doubles. `exporter` also takes your own `{ export() }` object, or `false`.
+
+The exporter takes the same `OtlpOptions` as tracing (`endpoint`, `url`, `headers`, `protocol`, `timeout`); see [Tracing](/docs/observability/tracing#otlpoptions). The resource (`service.name` and the rest) is the same too.
+
+## Options
+
+| Option             | Default                                    | Description                                                                                                                                                                            |
+| ------------------ | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`          | `true`                                     | Off by default with `OTEL_SDK_DISABLED=true`. `metrics: false` also turns metrics off.                                                                                                 |
+| `exporter`         | OTLP when an OTLP endpoint variable is set | `OtlpOptions`, your own `MetricExporter`, or `false`                                                                                                                                   |
+| `interval`         | `OTEL_METRIC_EXPORT_INTERVAL`, else 60 000 | Milliseconds between exports                                                                                                                                                           |
+| `prometheus`       | off                                        | `true`, `{ path }` on the app's server, or `{ port, hostname, path }` on a server of its own. `path` defaults to `/metrics` and must start with `/`; `hostname` defaults to `0.0.0.0`. |
+| `instrument`       | all on                                     | `http`, `rpc`, `jobs`, `handlers`, `fetch`, `runtime`, `health`: `false` turns one off                                                                                                 |
+| `cardinalityLimit` | 2000                                       | Series per instrument before new ones go to the overflow series                                                                                                                        |
+
+The export timeout is `OTEL_METRIC_EXPORT_TIMEOUT`, else 30 000 ms.
+
+## Overhead
+
+In the benchmark on the [overview](/docs/observability/overview#what-it-costs), metrics alone (Prometheus endpoint, every automatic metric on) served 95.4k req/s against 101.5k for the plain app, 6.1% less. A request's duration series is found by route, method and status in maps of bound series, without building an attribute key per request.

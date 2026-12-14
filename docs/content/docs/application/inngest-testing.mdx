@@ -1,0 +1,145 @@
+---
+title: Testing Inngest functions
+description: Run the Inngest functions your app serves in tests, without Inngest or a dev server, with steps mocked by id.
+---
+
+`bunavel/inngest/testing` runs a function the app serves to completion, in-process, on [`@inngest/test`](https://www.inngest.com/docs/reference/testing). It runs the real handler, bound to its provider instance, so a provider you replace in a testing module is what the handler calls. Steps run for real unless you mock them, and you get the result plus every step the function took.
+
+Install `@inngest/test` as a dev dependency:
+
+```sh
+bun add -d @inngest/test
+```
+
+Production code doesn't load this subpath or `@inngest/test`.
+
+## Running a function
+
+Take the `process-order` function from [Inngest](/docs/application/inngest). Build a testing module with a fake payments service, then run the function by id:
+
+```ts title="src/orders/orders.workflow.test.ts"
+import { expect, test } from 'bun:test';
+import { Test } from 'bunavel';
+import { testInngestFunction } from 'bunavel/inngest/testing';
+import { AppModule } from '../app.module';
+import { orderPlaced } from './orders.events';
+import { PaymentsService } from './payments.service';
+
+const fakePayments = {
+  charge: async () => ({ id: 'ch_1' }),
+  receipt: async (chargeId: string) => chargeId,
+};
+
+test('ships an approved order', async () => {
+  const app = await Test.createTestingModule(AppModule)
+    .overrideProvider(PaymentsService)
+    .useValue(fakePayments)
+    .compile();
+
+  const run = await testInngestFunction(app, 'process-order', {
+    events: [orderPlaced.create({ orderId: 'o_1' })],
+    steps: {
+      'wait-for-approval': () => ({
+        name: 'shop/order.approved',
+        data: { orderId: 'o_1', by: 'ada' },
+      }),
+    },
+  });
+
+  expect(run.result).toEqual({ status: 'shipped', by: 'ada' });
+  expect(run.calls.map((c) => [c.tool, c.id])).toEqual([
+    ['run', 'charge'],
+    ['sleep', 'wait-a-day'],
+    ['waitForEvent', 'wait-for-approval'],
+    ['run', 'follow-up'],
+  ]);
+  expect(await run.state.charge).toEqual({ id: 'ch_1' });
+});
+```
+
+The app doesn't need `init()`: nothing is mounted, synced or connected. `testInngestFunction()` takes anything with a `get(token)` method, so the app from `Bunavel.create()` works too. See [Testing](/docs/fundamentals/testing) for testing modules.
+
+`events` are `{ name, data }` objects or `eventType().create()` results; more than one is a batch. Without `events`, the function gets an `inngest/function.invoked` event with empty data.
+
+## The result
+
+`testInngestFunction()` resolves with:
+
+- `result`: what the handler returned, or `undefined` if it failed.
+- `error`: what the handler (or a step) threw, serialized as Inngest does (`{ name, message, stack }`), or `undefined`.
+- `calls`: every step tool call of the final execution, in order, as `{ tool, id, args }`.
+- `state`: each step's outcome as a promise, by id.
+- `ctx`: the handler's context. `ctx.step.*` are `@inngest/test` spies: read `ctx.step.run.mock.calls`, since bun's `toHaveBeenCalled` matchers accept only bun mocks.
+
+## Steps
+
+`step.run()` callbacks run for real, once each: the handler is re-run per step and earlier results are memoized, as Inngest does.
+
+`steps: { id: () => value }` mocks a step of any kind. A mocked step isn't run; the handler gets the mock's value as if Inngest had memoized it. Mocks can be async.
+
+| Step                                  | What a mock returns               |
+| ------------------------------------- | --------------------------------- |
+| `step.run()`                          | the step's result                 |
+| `step.sleep()`, `step.sleepUntil()`   | nothing                           |
+| `step.waitForEvent()`                 | an event, or `null` for a timeout |
+| `step.invoke()`                       | the invoked function's result     |
+| `step.fetch()`                        | a `Response`                      |
+| `step.sendEvent()`, `step.ai.infer()` | the step's result                 |
+
+A mock that throws fails the step as if it ran out of retries, so the handler gets a `StepError`. Mocks aren't JSON round-tripped, and a `waitForEvent` mock isn't checked against the event's schema.
+
+### Steps that wait
+
+An unmocked step that would wait on Inngest behaves like this:
+
+- `step.sleep()` and `step.sleepUntil()` return at once.
+- `step.sendEvent()` sends nothing and returns `{ ids }`; `step.sendSignal()` returns `{}`.
+- `step.waitForEvent()`, `step.waitForSignal()`, `step.invoke()`, `step.fetch()` and `step.ai.infer()` fail the run with an error that names the step to mock.
+- `step.ai.wrap()` runs its function.
+
+(A bare `@inngest/test` engine hangs on these instead.)
+
+`step.fetch()` has no id of its own: it is recorded and mocked as `step.fetch: <host>`:
+
+```ts
+steps: { 'step.fetch: api.example.com': () => new Response('{}') }
+```
+
+`step.ai.infer()` and `step.ai.wrap()` are recorded with the tools `ai.infer` and `ai.wrap`, and can be mocked by id.
+
+### Repeated ids
+
+A step id used more than once in a run (in a loop) is numbered by the SDK: `work`, then `work:1`, `work:2`... Mock, read `state` and match `calls` by those ids. A key mocks exactly one pass:
+
+```ts
+steps: {
+  'work:1': () => {
+    throw new Error('second pass fails');
+  },
+}
+```
+
+## Retries and failures
+
+Retries aren't run. A step or handler that throws ends the run with `error`, where Inngest would retry it. `NonRetriableError` comes back as `error` with its name.
+
+To test code that depends on the attempt number, pass `attempt` (0-based, default 0); the handler sees it as `ctx.attempt`.
+
+`onFailure` handlers aren't run by the engine. Test them through the served route, or call the method's logic directly.
+
+The SDK logs every failed step ("Inngest step error", with a stack). Most failures in tests are on purpose, so that line is dropped while the run executes, unless the app gave the client a `logger`.
+
+## The engine
+
+`createInngestTestEngine(app, id, options)` returns the `@inngest/test` engine, with the same behaviour and options, for `executeStep(id)` and `clone()`:
+
+```ts title="src/orders/orders.workflow.test.ts"
+import { createInngestTestEngine } from 'bunavel/inngest/testing';
+
+const engine = createInngestTestEngine(app, 'process-order', {
+  events: [orderPlaced.create({ orderId: 'o_1' })],
+});
+const { result } = await engine.executeStep('charge');
+```
+
+`executeStep()` only reaches steps that run: on a mocked step it rejects.

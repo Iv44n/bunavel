@@ -1,0 +1,404 @@
+---
+title: Drizzle
+description: Run Drizzle ORM on Bun's own drivers, with injected databases and transactions that follow the call.
+---
+
+`bunavel/drizzle` registers a typed [Drizzle ORM](https://orm.drizzle.team) database as a provider.
+It runs on Bun's own drivers: Drizzle's `bun-sql` driver for Postgres, and `bun-sqlite` for
+bun:sqlite. A `DrizzleTransactionHost` with `@Transactional()` carries a transaction through every
+service a call reaches, and the database can share `SqlModule`'s pool, so Drizzle queries, raw
+`Bun.sql` and outbox writes use one set of connections and one transaction.
+
+It works with drizzle-orm 0.45 (the `latest` tag) and 1.0 (the `rc` tag). Postgres and bun:sqlite
+work on both; MySQL, and SQLite through `Bun.sql`, need 1.0.
+
+## Installation
+
+```sh
+bun add drizzle-orm
+bun add -d drizzle-kit
+```
+
+drizzle-kit generates and runs migrations; this module doesn't run them.
+
+## Defining the schema
+
+Tables are plain Drizzle:
+
+```ts title="src/db/schema.ts"
+import { integer, pgTable, serial, text } from 'drizzle-orm/pg-core';
+
+export const cats = pgTable('cats', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  age: integer('age').notNull(),
+  ownerId: integer('owner_id'),
+});
+
+export const owners = pgTable('owners', {
+  id: serial('id').primaryKey(),
+  cats: integer('cats').notNull().default(0),
+});
+```
+
+Give the database a type once, and reuse it wherever you inject it:
+
+```ts title="src/db/db.ts"
+import type { BunSQLDatabase } from 'drizzle-orm/bun-sql';
+import * as schema from './schema';
+
+export const dbSchema = schema;
+export type Db = BunSQLDatabase<typeof schema>;
+```
+
+## Registering the database
+
+The simplest setup shares the pool of [`SqlModule`](/docs/data/sql):
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { DrizzleModule } from 'bunavel/drizzle';
+import { SqlModule } from 'bunavel/sql';
+import { dbSchema } from './db/db';
+
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!),
+    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
+  ],
+})
+export class AppModule {}
+```
+
+`sql: 'default'` (or `true`) points Drizzle at `SqlModule`'s connection. Every database is global,
+so it is injectable in any module.
+
+Each registration takes exactly one connection source:
+
+| Source       | What it is                                                                 | Closed on shutdown by |
+| ------------ | -------------------------------------------------------------------------- | --------------------- |
+| `sql`        | `true` or `'default'` for `SqlModule`'s connection, or the name of another | `SqlModule`           |
+| `connection` | A URL or `Bun.sql` options; the module opens a pool of its own             | this module           |
+| `client`     | A `Bun.SQL` or bun:sqlite `Database` you opened                            | you                   |
+| `db`         | A database you built with `drizzle()`                                      | you                   |
+
+```ts title="src/app.module.ts"
+import { Database } from 'bun:sqlite';
+
+DrizzleModule.forRoot({ connection: process.env.DATABASE_URL!, schema: dbSchema }); // its own pool
+DrizzleModule.forRoot({ name: 'cache', client: new Database('cache.db') }); // bun:sqlite
+```
+
+The module picks Drizzle's driver from the client: `bun-sqlite` for a bun:sqlite `Database`, and
+the `bun-sql` driver of the client's adapter for a `Bun.sql` client. Pass `drizzle` (the driver's
+`drizzle()` function) to choose one yourself.
+
+<Callout type="warn">
+  On drizzle-orm 0.45, open SQLite as a bun:sqlite `Database` and pass it as `client`. A
+  `connection` such as `':memory:'` opens a `Bun.sql` SQLite client, whose Drizzle driver only
+  exists in 1.0, and boot fails saying so.
+</Callout>
+
+## Injecting the database
+
+Put `@InjectDrizzle()` on a field. Its type annotation gives the database its type:
+
+```ts title="src/cats/cats.repository.ts"
+import { InjectDrizzle } from 'bunavel/drizzle';
+import { eq } from 'drizzle-orm';
+import type { Db } from '../db/db';
+import { cats } from '../db/schema';
+
+export class CatsRepository {
+  @InjectDrizzle() private readonly db!: Db;
+
+  findAll() {
+    return this.db.select().from(cats);
+  }
+
+  findOne(id: number) {
+    return this.db.query.cats.findFirst({ where: eq(cats.id, id) });
+  }
+}
+```
+
+Without the decorator, inject the token: `private readonly db = inject(getDrizzleToken<Db>())`.
+
+## Transactions
+
+Drizzle's own `db.transaction(async (tx) => ...)` works, but `tx` then has to be passed to every
+function that should join the transaction. The **transaction host** removes that.
+
+Inject the host with `@InjectTransactionHost()`, and use `host.tx` for queries. Inside a
+transaction it is the transaction; everywhere else it is the database:
+
+```ts title="src/owners/owners.repository.ts"
+import { DrizzleTransactionHost, InjectTransactionHost } from 'bunavel/drizzle';
+import { eq, sql } from 'drizzle-orm';
+import type { Db } from '../db/db';
+import { owners } from '../db/schema';
+
+export class OwnersRepository {
+  @InjectTransactionHost() private readonly host!: DrizzleTransactionHost<Db>;
+
+  async addCat(ownerId: number) {
+    await this.host.tx
+      .update(owners)
+      .set({ cats: sql`${owners.cats} + 1` })
+      .where(eq(owners.id, ownerId));
+  }
+}
+```
+
+Mark the method that owns the unit of work `@Transactional()`:
+
+```ts title="src/cats/cats.service.ts"
+import { inject } from 'bunavel';
+import { DrizzleTransactionHost, InjectTransactionHost, Transactional } from 'bunavel/drizzle';
+import { eq } from 'drizzle-orm';
+import type { Db } from '../db/db';
+import { cats } from '../db/schema';
+import { OwnersRepository } from '../owners/owners.repository';
+
+export class CatsService {
+  @InjectTransactionHost() private readonly host!: DrizzleTransactionHost<Db>;
+  private readonly owners = inject(OwnersRepository);
+
+  @Transactional()
+  async adopt(catId: number, ownerId: number) {
+    await this.host.tx.update(cats).set({ ownerId }).where(eq(cats.id, catId));
+    await this.owners.addCat(ownerId); // host.tx is the same transaction here
+  } // throws? both updates roll back
+}
+```
+
+`OwnersRepository.addCat()` works inside and outside a transaction without change. The method must
+return a promise, and its class must be built by the container.
+
+`host.withTransaction(fn)` does the same without a decorator, and returns what `fn` returns:
+
+```ts
+const ok = await this.host.withTransaction(async () => {
+  await this.owners.addCat(ownerId);
+  return true;
+});
+```
+
+### Propagation and transaction config
+
+A `@Transactional()` method called from inside another's transaction joins it
+(`propagation: 'required'`). Two other modes are available:
+
+```ts
+@Transactional({ propagation: 'nested' }) // a savepoint: rolls back alone
+async tag(catId: number) {}
+
+@Transactional({ propagation: 'requiresNew' }) // a separate transaction on another connection
+async audit() {}
+```
+
+`requiresNew` holds two pool connections per caller. With a pool of `max: N` and N callers at once,
+they all wait for each other, so size the pool with headroom.
+
+`config` goes to Drizzle's `transaction(fn, config)`. Give the database type to
+`@Transactional()` to type it:
+
+```ts
+@Transactional<Db>({ config: { isolationLevel: 'serializable' } })
+async transfer() {}
+```
+
+`config` only applies when a transaction starts, so it is refused on a call that joins or nests.
+
+### After commit
+
+Side effects that must only happen once the data is committed go in `host.afterCommit(fn)`. It
+runs when the outermost transaction commits; on rollback it is dropped, and so is one added in a
+savepoint that rolls back. Outside a transaction it runs at once.
+
+```ts
+await this.host.afterCommit(() => this.mailer.send(adoptionMail));
+```
+
+### Without a transaction
+
+`host.withoutTransaction(fn)` runs `fn` with no transaction: `host.tx` is the database inside it,
+and on Postgres and MySQL its queries go to the pool, so they survive a rollback.
+
+### Several databases
+
+`@Transactional('analytics')`, or `{ connection: 'analytics' }`, picks a named database, and
+`@InjectTransactionHost('analytics')` injects its host.
+
+## Outbox writes and raw Bun.sql
+
+On Postgres, a Drizzle transaction sits on a `Bun.sql` transaction, so anything that takes a
+`Bun.sql` handle can write in it.
+
+`outbox.add()` takes `host.tx` (or any Drizzle transaction or savepoint) directly. Your rows and
+the outbox message then commit or roll back together:
+
+```ts title="src/cats/cats.service.ts"
+private readonly outbox = inject(Outbox);
+
+@Transactional()
+async adopt(catId: number, ownerId: number) {
+  await this.host.tx.update(cats).set({ ownerId }).where(eq(cats.id, catId));
+  await this.outbox.add(this.host.tx, {
+    topic: 'cat.adopted',
+    key: String(catId),
+    payload: { catId, ownerId },
+  });
+}
+```
+
+Point Drizzle and the outbox at the same connection, ideally `sql: 'default'` and the outbox's
+default. See the [transactional outbox](/docs/reliability/transactional-outbox).
+
+For any other `Bun.sql` API, `host.sql` is the handle of the transaction in progress (it throws
+`NoTransactionError` outside one), and `bunSqlOf(tx)` finds it under any Drizzle transaction:
+
+```ts
+await db.transaction(async (tx) => {
+  await tx.insert(cats).values({ name: 'Tom', age: 3 });
+  await bunSqlOf(tx)`select pg_notify('audit', 'Tom')`; // same transaction
+});
+```
+
+bun:sqlite has no `Bun.sql` handle, so `bunSqlOf()` and `outbox.add()` refuse its transactions.
+
+## SQLite
+
+On bun:sqlite the host doesn't use Drizzle's synchronous `db.transaction()`. It sends `BEGIN`,
+awaits your callback, then `COMMIT` or `ROLLBACK`, with savepoints for `'nested'`.
+
+<Callout type="warn">
+  Don't pass an async callback to `db.transaction()` on bun:sqlite. Drizzle runs it in bun:sqlite's
+  synchronous transaction, which commits at the callback's first `await`. On databases this module
+  builds, `db.transaction(async ...)` throws before anything runs. Use `host.withTransaction()` or
+  `@Transactional()`, or a synchronous callback that runs its queries (`.run()`, `.all()`) before
+  returning.
+</Callout>
+
+SQLite has one connection, so transactions take turns on it:
+
+- The turns belong to the bun:sqlite `Database`, so two names or two apps on one client share them.
+- `acquireTimeout` (ms) fails a transaction that waits longer for its turn, naming the database,
+  instead of hanging behind one that never settles.
+- `'requiresNew'` inside a transaction is refused: it would wait for the open one forever.
+- A query from outside the transaction that runs while it is open runs inside it. That includes
+  `withoutTransaction()`: on SQLite it only makes `host.tx` the database, and starting a
+  transaction in it throws.
+
+## Async configuration
+
+`forRootAsync()` reads the options from other providers:
+
+```ts title="src/app.module.ts"
+DrizzleModule.forRootAsync({
+  imports: [ConfigModule],
+  inject: [DatabaseConfig],
+  useFactory: (config: DatabaseConfig) => ({ connection: config.url, schema: dbSchema }),
+});
+```
+
+It also takes `useClass` or `useExisting`: a `DrizzleOptionsFactory` whose
+`createDrizzleOptions(name)` receives the database's name. The factory returns
+`DrizzleModuleFactoryOptions`, everything but `name`. `name` and `sql` go to `forRootAsync()`
+itself, because the shared connection is injected before the factory runs:
+
+```ts
+DrizzleModule.forRootAsync({ sql: 'default', useFactory: () => ({ schema: dbSchema }) });
+```
+
+## Testing
+
+`drizzleInMemory()` builds a fresh in-memory bun:sqlite database that closes with the app. Swap it
+in for the real one:
+
+```ts title="test/cats.spec.ts"
+import { drizzleInMemory, getDrizzleToken } from 'bunavel/drizzle';
+import { Test } from 'bunavel/testing';
+
+const moduleRef = await Test.createTestingModule(AppModule)
+  .overrideProvider(getDrizzleToken())
+  .useFactory(() =>
+    drizzleInMemory({
+      schema,
+      setup: (db) => db.run('create table cats (id integer primary key, name text not null)'),
+    }),
+  )
+  .compile();
+```
+
+The host follows the override, and nothing connects to the real database. Drizzle tables are per
+dialect (`sqliteTable`, `pgTable`), so this suits SQLite schemas only; test Postgres code against
+Postgres. See [testing](/docs/fundamentals/testing).
+
+## Health checks
+
+`drizzleCheck({ connection? })` in `bunavel/health` runs `select 1` on the database's client,
+cancelled on timeout for `Bun.sql`. Its default name is `drizzle`, or `drizzle:<name>`. A database
+with `sql: 'default'` uses the pool `sqlCheck()` already pings, so either check is enough. See
+[health checks](/docs/reliability/health-checks).
+
+## Options
+
+| Option                | Default                               | Description                                                                                |
+| --------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `name`                | `'default'`                           | Names a second database; inject it with `getDrizzleToken(name)` or `@InjectDrizzle(name)`. |
+| `sql`                 |                                       | Share a `SqlModule` connection: `true`, `'default'`, or its name.                          |
+| `connection`          |                                       | A URL or `Bun.sql` options. The module opens and owns the client.                          |
+| `client`              |                                       | A `Bun.SQL` or bun:sqlite `Database` you opened. Borrowed.                                 |
+| `db`                  |                                       | A database built with `drizzle()`. Borrowed.                                               |
+| `drizzle`             | picked from the client                | The driver's `drizzle()` function.                                                         |
+| `schema`              |                                       | Your tables and relations (drizzle-orm 0.x); types `db.query`.                             |
+| `relations`           |                                       | A `defineRelations()` result (drizzle-orm 1.0).                                            |
+| `logger`              |                                       | `true` for Drizzle's logger, or your own `{ logQuery(query, params) }`.                    |
+| `casing`              |                                       | `'snake_case'` or `'camelCase'` key mapping.                                               |
+| `config`              |                                       | Any other `drizzle()` option, passed through.                                              |
+| `autoCloseConnection` | `true` for `connection`, else `false` | Close the client on shutdown. Refused with `sql`.                                          |
+| `closeTimeout`        | `5`                                   | Seconds to wait for queries in flight when closing a `Bun.sql` client.                     |
+| `verifyConnection`    | `true`                                | Run `select 1` at boot on a `connection` client, so a bad URL fails startup.               |
+| `acquireTimeout`      | no limit                              | bun:sqlite: ms a transaction may wait for its turn.                                        |
+
+Unknown keys are refused where `forRoot()` is called, so a typo doesn't pass silently. Two
+registrations with one name fail boot; importing the same `forRoot()` result twice is fine.
+
+### Transaction options
+
+| Option        | Default      | Description                                                                                  |
+| ------------- | ------------ | -------------------------------------------------------------------------------------------- |
+| `propagation` | `'required'` | `'required'`, `'nested'` or `'requiresNew'`.                                                 |
+| `config`      |              | Passed to Drizzle's `transaction(fn, config)` when a transaction starts.                     |
+| `cancellable` | `true`       | Roll back when the request was aborted; see [cancellation](/docs/fundamentals/cancellation). |
+| `connection`  | `'default'`  | `@Transactional()` only: which database.                                                     |
+
+### Details
+
+- **Borrowed clients stay open.** A `client` or `db` you hand over is not closed unless you set
+  `autoCloseConnection: true`. That matters for a `db` built with Drizzle's `withReplicas()` inside
+  a `forRootAsync()` factory: your factory opened those clients, so set `autoCloseConnection: true`
+  or they stay open after `app.close()`. A `withReplicas()` database counts as all its clients:
+  `drizzleCheck()` pings the primary and every replica, and all are closed when owned.
+- **SQLite integers.** A SQLite client the module opens from `connection` gets
+  `safeIntegers: true` unless you set it, because Drizzle's 1.0 `Bun.sql` SQLite driver requires
+  it. For a borrowed client, Drizzle's refusal is reported with the database's name and that hint.
+- **The `db.transaction()` guard** is an own `transaction` property on each database this module
+  builds (and on `drizzleInMemory()`); Drizzle's classes aren't patched, and a `db` you pass in is
+  left as it is. When a callback returning a promise is refused, whatever it left running
+  continues on autocommit and can't be undone.
+- **Work left running.** A timer or un-awaited call started in a transaction sees no transaction
+  once it has ended: `host.tx` is the database, `withTransaction()` starts a new transaction, and
+  `afterCommit()` throws `TransactionFinishedError`.
+- **Where the transaction lives.** Each database's host keeps one `AsyncLocalStorage`, used only
+  inside its transactions; outside them, `host.tx` costs one empty lookup.
+- **MySQL** needs drizzle-orm 1.0, which adds `drizzle-orm/bun-sql/mysql`. Its MySQL driver runs
+  transactions on a reserved connection with a hand-written `START TRANSACTION`, so the handle
+  isn't a `Bun.sql` transaction and `outbox.add()` refuses it. Injection, the host,
+  `@Transactional()` and savepoints all work. On 0.45, use MySQL through `bunavel/sql` directly.
+- **Outbox on MySQL and SQLite.** Postgres sends the outbox's `NOTIFY` in the transaction. On MySQL
+  and SQLite, call `outbox.notify()` from `host.afterCommit()` to wake the local relay early.
+- **What `outbox.add()` refuses.** A database, a transaction without a `Bun.sql` handle (bun:sqlite)
+  or a reserved connection is refused with `OutboxTransactionRequiredError`, naming what was
+  passed. `inbox.processInTransaction(tx, ...)` takes a Drizzle transaction the same way.

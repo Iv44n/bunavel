@@ -1,0 +1,253 @@
+---
+title: Redis
+description: Inject Bun's native Redis client, run several connections, check their health, and publish and subscribe to channels.
+---
+
+`bunavel/redis` connects your app to Redis or Valkey through Bun's native `RedisClient`, with no client
+library to install. `RedisModule` makes the client injectable, checks the connection at boot, closes it
+on shutdown, and adds publish/subscribe with decorated listeners. The same connection backs the
+[cache](/docs/application/caching), and [queues](/docs/application/queues),
+[microservices](/docs/microservices/redis) and [WebSockets](/docs/websockets/gateways) can use Redis too.
+
+## Getting started
+
+Import `RedisModule.forRoot()` in the root module. Without a URL, Bun's defaults apply: `REDIS_URL`, then
+`VALKEY_URL`, then `redis://localhost:6379`.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { RedisModule } from 'bunavel/redis';
+
+@Module({
+  imports: [RedisModule.forRoot()], // or forRoot('redis://localhost:6379'), forRoot({ url })
+})
+export class AppModule {}
+```
+
+The module is global. `Redis` is both the injection token and the type of Bun's client:
+
+```ts title="src/cats/cats-counter.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Redis } from 'bunavel/redis';
+
+@Injectable()
+export class CatsCounter {
+  private readonly redis = inject(Redis);
+
+  views(id: number) {
+    return this.redis.incr(`cats:${id}:views`);
+  }
+}
+```
+
+Every command Bun's client has is available: `get`, `set`, `incr`, `hset`, `expire`, `send()` for raw
+commands, and the rest.
+
+The options are Bun's Redis client options (`connectionTimeout`, `idleTimeout`, `autoReconnect`,
+`maxRetries`, `enableOfflineQueue`, `tls` and others) plus a few of bunavel's, listed under
+[Options](/docs/application/redis#options).
+
+## Connection check and shutdown
+
+At boot, `RedisModule` sends `PING` so a bad URL fails startup rather than the first request:
+
+```text
+RedisModule: could not connect: ...
+```
+
+The check waits at most `healthTimeout` milliseconds (5000 by default). Without a limit, Bun's reconnect
+backoff (20 retries) makes a dead server take about 30 seconds to fail, so `healthTimeout` also bounds
+how long boot waits for Redis to come up. `0` or `Infinity` removes the limit, and `verifyConnection: false` skips the check.
+
+Each connection is closed in `onApplicationShutdown`.
+
+### Health
+
+`RedisModule.manager(name?)` is a token for a connection's manager. Its `check()` sends `PING` (bounded by
+`healthTimeout`) and reports the result without throwing:
+
+```ts
+const manager = inject(RedisModule.manager());
+const health = await manager.check(); // { name: 'default', status: 'up', latencyMs: 0.41 }
+```
+
+A failed check returns `{ name, status: 'down', error }`. [Health checks](/docs/reliability/health-checks)
+build on it.
+
+## Several connections
+
+Give a connection a `name` to register more than one, and inject it with `RedisModule.token(name)`:
+
+```ts title="src/app.module.ts"
+@Module({
+  imports: [
+    RedisModule.forRoot({ url: process.env.REDIS_URL }),
+    RedisModule.forRoot({ name: 'sessions', url: process.env.SESSIONS_REDIS_URL }),
+  ],
+})
+export class AppModule {}
+```
+
+```ts
+private readonly sessions = inject(RedisModule.token('sessions'));
+```
+
+`RedisModule.manager('sessions')` and `RedisModule.pubsub('sessions')` give that connection's manager and
+pub/sub.
+
+## Async configuration
+
+`forRootAsync({ name, inject, useFactory })` builds the options from other providers:
+
+```ts title="src/app.module.ts"
+RedisModule.forRootAsync({
+  inject: [RedisConfig],
+  useFactory: (config: RedisConfig) => ({ url: config.REDIS_URL }),
+});
+```
+
+## Publish and subscribe
+
+`RedisModule.forRoot()` also provides `RedisPubSub`. A Bun `RedisClient` that has subscriptions can't
+run other commands, so subscriptions get their own connection, made with Bun's `duplicate()` on the first
+subscribe. The shared `Redis` client keeps working, and publishing goes through it.
+
+### Listening with a decorator
+
+`@OnRedisMessage(channel)` subscribes a provider or controller method to a channel. The method receives
+`(message, channel)`; with `{ json: true }`, the parsed value:
+
+```ts title="src/cats/cat-events.service.ts"
+import { Injectable } from 'bunavel';
+import { OnRedisMessage } from 'bunavel/redis';
+
+@Injectable()
+export class CatEvents {
+  @OnRedisMessage('cats:created', { json: true })
+  onCreated(cat: { id: number; name: string }) {}
+
+  @OnRedisMessage(['cats:deleted', 'cats:archived'])
+  onGone(message: string, channel: string) {}
+}
+```
+
+Listeners are subscribed when the app initializes (`app.listen()` or `app.init()`) and unsubscribed on
+shutdown. `connection: 'sessions'` subscribes on a named connection; a name with no connection fails boot.
+A listener must be on a singleton: one on a transient or request-scoped class fails boot.
+
+### Subscribing from code
+
+Inject `RedisPubSub` to publish and subscribe at runtime:
+
+```ts title="src/cats/cat-feed.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { RedisPubSub } from 'bunavel/redis';
+
+@Injectable()
+export class CatFeed {
+  private readonly pubsub = inject(RedisPubSub);
+
+  async watch() {
+    const off = await this.pubsub.subscribe('cats', (message, channel) => {});
+
+    await this.pubsub.publishJson('cats', { id: 1 }); // or publish(channel, string)
+    await off(); // UNSUBSCRIBEs once the channel's last handler is gone
+  }
+}
+```
+
+`subscribe(channel | channels, handler)` resolves once Redis confirms the subscription, to an idempotent
+unsubscribe function. Several handlers on one channel share one `SUBSCRIBE`. `subscribeJson()` parses
+each message, and logs and skips invalid JSON. `publish()` resolves to the number of subscribers that
+received the message.
+
+A handler that throws or rejects is logged and doesn't affect the other handlers or the connection
+(without this, Bun would report it as an uncaught error). Logs go to `pubsub.logger`, which defaults to
+[`LoggerModule`](/docs/application/logging), else the console.
+
+### Reconnects and delivery
+
+Bun reconnects a dropped connection but doesn't restore its subscriptions, so `RedisPubSub` re-sends
+them on every reconnect. If Bun gives up (`maxRetries`), it retries at once, then backs off from
+`pubsub.reconnectDelay` (1000 ms, doubling to 30 seconds), warning at most every 30 seconds.
+
+`duplicate()` would copy the base connection's `idleTimeout`, after which Bun never reconnects, so when
+it is set the subscriber is built without it.
+
+<Callout type="warn">
+  Redis pub/sub delivers at most once: messages published while the subscriber is disconnected are
+  lost. Use a stream or a [queue](/docs/application/queues) when every message matters.
+</Callout>
+
+Two tools help around reconnects. `pubsub.ready()` resolves once the subscriber is connected and its
+subscriptions are in place; await it before publishing something whose answer arrives on a subscribed
+channel. `pubsub.onReconnect(listener)` calls `listener` whenever the subscriber is back after a drop,
+and returns a function that removes it.
+
+A channel the Redis user may not read (ACL `NOPERM`) makes Bun close the subscriber connection, so that
+`subscribe()` rejects with `Connection closed` rather than the server's message; the other channels are
+restored on the reconnect.
+
+On shutdown, the subscriber connection is closed in `onApplicationShutdown`, and later `subscribe()` calls
+reject.
+
+### Pattern subscriptions
+
+There is no `psubscribe()`. Bun 1.4.5 sends `PSUBSCRIBE` but never passes the matching messages to a
+listener, so pattern subscriptions can't be offered on Bun's client yet.
+
+## WebSockets across instances
+
+With more than one instance of the app, `RedisWsAdapter` carries WebSocket room and namespace broadcasts
+to clients connected to the other instances, over Redis pub/sub:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { Redis, RedisWsAdapter } from 'bunavel/redis';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+
+app.useWebSocketAdapter(new RedisWsAdapter(app.get(Redis), { channel: 'cats:ws' }));
+```
+
+The default channel is `bunavel:ws`; apps sharing a Redis need their own. See
+[Gateways](/docs/websockets/gateways) for broadcasting.
+
+## Options
+
+`RedisModule.forRoot(options?)` takes a URL string or Bun's Redis options plus:
+
+| Option             | Default                                             | Description                                                                |
+| ------------------ | --------------------------------------------------- | -------------------------------------------------------------------------- |
+| `url`              | `REDIS_URL`, `VALKEY_URL`, `redis://localhost:6379` | The server.                                                                |
+| `name`             | the default connection                              | Registers a named connection.                                              |
+| `verifyConnection` | `true`                                              | Send `PING` at boot.                                                       |
+| `healthTimeout`    | `5000`                                              | Milliseconds for the boot check and `check()`; `0` or `Infinity` for none. |
+
+`RedisModule` tokens:
+
+| Token                        | Gives                                    |
+| ---------------------------- | ---------------------------------------- |
+| `Redis`                      | The default connection's client.         |
+| `RedisModule.token(name?)`   | A connection's client.                   |
+| `RedisModule.manager(name?)` | A connection's `RedisConnectionManager`. |
+| `RedisPubSub`                | The default connection's pub/sub.        |
+| `RedisModule.pubsub(name?)`  | A connection's pub/sub.                  |
+
+`RedisPubSub`:
+
+| Member                             | Description                                                       |
+| ---------------------------------- | ----------------------------------------------------------------- |
+| `publish(channel, message)`        | Publishes a string; resolves to the number of receivers.          |
+| `publishJson(channel, value)`      | Publishes `JSON.stringify(value)`.                                |
+| `subscribe(channels, handler)`     | Subscribes; resolves to an unsubscribe function.                  |
+| `subscribeJson(channels, handler)` | The same, with parsed messages.                                   |
+| `ready()`                          | Resolves when the subscriber and its subscriptions are up.        |
+| `onReconnect(listener)`            | Calls `listener` after each reconnect.                            |
+| `connected`, `channels`            | Whether the subscriber is connected, and the subscribed channels. |
+| `logger`, `reconnectDelay`         | Where errors go, and the first backoff delay.                     |
+| `close()`                          | Closes the subscriber and drops every handler.                    |
+
+`@OnRedisMessage(channels, options?)` takes `json` (parse messages) and `connection` (a named
+connection).

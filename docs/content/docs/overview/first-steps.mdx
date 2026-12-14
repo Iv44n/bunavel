@@ -1,0 +1,196 @@
+---
+title: First steps
+description: Scaffold a bunavel project, look at the files it generates, and run it.
+---
+
+In this set of pages you build a small application, a service that manages cats, and meet bunavel's
+core concepts along the way: controllers, providers, modules, middleware, exception filters,
+validation, guards, interceptors and custom decorators. Each page picks up where the previous one left
+off.
+
+## Language
+
+bunavel is written in TypeScript and uses TC39 standard decorators, the ones TypeScript supports
+without any flag. There is no `experimentalDecorators` and no `reflect-metadata`: dependencies are
+requested with an `inject()` function instead of being read from constructor parameter types.
+
+## Prerequisites
+
+You need [Bun](https://bun.com) installed. Bun runs your TypeScript directly, installs your packages,
+runs your tests and bundles your app, so there is nothing else to set up.
+
+## Setup
+
+Create a project with the CLI:
+
+```sh
+bunx bunavel new project-name
+```
+
+This creates a `project-name` folder, writes the starter files into it, runs `git init` (skipped inside
+an existing git repository) and installs the dependencies with Bun. A few options change that:
+`--skip-install` (`-s`), `--skip-git` (`-g`), `--skip-tests` (`-t`), `--package-manager` (`-p`, default
+`bun`), `--directory` and `--dry-run` (`-d`). `bunavel new @acme/shop` names the package `@acme/shop` and
+writes it to `./shop`. The [CLI overview](/docs/cli/overview) covers every command.
+
+The generated project looks like this:
+
+```text title="project-name/"
+project-name/
+├── bunavel.config.ts
+├── package.json
+├── tsconfig.json
+├── .gitignore
+├── README.md
+├── src/
+│   ├── main.ts
+│   ├── app.module.ts
+│   ├── app.controller.ts
+│   ├── app.controller.spec.ts
+│   └── app.service.ts
+└── test/
+    └── app.e2e.spec.ts
+```
+
+| File                     | What it is                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| `app.controller.ts`      | A controller with a single route.                                              |
+| `app.controller.spec.ts` | A unit test for the controller.                                                |
+| `app.module.ts`          | The root module of the application.                                            |
+| `app.service.ts`         | A service (a provider) the controller uses.                                    |
+| `main.ts`                | The entry file. It creates the application from the root module and starts it. |
+
+The dependencies are `bunavel`, `zod` and `@types/bun`. There is no `typescript` dependency: Bun runs
+TypeScript as is, and `bun check` type-checks without it.
+
+## The entry file
+
+`main.ts` boots the application:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+app.enableShutdownHooks();
+// Port: $BUN_PORT, $PORT or $NODE_PORT, else 3000.
+const server = await app.listen();
+console.log(`Application is running on ${server.url}`);
+```
+
+`Bunavel.create()` takes the root module, builds every module and provider it reaches and returns an
+`Application`. Nothing is compiled yet at that point, so this is where you configure the app: global
+guards, middleware, a global prefix and so on, each covered on its own page.
+
+`app.listen()` compiles every route, runs the `onApplicationBootstrap` hooks (`onModuleInit` already
+ran in `Bunavel.create()`, and runs here for the guards, interceptors and filters the routes brought in) and
+then starts `Bun.serve()`, so the server accepts no request before the app is fully ready. It resolves
+to Bun's `Server`. Pass a port (`app.listen(8080)`) or an options object (`port`, `hostname`, `tls`,
+`idleTimeout`, `maxRequestBodySize` and more; see [HTTP server](/docs/http/http-server)).
+
+`enableShutdownHooks()` closes the app cleanly on `SIGTERM` and `SIGINT`: the server stops taking
+requests, in-flight ones finish, and the shutdown hooks run. See
+[Lifecycle events](/docs/fundamentals/lifecycle-events).
+
+## The root module
+
+Every application has one root module, the starting point bunavel uses to build the application graph:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AppController } from './app.controller';
+import { AppService } from './app.service';
+
+@Module({
+  controllers: [AppController],
+  providers: [AppService],
+})
+export class AppModule {}
+```
+
+## A controller and a service
+
+The controller answers `GET /` with whatever `AppService` returns:
+
+```ts title="src/app.controller.ts"
+import { Controller, Get, inject } from 'bunavel';
+import { AppService } from './app.service';
+
+@Controller()
+export class AppController {
+  private readonly appService = inject(AppService);
+
+  @Get('/')
+  getHello() {
+    return this.appService.getHello();
+  }
+}
+```
+
+```ts title="src/app.service.ts"
+import { Injectable } from 'bunavel';
+
+@Injectable()
+export class AppService {
+  getHello(): string {
+    return 'Hello World!';
+  }
+}
+```
+
+`inject(AppService)` asks the module for its `AppService` instance while the controller is being
+built. Controllers and providers are covered in detail on the next pages.
+
+## Running the application
+
+```sh
+bun run start:dev
+```
+
+`start:dev` runs `bunavel start --watch`, which starts `src/main.ts` with `bun --watch` and restarts it
+when a file changes. Open `http://localhost:3000/` and you see `Hello World!`.
+
+The generated `package.json` has these scripts:
+
+| Script          | Runs                                                                |
+| --------------- | ------------------------------------------------------------------- |
+| `start`         | `bunavel start`                                                     |
+| `start:dev`     | `bunavel start --watch`                                             |
+| `start:debug`   | `bunavel start --watch --debug`                                     |
+| `build`         | `bunavel build` (a `Bun.build` bundle in `dist/`)                   |
+| `build:compile` | `bunavel build --compile --minify --bytecode` (a single executable) |
+| `start:prod`    | `bun dist/main.js`                                                  |
+| `test`          | `bun test`                                                          |
+| `typecheck`     | `bun check`                                                         |
+
+To see what the app serves, print its route table after `listen()`:
+
+```ts title="src/main.ts"
+console.table(app.routeList());
+```
+
+## Testing
+
+The generated specs use `bunavel/testing`. `Test.createTestingModule()` builds a module for the test,
+and `request(app)` sends requests to it in-process, without opening a port:
+
+```ts title="test/app.e2e.spec.ts"
+import { describe, test } from 'bun:test';
+import { Test, request } from 'bunavel/testing';
+import { AppModule } from '../src/app.module';
+
+describe('AppController (e2e)', () => {
+  test('GET /', async () => {
+    await using app = await Test.createTestingModule(AppModule).compile();
+    await request(app).get('/').expect(200, 'Hello World!');
+  });
+});
+```
+
+Run them with `bun test`. [Testing](/docs/fundamentals/testing) covers overrides, mocks and the request
+helper.
+
+## Next
+
+With the project running, the next page adds the first piece of the cats application: a
+[controller](/docs/overview/controllers).

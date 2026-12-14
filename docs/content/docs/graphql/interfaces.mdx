@@ -1,0 +1,147 @@
+---
+title: Interfaces
+description: Declare GraphQL interfaces with abstract classes and resolve each value to its object type.
+---
+
+An interface is an abstract type that lists fields several object types share. A field typed with an
+interface can return any object type that implements it, and the client picks fields per type with
+fragments.
+
+## Declaring an interface
+
+Decorate a class with `@InterfaceType()`. An abstract class fits, since nothing creates it directly:
+
+```ts title="src/common/models/node.model.ts"
+import { Field, ID, InterfaceType } from 'bunavel/graphql';
+
+@InterfaceType({ description: 'Something with an id' })
+export abstract class Node {
+  @Field(() => ID) id!: string;
+}
+```
+
+## Implementing it
+
+An object type that extends the class implements the interface and inherits its fields:
+
+```ts title="src/cats/models/cat.model.ts"
+@ObjectType()
+export class Cat extends Node {
+  @Field(String) name!: string;
+}
+```
+
+```ts title="src/owners/models/owner.model.ts"
+@ObjectType()
+export class Owner extends Node {
+  @Field(String) name!: string;
+}
+```
+
+```graphql title="schema.gql"
+"""
+Something with an id
+"""
+interface Node {
+  id: ID!
+}
+
+type Cat implements Node {
+  id: ID!
+  name: String!
+}
+
+type Owner implements Node {
+  id: ID!
+  name: String!
+}
+```
+
+A class that can't extend the interface (it already extends something else, or implements several) lists
+it in `implements` and declares the fields itself:
+
+```ts title="src/cats/models/cat.model.ts"
+@ObjectType({ implements: () => [Node, Named] })
+export class Cat {
+  @Field(() => ID) id!: string;
+  @Field(String) name!: string;
+}
+```
+
+Interfaces can implement other interfaces the same way. Naming a class that isn't an `@InterfaceType()` in
+`implements` fails boot.
+
+## Returning an interface
+
+Use the interface as a field's type:
+
+```ts title="src/nodes/nodes.resolver.ts"
+@Resolver()
+export class NodesResolver {
+  private readonly cats = inject(CatsService);
+  private readonly owners = inject(OwnersService);
+
+  @Query(() => Node, { nullable: true })
+  @Args('id', () => ID)
+  node(id: string): Node | undefined {
+    return this.cats.findOne(id) ?? this.owners.findOne(id);
+  }
+}
+```
+
+```graphql
+{
+  node(id: "1") {
+    __typename
+    id
+    ... on Cat {
+      name
+    }
+  }
+}
+```
+
+Object types that the schema reaches only through an interface are added to the schema automatically, so
+`Cat` and `Owner` are in it even though no field returns them by name. Types reachable neither way can be
+listed in the module's `orphanedTypes` option.
+
+## Resolving the object type
+
+For each value, GraphQL needs to know which object type it is. By default bunavel reads:
+
+1. the value's `__typename` property, if it has one;
+2. otherwise its class: the nearest `@ObjectType()` class the value is an instance of.
+
+So return instances (`Object.assign(new Cat(), row)`), or plain objects with a `__typename`. A plain object
+with neither can't be resolved, and the field answers with an error.
+
+To decide yourself, pass `resolveType`. It receives the value, the context and the `GraphQLResolveInfo`, and
+returns a class or a type name (or a promise of one):
+
+```ts title="src/common/models/node.model.ts"
+@InterfaceType({
+  resolveType: (value) => ('ownerId' in (value as object) ? Cat : 'Owner'),
+})
+export abstract class Node {
+  @Field(() => ID) id!: string;
+}
+```
+
+## Field resolvers on an interface
+
+A `@ResolveField()` method on a resolver of the interface (`@Resolver(() => Node)`) adds its field to the
+interface's class and to every class that extends it. A resolver of an implementing class can add its own,
+and one with the same name takes precedence for that class.
+
+## Options
+
+| Option        | Description                                                                   |
+| ------------- | ----------------------------------------------------------------------------- |
+| name          | `@InterfaceType('Name')`: the type's name (default: the class name).          |
+| `description` | Shown in the schema.                                                          |
+| `implements`  | `() => [OtherInterface]`: interfaces this one implements.                     |
+| `resolveType` | `(value, context, info) => Class \| 'TypeName'`: picks a value's object type. |
+| `isAbstract`  | Keep the class out of the schema (a base class that only shares fields).      |
+
+In [schema first](/docs/graphql/schema-first), interfaces are declared in the SDL and resolved with
+`__resolveType` in the `resolvers` option.

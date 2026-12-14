@@ -1,0 +1,78 @@
+---
+title: NestJS interop
+description: Call NestJS microservices from bunavel and be called by them, with the wire 'nest' option.
+---
+
+bunavel servers and clients speak bunavel's own wire format by default. With `wire: 'nest'` they speak
+the format of `@nestjs/microservices` instead: its packets, TCP framing, pattern strings, Kafka headers
+and error replies. Services built with it and bunavel services then call each other over TCP, Redis,
+NATS, RabbitMQ, Kafka and MQTT. gRPC interoperates without any option.
+
+## Adding wire: 'nest'
+
+Add `wire: 'nest'` to the bunavel clients that call NestJS services, and to the bunavel servers that
+NestJS clients call:
+
+```ts title="src/main.ts"
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.TCP,
+  wire: 'nest',
+  options: { port: 3001 },
+});
+```
+
+```ts title="src/gateway/gateway.module.ts"
+ClientsModule.register([
+  {
+    name: 'LEGACY',
+    transport: Transport.TCP,
+    wire: 'nest',
+    options: { host: 'legacy', port: 3001 },
+  },
+]);
+```
+
+That wire is byte for byte the one `@nestjs/microservices` speaks. Patterns match across the wire:
+an object pattern's route string is the one `@nestjs/microservices` builds, its keys sorted. Error
+replies have the same texts, such as "There is no matching message handler defined in the remote
+service." (exported as `NO_MESSAGE_HANDLER`).
+
+`test/microservices-interop.test.ts` and `test/microservices-interop-grpc.test.ts` check both directions
+against a reference implementation on every transport.
+
+## Which side needs it
+
+On TCP, NATS, RabbitMQ, Kafka and MQTT, a native bunavel server answers clients of both wires, each in
+its own format. So:
+
+- **NestJS clients calling a bunavel server** work against a native server on those transports, so
+  you can leave the server on the default. A server on `wire: 'nest'` speaks only that wire.
+- **bunavel clients calling a NestJS server** need `wire: 'nest'`. Without it, a native client gets an
+  error naming `wire: 'nest'` (TCP: no answer to its hello; MQTT: when no reply came) or, with JSON,
+  simply works (NATS, RabbitMQ).
+- **Redis** can't tell the wires apart on pub/sub: both sides must use the same wire.
+
+To move a mixed system onto the native wire, upgrade servers first, then clients.
+
+## What changes per transport
+
+| Transport | With `wire: 'nest'`                                                                                                                                                                                                                                       |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TCP       | No preamble or hello; frames are length-prefixed JSON whose lengths count UTF-16 code units, so multi-byte text interoperates. `maxBufferSize` counts characters.                                                                                         |
+| Redis     | The `@nestjs/microservices` packets on pub/sub. Redis Streams need the native wire: `streams` with `wire: 'nest'` is refused.                                                                                                                             |
+| NATS      | No `bv` marker in the envelope.                                                                                                                                                                                                                           |
+| RabbitMQ  | No `bv` marker in the envelope.                                                                                                                                                                                                                           |
+| Kafka     | Values are encoded as `@nestjs/microservices` encodes them: objects and arrays as JSON, strings as they are, other values as their text (a handler returning `42` replies `"42"`). Streamed replies aren't paced or cancelled: there is no control topic. |
+| MQTT      | Connects with MQTT 3.1.1 (`protocolVersion` 4) unless told. Each reply goes to `<topic>/reply` as `{ id, response }` or `{ id, err }`, with `isDisposed: true` on the last one. A message that isn't JSON reaches an event handler as its text.           |
+| gRPC      | No option: both sides are grpc-js, so services interoperate as they are.                                                                                                                                                                                  |
+
+See [Wire format](/docs/microservices/wire-format) for what the native wire adds on each transport.
+
+## Limits
+
+- A `codec` with `wire: 'nest'` is refused when the server or client is built (`WireOptionsError`): the
+  'nest' wire is JSON.
+- Streamed replies on the 'nest' wire are paced where the server is bunavel and the transport carries
+  control messages (TCP, NATS, RabbitMQ, Redis). A NestJS server doesn't pace, and a bunavel client
+  reads its stream as it comes.
+- In-process and custom transports have no wire to choose.

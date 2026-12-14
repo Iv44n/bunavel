@@ -1,0 +1,277 @@
+---
+title: Operations
+description: Document responses, tags, summaries and operation ids, and decide which routes appear in the document.
+---
+
+In OpenAPI, an operation is one HTTP method on one path. Every controller route becomes an
+operation. Routes and schemas supply its parameters and body; this page covers the rest: what it
+returns, how it is grouped and named, and how to leave routes out.
+
+## Responses
+
+A route's return type isn't visible at runtime, so declare responses with `@ApiResponse()` or one
+of its shorthands:
+
+```ts title="src/cats/cats.controller.ts"
+import { ApiNotFoundResponse, ApiOkResponse } from 'bunavel/openapi';
+
+@Get('/:id', { params: CatParams })
+@ApiOkResponse({ type: Cat })
+@ApiNotFoundResponse()
+find(ctx: Ctx<'/:id', { params: typeof CatParams }>) {
+  return { id: ctx.params.id };
+}
+```
+
+`type` is a Standard Schema, described by its output type. A response with a `type` or `schema` has
+an `application/json` body; one without (like the `404` above) has no body. The description
+defaults to the status text: `OK`, `Not Found`.
+
+For a list, set `isArray`:
+
+```ts
+@ApiOkResponse({ type: Cat, isArray: true, description: 'A page of cats' })
+```
+
+For anything other than JSON, set `contentType` and describe the body with raw JSON Schema:
+
+```ts
+@ApiOkResponse({ contentType: 'text/plain', schema: { type: 'string' }, example: 'meow' })
+```
+
+Response headers go in `headers`, as OpenAPI header objects:
+
+```ts
+@ApiResponse({
+  status: 201,
+  description: 'Stored',
+  headers: { location: { schema: { type: 'string' }, description: 'Where the photo lives' } },
+})
+```
+
+### Shorthand decorators
+
+Each shorthand is `@ApiResponse()` with its status filled in:
+
+| Decorator                           | Status    |
+| ----------------------------------- | --------- |
+| `@ApiOkResponse()`                  | `200`     |
+| `@ApiCreatedResponse()`             | `201`     |
+| `@ApiAcceptedResponse()`            | `202`     |
+| `@ApiNoContentResponse()`           | `204`     |
+| `@ApiBadRequestResponse()`          | `400`     |
+| `@ApiUnauthorizedResponse()`        | `401`     |
+| `@ApiForbiddenResponse()`           | `403`     |
+| `@ApiNotFoundResponse()`            | `404`     |
+| `@ApiConflictResponse()`            | `409`     |
+| `@ApiUnprocessableEntityResponse()` | `422`     |
+| `@ApiTooManyRequestsResponse()`     | `429`     |
+| `@ApiInternalServerErrorResponse()` | `500`     |
+| `@ApiDefaultResponse()`             | `default` |
+
+`@ApiResponse()` itself defaults to `200` and also accepts the ranges `'1XX'` to `'5XX'` and
+`'default'`.
+
+### Responses on a controller
+
+On a controller class, `@ApiResponse()` applies to every route in it. A route that declares the
+same status replaces the controller's:
+
+```ts title="src/cats/cats.controller.ts"
+@Controller('/cats')
+@ApiResponse({ status: 500, description: 'Something broke' })
+export class CatsController {
+  @Get('/')
+  list() {}
+
+  @Get('/:id')
+  @ApiResponse({ status: 500, description: 'The cat store is down' })
+  find() {}
+}
+```
+
+### When nothing is declared
+
+A route with no success response (`2XX`) declared gets a plain `200` with the description `OK`, so
+every operation has at least one response.
+
+## Error responses
+
+Some errors come from bunavel itself rather than from your handler, and the document lists them
+automatically:
+
+- Routes that validate (`body`, `query`, `params` or `headers`) get a `400`, with the validation
+  error shape: `statusCode`, `message` and an `issues` array of `{ in, path, message }`.
+- Routes behind a guard get a `403`, unless they are `@Public()`.
+- Routes with a security requirement get a `401` (see [Security](/docs/openapi/security)).
+
+Each points at a shared response under `components.responses` (`ValidationError`, `Forbidden`,
+`Unauthorized`), whose body is the `ValidationError` or `HttpError` schema. A status you declare
+yourself takes precedence. To leave all of them out, set `errorResponses: false`:
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, { info: { title: 'Cats', version: '1.0.0' }, errorResponses: false });
+```
+
+## Summary, description and deprecation
+
+`@ApiOperation()` sets an operation's prose and flags:
+
+```ts title="src/cats/cats.controller.ts"
+import { ApiOperation } from 'bunavel/openapi';
+
+@Get('/:id', { params: CatParams })
+@ApiOperation({ summary: 'Find a cat', description: 'Looks a cat up by id.' })
+find(ctx: Ctx<'/:id', { params: typeof CatParams }>) {
+  return { id: ctx.params.id };
+}
+
+@Delete('/:id')
+@ApiOperation({ deprecated: true, operationId: 'removeCat' })
+remove() {}
+```
+
+| Option         | Description                                            |
+| -------------- | ------------------------------------------------------ |
+| `summary`      | A short summary.                                       |
+| `description`  | A longer description.                                  |
+| `operationId`  | Replaces the generated operation id.                   |
+| `deprecated`   | Marks the operation deprecated.                        |
+| `tags`         | Added to the controller's tags.                        |
+| `externalDocs` | `{ url, description? }`: a link to more documentation. |
+
+## Tags
+
+Tags group operations in the docs page. By default every operation of a controller is tagged with
+the controller's name minus `Controller`: `CatsController` gives `Cats`. Set your own with
+`@ApiTags()`:
+
+```ts title="src/cats/cats.controller.ts"
+import { ApiTags } from 'bunavel/openapi';
+
+@Controller('/cats')
+@ApiTags('Cats', 'Pets')
+export class CatsController {
+  @Get('/:id/photo')
+  @ApiTags('Media') // tagged Cats, Pets and Media
+  photo() {}
+}
+```
+
+On a method, `@ApiTags()` adds to the controller's tags rather than replacing them. To describe a
+tag, list it in the `tags` document option; tags used by routes but not listed there are appended
+to the document's `tags` in the order they first appear:
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+  tags: [{ name: 'Cats', description: 'Everything about cats' }],
+});
+```
+
+## Operation ids
+
+Client generators turn operation ids into method names, so every operation gets a unique one. The
+default is the controller's class name and the handler's name: `CatsController_find`. Versioned
+routes add the version, with every character other than letters, digits and `_` turned into `_`:
+`CatsController_find_v2`, `CatsController_find_v1_1`.
+
+Set one route's id with `@ApiOperation({ operationId })`, or change the scheme for all of them with
+`operationIdFactory`:
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+  operationIdFactory: (controller, handler, method, version) =>
+    `${controller.replace(/Controller$/, '')}_${handler}${version ? `_v${version}` : ''}`,
+});
+```
+
+The factory receives the controller name, the handler name, the HTTP method and the version
+(`undefined` for unversioned routes). If two operations end up with the same id, the later one gets
+a suffix (`_2`, `_3`); a duplicate you set explicitly with `@ApiOperation()` also logs a warning.
+
+## Hiding routes
+
+Leave one route out with `@ApiExcludeEndpoint()`, or every route of a controller with
+`@ApiExcludeController()`:
+
+```ts title="src/admin/admin.controller.ts"
+import { ApiExcludeController, ApiExcludeEndpoint } from 'bunavel/openapi';
+
+@Controller('/admin')
+@ApiExcludeController()
+export class AdminController {
+  @Get('/')
+  index() {}
+}
+
+@Controller('/cats')
+export class CatsController {
+  @Get('/internal/stats')
+  @ApiExcludeEndpoint()
+  stats() {}
+}
+```
+
+Only controller routes are documented. Mounts (`app.mount()`, `@Mount()`), static files and
+WebSocket gateways never appear, because bunavel doesn't see the shape of their requests. To document any of these, add them by hand
+(see [Adding paths](/docs/openapi/other-features#adding-paths-and-components)).
+
+## Global prefix and versioning
+
+Document paths are the paths the app actually serves. They carry the global prefix (see
+[Global prefix](/docs/faq/global-prefix)), and URI versions appear at their own paths:
+
+```ts title="src/main.ts"
+app.setGlobalPrefix('api');
+app.enableVersioning({ type: 'uri' });
+OpenApiModule.setup(app, { info: { title: 'Cats', version: '1.0.0' } });
+```
+
+A route with `@Version(['1', '2'])` on `/cats/:id` is documented twice, at `/api/v1/cats/{id}` and
+`/api/v2/cats/{id}`, as `CatsController_find_v1` and `CatsController_find_v2`.
+
+Header, media-type and custom versioning are different: every version shares one path, and a
+document can list a method on a path only once. Without further options the first route per method
+and path is kept, and the others are left out with a warning. Pass `version` to document one
+version instead:
+
+```ts title="scripts/openapi.ts"
+app.enableVersioning({ type: 'header', header: 'x-api-version' });
+
+const v2 = OpenApiModule.createDocument(app, {
+  info: { title: 'Cats', version: '2.0.0' },
+  version: '2',
+});
+```
+
+With `version`, routes of other versions are left out; unversioned and `VERSION_NEUTRAL` routes stay,
+and a route of the requested version wins over a neutral one on the same path. See
+[Versioning](/docs/http/versioning).
+
+## Equivalent paths
+
+OpenAPI treats `/cats/{id}` and `/cats/{catId}` as the same path, which may appear only once. When
+two routes differ only in parameter names (`GET /cats/:id` and `POST /cats/:catId`), the later one
+is listed under the first route's path and parameter names. When the method is already taken at
+that path, both are listed under their own paths with a warning, since some OpenAPI tools reject
+that.
+
+A `:param` route and a wildcard route are different routes and never merge. If both would produce
+the same template (`/f/:name` and `/f/*name` both give `/f/{name}`), the second one's last
+parameter is renamed with a trailing `_` (`/f/{name_}`).
+
+## Response options
+
+| Option        | Default                                            | Description                                        |
+| ------------- | -------------------------------------------------- | -------------------------------------------------- |
+| `status`      | `200`                                              | A status code, `'1XX'` to `'5XX'`, or `'default'`. |
+| `description` | the status text                                    | The response's description.                        |
+| `type`        | none                                               | A Standard Schema, described by its output.        |
+| `schema`      | none                                               | Raw JSON Schema for the body.                      |
+| `isArray`     | `false`                                            | The body is an array of `type`.                    |
+| `contentType` | `'application/json'` when there's a type or schema | One content type or several.                       |
+| `headers`     | none                                               | Response headers, as OpenAPI header objects.       |
+| `example`     | none                                               | One example value.                                 |
+| `examples`    | none                                               | Named OpenAPI example objects.                     |

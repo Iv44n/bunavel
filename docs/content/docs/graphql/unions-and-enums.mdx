@@ -1,0 +1,128 @@
+---
+title: Unions and enums
+description: Turn TypeScript enums into GraphQL enums and combine object types into unions.
+---
+
+## Enums
+
+An enum restricts a field or argument to a fixed set of values. `registerEnumType()` turns a TypeScript
+enum, or a plain `as const` object, into a GraphQL enum:
+
+```ts title="src/cats/models/breed.enum.ts"
+import { registerEnumType } from 'bunavel/graphql';
+
+export enum Breed {
+  Persian = 'persian',
+  Siamese = 'siamese',
+  Tabby = 'tabby',
+}
+
+registerEnumType(Breed, {
+  name: 'Breed',
+  description: 'A cat breed',
+  valuesMap: {
+    Tabby: { description: 'A coat pattern', deprecationReason: 'Not a breed' },
+  },
+});
+```
+
+Call it once, at module level, before the schema is built (importing the file is enough). Then use the enum
+as a type:
+
+```ts title="src/cats/models/cat.model.ts"
+@ObjectType()
+export class Cat {
+  @Field(() => Breed) breed!: Breed;
+}
+```
+
+```graphql title="schema.gql"
+"""
+A cat breed
+"""
+enum Breed {
+  Persian
+  Siamese
+  """
+  A coat pattern
+  """
+  Tabby @deprecated(reason: "Not a breed")
+}
+```
+
+The schema shows the enum's **keys**; resolvers see its **values**. A client sends `breed: Siamese`, and the
+resolver receives `'siamese'`; a resolver returns `Breed.Persian` (`'persian'`), and the client receives
+`Persian`. Numeric enums work the same way, without their reverse mappings: `enum Level { Low, High }` is
+`Low` and `High` in the schema and `0` and `1` in resolvers.
+
+| Option        | Description                                      |
+| ------------- | ------------------------------------------------ |
+| `name`        | Required: the enum's name in the schema.         |
+| `description` | Shown in the schema.                             |
+| `valuesMap`   | Per key: `{ description?, deprecationReason? }`. |
+
+## Unions
+
+A union's values are one of several object types, which need not share any fields. `createUnionType()`
+creates one; its `types` is a function, so the members may be declared later:
+
+```ts title="src/search/search-result.union.ts"
+import { createUnionType } from 'bunavel/graphql';
+import { Cat } from '../cats/models/cat.model';
+import { Owner } from '../owners/models/owner.model';
+
+export const SearchResult = createUnionType({
+  name: 'SearchResult',
+  types: () => [Cat, Owner] as const,
+});
+```
+
+Use the result as a type:
+
+```ts title="src/search/search.resolver.ts"
+@Resolver()
+export class SearchResolver {
+  private readonly cats = inject(CatsService);
+  private readonly owners = inject(OwnersService);
+
+  @Query(() => [SearchResult])
+  @Args('term', () => String)
+  search(term: string): Array<Cat | Owner> {
+    return [...this.cats.search(term), ...this.owners.search(term)];
+  }
+}
+```
+
+```graphql
+{
+  search(term: "to") {
+    __typename
+    ... on Cat {
+      name
+      breed
+    }
+    ... on Owner {
+      name
+    }
+  }
+}
+```
+
+A union resolves each value's member the way an interface does: from its `__typename`, then from its class
+(the nearest `@ObjectType()` class it is an instance of). Return instances, or objects with a `__typename`.
+Pass `resolveType` to decide yourself; it returns a class or a type name:
+
+```ts title="src/search/search-result.union.ts"
+export const SearchResult = createUnionType({
+  name: 'SearchResult',
+  types: () => [Cat, Owner] as const,
+  resolveType: (value) => ('breed' in (value as object) ? Cat : 'Owner'),
+});
+```
+
+| Option        | Description                                                              |
+| ------------- | ------------------------------------------------------------------------ |
+| `name`        | Required: the union's name in the schema.                                |
+| `types`       | Required: `() => [A, B] as const`, the member object types.              |
+| `description` | Shown in the schema.                                                     |
+| `resolveType` | `(value, context, info) => Class \| 'TypeName'`: picks a value's member. |

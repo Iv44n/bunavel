@@ -1,0 +1,265 @@
+---
+title: Rate limiting
+description: Cap how often each client may call your routes with named limits, a guard, per-route overrides and a Redis store for several instances.
+---
+
+Rate limiting protects your app from brute-force logins, scrapers and runaway clients by capping how
+many requests each client may make in a window of time. `bunavel/throttler` does it with named
+limits, a guard, and two decorators: `@Throttle()` and `@SkipThrottle()`.
+
+## Getting started
+
+Import `ThrottlerModule` with one or more limits. Each limit allows `limit` requests per `ttl`
+milliseconds, per client and route:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { ThrottlerModule, minutes } from 'bunavel/throttler';
+
+@Module({
+  imports: [ThrottlerModule.forRoot([{ ttl: minutes(1), limit: 100 }])],
+})
+export class AppModule {}
+```
+
+`seconds()`, `minutes()`, `hours()` and `days()` turn units into milliseconds. The module is global.
+
+Then turn on `ThrottlerGuard`, for the whole app or per controller with
+`@UseGuards(ThrottlerGuard)`:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { ThrottlerGuard } from 'bunavel/throttler';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+
+app.useGlobalGuards(ThrottlerGuard);
+await app.listen(3000);
+```
+
+A client that goes over the limit gets a `429 Too Many Requests` with a `Retry-After` header, until
+its window ends.
+
+## Several limits
+
+Give limits names to combine them, such as a burst limit and a sustained one. Every limit applies,
+so the strictest one decides:
+
+```ts title="src/app.module.ts"
+ThrottlerModule.forRoot([
+  { name: 'short', ttl: seconds(1), limit: 3 },
+  { name: 'long', ttl: minutes(1), limit: 100 },
+]);
+```
+
+A limit without a name is called `'default'`. Names must be unique.
+
+## Per-route limits
+
+`@Throttle()` overrides named limits on a controller or route. Other names keep their configured
+values, and a method's override replaces its controller's for the same name:
+
+```ts title="src/auth/auth.controller.ts"
+import { Controller, Get, Post } from 'bunavel';
+import { SkipThrottle, Throttle } from 'bunavel/throttler';
+
+@Controller('/auth')
+export class AuthController {
+  @Post('/login')
+  @Throttle({ short: { limit: 1 }, long: { limit: (ctx) => (ctx.user ? 50 : 10) } })
+  login() {}
+
+  @Get('/health')
+  @SkipThrottle()
+  health() {}
+}
+```
+
+A `limit` can be a function of the request, as for `long` above. It must return an integer of 0 or
+more. Anything else (`undefined`, `NaN`) answers 500 rather than letting requests through, and 0
+blocks every request. An override can also set its own `ttl`.
+
+## Skipping limits
+
+`@SkipThrottle()` on a controller or route skips every limit. Pass names to skip some, and `false`
+to re-enable on a method what its controller skips:
+
+```ts
+@SkipThrottle() // every limit
+@SkipThrottle({ short: true }) // just 'short'
+@SkipThrottle(false) // on a method: undo the controller's skip
+```
+
+A method's `@SkipThrottle()` always wins over its controller's. At the same level, a named skip wins
+over an all-skip.
+
+To skip by request rather than by route, pass `skipIf: (ctx) => boolean`, either for the whole module
+or on a single limit:
+
+```ts
+ThrottlerModule.forRoot({
+  throttlers: [{ ttl: minutes(1), limit: 100, skipIf: (ctx) => ctx.user?.role === 'admin' }],
+  skipIf: (ctx) => ctx.headers.get('x-internal-token') === process.env.INTERNAL_TOKEN,
+});
+```
+
+## Response headers
+
+Allowed responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` for the limit
+closest to running out, and `RateLimit-Policy` lists them all (`3;w=1, 100;w=60`). Turn those off on
+allowed responses with `headers: false`; 429s always carry them.
+
+Over a limit, the guard throws a `ThrottlerException`, a `TooManyRequestsException` carrying
+`Retry-After`. Change its message with `errorMessage` (default `'Too Many Requests'`).
+
+## Who is counted
+
+Each limit keeps a fixed window per client and route. By default the client is its IP address, from
+Bun's `server.requestIP()`:
+
+- IPv4-mapped addresses (`::ffff:1.2.3.4`, which Bun reports for IPv4 clients) are unmapped.
+- IPv6 clients are grouped by their /64, since one host usually holds a whole /64. Change that with
+  `ipv6Subnet` (1 to 128), or `false` to key by full address.
+- Requests without an address (Unix sockets, `app.handle()` in tests) share one bucket.
+
+### Behind a proxy
+
+Proxy headers are ignored unless you set `trustProxy`, because any client can send them. Behind a
+proxy without it, every client shares the proxy's bucket.
+
+```ts title="src/app.module.ts"
+ThrottlerModule.forRoot({
+  throttlers: [{ ttl: minutes(1), limit: 100 }],
+  trustProxy: 1, // one proxy in front of the app
+});
+```
+
+- `trustProxy: 1` (or the number of proxies you run, `true` meaning 1) takes that entry of
+  `X-Forwarded-For` counted from the right, so entries a client prepends are never used. A header with
+  fewer entries than proxies is ignored.
+- `trustProxy: { header: 'cf-connecting-ip' }` reads a single-value header your CDN sets and strips
+  from client requests, such as `cf-connecting-ip`, `fly-client-ip` or `x-real-ip`.
+
+A port on a forwarded value (`1.2.3.4:80`, `[2001:db8::1]:443`) is removed. A value that isn't an IP
+address falls back to the socket address. IPv6 addresses are keyed in canonical form.
+
+`clientIp(ctx, { trustProxy, ipv6Subnet })` and `normalizeIp()` are exported, to get the same
+address in your own code.
+
+### Counting by something else
+
+Pass `getTracker` to count by user, API key or tenant. Returning `undefined` falls back to the IP:
+
+```ts
+ThrottlerModule.forRoot({
+  throttlers: [{ ttl: minutes(1), limit: 100 }],
+  getTracker: (ctx) => ctx.user?.id,
+});
+```
+
+Or extend `ThrottlerGuard` and override `getTracker(ctx)` or `generateKey(ctx, tracker, name)`:
+
+```ts title="src/common/user-throttler.guard.ts"
+import type { Context } from 'bunavel';
+import { ThrottlerGuard } from 'bunavel/throttler';
+
+export class UserThrottlerGuard extends ThrottlerGuard {
+  protected override getTracker(ctx: Context) {
+    return ctx.user ? `user:${ctx.user.id}` : super.getTracker(ctx);
+  }
+}
+```
+
+The guard needs a user on `ctx` for this, so register it after your
+[authentication](/docs/security/authentication) guard.
+
+## Storage
+
+The default `MemoryThrottlerStorage` counts in the process. It is synchronous, so a synchronous route
+stays free of promises, and it needs no timers. It keeps a FIFO per window length, so expired windows
+are dropped as new ones start, at amortized O(1) per new window.
+
+It holds at most `maxKeys` windows (default 100,000). At capacity, expired windows go first, then the
+live window that started earliest; the window being counted is never the one dropped. Size it above
+the number of clients you expect within your longest `ttl`, since a dropped window resets that
+client's count.
+
+```ts
+ThrottlerModule.forRoot({
+  throttlers: [{ ttl: minutes(1), limit: 100 }],
+  storage: new MemoryThrottlerStorage({ maxKeys: 500_000 }),
+});
+```
+
+### Several instances
+
+Each process counts separately. To share counts between instances, use `RedisThrottlerStorage` on
+Bun's native Redis client (see [Redis](/docs/application/redis)):
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { Redis, RedisModule } from 'bunavel/redis';
+import { RedisThrottlerStorage, ThrottlerModule, minutes } from 'bunavel/throttler';
+
+@Module({
+  imports: [
+    ThrottlerModule.forRootAsync({
+      imports: [RedisModule.forRoot()],
+      inject: [Redis],
+      useFactory: (redis: Redis) => ({
+        throttlers: [{ ttl: minutes(1), limit: 100 }],
+        storage: new RedisThrottlerStorage(redis),
+      }),
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+It runs `INCR` and `PEXPIRE` in one Lua script (sent with `EVALSHA`), so two instances can't both
+open a window, and no key is left without a TTL. Each call waits at most `timeout` ms (default
+1000). Without that bound, Bun's client would queue commands while it reconnects, and requests would
+hang for about 30 seconds. When Redis is down or slow, requests fail quickly with a 500: limits fail
+closed.
+
+For another backend, implement `ThrottlerStorage`: one `increment(key, ttl)` method returning
+`{ totalHits, timeToExpire }`, or a promise of it. Return a plain object when you can answer
+synchronously.
+
+## WebSocket gateways
+
+A gateway's class-level `@UseGuards(ThrottlerGuard)`, and a global one, limit the upgrade request.
+To limit messages, put the guard on a `@SubscribeMessage` method, or set `classGuards: 'messages'` (or
+`'both'`) on the gateway. Each event of each connection is then counted against the connection's IP,
+without headers, and a refusal is an `exception` reply. See
+[WebSocket guards](/docs/websockets/guards).
+
+## Options
+
+`ThrottlerModule.forRoot(options)` takes a list of limits, or an object:
+
+| Option         | Default                  | Description                                                                  |
+| -------------- | ------------------------ | ---------------------------------------------------------------------------- |
+| `throttlers`   | required                 | The limits. Every one applies.                                               |
+| `storage`      | `MemoryThrottlerStorage` | Where counts live.                                                           |
+| `getTracker`   | the client IP            | `(ctx) => string \| undefined` (or a promise): who a request counts against. |
+| `trustProxy`   | `false`                  | `false`, a number of proxies (`true` = 1), or `{ header }`.                  |
+| `ipv6Subnet`   | `64`                     | IPv6 prefix length to group by, or `false`.                                  |
+| `skipIf`       | none                     | `(ctx) => boolean`: skip limiting for a request.                             |
+| `headers`      | `true`                   | Send `RateLimit-*` headers on allowed responses.                             |
+| `errorMessage` | `'Too Many Requests'`    | The 429 message.                                                             |
+
+Each limit:
+
+| Option   | Default     | Description                                         |
+| -------- | ----------- | --------------------------------------------------- |
+| `name`   | `'default'` | Referred to by `@Throttle()` and `@SkipThrottle()`. |
+| `limit`  | required    | A number, or `(ctx) => number`.                     |
+| `ttl`    | required    | Window length in ms.                                |
+| `skipIf` | none        | `(ctx) => boolean`: skip just this limit.           |
+
+`MemoryThrottlerStorage` takes `{ maxKeys }` (default 100,000). `RedisThrottlerStorage` takes the
+client and `{ prefix, timeout }` (defaults `'throttler:'` and 1000 ms; 0 disables the timeout).
+
+`forRootAsync({ imports, inject, useFactory })` builds the same options from other providers.

@@ -1,0 +1,102 @@
+---
+title: Custom transports
+description: Plug a transport of your own into the microservice server and the client, reusing bunavel's routing, pipeline and draining.
+---
+
+The built-in transports cover TCP, Redis, NATS, RabbitMQ, Kafka, MQTT, gRPC and in-process. For
+anything else, write a transport of your own. A transport only moves packets: routing, the handler
+pipeline, reply streaming and draining stay the server's, so you implement a small interface on each
+side.
+
+## The server side
+
+A server transport implements `ServerTransport`:
+
+```ts title="src/transports/queue.server.ts"
+import type { MessageDispatcher, ServerTransport } from 'bunavel/microservices';
+
+export class QueueServer implements ServerTransport {
+  readonly name = 'QUEUE'; // for logs and errors
+
+  async listen(dispatcher: MessageDispatcher, routes: readonly string[]) {
+    // Subscribe to `routes`, then, for each packet that arrives:
+    dispatcher.dispatch(
+      { pattern: 'cats.list', data: null, id: '1' }, // the decoded packet
+      (pattern) => ({ pattern }), // builds the transport context for the route it resolved to
+      (packet) => console.log(packet), // writes one reply packet back to the sender
+      (result) => console.log(result.handled, result.failed), // settle: once handlers and replies are done
+    );
+  }
+
+  async stopAccepting() {} // take no new messages; replies to messages in flight still go out
+  async close() {} // close every connection
+}
+```
+
+Pass it as `strategy`:
+
+```ts title="src/main.ts"
+const app = await Bunavel.createMicroservice(CatsModule, { strategy: new QueueServer() });
+await app.listen();
+```
+
+A packet is `{ pattern, data, id? }`: with an `id` it's a request, without one an event. Replies are
+`{ id, response }`, `{ id, err }`, with `isDisposed: true` on the last one.
+
+### Settling deliveries
+
+`dispatcher.dispatch(packet, context, reply, settle?)` calls `settle(result)` once a message's handlers
+and replies are done (or at once for a packet no handler runs for). Use it in a transport that
+acknowledges deliveries; RabbitMQ acks with it and Kafka commits with it. The result has:
+
+| Field           | Meaning                                                                                            |
+| --------------- | -------------------------------------------------------------------------------------------------- |
+| `handled`       | A handler ran (false: the packet was dropped or refused, or no handler matched).                   |
+| `internalError` | A handler failed with an error no filter handled that isn't an `RpcException`.                     |
+| `rejected`      | Every handler refused the message before its method ran: a guard, a failed schema, an interceptor. |
+| `failed`        | A handler ended with an error no filter answered.                                                  |
+| `error`         | The first such error, as thrown.                                                                   |
+
+## The client side
+
+A client transport implements `ClientTransport`, and a client's `customClass` returns one:
+
+```ts title="src/transports/queue.client.ts"
+import type {
+  ClientTransport,
+  OutgoingEvent,
+  OutgoingRequest,
+  ReplyHandler,
+} from 'bunavel/microservices';
+
+export class QueueClient implements ClientTransport {
+  connected = false;
+
+  async connect() {
+    this.connected = true;
+  }
+
+  async close() {
+    this.connected = false;
+  }
+
+  send(packet: OutgoingRequest, handler: ReplyHandler) {
+    // publish `packet`; route each reply carrying its id to handler.packet(), failures to handler.fail()
+    handler.packet({ id: packet.id, response: null, isDisposed: true });
+  }
+
+  cancel(_id: string) {} // forget a request: later replies for it are dropped
+
+  async emit(_packet: OutgoingEvent) {} // resolves once the event is handed to the connection
+}
+```
+
+```ts title="src/app.module.ts"
+ClientsModule.register([{ name: 'QUEUE', customClass: () => new QueueClient() }]);
+```
+
+`ClientProxy` drives the transport: ids, timeouts, aborts and streamed replies are its work. A client
+transport without the optional `control()` method sends no credit, so its streams are unpaced.
+
+Custom transports have no `wire` or `codec` option. The built-in transport classes
+(`TcpServerTransport`, `RedisServerTransport`...) are exported from their entries too.

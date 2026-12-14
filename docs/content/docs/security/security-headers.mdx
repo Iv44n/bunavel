@@ -1,0 +1,155 @@
+---
+title: Security headers
+description: Send a Content Security Policy, HSTS and the other protective response headers on every response, with per-request CSP nonces.
+---
+
+Browsers act on a set of response headers that close off whole classes of attacks: a Content
+Security Policy limits where scripts may load from, HSTS keeps clients on HTTPS, `X-Frame-Options`
+stops clickjacking. `app.useSecurityHeaders()` sends a sensible set of them on every response.
+
+## Turning it on
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+
+app.useSecurityHeaders();
+await app.listen(3000);
+```
+
+`app.useSecurityHeaders(options)` is `app.use(securityHeaders(options))`. Import `securityHeaders`
+from `bunavel` to use it as module middleware instead.
+
+With no options, every response gets these headers:
+
+| Header                              | Default                                                                       |
+| ----------------------------------- | ----------------------------------------------------------------------------- |
+| `Content-Security-Policy`           | see [below](#content-security-policy)                                         |
+| `Strict-Transport-Security`         | `max-age=31536000; includeSubDomains`                                         |
+| `X-Content-Type-Options`            | `nosniff`                                                                     |
+| `X-Frame-Options`                   | `SAMEORIGIN` (CSP's `frame-ancestors` follows it: `'none'` with `DENY`)       |
+| `Referrer-Policy`                   | `no-referrer`                                                                 |
+| `Cross-Origin-Opener-Policy`        | `same-origin`                                                                 |
+| `Cross-Origin-Resource-Policy`      | `same-origin`                                                                 |
+| `Cross-Origin-Embedder-Policy`      | off (`require-corp` breaks cross-origin images and scripts that don't opt in) |
+| `Origin-Agent-Cluster`              | `?1`                                                                          |
+| `X-DNS-Prefetch-Control`            | `off`                                                                         |
+| `X-Download-Options`                | `noopen`                                                                      |
+| `X-Permitted-Cross-Domain-Policies` | `none`                                                                        |
+| `X-XSS-Protection`                  | `0` (turns off the old browsers' filter, which caused leaks)                  |
+| `X-Powered-By`                      | removed (a mounted app may set it)                                            |
+
+## Changing the defaults
+
+Every header has an option. Give it a value to change it, or `false` to turn it off:
+
+```ts title="src/main.ts"
+app.useSecurityHeaders({
+  contentSecurityPolicy: { directives: { scriptSrc: ["'self'", 'https://cdn.example.com'] } },
+  strictTransportSecurity: { maxAge: 63072000, preload: true },
+  xFrameOptions: 'DENY',
+  crossOriginEmbedderPolicy: 'require-corp',
+  xDnsPrefetchControl: false, // any header can be turned off
+});
+```
+
+## Content Security Policy
+
+The default policy is:
+
+```txt
+default-src 'self'; base-uri 'self'; font-src 'self' https: data:; form-action 'self';
+frame-ancestors 'self'; img-src 'self' data:; object-src 'none'; script-src 'self';
+script-src-attr 'none'; style-src 'self' https: 'unsafe-inline'; upgrade-insecure-requests
+```
+
+The `directives` you pass are merged over it. Names may be kebab-case (`'script-src'`) or camelCase
+(`scriptSrc`). A value is:
+
+- a string or an array: the directive's source list, replacing the default one;
+- `true`: a directive without values, such as `upgradeInsecureRequests`;
+- `false` (or `null`): drop a default directive.
+
+```ts
+app.useSecurityHeaders({
+  contentSecurityPolicy: {
+    directives: {
+      imgSrc: ["'self'", 'data:', 'https://images.example.com'],
+      upgradeInsecureRequests: false,
+    },
+  },
+});
+```
+
+Set `useDefaults: false` to start from an empty policy, and `reportOnly: true` to send
+`Content-Security-Policy-Report-Only` while you try a policy out. Values containing `;`, `,` or
+control characters are refused at boot.
+
+### Nonces for inline scripts
+
+Server-rendered HTML often needs a small inline script. Instead of allowing `'unsafe-inline'`, give
+that tag the request's nonce. `cspNonce(ctx)` makes the nonce on first use (18 random bytes,
+base64), and that response's policy then gets `'nonce-…'` in `script-src` and `style-src`:
+
+```ts title="src/pages/pages.controller.ts"
+import { Controller, Get, cspNonce, type Ctx } from 'bunavel';
+
+@Controller('/')
+export class PagesController {
+  @Get('/')
+  home(ctx: Ctx<'/'>) {
+    return new Response(`<script nonce="${cspNonce(ctx)}">init()</script>`, {
+      headers: { 'content-type': 'text/html' },
+    });
+  }
+}
+```
+
+- `nonceDirectives` changes which directives get the nonce (default `['script-src', 'style-src']`,
+  in either spelling). A directive that isn't set starts from `default-src`.
+- Browsers ignore `'unsafe-inline'` once a directive has a nonce, so inline styles then need the
+  nonce too.
+- Requests that never call `cspNonce()` get the fixed policy.
+
+## How it runs
+
+Everything is worked out once at boot. Per response, the middleware only sets the headers the
+response doesn't already have, so a route can send its own
+(`ctx.header('content-security-policy', ...)`), and removes `X-Powered-By`.
+
+The middleware runs where it is registered. A response that an earlier `app.use()` middleware
+answered or failed with (a [CSRF](/docs/security/csrf) 403, a refused request) still gets the same
+headers on its way out, so every registration order works. The exception is a middleware registered
+before it that replaces the response after `next()` returns, building a new one instead of passing
+it on: what that middleware returns is sent as it is.
+
+### Static files and HTML pages
+
+Bun's native static routes take headers, so files Bun serves natively carry the same set (the policy
+without a nonce), still with no JavaScript per request. Pages from `useHtml()` are served by Bun's
+HTML bundler, which has no place for headers: set those at the proxy, or serve the page from a route.
+See [Static files](/docs/http/static-files).
+
+## Options
+
+| Option                          | Values                                                                  | Default                                                         |
+| ------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `contentSecurityPolicy`         | `false` or `{ directives, useDefaults, reportOnly, nonceDirectives }`   | the policy above                                                |
+| `strictTransportSecurity`       | `false` or `{ maxAge, includeSubDomains, preload }`                     | `{ maxAge: 31536000, includeSubDomains: true, preload: false }` |
+| `xContentTypeOptions`           | `boolean`                                                               | `true`                                                          |
+| `xFrameOptions`                 | `false`, `'DENY'`, `'SAMEORIGIN'`                                       | `'SAMEORIGIN'`                                                  |
+| `referrerPolicy`                | `false`, a string, or a list (fallbacks for older browsers)             | `'no-referrer'`                                                 |
+| `crossOriginOpenerPolicy`       | `false`, `'same-origin'`, `'same-origin-allow-popups'`, `'unsafe-none'` | `'same-origin'`                                                 |
+| `crossOriginResourcePolicy`     | `false`, `'same-origin'`, `'same-site'`, `'cross-origin'`               | `'same-origin'`                                                 |
+| `crossOriginEmbedderPolicy`     | `false`, `'require-corp'`, `'credentialless'`, `'unsafe-none'`          | `false`                                                         |
+| `originAgentCluster`            | `boolean`                                                               | `true`                                                          |
+| `xDnsPrefetchControl`           | `false`, `'on'`, `'off'`                                                | `'off'`                                                         |
+| `xDownloadOptions`              | `boolean`                                                               | `true`                                                          |
+| `xPermittedCrossDomainPolicies` | `false`, `'none'`, `'master-only'`, `'by-content-type'`, `'all'`        | `'none'`                                                        |
+| `xXssProtection`                | `boolean`                                                               | `true`                                                          |
+| `removePoweredBy`               | `boolean`                                                               | `true`                                                          |
+
+`strictTransportSecurity.maxAge` is in whole seconds. `preload` asks to be added to browsers'
+preload lists, which is hard to undo, so it is off by default.

@@ -1,0 +1,185 @@
+---
+title: Webhook deliveries
+description: Follow every outgoing webhook through retries, endpoint pauses and auto-disable, inspect the delivery log and replay failures.
+---
+
+Every message you [dispatch](/docs/http/webhooks#sending-a-webhook) becomes one delivery per subscribed endpoint. This page follows a delivery from its first attempt to success or failure, and shows how to inspect and replay deliveries.
+
+## The delivery log
+
+`WebhookDeliveries` reads the log. Like `WebhookEndpoints`, its calls take a tenant scope:
+
+```ts title="src/partners/partner-deliveries.service.ts"
+import { inject, Injectable } from 'bunavel';
+import { WebhookDeliveries } from 'bunavel/webhooks';
+
+@Injectable()
+export class PartnerDeliveriesService {
+  private readonly deliveries = inject(WebhookDeliveries);
+
+  async failedSince(partnerId: string, endpointId: string, since: Date) {
+    const scope = { tenant: partnerId };
+
+    return this.deliveries.list(scope, { status: 'failed', endpointId, since, limit: 50 });
+  }
+}
+```
+
+`list()` returns deliveries newest first. It filters by `status` (`'pending'`, `'succeeded'` or `'failed'`), `endpointId`, `type` and `since` (a `Date` or epoch milliseconds), and pages with `limit` and `after`.
+
+Each delivery has its `messageId` (the `webhook-id` sent on every attempt), `endpointId`, `type`, `status`, the number of `attempts` in the current round, `nextAttemptAt`, `lastStatusCode`, `lastError`, and a `failureReason` once it has failed.
+
+`get()` adds the exact body sent and every attempt:
+
+```ts
+const detail = await deliveries.get(scope, id);
+
+detail.body; // the bytes every attempt sent
+detail.attemptLog; // [{ n, startedAt, durationMs, statusCode, ok, error, response }]
+```
+
+Each attempt is logged with its status code, duration, error and the first `delivery.maxResponseSize` bytes (4096 by default) of the response body. Response excerpts and errors are stored without NUL bytes or invalid UTF-8, so a receiver can't send a response that makes the result unrecordable.
+
+An id belonging to another tenant throws `WebhookDeliveryNotFoundError` (404).
+
+### Replaying deliveries
+
+`retry()` sends deliveries again, by id or by filter:
+
+```ts
+await deliveries.retry(scope, id);
+
+// every failed delivery of an endpoint since an outage began
+await deliveries.retry(scope, { endpointId, status: 'failed', since });
+```
+
+Each one starts a new round now, with the same `webhook-id` and body, so a receiver that stored the id can answer without running its handler again. Deliveries being sent at that moment are left alone. `retry()` resolves how many deliveries were requeued.
+
+A filter must name at least one of `endpointId`, `status`, `type` or `since`: an empty filter would resend everything, so it throws.
+
+### Stats and pruning
+
+```ts
+await deliveries.stats(scope); // { pending, due, leased, succeeded, failed, lagMs }
+await deliveries.stats(); // no scope: every tenant, an operator's view
+await deliveries.prune('30d');
+```
+
+`stats()` counts pending deliveries, those `due` now, those `leased` by a worker, and succeeded and failed ones. `lagMs` is how long the oldest due delivery has waited past its time. Called without a scope it spans every tenant; a scope with a missing tenant is refused, never widened.
+
+`prune(olderThan, batch = 1000)` deletes every tenant's finished deliveries, their attempts and their messages, completed more than `olderThan` ago. Pending deliveries are never pruned. Run it from a scheduled maintenance job; it resolves how many deliveries went.
+
+## Retries
+
+An attempt succeeds on a 2xx response. Any other status, a timeout or a connection error is a failed attempt, and redirects are never followed.
+
+Failed attempts are retried with exponential backoff: the delay after attempt `n` is `delay * factor^(n-1)`, capped at `maxDelay`, minus up to 20% jitter so a batch that failed together spreads out. A `Retry-After` header longer than that delay is waited out instead, still capped at `maxDelay`.
+
+```ts title="src/app.module.ts"
+WebhooksModule.forRoot({
+  retry: {
+    attempts: 13, // the first one included
+    backoff: { delay: '10s', factor: 3, maxDelay: '8h' },
+  },
+});
+```
+
+These are the defaults: 13 attempts over about two days. After the last attempt the delivery fails with reason `exhausted`.
+
+To stop retrying on some responses, return `false` from `retryIf`. It receives the response (or `undefined`), the error and the attempt number, and a `false` fails the delivery at once with reason `rejected`. A `retryIf` that throws is logged and counts as a failed attempt.
+
+```ts
+retry: {
+  retryIf: (response) => response?.status !== 422,
+},
+```
+
+### How receivers can slow you down
+
+- **429, 502, 503 and 504** also pause the endpoint, so its other deliveries wait too. The pause lasts for the `Retry-After` when there is one (capped at `maxDelay`), else 5 seconds doubling per attempt, up to a minute. A pause that is already longer is kept.
+- **410 Gone** fails the delivery (reason `rejected`) and disables the endpoint (reason `gone`).
+
+A success clears the endpoint's failure clock as it is stored at that moment, so a failure that overlapped the successful request is cleared too. It also clears a pause that has run out; a pause still running is kept.
+
+### Disabling failing endpoints
+
+An endpoint whose every attempt has failed for `disableEndpointAfter` (5 days by default) is disabled with reason `failing`. A single success resets the clock. Set `disableEndpointAfter: false` to never disable endpoints this way.
+
+A disabled endpoint gets no new deliveries, and its pending ones fail with reason `endpoint-disabled`. Re-enable it with `WebhookEndpoints.update(scope, id, { enabled: true })`.
+
+### Failure reasons
+
+| `failureReason`       | Why                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------- |
+| `exhausted`           | Every attempt failed.                                                                       |
+| `rejected`            | A 410, `retryIf` returned `false`, or the transport threw `NonRetryableWebhookError`.       |
+| `endpoint-disabled`   | The endpoint was disabled while the delivery was pending.                                   |
+| `endpoint-deleted`    | The endpoint was deleted while the delivery was pending.                                    |
+| `destination-blocked` | The endpoint resolved to an address the [SSRF policy](/docs/http/webhooks-security) blocks. |
+
+## The worker
+
+The worker sends due deliveries. It runs in every process where `worker.enabled` is true, which is the default, so turn it off in processes that should only dispatch:
+
+```ts
+WebhooksModule.forRoot({
+  worker: { enabled: true, pollInterval: '1s', batchSize: 50, concurrency: 10, lease: '1m' },
+});
+```
+
+Any number of workers can share the work. Each one leases the deliveries it claims (`worker.lease`, 1 minute) with `FOR UPDATE SKIP LOCKED`, and writes every result only while its lease holds:
+
+- A round claims no more deliveries than `concurrency` lanes can send within the lease, each attempt taking up to `delivery.timeout`.
+- A claimed delivery that could no longer finish before its lease ends is handed back unsent, so another worker never sends it at the same time. For the same reason, `delivery.timeout` must be at most 80% of `worker.lease`, or boot fails.
+- A delivery interrupted by shutdown is handed back without counting the attempt. On shutdown the worker waits up to `worker.shutdownTimeout` for requests in flight.
+- If the store refuses to record a result, the delivery is handed back with backoff and its attempt counts; one claimed after its last attempt fails as `exhausted`.
+
+`WebhookWorker` also exposes `start()`, `stop()` (and `start()` again after it), `notify()` to wake it, and `runOnce()`, which runs one round by hand and resolves what it did: `{ claimed, delivered, retried, failed, released, leaseLost }`.
+
+| Option                   | Default | Description                                                    |
+| ------------------------ | ------- | -------------------------------------------------------------- |
+| `worker.enabled`         | `true`  | Run the worker in this process.                                |
+| `worker.pollInterval`    | `'1s'`  | How often an idle worker looks for due deliveries.             |
+| `worker.batchSize`       | `50`    | Deliveries claimed per round.                                  |
+| `worker.concurrency`     | `10`    | Requests in flight at once.                                    |
+| `worker.lease`           | `'1m'`  | How long a claim holds before another worker may take it over. |
+| `worker.shutdownTimeout` | `'10s'` | The longest shutdown waits for requests in flight.             |
+
+## Events
+
+The package reports what happens to deliveries and incoming webhooks as events:
+
+| Event                 | Fields                                                           |
+| --------------------- | ---------------------------------------------------------------- |
+| `delivered`           | `delivery`, `statusCode`, `attempt`, `durationMs`                |
+| `retry-scheduled`     | `delivery`, `error`, `statusCode`, `attempt`, `delayMs`          |
+| `delivery-failed`     | `delivery`, `error`, `statusCode`, `attempt`, `reason`           |
+| `endpoint-disabled`   | `endpointId`, `tenant`, `reason` (`failing`, `gone` or `manual`) |
+| `destination-blocked` | `endpointId`, `tenant`, `reason`, `address`                      |
+| `verification-failed` | `receiver`, `reason`, `detail`                                   |
+
+Each event goes to:
+
+- the `onEvent` module option;
+- listeners added with `WebhooksEvents.on(listener)`, which returns an unsubscribe function;
+- the `node:diagnostics_channel` channel `bunavel:webhooks:<type>`;
+- the [event emitter](/docs/application/events) as `webhooks.<type>`, when EventsModule is registered;
+- the logger (`logger` option, the console by default).
+
+```ts title="src/webhooks/webhook-alerts.service.ts"
+import { inject, Injectable } from 'bunavel';
+import { WebhooksEvents } from 'bunavel/webhooks';
+
+@Injectable()
+export class WebhookAlerts {
+  private readonly events = inject(WebhooksEvents);
+
+  onModuleInit() {
+    this.events.on((event) => {
+      if (event.type === 'endpoint-disabled') console.warn(event.endpointId, event.reason);
+    });
+  }
+}
+```
+
+A subscriber that throws, or returns a promise that rejects, is logged. It never fails the delivery or request that reported the event.

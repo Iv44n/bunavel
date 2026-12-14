@@ -1,0 +1,98 @@
+---
+title: Webhook security
+description: How outgoing webhooks are kept from reaching internal addresses, and how endpoint secrets are protected at rest.
+---
+
+Outgoing webhooks send requests to URLs your customers choose. Without care, a customer could point an endpoint at `http://169.254.169.254/` or an internal service and use your worker to reach it. `bunavel/webhooks` blocks that by default, and keeps endpoint secrets encrypted in the database.
+
+## Endpoint URLs
+
+URLs are checked when an endpoint is created or updated. `InvalidWebhookEndpointError` (status 400) is thrown for:
+
+- a scheme other than `https:` (or `http:` with `delivery.allowHttp`);
+- a URL longer than 2048 characters, with credentials (`https://user:pass@...`) or with a fragment;
+- `localhost` or a `*.localhost` host (unless `allowPrivateNetworks`);
+- a cloud metadata hostname: `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data` and `instance-data.ec2.internal`;
+- an IP literal that the address policy below blocks.
+
+A hostname that passes when saved can still resolve to a blocked address later, so the addresses are checked again at every send.
+
+## Destinations
+
+Before every attempt, the default transport resolves the host, and every address it resolves to must be public. One blocked address blocks the send, since the connection could pick it. Blocked ranges include:
+
+- loopback, private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), carrier-grade NAT (`100.64.0.0/10`) and link-local;
+- unique-local IPv6 (`fc00::/7`), and any IPv6 address outside global unicast (`2000::/3`);
+- documentation, benchmarking and other reserved ranges;
+- IPv6 forms that carry such an IPv4 address (`::ffff:127.0.0.1`, NAT64, 6to4) and Teredo.
+
+`delivery.allowPrivateNetworks` allows the private ranges, and `delivery.allowedAddresses` allows single CIDRs such as `'10.1.2.0/24'`. Cloud metadata stays blocked either way: `169.254.169.254`, `fd00:ec2::254`, `fd20:ce::254`, `169.254.170.2`, `168.63.129.16`, `100.100.100.200` and `metadata.google.internal`, along with `0.0.0.0/8`, multicast and broadcast.
+
+Hostnames are checked in their punycode form, and DNS resolution counts toward `delivery.timeout`. A blocked send fails at once with reason `destination-blocked`, without retrying, and emits a `destination-blocked` [event](/docs/http/webhooks-deliveries#events) with the address.
+
+### DNS rebinding
+
+A DNS answer that changes between the check and the connection could otherwise redirect a request. The default transport prevents this by sending the request to the IP it checked: the URL carries the IP, while the `Host` header and the TLS `serverName` carry the hostname, so SNI and certificate checks still use the name. Nothing resolves the name again.
+
+Proxies from the environment are bypassed, and each attempt opens its own connection, since a pooled one may have been opened and verified for another hostname on the same IP.
+
+### Responses
+
+Redirects are never followed (a 3xx is a failed attempt), each attempt has a timeout (`delivery.timeout`, 15 seconds), and at most `delivery.maxResponseSize` bytes of the response are read.
+
+### The transport
+
+All of this lives in `HttpWebhookTransport`, the default transport. You can construct it yourself to change how hostnames resolve or to trust a private CA:
+
+```ts title="src/app.module.ts"
+import { HttpWebhookTransport, WebhooksModule } from 'bunavel/webhooks';
+
+WebhooksModule.forRoot({
+  transport: new HttpWebhookTransport({
+    allowHttp: false,
+    allowPrivateNetworks: false,
+    allowedAddresses: [],
+    lookup: (hostname) => myResolver(hostname), // resolves to [{ address }]
+    ca: process.env.PARTNER_CA, // extra PEM certificates to trust
+  }),
+});
+```
+
+`lookup` defaults to `Bun.dns.lookup`. A transport passed this way takes its policy from its own constructor options, not from `delivery`.
+
+Any object with `send(request, { signal, maxResponseSize })` that resolves `{ status, headers, body }` can be a transport. Throw `WebhookDestinationBlockedError` or `NonRetryableWebhookError` from it to fail a delivery at once; any other error is retried. `AddressPolicy` is exported if your transport needs the same address checks.
+
+## Secrets at rest
+
+With `encryption.keys`, endpoint secrets are sealed with AES-256-GCM (WebCrypto) before they are stored. The endpoint id is the associated data, so a sealed secret copied to another endpoint's row fails to decrypt.
+
+```ts title="src/app.module.ts"
+WebhooksModule.forRoot({
+  store: {},
+  encryption: { keys: process.env.WEBHOOK_KEYS!.split(',') },
+});
+```
+
+Keys are 32 bytes, written as base64 or hex. The first key encrypts and every key decrypts. To rotate:
+
+1. Put the new key first in the list and deploy.
+2. Call `WebhookEndpoints.reencryptSecrets()`. It re-seals every secret under the first key and resolves how many endpoints it rewrote.
+3. Drop the old key.
+
+The same steps turn encryption on for a store that already holds plain secrets: those are read as they are, and `reencryptSecrets()` seals them.
+
+Without keys, secrets are stored as they are, and in production the module logs a warning at boot.
+
+## Options
+
+The `delivery` options:
+
+| Option                          | Default                | Description                                                        |
+| ------------------------------- | ---------------------- | ------------------------------------------------------------------ |
+| `delivery.timeout`              | `'15s'`                | Per attempt, DNS included. At most 80% of `worker.lease`.          |
+| `delivery.allowHttp`            | `false`                | Allow `http://` endpoints.                                         |
+| `delivery.allowPrivateNetworks` | `false`                | Allow loopback, private, link-local and unique-local addresses.    |
+| `delivery.allowedAddresses`     | `[]`                   | CIDRs allowed even though they're private. Metadata stays blocked. |
+| `delivery.maxResponseSize`      | `4096`                 | Response bytes read and kept per attempt.                          |
+| `delivery.userAgent`            | `'bunavel-webhooks/1'` | The `user-agent` header.                                           |
+| `delivery.maxPayloadSize`       | `262144` (256 KiB)     | The largest body `dispatch()` accepts, in bytes.                   |

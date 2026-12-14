@@ -1,0 +1,99 @@
+---
+title: Loaders
+description: Batch and cache the loads field resolvers make, so a list of N items costs one query instead of N.
+---
+
+Field resolvers run once per object. A query for 100 cats with their owners runs the `owner` field resolver
+100 times, and if each run queries the database, that is 100 queries (the "N+1" problem). A loader collects
+the keys that resolvers ask for while one level of the query resolves, and loads them in one call.
+
+## Defining a loader
+
+`defineLoader(batch, options?)` declares a batch function: it receives an array of keys and returns their
+values. Declare it as a field of the service that owns the data:
+
+```ts title="src/owners/owners.service.ts"
+import { defineLoader } from 'bunavel/graphql';
+import { Owner } from './models/owner.model';
+
+export class OwnersService {
+  private readonly db = inject(Database);
+
+  readonly byId = defineLoader(async (ids: string[]) => {
+    const rows = await this.db.owners.findMany(ids);
+    const byId = new Map(rows.map((row) => [row.id, row]));
+
+    return ids.map((id) => byId.get(id) ?? new Error(`No owner ${id}`));
+  });
+}
+```
+
+The batch function returns either:
+
+- an array with one entry per key, in the order of `keys`: a value, `undefined` or `null` for a missing key,
+  or an `Error` to fail that key alone;
+- or a `Map` from key to value; a key missing from the map resolves to `undefined`.
+
+An array of the wrong length fails every key of the batch with a `TypeError`.
+
+## Using it in a resolver
+
+`context.loader(def)` returns this request's instance of the loader. Call `load(key)` on it:
+
+```ts title="src/cats/cats.resolver.ts"
+import { Context, Parent, ResolveField, Resolver, type GraphQLContext } from 'bunavel/graphql';
+
+@Resolver(() => Cat)
+export class CatsResolver {
+  private readonly owners = inject(OwnersService);
+
+  @ResolveField(() => Owner)
+  @Parent()
+  @Context()
+  owner(cat: Cat, context: GraphQLContext) {
+    return context.loader(this.owners.byId).load(cat.ownerId);
+  }
+}
+```
+
+Now `{ cats { name owner { name } } }` calls the batch function once, with every distinct `ownerId` of the
+cats.
+
+- **Batching.** Every `load()` made while one level resolves, by all the sibling resolvers, joins the same
+  batch. The batch is dispatched once the current job and the promise jobs it queued have run.
+- **Caching.** Each key is loaded once per request. A second `load()` of the same key, at any level, returns
+  the cached promise. A key that failed isn't cached, so a later load retries it.
+- **Per request.** Each operation gets its own instances, so one user's cache never serves another. Each
+  subscription event is resolved with fresh loaders.
+
+The batch runs as part of the HTTP request, not of the resolver that loaded first, so one field being
+aborted (an interceptor's timeout, for example) doesn't fail the loads of the others. It is aborted when the
+client goes away.
+
+## The loader API
+
+| Method              | Description                                                            |
+| ------------------- | ---------------------------------------------------------------------- |
+| `load(key)`         | The key's value; batched and cached.                                   |
+| `loadMany(keys)`    | Several keys; a key that failed gives its `Error` in place of a value. |
+| `prime(key, value)` | Puts a value in the cache (no effect if the key is already there).     |
+| `clear(key?)`       | Forgets a key, after a mutation changed it, or every key.              |
+
+`Loader` is exported too: `new Loader(def, context)` builds an instance by hand, for a test for example.
+
+## Options
+
+| Option         | Default  | Description                                                                   |
+| -------------- | -------- | ----------------------------------------------------------------------------- |
+| `maxBatchSize` | no limit | The most keys passed to the batch function at once; larger batches are split. |
+| `cache`        | `true`   | Remember each key's result for the rest of the request.                       |
+| `cacheKey`     | the key  | The cache key of a key, for keys that aren't primitives: `(key) => key.id`.   |
+
+```ts title="src/owners/owners.service.ts"
+readonly byId = defineLoader((ids: string[]) => this.db.owners.findManyAsMap(ids), {
+  maxBatchSize: 100,
+});
+```
+
+The batch function also receives the operation's context as its second argument, for a tenant or the
+current user.

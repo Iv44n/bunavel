@@ -1,0 +1,291 @@
+---
+title: Kafka
+description: Serve and call message handlers over Kafka topics, with consumer groups, ordered at-least-once delivery, retries and dead-letter topics.
+---
+
+The Kafka transport maps each handler's pattern to a topic. Servers in one consumer group share the
+topic's partitions, so each record is handled by one of them, in offset order per partition, and
+committed once its handler is done. Requests get their replies on a reply topic, `<pattern>.reply`.
+
+## Installation
+
+The transport runs on `@platformatic/kafka`, a pure-JavaScript client. It's an optional peer, loaded
+the first time a server or client connects. Install it and import the transport's entry once:
+
+```sh
+bun add @platformatic/kafka
+```
+
+```ts title="src/main.ts"
+import 'bunavel/microservices/kafka';
+```
+
+A clear error says so if it's missing.
+
+## Server
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { Transport } from 'bunavel/microservices';
+import 'bunavel/microservices/kafka';
+import { CatsModule } from './cats/cats.module';
+
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.KAFKA,
+  options: {
+    client: { brokers: ['localhost:9092'], clientId: 'cats' },
+    consumer: { groupId: 'cats' },
+  },
+});
+await app.listen();
+```
+
+Brokers default to `KAFKA_BROKERS` (comma-separated), else `localhost:9092`. Handlers get a
+`KafkaContext`:
+
+```ts title="src/cats/cats.controller.ts"
+import { EventPattern, KafkaContext, MessagePattern } from 'bunavel/microservices';
+
+@Controller()
+export class CatsController {
+  @EventPattern('cats.created')
+  async created(cat: Cat, ctx: KafkaContext) {
+    await this.ledger.record(cat, ctx.getMessage().offset);
+  }
+
+  @MessagePattern('cats.get')
+  get(id: number) {
+    return this.cats.find(id);
+  }
+}
+```
+
+| Method                           | Returns                                                                                |
+| -------------------------------- | -------------------------------------------------------------------------------------- |
+| `getMessage()`                   | The record, decoded: `key`, `value`, `headers`, and `offset` / `timestamp` as strings. |
+| `getPartition()`                 | The partition.                                                                         |
+| `getTopic()`                     | The topic.                                                                             |
+| `getConsumer()`, `getProducer()` | platformatic's Consumer and Producer.                                                  |
+| `getHeartbeat()`                 | A no-op: platformatic heartbeats on its own.                                           |
+| `getMetadata()`                  | The headers with one UTF-8 text value each.                                            |
+| `commit()`                       | Commit this record's offset. See [Commits](#commits).                                  |
+
+A record without the request headers, or one on an `@EventPattern` topic, is an event.
+
+## Client
+
+```ts title="src/adoption/adoption.module.ts"
+ClientsModule.register([
+  {
+    name: 'CATS',
+    transport: Transport.KAFKA,
+    options: {
+      client: { brokers: ['localhost:9092'] },
+      consumer: { groupId: 'gateway' },
+      subscribeToResponseOf: ['cats.get'],
+    },
+  },
+]);
+```
+
+A client subscribes to the reply topics of `subscribeToResponseOf` when it connects. A pattern not
+listed is subscribed on its first `send()`, which waits for the group to rebalance.
+`producerOnlyMode: true` has no consumer, so no replies: `emit()` only.
+
+Data shaped like `{ key?, value?, headers?, partition?, timestamp? }`, with a key or a value and no
+other fields, is sent as that record:
+
+```ts title="src/adoption/adoption.service.ts"
+await this.cats.emit('cats.created', {
+  key: '42',
+  value: { id: 42, name: 'Tom' },
+  headers: { source: 'api' },
+});
+```
+
+## Commits
+
+The server consumes with auto-commit off and commits each record's offset once its handlers, and their
+replies, are done. Delivery is at least once: a record whose commit hadn't happened when its server
+crashed or lost the partition is delivered again, so make handlers idempotent.
+
+- A request whose handler fails gets an error reply and is committed.
+- A request's reply is published without the partition's next record waiting for it to land, up to
+  `run.repliesInFlight` replies per partition (default 64). Commits stay in offset order, so a record
+  is only committed once its reply and every record before it are.
+- A reply that can't be published is published again after a backoff (its handler doesn't run again;
+  past `run.maxRetries` it is logged and given up), and no later record of its partition is committed
+  until it lands.
+- With `run.repliesInFlight: 1`, each record waits for its reply, and one whose reply can't be
+  published isn't committed and runs again. A partition then handles one request per broker round
+  trip.
+- A record that can't be answered (an invalid correlation id, a reply topic that isn't a valid topic
+  name, or one this server reads) is logged and committed.
+
+`run.autoCommit: false` leaves committing to you, through `ctx.commit()`. Offsets only move forward:
+committing an earlier record does nothing once a later one is.
+
+## Retries and dead letters
+
+An event whose handler fails isn't committed. It runs again in place after a backoff
+(`client.retry.initialRetryTime`, 300 ms, doubling up to `maxRetryTime`, 30 s), each retry logged as a
+warning with its topic, partition, offset, attempt and error. Later records of its partition wait
+behind it. Other partitions go on: a partition in backoff holds no concurrency slot and doesn't count
+toward `maxBufferedMessages` (past that many queued records it drops the rest and reads them again
+once it moves on).
+
+Throw `KafkaRetriableException` for a transient failure:
+
+```ts title="src/cats/cats.controller.ts"
+@EventPattern('cats.created')
+async created(cat: Cat) {
+  if (!(await this.ledger.ready())) throw new KafkaRetriableException('ledger not ready');
+  await this.ledger.record(cat);
+}
+```
+
+- In a request handler, before the first reply value, it sends no reply and the record runs again
+  (the retry answers). After the first value, it replies as an error.
+- In an event handler, it retries like any failure.
+- On other transports it is an `RpcException` like any other.
+
+By default a record retries without limit. That includes an event a guard or a failed `schema`
+refuses: it will never pass, so its partition stops until you deploy a fix. Set `run.maxRetries` to
+give up after that many retries:
+
+```ts title="src/main.ts"
+options: {
+  client: { brokers: ['localhost:9092'] },
+  consumer: { groupId: 'cats' },
+  run: { maxRetries: 5, deadLetterTopic: 'cats.dead' },
+}
+```
+
+Given up, the event goes to `run.deadLetterTopic` (its key, value and headers, plus
+`kafka_dlt-original-topic`, `-original-partition`, `-original-offset`, `kafka_dlt-error` and
+`kafka_dlt-attempts`) or, without one, is logged as an error and skipped. A held-back request gets its
+error as the reply. Either way the record is committed. If publishing to the dead-letter topic fails,
+the record isn't committed and its handler runs again on the next retry.
+
+## Ordering and backpressure
+
+The records of one partition run one at a time, in offset order. Partitions run concurrently, up to
+`run.partitionsConsumedConcurrently` (default: all of them).
+
+Once `maxBufferedMessages` records (1024) are queued or in flight, fetching pauses through the
+consumer stream's own backpressure, and resumes when half are done. Memory is bounded by those records
+plus one fetch already on its way, at most `consumer.maxBytes` (4 MiB by default here). That bounds
+bytes, not records: a fetch of tiny records can hold many of them. All partitions share one consumer
+stream, so while it is paused, records of a slow partition already fetched can hold up the others.
+
+## Consumer groups and rebalances
+
+A server joins `<consumer.groupId><postfixId>` (default `bunavel-group-server`) as
+`<client.clientId><postfixId>` (default `bunavel-consumer-server`); a client uses the `-client`
+postfix. Servers in one group share the partitions.
+
+On a rebalance, a server drops what it had queued or already fetched for partitions it lost (their new
+owner reads them from the last commit), and doesn't commit a record of a lost partition that was still
+running. A record fetched again for a partition it kept isn't run twice.
+
+Without `subscribe.fromBeginning`, a partition that moves before anything on it was committed starts at
+the log end on its new owner, so records that came in since the group first read that partition are
+skipped. That is what reading from the latest offset means for any Kafka consumer. Use
+`fromBeginning: true` where that matters.
+
+Members running another Kafka client library can't join the same group, because their group protocols
+differ: `listen()` and `connect()` then fail with an error saying so. Use separate groups, which
+interoperate through the topics.
+
+## Client replies
+
+- A client's replies come to the lowest partition of the reply topic it is assigned. Its assigner
+  gives every member a partition of every reply topic when there are enough, and keeps each member's
+  reply partition across rebalances, so a client joining or leaving the group doesn't fail the
+  requests others are waiting on.
+- A request made while the group rebalances waits for the new assignment. If a rebalance still takes a
+  reply partition away (its member was gone too long), the requests waiting on it fail with
+  `RpcConnectionError`.
+- A reply partition the group never committed on is moved to its end before the first request, so a
+  new client group doesn't read the topic's old replies.
+- If a client gets no partition of a reply topic, `send()` fails with "The client consumer did not
+  subscribe to the corresponding reply topic".
+- `emit()` removes any reply headers from the record.
+- `connect()` rejects with `RpcConnectionError` when no broker answers, which is what
+  `microserviceCheck()` reports. `microservicePublisher()` emits through the producer.
+
+## Streamed replies
+
+On the native wire, clients send credit and cancels of streamed replies to `controlTopic` (default
+`'bunavel.control'`), keyed by server. Servers create it if they may, and each reads it in a group of
+its own, deleted on close. `controlTopic: false` leaves Kafka streams unpaced, as does the 'nest' wire.
+See [Streaming](/docs/microservices/streaming).
+
+## Draining and reconnects
+
+Draining pauses fetching and drops queued records that haven't started (uncommitted, so they are
+delivered again). Records in flight finish, reply and commit, and the server waits for their replies
+and commits before it leaves the group. A record still running at `drainTimeout` isn't committed.
+
+A server that finds no broker at startup keeps trying, with a warning per attempt and a growing wait
+(`client.retry`). `close()` stops it at once, and `startupTimeout` (ms) makes `listen()` reject once it
+runs out. Once connected, it retries broker connections without limit, and opens a new consumer stream
+if one fails, reading again from the committed offsets (a partition with none yet goes on where this
+server was, not at its fallback).
+
+## Message encoding
+
+A request carries the headers `kafka_correlationId`, `kafka_replyTopic` (`<pattern>.reply`) and
+`kafka_replyPartition`, and each reply value goes to that topic and partition with the same
+correlation id. The last reply also carries `kafka_nest-is-disposed`, an error reply carries
+`kafka_nest-err`, and a record that only ends a stream carries `kafka_nest-no-response`.
+
+On the native wire a value is the codec's encoding (JSON by default), so it comes back exactly as it
+was sent. With `wire: 'nest'` values are encoded like this: objects and arrays as JSON, strings as they
+are, and other values as their text (so a handler returning `42` replies `"42"`).
+
+On the way in, a value (and the key, and each header) that reads as a JSON object or array is parsed, a
+value starting with a zero byte stays a `Buffer`, and anything else stays text. A header sent several
+times arrives as an array, each value read that way; only the transport's own headers
+(`kafka_correlationId`, `kafka_replyTopic`, `kafka_replyPartition`) are joined with commas. `parser.keepBinary` keeps values as Buffers. Records over
+`parser.maxMessageSize` (16 MiB) are skipped.
+
+## Options
+
+Each key is honoured as it is, mapped onto platformatic's option of a different name, or ignored with a
+warning (from servers through their logger, and from clients on the console):
+
+| Handling                | Options                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| honoured                | `client.brokers`, `clientId`, `postfixId`, `consumer.groupId`, `subscribe.fromBeginning`, `run.autoCommit`, `run.partitionsConsumedConcurrently`, `run.repliesInFlight`, `run.maxRetries`, `run.deadLetterTopic`, `maxBufferedMessages`, `startupTimeout`, `parser.keepBinary`, `parser.maxMessageSize`, `producerOnlyMode`, `subscribeToResponseOf`, `send.acks`, `send.timeout`, `controlTopic`                                                                                                                                                                                                            |
+| mapped                  | `client.ssl` → `tls`, `client.sasl` (mechanism upper-cased), `client.connectionTimeout` → `connectTimeout`, `client.requestTimeout`, `client.retry` → `retries` / `retryDelay` (a server retries forever unless `retries` is set), `consumer.sessionTimeout` / `rebalanceTimeout` / `heartbeatInterval` / `minBytes` / `maxBytes` / `maxBytesPerPartition`, `consumer.maxWaitTimeInMs` → `maxWaitTime`, `consumer.readUncommitted` → `isolationLevel`, `consumer.rackId` → `clientRack`, `consumer.metadataMaxAge`, `allowAutoTopicCreation` → `autocreateTopics`, `send.compression` (codec number or name) |
+| ignored, with a warning | `consumer.partitionAssigners`, `producer.createPartitioner`, `producer.transactionalId`, `run.autoCommitInterval` / `autoCommitThreshold` / `eachBatchAutoResolve`, `serializer` / `deserializer`                                                                                                                                                                                                                                                                                                                                                                                                            |
+| dropped, with a warning | `client.logLevel`, `logCreator`, `socketFactory`, `enforceRequestTimeout`, `authenticationTimeout`, `reauthenticationThreshold`, `maxInFlightRequests`, `transactionTimeout`                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+
+Any other key of `client`, `consumer` or `producer` is passed to platformatic as it is, unchecked
+(`idempotent`, `maxInflights`, `metrics`...): a misspelt one is ignored silently. Producers default to
+`maxInflights: 16` (platformatic's own is 5), since each request and each reply is a produce request
+of its own.
+
+Defaults of the main options:
+
+| Option                            | Default                              |
+| --------------------------------- | ------------------------------------ |
+| `client.brokers`                  | `KAFKA_BROKERS`, `localhost:9092`    |
+| `client.clientId`                 | `bunavel-consumer`, plus `postfixId` |
+| `consumer.groupId`                | `bunavel-group`, plus `postfixId`    |
+| `postfixId`                       | `-server` / `-client`                |
+| `consumer.allowAutoTopicCreation` | `true`                               |
+| `consumer.maxBytes`               | 4 MiB                                |
+| `client.retry.initialRetryTime`   | 300 ms                               |
+| `client.retry.maxRetryTime`       | 30 000 ms                            |
+| `client.retry.multiplier`         | 2                                    |
+| `run.autoCommit`                  | `true`                               |
+| `run.repliesInFlight`             | 64                                   |
+| `run.maxRetries`                  | no limit                             |
+| `send.acks`                       | -1 (all in-sync replicas)            |
+| `maxBufferedMessages`             | 1024                                 |
+| `controlTopic`                    | `'bunavel.control'`                  |
+
+The main entry exports `KafkaContext`, `KafkaRetriableException` and the options types;
+`bunavel/microservices/kafka` exports `KafkaServerTransport` and `KafkaClientTransport`.

@@ -1,0 +1,139 @@
+---
+title: Error handling
+description: How resolver errors become GraphQL errors, with codes from HTTP exceptions, masking of unexpected errors, and a final formatError hook.
+---
+
+A GraphQL response carries errors next to the data: a field that fails is `null` in `data` (or nulls its
+parent, when it is non-null) and gets an entry in `errors`, with its message, location, path and
+`extensions`. bunavel decides what each entry says, so clients get useful codes and your internals stay
+private.
+
+## HTTP exceptions
+
+Throw the same exceptions you throw from routes. An `HttpException` becomes an error with its message,
+an `extensions.code` derived from it, and `extensions.status`:
+
+```ts title="src/cats/cats.resolver.ts"
+@Query(() => Cat)
+@Args('id', () => ID)
+catOrThrow(id: string): Cat {
+  const cat = this.catsService.findOne(id);
+
+  if (!cat) throw new NotFoundException(`Cat ${id} not found`);
+
+  return cat;
+}
+```
+
+```json
+{
+  "data": null,
+  "errors": [
+    {
+      "message": "Cat 7 not found",
+      "locations": [{ "line": 1, "column": 3 }],
+      "path": ["catOrThrow"],
+      "extensions": { "code": "NOT_FOUND", "status": 404 }
+    }
+  ]
+}
+```
+
+| Status             | `extensions.code`                          |
+| ------------------ | ------------------------------------------ |
+| 400                | `BAD_REQUEST`                              |
+| 401                | `UNAUTHENTICATED`                          |
+| 403                | `FORBIDDEN`                                |
+| 404                | `NOT_FOUND`                                |
+| 409                | `CONFLICT`                                 |
+| 413                | `PAYLOAD_TOO_LARGE`                        |
+| 415                | `UNSUPPORTED_MEDIA_TYPE`                   |
+| 422                | `UNPROCESSABLE_ENTITY`                     |
+| 429                | `TOO_MANY_REQUESTS`                        |
+| 500                | `INTERNAL_SERVER_ERROR`                    |
+| 503                | `SERVICE_UNAVAILABLE`                      |
+| 504                | `GATEWAY_TIMEOUT`                          |
+| validation failure | `BAD_USER_INPUT`, with `extensions.issues` |
+
+For any other status, a custom exception class names the code: `PaymentRequiredException` becomes
+`PAYMENT_REQUIRED`. Without a class name to go on, the code is `HTTP_<status>`. The exception's other body
+fields are copied into `extensions` too. `errorCode(exception)` from `bunavel/graphql` returns the code bunavel
+would use.
+
+## Error mappers
+
+The app's [error mappers](/docs/http/error-mapping) (`app.mapErrors()`) run before anything else, so an
+error from your database or a domain error maps the same way on resolvers as on routes:
+
+```ts title="src/main.ts"
+app.mapErrors((error) =>
+  error instanceof OutOfFood ? new ConflictException('Out of food') : undefined,
+);
+```
+
+A resolver that throws `OutOfFood` then answers with the message `Out of food`, code `CONFLICT` and
+status 409.
+
+## GraphQL errors and custom codes
+
+A thrown `GraphQLError` passes through unchanged, as does any error carrying its own `extensions.code`:
+
+```ts title="src/cats/cats.resolver.ts"
+import { GraphQLError } from 'bunavel/graphql';
+
+throw new GraphQLError('Too many cats', { extensions: { code: 'CAT_LIMIT', limit: 10 } });
+```
+
+Errors graphql-js raises itself (syntax errors, validation errors, a variable that doesn't fit its type) are
+sent as graphql-js words them, except that bunavel removes the value an invalid variable's message quotes
+(the client sent it, and it may be large or sensitive) and keeps the path into the variable.
+
+## Unexpected errors
+
+Anything else (a `TypeError`, a driver error no mapper handled) is reported to the app's
+`onUnhandledError` and sent as `Internal server error` with `extensions.code: 'INTERNAL_SERVER_ERROR'`, so a
+stack trace or a connection string never reaches the client.
+
+To see the real messages, during development for example, turn masking off:
+
+```ts title="src/app.module.ts"
+GraphQLModule.forRoot({ maskErrors: process.env.NODE_ENV === 'production' });
+```
+
+Unexpected errors are reported either way.
+
+## Exception filters
+
+A filter on the resolver (or a global one) sees the error first. What it returns becomes the field's
+value; an `Error` it returns or throws becomes the field's error, and goes through the rules above. See
+[Guards and interceptors](/docs/graphql/guards-and-interceptors#exception-filters).
+
+## formatError
+
+`formatError(formatted, error)` has the last say over each error sent, after mapping and masking. It receives
+the formatted error and graphql-js's `GraphQLError` (with `originalError` when a resolver threw), and returns
+the error to send:
+
+```ts title="src/app.module.ts"
+GraphQLModule.forRoot({
+  // Drop locations, and tag errors a resolver threw.
+  formatError: ({ locations, ...formatted }, error) => ({
+    ...formatted,
+    extensions: { ...formatted.extensions, fromResolver: error.originalError !== undefined },
+  }),
+});
+```
+
+## Request errors
+
+Some errors stop the request before anything executes: a malformed body, a missing query, a document that
+fails validation. How they are answered depends on what the client accepts:
+
+- With `Accept: application/graphql-response+json`, request errors get a 4xx status, as the GraphQL over
+  HTTP specification describes.
+- Otherwise the response is `application/json` with status 200 once the request is well formed.
+
+A `context` option that throws answers the request with the status of the `HttpException` it threw (else
+500), mapped and masked like a resolver's error; over WebSocket it answers that operation with an error.
+
+When the client disconnects mid-operation, execution is aborted and nothing is logged for it.

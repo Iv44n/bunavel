@@ -1,0 +1,143 @@
+---
+title: Standalone applications
+description: Boot the app without an HTTP server, for scripts, one-off jobs, migrations, CLI commands and workers.
+---
+
+Not every process serves HTTP. A nightly report, a migration, a CLI command or a queue worker needs the same
+providers and configuration as the server, but no port. `Bunavel.createApplicationContext()` boots the app
+without a server: you get every provider and every lifecycle hook.
+
+```ts title="scripts/send-daily-report.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from '../src/app.module';
+import { ReportService } from '../src/reports/report.service';
+
+await using ctx = await Bunavel.createApplicationContext(AppModule); // closed at the end of the block
+
+await ctx.get(ReportService).sendDaily();
+```
+
+Run it with `bun scripts/send-daily-report.ts`. There is no separate command for scripts: a file that creates a
+context is all it takes.
+
+`createApplicationContext()` resolves once `onModuleInit` and `onApplicationBootstrap` have run. `await using`
+calls `close()` when the block ends, which runs the shutdown hooks.
+
+## Getting providers
+
+`get(token)` returns a singleton, or a new instance of a transient provider. It looks the way the root module
+sees things first: its own providers, its imports' exports, then global modules. If that finds nothing, it
+tries every other module's providers, so a script can reach a provider that isn't exported to the root.
+
+If more than one module holds the token, `get()` throws and asks you to pick one with `select()`:
+
+```ts
+const repo = ctx.select(UsersModule).get(UsersRepo);
+```
+
+`select(Module)` returns that module, with the same `get()`, `resolve()` and `select()`. Lookups from it see
+what that module sees. Add `{ strict: true }` to look only at the selected module's own providers:
+
+```ts
+const repo = ctx.select(UsersModule).get(UsersRepo, { strict: true });
+```
+
+When a class is imported several times as dynamic modules (`forFeature()`), `select(Feature)` throws, since it
+can't know which one you mean. Pass the `DynamicModule` object from the imports list instead:
+
+```ts title="src/app.module.ts"
+export const users = Db.forFeature('users');
+export const orders = Db.forFeature('orders');
+
+@Module({ imports: [users, orders] })
+export class AppModule {}
+```
+
+```ts
+const usersDb = ctx.select(users).get(DbHandle);
+```
+
+## Request-scoped and transient providers
+
+`get()` refuses request-scoped providers. Use `resolve(token)`, which gives each call a fresh scope, so fresh
+instances. A singleton comes back as it is, with no scope.
+
+```ts
+const job = ctx.resolve(JobContext); // request-scoped or transient
+```
+
+Pass your own `RequestScope` to share instances between calls and to set what `inject(REQUEST)` sees, then end
+it with `scope.end()`:
+
+```ts
+import { RequestScope } from 'bunavel';
+
+const scope = new RequestScope({ jobId: 42 });
+const a = ctx.resolve(JobContext, scope);
+const b = ctx.resolve(JobLogger, scope); // shares a's request-scoped dependencies
+
+await scope.end();
+```
+
+`close()` ends the scopes `resolve()` made on its own that have `onRequestDestroy` hooks to run (only those are
+kept until then), while connections are still open. Jobs draining in `beforeApplicationShutdown` can still
+resolve: scopes made then are ended too. After `close()` has ended its scopes, `resolve()` refuses to make
+another one; singletons and a scope you pass still work.
+
+## Background modules
+
+Modules that work in the background run as they do in a server, with no HTTP involved. Queue workers,
+schedules, workflow workers, the outbox relay, the webhook worker, microservice clients, event listeners and
+Inngest Connect start at boot and keep the process alive. `close()` drains them: active jobs, steps and
+publishes finish, async listeners are awaited, and clients disconnect.
+
+That makes a context the natural entry point for a worker process:
+
+```ts title="src/worker.ts"
+const ctx = await Bunavel.createApplicationContext(WorkerModule);
+
+ctx.enableShutdownHooks(); // close() on SIGTERM and SIGINT, then exit
+```
+
+A script that shouldn't start them can turn them off in its module (`relay: { enabled: false }`,
+`worker: false`, and so on; see each module's page). Inngest's `serve` mode needs an HTTP endpoint, so in a
+context only its client (sending events) is useful.
+
+## Shutdown
+
+`close(signal?)` runs the same sequence as the HTTP app, without stopping a server: `SHUTDOWN_SIGNAL` aborts,
+then `beforeShutdown`, `onModuleDestroy`, `beforeApplicationShutdown` and `onApplicationShutdown`. It is safe to
+call twice. `await using` calls it at the end of the block (`Symbol.asyncDispose`), and
+`enableShutdownHooks()` calls it on `SIGTERM` and `SIGINT`, then exits. See
+[Lifecycle events](/docs/fundamentals/lifecycle-events#shutdown).
+
+## Options
+
+```ts
+const ctx = await Bunavel.createApplicationContext(AppModule, {
+  logger: false,
+  abortOnError: true,
+});
+```
+
+| Option         | Default     | Meaning                                                                                                                                                                                                    |
+| -------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `logger`       | the console | Where the framework's own lines go (lifecycle hook errors, package warnings) until a `LoggerModule` takes over: a logger with `debug`/`log`/`warn`/`error`, a `forContext()` factory, or `false` for none. |
+| `abortOnError` | `false`     | When boot fails: `false` rejects with the error; `true` writes the error (to the given logger, else to stderr, even with `logger: false`) and exits with code 1.                                           |
+
+If boot fails (a provider throws, an `onModuleInit` or `onApplicationBootstrap` rejects), the app is shut down
+before the error is reported, without the `beforeShutdown` phase, since it never served anything. Only
+instances whose `onModuleInit` completed get their shutdown hooks; ones without that hook count as
+initialized. That teardown gets at most 10 s.
+
+## Loading features on demand
+
+A CLI with many commands boots faster when each command's module loads only when that command runs. Combine a
+context with [`LazyModuleLoader`](/docs/fundamentals/lazy-loading-modules):
+
+```ts
+await using ctx = await Bunavel.createApplicationContext(CliModule);
+const reports = await ctx
+  .get(LazyModuleLoader)
+  .load(() => import('./reports/reports.module').then((m) => m.ReportsModule));
+```

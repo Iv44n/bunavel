@@ -1,0 +1,132 @@
+---
+title: Custom decorators
+description: Write your own decorators for route metadata, combine several decorators into one, and share request helpers.
+---
+
+bunavel's decorators are TC39 standard decorators: plain functions that receive the decorated value and
+a context object. Your own decorators are the same kind of function, so you can write them, wrap
+bunavel's, and combine several into one without any helper from the framework.
+
+## Metadata decorators
+
+The most common custom decorator attaches a value to a route for a guard or interceptor to read. Build it
+on `SetMetadata(key, value)`:
+
+```ts title="src/common/roles.decorator.ts"
+import { SetMetadata } from 'bunavel';
+
+export const ROLES_KEY = Symbol('roles');
+
+export const Roles = (...roles: string[]) => SetMetadata(ROLES_KEY, roles);
+```
+
+It works on a route or on a whole controller. At runtime the value is in `ctx.route.metadata`, a
+read-only `Map` that merges the controller's metadata with the route's (the route's wins for the same
+key):
+
+```ts title="src/common/roles.guard.ts"
+const roles = ctx.route.metadata.get(ROLES_KEY) as string[] | undefined;
+```
+
+The CLI writes this kind of decorator:
+
+```sh
+bunavel generate decorator roles
+```
+
+```ts title="src/roles/roles.decorator.ts"
+import { SetMetadata } from 'bunavel';
+
+export const ROLES_KEY = Symbol('roles');
+
+/** `@Roles('a', 'b')`; a guard reads it with `ctx.route.metadata.get(ROLES_KEY)`. */
+export const Roles = (...args: string[]) => SetMetadata(ROLES_KEY, args);
+```
+
+[Guards](/docs/overview/guards#role-based-access-with-metadata) shows the full roles example.
+
+## Request helpers
+
+Handlers receive the whole request context, so there are no parameter decorators to extract values from
+it. Write a function instead. Take a `RequestContext`, the part every context shares whatever its route
+types, so the helper works from handlers (`Ctx<...>`) and from guards and interceptors (`Context`) alike:
+
+```ts title="src/common/current-user.ts"
+import { UnauthorizedException, type RequestContext } from 'bunavel';
+
+export function currentUser(ctx: RequestContext) {
+  if (!ctx.user) throw new UnauthorizedException();
+  return ctx.user;
+}
+```
+
+```ts title="src/cats/cats.controller.ts"
+@Get('/mine')
+mine(ctx: Ctx<'/mine'>) {
+  const user = currentUser(ctx);
+  return this.catsService.findByOwner(user.id);
+}
+```
+
+`ctx.user` takes its type from the `Register` interface you augment once (see
+[Guards](/docs/overview/guards#the-authenticated-user)), so `currentUser()` returns your user type.
+
+For values that are part of the input, prefer a route schema: it validates, transforms and types them in
+one place (see [Validation](/docs/overview/validation)).
+
+## Decorator composition
+
+A route often needs several decorators that always go together: metadata, a guard, maybe an interceptor.
+Combine them into one by writing a decorator that applies each of them:
+
+```ts title="src/common/auth.decorator.ts"
+import { SetMetadata, UseGuards } from 'bunavel';
+import { AuthGuard } from './auth.guard';
+import { ROLES_KEY } from './roles.decorator';
+import { RolesGuard } from './roles.guard';
+
+export function Auth(...roles: string[]) {
+  return (target: unknown, ctx: ClassDecoratorContext | ClassMethodDecoratorContext) => {
+    SetMetadata(ROLES_KEY, roles)(target, ctx);
+    UseGuards(AuthGuard, RolesGuard)(target, ctx);
+  };
+}
+```
+
+`SetMetadata()`, `@UseGuards()`, `@UseInterceptors()` and `@UseFilters()` all return decorators that
+accept a class or a method, so `Auth` works on both:
+
+```ts title="src/cats/cats.controller.ts"
+@Controller('cats')
+export class CatsController {
+  @Get('/')
+  findAll() {
+    return this.catsService.findAll();
+  }
+
+  @Post('/', { body: CreateCatDto })
+  @Auth('admin')
+  create(ctx: Ctx<'/', { body: typeof CreateCatDto }>) {
+    return this.catsService.create(ctx.body);
+  }
+}
+```
+
+Keep route decorators (`@Get()`, `@Post()` and the others) out of composed decorators: they check the
+handler's `ctx` type against the route, and that check only works when they decorate the method directly.
+
+## Decorators for discovery
+
+Some decorators aren't read per request but looked up once at boot, to find every method that handles a
+job or an event, say. `DiscoveryService.createDecorator()` makes a decorator whose values discovery can
+query across the whole app; see [Discovery service](/docs/fundamentals/discovery-service).
+
+## Details
+
+- **Application order.** Standard decorators apply from the bottom up, closest to the method first. For
+  `SetMetadata` that only matters when two decorators set the same key on the same target: the one written
+  higher wins. Within one `@UseGuards()` (or `@UseInterceptors()`, `@UseFilters()`), the arguments keep
+  their order; with two `@UseGuards()` stacked on one method, the one closer to the method runs first.
+- **Metadata storage.** Decorators store their data in the class's `Symbol.metadata` object. bunavel
+  installs a `Symbol.metadata` polyfill when it is imported, so this works whether or not the runtime
+  defines it.

@@ -1,0 +1,113 @@
+---
+title: Streaming
+description: Reply to one request with many values, paced by the client so a slow reader holds the server back.
+---
+
+A message handler can reply with more than one value. The client iterates the reply and gets each
+value as it arrives. Use it for exports, progress reports, or any result too large to build in
+memory at once.
+
+## Streaming from a handler
+
+Return an async iterable, most simply by making the handler an `async *` method:
+
+```ts title="src/cats/cats-reports.controller.ts"
+import { Controller } from 'bunavel';
+import { MessagePattern, RpcContext, TcpContext } from 'bunavel/microservices';
+
+@Controller()
+export class CatsReportsController {
+  @MessagePattern('cats.export')
+  async *export(since: number, _ctx: TcpContext, rpc: RpcContext) {
+    for (let page = since; page < since + 10; page++) {
+      rpc.throwIfAborted();
+      yield { page, rows: await this.loadPage(page) };
+    }
+  }
+
+  private async loadPage(page: number): Promise<string[]> {
+    return [`cat ${page}`];
+  }
+}
+```
+
+Each yielded item is one reply, then the stream ends. A handler may also return anything with a
+`subscribe()` method, such as an RxJS Observable or any object shaped like one (RxJS isn't a
+dependency): each emission is a reply.
+
+## Reading a stream
+
+`send()` returns a `ReplyStream`. Iterate it to read every value:
+
+```ts title="src/cats/cats-export.service.ts"
+for await (const page of this.cats.send<{ page: number }>('cats.export', 0)) {
+  if (page.page > 3) break; // stops the server's generator
+}
+
+const last = await this.cats.send<{ page: number }>('cats.export', 0); // the last value only
+```
+
+Awaiting a streamed reply resolves to its last value. A `ReplyStream` is sent once: it can be
+awaited again, but not also iterated, and iterated only once.
+
+## Pacing
+
+Iterating a reply paces it. The request asks for 1024 items; the server pulls an item from its source
+only while it has credit, and the client grants more as the loop reads half of them. So a slow
+consumer holds the server's generator back instead of queueing without bound, and the timeout doesn't
+run while the server waits for the consumer.
+
+Change the credit per call with `send(pattern, data, { credit })`. `credit: 0` doesn't pace.
+
+Pacing works over TCP, in-process, Redis, NATS and RabbitMQ, and over Kafka on the native wire. Over
+gRPC a stream is paced by HTTP/2's own flow control. Awaited replies aren't paced: only the last value
+is kept anyway.
+
+## Cancelling
+
+Breaking out of the loop, a timeout or an abort cancels the stream. The server stops its source:
+`return()` on an async iterator, so a generator's `finally` runs, or `unsubscribe()` on an
+Observable, at once even while it waits for an emission. It sends nothing more. Inside the handler,
+`rpc.signal` aborts and `rpc.throwIfAborted()` throws.
+
+The server also stops a stream:
+
+- when its connection closes (TCP, in-process),
+- when no credit came for `streamCreditTimeout` (a server option, 5 minutes; the client gets an
+  error),
+- on shutdown (the client gets "The remote service is shutting down"; `close()` waits up to a second
+  for those streams to finish).
+
+A request given up before its first item still listens for 30 s and cancels a server that starts
+streaming late. An async generator stuck on an `await` takes its `return()` only once that settles.
+
+## Per-transport behaviour
+
+| Transport       | Paced and cancelled                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------------------- |
+| TCP, in-process | Yes; control messages go on the request's connection.                                                                 |
+| NATS            | Yes; control messages go to a subject of the server's own.                                                            |
+| RabbitMQ        | Yes; control messages go to a server-named exclusive queue.                                                           |
+| Redis           | Yes; control messages go to a channel of the server's own.                                                            |
+| Kafka           | On the native wire, through the control topic (`controlTopic`). Not on the 'nest' wire or with `controlTopic: false`. |
+| gRPC            | HTTP/2 flow control paces; a cancelled call (or its `AbortSignal`) stops it.                                          |
+| MQTT            | Not paced or cancelled (yet).                                                                                         |
+
+## Details
+
+- Grants are totals, not increments. A client waiting on a stream that went quiet sends its last
+  grant again (after 1 s, then backing off), so a lost control message doesn't stall it.
+- The server gives the address for control messages in its first reply, and the client answers that
+  first reply at once. Until its answer arrives the server holds the stream back only for its first
+  credit, then waits at most a second before going on unpaced. So a broker that refuses the control
+  channel (a subscribe or publish permission) leaves streams unpaced rather than stuck, and a server
+  whose control subscription is refused still starts.
+- A server that doesn't pace (another implementation) never sends that first reply marker, so the
+  client sends it nothing and reads its stream as before.
+- On Redis, where every subscribed server answers a request, the first to answer is paced and the
+  others are told to stop.
+- A client on the native wire always paces, so its stream is paced from the first item; if no credit
+  arrives within a second (a refused control channel), it goes on unpaced, logged once per server.
+- An Observable can't be paused: what it emits ahead of a paced client is queued on the server, with
+  a warning past 10 000 items.
+- Interceptors see the start of a stream (the handler returning the iterable), not each item.

@@ -1,0 +1,23 @@
+{
+  "title": "Microservices",
+  "pages": [
+    "overview",
+    "streaming",
+    "wire-format",
+    "tcp",
+    "redis",
+    "mqtt",
+    "nats",
+    "rabbitmq",
+    "kafka",
+    "grpc",
+    "in-process",
+    "exception-filters",
+    "validation",
+    "pre-request-hooks",
+    "guards",
+    "interceptors",
+    "custom-transports",
+    "nest-interop"
+  ]
+}

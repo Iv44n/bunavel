@@ -1,0 +1,421 @@
+---
+title: Internationalization
+description: Translate messages into the language of each request, message or job, with ICU plurals, typed keys and translated validation errors.
+---
+
+`bunavel/i18n` translates messages into the language of the current call: an HTTP request, a
+microservice message, a WebSocket message, or a job you tell it about. Catalogs are JSON or YAML files
+read at boot with Bun's file APIs (or objects in memory). Messages use a subset of ICU MessageFormat
+(plural, select, number, date), compiled once at load, and keys can be typed from a generated `.d.ts`.
+
+## Getting started
+
+Put a catalog per language in a `locales` directory:
+
+<Files>
+  <Folder name="locales" defaultOpen>
+    <File name="en.json" />
+    <File name="fr.json" />
+    <Folder name="en" defaultOpen>
+      <File name="cats.yaml" />
+    </Folder>
+    <Folder name="fr" defaultOpen>
+      <File name="cats.yaml" />
+    </Folder>
+  </Folder>
+</Files>
+
+```json title="locales/en.json"
+{ "greeting": "Hello, {name}!" }
+```
+
+```yaml title="locales/en/cats.yaml"
+# keys under `cats.`
+adopted: '{count, plural, =0 {No cat adopted} one {# cat adopted} other {# cats adopted}}'
+fee: 'Fee: {amount, number, currency/EUR}, due {due, date, long}'
+```
+
+Then import `I18nModule.forRoot()` in the root module. It is global.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AcceptLanguageResolver, FileLoader, I18nModule, QueryResolver } from 'bunavel/i18n';
+
+@Module({
+  imports: [
+    I18nModule.forRoot({
+      fallbackLanguage: 'en',
+      loader: new FileLoader({ path: 'locales' }),
+      resolvers: [new QueryResolver(['lang']), new AcceptLanguageResolver()],
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+`fallbackLanguage` is required: it is used when nothing resolves a language, and it is the last step of
+every fallback chain. `resolvers` decide each call's language (see
+[Resolving the language](/docs/application/internationalization#resolving-the-language)).
+
+## Translating
+
+Inject `I18nService` and call `t(key, options)`. Without a language, it translates into the current
+call's:
+
+```ts title="src/cats/cats.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { I18nService } from 'bunavel/i18n';
+
+@Injectable()
+export class CatsService {
+  private readonly i18n = inject(I18nService);
+
+  adopted(count: number) {
+    return this.i18n.t('cats.adopted', { args: { count } }); // "3 cats adopted"
+  }
+}
+```
+
+`t()` takes `args` (values for the placeholders), `lang` (translate into this language instead) and
+`defaultValue` (returned when no language has the key).
+
+In a handler, `i18n(ctx)` returns a translator for that call without injecting anything:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get, type Ctx } from 'bunavel';
+import { i18n } from 'bunavel/i18n';
+
+@Controller('cats')
+export class CatsController {
+  @Get('/hello')
+  hello(ctx: Ctx<'/hello'>) {
+    return i18n(ctx).t('greeting', { args: { name: 'Ada' } });
+  }
+}
+```
+
+The functions `t()`, `currentLanguage()` and `i18n(ctx)` work without injection. Inside a call they use
+that call's app; outside one, the newest app that registered `I18nModule`.
+
+## Catalogs
+
+`new FileLoader({ path })` scans the directory with `Bun.Glob` for `.json`, `.yaml` and `.yml` files,
+reads them with `Bun.file`, and parses YAML with `Bun.YAML`.
+
+- `locales/<lang>.json` holds a language's root keys.
+- `locales/<lang>/<ns>.json` puts its keys under the namespace `ns`, so `locales/en/cats.yaml`'s `fee`
+  is `t('cats.fee')`. Nested directories nest further: `locales/en/admin/users.json` is `admin.users.*`.
+- A namespace file is merged over the root file's keys of the same name.
+- Keys nest (`t('nested.deep.key')`), arrays are indexed (`list.0`), and numbers and booleans become
+  text.
+
+Catalog languages must be valid BCP 47 tags and are kept canonical (`en_US` loads as `en-US`). A file
+that doesn't parse (a cyclic YAML alias included), a message that doesn't compile, an unknown style or
+currency, or an invalid tag fails boot with the file, key or tag in the message. A key defined twice
+(`'a.b'` and `a: { b }`) is a warning. Files and directories named `__proto__`, `constructor` or
+`prototype` are skipped.
+
+To keep catalogs in memory instead, pass `translations`:
+
+```ts title="src/app.module.ts"
+I18nModule.forRoot({
+  fallbackLanguage: 'en',
+  translations: {
+    en: { greeting: 'Hello, {name}!' },
+    fr: { greeting: 'Bonjour, {name} !' },
+  },
+});
+```
+
+A loader is anything with `load()`, returning catalogs by language, and optionally
+`watch(onChange, onError)` and `root` (the directory, if any). `MemoryLoader` is the one `translations`
+uses.
+
+### Reloading
+
+`new FileLoader({ path, watch: true })` reloads when the directory changes, which is handy in
+development:
+
+```ts
+new FileLoader({ path: 'locales', watch: process.env.NODE_ENV !== 'production' });
+```
+
+It uses a recursive `fs.watch`, debounced by `debounceMs` (50 ms), and sees directories renamed into
+place. Watching starts once the app has booted. A watcher that breaks is logged and restarted after
+`watchRetryMs` (1000 ms), doubling while it keeps failing, up to 30 seconds.
+
+A reload compiles everything before swapping the catalogs in whole, so a request sees the old set or the
+new one, never half of each. A change that doesn't parse keeps the old catalogs and logs why.
+`inject(I18nService).reload()` reloads on demand and throws on failure.
+
+## Messages
+
+Messages use a subset of ICU MessageFormat:
+
+| Syntax                                                              | Result                                                              |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `{name}`                                                            | The argument. A missing one renders as `{name}`, so the gap shows.  |
+| `{count, plural, =0 {none} one {# cat} other {# cats}}`             | Picks a branch by `=n`, then by plural category; `#` is the number. |
+| `{place, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}` | The same with ordinal rules (`1st`, `2nd`).                         |
+| `{gender, select, female {She} other {They}}`                       | Picks a branch by value.                                            |
+| `{n, number}`, `{n, number, percent}`                               | A formatted number.                                                 |
+| `{d, date, long}`, `{d, time, short}`                               | A formatted date or time.                                           |
+
+- **Plurals** pick by `=n` first, then by `Intl.PluralRules` for the message's language (`zero`, `one`,
+  `two`, `few`, `many`, `other`). `offset:n` subtracts from the number shown as `#`.
+- **Numbers** go through `Intl.NumberFormat`. The style is `integer`, `percent`, `currency/EUR` (or
+  `::currency/EUR`), or a name from `formats.number`.
+- **Dates and times** go through `Intl.DateTimeFormat`, with `short`, `medium`, `long`, `full` or a name
+  from `formats.date` and `formats.time`. The argument can be a `Date`, a timestamp or an ISO string. An
+  argument a formatter can't take (an invalid date) renders as text, with a warning.
+- **Locale.** Numbers and dates use the locale asked for, so `en-GB`'s dates aren't American when its
+  messages come from `en`.
+- **Quoting** is ICU's: `''` is an apostrophe and `'{'` a literal brace.
+
+Named formats are set once:
+
+```ts
+I18nModule.forRoot({
+  fallbackLanguage: 'en',
+  loader: new FileLoader({ path: 'locales' }),
+  formats: { number: { money: { style: 'currency', currency: 'EUR' } } }, // {price, number, money}
+});
+```
+
+Every message is parsed once, at load. A message without placeholders stays a plain string, and Intl
+formatters are built once per language and style.
+
+<Callout type="warn">
+  Arguments are inserted as given. Escaping them for HTML is the caller's job.
+</Callout>
+
+A message that doesn't parse throws `MessageSyntaxError`, which fails boot or the reload.
+
+## Resolving the language
+
+The first time something in a call translates, the resolvers run in order, and the first candidate that
+matches a catalog wins. The result is kept for the rest of the call, so ten `t()` calls resolve once (a
+GraphQL request resolves once for all its field resolvers and DataLoader batches), and a route that never
+translates runs no resolver at all.
+
+| Resolver                       | Reads                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------ |
+| `new QueryResolver(['lang'])`  | A query parameter; on a WebSocket message, the upgrade URL's.                              |
+| `new AcceptLanguageResolver()` | The `Accept-Language` header, ordered by q-value (`fr-CH, fr;q=0.9, en;q=0.8`).            |
+| `new HeaderResolver('x-lang')` | A header holding one language; on microservice messages, the transport's headers (NATS's). |
+| `new CookieResolver('lang')`   | A cookie.                                                                                  |
+| `new UserResolver()`           | `ctx.user.locale`, then `language`, then `lang`.                                           |
+
+The names shown are the defaults. `UserResolver` also takes a property name, a list, or a function of the
+user:
+
+```ts
+new UserResolver((user: { settings: { lang: string } }) => user.settings.lang);
+```
+
+A plain function is a resolver too. It gets the call's context (`Context`, `RpcContext` or `WsContext`)
+and returns a language, a list of candidates best first, or `undefined` to pass to the next resolver:
+
+```ts title="src/app.module.ts"
+import { RpcContext } from 'bunavel/microservices';
+
+I18nModule.forRoot({
+  fallbackLanguage: 'en',
+  loader: new FileLoader({ path: 'locales' }),
+  resolvers: [
+    new QueryResolver(['lang']),
+    new UserResolver(),
+    new CookieResolver(),
+    new AcceptLanguageResolver(),
+    (ctx) => (ctx instanceof RpcContext ? (ctx.data as { lang?: string }).lang : undefined),
+  ],
+});
+```
+
+Resolvers are synchronous. A user's preference only exists once a guard has set `ctx.user`, so a `t()`
+in a guard that runs before authentication resolves without it. On WebSockets each message is a call:
+`setLanguage()` in a message handler lasts for that message only.
+
+`parseAcceptLanguage(header)` is exported for your own resolvers; it returns the header's languages
+ordered by q-value.
+
+### Matching
+
+Candidates are canonicalized (`en_us` is `en-US`) and tried longest first (`en-GB-oxendict`, then
+`en-GB`), then through their likely script (`zh-TW` and `zh-HK` reach `zh-Hant`), then the bare language
+(`en-GB` is answered by `en`), then a regional variant of it (`pt` is answered by `pt-BR`). When nothing
+matches, the language is `fallbackLanguage`.
+
+The tag asked for stays the locale numbers and dates are formatted in: `i18n.locale` and
+`translator.locale` return it, while `i18n.language` and `translator.lang` return the catalog that
+answers.
+
+### Fallbacks and missing keys
+
+A key missing in the language is looked up in its shorter forms (`zh-Hant-TW`, `zh-Hant`, `zh`), then in
+`fallbacks[lang]`, then in `fallbackLanguage`:
+
+```ts
+I18nModule.forRoot({
+  fallbackLanguage: 'en',
+  fallbacks: { 'pt-BR': 'pt-PT' }, // a language or a list
+  loader: new FileLoader({ path: 'locales' }),
+});
+```
+
+Keys and steps in `fallbacks` are matched like languages, and unknown ones are warned about.
+
+A key no language has returns `defaultValue` if given, else `missingKey(key, lang)` if set, else the key
+itself. Each fallback and each missing key is warned about once per language and key, unless
+`NODE_ENV=production`; `warnMissing` turns this on or off, and `logger` takes the warnings.
+
+## Outside a request
+
+Outside a call, the language is `fallbackLanguage`, unless the code runs inside `runInLanguage(lang, fn)`
+(or `i18n.run(lang, fn)`). It wins everywhere `fn` reaches, awaits included, and nests:
+
+```ts
+import { runInLanguage } from 'bunavel/i18n';
+
+await runInLanguage(user.locale, () => this.notifier.sendReminder(user));
+```
+
+Queue jobs run outside the request that added them, so carry the language in the job and decorate the
+processor method with `@UseLanguage()`. It runs the method in the language its function returns from the
+method's arguments:
+
+```ts title="src/cats/cats.processor.ts"
+import { UseLanguage } from 'bunavel/i18n';
+import type { Job } from 'bunavel/queue';
+
+// where the job is added: queue.add('welcome', { name, lang: this.i18n.language })
+@UseLanguage((job: Job<{ lang: string; name: string }>) => job.data.lang)
+async welcome(job: Job<{ lang: string; name: string }>) {
+  return this.i18n.t('mail.welcome', { args: { name: job.data.name } });
+}
+```
+
+When the function returns nothing, the method runs in the language it would have had.
+
+Two more tools:
+
+- `i18n.translator('fr')` returns `t()` bound to a language, with `lang`, `locale` and `has(key)`. Pass
+  it to templates and jobs.
+- `i18n.setLanguage(lang)` changes the current call's language for the rest of the call, for example
+  after loading a profile. It is matched against the catalogs like a resolved language.
+
+## Typed keys
+
+Set `typesOutputPath`, and a `.d.ts` declaring every key of every language is written at boot and on
+every reload. `t('nope')` is then a compile error.
+
+```ts title="src/app.module.ts"
+I18nModule.forRoot({
+  fallbackLanguage: 'en',
+  loader: new FileLoader({ path: 'locales' }),
+  typesOutputPath: 'src/i18n.generated.d.ts',
+});
+```
+
+The file augments `I18nRegister` in `'bunavel/i18n'` (`typesModule` changes the module). It is
+rewritten only when the keys change, after the new catalogs are in use; never inside the locales
+directory (symlinks resolved); and not at all under `NODE_ENV=production`. A file that can't be written is
+a warning, not a failure.
+
+With in-memory catalogs, augment it by hand. `KeyPaths<typeof en>` gives the keys of an object:
+
+```ts title="src/i18n.d.ts"
+import type { en } from './locales/en';
+
+declare module 'bunavel/i18n' {
+  interface I18nRegister {
+    translations: typeof en;
+  }
+}
+```
+
+`I18nRegister` also accepts `{ keys: 'a.b' | 'c' }` with the keys listed directly. `renderKeyTypes(keys, module)` returns the text of the generated file, for your own tooling.
+
+## Validation messages
+
+With `validation: true`, schema validation errors on HTTP routes, WebSocket and microservice messages and
+GraphQL arguments are answered in the call's language (see [Validation](/docs/overview/validation)).
+
+A message that is a key is translated, with the issue's fields as arguments (`{minimum}`, `{maximum}`,
+`{field}`, `{path}`):
+
+```ts
+const CreateCat = z.object({ name: z.string().min(3, 'errors.name_short') });
+```
+
+```yaml title="locales/en/errors.yaml"
+name_short: '{field} needs at least {minimum} characters'
+```
+
+Otherwise, an issue with a `code` (as zod's have) tries `validation.<code>_<origin|format|expected>`
+(`validation.too_small_string`), then `validation.<code>`, and keeps the library's message when neither
+exists. `validation: { keyPrefix: 'errors' }` changes the `validation` prefix.
+
+Each app's formatter applies to that app's calls only; other apps in the process keep their messages.
+`setValidationMessageFormatter(fn)` from `bunavel` installs a process-wide formatter of your own. An
+app's i18n formatter wins over it, and it returns a function that removes it.
+
+## Mail
+
+A [mail](/docs/application/mail) template rendered in a request is rendered in its language.
+`mailer.queue()` renders when called, so a queued mail is too. For another recipient, pass a translator
+as a prop, `template(Welcome, { t: i18n.translator(user.locale), name })`, or send inside
+`runInLanguage(user.locale, () => mailer.send(...))`, where `t()` in the component translates into it.
+
+## Performance
+
+Measured in process (`bun bench/i18n.ts`): `t()` on a plain message runs at about 40 million calls a
+second, with an interpolated argument 14 million, a plural 10 million and a currency 2.5 million (Intl's
+own cost). Resolving the language from `Accept-Language` and translating once adds about 0.4 µs to a
+request.
+
+## Options
+
+`I18nModule.forRoot(options)`; `forRootAsync({ imports, inject, useFactory })` builds them from other
+providers.
+
+| Option             | Default                         | Description                                               |
+| ------------------ | ------------------------------- | --------------------------------------------------------- |
+| `fallbackLanguage` | required                        | Used when nothing resolves; the last step of every chain. |
+| `fallbacks`        | none                            | Extra steps before `fallbackLanguage`, per language.      |
+| `loader`           | none                            | Where catalogs come from (`new FileLoader({ path })`).    |
+| `translations`     | none                            | In-memory catalogs by language, instead of a loader.      |
+| `resolvers`        | none                            | How a call's language is found, in order.                 |
+| `typesOutputPath`  | none                            | Where to write the key types.                             |
+| `typesModule`      | `'bunavel/i18n'`                | The module the generated file augments.                   |
+| `formats`          | none                            | Named `number`, `date` and `time` formats.                |
+| `validation`       | off                             | Translate validation errors; `true` or `{ keyPrefix }`.   |
+| `missingKey`       | returns the key                 | `(key, lang) => string` for keys no language has.         |
+| `warnMissing`      | on unless `NODE_ENV=production` | Warn about fallbacks and missing keys.                    |
+| `logger`           | console                         | An object with `warn(message)`.                           |
+
+`FileLoader` options:
+
+| Option         | Default  | Description                                                                  |
+| -------------- | -------- | ---------------------------------------------------------------------------- |
+| `path`         | required | The locales directory.                                                       |
+| `watch`        | `false`  | Reload when a file changes.                                                  |
+| `debounceMs`   | `50`     | How long changes settle before a reload.                                     |
+| `watchRetryMs` | `1000`   | First wait before watching again after the watch breaks; doubles up to 30 s. |
+
+`I18nService`:
+
+| Member                    | Description                                                     |
+| ------------------------- | --------------------------------------------------------------- |
+| `t(key, options?)`        | Translates into the current language, or `options.lang`.        |
+| `has(key, lang?)`         | Whether the key exists in the language's chain.                 |
+| `language`                | The current language (the catalog that answers).                |
+| `locale`                  | The locale numbers and dates are formatted in.                  |
+| `languages`               | The languages with a catalog.                                   |
+| `fallbackLanguage`        | The fallback language.                                          |
+| `keys()`                  | Every key of every language, sorted.                            |
+| `setLanguage(lang, ctx?)` | Sets the current call's language (or `ctx`'s).                  |
+| `languageOf(ctx)`         | The language of a call, resolved now if it wasn't yet.          |
+| `run(lang, fn)`           | Runs `fn` in a language.                                        |
+| `translator(lang?)`       | `t()` bound to a language.                                      |
+| `reload()`                | Reloads the catalogs; throws on failure and keeps the old ones. |

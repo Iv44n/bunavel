@@ -1,0 +1,121 @@
+---
+title: Async local storage
+description: Reach per-request state from deep inside your services, with bunavel's call scope or an AsyncLocalStorage of your own.
+---
+
+Some values belong to the request being served rather than to any one function: the tenant, the current user, the request's abort signal. Passing them as arguments through every service gets tedious. `AsyncLocalStorage` (from `node:async_hooks`, which Bun implements) carries a value along an async call chain instead, so any code called while handling the request can read it.
+
+bunavel already uses one for its own needs, and you can add your own. This page shows both, and when to reach for request-scoped providers instead.
+
+## What bunavel carries for you
+
+Every call the framework runs (an HTTP request, a microservice message, a GraphQL resolver) is a _call scope_, kept in an `AsyncLocalStorage`. Three functions from `bunavel` read it from anywhere the call reaches, with no context argument:
+
+```ts title="src/cats/cats.service.ts"
+import { Injectable, callSignal, throwIfCallAborted } from 'bunavel';
+
+@Injectable()
+export class CatsService {
+  async importAll(urls: string[]) {
+    for (const url of urls) {
+      throwIfCallAborted(); // stop between items once the client went away
+      await fetch(url, { signal: callSignal() }); // and abort the one in flight
+    }
+  }
+}
+```
+
+- `currentCall()` returns the call, or `undefined` outside one. It has `signal`, `aborted` and `throwIfAborted()`.
+- `callSignal()` is `currentCall()?.signal`.
+- `throwIfCallAborted()` throws the abort's reason if the call was aborted, and does nothing outside a call.
+
+The call scope carries cancellation only. When to use it, and what aborts a call, is covered in [Cancellation](/docs/fundamentals/cancellation).
+
+### Leaving the call
+
+`runOutsideCall(fn)` runs `fn` outside the current call, for work that should outlive the request: a fire-and-forget write, a background job.
+
+```ts title="src/audit/audit.service.ts"
+import { runOutsideCall } from 'bunavel';
+
+runOutsideCall(() => void this.audit.record(event));
+```
+
+Inside `fn`, `currentCall()` and `callSignal()` return `undefined`, so a client disconnecting doesn't stop the work, and transactions it starts commit. Log lines and spans it writes still belong to the request. It doesn't leave a transaction already open: work that joins one still commits or rolls back with it.
+
+## Your own request context
+
+To carry your own values, such as a tenant id, create an `AsyncLocalStorage` and enter it in a middleware. Everything `next()` runs (guards, interceptors, the handler and the services it calls) sees the store:
+
+```ts title="src/common/request-context.ts"
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Context, Next } from 'bunavel';
+
+interface RequestContext {
+  tenantId: string;
+}
+
+const storage = new AsyncLocalStorage<RequestContext>();
+
+/** Middleware: runs the rest of the request inside a fresh context. */
+export function requestContext(ctx: Context, next: Next) {
+  const tenantId = ctx.req.headers.get('x-tenant') ?? 'public';
+  return storage.run({ tenantId }, next);
+}
+
+export function tenantId(): string {
+  const store = storage.getStore();
+  if (!store) throw new Error('tenantId() called outside a request');
+  return store.tenantId;
+}
+```
+
+Register the middleware first, so everything after it runs inside the context:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+import { requestContext } from './common/request-context';
+
+const app = await Bunavel.create(AppModule);
+app.use(requestContext);
+await app.listen(3000);
+```
+
+Any service can now ask for the tenant:
+
+```ts title="src/cats/cats.service.ts"
+import { Injectable } from 'bunavel';
+import { tenantId } from '../common/request-context';
+
+@Injectable()
+export class CatsService {
+  findAll() {
+    return this.repository.findByTenant(tenantId());
+  }
+}
+```
+
+Your store follows async work started during the request, so it is still readable in places bunavel runs outside the call scope: CQRS event handlers the request publishes, and code inside `runOutsideCall()`. Work that starts later on its own (a queue job, a scheduled run) has no store, so keep `tenantId()`'s error, or a default, for those.
+
+The store object is shared by everything in the request, so a guard can fill in more once it knows it, for example `storage.getStore()!.userId = user.id` if you add a `userId` field.
+
+## Request-scoped providers instead
+
+The other way to have per-request state is a [request-scoped provider](/docs/fundamentals/injection-scopes): a class built once per request, which can inject `REQUEST` (the route's context):
+
+```ts title="src/common/tenant.ts"
+import { Injectable, REQUEST, Scope, inject } from 'bunavel';
+
+@Injectable({ scope: Scope.REQUEST })
+export class Tenant {
+  readonly id = inject(REQUEST).req.headers.get('x-tenant') ?? 'public';
+}
+```
+
+How to choose:
+
+- **Request-scoped providers** are explicit: the dependency shows in the constructor, and tests pass a fake request. But scope bubbles: every provider that injects `Tenant` becomes request-scoped too and is built per request, and singletons that need to stay singletons (scheduled jobs, `@OnEvent` listeners) can't inject it at all.
+- **An `AsyncLocalStorage`** keeps every provider a singleton and reaches code that isn't a provider at all. The dependency is implicit, so read it through one small function like `tenantId()` and fail loudly outside a request.
+
+For log fields only, you need neither: `logger.assign({ tenantId })` in a guard adds the field to every later line of the request. See [Logging](/docs/application/logging).

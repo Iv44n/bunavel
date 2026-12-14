@@ -1,0 +1,235 @@
+---
+title: Webhooks
+description: Send signed webhooks to your customers' endpoints from inside a database transaction, and manage their subscriptions.
+---
+
+A webhook is an HTTP request your application sends to someone else's server when something happens: an order ships, a payment fails. `bunavel/webhooks` handles both directions:
+
+- **Outgoing.** You call `Webhooks.dispatch(tx, ...)` inside your transaction. After commit, the message is fanned out to every endpoint subscribed to it, signed with the [Standard Webhooks](https://www.standardwebhooks.com/) scheme, and delivered with retries, backoff and a delivery log.
+- **Incoming.** `@VerifyWebhook(name)` checks a sender's signature against the raw body, enforces a replay window and skips ids it has already processed. See [Receiving webhooks](/docs/http/webhooks-receiving).
+
+This page sets the module up, sends a first webhook and manages the endpoints that receive it. The following pages cover [deliveries and retries](/docs/http/webhooks-deliveries), [security](/docs/http/webhooks-security), [receiving](/docs/http/webhooks-receiving) and [testing](/docs/http/webhooks-testing).
+
+## Setup
+
+Outgoing webhooks travel through the [transactional outbox](/docs/reliability/transactional-outbox), so a message is only sent if the transaction that produced it commits. Register `OutboxModule` beside `WebhooksModule`, and give the webhooks a store for endpoints and deliveries:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { OutboxModule } from 'bunavel/outbox';
+import { SqlModule } from 'bunavel/sql';
+import { WebhooksModule } from 'bunavel/webhooks';
+
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!), // Postgres, MySQL or SQLite
+    OutboxModule.forRoot(),
+    WebhooksModule.forRoot({
+      eventTypes: ['order.shipped', 'order.cancelled'],
+      store: {}, // Bun.sql, on SqlModule's connection
+      encryption: { keys: process.env.WEBHOOK_KEYS!.split(',') },
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+`eventTypes` lists the message types your application sends. `dispatch()` and endpoint subscriptions refuse any other type. Type names are letters, digits and `_ . : -`, up to 191 characters.
+
+`encryption.keys` seals endpoint secrets at rest; see [Secrets at rest](/docs/http/webhooks-security#secrets-at-rest).
+
+The module is global. `Webhooks`, `WebhookEndpoints`, `WebhookDeliveries`, `WebhookWorker`, `WebhookVerifier`, `WebhooksEvents` and `WebhooksStorage` can be injected anywhere.
+
+<Callout type="warn">
+  If `OutboxModule` is missing, boot fails with a `WebhooksConfigError`. A service that only
+  receives webhooks sets `outgoing: false` instead, which drops `dispatch()`, the worker and the
+  fan-out. It still needs the outbox for incoming deduplication, unless every receiver turns
+  `dedupe` off.
+</Callout>
+
+## Sending a webhook
+
+Inject `Webhooks` and call `dispatch()` with the transaction your own writes use:
+
+```ts title="src/orders/orders.service.ts"
+import { inject, Injectable } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { Webhooks } from 'bunavel/webhooks';
+import type { Order } from './order';
+
+@Injectable()
+export class OrdersService {
+  private readonly sql = inject(Sql);
+  private readonly webhooks = inject(Webhooks);
+
+  async ship(order: Order) {
+    await this.sql.begin(async (tx) => {
+      await tx`update orders set status = 'shipped' where id = ${order.id}`;
+      await this.webhooks.dispatch(tx, {
+        type: 'order.shipped',
+        tenant: order.partnerId,
+        data: order,
+      });
+    }); // rolled back? nothing is ever sent
+
+    this.webhooks.notify(); // deliver now instead of at the next poll
+  }
+}
+```
+
+`dispatch()` writes an outbox message in `tx`. The transaction can be a `sql.begin()` handle, or a Drizzle or Prisma transaction on Bun.sql, the same handles `Outbox.add()` takes. It resolves `{ id }`, the message id.
+
+`notify()` wakes the outbox relay and the delivery worker right away. Call it after the transaction commits; without it, the message goes out at their next poll.
+
+The message takes:
+
+| Field    | Description                                                                                                       |
+| -------- | ----------------------------------------------------------------------------------------------------------------- |
+| `type`   | One of `eventTypes`.                                                                                              |
+| `tenant` | Whose endpoints receive it: 1 to 191 characters.                                                                  |
+| `data`   | The payload's `data`, serialized to JSON when `dispatch()` runs. Use `null` for none; `undefined` is refused.     |
+| `id`     | Optional. Your own message id: 1 to 64 letters, digits, `_`, `:` or `-`. Defaults to `msg_` followed by a UUIDv7. |
+
+A body larger than `delivery.maxPayloadSize` (256 KiB by default), an unknown type, or a bad tenant or id throws `InvalidWebhookMessageError`.
+
+### What happens after commit
+
+Once the transaction commits, the outbox relay hands the message to the fan-out. The fan-out creates one **delivery** per enabled endpoint of that tenant that subscribes to the type, and the [worker](/docs/http/webhooks-deliveries#the-worker) sends each delivery.
+
+A delivery is unique per message and endpoint, so a message the outbox redelivers creates nothing new.
+
+A message id is used once. It is the `webhook-id` receivers deduplicate by, so if an id is dispatched again with a different tenant, type or body, the fan-out refuses it with `WebhookMessageConflictError` and the outbox dead-letters it. That can only happen with your own `id`, once outbox retention has forgotten the first message. Refusing it is safer than sending the first body again, or having receivers silently drop the second.
+
+### The request
+
+The body is `{ type, timestamp, data }`, serialized once and stored as text, so every attempt and every replay sends the same bytes:
+
+```json
+{ "type": "order.shipped", "timestamp": "2026-12-11T09:30:00.000Z", "data": { "id": "o1" } }
+```
+
+Each request is a `POST` with `content-type: application/json`, a `user-agent` (`delivery.userAgent`, `bunavel-webhooks/1` by default) and the three Standard Webhooks headers:
+
+| Header              | Value                                                                                    |
+| ------------------- | ---------------------------------------------------------------------------------------- |
+| `webhook-id`        | The message id, the same on every attempt.                                               |
+| `webhook-timestamp` | When the attempt was signed, in epoch seconds.                                           |
+| `webhook-signature` | `v1,` and the base64 HMAC-SHA256 of `id.timestamp.body`, keyed with the `whsec_` secret. |
+
+Receivers can verify these with any Standard Webhooks library. During a [secret rotation](#rotating-a-secret) the header carries two `v1` signatures, separated by a space.
+
+## Endpoints
+
+An endpoint is a URL that a tenant subscribed to some of your event types. `WebhookEndpoints` manages them, and every call takes a scope with the tenant:
+
+```ts title="src/partners/partner-hooks.service.ts"
+import { inject, Injectable } from 'bunavel';
+import { WebhookEndpoints } from 'bunavel/webhooks';
+
+@Injectable()
+export class PartnerHooksService {
+  private readonly endpoints = inject(WebhookEndpoints);
+
+  async subscribe(partnerId: string) {
+    const scope = { tenant: partnerId };
+
+    const { endpoint, secret } = await this.endpoints.create(scope, {
+      url: 'https://partner.example.com/hooks',
+      eventTypes: ['order.shipped'], // or ['*'] for every type
+      description: 'orders',
+      metadata: { contact: 'ops@partner.example.com' },
+    });
+
+    return { id: endpoint.id, secret }; // show the secret to the partner once
+  }
+}
+```
+
+`create()` resolves the endpoint and its secret, a Standard Webhooks `whsec_...` value. The secret is returned only here, by `rotateSecret()` and by `getSecret()`; the endpoint object never carries it. To bring your own secret (for example when moving from another sender), pass `secret`: it must decode to 24 to 64 bytes. Pass `enabled: false` to create the endpoint disabled.
+
+The other calls:
+
+```ts
+await endpoints.list(scope, { limit: 50, after: lastId }); // newest first
+await endpoints.get(scope, id);
+await endpoints.update(scope, id, { eventTypes: ['*'], enabled: true });
+await endpoints.getSecret(scope, id);
+await endpoints.delete(scope, id);
+```
+
+- `list()` pages with `limit` (1 to 500, default 50) and `after`, the last id of the previous page.
+- `update()` changes `url`, `eventTypes`, `description` (`null` clears it), `metadata` and `enabled`. `enabled: true` re-enables a disabled endpoint and restarts its failure clock; `enabled: false` disables it (reason `manual`).
+- `delete()` removes the endpoint; its pending deliveries fail with reason `endpoint-deleted`.
+
+Another tenant's endpoint is "not found": `WebhookEndpointNotFoundError`, with `status` 404. URLs and types are checked when saved, and anything refused throws `InvalidWebhookEndpointError` (400): a scheme other than https (unless `allowHttp`), credentials or a fragment in the URL, localhost or a cloud metadata host, a blocked IP literal, or a type outside `eventTypes`. The full rules are on [Webhook security](/docs/http/webhooks-security).
+
+### Rotating a secret
+
+```ts
+const { secret, previousSecretExpiresAt } = await endpoints.rotateSecret(scope, id);
+```
+
+After `rotateSecret()`, the old secret keeps signing for `secretRotationOverlap` (24 hours by default). During the overlap every request carries both `v1` signatures, so the receiver can switch to the new secret whenever it is ready. Pass `{ overlap: 0 }` to retire the old secret at once, or `{ secret }` to set the new one yourself.
+
+## Storage
+
+`store` decides where endpoints, messages, deliveries and attempts live.
+
+With SQL options (`store: {}` or `store: { sql, connection, prefix, migrate }`), they are kept on Bun.sql, in Postgres, MySQL 8 or SQLite:
+
+- **Connection.** `sql` is a Bun `SQL` client. Without it, the store uses SqlModule's connection (`connection` names one), else the outbox's client.
+- **Tables.** `webhook_endpoints`, `webhook_messages`, `webhook_deliveries`, `webhook_attempts` and `webhook_migrations`. `prefix` replaces `webhook_`; on Postgres it may start with `schema.`.
+- **Migrations.** The schema is created or upgraded at boot unless `NODE_ENV=production` or `migrate: false`. Then boot only checks the schema version and throws `WebhookSchemaError` if the tables are missing or behind. `migrationSql('postgres' | 'mysql' | 'sqlite', { prefix })` returns the DDL to put in your own migrations.
+
+Times are stored as epoch milliseconds from the application's clock.
+
+<Callout type="warn">
+  On SQLite, don't call the webhooks services from inside an open `sql.begin()` on the same client:
+  each of their statements waits for that transaction to finish.
+</Callout>
+
+Without `store`, everything is kept in memory, which suits development and tests. In production that is refused at boot unless you set `allowInMemoryStorage: true`. A receive-only service (`outgoing: false`) needs no webhook store at all: incoming deduplication lives in the outbox inbox table, on OutboxModule's database.
+
+Any object implementing the `WebhookStore` interface can be passed as `store` instead.
+
+## Async configuration
+
+`WebhooksModule.forRootAsync()` takes the same options from a factory:
+
+```ts title="src/app.module.ts"
+WebhooksModule.forRootAsync({
+  imports: [],
+  inject: [],
+  useFactory: async () => ({
+    eventTypes: ['order.shipped'],
+    store: {},
+    encryption: { keys: await loadKeys() },
+  }),
+});
+```
+
+`outbox.topic` and `outgoing` decide which providers the module registers, so they can't come only from the factory. Pass them beside `useFactory`; the factory may repeat them, but not change them.
+
+## Options
+
+| Option                  | Default                       | Description                                                                                           |
+| ----------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `eventTypes`            | `[]`                          | The types this app sends. An empty list allows any valid name.                                        |
+| `store`                 | memory                        | SQL store options, or a `WebhookStore`. See [Storage](#storage).                                      |
+| `allowInMemoryStorage`  | `false`                       | Allow the memory store in production.                                                                 |
+| `outbox.topic`          | `'bunavel.webhooks.dispatch'` | The outbox topic `dispatch()` writes.                                                                 |
+| `outgoing`              | `true`                        | `false` for a receive-only service.                                                                   |
+| `retry`                 | 13 attempts                   | Attempts, backoff and `retryIf`. See [Retries](/docs/http/webhooks-deliveries#retries).               |
+| `disableEndpointAfter`  | `'5d'`                        | Disable an endpoint whose every attempt failed for this long; `false` never.                          |
+| `secretRotationOverlap` | `'24h'`                       | How long the old secret keeps signing after `rotateSecret()`.                                         |
+| `encryption.keys`       | none                          | 32-byte keys, base64 or hex. The first encrypts, all decrypt.                                         |
+| `delivery`              |                               | Timeout, destination policy and limits. See [Security](/docs/http/webhooks-security#options).         |
+| `worker`                |                               | The delivery worker. See [The worker](/docs/http/webhooks-deliveries#the-worker).                     |
+| `transport`             | `HttpWebhookTransport`        | Replaces the HTTP transport, e.g. with `FakeWebhookReceiver` in [tests](/docs/http/webhooks-testing). |
+| `receivers`             | `{}`                          | Incoming senders by name, for `@VerifyWebhook(name)`. See [Receiving](/docs/http/webhooks-receiving). |
+| `onEvent`               |                               | Called with every [webhook event](/docs/http/webhooks-deliveries#events).                             |
+| `logger`                | the console                   | An object with `debug`, `info`, `warn` and `error`. Lines are prefixed `[bunavel:webhooks]`.          |
+
+Durations are milliseconds or strings such as `'500ms'`, `'30s'`, `'5m'`, `'1h'` and `'2d'`. Bad options throw `WebhooksConfigError` where `forRoot()` runs.
+
+Every error the package throws extends `WebhooksError`, whose `status` is the HTTP status it maps to when it has one. Map them to responses with an [exception filter](/docs/overview/exception-filters) or [error mapping](/docs/http/error-mapping).

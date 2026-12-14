@@ -1,0 +1,381 @@
+---
+title: Session
+description: Keep per-visitor data on the server behind a signed cookie, with login regeneration, flash messages, timeouts and pluggable stores.
+---
+
+A session remembers a visitor between requests: who is signed in, what is in their cart, a message
+to show on the next page. `bunavel/session` keeps that data on the server and gives the browser only
+a signed cookie holding a random id. It handles regeneration on login, flash messages, rolling, idle
+and absolute timeouts, typed data, and memory, Redis, SQL or encrypted-cookie stores.
+
+## Getting started
+
+Import `SessionModule` once, in the root module:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { SessionModule, redisStore } from 'bunavel/session';
+
+@Module({
+  imports: [
+    SessionModule.forRoot({
+      secrets: [env.SESSION_SECRET, env.SESSION_SECRET_OLD], // newest first
+      store: redisStore(), // or memoryStore(), sqlStore(), cookieStore()
+      ttl: 12 * 60 * 60 * 1000, // 12 hours, in ms
+      cookie: { sameSite: 'lax', secure: true },
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+The module is global and installs its middleware on every route. Without a `store`, sessions live in
+memory, in this process only.
+
+To read the options from other providers (a config service holding the secrets), use
+`SessionModule.forRootAsync({ imports, inject, useFactory })`.
+
+## Using the session
+
+`session(ctx)` returns the request's session. Its data methods are async, because the first call
+loads the session from the store.
+
+```ts title="src/cart/cart.controller.ts"
+import { Controller, Get, Post, type Ctx } from 'bunavel';
+import { session } from 'bunavel/session';
+
+@Controller('cart')
+export class CartController {
+  @Get()
+  async show(ctx: Ctx) {
+    return (await session<{ cart: string[] }>(ctx).get('cart')) ?? [];
+  }
+
+  @Post(':sku')
+  async add(ctx: Ctx<':sku'>) {
+    const s = session<{ cart: string[] }>(ctx);
+
+    await s.set('cart', [...((await s.get('cart')) ?? []), ctx.params.sku]);
+  }
+}
+```
+
+The session API:
+
+| Method                 | Description                                                                                     |
+| ---------------------- | ----------------------------------------------------------------------------------------------- |
+| `get(key)`             | A value, or `undefined`.                                                                        |
+| `set(key, value)`      | Stores a value.                                                                                 |
+| `assign(values)`       | Stores several values at once.                                                                  |
+| `has(key)`             | Whether a key is set.                                                                           |
+| `delete(key)`          | Removes a key.                                                                                  |
+| `clear()`              | Removes all data.                                                                               |
+| `all()`                | All data, as an object.                                                                         |
+| `isNew()`              | Whether the request came without a session (or its session had expired).                        |
+| `flash(type, message)` | Queues a message that `flashes(type)` reads once. `flashes()` with no type returns all of them. |
+| `regenerate(options?)` | Gives the session a new id and destroys the old one. See below.                                 |
+| `destroy()`            | Removes the session from the store and clears the cookie.                                       |
+| `touch()`              | Extends an unchanged session.                                                                   |
+| `save()`               | Writes now, instead of when the response goes out (before a redirect, say).                     |
+| `id`                   | The session id, `undefined` until the session's first change. Never send it anywhere.           |
+
+### Other ways to reach it
+
+In a service, inject `SessionService` and call `current()`; `currentSession()` does the same as a
+plain function:
+
+```ts title="src/cart/cart.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { SessionService } from 'bunavel/session';
+
+@Injectable()
+export class CartService {
+  private readonly sessions = inject(SessionService);
+
+  async items() {
+    return (await this.sessions.current().get('cart')) ?? [];
+  }
+}
+```
+
+On a controller or any provider called during a request, `@Session()` gives the current session as
+a class accessor. Standard decorators cannot decorate parameters, so it decorates an `accessor`
+field, read per request while the instance itself stays a singleton:
+
+```ts title="src/cart/cart.controller.ts"
+import { Controller, Post, type Ctx } from 'bunavel';
+import { Session } from 'bunavel/session';
+
+@Controller('cart')
+export class CartController {
+  @Session() accessor session!: Session<{ cart: string[] }>;
+
+  @Post()
+  async add(ctx: Ctx) {
+    await this.session.set('cart', [...((await this.session.get('cart')) ?? []), 'sku']);
+  }
+}
+```
+
+## Logging in and out
+
+On login, and on any change of privilege, give the session a new id with `regenerate()`. An id an
+attacker planted in the browser before login is then worthless after it (session fixation). The
+`login()` and `logout()` helpers do this for you:
+
+```ts title="src/auth/auth.controller.ts"
+import { Controller, Post, inject, type Ctx } from 'bunavel';
+import { login, logout, session } from 'bunavel/session';
+import { Credentials } from './credentials.schema';
+import { UsersService } from '../users/users.service';
+
+@Controller('auth')
+export class AuthController {
+  private readonly users = inject(UsersService);
+
+  @Post('login', { body: Credentials })
+  async login(ctx: Ctx<'login', { body: typeof Credentials }>) {
+    const user = await this.users.verify(ctx.body);
+
+    await login(ctx, user.id); // regenerate(), then set('userId', user.id)
+    await session(ctx).flash('info', 'Welcome back');
+  }
+
+  @Post('logout')
+  async logout(ctx: Ctx<'logout'>) {
+    await logout(ctx); // destroy()
+  }
+}
+```
+
+- `login(ctx, userId, key?)` calls `regenerate()`, then stores the id under `key` (default
+  `'userId'`).
+- `regenerate()` keeps the data, so a cart survives login. `regenerate({ keepData: false })` starts
+  empty.
+- `logout(ctx)` calls `destroy()`, which removes the session from the store and clears the cookie
+  with the same attributes it was set with, so `Partitioned` and `__Host-` cookies really go.
+- After `destroy()`, `save()` writes nothing.
+
+### Setting ctx.user from the session
+
+With [authentication](/docs/security/authentication), `sessionAuthenticator()` sets `ctx.user` from
+the id `login()` stored:
+
+```ts title="src/app.module.ts"
+import { AuthModule } from 'bunavel/auth';
+import { sessionAuthenticator } from 'bunavel/session';
+
+AuthModule.forRoot({
+  authenticate: sessionAuthenticator({ load: (id: string) => users.find(id) }),
+});
+```
+
+`load` returns the user, or `null` when they are gone (the request is then anonymous). `key`
+changes the session key it reads (default `'userId'`). A request without a session cookie never
+touches the store. The session middleware runs before guards, so `AuthGuard` sees the user.
+
+## Typed data
+
+Augment `SessionData` to type every session in the app:
+
+```ts title="src/session.d.ts"
+declare module 'bunavel/session' {
+  interface SessionData {
+    userId: string;
+    cart: string[];
+  }
+}
+```
+
+Or pass the type per call: `session<{ cart: string[] }>(ctx)`.
+
+To check the data at runtime, pass a Standard Schema (zod, valibot and others) as `schema`. Data is
+checked on save, where a failure throws (so a 500), and on load, where data that no longer fits
+starts a fresh session. The schema's output is what is kept, so transforms and defaults run on every
+save and load: keep them idempotent, so that parsing their own output gives the same output.
+
+## Expiry
+
+- `ttl` (default 24 hours) is how long an unchanged session lives.
+- `rolling: true` re-sends the cookie and extends the session on every response that carries one,
+  whether the route read the session or not. That is a store read and a touch per such request.
+- `idleTimeout` ends sessions unused for that long. An unchanged session that is read is touched
+  once a tenth of the timeout has passed, and the cookie is re-sent with the extended `Max-Age`.
+- `absoluteTimeout` ends sessions that old, however active. `regenerate()` restarts its clock.
+- `saveUninitialized: true` gives every visitor without a session cookie a new, empty session and
+  its cookie, whether the route reads it or not, without a store read. That is a store entry for
+  every cookieless request (bots, health checks, crawlers), so leave it off unless you need it.
+
+All durations are in milliseconds.
+
+## Stores
+
+### Memory
+
+`memoryStore({ max })` keeps sessions in this process only. Past `max` sessions (default 10,000), the
+least recently used go first. Use it for development and single-instance apps.
+
+### Redis
+
+`redisStore({ client?, connection?, prefix? })` uses Bun's `RedisClient`: the client you pass, else
+the [RedisModule](/docs/application/redis) connection, else `REDIS_URL`. Each session is a hash
+holding the record and, apart, `lastSeen`. A load is one `HMGET`, saves and touches are Lua scripts,
+and expiry runs on the Redis server's clock. Keys start with `prefix` (default
+`'bunavel:session:'`).
+
+### SQL
+
+`sqlStore({ sql?, connection?, table?, migrate? })` stores sessions in Postgres, MySQL 8 or SQLite
+through `Bun.sql`, using the [SqlModule](/docs/data/sql) connection by default. A load is one
+select; saving or touching is an insert for a new session and an update while the row exists.
+Expiry is judged on the database's clock, and expired rows are pruned every 10 minutes.
+
+The table (`sessions` by default, `schema.name` on Postgres) is created at boot unless
+`NODE_ENV=production` or `migrate: false`. For your own migrations, get the DDL from
+`sessionSchemaSql('postgres' | 'mysql' | 'sqlite', { table })`.
+
+### Encrypted cookie
+
+`cookieStore({ maxSize })` keeps the whole session in the cookie, encrypted with AES-256-GCM through
+Web Crypto. Each secret gets its own key, derived with HKDF, and the session id is the additional
+data, so a ciphertext cannot be moved to another id. There is no store to run, but:
+
+- every request carries the whole session;
+- saving one larger than `maxSize` (default 4,000 bytes) throws;
+- `destroy()` can only ask the browser to drop the cookie, so a copy taken earlier stays valid until
+  it expires;
+- expiry is checked from the record inside the cookie, not from the cookie's own lifetime.
+
+### Your own store
+
+A store implements `SessionStore`: `get(id)`, `create(id, record, ttl)`, `update(id, record, ttl)`,
+`touch(id, lastSeen, ttl)` and `destroy(id)`, plus optional `init()` (run at boot) and `close()`
+(run at shutdown). `update` and `touch` must change a session only while it still exists, and return
+`false` when it is gone. `ttl` is in milliseconds, and stores should key sessions by a hash of the
+id, not the id itself.
+
+## Ids and the cookie
+
+- Ids are 256 random bits from `crypto.getRandomValues` (43 base64url characters), signed with
+  [signed cookies](/docs/http/cookies) (an HMAC-SHA256 of the cookie's name and value).
+- A cookie that does not verify, or names a session the store no longer has, starts a new session
+  under a new id. An id is never taken from the client.
+- Stores key sessions by a SHA-256 of the id, so a leaked table holds no usable ids.
+- The cookie is named `sid`, and is `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` when
+  `NODE_ENV=production`, with `Max-Age` from `ttl`. `maxAge: null` makes a browser-session cookie.
+  `domain` and `partitioned` (CHIPS) are available too.
+- A `__Secure-` name is checked to be `secure`, and a `__Host-` name to be `secure`, without a
+  domain, on `/`.
+
+### Rotating secrets
+
+`secrets` are newest first: the first signs (and, for the cookie store, encrypts), and every one
+verifies. A cookie signed with an older secret is re-signed the next time its session is read. Each
+secret must be at least 32 characters. Drop the oldest once its cookies have expired. For a single
+secret, `secret` works too.
+
+## Cost
+
+- A request that never calls `session(ctx)` costs a `WeakMap` entry: no cookie parsing, no store
+  hit.
+- A request without a session cookie never hits the store, even when it reads the session.
+- The store is read at most once per request, on the first data call, and written at most once, when
+  the response goes out, and only when something changed (or `rolling`, `touch()` or the idle
+  timeout asks).
+- An unchanged session does not re-send its cookie.
+
+Measured in process with the memory store: a request that does not read the session costs 0.6 µs
+more than the same route without `SessionModule` (0.4 µs with a session cookie it does not read).
+Reading without a cookie costs 1.6 µs, reading a session 3.9 µs, and changing it 5.1 µs.
+
+## Concurrent requests
+
+- A touch (from `rolling`, `touch()` or the idle timeout) only extends the expiry and `lastSeen`. It
+  never rewrites the data, so a slow read-only request cannot undo a write another request made
+  meanwhile.
+- Saving and touching change a session only while it still exists. A request that loaded the
+  session before a logout (or a regenerate) elsewhere finished writes nothing rather than bringing
+  the session back, and leaves the cookie alone, since a login meanwhile may have set a new one. A
+  cookie naming nothing is cleared by the next request that loads it.
+- Two requests that both change the same session still race: the last write wins.
+
+## CSRF tokens
+
+Bind [CSRF](/docs/security/csrf) tokens to the session, so one session's token is useless to another
+and login (a new id) rotates them:
+
+```ts title="src/main.ts"
+import { SessionManager } from 'bunavel/session';
+
+app.useCsrf({ token: { sessionId: app.get(SessionManager).csrfSessionId } });
+```
+
+An id this instance destroyed (logout, regenerate) no longer counts as a session, so tokens bound
+to it die with it. On other instances that holds once the request loads its session.
+
+## WebSockets
+
+`SessionUpgradeGuard` reads the session on a gateway's upgrade request, and `upgradeSession(client)`
+returns it in `handleConnection` and message handlers:
+
+```ts title="src/chat/chat.gateway.ts"
+import { UseGuards } from 'bunavel';
+import { WebSocketGateway, type WsClient } from 'bunavel/ws';
+import { SessionUpgradeGuard, upgradeSession } from 'bunavel/session';
+
+@WebSocketGateway('/chat')
+@UseGuards(SessionUpgradeGuard)
+export class ChatGateway {
+  handleConnection(client: WsClient) {
+    const userId = upgradeSession<{ userId: string }>(client)?.userId;
+  }
+}
+```
+
+The data is a read-only snapshot taken at the upgrade, for the life of the connection. It does not
+follow later changes, a logout included: close a user's sockets on logout, or re-read the session
+before sensitive actions with `inject(SessionManager).read(ctx.req)` in a message handler, where
+`ctx.req` is the upgrade request. `read(request)` reads the session of any raw `Request`, read-only,
+and resolves to `undefined` without a valid session.
+
+Extend the guard to tighten it:
+
+```ts title="src/chat/chat-session.guard.ts"
+import { SessionUpgradeGuard } from 'bunavel/session';
+
+export class ChatSessionGuard extends SessionUpgradeGuard {
+  protected override readonly required = true; // 401 without a session
+  protected override readonly origins = ['https://app.example.com']; // 403 for other origins
+}
+```
+
+The gateway's own `origin` option already refuses cross-site upgrades by default. See
+[Gateways](/docs/websockets/gateways).
+
+## Options
+
+| Option              | Type                   | Default         | Description                                                               |
+| ------------------- | ---------------------- | --------------- | ------------------------------------------------------------------------- |
+| `store`             | store or factory       | `memoryStore()` | Where sessions live.                                                      |
+| `secrets`           | `string[]`             |                 | Keys, newest first. Each at least 32 characters.                          |
+| `secret`            | `string`               |                 | A single key, instead of `secrets`.                                       |
+| `cookie`            | `SessionCookieOptions` |                 | The cookie's attributes (below).                                          |
+| `ttl`               | `number` (ms)          | 24 hours        | How long an unchanged session lives.                                      |
+| `rolling`           | `boolean`              | `false`         | Re-send the cookie and extend the session on every response that has one. |
+| `saveUninitialized` | `boolean`              | `false`         | Save new sessions nobody wrote to, giving every visitor a cookie.         |
+| `idleTimeout`       | `number` (ms)          |                 | End sessions unused for this long.                                        |
+| `absoluteTimeout`   | `number` (ms)          |                 | End sessions this old, however active.                                    |
+| `schema`            | Standard Schema        |                 | Checks the data on save and load.                                         |
+
+`SessionCookieOptions`:
+
+| Option        | Type                          | Default                     | Description                                               |
+| ------------- | ----------------------------- | --------------------------- | --------------------------------------------------------- |
+| `name`        | `string`                      | `'sid'`                     | The cookie name.                                          |
+| `maxAge`      | `number \| null` (seconds)    | the session's `ttl`         | `null` makes a browser-session cookie.                    |
+| `sameSite`    | `'strict' \| 'lax' \| 'none'` | `'lax'`                     |                                                           |
+| `secure`      | `boolean`                     | `NODE_ENV === 'production'` |                                                           |
+| `httpOnly`    | `boolean`                     | `true`                      | Page scripts can't read the id.                           |
+| `domain`      | `string`                      |                             |                                                           |
+| `path`        | `string`                      | `'/'`                       |                                                           |
+| `partitioned` | `boolean`                     | `false`                     | CHIPS: partitioned by the top-level site. Needs `secure`. |

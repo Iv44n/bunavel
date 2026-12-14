@@ -1,0 +1,124 @@
+---
+title: Async providers
+description: Build providers whose value takes asynchronous work, such as opening a connection, before the application starts.
+---
+
+Some values aren't ready until asynchronous work finishes: a database connection, a configuration file read
+from disk, a secret fetched from a vault. Give such a provider an `async` factory. The container awaits it
+during boot, and the application doesn't start until every async factory has resolved.
+
+```ts title="src/database/database.providers.ts"
+import { InjectionToken } from 'bunavel';
+import { SQL } from 'bun';
+
+export const DATABASE = new InjectionToken<SQL>('DATABASE');
+
+export const databaseProviders = [
+  {
+    provide: DATABASE,
+    useFactory: async () => {
+      const sql = new SQL(process.env.DATABASE_URL!);
+
+      await sql`select 1`; // fail the boot if the database is unreachable
+
+      return sql;
+    },
+  },
+];
+```
+
+```ts title="src/database/database.module.ts"
+@Module({
+  providers: [...databaseProviders],
+  exports: [DATABASE],
+})
+export class DatabaseModule {}
+```
+
+## Injecting the result
+
+Classes inject the resolved value, not the promise:
+
+```ts title="src/cats/cats.repository.ts"
+import { inject } from 'bunavel';
+import { DATABASE } from '../database/database.providers';
+
+export class CatsRepository {
+  private readonly sql = inject(DATABASE); // SQL, already connected
+
+  findAll() {
+    return this.sql`select * from cats`;
+  }
+}
+```
+
+`inject()` stays synchronous. Constructors and field initializers can't await, so the container resolves
+every async factory before it builds the classes that need them. You don't need to order modules or imports
+for this to work: boot doesn't depend on import order.
+
+The container gets there in three passes. Factories whose dependencies aren't classes go first, then the
+remaining factories, then everything else. If a class still turns out to need a factory that isn't ready (a
+factory that depends on a class that depends on another factory), building that class stops, the factory is
+awaited, and the class is built again. That is why `inject()` calls belong before any side effect in a
+constructor; see [Custom providers](/docs/fundamentals/custom-providers#where-inject-works).
+
+## Dependencies of an async factory
+
+An async factory takes its dependencies through `inject`, like any factory. They are awaited first when they
+are async themselves.
+
+```ts title="src/cats/cats.providers.ts"
+export const CATS_TABLE = new InjectionToken<string>('CATS_TABLE');
+
+export const catsProviders = [
+  {
+    provide: CATS_TABLE,
+    useFactory: async (sql: SQL) => {
+      await sql`create table if not exists cats (id serial primary key, name text)`;
+
+      return 'cats';
+    },
+    inject: [DATABASE],
+  },
+];
+```
+
+## Closing what a factory opened
+
+The container calls lifecycle methods on the values factories return, the same as on class instances. Most
+clients don't have such methods, so close them from a provider that does:
+
+```ts title="src/database/database-closer.ts"
+import { inject, type OnApplicationShutdown } from 'bunavel';
+
+export class DatabaseCloser implements OnApplicationShutdown {
+  private readonly sql = inject(DATABASE);
+
+  async onApplicationShutdown() {
+    await this.sql.close();
+  }
+}
+```
+
+Add `DatabaseCloser` to `DatabaseModule`'s providers. Shutdown runs in reverse construction order, so the
+providers that use the connection shut down before it is closed. See
+[Lifecycle events](/docs/fundamentals/lifecycle-events).
+
+## When async factories run
+
+- **At boot, once.** A singleton async factory runs during `Bunavel.create()` (or `compile()` in tests),
+  before any `onModuleInit` hook.
+- **A rejection fails the boot.** The error rejects `Bunavel.create()`. Calling `Bunavel.create()` again runs
+  the factory again.
+- **Request-scoped and transient factories must be synchronous.** They run on every request or injection, so
+  a factory with `scope: Scope.REQUEST` or `Scope.TRANSIENT` that returns a promise throws
+  `... factory and returned a Promise`. Put the async part in a singleton factory and inject its result.
+- **Modules loaded later await theirs too.** A module loaded after boot with
+  [`LazyModuleLoader`](/docs/fundamentals/lazy-loading-modules) has its async factories awaited before
+  `load()` resolves.
+- **The error for an unresolved factory** is `X is a factory provider that has not been resolved yet`. You see
+  it when something injects a factory provider outside the container's boot sequence, before the factory
+  has run.
+
+Async factories are also how configurable modules take their options. See
+[Dynamic modules](/docs/fundamentals/dynamic-modules#async-configuration).

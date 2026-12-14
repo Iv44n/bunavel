@@ -1,0 +1,124 @@
+---
+title: Mapped types
+description: Derive input and object types from existing ones with PartialType, PickType, OmitType and IntersectionType, and hide inherited fields.
+---
+
+A create input and an update input usually share their fields, differing only in which are required.
+Mapped types derive one class's fields from another's, so you declare them once.
+
+Each helper returns a class that carries the derived `@Field()` declarations but is no GraphQL type of its
+own. Extend it and decorate the subclass with `@InputType()` or `@ObjectType()`:
+
+```ts title="src/cats/dto/update-cat.input.ts"
+import { InputType, PartialType } from 'bunavel/graphql';
+import { CreateCatInput } from './create-cat.input';
+
+@InputType()
+export class UpdateCatInput extends PartialType(CreateCatInput) {}
+```
+
+Starting from this input:
+
+```ts title="src/cats/dto/create-cat.input.ts"
+@InputType()
+export class CreateCatInput {
+  @Field(String) name!: string;
+  @Field(() => Int) age!: number;
+  @Field(() => Breed) breed!: Breed;
+}
+```
+
+## PartialType
+
+`PartialType(Base)` makes every field nullable (optional, in an input):
+
+```graphql title="schema.gql"
+input UpdateCatInput {
+  name: String
+  age: Int
+  breed: Breed
+}
+```
+
+A list field whose items were nullable keeps them nullable: `nullable: 'items'` becomes `'itemsAndList'`.
+
+## PickType
+
+`PickType(Base, keys)` keeps only the listed fields:
+
+```ts title="src/cats/dto/rename-cat.input.ts"
+@InputType()
+export class RenameCatInput extends PickType(CreateCatInput, ['name']) {}
+```
+
+## OmitType
+
+`OmitType(Base, keys)` keeps every field except the listed ones:
+
+```ts title="src/cats/dto/cat-age.input.ts"
+@InputType()
+export class CatAgeInput extends OmitType(CreateCatInput, ['name', 'breed']) {}
+```
+
+## IntersectionType
+
+`IntersectionType(A, B)` combines the fields of both classes. For a field in both, `B`'s declaration wins:
+
+```ts title="src/cats/dto/adopt-cat.input.ts"
+@InputType()
+class OwnerInput {
+  @Field(String) ownerName!: string;
+}
+
+@InputType()
+export class AdoptCatInput extends IntersectionType(CreateCatInput, OwnerInput) {}
+```
+
+## Composition
+
+The helpers compose:
+
+```ts title="src/cats/dto/update-cat-name.input.ts"
+@InputType()
+export class UpdateCatNameInput extends PartialType(PickType(CreateCatInput, ['name', 'age'])) {}
+```
+
+The TypeScript types follow: `PartialType` gives `Partial<T>`, `PickType` `Pick<T, K>`, `OmitType`
+`Omit<T, K>` and `IntersectionType` `A & B`, and the keys of `PickType` and `OmitType` are checked against
+the class.
+
+## What is copied
+
+The derived class copies the getters and methods behind the fields it keeps, so a `@Field()` getter still
+resolves on an object type derived with `PickType`. Constructors and property initializers are not copied:
+instances start empty, like any value a resolver builds itself.
+
+Deriving an input type from an object type works when every kept field has an input type (a scalar, an
+enum, an input type); an object-typed field can't be an input field.
+
+## Hiding inherited fields
+
+A class that extends an object type inherits all its fields. `@HideField()` leaves some out. On the
+subclass, name them:
+
+```ts title="src/owners/models/public-owner.model.ts"
+import { HideField, ObjectType } from 'bunavel/graphql';
+import { Owner } from './owner.model';
+
+@HideField('email')
+@ObjectType()
+export class PublicOwner extends Owner {}
+```
+
+or decorate a redeclared member:
+
+```ts title="src/owners/models/public-owner.model.ts"
+@ObjectType()
+export class PublicOwner extends Owner {
+  @HideField() override email = '';
+}
+```
+
+A name that isn't an inherited field throws (`@HideField('emial')` is a typo, not a no-op), and
+`@HideField()` on a class without names throws too. A member that never had `@Field()` is not in the schema
+in the first place, so it needs no `@HideField()`.

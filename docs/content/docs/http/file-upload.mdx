@@ -1,0 +1,179 @@
+---
+title: File upload
+description: Accept multipart uploads as Bun File objects, with per-field size, count, type and extension rules declared on the route.
+---
+
+Uploaded files are declared as route options. bunavel parses multipart bodies with Bun's native
+`formData()`, checks every file against the rules you declared before your handler runs, and hands
+you each file as a Bun `File`.
+
+## A single file
+
+Describe the file fields with `UploadedFile()` and pass them as the route's `files` option:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Post, UploadedFile, randomFilename, type Ctx } from 'bunavel';
+
+const AvatarFiles = {
+  avatar: UploadedFile({ maxSize: '2mb', types: ['image/*'], extensions: ['.png', '.jpg'] }),
+};
+
+@Controller('cats')
+export class CatsController {
+  @Post('avatar', { files: AvatarFiles })
+  async avatar(ctx: Ctx<'avatar', { files: typeof AvatarFiles }>) {
+    const file = ctx.files.avatar; // File
+    const name = randomFilename(file); // UUIDv7 + extension; never the client's name
+
+    await Bun.write(`./uploads/${name}`, file);
+
+    return { name };
+  }
+}
+```
+
+`ctx.files` is typed from the route's `files` option: a required `UploadedFile()` is a `File`. A route
+with `files` requires a `multipart/form-data` body.
+
+`randomFilename(file)` gives a UUIDv7 with the file's extension. Use it, never the client's file
+name, to decide where a file is stored. To store files in S3, R2 or MinIO instead of the local disk,
+write them with [file storage](/docs/application/file-storage):
+
+```ts title="src/cats/cats.controller.ts"
+const key = `avatars/${randomFilename(file)}`;
+
+await this.storage.write(key, file, { type: file.type });
+```
+
+## Several files and optional files
+
+`UploadedFiles()` accepts several files under one field, and `optional: true` makes a single file
+optional:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Post, UploadedFile, UploadedFiles, type Ctx } from 'bunavel';
+
+const GalleryFiles = {
+  photos: UploadedFiles({ maxCount: 10, maxSize: '5mb' }),
+  cover: UploadedFile({ optional: true }),
+};
+
+@Controller('cats')
+export class CatsController {
+  @Post('gallery', { files: GalleryFiles })
+  gallery(ctx: Ctx<'gallery', { files: typeof GalleryFiles }>) {
+    const photos = ctx.files.photos; // File[]
+    const cover = ctx.files.cover; // File | undefined
+
+    return { photos: photos.length, cover: cover?.name };
+  }
+}
+```
+
+A browser's empty file input counts as no file.
+
+## Text fields
+
+The form's text fields become `ctx.body`. A field sent several times becomes an array. When the
+route also has a `body` schema, it validates the text fields:
+
+```ts title="src/cats/cats.controller.ts"
+import { z } from 'zod';
+
+const Profile = z.object({ name: z.string(), tags: z.array(z.string()).optional() });
+
+@Post('avatar', { files: AvatarFiles, body: Profile })
+async avatar(ctx: Ctx<'avatar', { files: typeof AvatarFiles; body: typeof Profile }>) {
+  return { name: ctx.body.name, tags: ctx.body.tags, size: ctx.files.avatar.size };
+}
+```
+
+A field sent once is a string. When validation fails on such a field, it is retried as a one-item
+array, so `tags=a` satisfies `z.array(z.string())`. This works with any Standard Schema library and
+costs nothing when the first validation passes.
+
+## Errors
+
+The upload is checked before your handler runs, and every problem is reported at once.
+
+| Problem                                                                                                                                                            | Status |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ |
+| A file over `maxSize`, more than `maxCount` files, a body over the limit                                                                                           | 413    |
+| A missing required file, fewer than `minCount`, two files where one is expected, a file under an undeclared field, text in a file field, a wrong type or extension | 400    |
+| A body that is not multipart                                                                                                                                       | 415    |
+| A malformed multipart body                                                                                                                                         | 400    |
+
+400 responses list every issue as `{ in: 'files', path, message }`.
+
+## Types and extensions
+
+Bun sets `File.type` from the file name's extension and ignores the part's `Content-Type` header (as
+of Bun 1.4.5). So `types` is a friendlier way to filter by name: `'image/png'` matches exactly,
+`'image/*'` matches a family, and `'*/*'` accepts anything, even a file with no type. Parameters such
+as `;charset=utf-8` are ignored. `extensions` matches the name's extension, with or without the dot,
+case-insensitive.
+
+Neither option proves what the bytes are. When it matters, check the content itself (magic bytes, an
+image decoder).
+
+## Body size limits
+
+Bun's `formData()` buffers the whole body, so limits are enforced before parsing.
+
+- `app.listen({ maxRequestBodySize })` sets Bun's server-wide cap (default 128 MB). Bun answers 413
+  itself. See [HTTP server](/docs/http/http-server).
+- `maxBodySize: '10mb'` on a route lowers the cap for that route, for any body (JSON too). A larger
+  `Content-Length` is refused before reading, and a chunked body is counted as it is read. It can
+  only lower the server-wide cap, not raise it.
+- When every file rule sets `maxSize` (and `maxCount` for `UploadedFiles()`), the route gets a limit
+  by default: those files' total, plus 512 bytes of part headers per file, plus 1 MiB for fields.
+
+```ts title="src/imports/imports.controller.ts"
+@Post('import', { maxBodySize: '10mb' })
+async import(ctx: Ctx<'import'>) {
+  const rows = await ctx.readBody();
+  // ...
+}
+```
+
+The `Content-Length` check runs before guards and the handler, so it also covers a handler that
+reads `ctx.req` directly. A chunked body read that way is only capped by Bun's server-wide limit, so
+read bodies with `ctx.readBody()` or `ctx.formData()`.
+
+Sizes are bytes or a string with a unit: `'512kb'`, `'2mb'`, `'1.5gb'`. Units are binary multiples
+(1kb = 1024 bytes). `parseSize()` converts such a string to bytes.
+
+## Reading form data yourself
+
+Without a `files` option, `ctx.formData()` returns Bun's parsed `FormData`, and `ctx.readBody()`
+returns an object (files included). They share one parse, and both work in middleware in front of a
+mount.
+
+`ctx.bodyCached` is true once either has read the body. `ctx.req.bodyUsed && !ctx.bodyCached` means
+some code read `ctx.req` directly and the body is gone.
+
+## Options
+
+`UploadedFile(options)`:
+
+| Option       | Type                | Default | Description                                                                            |
+| ------------ | ------------------- | ------- | -------------------------------------------------------------------------------------- |
+| `maxSize`    | `Size`              |         | Largest accepted file. A bigger one answers 413.                                       |
+| `types`      | `readonly string[]` |         | Accepted MIME types, exact or by family (`'image/*'`).                                 |
+| `extensions` | `readonly string[]` |         | Accepted extensions, with or without the dot, case-insensitive.                        |
+| `optional`   | `boolean`           | `false` | When true, `ctx.files.x` is `File \| undefined`; otherwise a missing file answers 400. |
+
+`UploadedFiles(options)` takes `maxSize`, `types` and `extensions`, plus:
+
+| Option     | Type     | Default | Description                              |
+| ---------- | -------- | ------- | ---------------------------------------- |
+| `maxCount` | `number` |         | Most files accepted. More answer 413.    |
+| `minCount` | `number` | `0`     | Fewest files accepted. Fewer answer 400. |
+
+Route options that affect uploads:
+
+| Option        | Type        | Description                                                                            |
+| ------------- | ----------- | -------------------------------------------------------------------------------------- |
+| `files`       | `FilesSpec` | The multipart fields that carry files, by field name.                                  |
+| `body`        | schema      | With `files`, validates the text fields instead of a JSON body.                        |
+| `maxBodySize` | `Size`      | Largest body this route reads. Defaults to what the file rules add up to, if they can. |

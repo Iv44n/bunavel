@@ -1,0 +1,4 @@
+{
+  "title": "WebSockets",
+  "pages": ["gateways", "exception-filters", "validation", "guards", "interceptors", "adapters"]
+}

@@ -1,0 +1,205 @@
+---
+title: Injection scopes
+description: Control how long provider instances live, with singleton, request-scoped and transient providers.
+---
+
+By default every provider is a singleton: the container builds it once at boot and every consumer shares the
+instance for the life of the app. That is the right choice for almost everything, and it is the fastest.
+Sometimes an instance has to belong to one request (a tenant read from a header, a per-request cache) or to
+one consumer (a logger that knows which class it logs for). Scopes cover those cases.
+
+## The three scopes
+
+| Scope             | Instance                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------- |
+| `Scope.DEFAULT`   | One for the whole app (a singleton).                                                                    |
+| `Scope.REQUEST`   | One per HTTP request, shared by every stage of that request. One per connection for WebSocket gateways. |
+| `Scope.TRANSIENT` | A new one for every class that injects it.                                                              |
+
+Set a scope with `@Injectable({ scope })` on the class:
+
+```ts title="src/tenants/tenant.ts"
+import { Injectable, Scope, inject, REQUEST } from 'bunavel';
+
+@Injectable({ scope: Scope.REQUEST })
+export class Tenant {
+  readonly id = inject(REQUEST).headers.get('x-tenant');
+}
+```
+
+Or in the provider object, which wins over the class's decorator:
+
+```ts
+providers: [{ provide: CatsStore, useClass: SqlCatsStore, scope: Scope.REQUEST }];
+```
+
+`@Injectable()` works on controllers, guards, interceptors, filters, middleware classes and gateways too.
+
+## The request object
+
+Inject `REQUEST` to reach the current request. On an HTTP route it is the route's
+[`Context`](/docs/fundamentals/execution-context): headers, params, the authenticated user and so on. In a
+WebSocket gateway it is the upgrade request.
+
+Injecting `REQUEST` makes a provider request-scoped, exactly as injecting a request-scoped provider does.
+
+Factories can take it too. A request-scoped factory runs once per request:
+
+```ts title="src/database/database.providers.ts"
+import { REQUEST, Scope, type Context } from 'bunavel';
+
+export const tenantDbProvider = {
+  provide: TENANT_DB,
+  scope: Scope.REQUEST,
+  inject: [REQUEST],
+  useFactory: (ctx: Context) => pool.forTenant(ctx.headers.get('x-tenant') ?? 'public'),
+};
+```
+
+## Scope bubbling
+
+Anything that injects a request-scoped provider becomes request-scoped itself. The container works this out
+at boot, by noticing which constructors ask for something request-scoped.
+
+```ts title="src/invoices/invoices.controller.ts"
+export class Billing {
+  private readonly tenant = inject(Tenant); // Billing is now request-scoped too
+}
+
+@Controller('/invoices') // request-scoped as well: built per request, only on its own routes
+export class InvoicesController {
+  private readonly billing = inject(Billing);
+
+  @Get('/')
+  list() {
+    return this.billing.forCurrentTenant();
+  }
+}
+```
+
+Bubbling reaches services, factories, aliases, controllers, guards, interceptors, filters, middleware classes
+and gateways. A controller that ends up request-scoped is built per request, and only on its own routes;
+other controllers stay singletons.
+
+Since the chain can be long, error messages name it. Asking the app for `Billing` outside a request throws a
+`RequestScopeRequiredError`:
+
+```text
+Billing is request-scoped (it injects Tenant), so it only exists inside a request. Inject it from a
+request-scoped provider or a controller, or resolve it with moduleRef.resolve(token, scope).
+```
+
+## One instance per request
+
+A request's instance of a request-scoped provider is shared by every stage of that request: middleware,
+guards, interceptors, the handler and exception filters. A request-scoped guard on a singleton controller
+makes only the guard per-request.
+
+Scopes are plain objects, not async-local storage. Constructors are synchronous, so the container always
+knows which request it is building for.
+
+## Ending a request: `OnRequestDestroy`
+
+Request-scoped instances don't get `onModuleInit` or `onModuleDestroy`. Implement `onRequestDestroy()`
+instead. It runs once the response object is ready (after error responses too), dependents first. It may be
+async; a throwing hook is logged and doesn't affect the response.
+
+```ts title="src/tenants/tenant-connection.ts"
+import { Injectable, Scope, type OnRequestDestroy } from 'bunavel';
+
+@Injectable({ scope: Scope.REQUEST })
+export class TenantConnection implements OnRequestDestroy {
+  private readonly conn = pool.acquire();
+
+  async onRequestDestroy() {
+    await this.conn.release();
+  }
+}
+```
+
+**Streamed bodies.** The hook runs as soon as the handler returns its `Response`, before a `ReadableStream`
+body has been sent. Don't close resources a stream still reads in `onRequestDestroy`; close them when the
+stream finishes (its `cancel()` or its last `pull()`).
+
+`@Sse()` routes are the exception: on a request-scoped route, the scope ends when the event stream ends
+(finished, failed or closed by the client). If the response is replaced or dropped before streaming starts
+(middleware returning another `Response`, an error, a client that already left), the scope ends right away.
+Middleware may re-wrap the same stream (`new Response(res.body, res)`), but a body piped through a transform
+(compression) counts as a different response. With `app.handle()`, read or cancel an SSE response's body, or
+its scope never ends.
+
+## Transient providers
+
+A transient provider gives each consumer its own instance:
+
+```ts title="src/logging/scoped-logger.ts"
+@Injectable({ scope: Scope.TRANSIENT })
+export class ScopedLogger {
+  private context = 'app';
+
+  setContext(context: string) {
+    this.context = context;
+  }
+}
+
+export class CatsService {
+  private readonly logger = inject(ScopedLogger); // its own ScopedLogger
+}
+```
+
+Who owns a transient instance depends on when it was built:
+
+- Built at boot, or for a route's guards and interceptors: it lives as long as the app and gets lifecycle
+  hooks.
+- Built during a request: it belongs to that request.
+- Fetched later with `app.get()`: it belongs to the caller. It isn't tracked and gets no hooks.
+
+## WebSocket gateways
+
+A request-scoped (or transient) gateway gets one instance per connection, built when the socket opens in the
+upgrade request's scope, so it shares instances with the gateway's guards. `REQUEST` is the upgrade request.
+The scope ends after `handleDisconnect`.
+
+Messages don't get scopes of their own. Request-scoped guards, interceptors and filters on messages use the
+connection's scope, which the connection keeps for them even when the gateway itself is a singleton. See
+[Gateways](/docs/websockets/gateways).
+
+## Resolving scoped providers yourself
+
+Outside a request (a test, a job, a script), build request-scoped providers with a `RequestScope` of your
+own:
+
+```ts
+import { RequestScope } from 'bunavel';
+
+const scope = new RequestScope(fakeRequest); // what inject(REQUEST) returns
+const tenant = app.resolve(Tenant, scope);
+const billing = app.resolve(Billing, scope); // shares the Tenant above
+
+await scope.end(); // runs onRequestDestroy hooks; the scope can't resolve anything after this
+```
+
+Pass the same scope to share instances, a new one for fresh instances. A testing module's `resolve(Token)`
+and a standalone context's `resolve(Token)` also work without a scope, making a new one per call. See
+[Testing](/docs/fundamentals/testing#request-scoped-providers) and
+[Standalone applications](/docs/standalone-applications).
+
+## Restrictions
+
+- **Scoped factories are synchronous.** Request-scoped and transient factories run per request or per
+  injection, so they can't return a promise. Put async setup in a singleton factory and inject that. Their
+  `inject` tokens are still checked at boot.
+- **Some classes must be singletons.** Module classes and `@Mount()` providers are built once; making them
+  request-scoped (directly or by bubbling) fails the boot.
+- **Discovered decorators need singletons.** Classes with `@Cron`, `@Interval` or `@Timeout` jobs, `@OnEvent`
+  listeners or `@Policy` have one long-lived instance. If such a class is request-scoped (declared or bubbled)
+  or transient, boot fails and names the chain; it isn't silently skipped. Explorers you write can make the
+  same check with `moduleRef.nonSingletons()`; see [Discovery](/docs/fundamentals/discovery-service).
+- **Testing overrides keep the scope.** `overrideProvider(X).useClass(Fake)` and `.useFactory()` keep `X`'s
+  scope unless `Fake` declares its own; `.useValue()` is a singleton.
+
+## Performance
+
+An app without scoped providers pays nothing for the feature: routes that use nothing request-scoped compile
+exactly as they would otherwise. A scoped route pays for building its instances, about 200 to 300 ns for a
+small graph, and stays promise-free if its stages are synchronous.

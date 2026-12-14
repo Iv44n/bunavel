@@ -1,0 +1,264 @@
+---
+title: Custom providers
+description: Register values, alternative classes, factories and aliases under a token, and inject them with inject().
+---
+
+A module's `providers` list usually holds classes. Listing `CatsService` is shorthand: the class is the
+token you inject, and the container builds the class to get the value.
+
+```ts title="src/cats/cats.module.ts"
+@Module({
+  controllers: [CatsController],
+  providers: [CatsService],
+})
+export class CatsModule {}
+```
+
+The long form says the same thing explicitly:
+
+```ts
+providers: [{ provide: CatsService, useClass: CatsService }];
+```
+
+Every provider has a token (`provide`) and a recipe for its value: `useClass`, `useValue`, `useFactory` or
+`useExisting`. You need the long form when the value isn't simply an instance of the token class: a mock in a
+test, a configuration object, a connection built by a function, or a second name for an existing provider.
+
+## Tokens
+
+A token is one of three things:
+
+- a class, such as `CatsService`;
+- an abstract class, useful as an interface you can inject;
+- an `InjectionToken`, for values that have no class of their own.
+
+Strings and symbols are not tokens. Create an `InjectionToken` instead: it carries the value's type, so
+`inject()` returns a typed value without a cast.
+
+```ts title="src/config/config.constants.ts"
+import { InjectionToken } from 'bunavel';
+
+export interface AppConfig {
+  apiKey: string;
+  greeting: string;
+}
+
+export const APP_CONFIG = new InjectionToken<AppConfig>('APP_CONFIG');
+```
+
+The string you pass is a description. It appears in error messages (`InjectionToken(APP_CONFIG)`), and two
+tokens with the same description are still two different tokens.
+
+## Value providers: `useValue`
+
+`useValue` registers a value as it is. Use it for constants, configuration objects, and for replacing a real
+service with a fake.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { APP_CONFIG } from './config/config.constants';
+
+@Module({
+  imports: [CatsModule],
+  providers: [{ provide: APP_CONFIG, useValue: { apiKey: 'dev-key', greeting: 'Hello' } }],
+})
+export class AppModule {}
+```
+
+Inject it with its token:
+
+```ts title="src/cats/cats.service.ts"
+import { inject } from 'bunavel';
+import { APP_CONFIG } from '../config/config.constants';
+
+export class CatsService {
+  private readonly config = inject(APP_CONFIG); // typed as AppConfig
+}
+```
+
+A value provider can also stand in for a class. Here every module that injects `CatsService` receives the
+object literal instead:
+
+```ts
+const fakeCatsService = { findAll: () => [{ name: 'Tom' }] };
+
+@Module({
+  providers: [{ provide: CatsService, useValue: fakeCatsService as unknown as CatsService }],
+})
+export class CatsTestModule {}
+```
+
+In tests, `Test.createTestingModule().overrideProvider(CatsService).useValue(fake)` does this for you
+without editing modules. See [Testing](/docs/fundamentals/testing).
+
+A value is always a singleton. If the object has lifecycle methods (`onModuleInit`, `onApplicationShutdown`
+and so on), the container calls them as it does for classes it builds.
+
+## Class providers: `useClass`
+
+`useClass` builds a different class than the token names. The common case is an abstract class as the token
+and a concrete class chosen per environment:
+
+```ts title="src/cats/cats.store.ts"
+export abstract class CatsStore {
+  abstract all(): Promise<Cat[]>;
+}
+
+export class MemoryCatsStore extends CatsStore {
+  private readonly cats: Cat[] = [];
+
+  async all() {
+    return this.cats;
+  }
+}
+
+export class SqlCatsStore extends CatsStore {
+  async all(): Promise<Cat[]> {
+    return []; // query the database
+  }
+}
+```
+
+```ts title="src/cats/cats.module.ts"
+@Module({
+  controllers: [CatsController],
+  providers: [
+    CatsService,
+    {
+      provide: CatsStore,
+      useClass: process.env.NODE_ENV === 'test' ? MemoryCatsStore : SqlCatsStore,
+    },
+  ],
+})
+export class CatsModule {}
+```
+
+Consumers depend only on the abstract class:
+
+```ts title="src/cats/cats.service.ts"
+export class CatsService {
+  private readonly store = inject(CatsStore);
+
+  findAll() {
+    return this.store.all();
+  }
+}
+```
+
+A class provider takes the scope of `@Injectable({ scope })` on the class, unless you pass `scope` in the
+provider object. See [Injection scopes](/docs/fundamentals/injection-scopes).
+
+## Factory providers: `useFactory`
+
+`useFactory` calls a function and registers whatever it returns. List the function's dependencies in
+`inject`; they are resolved and passed as arguments, in the same order.
+
+```ts title="src/cats/cats.module.ts"
+import { InjectionToken, Module } from 'bunavel';
+import { APP_CONFIG, type AppConfig } from '../config/config.constants';
+
+export const CATS_GREETER = new InjectionToken<(name: string) => string>('CATS_GREETER');
+
+@Module({
+  providers: [
+    {
+      provide: CATS_GREETER,
+      useFactory: (config: AppConfig) => (name: string) => `${config.greeting}, ${name}`,
+      inject: [APP_CONFIG],
+    },
+  ],
+  exports: [CATS_GREETER],
+})
+export class CatsModule {}
+```
+
+The factory's parameters aren't checked against `inject`, so keep the two lists in the same order. Inside the
+factory body, `inject()` also works (in its synchronous part), so this is equivalent:
+
+```ts
+{
+  provide: CATS_GREETER,
+  useFactory: () => {
+    const config = inject(APP_CONFIG);
+
+    return (name: string) => `${config.greeting}, ${name}`;
+  },
+}
+```
+
+A token listed in `inject` that the module can't see fails the boot with
+`Cannot resolve X (dependency of factory Y) in module Z`, even for factories that would only run later.
+
+Factories may return a promise. The container awaits it during boot, before any class that injects the
+result is built. That is the subject of [Async providers](/docs/fundamentals/async-providers).
+
+## Alias providers: `useExisting`
+
+`useExisting` gives an existing provider a second token. Both tokens resolve to the same instance.
+
+```ts title="src/logging/logging.module.ts"
+export abstract class Logger {
+  abstract log(message: string): void;
+}
+
+export class ConsoleLogger extends Logger {
+  log(message: string) {
+    console.log(message);
+  }
+}
+
+@Module({
+  providers: [ConsoleLogger, { provide: Logger, useExisting: ConsoleLogger }],
+  exports: [ConsoleLogger, Logger],
+})
+export class LoggingModule {}
+```
+
+`inject(Logger)` and `inject(ConsoleLogger)` now return one object. Lifecycle hooks run on it once, not once
+per token.
+
+## Optional dependencies
+
+`inject()` throws when nothing provides the token. Pass `{ optional: true }` to get `undefined` instead:
+
+```ts
+export class CatsService {
+  private readonly cache = inject(CatsCache, { optional: true }); // CatsCache | undefined
+}
+```
+
+## Exporting custom providers
+
+A custom provider is exported by its token, like a class provider:
+
+```ts
+@Module({
+  providers: [{ provide: APP_CONFIG, useValue: config }],
+  exports: [APP_CONFIG],
+})
+export class ConfigModule {}
+```
+
+Modules that import `ConfigModule` can then `inject(APP_CONFIG)`.
+
+## Where `inject()` works
+
+`inject()` reads the module whose provider is being built, so it only works while the container is building
+something: in a field initializer, in a constructor, or in a factory's synchronous part. Called anywhere else
+(a method, a callback, after an `await`), it throws
+`inject(X) was called outside an injection context`. To look providers up later, inject
+[`ModuleRef`](/docs/fundamentals/module-reference) and call its `get()`.
+
+Call `inject()` before any side effects in a constructor: subscriptions, timers, network calls. If the token
+is an async factory that isn't ready yet, the container builds the class again once it is, and anything done
+before the `inject()` call would run twice. Field initializers avoid the problem.
+
+## Provider reference
+
+| Form                                       | Value                              | Scope                                     |
+| ------------------------------------------ | ---------------------------------- | ----------------------------------------- |
+| `CatsService`                              | A new `CatsService`                | `@Injectable({ scope })`, else singleton  |
+| `{ provide, useClass, scope? }`            | A new `useClass`                   | `scope`, else the class's, else singleton |
+| `{ provide, useValue }`                    | The value                          | Singleton                                 |
+| `{ provide, useFactory, inject?, scope? }` | What the factory returns (awaited) | `scope`, else singleton                   |
+| `{ provide, useExisting }`                 | The instance of the other token    | That provider's                           |

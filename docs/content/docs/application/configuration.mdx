@@ -1,0 +1,230 @@
+---
+title: Configuration
+description: Validate environment variables against a schema at boot and inject them as typed, frozen config objects.
+---
+
+Applications run in different environments, and each one needs its own database URL, port, API keys and
+feature flags. The usual place for these values is environment variables. Reading `process.env` directly
+works, but every value is a `string | undefined`, typos go unnoticed, and a missing key is only found when
+the code that needs it runs.
+
+`bunavel/config` reads the environment once, at boot, validates it against a schema, and makes the parsed
+result injectable. Any [Standard Schema](https://standardschema.dev) library works (Zod, Valibot, ArkType
+and others). A missing or invalid variable stops the app before it serves anything, with one error that
+lists every problem.
+
+## Getting started
+
+A config class is created from a schema with `defineConfig()`. The schema describes the variables you
+expect and turns them into the types you want: here `PORT` becomes a number with a default, and `FEATURES`
+becomes an array.
+
+```ts title="src/config/app.config.ts"
+import { z } from 'zod';
+import { defineConfig } from 'bunavel/config';
+
+const EnvSchema = z.object({
+  PORT: z.coerce.number().int().default(3000),
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  API_KEY: z.string().min(10),
+  FEATURES: z
+    .string()
+    .default('')
+    .transform((s) => s.split(',').filter(Boolean)),
+});
+
+export class AppConfig extends defineConfig(EnvSchema) {}
+```
+
+`AppConfig` is an injection token whose instance type is the schema's parsed output. You never construct
+it yourself (`new AppConfig()` throws); the container provides the validated object under it.
+
+Register the class with `ConfigModule.forRoot()` in the root module:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { ConfigModule } from 'bunavel/config';
+import { AppConfig } from './config/app.config';
+import { CatsModule } from './cats/cats.module';
+
+@Module({
+  imports: [ConfigModule.forRoot({ load: [AppConfig] }), CatsModule],
+})
+export class AppModule {}
+```
+
+Each class in `load` is validated when the app boots. By default the source is `process.env`, and since
+Bun loads `.env` files on its own (`.env`, `.env.<NODE_ENV>`, `.env.local`), you need no extra loader.
+
+## Using the config
+
+Inject the config class wherever you need it. The module is global by default, so feature modules don't
+import `ConfigModule` again.
+
+```ts title="src/cats/cats.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { AppConfig } from '../config/app.config';
+
+@Injectable()
+export class CatsService {
+  private readonly config = inject(AppConfig);
+
+  isEnabled(feature: string): boolean {
+    return this.config.FEATURES.includes(feature); // string[]
+  }
+}
+```
+
+The injected value is typed from the schema: `this.config.PORT` is a `number`, reading a key the schema
+doesn't declare is a compile error, and assigning `PORT` to a `string` is one too.
+
+The object is deeply frozen. Plain objects and arrays in it can't be changed, so no part of the app can
+alter config another part relies on. Class instances a schema produces (a `Date`, a `URL`, a `Uint8Array`
+decoded from base64) are kept as they are and not frozen.
+
+You can read config in `main.ts` too, for example to pick the port:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+import { AppConfig } from './config/app.config';
+
+const app = await Bunavel.create(AppModule);
+const { PORT } = app.get(AppConfig);
+
+await app.listen(PORT);
+```
+
+## Namespaced config
+
+Large apps group their settings: one class for the database, one for the cache, one for mail. A
+namespaced config picks its own variables out of the environment and maps them onto a schema of its own
+shape. `registerAs(namespace, schema, select)` is the shorthand:
+
+```ts title="src/config/db.config.ts"
+import { z } from 'zod';
+import { registerAs } from 'bunavel/config';
+
+export class DbConfig extends registerAs(
+  'db',
+  z.object({
+    url: z.url(),
+    poolMax: z.coerce.number().int().positive().default(10),
+  }),
+  (env) => ({ url: env.DATABASE_URL, poolMax: env.DB_POOL_MAX }),
+) {}
+```
+
+`select` receives the whole environment and returns the input the schema validates. The namespace
+prefixes the keys in validation errors, so a missing `DATABASE_URL` is reported as `db.url`.
+
+`registerAs()` is a shorthand for `defineConfig()` with options; this is the same thing:
+
+```ts title="src/config/cache.config.ts"
+export class CacheConfig extends defineConfig(z.object({ url: z.url() }), {
+  namespace: 'cache',
+  select: (env) => ({ url: env.REDIS_URL }),
+}) {}
+```
+
+Load every class in one place, and inject each where it's needed:
+
+```ts title="src/app.module.ts"
+ConfigModule.forRoot({ load: [AppConfig, DbConfig, CacheConfig] });
+```
+
+<Callout title="Hint">
+  Declare config as a class (`class DbConfig extends registerAs(...) {}`) rather than a constant.
+  The class name is what validation errors report (`Invalid configuration for DbConfig`).
+</Callout>
+
+## Validation errors
+
+When validation fails, boot stops with a `ConfigValidationError`. It collects every issue of a config
+class into one message, so you fix them all at once rather than one restart at a time:
+
+```text
+ConfigValidationError: Invalid configuration for AppConfig:
+  PORT: Invalid input: expected number, received NaN
+  NODE_ENV: Invalid option: expected one of "development"|"production"|"test"
+  API_KEY: Too small: expected string to have >=10 characters
+```
+
+The error carries the config class name as `config`, and `issues`, a list of `{ key, message }`. Each
+key is the issue's path joined with dots, prefixed with the namespace. An issue on the whole input is
+keyed by the namespace alone, or `(root)` when the config has none.
+
+The message holds keys and the schema library's own reasons, never the values bunavel read. Zod 4's
+messages don't include the input, but some libraries echo what they received. Pass `formatIssue` to
+write each line yourself, for example to redact:
+
+```ts title="src/app.module.ts"
+ConfigModule.forRoot({
+  load: [AppConfig, DbConfig],
+  formatIssue: (key, issue) => `invalid value for ${key}`,
+});
+```
+
+`formatIssue(key, issue)` receives the prefixed key and the Standard Schema issue, and returns the text
+written after `key:`.
+
+## Testing
+
+Config classes are ordinary providers, so a test can replace one. An override skips that class's
+validation entirely, which means the test doesn't need a full environment:
+
+```ts title="src/cats/cats.service.spec.ts"
+import { Test } from 'bunavel';
+import { AppModule } from '../app.module';
+import { AppConfig } from '../config/app.config';
+
+const app = await Test.createTestingModule(AppModule)
+  .overrideProvider(AppConfig)
+  .useValue({ PORT: 0, NODE_ENV: 'test', API_KEY: 'test-key-123', FEATURES: [] })
+  .compile();
+```
+
+Each class gets a provider of its own, so overriding `AppConfig` still validates `DbConfig`.
+
+To validate against fixed variables instead, pass `env` and leave `process.env` alone:
+
+```ts
+ConfigModule.forRoot({ load: [AppConfig], env: { API_KEY: 'a-test-key-123' } });
+```
+
+## Loading config outside a module
+
+`loadConfig(cls, env, formatIssue?)` runs the same validation without the container, for scripts and
+tools that have no app. It resolves to the frozen object or rejects with `ConfigValidationError`:
+
+```ts title="scripts/migrate.ts"
+import { loadConfig } from 'bunavel/config';
+import { DbConfig } from '../src/config/db.config';
+
+const db = await loadConfig(DbConfig, Bun.env);
+```
+
+Validation is asynchronous, so schemas with async refinements work in both places.
+
+## Options
+
+`ConfigModule.forRoot(options)`:
+
+| Option        | Type                                                     | Default                      | Description                                                              |
+| ------------- | -------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------ |
+| `load`        | `ConfigClass[]`                                          | required                     | Config classes to validate at boot and make injectable.                  |
+| `env`         | `Record<string, string \| undefined>`                    | `process.env`                | The variables to validate.                                               |
+| `global`      | `boolean`                                                | `true`                       | Make the config injectable in every module without importing the module. |
+| `formatIssue` | `(key: string, issue: StandardSchemaV1.Issue) => string` | the schema library's message | Writes each issue line of the boot error.                                |
+
+`defineConfig(schema, options?)`:
+
+| Option      | Type                    | Default               | Description                                          |
+| ----------- | ----------------------- | --------------------- | ---------------------------------------------------- |
+| `namespace` | `string`                | none                  | Prefix for the keys in validation errors (`db.url`). |
+| `select`    | `(env: Env) => unknown` | the whole environment | Maps the environment onto the schema's input.        |
+
+`registerAs(namespace, schema, select)` is `defineConfig(schema, { namespace, select })`.
+
+The package also exports the types `ConfigClass`, `ConfigModuleOptions`, `DefineConfigOptions`, `Env` and
+`IssueFormatter`.

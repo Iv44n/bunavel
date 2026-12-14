@@ -1,0 +1,308 @@
+---
+title: Transactional outbox
+description: Publish messages exactly when your database transaction commits, with retries, per-key ordering, inboxes for deduplication and dead letters.
+---
+
+Saving an order and then calling `queue.add()` or `inngest.send()` is a **dual write**. If the process crashes between the two, or the publish fails, the database and the message broker disagree: an order without its email, or an email for an order that was rolled back.
+
+`bunavel/outbox` fixes this with a transactional outbox on `Bun.sql`. The message is a row written **in your transaction**. It commits with your data or rolls back with it, and a **relay** publishes it after commit, retrying until the publisher accepts it. It works on Postgres, MySQL and SQLite.
+
+## Setting up
+
+Register `OutboxModule` with at least one publisher:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { SqlModule } from 'bunavel/sql';
+import { QueueModule } from 'bunavel/queue';
+import { OutboxModule, queuePublisher } from 'bunavel/outbox';
+
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!), // Postgres, MySQL or SQLite
+    QueueModule.forRoot({ connection: process.env.REDIS_URL }),
+    QueueModule.registerQueue({ name: 'emails' }),
+    OutboxModule.forRoot({
+      publishers: {
+        emails: queuePublisher({ queue: 'emails' }),
+      },
+    }),
+  ],
+  providers: [OrdersService],
+})
+export class AppModule {}
+```
+
+The outbox uses SqlModule's connection (`connection` picks a named one, `sql` takes a client). Outside production it creates its tables at boot.
+
+## Adding messages
+
+Inject `Outbox` and call `add()` with the transaction handle and one message or several:
+
+```ts title="src/orders/orders.service.ts"
+import { inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { Outbox } from 'bunavel/outbox';
+
+export class OrdersService {
+  private readonly sql = inject(Sql);
+  private readonly outbox = inject(Outbox);
+
+  place(order: Order) {
+    return this.sql.begin(async (tx) => {
+      await tx`insert into orders ${tx(order)}`;
+      await this.outbox.add(tx, [
+        { topic: 'order.placed', key: order.id, payload: order },
+        { topic: 'email.receipt', payload: { orderId: order.id }, delay: '5m' },
+      ]);
+    }); // rolled back? the messages are gone too
+  }
+}
+```
+
+A message is `{ topic, payload, key?, headers?, id?, availableAt? | delay? }`:
+
+- `topic` routes it to a publisher and names it there (the job name, the event name).
+- `payload` is serialized with `JSON.stringify` when `add()` runs, so later changes to the object don't count.
+- `key` orders messages: those with the same key are published one at a time, in commit order.
+- `headers` are string headers for the publisher.
+- `id` defaults to a UUIDv7 (at most 64 characters). It is what consumers deduplicate by.
+- `delay` publishes no sooner than that after the transaction (by the database's clock); `availableAt` sets an absolute time (by this host's clock). Use one or the other.
+
+`add()` resolves the message ids. It takes the handle of `sql.begin((tx) => ...)` (a savepoint's works too), a [Drizzle](/docs/data/drizzle) transaction on Bun.sql, or a Prisma transaction client on `PrismaBunSql`. Passing the connection itself throws `OutboxTransactionRequiredError`: a message outside a transaction would defeat the point.
+
+`outbox.transaction(fn)` runs `sql.begin(fn)` on the outbox's client and wakes this process's relay after commit, which saves waiting for the next poll on MySQL and SQLite.
+
+## Publishers
+
+Each publisher has a name in `publishers`. A publisher resolving means accepted, and the row is marked published. Throwing means retry.
+
+```ts title="src/app.module.ts"
+OutboxModule.forRoot({
+  publishers: {
+    emails: queuePublisher({ queue: 'emails' }), // BullMQ job, jobId = message id
+    inngest: inngestPublisher(), // Inngest event, id = message id
+    events: eventsPublisher(), // in-process EventEmitter
+    hooks: async (message, { signal }) => {
+      const res = await fetch(hookUrl, { method: 'POST', signal, body: JSON.stringify(message) });
+
+      if (!res.ok) throw new Error(`hook answered ${res.status}`);
+    },
+  },
+  // with route, it alone picks the publisher: return 'local' for @OnOutboxMessage topics
+  route: (m) => (m.topic.startsWith('email.') ? 'emails' : 'inngest'),
+});
+```
+
+| Publisher                                                                                         | Sends                                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queuePublisher({ queue, jobName?, data?, jobOptions? })`                                         | A BullMQ job through [queues](/docs/application/queues), `jobId` set to the message id, so a redelivery while the job still exists adds nothing. Keep finished jobs at least a lease long, or deduplicate in the processor. `queue` may be a function of the message. |
+| `inngestPublisher({ name?, data? })`                                                              | An event through [Inngest](/docs/application/inngest)'s client, `id` set to the message id (Inngest ignores a repeat for 24 hours) and `ts` set to the creation time.                                                                                                 |
+| `eventsPublisher({ event?, payload? })`                                                           | `emitAsync()` on the [events](/docs/application/events) emitter. A listener's error retries the message only if the listener sets `suppressErrors: false`.                                                                                                            |
+| `microservicePublisher({ client, mode?, pattern?, data? })`                                       | Emits through a [microservices](/docs/microservices/overview) client, the topic as the pattern by default. With `mode: 'send'` it sends and waits for the reply, so a handler error retries.                                                                          |
+| a function `(message, { signal }) => ...`, `functionPublisher(fn)`, or an object with `publish()` | Your own.                                                                                                                                                                                                                                                             |
+
+By default, names and data come from the message: the topic as job or event name, the payload as data. Each factory imports its peer package at boot, so only the one you use needs to be installed.
+
+**Routing.** Without `route`, a topic goes to the built-in `local` publisher when an `@OnOutboxMessage` handler has it (below), else to the only publisher configured. With `route`, `route(message)` alone picks the publisher by name, so return `'local'` for the topics your handlers take. A message with nowhere to go (no handler and no single publisher, or a `route()` that returns `undefined` or an unknown name) is retried with `OutboxNoHandlerError`, not dead-lettered, so a rolling deploy can add the handler.
+
+The publish context's `signal` aborts at `relay.publishTimeout` or when shutdown gives up waiting. Pass it on.
+
+## Handling messages in the app
+
+`@OnOutboxMessage(topic, { consumer })` handles a topic in this process, on a singleton provider:
+
+```ts title="src/stock/stock-reservation.ts"
+import { inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { OnOutboxMessage, type OutboxHandlerContext } from 'bunavel/outbox';
+
+export class StockReservation {
+  private readonly sql = inject(Sql);
+
+  @OnOutboxMessage('order.placed', { consumer: 'stock-reservation' })
+  reserve(order: Order, ctx: OutboxHandlerContext<Order>) {
+    return this.sql.begin((tx) =>
+      ctx.processInTransaction(tx, async () => {
+        await tx`update products set reserved = reserved + 1 where id = ${order.productId}`;
+      }),
+    ); // the inbox record commits with the update: exactly once
+  }
+}
+```
+
+The handler gets `(payload, ctx)`. `ctx` holds `message`, `consumer`, `attempt`, `signal` (aborts at `publishTimeout`) and `processInTransaction(tx, work)`.
+
+Every handler of a topic runs, concurrently. If one throws, the message is retried, and the handlers that already succeeded are skipped by their **inbox**. `consumer` names that inbox: it is required, unique per topic, and must stay the same across deploys (renaming it forgets which messages it handled). With `inbox: false` the handler runs on every delivery.
+
+## Delivery is at least once
+
+A relay can crash after publishing and before marking the row, and then the message is published again. Consumers absorb duplicates with an **inbox**, `OutboxInbox`, keyed on the message id.
+
+**Writes in the same database** are exactly once with `processInTransaction`: it inserts `(consumer, id)` in your transaction, then runs your work. A second delivery, even a concurrent one (which waits on the row), finds the record and skips. `ctx.processInTransaction(tx, work)` in a handler is the same thing with the consumer and id filled in.
+
+**Side effects outside the database** use `inbox.process(consumer, id, work)`. It skips a recorded id, runs `work`, and records the id after `work` succeeds. A crash in between runs `work` again, so pass the id on as the provider's idempotency key. This is how the receiving side of a queue job deduplicates:
+
+```ts title="src/emails/emails.processor.ts"
+import { inject } from 'bunavel';
+import { Processor, type Job } from 'bunavel/queue';
+import { OutboxInbox } from 'bunavel/outbox';
+
+@Processor('emails')
+export class EmailsProcessor {
+  private readonly inbox = inject(OutboxInbox);
+
+  async process(job: Job) {
+    await this.inbox.process('receipts', job.id!, () =>
+      this.mailer.send(job.data, { idempotencyKey: job.id! }),
+    ); // job.id is the message id
+  }
+}
+```
+
+Both resolve `{ duplicate: true }` or `{ duplicate: false, result }`. `inbox.has(consumer, id, tx?)` and `inbox.record(consumer, id, tx?)` are the two halves, and `inbox.prune(olderThan)` (or `retention.inbox`) forgets old records.
+
+## Ordering by key
+
+Messages with the same `key` are published one at a time, in commit order. A claim takes a keyed message only when no earlier message with its key is pending, so a failing head holds its key until it succeeds or is dead-lettered. Keyless messages have no order.
+
+Commit order equals insert order because writers of one key wait for each other: a transaction-scoped `pg_advisory_xact_lock` on Postgres, a row of `<table>_keys` on MySQL (upserted and locked until commit; retention deletes rows no pending message uses), and the single writer on SQLite.
+
+<Callout type="warn">
+  Keys passed to one `add()` are locked in sorted order. Two transactions that call `add()` more
+  than once, with keys in opposite orders, can deadlock on Postgres and MySQL like any two
+  transactions locking rows in opposite orders. The database aborts one. Add a transaction's keyed
+  messages in one call, or retry.
+</Callout>
+
+## Retries and dead letters
+
+A failed attempt is retried after a backoff: `delay` 1s, `factor` 2, `maxDelay` 5m, `jitter` `'equal'` (or `'full'` or `'none'`). `retry.backoff` can also be a function `(attempt, error) => duration` in place of those options. After `retry.attempts` (20) the message is **dead-lettered** with reason `exhausted`. Throwing `NonRetryableMessageError`, or `retryIf(error, attempt, message)` returning false, dead-letters it at once as `rejected`:
+
+```ts title="src/app.module.ts"
+import { NonRetryableMessageError } from 'bunavel/outbox';
+
+hooks: async (message, { signal }) => {
+  const res = await fetch(hookUrl, { method: 'POST', signal, body: JSON.stringify(message) });
+
+  if (res.status === 400) throw new NonRetryableMessageError('rejected by the receiver');
+  if (!res.ok) throw new Error(`hook answered ${res.status}`);
+},
+```
+
+A publish past `publishTimeout` (default a third of `lease`, at most 80% of it) fails the attempt with `OutboxPublishTimeoutError` and aborts its `signal`.
+
+Dead letters stay in the table. Inject `OutboxDeadLetters` to look at and recover them:
+
+```ts title="src/admin/dead-letters.service.ts"
+const letters = await this.dead.list({ topic: 'order.placed', limit: 20 });
+
+await this.dead.requeue(letters.map((l) => l.id));
+await this.dead.purge({ topic: 'email.receipt', failedBefore: lastWeek });
+```
+
+`list({ topic?, key?, limit?, offset? })` (newest first, 50 by default) and `get(id)` return messages with `attempts`, `lastError`, `reason` and `failedAt`. `requeue(target)` and `purge(target)` take an id, ids, or `{ ids?, topic?, key?, failedBefore?, all? }`; an empty filter is refused, and `all: true` means all. A requeued message keeps its id, so inboxes skip consumers that already ran.
+
+## The relay
+
+Every instance runs a relay by default. It claims a batch of due messages by leasing them for `lease` and bumping their attempt count, publishes them, and marks the outcome.
+
+- **Wakeups.** The relay loops at once while batches come back full, and otherwise waits `pollInterval`. On Postgres, `add()` also sends `NOTIFY <table>_ready` in the transaction; the server delivers it on commit and drops it on rollback, and relays `LISTEN` through Bun's `sql.listen()`, which keeps one dedicated connection and re-subscribes after a reconnect. In the test suite a message committed by another instance reached a relay polling every 1.5 s in about 10 ms with LISTEN, against 1.4 s by polling. MySQL and SQLite have no NOTIFY: `outbox.transaction()` wakes the local relay, and other instances poll.
+- **Several relays.** Every instance may relay; claims never overlap, so that is safe. `relay.leader: true` (or a key) runs the loop only on the instance holding a [distributed lock](/docs/reliability/distributed-locks) lease, which needs `LocksModule`. The others retry every `ttl / 3`, and a lost lease ends the term. API-only instances set `relay.enabled: false`.
+- **Shutdown.** The relay stops claiming the moment `app.close()` starts. Claimed messages that haven't started are handed back at once, their attempt refunded, and the relay waits up to `relay.shutdownTimeout` for publishes in flight, all before SqlModule closes its connection. Publishes still running after that get their `signal` aborted: one that ends on the abort is handed back uncharged (shutdown never dead-letters a healthy message), and one that ignores the signal keeps its lease and is published again once it expires. The poll and election timers keep the process alive, so a worker that only calls `app.init()` keeps relaying until `app.close()`.
+
+`inject(OutboxRelay)` has `runOnce()`, `start()`, `stop()`, `notify()`, `stats()`, `sweep()`, `active` and `on(listener)`.
+
+### How a claim stays safe
+
+On Postgres a claim is one statement: a `FOR UPDATE OF m SKIP LOCKED` CTE plus the `UPDATE ... RETURNING` that leases. On MySQL it is a short READ COMMITTED transaction (`SELECT ... FOR UPDATE SKIP LOCKED`, the `UPDATE`, then a read), retried at once a few times when it loses a race (deadlock 1213, or MariaDB's 1020). On SQLite it is one `UPDATE ... WHERE seq IN (SELECT ... LIMIT n) RETURNING *` under the database's single write lock.
+
+Every later write (published, retry, dead) is fenced by the claim's random token. A relay that paused past its lease changes nothing and reports `lease-lost`; the message may then have been published twice. Times come from the database clock (`clock_timestamp()`, `now(3)`, `unixepoch('subsec')`), so relays on skewed hosts agree.
+
+A crash mid-publish leaves the lease to expire, and another relay publishes again. The crashed attempt counts, and a message claimed again after its last attempt is dead-lettered as `exhausted` without being published, so a message that crashes the process can't crash-loop the relays. No publish starts unless it can finish (`publishTimeout`) inside its batch's lease: once too little lease is left, the rest of the batch is handed back with its attempt refunded. So no batch outlives its lease, whatever `batchSize` and `concurrency` are.
+
+## Monitoring
+
+`outbox.stats()` (and `relay.stats()`) returns `{ pending, ready, inFlight, dead, oldestPendingAgeMs, lagMs }` from one query. `oldestPendingAgeMs` counts only messages that are due, so one scheduled for later or backing off before a retry doesn't count until it is due again.
+
+`outboxCheck({ maxBacklog?, maxOldestPendingAgeMs?, maxLagMs?, maxDead? })` in [health checks](/docs/reliability/health-checks) reports these stats and is down past any limit you set.
+
+Every relay event (`published`, `retry-scheduled`, `dead-lettered`, `lease-lost`) goes to `onEvent`, to `relay.on()`, and to the `node:diagnostics_channel` channel `bunavel:outbox:<type>`. A throwing subscriber is logged, never allowed to fail a delivery.
+
+```ts title="src/app.module.ts"
+OutboxModule.forRoot({
+  publishers: { emails: queuePublisher({ queue: 'emails' }) },
+  onEvent: (event) => {
+    if (event.type === 'dead-lettered')
+      logger.error('outbox dead letter', { id: event.message.id });
+  },
+});
+```
+
+## Schema and retention
+
+There are two tables, `outbox_messages` and `outbox_inbox` (`table`, `inboxTable`), plus `outbox_messages_keys` on MySQL. Times are epoch milliseconds in `bigint` columns on every dialect, and payloads are JSON text.
+
+`ensureSchema` (default true unless `NODE_ENV=production`) creates them at boot, safely from several instances at once. Without it, boot checks that they exist and fails with `OutboxSchemaError`. `outboxSchemaSql('postgres' | 'mysql' | 'sqlite', { table?, inboxTable? })` returns the DDL for your migrations.
+
+Published rows are deleted after `retention.published` (default `'1d'`; `0` deletes each row as it is published), swept every `retention.interval` (`'5m'`) in batches by the relay (the leader, with `leader`).
+
+## Database notes
+
+**SQLite.** Bun's SQLite client has one connection, and a plain statement sent while a `sql.begin()` is open on it runs inside that transaction. So the relay and the inbox run each of their own statements in a `BEGIN IMMEDIATE` transaction of their own, which waits for yours to end instead of joining it: a relay never publishes a message from a transaction that later rolls back.
+
+<Callout type="warn">
+  On SQLite, inside an open `sql.begin()` on the outbox's client, don't call `relay.runOnce()`,
+  `inbox.process()`, `inbox.has()` or `inbox.record()` without a `tx`, nor `outbox.stats()` or the
+  dead-letter methods. They wait for the transaction they are called from, so it never ends, and
+  every later `sql.begin()` queues behind it until the process restarts. Inside a transaction use
+  the forms that take it: `add(tx, ...)`, `processInTransaction(tx, ...)`, `inbox.has(consumer, id,
+  tx)` and `inbox.record(consumer, id, tx)`.
+</Callout>
+
+Relays in several processes on one SQLite file are safe (the busy timeout makes them take turns); two clients on one file in one process block each other, because Bun runs SQLite on the JavaScript thread.
+
+**MySQL and MariaDB.** Tested on MySQL 8 and MariaDB 11. Ids, keys and consumer names compare case-sensitively (`utf8mb4_bin`). Claims run at READ COMMITTED, so MariaDB 11.6+'s `innodb_snapshot_isolation` doesn't fail them; your own transactions keep your isolation level.
+
+## Durable CQRS events
+
+[CQRS](/docs/recipes/cqrs) events are in-process: an event lives in memory until its handlers run. For an event that must survive a crash, write it to the outbox in the same transaction as the aggregate, and in an `@OnOutboxMessage` handler rebuild the event from its payload and `eventBus.publish()` it.
+
+## Options
+
+| Option         | Default                                  | Meaning                                                      |
+| -------------- | ---------------------------------------- | ------------------------------------------------------------ |
+| `sql`          | SqlModule's connection, else Bun's `sql` | The Bun SQL client.                                          |
+| `connection`   |                                          | A named SqlModule connection.                                |
+| `table`        | `'outbox_messages'`                      | Message table (`schema.name` on Postgres).                   |
+| `inboxTable`   | `'outbox_inbox'`                         | Inbox table.                                                 |
+| `ensureSchema` | true unless production                   | Create the tables at boot.                                   |
+| `publishers`   |                                          | Publishers by name. `local` is reserved.                     |
+| `route`        | see Routing                              | `(message) => publisher name`.                               |
+| `relay`        |                                          | See below.                                                   |
+| `retry`        | 20 attempts                              | `{ attempts, backoff, retryIf }`; `attempts: false` means 1. |
+| `retention`    | `published: '1d'`                        | `{ published, inbox, interval, batch }`.                     |
+| `onEvent`      |                                          | Every relay event.                                           |
+| `logger`       | `LoggerModule`, else the console         | Where the outbox logs.                                       |
+
+| `relay` option    | Default            | Meaning                                                            |
+| ----------------- | ------------------ | ------------------------------------------------------------------ |
+| `enabled`         | `true`             | Run the relay in this process.                                     |
+| `pollInterval`    | `'1s'`             | How often an idle relay looks for due messages.                    |
+| `batchSize`       | `100`              | Messages claimed per round.                                        |
+| `concurrency`     | `10`               | Publishes at once within a round.                                  |
+| `lease`           | `'30s'`            | How long a claim holds a message.                                  |
+| `publishTimeout`  | `lease / 3`        | Max time per publish; at most 80% of `lease`.                      |
+| `listen`          | `true` on Postgres | Wake on `LISTEN`; polling still runs as a fallback.                |
+| `channel`         | `<table>_ready`    | The LISTEN/NOTIFY channel.                                         |
+| `leader`          | `false`            | Relay on one instance; `true` uses the key `outbox-relay:<table>`. |
+| `shutdownTimeout` | `'10s'`            | Max wait for publishes in flight on shutdown.                      |
+
+| `retention` option | Default | Meaning                                                  |
+| ------------------ | ------- | -------------------------------------------------------- |
+| `published`        | `'1d'`  | Keep published rows this long; `0` deletes each at once. |
+| `inbox`            | kept    | Prune inbox records older than this.                     |
+| `interval`         | `'5m'`  | How often the relay sweeps.                              |
+| `batch`            | `1000`  | Rows deleted per statement.                              |
+
+`OutboxModule.forRootAsync({ imports, inject, useFactory })` takes the options from a factory.

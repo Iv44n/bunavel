@@ -1,0 +1,102 @@
+---
+title: Request lifecycle
+description: The order in which middleware, guards, interceptors, validation, the handler and exception filters run on an HTTP request.
+---
+
+Each controller route compiles at boot into one function, handed to `Bun.serve({ routes })`. The function
+contains only the stages the route uses; a stage it doesn't use isn't skipped at runtime, it simply isn't
+there. When every stage is synchronous, a request completes without allocating a promise.
+
+## The order
+
+A request that matches a route goes through these stages, outermost first:
+
+1. **Middleware.** `app.use()` middleware, then module middleware: global modules, then the root module, then
+   imported modules by depth; within a module, in `configure()` order.
+2. **Body size check.** On routes with a body limit (`maxBodySize`, or one derived from `files` rules), a
+   declared `Content-Length` over the limit answers 413 here, before guards run.
+3. **Guards.** Global (`app.useGlobalGuards()`), then controller, then method. The first guard that returns
+   `false` stops the request with a 403; a guard can also throw its own exception.
+4. **Interceptors, on the way in.** Global, then controller, then method. The first registered is the
+   outermost.
+5. **Validation.** The route's schemas, in this order: `params`, `query`, `headers`, `files`, `body`. The first
+   failure answers 400 with every issue of that schema.
+6. **The handler.**
+7. **Interceptors, on the way out.** Inner to outer, each getting the result of its `next()`.
+8. **Response.** The handler's value becomes a `Response` (below).
+9. **Exception filters,** if any stage threw.
+
+Validation runs inside the interceptors, so an interceptor sees validation errors as a rejected `next()`, and
+can time or log requests that fail validation.
+
+```text
+request
+  └ middleware (app.use, then modules)
+      └ body size check
+          └ guards (global → controller → method)
+              └ interceptors (global → controller → method)
+                  └ validation (params → query → headers → files → body)
+                      └ handler
+```
+
+## Checkpoints
+
+Before each guard, before validation, before each interceptor and before the handler, the framework checks
+whether the request was aborted (a deadline from an interceptor, for example) and stops there with the abort's
+reason. A route with no guards, interceptors, validation or middleware calls its handler directly. See
+[Cancellation](/docs/fundamentals/cancellation#checkpoints).
+
+## Turning the result into a response
+
+What the handler (or the outermost interceptor) returns becomes the response:
+
+| Value                                                     | Response                              |
+| --------------------------------------------------------- | ------------------------------------- |
+| A `Response`                                              | Sent as it is.                        |
+| A string                                                  | Text body.                            |
+| `undefined` or `null`                                     | 204, no body (or the status you set). |
+| A `Blob`, `ReadableStream`, `ArrayBuffer` or `Uint8Array` | Sent as the body.                     |
+| Anything else                                             | JSON.                                 |
+
+`ctx.status()` and `ctx.header()` apply to all of these. Headers set with `ctx.header()` are added to a
+`Response` the handler built itself, without replacing the Response's own headers (cookies are appended).
+
+## When something throws
+
+An error from any stage inside the middleware (a guard, an interceptor, validation, the handler, or turning
+the value into a response) goes to the route's error handler:
+
+1. **Error mappers** (`app.mapErrors()`, and the built-in SQL mapping) turn known errors into
+   `HttpException`s, unless a filter's `@Catch()` names the error's own type. See
+   [Error mapping](/docs/http/error-mapping).
+2. **Exception filters,** method first, then controller, then global. The first one whose `@Catch()` types
+   match the error (or that catches everything) handles it. Selection is cached per error type.
+3. **The default answer,** when no filter matches: an `HttpException` answers itself; the request's own abort
+   answers 499 (client gone) or 503; anything else is passed to `app.onUnhandledError` and answers 500.
+
+When a filter throws, the error it threw gets the default answer (an `HttpException` from a filter answers
+itself).
+
+Interceptors see errors from inside them: an error from the handler or validation reaches them inner to outer,
+and one an interceptor throws reaches only those outside it. Filters run after them all.
+
+Middleware wrap the whole route, error responses included: `await next()` in a middleware returns the
+response the filters produced. A middleware's own throw goes through the same error handler, so outer
+middleware still receive a response from `next()`.
+
+## After the response
+
+On request-scoped routes, `onRequestDestroy()` hooks run once the response object is ready, after error
+responses too. See [Injection scopes](/docs/fundamentals/injection-scopes#ending-a-request-onrequestdestroy).
+
+## Requests that match no route
+
+A request no route matches runs `app.use()` middleware and the module middleware whose path targets match it
+(`'*'`, or `{ path: '*', method: 'OPTIONS' }` for CORS preflights), and gets a JSON 404
+(`{ "statusCode": 404, "message": "Not Found" }`). Errors that middleware throws there go to the global
+exception filters. Static files, HTML pages and mounts are served before that 404 where their paths match.
+
+## Other transports
+
+WebSocket messages, microservice messages and GraphQL resolvers run the same guard, interceptor and filter
+stages with their own contexts. See [Execution context](/docs/fundamentals/execution-context#other-transports).

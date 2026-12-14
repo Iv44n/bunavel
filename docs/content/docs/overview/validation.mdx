@@ -1,0 +1,235 @@
+---
+title: Validation
+description: Validate and transform a route's body, query, params and headers with any Standard Schema library.
+---
+
+Every request carries input you shouldn't trust: a body, a query string, path parameters, headers.
+bunavel validates it against schemas you declare on the route, before the handler runs. A request that
+fails is answered with a `400` listing what was wrong, and the handler sees only valid, typed values.
+
+Schemas are [Standard Schema](https://standardschema.dev) objects, so zod, valibot, arktype and any other
+library that implements the spec work without an adapter. The examples here use zod, which `bunavel new`
+installs.
+
+## Validating a body
+
+Declare the body's schema in the route's options, and use the same schema in the `Ctx` type:
+
+```ts title="src/cats/dto/create-cat.dto.ts"
+import { z } from 'zod';
+
+export const CreateCatDto = z.object({
+  name: z.string().min(1),
+  age: z.number().int().nonnegative(),
+  breed: z.string(),
+});
+
+export type CreateCatDto = z.output<typeof CreateCatDto>;
+```
+
+```ts title="src/cats/cats.controller.ts"
+@Post('/', { body: CreateCatDto })
+create(ctx: Ctx<'/', { body: typeof CreateCatDto }>) {
+  ctx.status(201);
+  return this.catsService.create(ctx.body);
+}
+```
+
+`ctx.body` is the schema's output type, here `{ name: string; age: number; breed: string }`. Exporting
+the schema and its type under one name (`CreateCatDto`) lets you use it as a value in the decorator and
+as a type in services.
+
+The type and the decorator are tied together: if the `Ctx` type names a different schema, or none, the
+decorator is a compile error.
+
+Send an invalid body:
+
+```sh
+curl -X POST localhost:3000/cats -H 'content-type: application/json' -d '{"name":""}'
+```
+
+And the response is a `400`:
+
+```json
+{
+  "statusCode": 400,
+  "message": "Validation failed",
+  "issues": [
+    {
+      "in": "body",
+      "path": "name",
+      "message": "Too small: expected string to have >=1 characters"
+    },
+    {
+      "in": "body",
+      "path": "age",
+      "message": "Invalid input: expected number, received undefined"
+    },
+    {
+      "in": "body",
+      "path": "breed",
+      "message": "Invalid input: expected string, received undefined"
+    }
+  ]
+}
+```
+
+Each issue says where the value came from (`in`), its path inside that part (nested keys joined with
+dots, like `owner.address.city`), and the schema library's message.
+
+The body is read according to its `Content-Type`: JSON is parsed, form bodies (urlencoded or multipart)
+become an object, and anything else is passed to the schema as text. A body that isn't valid JSON is a
+`400` with `"Malformed request body"`.
+
+## Params and query
+
+Path parameters and query values arrive as strings. A schema can check them and transform them in the
+same step. Here `id` becomes a positive integer, and `limit` a number with a default:
+
+```ts title="src/common/id-params.ts"
+import { z } from 'zod';
+
+export const IdParams = z.object({
+  id: z.coerce.number().int().positive(),
+});
+```
+
+```ts title="src/cats/cats.controller.ts"
+const ListQuery = z.object({
+  limit: z.coerce.number().int().positive().max(100).default(20),
+});
+
+@Controller('cats')
+export class CatsController {
+  private readonly catsService = inject(CatsService);
+
+  @Get('/', { query: ListQuery })
+  findAll(ctx: Ctx<'/', { query: typeof ListQuery }>) {
+    return this.catsService.findAll().slice(0, ctx.query.limit);
+  }
+
+  @Get('/:id', { params: IdParams })
+  findOne(ctx: Ctx<'/:id', { params: typeof IdParams }>) {
+    const cat = this.catsService.findOne(ctx.params.id); // id: number
+    if (!cat) throw new NotFoundException(`Cat ${ctx.params.id} not found`);
+    return cat;
+  }
+}
+```
+
+`ctx.params` and `ctx.query` are replaced by the schemas' output, so `ctx.params.id` is a `number` and
+`GET /cats/abc` never reaches the handler:
+
+```json
+{
+  "statusCode": 400,
+  "message": "Validation failed",
+  "issues": [
+    { "in": "params", "path": "id", "message": "Invalid input: expected number, received NaN" }
+  ]
+}
+```
+
+## Headers
+
+A `headers` schema validates the request headers, passed to it as an object with lowercase names:
+
+```ts title="src/cats/cats.controller.ts"
+const ClientHeaders = z.object({ 'x-client-id': z.string().uuid() });
+
+@Get('/mine', { headers: ClientHeaders })
+mine(ctx: Ctx<'/mine', { headers: typeof ClientHeaders }>) {
+  return this.catsService.findByClient(ctx.headers.get('x-client-id')!);
+}
+```
+
+Header validation only checks: `ctx.headers` stays the request's `Headers` object.
+
+## Reusable schemas
+
+There are no pipe classes in bunavel. A route's schema already validates and transforms its input, so a
+reusable "pipe" is just a schema you import wherever you need it, like `IdParams` above. The CLI writes
+one for you:
+
+```sh
+bunavel generate pipe parse-id
+```
+
+```ts title="src/parse-id/parse-id.pipe.ts"
+import { z } from 'zod';
+
+/**
+ * Validates and transforms route input; failures answer 400 with the issues.
+ * Use it as a route schema: `@Get('/:id', { params: ParseIdPipe })` with `Ctx<'/:id', { params: typeof ParseIdPipe }>`.
+ */
+export const ParseIdPipe = z.object({
+  id: z.coerce.number().int().positive(),
+});
+
+export type ParseIdPipe = z.output<typeof ParseIdPipe>;
+```
+
+`bunavel generate resource` follows the same convention for its DTOs: `CreateXDto` is a zod schema and
+its `z.output` type, used as `@Post('/', { body: CreateXDto })`.
+
+## Using other libraries
+
+Since validation goes through the Standard Schema interface, any compliant schema works in the same
+places, and the `Ctx` type infers its output the same way. With valibot, for example, you would pass
+`v.object({ ... })` as the `body`. Schemas can be asynchronous; bunavel awaits them.
+
+## Customizing messages
+
+Messages come from the schema library. To rewrite them, translate them for example, install a formatter
+with `setValidationMessageFormatter()`. It receives each issue as the library reported it (a zod issue
+keeps its `code`, `minimum` and so on) and where the value came from, and returns the message to use, or
+`undefined` to keep the library's:
+
+```ts title="src/main.ts"
+import { setValidationMessageFormatter } from 'bunavel';
+
+const remove = setValidationMessageFormatter((issue, source) =>
+  source === 'query' ? `Invalid query parameter: ${issue.message}` : undefined,
+);
+```
+
+The formatter applies to every schema validation in the process: HTTP routes, WebSocket and microservice
+messages, and GraphQL arguments. The newest one installed answers, and the function returned removes it.
+An app's own formatter, such as the one `I18nModule.forRoot({ validation: true })` installs, wins over a
+process-wide one; see [Internationalization](/docs/application/internationalization).
+
+## Changing the error response
+
+A validation failure throws a `ValidationException`, a `BadRequestException` whose `issues` property holds
+the list. Catch it in an [exception filter](/docs/overview/exception-filters) to answer in another shape:
+
+```ts title="src/common/validation.filter.ts"
+import { Catch, ValidationException, type Context, type ExceptionFilter } from 'bunavel';
+
+@Catch(ValidationException)
+export class ValidationFilter implements ExceptionFilter<ValidationException> {
+  catch(error: ValidationException, ctx: Context) {
+    ctx.status(422);
+    return {
+      errors: error.issues.map((issue) => ({
+        field: `${issue.in}.${issue.path}`,
+        message: issue.message,
+      })),
+    };
+  }
+}
+```
+
+## Details
+
+- **Order.** Validation runs after guards and interceptors, just before the handler. Parts are validated
+  in this order: params, query, headers, files, body; the first part that fails ends the request. Guards
+  therefore see the raw values: `ctx.params` holds strings, and `ctx.body` isn't set yet (call
+  `ctx.readBody()` if a guard needs the body; the result is cached for the validator).
+- **Only what's declared.** A route without schemas has no validation stage at all.
+- **Body size.** `maxBodySize` limits the body a route reads, in bytes or as `'10mb'`; past it the answer
+  is `413`. It can only lower the server's `maxRequestBodySize` (Bun's default is 128 MB).
+- **File uploads.** The `files` option validates multipart file fields, and the `body` schema then
+  validates the text fields; see [File upload](/docs/http/file-upload).
+- **Other transports.** WebSocket messages and microservice handlers take schemas too; see
+  [WebSockets](/docs/websockets/validation) and [Microservices](/docs/microservices/validation).

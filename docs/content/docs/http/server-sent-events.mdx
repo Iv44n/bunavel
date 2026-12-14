@@ -1,0 +1,147 @@
+---
+title: Server-Sent Events
+description: Stream events to the browser from an async generator with @Sse(), with keep-alives, reconnection and disconnect handling built in.
+---
+
+Server-Sent Events (SSE) let a server push a stream of messages to a client over one long HTTP
+response. Browsers read them with `EventSource`, which reconnects on its own. In bunavel, an SSE
+route is a method that yields values: each value becomes an event.
+
+## A first stream
+
+Decorate an async generator with `@Sse()`:
+
+```ts title="src/prices/prices.controller.ts"
+import { Controller, Sse, inject, type Ctx } from 'bunavel';
+import { PriceFeed } from './price-feed.service';
+
+@Controller('prices')
+export class PricesController {
+  private readonly feed = inject(PriceFeed);
+
+  @Sse('live', { keepAlive: 15_000, retry: 3000 })
+  async *live(ctx: Ctx<'live'>) {
+    let id = Number(ctx.headers.get('last-event-id') ?? 0);
+
+    while (!ctx.signal.aborted) {
+      yield { data: await this.feed.next(ctx.signal), event: 'price', id: ++id };
+    }
+  }
+}
+```
+
+`@Sse()` declares a GET route. The handler may return an async generator, any iterable or async
+iterable, or a promise of one. A browser subscribes with:
+
+```ts title="client/prices.ts"
+const source = new EventSource('/prices/live');
+
+source.addEventListener('price', (e) => console.log(JSON.parse(e.data)));
+```
+
+When the connection drops, `EventSource` reconnects after the `retry` delay and sends the id of the
+last event it saw as `Last-Event-ID`, which the example reads to continue numbering.
+
+## What a value becomes
+
+- A **string** becomes `data:` lines, one per line of the string.
+- An **object with a `data` key**, or one made only of message fields, is a message. The fields are
+  `data`, `event` (or its alias `type`), `id`, `retry` and `comment`. So `{ retry: 1000 }` and
+  `{ event: 'done' }` work on their own.
+- **Anything else** is sent as JSON data.
+
+A domain object that happens to use only message keys, such as `{ id: 7, type: 'click' }`, would be
+framed as a message with no data. Wrap it: `{ data: obj }`.
+
+Event names and ids that contain line breaks are refused, so data cannot forge fields.
+
+| Field     | Description                                                                |
+| --------- | -------------------------------------------------------------------------- |
+| `data`    | Strings are sent as is (one `data:` line per line); anything else as JSON. |
+| `event`   | The event name: `EventSource` delivers it to `addEventListener(name)`.     |
+| `type`    | Alias of `event`; `event` wins when both are set.                          |
+| `id`      | Sent back by a reconnecting `EventSource` as `Last-Event-ID`.              |
+| `retry`   | Reconnection delay for the client, in milliseconds.                        |
+| `comment` | A comment line (`: ...`), ignored by clients.                              |
+
+## The connection
+
+- The route turns off Bun's idle timeout for the request (`server.timeout(req, 0)`), so a quiet
+  stream is not cut after the server's `idleTimeout`.
+- It sends a comment straight away, since Bun sends headers with the first bytes.
+- After `keepAlive` milliseconds of silence (default 15000) it sends a `: keep-alive` comment, so
+  proxies and clients do not drop a quiet stream. `keepAlive: false` disables it.
+- `retry`, when set, is sent first as `retry:`, the client's reconnection delay.
+- The response has `Content-Type: text/event-stream`, `Cache-Control: no-cache` and
+  `X-Accel-Buffering: no`. `ctx.status()` and `ctx.header()` apply as on any route.
+
+## Disconnects
+
+When the client goes away, Bun calls the generator's `return()`, so its `finally` blocks run:
+
+```ts title="src/prices/prices.controller.ts"
+@Sse('ticks')
+async *ticks(ctx: Ctx<'ticks'>) {
+  const subscription = this.feed.subscribe();
+
+  try {
+    for (let i = 0; !ctx.signal.aborted; i++) {
+      yield { data: { i }, event: 'tick' };
+      await Bun.sleep(1000);
+    }
+  } finally {
+    subscription.close();
+  }
+}
+```
+
+A generator parked in an `await` only stops once that `await` settles. Pass `ctx.signal`, the
+request's `AbortSignal`, to long waits so they end as soon as the client leaves.
+
+## Guards, validation and errors
+
+Guards, validation, middleware and exception filters run before the stream starts, so a rejected
+request gets a normal JSON error. Interceptors receive the iterable (the start of the stream, not
+each event) and may wrap it; see [Cancellation](/docs/fundamentals/cancellation).
+
+Once the stream has started, the status is sent. An error thrown mid-stream, an `HttpException`
+included, ends the stream (an `EventSource` reconnects) and goes to `app.onUnhandledError`.
+
+A `HEAD` request is answered with the headers only, and the handler does not run.
+
+`@Sse()` routes are [versioned](/docs/http/versioning) like any other route, and responses are
+[compressed](/docs/http/compression) with each event flushed at once when compression is on.
+
+## Streaming from any route
+
+`sse(ctx, iterable, options)` streams from a route declared with `@Get()` or another method:
+
+```ts title="src/feed/feed.controller.ts"
+import { Controller, Get, sse, type Ctx } from 'bunavel';
+
+@Controller('feed')
+export class FeedController {
+  @Get()
+  feed(ctx: Ctx) {
+    return sse(ctx, this.events(), { keepAlive: false });
+  }
+
+  private async *events() {
+    yield 'hello';
+    yield { event: 'done' };
+  }
+}
+```
+
+For `HEAD`, the source is closed unread. `formatSse(message)` frames one message as text, for example
+to publish preformatted events.
+
+## Options
+
+| Option      | Type              | Default | Description                                                    |
+| ----------- | ----------------- | ------- | -------------------------------------------------------------- |
+| `keepAlive` | `number \| false` | `15000` | Milliseconds of silence before a `: keep-alive` comment.       |
+| `retry`     | `number`          |         | Sent first as `retry:`, the client's reconnection delay in ms. |
+
+`@Sse(path, options)` also accepts the route schemas (`query`, `params`, `headers`), as other route
+decorators do.

@@ -1,0 +1,181 @@
+---
+title: Mutations
+description: Change data with mutations, take structured input with input types, and validate it with any Standard Schema.
+---
+
+Queries read data; mutations change it. A mutation is a field of the `Mutation` type, declared with
+`@Mutation()` on a resolver method. It takes the same type and options as `@Query()` (see
+[Resolvers](/docs/graphql/resolvers#queries)), and its fields run one after another, in document order, as
+GraphQL specifies.
+
+## A first mutation
+
+```ts title="src/cats/cats.resolver.ts"
+import { Args, ID, Mutation, Resolver } from 'bunavel/graphql';
+
+@Resolver(() => Cat)
+export class CatsResolver {
+  private readonly catsService = inject(CatsService);
+
+  @Mutation(() => Boolean)
+  @Args('id', () => ID)
+  removeCat(id: string): boolean {
+    return this.catsService.remove(id);
+  }
+}
+```
+
+```graphql title="schema.gql"
+type Mutation {
+  removeCat(id: ID!): Boolean!
+}
+```
+
+## Input types
+
+A mutation that creates or updates something usually takes one structured argument. Declare its shape as
+an input type, a class decorated with `@InputType()`:
+
+```ts title="src/cats/dto/create-cat.input.ts"
+import { Field, InputType, Int } from 'bunavel/graphql';
+
+@InputType()
+export class CreateCatInput {
+  @Field(String) name!: string;
+  @Field(() => Int) age!: number;
+  @Field(() => [String], { nullable: true }) tags?: string[];
+  @Field(() => Breed, { defaultValue: Breed.Tabby }) breed!: Breed;
+}
+```
+
+and pass it as an argument:
+
+```ts title="src/cats/cats.resolver.ts"
+@Mutation(() => Cat)
+@Args('input', () => CreateCatInput)
+createCat(input: CreateCatInput): Cat {
+  return this.catsService.create(input);
+}
+```
+
+```graphql title="schema.gql"
+input CreateCatInput {
+  name: String!
+  age: Int!
+  tags: [String!]
+  breed: Breed! = Tabby
+}
+
+type Mutation {
+  createCat(input: CreateCatInput!): Cat!
+}
+```
+
+```graphql
+mutation {
+  createCat(input: { name: "Kit", age: 1 }) {
+    id
+    name
+  }
+}
+```
+
+Input fields take the [field options](/docs/graphql/resolvers#field-options); `defaultValue` is the value
+used when the client leaves the field out. `@InputType()` accepts a name (`@InputType('NewCat')`),
+`description` and `isAbstract`.
+
+The value the method receives is the plain object graphql-js coerced, not an instance of the class. The
+class only describes the type.
+
+For an update input whose fields are the create input's, all optional, derive it with `PartialType`; see
+[Mapped types](/docs/graphql/mapped-types).
+
+## Validating input
+
+GraphQL's type system checks shapes and scalars, but not rules such as "a name is at least two characters".
+The `schema` option of `@Args()` validates (and transforms) an argument with any
+[Standard Schema](https://standardschema.dev) before the method runs: zod, valibot, arktype and others.
+
+```ts title="src/cats/cats.resolver.ts"
+import { z } from 'zod';
+
+const CreateCatSchema = z.object({
+  name: z.string().trim().min(2),
+  age: z.number().int().nonnegative(),
+  breed: z.enum(Breed),
+});
+
+@Resolver(() => Cat)
+export class CatsResolver {
+  @Mutation(() => Cat)
+  @Args('input', () => CreateCatInput, { schema: CreateCatSchema })
+  createCat(input: z.output<typeof CreateCatSchema>): Cat {
+    return this.catsService.create(input); // name is trimmed
+  }
+}
+```
+
+The method receives the schema's output. A value that fails answers the field with a `BAD_USER_INPUT`
+error carrying the issues, and the method doesn't run:
+
+```json
+{
+  "data": null,
+  "errors": [
+    {
+      "message": "Validation failed",
+      "path": ["createCat"],
+      "extensions": {
+        "code": "BAD_USER_INPUT",
+        "status": 400,
+        "issues": [{ "in": "args", "path": "input.name", "message": "..." }]
+      }
+    }
+  ]
+}
+```
+
+To validate the arguments of a field together, add an `@Args()` with only a `schema`. Its parameter
+receives every argument as one object, validated; the other `@Args()` declarations still declare the
+arguments and their types:
+
+```ts title="src/cats/cats.resolver.ts"
+@Mutation(() => Int)
+@Args({ schema: z.object({ from: z.number(), to: z.number() }).refine((r) => r.from <= r.to) })
+@Args('from', () => Int)
+@Args('to', () => Int)
+countCats(range: { from: number; to: number }): number {
+  return this.catsService.countAged(range.from, range.to);
+}
+```
+
+In [schema first](/docs/graphql/schema-first), where the SDL declares the arguments, `@Args({ schema })`
+alone is enough.
+
+Validation runs after guards and interceptors, right before the method, in the same order as on HTTP
+routes. See [Guards and interceptors](/docs/graphql/guards-and-interceptors).
+
+## Errors
+
+Throw an `HttpException` from a mutation to answer the field with an error. `NotFoundException` becomes
+`extensions.code: 'NOT_FOUND'`, `ConflictException` `'CONFLICT'`, and so on, and the app's `mapErrors()`
+mappers run first, so a unique-constraint error from your database maps as it does on routes. See
+[Error handling](/docs/graphql/error-handling).
+
+```ts title="src/cats/cats.resolver.ts"
+@Mutation(() => Cat)
+@Args('id', () => ID)
+@Args('input', () => UpdateCatInput)
+updateCat(id: string, input: UpdateCatInput): Cat {
+  const cat = this.catsService.findOne(id);
+
+  if (!cat) throw new NotFoundException(`Cat ${id} not found`);
+
+  return Object.assign(cat, input);
+}
+```
+
+## Mutations over GET
+
+Mutations must be sent with POST. A mutation sent as a GET request gets a 405 with `Allow: POST`, so a link
+or a prefetch can't change data.

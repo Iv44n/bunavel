@@ -1,0 +1,166 @@
+---
+title: Other features
+description: Add paths and components by hand, edit the generated document, serve it behind a proxy, and reuse the route details for other tools.
+---
+
+## Adding paths and components
+
+Some endpoints are invisible to the generator: mounts (`app.mount()`, `@Mount()`), static files and
+WebSocket gateways. Their requests reach a handler bunavel doesn't look inside. Describe them with
+the `paths` option; each entry is merged over the generated path item of the same name:
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+  paths: {
+    '/legacy/ping': {
+      get: { summary: 'Legacy health check', responses: { '200': { description: 'pong' } } },
+    },
+  },
+  components: { schemas: { Problem: { type: 'object' } } },
+});
+```
+
+`components` is merged into the generated components. Schemas you put there keep their names, and
+generated schemas never take them.
+
+The document's other top-level fields have options of their own: `servers`, `tags` and
+`externalDocs`.
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+  servers: [{ url: 'https://api.example.com' }],
+  tags: [{ name: 'Cats', description: 'Everything about cats' }],
+  externalDocs: { url: 'https://example.com/guide' },
+});
+```
+
+## Editing the generated document
+
+For changes the options don't cover, `transform` receives the generated document and returns the
+one to serve:
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+  transform: (doc) => ({ ...doc, info: { ...doc.info, 'x-build': process.env.BUILD_ID } }),
+});
+```
+
+The document is built on the first request, after the routes have compiled, and cached: `transform`
+runs once. The handle `setup()` returns gives you the same cached document in code:
+
+```ts title="src/main.ts"
+const openapi = OpenApiModule.setup(app, { info: { title: 'Cats', version: '1.0.0' } });
+
+await app.listen(3000);
+console.log(Object.keys(openapi.document().paths));
+```
+
+## How the endpoints are served
+
+The document and the docs page are exact mounts: each answers its path and the same path with a
+trailing `/`, and anything below them is still routed to your app. They answer `GET` and `HEAD`;
+other methods get a `405` with an `Allow: GET, HEAD` header.
+
+Because they are mounts:
+
+- `app.use()` middleware runs on them, so CORS (see [CORS](/docs/security/cors)) and request logging
+  apply.
+- Guards don't run on them. To keep the docs private, put the check in middleware or don't call
+  `setup()` in production.
+- They never appear in the document themselves.
+- They stay where `setup()` put them: a global prefix isn't added to their paths.
+
+Paths must be literal, start with `/` and not be `/` itself. A path with `*`, `:`, `?`, `#`, `%`, a
+double slash or anything the URL parser would rewrite throws when you call `setup()`.
+
+## Behind a proxy
+
+The docs page fetches the document from `path` by default. If a reverse proxy serves your app under
+a prefix the app doesn't know about, the browser needs the public URL instead. Set `docs.specUrl`:
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+  docs: { specUrl: '/cats-service/openapi.json' },
+});
+```
+
+## Route definitions for other tools
+
+The generator reads `app.routeDefinitions()` from `bunavel`, and you can too. It returns every
+compiled route with what tools need:
+
+```ts title="scripts/routes.ts"
+const app = await Bunavel.create(AppModule);
+
+for (const route of app.routeDefinitions()) {
+  console.log(route.kind, route.method, route.path, route.guards.length);
+}
+```
+
+| Field        | Description                                                                                  |
+| ------------ | -------------------------------------------------------------------------------------------- |
+| `kind`       | `'controller'`, `'gateway'`, `'mount'` or `'static'`.                                        |
+| `method`     | The HTTP method, or `'*'` for routes that take every method.                                 |
+| `path`       | The full path, in Bun's route syntax.                                                        |
+| `controller` | The controller, gateway or `@Mount()` class; `undefined` for `app.mount()` and static files. |
+| `handler`    | The handler's name.                                                                          |
+| `schemas`    | The route's validation schemas (controllers only).                                           |
+| `guards`     | Every guard that runs on the route: global, then class, then method.                         |
+| `metadata`   | `SetMetadata()` values, class then method.                                                   |
+| `version`    | The API version the route answers; `undefined` when unversioned or `VERSION_NEUTRAL`.        |
+
+`app.routeDefinitions()` compiles the routes if needed, so call `OpenApiModule.setup()` before it.
+
+## Utilities
+
+`bunavel/openapi` also exports the building blocks the generator uses:
+
+| Export                                                | Description                                                                                 |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `createDocument(app, options?)`                       | The same function as `OpenApiModule.createDocument()`.                                      |
+| `toOpenApiPath(path)`                                 | Converts a Bun route path to an OpenAPI template: returns `{ path, params }`.               |
+| `toJsonSchema(schema, io, converter, libraryOptions)` | Converts one schema to JSON Schema 2020-12; throws `SchemaConversionError` when it can't.   |
+| `hasJsonSchema(value)`                                | Whether a value implements Standard JSON Schema.                                            |
+| `docsHtml(specUrl, options)`                          | The docs page HTML, for serving it yourself. `options` are the `docs` options plus `title`. |
+| `SchemaConversionError`                               | Thrown by `toJsonSchema()`.                                                                 |
+
+The OpenAPI object types (`OpenApiDocument`, `OperationObject`, `ParameterObject`,
+`SchemaConverter` and the rest) are exported as types.
+
+## Warnings
+
+The generator never fails because of a schema or a decorator. It logs a warning prefixed
+`[bunavel] OpenAPI:` and carries on when:
+
+- a schema can't be converted (that part is documented as any value);
+- a `headers` schema isn't an object;
+- `@ApiParam()` names a parameter that isn't in the path;
+- `@ApiHeader()` names `Authorization`, `Accept` or `Content-Type`;
+- an explicit `operationId` is used twice;
+- a security requirement names an undefined scheme;
+- two equivalent paths both have the same method;
+- header, media-type or custom versions share a path and no `version` was given.
+
+## Document options
+
+These options are accepted by both `OpenApiModule.setup()` and `createDocument()`:
+
+| Option               | Default                              | Description                                                                               |
+| -------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `info`               | `{ title: 'API', version: '1.0.0' }` | The info object; your fields are merged over the defaults.                                |
+| `servers`            | none                                 | Server objects.                                                                           |
+| `tags`               | none                                 | Tag descriptions; tags used by routes but not listed are appended.                        |
+| `externalDocs`       | none                                 | `{ url, description? }` for the whole API.                                                |
+| `securitySchemes`    | none                                 | Security schemes by name. See [Security](/docs/openapi/security).                         |
+| `security`           | none                                 | The requirement for guarded routes that aren't `@Public()` and declare none.              |
+| `components`         | none                                 | Merged into the generated components.                                                     |
+| `paths`              | none                                 | Path items merged over the generated ones.                                                |
+| `schemaConverter`    | none                                 | `(schema, { io }) => jsonSchema \| undefined` for libraries without Standard JSON Schema. |
+| `libraryOptions`     | none                                 | Passed to `~standard.jsonSchema.input/output()` (for zod, `{ unrepresentable: 'any' }`).  |
+| `version`            | every version                        | Document one API version.                                                                 |
+| `operationIdFactory` | `Controller_handler`, plus `_vN`     | `(controller, handler, method, version) => string`; must return unique ids.               |
+| `errorResponses`     | `true`                               | Document the `400`, `401` and `403` responses bunavel produces.                           |

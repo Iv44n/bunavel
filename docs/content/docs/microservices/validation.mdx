@@ -1,0 +1,79 @@
+---
+title: Validation
+description: Validate and parse message and event payloads with any Standard Schema before the handler runs.
+---
+
+A client can send anything as a message's data. Give the handler a `schema`, and the payload is
+validated and parsed before the handler runs, the same way an HTTP body is (see
+[Validation](/docs/overview/validation)).
+
+## Adding a schema
+
+`@MessagePattern()` and `@EventPattern()` take a `schema` option. It accepts any Standard Schema:
+zod, valibot, ArkType and others.
+
+```ts title="src/cats/cats.controller.ts"
+import { z } from 'zod';
+import { Controller } from 'bunavel';
+import { EventPattern, MessagePattern } from 'bunavel/microservices';
+
+const CreateCat = z.object({ name: z.string().min(1), age: z.coerce.number().int() });
+
+@Controller()
+export class CatsController {
+  @MessagePattern('cats.create', { schema: CreateCat })
+  create(cat: z.infer<typeof CreateCat>) {
+    return cat; // age is a number, even if the client sent '3'
+  }
+
+  @EventPattern('cat.adopted', { schema: z.object({ id: z.number() }) })
+  adopted(event: { id: number }) {
+    console.log(event.id);
+  }
+}
+```
+
+The handler gets the parsed value, with coercions and defaults applied. `RpcContext.data` is replaced
+by the parsed value too, so an interceptor sees it once its `next()` has resolved.
+
+## Failures
+
+A payload that fails its schema never reaches the handler. A request is answered with an
+`RpcValidationException`, which replies:
+
+```json
+{
+  "status": "error",
+  "message": "Validation failed",
+  "issues": [
+    { "path": "name", "message": "Too small: expected string to have >=1 characters" },
+    { "path": "age", "message": "Invalid input: expected number, received NaN" }
+  ]
+}
+```
+
+Each issue has a dotted `path` (`tags.0` for the first item of `tags`) and a `message` from the
+schema library. A formatter installed with `setValidationMessageFormatter()`, or an app's own
+(`I18nModule.forRoot({ validation: true })`, see
+[Internationalization](/docs/application/internationalization)), rewrites the messages here as it does
+for HTTP routes. On the client, `send()` rejects with an `RpcException` whose `getError()` is that
+object.
+
+`RpcValidationException` is exported, so a filter can catch it with `@Catch(RpcValidationException)`
+and reply something else, and you can throw one yourself with `new RpcValidationException(issues)`.
+
+An event that fails its schema has no one to reply to: it is logged.
+
+## Where validation runs
+
+A message goes through pre-request hooks, guards, interceptors, validation, then the handler. So
+interceptors wrap validation, and filters handle its error. A message refused by a failed schema counts as
+rejected before its handler ran, which matters on two transports:
+
+- **RabbitMQ** nacks it without requeue, even when a filter answers it.
+  See [RabbitMQ](/docs/microservices/rabbitmq#acknowledgements).
+- **Kafka** retries an event refused by its schema like any failure, without limit by default, so its
+  partition stops until you deploy a fix. Set `run.maxRetries` and a `deadLetterTopic`. See
+  [Kafka](/docs/microservices/kafka#retries-and-dead-letters).
+
+On gRPC, the schema validates the request message.

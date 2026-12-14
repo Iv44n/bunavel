@@ -1,0 +1,254 @@
+---
+title: Overview
+description: Install the bunavel CLI, scaffold an app, and configure the CLI with bunavel.config.ts.
+---
+
+The bunavel CLI creates projects, generates code into them, runs them and bundles them for production. It
+runs your TypeScript with Bun directly, so there is no compile step during development, and it bundles
+with `Bun.build` when you ship.
+
+## Installation
+
+The `bunavel` package ships the `bunavel` bin, so one install gives you the framework and the CLI. To
+start a new project you don't need to install anything first:
+
+```sh
+bunx bunavel new shop
+```
+
+This scaffolds the app in `./shop`, runs `git init` and installs the dependencies with Bun. Inside a
+project, the bin is in `node_modules/.bin`, so the package scripts and `bunx bunavel` both find it. The
+CLI is also published on its own as `@bunavel/cli`, which carries the same bin.
+
+## A first session
+
+```sh
+bunx bunavel new shop          # scaffold, git init, bun install
+cd shop
+bun run start:dev              # bunavel start --watch
+bunavel g resource products    # CRUD module, controller, service, zod DTOs and specs, registered in AppModule
+bun test && bun run typecheck  # bun test, bun check
+bunavel build --compile --minify --bytecode && ./dist/shop
+```
+
+`new` writes a standard-mode app (one app, its code in `src/`):
+
+```text title="shop/"
+shop/
+├── bunavel.config.ts
+├── package.json
+├── tsconfig.json
+├── .gitignore
+├── README.md
+├── src/
+│   ├── main.ts
+│   ├── app.module.ts
+│   ├── app.controller.ts
+│   ├── app.controller.spec.ts
+│   └── app.service.ts
+└── test/
+    └── app.e2e.spec.ts
+```
+
+The `tsconfig.json` uses TC39 standard decorators, so there is no `experimentalDecorators` and no
+`reflect-metadata`. The dependencies are `bunavel` at the framework's version (a caret range), `zod` and `@types/bun` at
+`latest`. There is no `typescript` dependency: `bun check` type-checks without it.
+
+The generated `main.ts` creates the app, enables shutdown hooks and listens on `$BUN_PORT`, `$PORT` or
+`$NODE_PORT`, else port 3000:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+app.enableShutdownHooks();
+// Port: $BUN_PORT, $PORT or $NODE_PORT, else 3000.
+const server = await app.listen();
+console.log(`Application is running on ${server.url}`);
+```
+
+The `package.json` gets these scripts:
+
+| Script          | Runs                                          |
+| --------------- | --------------------------------------------- |
+| `start`         | `bunavel start`                               |
+| `start:dev`     | `bunavel start --watch`                       |
+| `start:debug`   | `bunavel start --watch --debug`               |
+| `build`         | `bunavel build`                               |
+| `build:compile` | `bunavel build --compile --minify --bytecode` |
+| `start:prod`    | `bun dist/main.js`                            |
+| `test`          | `bun test`                                    |
+| `typecheck`     | `bun check`                                   |
+
+## Commands
+
+| Command                             | What it does                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------- |
+| `new <name>` (`n`)                  | Scaffolds a standard-mode app, runs `git init` and installs dependencies.             |
+| `generate <schematic> <name>` (`g`) | Writes the files of a schematic and registers the class in the nearest module.        |
+| `start [project]`                   | Runs an app with `bun` directly, optionally with `--watch`, `--hot` or the inspector. |
+| `build [project]`                   | Bundles an app with `Bun.build`, or compiles a single executable.                     |
+| `info` (`i`)                        | Prints Bun, OS and bunavel package versions, and the config file in use.              |
+| `completion [shell]`                | Prints or installs the shell completion script.                                       |
+| `help [command]`                    | Shows help for a command (the same as `bunavel <command> --help`).                    |
+
+`bunavel --help` lists the commands, and `bunavel --version` (`-v`) prints the CLI's version. Every flag of
+every command is on the [Usage](/docs/cli/usage) page; [Completion](/docs/cli/completion) covers Tab
+completion and the help output.
+
+## The config file
+
+The CLI reads its settings from `bunavel.config.ts` at the project root. `new` writes one:
+
+```ts title="bunavel.config.ts"
+import { defineConfig } from 'bunavel/cli';
+
+export default defineConfig({
+  sourceRoot: 'src',
+  entryFile: 'main',
+});
+```
+
+`defineConfig` only returns its argument; it is there to type the object. The CLI validates the config
+when it loads it. Without a config file, every option takes its default, which is a standard app with its
+entry at `src/main.ts`.
+
+A fuller config sets defaults for each command:
+
+```ts title="bunavel.config.ts"
+import { defineConfig } from 'bunavel/cli';
+
+export default defineConfig({
+  sourceRoot: 'src', // standard mode
+  entryFile: 'main', // src/main.ts
+  generateOptions: { spec: true, flat: false },
+  build: {
+    minify: true,
+    sourcemap: 'linked',
+    external: ['pg-native'],
+    define: { DEBUG: 'false' },
+    assets: ['public', 'views/**/*.hbs'], // copied next to the output
+  },
+  start: { envFile: ['.env.local'] },
+});
+```
+
+Flags given on the command line win over the config.
+
+### Assets
+
+Files your app reads at runtime, such as static files or templates, aren't part of the bundle. List them
+in `build.assets` (files, folders or globs, relative to the project root) and `bunavel build` copies them
+into the output folder, keeping their relative paths. Globs skip the output folder and `node_modules`.
+
+```ts title="bunavel.config.ts"
+import { defineConfig } from 'bunavel/cli';
+
+export default defineConfig({
+  build: { assets: ['public', 'views/**/*.hbs'] },
+});
+```
+
+Resolve them from the output, not from the working directory:
+
+```ts title="src/main.ts"
+import { dirname, join } from 'node:path';
+
+// In a bundle (dist/main.js):
+const publicDir = join(import.meta.dir, 'public');
+// In a --compile executable, where import.meta.dir points into its embedded filesystem:
+const publicDirInExecutable = join(dirname(process.execPath), 'public');
+```
+
+[Deployment](/docs/deployment) covers what `build` produces and how to run it.
+
+### How the config is found
+
+The CLI looks for `bunavel.config.ts`, then `bunavel.config.js`, then `bunavel.json`, starting in the
+current folder and walking up. If one folder holds more than one, the first in that order wins and the CLI
+warns. The walk stops at the first folder with a `package.json`, so a nested project doesn't pick up its
+parent's config. The exception is a monorepo config further up whose `projects` include the current
+folder; that is how a command run inside `libs/shared` (which has a `package.json` of its own) still finds
+the workspace config. When the config comes from a parent folder, the command prints which one it uses.
+A config above a project boundary that fails to load is ignored.
+
+`generate`, `start` and `build` also take `--config <file>` (`-c`) to name one explicitly; `info` takes
+no flags.
+
+### How the config is loaded
+
+Bun imports the config, so it can be TypeScript or JavaScript, and an async `export default` is awaited.
+The CLI serves `bunavel/cli` to the config itself (through a runtime `Bun.plugin`), so the config loads
+before `bun install` has run, for instance in a fresh clone or with `bunx`. Only real import specifiers of
+`bunavel/cli` are rewritten, never other strings. CommonJS configs (`module.exports`) load too, but one
+that does `require('bunavel/cli')` needs bunavel installed.
+
+Validation reports every problem at once, each with its path and a suggestion for misspelt keys:
+
+```text
+Invalid bunavel.config.ts:
+  - projects.api.type must be one of 'app', 'library', 'application' (got "service")
+  - sourceRot is not a known option (did you mean "sourceRoot"?)
+```
+
+## Config reference
+
+### Top level
+
+| Option            | Type                            | Default  | Description                                                                                       |
+| ----------------- | ------------------------------- | -------- | ------------------------------------------------------------------------------------------------- |
+| `sourceRoot`      | `string`                        | `'src'`  | Standard mode: where the app's code lives.                                                        |
+| `entryFile`       | `string`                        | `'main'` | Standard mode: the entry file, without extension, relative to `sourceRoot`.                       |
+| `monorepo`        | `boolean`                       |          | `true` once `generate app` or `generate library` converted the project. Needs `projects`.         |
+| `defaultProject`  | `string`                        |          | The project `start`, `build` and `generate` use when none is named. Must be an app in `projects`. |
+| `projects`        | `Record<string, ProjectConfig>` |          | The apps and libraries of a monorepo. See [Workspaces](/docs/cli/workspaces).                     |
+| `libraryScope`    | `string`                        | `'@app'` | Package scope of generated libraries. See [Libraries](/docs/cli/libraries).                       |
+| `generateOptions` | `GenerateOptions`               |          | Defaults for `generate`.                                                                          |
+| `build`           | `BuildConfig`                   |          | Defaults for `build`.                                                                             |
+| `start`           | `StartConfig`                   |          | Defaults for `start`.                                                                             |
+| `$schema`         | `string`                        |          | Accepted and ignored, for editors.                                                                |
+
+The entry file is looked up with the extensions `.ts`, `.tsx`, `.js` and `.mjs`, in that order, unless
+`entryFile` has an extension. Paths must stay inside the workspace (relative, with no `..`).
+
+### `generateOptions`
+
+| Option | Type      | Default | Description                                                          |
+| ------ | --------- | ------- | -------------------------------------------------------------------- |
+| `spec` | `boolean` | `true`  | Write a `.spec.ts` next to each generated class.                     |
+| `flat` | `boolean` | `false` | Put generated files in the target folder, not a folder of their own. |
+
+### `start`
+
+| Option    | Type       | Description                                                                               |
+| --------- | ---------- | ----------------------------------------------------------------------------------------- |
+| `envFile` | `string[]` | Env files passed to `bun --env-file`, relative to the config. `--env-file` replaces them. |
+
+### `build`
+
+`build` can also be set per project, inside a `projects` entry, where it overrides the top-level `build`.
+
+| Option           | Type                                           | Default  | Description                                                                                              |
+| ---------------- | ---------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------- |
+| `outdir`         | `string`                                       | `'dist'` | Output folder, relative to the workspace root. `dist/apps/<name>` in a monorepo.                         |
+| `assets`         | `string[]`                                     |          | Files, folders or globs copied next to the output, relative to the project root.                         |
+| `minify`         | `boolean`                                      |          | Minify, keeping class names.                                                                             |
+| `sourcemap`      | `'none' \| 'linked' \| 'external' \| 'inline'` | `'none'` | Source maps.                                                                                             |
+| `compile`        | `boolean`                                      |          | Produce a single executable.                                                                             |
+| `bytecode`       | `boolean`                                      |          | Precompile to bytecode. Needs `compile`.                                                                 |
+| `target`         | `string`                                       | `'bun'`  | `bun`, or a cross-compile target such as `bun-linux-x64` (with `compile`).                               |
+| `external`       | `string[]`                                     |          | Imports left out of the bundle and resolved at runtime.                                                  |
+| `define`         | `Record<string, string>`                       |          | Build-time constants, as in `Bun.build({ define })`.                                                     |
+| `aot`            | `boolean`                                      |          | Experimental: compile to machine code ahead of time. Implies `compile`.                                  |
+| `aotHarden`      | `('proof-checks' \| 'ignore-told-ranges')[]`   |          | With `aot`: extra runtime checks against compiler bugs.                                                  |
+| `aotOrder`       | `string[]`                                     |          | With `aot`: order files recorded by an `aotRecordOrder` build, relative to the workspace root.           |
+| `aotRecordOrder` | `boolean`                                      |          | With `aot`: build an executable that records an order file (Linux).                                      |
+| `trim`           | `boolean`                                      |          | Leave out the Bun and Node.js APIs the app never calls. Needs `compile` and a Bun with the AOT compiler. |
+
+The AOT options are explained under [Ahead-of-time compilation](/docs/deployment#ahead-of-time-compilation-experimental).
+
+### `bunavel.json`
+
+The same options can live in `bunavel.json` instead. It can't compute anything, but the CLI can always
+rewrite it when it converts a project to a monorepo or adds a project.

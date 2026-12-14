@@ -1,0 +1,215 @@
+---
+title: Guards
+description: Decide whether a request may reach its handler with guards, route metadata and roles.
+---
+
+A guard decides whether a request is allowed to reach its handler. It runs after middleware and before
+interceptors, validation and the handler, and it is attached to the handler itself, so it knows exactly
+which route it protects, along with any metadata on that route. That makes guards the place for
+authentication and authorization.
+
+## Writing a guard
+
+A guard implements `CanActivate`: one `canActivate(ctx)` method that returns `true` to let the request
+through, or `false` to refuse it:
+
+```ts title="src/common/auth.guard.ts"
+import type { CanActivate, Context } from 'bunavel';
+
+export class AuthGuard implements CanActivate {
+  canActivate(ctx: Context): boolean {
+    return ctx.headers.get('authorization') === `Bearer ${process.env.API_TOKEN}`;
+  }
+}
+```
+
+`canActivate()` can also be `async` and return a promise. `bunavel generate guard auth` writes the class.
+
+A guard that returns `false` produces a `403`:
+
+```json
+{ "statusCode": 403, "message": "Forbidden" }
+```
+
+To answer with something else, throw an exception instead. An unauthenticated request is better
+answered with a `401`:
+
+```ts title="src/common/auth.guard.ts"
+import { UnauthorizedException, type CanActivate, type Context } from 'bunavel';
+
+export class AuthGuard implements CanActivate {
+  canActivate(ctx: Context): boolean {
+    if (ctx.headers.get('authorization') !== `Bearer ${process.env.API_TOKEN}`) {
+      throw new UnauthorizedException();
+    }
+    return true;
+  }
+}
+```
+
+Exceptions thrown by a guard go through the route's [exception filters](/docs/overview/exception-filters)
+like any other.
+
+## Binding guards
+
+`@UseGuards()` binds guards to a controller or to one route:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, UseGuards } from 'bunavel';
+import { AuthGuard } from '../common/auth.guard';
+
+@Controller('cats')
+@UseGuards(AuthGuard)
+export class CatsController {}
+```
+
+Pass the class, and bunavel creates it in the controller's module with DI, so the guard can `inject()`
+what that module sees. You can also pass an instance, which is used as is, or an object written inline:
+
+```ts title="src/cats/cats.controller.ts"
+@Get('/secret')
+@UseGuards({ canActivate: (ctx) => ctx.headers.has('x-secret') })
+secret() {
+  return 'Meow';
+}
+```
+
+With several guards they run in order, and the first that refuses ends the request: the rest don't run.
+
+## Global guards
+
+Register a guard for every route on the app, before `listen()`:
+
+```ts title="src/main.ts"
+const app = await Bunavel.create(AppModule);
+app.useGlobalGuards(AuthGuard);
+await app.listen();
+```
+
+A global guard class is created with DI in the module of each controller it guards, so what it injects
+has to be visible from those modules. Providers from a global module, such as configuration, always are.
+
+## The authenticated user
+
+A guard that authenticates usually records who the user is. Set `ctx.user`, which handlers,
+interceptors and other guards then read:
+
+```ts title="src/common/auth.guard.ts"
+export class AuthGuard implements CanActivate {
+  private readonly users = inject(UsersService);
+
+  async canActivate(ctx: Context): Promise<boolean> {
+    const token = ctx.headers.get('authorization')?.replace('Bearer ', '');
+    const user = token ? await this.users.findByToken(token) : undefined;
+    if (!user) throw new UnauthorizedException();
+    ctx.user = user;
+    return true;
+  }
+}
+```
+
+`ctx.user` is typed `unknown` until you tell bunavel what a user looks like. Augment the `Register`
+interface once, anywhere in your app:
+
+```ts title="src/types.ts"
+declare module 'bunavel' {
+  interface Register {
+    user: { id: string; name: string; roles: string[] };
+  }
+}
+```
+
+From then on `ctx.user` is `{ id: string; name: string; roles: string[] } | undefined` everywhere. For
+values that aren't the user, guards can pass data along with `ctx.state`, a per-request `Map`.
+
+## Role-based access with metadata
+
+Some routes are for admins only. The guard needs to know, per route, which roles are allowed. Attach that
+to the route as metadata with `SetMetadata()`, and read it in the guard.
+
+First a decorator that stores the roles:
+
+```ts title="src/common/roles.decorator.ts"
+import { SetMetadata } from 'bunavel';
+
+export const ROLES_KEY = Symbol('roles');
+
+export const Roles = (...roles: string[]) => SetMetadata(ROLES_KEY, roles);
+```
+
+Use it on routes:
+
+```ts title="src/cats/cats.controller.ts"
+@Post('/', { body: CreateCatDto })
+@Roles('admin')
+create(ctx: Ctx<'/', { body: typeof CreateCatDto }>) {
+  ctx.status(201);
+  return this.catsService.create(ctx.body);
+}
+```
+
+Then a guard reads it from `ctx.route.metadata`:
+
+```ts title="src/common/roles.guard.ts"
+import { type CanActivate, type Context } from 'bunavel';
+import { ROLES_KEY } from './roles.decorator';
+
+export class RolesGuard implements CanActivate {
+  canActivate(ctx: Context): boolean {
+    const roles = ctx.route.metadata.get(ROLES_KEY) as string[] | undefined;
+    if (!roles) return true; // no @Roles(): anyone may call it
+
+    return ctx.user?.roles.some((role) => roles.includes(role)) ?? false;
+  }
+}
+```
+
+And bind both guards to the controller, authentication first:
+
+```ts title="src/cats/cats.controller.ts"
+@Controller('cats')
+@UseGuards(AuthGuard, RolesGuard)
+export class CatsController {}
+```
+
+A logged-in user without the `admin` role now gets a `403` from `POST /cats`, while the other routes stay
+open to any authenticated user.
+
+`ctx.route.metadata` holds the metadata of the controller and of the route, merged: a key set on the route
+replaces the same key set on the controller. Use a `Symbol` as the key so it can't clash with anyone
+else's. `bunavel generate decorator roles` writes a decorator like `Roles` above.
+
+The same pattern works for a `@Public()` marker that a global guard checks to skip authentication:
+
+```ts title="src/common/public.decorator.ts"
+import { SetMetadata } from 'bunavel';
+
+export const IS_PUBLIC = Symbol('public');
+export const Public = () => SetMetadata(IS_PUBLIC, true);
+```
+
+```ts title="src/common/auth.guard.ts"
+canActivate(ctx: Context): boolean {
+  if (ctx.route.metadata.get(IS_PUBLIC)) return true;
+  // ...authenticate
+}
+```
+
+## Ready-made guards
+
+`bunavel/auth` has an `AuthModule` with an authentication guard, `@Public()`, `@Roles()` and
+policy-based `@Can()` checks built on this mechanism. See [Authentication](/docs/security/authentication)
+and [Authorization](/docs/security/authorization).
+
+## Details
+
+- **Order.** Global guards run first, then the controller's, then the route's. Guards run after all
+  middleware and before interceptors.
+- **Raw input.** Validation hasn't run yet when guards do: `ctx.params` holds strings and `ctx.body` isn't
+  set. A guard that needs the body can call `await ctx.readBody()`; the parsed body is cached for the
+  validator.
+- **Cancellation.** Before each guard bunavel checks whether the request was aborted, and stops there if
+  it was.
+- **Other transports.** The same guards can protect WebSocket gateways and message handlers, typed for
+  their own context (`CanActivate<WsContext>`, `CanActivate<RpcContext>`); see
+  [WebSockets](/docs/websockets/guards) and [Microservices](/docs/microservices/guards).

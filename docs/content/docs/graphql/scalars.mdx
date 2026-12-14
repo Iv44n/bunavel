@@ -1,0 +1,105 @@
+---
+title: Scalars
+description: Use the built-in scalars, the DateTime scalar, and your own GraphQLScalarType.
+---
+
+Scalars are the leaves of a GraphQL schema: strings, numbers, booleans, IDs and any custom value type you
+define. In code first you name a field's scalar in `@Field()`, `@Args()` or a resolver decorator.
+
+## Built-in scalars
+
+`bunavel/graphql` exports `ID`, `Int`, `Float` and `DateTime`. JavaScript's constructors map to scalars
+too:
+
+| You write          | GraphQL type | Notes                                         |
+| ------------------ | ------------ | --------------------------------------------- |
+| `String`           | `String`     |                                               |
+| `Boolean`          | `Boolean`    |                                               |
+| `Number`, `Float`  | `Float`      | Plain `Number` is a Float, not an Int.        |
+| `Int`              | `Int`        | A 32-bit integer.                             |
+| `ID`               | `ID`         | Serialized as a string.                       |
+| `Date`, `DateTime` | `DateTime`   | An ISO 8601 date-time; a `Date` in resolvers. |
+
+```ts title="src/cats/models/cat.model.ts"
+import { DateTime, Field, Float, ID, Int, ObjectType } from 'bunavel/graphql';
+
+@ObjectType()
+export class Cat {
+  @Field(() => ID) id!: string;
+  @Field(() => Int) age!: number;
+  @Field(() => Float) weightKg!: number;
+  @Field(() => Date) adoptedAt!: Date;
+  @Field(() => DateTime) lastVetVisit!: Date; // the same scalar
+}
+```
+
+## DateTime
+
+`DateTime` is a date-time string in ISO 8601 format, and a `Date` in resolvers:
+
+- **Output.** A `Date`, an ISO string or a timestamp in milliseconds is sent as `toISOString()`, in UTC:
+  `2026-01-31T12:00:00.000Z`.
+- **Input.** The value must be an ISO 8601 date-time string with a time zone, such as
+  `2026-01-31T12:00:00Z` or `2026-01-31T12:00:00.123+02:00`, and every part must be in range: a date like
+  `2026-02-30` is refused rather than rolled over into March. Resolvers receive a `Date`.
+
+Error messages never echo the value the client sent, since it is client input and may be large.
+
+## Custom scalars
+
+Any `GraphQLScalarType` works as a scalar. `bunavel/graphql` re-exports `GraphQLScalarType`, `GraphQLError`
+and `Kind` from graphql-js for writing one:
+
+```ts title="src/common/scalars/upper.scalar.ts"
+import { GraphQLError, GraphQLScalarType, Kind } from 'bunavel/graphql';
+
+export const Upper = new GraphQLScalarType<string, string>({
+  name: 'Upper',
+  description: 'A string, upper-cased on the way out',
+  serialize: (value) => String(value).toUpperCase(),
+  parseValue: (value) => {
+    if (typeof value !== 'string') throw new GraphQLError('Upper must be a string');
+
+    return value;
+  },
+  parseLiteral: (ast) => {
+    if (ast.kind !== Kind.STRING) throw new GraphQLError('Upper must be a string');
+
+    return ast.value;
+  },
+});
+```
+
+- `serialize` turns a resolver's value into what the client receives.
+- `parseValue` turns a value from the request's variables into what resolvers receive.
+- `parseLiteral` does the same for a value written inline in the document.
+
+Use it like any type:
+
+```ts title="src/cats/models/cat.model.ts"
+@ObjectType()
+export class Cat {
+  @Field(() => Upper) shout!: string;
+}
+```
+
+The schema then declares `scalar Upper`. Errors your scalar throws while coercing input are request errors,
+sent with graphql-js' message; an `HttpException` thrown there answers as it does in a resolver (see
+[Error handling](/docs/graphql/error-handling)).
+
+In [schema first](/docs/graphql/schema-first), declare `scalar Upper` in the SDL and pass the
+implementation in the `resolvers` option: `resolvers: { Upper }`.
+
+### graphql-js 16 and 17
+
+graphql-js 17 renamed the scalar functions to `coerceOutputValue`, `coerceInputValue` and
+`coerceInputLiteral`, and still reads the old names. graphql-js 16 reads only `serialize`, `parseValue` and
+`parseLiteral`.
+
+<Callout type="warn">
+  On graphql-js 16, a scalar written only with 17's `coerceOutputValue`, `coerceInputValue` and
+  `coerceInputLiteral` silently passes values through unchanged, because 16 ignores those names.
+  Write `serialize`, `parseValue` and `parseLiteral` for a scalar that must work on both.
+</Callout>
+
+There are no `@Scalar()` provider classes: pass a `GraphQLScalarType` instance.

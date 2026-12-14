@@ -1,0 +1,224 @@
+---
+title: RabbitMQ
+description: Serve and call message handlers over RabbitMQ queues, with acknowledgements, durable queues, dead-lettering and topic exchanges.
+---
+
+The RabbitMQ transport (`Transport.RMQ`) consumes a queue on the server and publishes to it from
+clients. A request carries `replyTo` (RabbitMQ's direct reply-to, `amq.rabbitmq.reply-to`) and a
+`correlationId`; the server replies to that queue with that id, one message per value, so streamed
+replies work. Several servers on one queue compete for its messages: each message goes to one of
+them.
+
+## Installation
+
+The transport runs on amqplib and amqp-connection-manager, optional peers loaded the first time a
+server or client connects. Install both and import the transport's entry once:
+
+```sh
+bun add amqplib amqp-connection-manager
+```
+
+```ts title="src/main.ts"
+import 'bunavel/microservices/rmq';
+```
+
+A clear error names the package that is missing.
+
+## Server
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { Transport } from 'bunavel/microservices';
+import 'bunavel/microservices/rmq';
+import { CatsModule } from './cats/cats.module';
+
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.RMQ,
+  options: {
+    urls: ['amqp://localhost:5672'],
+    queue: 'cats',
+    queueOptions: { durable: true },
+    noAck: false,
+    prefetchCount: 10,
+  },
+});
+await app.listen();
+```
+
+`urls` defaults to `RMQ_URL`, else `amqp://localhost`. Brokers are tried in order. Handlers get an
+`RmqContext`:
+
+```ts title="src/cats/cats.controller.ts"
+import { MessagePattern, RmqContext } from 'bunavel/microservices';
+
+@Controller()
+export class CatsController {
+  @MessagePattern('cat.create')
+  async create(cat: Cat, ctx: RmqContext) {
+    const saved = await this.cats.save(cat);
+    ctx.ack(); // or ctx.getChannelRef().ack(ctx.getMessage())
+    return saved;
+  }
+}
+```
+
+| Method                        | Returns                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| `getMessage()`                | The delivery: `content`, `fields` (`deliveryTag`, `redelivered`...) and `properties`. |
+| `getChannelRef()`             | The amqplib channel the message came on.                                              |
+| `getPattern()`                | The pattern.                                                                          |
+| `getMetadata()`               | The message's string headers.                                                         |
+| `ack()`, `nack({ requeue? })` | Settle the message (with `noAck: false`). See below.                                  |
+
+## Client
+
+```ts title="src/adoption/adoption.module.ts"
+ClientsModule.register([
+  {
+    name: 'CATS',
+    transport: Transport.RMQ,
+    options: { urls: ['amqp://localhost:5672'], queue: 'cats', persistent: true },
+  },
+]);
+```
+
+`RmqRecordBuilder` sets per-message options (`priority`, `headers`, `expiration`...) on a request, an
+event or a reply:
+
+```ts title="src/adoption/adoption.service.ts"
+await this.cats.send('cat.create', new RmqRecordBuilder(cat).setOptions({ priority: 5 }).build());
+```
+
+## Acknowledgements
+
+With the default `noAck: true` the broker forgets a message once it is delivered. With `noAck: false`
+you acknowledge each message with `ctx.ack()` or `ctx.nack({ requeue? })`. Each works once; they
+return false when the message was settled already, its channel has closed, or the server consumes
+with `noAck: true`.
+
+`ctx.nack()` dead-letters by default. A requeued message is delivered again at once, so a message that
+always fails would loop. To retry once, requeue only a first delivery, and give the queue a
+dead-letter exchange for the rest:
+
+```ts title="src/cats/cats.controller.ts"
+@EventPattern('cat.adopted')
+adopted(cat: Cat, ctx: RmqContext) {
+  try {
+    this.adoptions.record(cat);
+    ctx.ack();
+  } catch {
+    ctx.nack({ requeue: !ctx.getMessage().fields.redelivered });
+  }
+}
+```
+
+```ts title="src/main.ts"
+options: {
+  queue: 'cats',
+  noAck: false,
+  queueOptions: { durable: true, deadLetterExchange: '', deadLetterRoutingKey: 'cats.dead' },
+}
+```
+
+You can also use amqplib's own `ack` on `getChannelRef()`.
+
+What the server does when you don't settle:
+
+- A handler that throws leaves its message unacknowledged: it holds a `prefetchCount` slot until the
+  channel closes, and the broker then delivers it again.
+- With `nackOnInternalError: true`, a handler that fails with anything but an `RpcException` (an
+  Internal server error) has its message nacked without requeue, so the queue's dead-letter exchange
+  gets it.
+- A message no handler takes is nacked without requeue (a request still gets the no-handler error).
+- So is one refused before its handler runs, by a guard, a failed `schema` or an interceptor, even
+  when a filter answers it. No handler is there to ack it, and a few such messages left
+  unacknowledged would stall a consumer at its `prefetchCount`.
+- An interceptor that answers without calling the handler (a cache hit, a fallback after a caught
+  error) isn't a refusal. Ack in the interceptor through the message's `RmqContext`,
+  `ctx.getContext().ack()`, or the message keeps its prefetch slot.
+
+A backlog waiting at startup or after a reconnect is handled as it arrives, not requeued. A message is
+never settled twice, since that would make the broker close the channel. `prefetchCount` bounds the
+unacknowledged messages a server holds, and so its handlers in flight when you ack as a handler
+finishes. It has no effect with `noAck: true`.
+
+## Durability
+
+Declare the queue `durable` (amqplib's default) and send with `persistent: true` (client option, or
+per message with `RmqRecordBuilder`), and messages wait in the queue across a server or broker
+restart. RabbitMQ 4 refuses non-durable shared queues (`durable: false` without `exclusive`), and the
+broker then closes the connection: `listen()` reports the broker's reason.
+
+## Publisher confirms
+
+Every message goes through publisher confirms by default: a publish resolves once the broker has the
+message, and one it refuses or loses fails. `confirm: false` turns them off, so a server's replies
+and a client's events and requests resolve once amqplib takes them. That is faster but can lose a
+message unnoticed if the connection or the broker fails before it arrives. A request in flight then
+fails with `RpcConnectionError` or times out, and a full channel buffer still holds publishing back.
+
+## Wildcards and exchanges
+
+`wildcards: true` routes through a topic exchange named after the queue (or `exchange`). The server
+binds the queue once per pattern and the client publishes with the pattern as routing key, so
+`@EventPattern('orders.*')` and `@MessagePattern('audit.#')` work. A message whose routing key names
+another handler than its pattern is dropped.
+
+`exchangeType: 'fanout'` publishes to the exchange, which every bound queue receives. `exchange` with
+`routingKey` binds the queue to an exchange of your own.
+
+## Reconnects
+
+amqp-connection-manager reconnects on its own (`socketOptions.reconnectTimeInSeconds`, 5 s by
+default), and the server sets its queue, bindings, prefetch and consumer up again. Messages left
+unacknowledged on the lost channel are delivered again: delivery is at least once, so make handlers
+idempotent.
+
+A direct reply-to reply only reaches the channel that sent the request, so a client fails its requests
+in flight with `RpcConnectionError` when the connection drops. While it is down, `send()`, `emit()`
+and `connect()` reject at once. `connected` and `microserviceCheck()` reflect the broker connection.
+`listen()` waits for the broker until `maxConnectionAttempts` (default forever); `connect()` gives up
+after each URL failed once, or after `connectTimeout`.
+
+## Draining
+
+Draining cancels the consumer first, so the broker sends nothing more. A delivery already on its way
+when it does is requeued (with `noAck: false`) rather than answered "shutting down", so another
+server takes it. Handlers in flight then finish, ack and reply before the channel closes. Whatever is
+still unacknowledged after `drainTimeout` is delivered again by the broker, and a late `ctx.ack()`
+returns false instead of throwing.
+
+## Options
+
+| Option                  | Side   | Default                                              | Description                                                                                                                               |
+| ----------------------- | ------ | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `urls`                  | both   | `RMQ_URL`, `amqp://localhost`                        | Brokers to try, in order: URLs or their parts (`hostname`, `port`, `vhost`...).                                                           |
+| `queue`                 | both   | `''` (the broker names one)                          | The queue.                                                                                                                                |
+| `queueOptions`          | both   | none                                                 | amqplib `assertQueue()` options (`durable`, `deadLetterExchange`, `maxPriority`...).                                                      |
+| `noAck`                 | both   | `true`                                               | With `false`, acknowledge each message yourself.                                                                                          |
+| `prefetchCount`         | server | none                                                 | Unacknowledged messages the broker sends at once (`0`: no limit).                                                                         |
+| `isGlobalPrefetchCount` | server | `false`                                              | Prefetch per channel rather than per consumer.                                                                                            |
+| `nackOnInternalError`   | server | `false`                                              | Nack (without requeue) the message of a handler that fails with an internal error.                                                        |
+| `consumerTag`           | server | broker's choice                                      | The consumer's tag.                                                                                                                       |
+| `routingKey`            | server | none                                                 | An extra routing key the queue is bound to on `exchange`.                                                                                 |
+| `maxConnectionAttempts` | server | -1 (forever)                                         | Connection attempts before `listen()` fails.                                                                                              |
+| `replyQueue`            | client | `amq.rabbitmq.reply-to`                              | The queue replies come on.                                                                                                                |
+| `persistent`            | client | `false`                                              | Messages survive a broker restart (in a durable queue).                                                                                   |
+| `headers`               | client | none                                                 | Headers sent with every message.                                                                                                          |
+| `connectTimeout`        | client | 10 000                                               | ms `connect()` waits for the broker.                                                                                                      |
+| `noAssert`              | both   | `false`                                              | Don't assert the queue (it must exist).                                                                                                   |
+| `exchange`              | both   | `''`, or the queue's name with `wildcards` or fanout | The exchange.                                                                                                                             |
+| `exchangeType`          | both   | `'topic'`                                            | `'direct'`, `'fanout'`, `'topic'` or `'headers'`.                                                                                         |
+| `exchangeArguments`     | both   | none                                                 | Arguments of the exchange.                                                                                                                |
+| `wildcards`             | both   | `false`                                              | Route through a topic exchange, with `*` and `#` in patterns.                                                                             |
+| `maxMessageSize`        | both   | 16 MiB                                               | Largest message body; a larger one is skipped (or fails a request).                                                                       |
+| `socketOptions`         | both   | none                                                 | amqp-connection-manager options: `heartbeatIntervalInSeconds` (5), `reconnectTimeInSeconds`, `connectionOptions` (TLS...), `findServers`. |
+| `confirm`               | both   | `true`                                               | Publisher confirms.                                                                                                                       |
+| `batchWrites`           | both   | `true`                                               | Join the frames amqplib writes in one pass of its muxer into one socket write.                                                            |
+
+`batchWrites` cuts the CPU each message costs on Bun. A connection whose amqplib internals differ from
+those expected is left as it is.
+
+The main entry exports `RmqContext`, `RmqRecord`, `RmqRecordBuilder`, the options types and the
+`AmqpChannel` / `AmqpMessage` types; `bunavel/microservices/rmq` exports `RmqServerTransport` and
+`RmqClientTransport`.

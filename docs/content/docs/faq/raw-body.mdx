@@ -1,0 +1,83 @@
+---
+title: Raw body
+description: Read a request's raw bytes or text, for signature checks and other cases where the parsed body isn't enough.
+---
+
+Most routes want a parsed body: declare a `body` schema and read `ctx.body`. Some need the exact bytes the
+client sent, most often to verify a signature computed over them. The request is Bun's own `Request`, so the
+raw body is one call away.
+
+## On a route without a body schema
+
+Read `ctx.req` directly:
+
+```ts title="src/payments/payments.controller.ts"
+@Controller('/payments')
+export class PaymentsController {
+  @Post('/callback')
+  async callback(ctx: Ctx<'/callback'>) {
+    const raw = await ctx.req.text(); // or .arrayBuffer(), .bytes(), .blob()
+
+    if (!(await verifySignature(raw, ctx.headers.get('x-signature')))) {
+      throw new UnauthorizedException();
+    }
+
+    const event = JSON.parse(raw) as PaymentEvent;
+
+    return { received: event.id };
+  }
+}
+```
+
+A body can only be read once. After `ctx.req.text()`, `ctx.readBody()` and `ctx.formData()` fail, and so would
+a body schema. Parse what you read yourself, as above.
+
+## When you need both
+
+To keep the parsed body (and its validation) and also get the raw bytes, read a clone before anything consumes
+the original. A guard or middleware is a good place, since both run before validation:
+
+```ts title="src/payments/signature.guard.ts"
+import { UnauthorizedException, type CanActivate, type Context } from 'bunavel';
+
+export class SignatureGuard implements CanActivate {
+  async canActivate(ctx: Context) {
+    const raw = await ctx.req.clone().text(); // the original stays unread
+
+    if (!(await verifySignature(raw, ctx.headers.get('x-signature')))) {
+      throw new UnauthorizedException();
+    }
+
+    return true;
+  }
+}
+```
+
+The route keeps its `body` schema and reads `ctx.body` as usual.
+
+## Webhooks
+
+For incoming webhooks, `@VerifyWebhook(name)` from `bunavel/webhooks` does this for you: it reads a copy of the
+raw body, checks the signature in constant time (Standard Webhooks, Stripe-style, GitHub, or your own scheme),
+enforces a replay window, and skips ids it has already processed. `incomingWebhook(ctx)` then gives the
+verified payload along with `rawBody`. See [Webhooks](/docs/http/webhooks).
+
+## Size limits
+
+Reading `ctx.req` yourself skips the chunked-body counting that `ctx.readBody()` does, but not the limits:
+
+- Bun refuses bodies over the server's `maxRequestBodySize` (128 MB by default, set in `app.listen()`) before
+  any handler runs.
+- A route's `maxBodySize` option (`@Post('/callback', { maxBodySize: '1mb' })`) answers 413 for a declared
+  `Content-Length` over it, before guards run.
+
+## Middleware
+
+Middleware should read the body through `ctx.readBody()` or `ctx.formData()`, which cache the result for the
+stages after them, or through a clone. A middleware that reads `ctx.req.text()` directly leaves the route
+without a body, and a later `ctx.readBody()` or body schema fails with a `BodyConsumedError`. That is a server
+bug, so it answers a logged 500, not a 400. `ctx.bodyCached` tells you whether the body was read through the
+caching methods.
+
+On mounts (`app.mount()`, `@Mount()`), `ctx.readBody()` reads a clone, so the mounted handler still gets the
+original stream.

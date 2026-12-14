@@ -1,0 +1,129 @@
+---
+title: Inngest Connect
+description: Run Inngest functions over an outbound WebSocket, for long-running workers without a public URL.
+---
+
+By default Inngest calls your app at `/api/inngest` to run each step. With [Inngest Connect](https://www.inngest.com/docs/setup/connect) the direction is reversed: the app opens an outbound WebSocket to Inngest (`connect()` from `inngest/connect`) and steps run over it. Use it for long-running workers without a public URL or ingress. It needs a long-running process, not a serverless one.
+
+The functions themselves don't change: the same `@InngestFunction` methods from [Inngest](/docs/application/inngest) run in either mode.
+
+## Turning it on
+
+Set `mode: 'connect'`:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { InngestModule } from 'bunavel/inngest';
+import { events } from './orders/orders.events';
+
+@Module({
+  imports: [
+    InngestModule.forRoot({
+      id: 'my-app',
+      events,
+      appVersion: process.env.GIT_SHA, // client option: lets rolling deploys hand over
+      mode: 'connect',
+      connect: {
+        instanceId: process.env.HOSTNAME, // default: the machine's hostname
+        maxWorkerConcurrency: 20, // default: no limit
+        shutdownTimeout: 30_000, // how long app.close() waits for in-flight steps
+        failOnError: false, // true makes bootstrap wait for the first connection
+      },
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+Signing and event keys come from the client options or `INNGEST_SIGNING_KEY` / `INNGEST_EVENT_KEY`, as in serve mode.
+
+Nothing is mounted in connect mode unless you set `path`: `path: '/api/inngest'` serves the same functions over HTTP too, with the same security behaviour as serve mode.
+
+## Readiness
+
+Connect is outbound, so Inngest never calls your app and nothing tells a load balancer whether the worker is connected. Serve a readiness check yourself from `InngestRegistry`:
+
+```ts title="src/ready.controller.ts"
+import { Controller, Get, HttpException, inject } from 'bunavel';
+import { InngestRegistry } from 'bunavel/inngest';
+
+@Controller('/ready')
+export class ReadyController {
+  private readonly inngest = inject(InngestRegistry);
+
+  @Get()
+  check() {
+    if (this.inngest.connectionState !== 'ACTIVE') throw new HttpException(503, 'Not connected');
+
+    return { ok: true };
+  }
+}
+```
+
+`InngestRegistry` has:
+
+- `connectionState`: `'CONNECTING'` until the first connection is up, then the SDK's state (`'ACTIVE'`, `'RECONNECTING'`, `'CLOSING'`, `'CLOSED'`). It is `undefined` in serve mode and before bootstrap.
+- `connected()`: resolves with the SDK's `WorkerConnection` once the connection is first active. It rejects if the SDK gives up or the app closes first.
+- `connection`: the `WorkerConnection` once active (`connectionId`, `getDebugState()`), else `undefined`.
+
+## Lifecycle
+
+The connection starts in `onApplicationBootstrap` with every collected function. Bootstrap doesn't wait for it: the SDK retries network and auth failures forever, so an unreachable Inngest would otherwise hang `listen()`.
+
+An error the SDK doesn't retry (a missing signing key in cloud mode, a worker thread that can't start, a gateway reply it can't read) is logged as `Inngest Connect: failed to connect` and rejects `connected()`; nothing else fails. To fail boot instead, either:
+
+- set `connect: { failOnError: true }`, which makes bootstrap wait for the first connection and fail with such an error (it then also waits while Inngest is unreachable), or
+- `await app.get(InngestRegistry).connected()` after `listen()` yourself.
+
+A close (or `SIGTERM` with `app.enableShutdownHooks()`) during that wait ends it: the connection is stopped, `init()` / `listen()` rejects, and the close goes on.
+
+### Shutdown
+
+On `app.close()`, in `beforeApplicationShutdown`, the worker stops taking steps and waits for in-flight ones, up to `shutdownTimeout` (default 30 s). It must be a number `>= 0`; above 2^31-1 ms, `Infinity` included, it waits as long as the steps take. A cut-off is logged, and shutdown goes on. If the process exits before a cut-off step finishes, that step never reports back, so write steps to be idempotent.
+
+Closing while still connecting stops the SDK's retries (and its worker thread, and any respawn of it after a fatal error; only threads this connection's `connect()` started are touched, never the app's own or another app's). A connection that comes up in the meantime is paused before it gets any step. One caveat: an attempt already in flight runs to its end first, so with Inngest unreachable a close can leave the process alive until that attempt gives up.
+
+The SDK's own signal handling is off here (`handleShutdownSignals` defaults to `[]`, where the SDK's default is `SIGINT` / `SIGTERM`): the app's shutdown closes the connection. So in a long-running app call `app.enableShutdownHooks()`; in a script, call `process.exit()` after `app.close()`. See [Lifecycle events](/docs/fundamentals/lifecycle-events).
+
+## Logging
+
+The client's `logger` gets bunavel's lines (`Inngest Connect: connecting`, `connection active`, `failed to connect`, `closing`, `closed`) and the SDK's own (connecting, reconnecting, connection lost, draining). The SDK logs why a connect attempt failed only at debug level.
+
+## Local development
+
+The dev server (`inngest dev`) includes the Connect gateway, on port 8289. Start the app with `INNGEST_DEV=1` (or `isDev: true`) and it syncs itself, with no `-u` URL. With Docker, publish the gateway port too:
+
+```sh
+docker run -p 8288:8288 -p 8289:8289 inngest/inngest inngest dev --no-discovery
+```
+
+The dev server advertises the gateway as `ws://localhost:8289/v0/connect`, so on another port set `gatewayUrl`.
+
+## Bundled or compiled apps
+
+With `isolateExecution` on (the default), the SDK starts its worker thread from a `runner.js` file next to its own code. `bun build` (and `--compile`) inlines the SDK, so that file isn't there and the connection fails (`Worker thread exited with code 1 during connect`, logged with a hint). Either:
+
+- set `connect: { isolateExecution: false }` (or `INNGEST_CONNECT_ISOLATE_EXECUTION=0`), or
+- keep `inngest` external (`bun build --external inngest`, shipping `node_modules`).
+
+See [Deployment](/docs/deployment).
+
+## Limits
+
+Inngest caps concurrent worker connections per plan (see its Connect docs). Steps run on the main thread, so `maxWorkerConcurrency` is how you bound load per process.
+
+## Options
+
+`connect` takes the SDK's `connect()` options except `apps` (the module passes its client and every collected function), passed through as they are, plus two of bunavel's own:
+
+| Option                  | Default                | Description                                                                                                                                                     |
+| ----------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `instanceId`            | the machine's hostname | Also `INNGEST_CONNECT_INSTANCE_ID`. Workers sharing one share its concurrency limit.                                                                            |
+| `maxWorkerConcurrency`  | no limit               | Also `INNGEST_CONNECT_MAX_WORKER_CONCURRENCY`.                                                                                                                  |
+| `gatewayUrl`            |                        | Also `INNGEST_CONNECT_GATEWAY_URL`.                                                                                                                             |
+| `isolateExecution`      | `true`                 | Run the WebSocket, heartbeats and leases in a worker thread, so a blocking handler doesn't drop the connection. Handlers still run on the main thread, with DI. |
+| `handleShutdownSignals` | `[]`                   | Signals the SDK handles itself. Leave it empty and use `app.enableShutdownHooks()`.                                                                             |
+| `shutdownTimeout`       | `30000`                | bunavel's: max ms `app.close()` waits for in-flight steps.                                                                                                      |
+| `failOnError`           | `false`                | bunavel's: make bootstrap wait for the first connection and fail if the SDK gives up.                                                                           |
+
+It also takes the `RegisterOptions` the serve handler takes.

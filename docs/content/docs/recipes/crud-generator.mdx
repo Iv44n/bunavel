@@ -1,0 +1,321 @@
+---
+title: CRUD generator
+description: Generate a complete CRUD resource with one command, then replace its in-memory store with a database.
+---
+
+Most features of an API start the same way: a module, a controller with five routes, a service, schemas for the request bodies, and tests. `bunavel generate resource` writes all of that in one step and registers the new module, so you start from a working, tested endpoint and change it, instead of typing boilerplate.
+
+## Generating a resource
+
+From the project root:
+
+```sh
+bunavel g resource products
+```
+
+```text
+UPDATE src/app.module.ts (225 bytes)
+CREATE src/products/dto/create-product.dto.ts (258 bytes)
+CREATE src/products/dto/update-product.dto.ts (277 bytes)
+CREATE src/products/entities/product.entity.ts (125 bytes)
+CREATE src/products/products.controller.spec.ts (952 bytes)
+CREATE src/products/products.controller.ts (1597 bytes)
+CREATE src/products/products.module.ts (292 bytes)
+CREATE src/products/products.service.spec.ts (382 bytes)
+CREATE src/products/products.service.ts (1089 bytes)
+```
+
+`g` is short for `generate`, and `res` for `resource`. The name can be in any casing (`products`, `Products`, `product_items`). File and folder names use its kebab-case form, classes its PascalCase form, and the single item takes the English singular of the last word: `products` gives `Product`, `categories` gives `Category`, `boxes` gives `Box`.
+
+<Files>
+  <Folder name="src" defaultOpen>
+    <File name="app.module.ts" />
+    <Folder name="products" defaultOpen>
+      <Folder name="dto" defaultOpen>
+        <File name="create-product.dto.ts" />
+        <File name="update-product.dto.ts" />
+      </Folder>
+      <Folder name="entities" defaultOpen>
+        <File name="product.entity.ts" />
+      </Folder>
+      <File name="products.controller.spec.ts" />
+      <File name="products.controller.ts" />
+      <File name="products.module.ts" />
+      <File name="products.service.spec.ts" />
+      <File name="products.service.ts" />
+    </Folder>
+  </Folder>
+</Files>
+
+Start the app (`bun run start:dev`) and the routes are live:
+
+| Route                  | Handler     | Answers                                     |
+| ---------------------- | ----------- | ------------------------------------------- |
+| `POST /products`       | `create()`  | 201 with the new product, 400 on a bad body |
+| `GET /products`        | `findAll()` | 200 with every product                      |
+| `GET /products/:id`    | `findOne()` | 200, or 404                                 |
+| `PATCH /products/:id`  | `update()`  | 200 with the updated product, or 404        |
+| `DELETE /products/:id` | `remove()`  | 204, or 404                                 |
+
+## What each file does
+
+### The module
+
+`products.module.ts` declares the controller and the service, and exports the service so other modules can inject it. The generator adds `ProductsModule` to the `imports` of the closest module above the new folder, here `AppModule`:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { ProductsModule } from './products/products.module';
+
+@Module({
+  imports: [ProductsModule],
+})
+export class AppModule {}
+```
+
+### The DTOs
+
+Request bodies are validated by [Standard Schema](/docs/overview/validation) schemas passed in the route options, so a DTO is a zod schema and a type of the same name:
+
+```ts title="src/products/dto/create-product.dto.ts"
+import { z } from 'zod';
+
+/** The body of POST /products. Validated before the handler runs; failures answer 400. */
+export const CreateProductDto = z.object({
+  name: z.string().min(1),
+});
+
+export type CreateProductDto = z.output<typeof CreateProductDto>;
+```
+
+```ts title="src/products/dto/update-product.dto.ts"
+import type { z } from 'zod';
+import { CreateProductDto } from './create-product.dto';
+
+/** The body of PATCH /products/:id: every field optional. */
+export const UpdateProductDto = CreateProductDto.partial();
+
+export type UpdateProductDto = z.output<typeof UpdateProductDto>;
+```
+
+The entity is the stored shape, the create body plus an id:
+
+```ts title="src/products/entities/product.entity.ts"
+import type { CreateProductDto } from '../dto/create-product.dto';
+
+export type Product = CreateProductDto & { id: number };
+```
+
+### The controller
+
+```ts title="src/products/products.controller.ts"
+import { Controller, Delete, Get, NotFoundException, Patch, Post, inject, type Ctx } from 'bunavel';
+import { z } from 'zod';
+import { CreateProductDto } from './dto/create-product.dto';
+import { UpdateProductDto } from './dto/update-product.dto';
+import { ProductsService } from './products.service';
+
+const IdParams = z.object({ id: z.coerce.number().int().positive() });
+
+@Controller('/products')
+export class ProductsController {
+  private readonly productsService = inject(ProductsService);
+
+  @Post('/', { body: CreateProductDto })
+  create(ctx: Ctx<'/', { body: typeof CreateProductDto }>) {
+    ctx.status(201);
+    return this.productsService.create(ctx.body);
+  }
+
+  @Get('/')
+  findAll() {
+    return this.productsService.findAll();
+  }
+
+  @Get('/:id', { params: IdParams })
+  findOne(ctx: Ctx<'/:id', { params: typeof IdParams }>) {
+    const item = this.productsService.findOne(ctx.params.id);
+    if (!item) throw new NotFoundException(`Product ${ctx.params.id} not found`);
+    return item;
+  }
+
+  // update() and remove() follow the same pattern
+}
+```
+
+`IdParams` coerces the `:id` segment to a positive integer, so `GET /products/abc` answers 400 before the handler runs, and `ctx.params.id` is typed `number`. The body schemas give `ctx.body` its type the same way.
+
+### The service
+
+The service keeps products in a `Map`, so the resource works with no database:
+
+```ts title="src/products/products.service.ts"
+/** In memory for now: swap the Map for SqlModule (bunavel/sql) or your database of choice. */
+@Injectable()
+export class ProductsService {
+  private readonly products = new Map<number, Product>();
+  private nextId = 1;
+
+  create(input: CreateProductDto): Product {
+    const item = { id: this.nextId++, ...input };
+    this.products.set(item.id, item);
+    return item;
+  }
+
+  // findAll(), findOne(id), update(id, input) and remove(id)
+}
+```
+
+`findOne()` and `update()` return `undefined` for an unknown id and `remove()` returns `false`, and the controller turns those into 404s.
+
+### The specs
+
+`products.service.spec.ts` tests the service as a plain class. `products.controller.spec.ts` boots `ProductsModule` and runs the whole CRUD cycle over HTTP with `bunavel/testing`, including a 400 for an empty name and a non-numeric id:
+
+```ts title="src/products/products.controller.spec.ts"
+test('CRUD', async () => {
+  await using app = await Test.createTestingModule(ProductsModule).compile();
+  const created = await request(app)
+    .post('/products')
+    .send({ name: 'First' })
+    .expect(201)
+    .json<Product>();
+  expect(created).toEqual({ id: 1, name: 'First' });
+  // ...list, patch, 400s, delete, 404
+});
+```
+
+Run them with `bun test`.
+
+## Adding fields
+
+Fields live in one place, `CreateProductDto`. Add them there and the update schema, the entity type, the handlers' `ctx.body` types and the validation follow:
+
+```ts title="src/products/dto/create-product.dto.ts"
+export const CreateProductDto = z.object({
+  name: z.string().min(1),
+  price: z.number().nonnegative(),
+  tags: z.array(z.string()).default([]),
+});
+```
+
+Update the `send({ name: 'First' })` calls in the controller spec to match.
+
+## Using a database
+
+Replace the `Map` with a real store. With [SQL](/docs/data/sql), register `SqlModule` once in the root module (it is global) and inject `Sql`, Bun's SQL client:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { SqlModule } from 'bunavel/sql';
+import { ProductsModule } from './products/products.module';
+
+@Module({
+  imports: [SqlModule.forRoot(process.env.DATABASE_URL ?? 'sqlite://:memory:'), ProductsModule],
+})
+export class AppModule {}
+```
+
+Keep the service's method names and return types, and make them async:
+
+```ts title="src/products/products.service.ts"
+import { Injectable, inject, type OnModuleInit } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { CreateProductDto } from './dto/create-product.dto';
+import type { UpdateProductDto } from './dto/update-product.dto';
+import type { Product } from './entities/product.entity';
+
+@Injectable()
+export class ProductsService implements OnModuleInit {
+  private readonly sql = inject(Sql);
+
+  async onModuleInit() {
+    // For a quick start only: create tables with your migrations in a real app.
+    await this.sql`create table if not exists products (
+      id integer primary key autoincrement, name text not null)`;
+  }
+
+  async create(input: CreateProductDto): Promise<Product> {
+    const [row] = await this.sql`insert into products ${this.sql(input)} returning *`;
+    return row;
+  }
+
+  findAll(): Promise<Product[]> {
+    return this.sql`select * from products order by id`;
+  }
+
+  async findOne(id: number): Promise<Product | undefined> {
+    const [row] = await this.sql`select * from products where id = ${id}`;
+    return row;
+  }
+
+  async update(id: number, input: UpdateProductDto): Promise<Product | undefined> {
+    if (Object.keys(input).length === 0) return this.findOne(id);
+    const [row] = await this
+      .sql`update products set ${this.sql(input)} where id = ${id} returning *`;
+    return row;
+  }
+
+  async remove(id: number): Promise<boolean> {
+    const rows = await this.sql`delete from products where id = ${id} returning id`;
+    return rows.length > 0;
+  }
+}
+```
+
+The handlers that check the result now have to `await` it, or they would test a promise, which is always truthy:
+
+```ts title="src/products/products.controller.ts"
+@Get('/:id', { params: IdParams })
+async findOne(ctx: Ctx<'/:id', { params: typeof IdParams }>) {
+  const item = await this.productsService.findOne(ctx.params.id);
+  if (!item) throw new NotFoundException(`Product ${ctx.params.id} not found`);
+  return item;
+}
+
+@Delete('/:id', { params: IdParams })
+async remove(ctx: Ctx<'/:id', { params: typeof IdParams }>) {
+  if (!(await this.productsService.remove(ctx.params.id))) {
+    throw new NotFoundException(`Product ${ctx.params.id} not found`);
+  }
+  ctx.status(204);
+}
+```
+
+`create()` and `findAll()` return their promise unchanged, so they need no edit.
+
+The controller spec boots `ProductsModule` alone, which now needs a `Sql` connection. Give the testing module its own, an in-memory SQLite database that starts empty just like the `Map` did, and the rest of the spec passes unchanged:
+
+```ts title="src/products/products.controller.spec.ts"
+await using app = await Test.createTestingModule({
+  imports: [SqlModule.forRoot('sqlite://:memory:'), ProductsModule],
+}).compile();
+```
+
+The service spec builds the service with `new`, so move it to a testing module the same way once the service injects `Sql`.
+
+For an ORM, inject its client instead: see [Data](/docs/data/overview).
+
+## Options
+
+`generate resource` takes the options every schematic does:
+
+| Option                   | What it does                                                                                                                                                                              |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--path <dir>`           | Folder under the project's source root to put the resource in.                                                                                                                            |
+| `--flat` / `--no-flat`   | Put the files directly in the target folder, without a `products/` folder of their own (`dto/` and `entities/` are still created). Default from `generateOptions.flat`, else `--no-flat`. |
+| `--spec` / `--no-spec`   | Write the two `.spec.ts` files. Default from `generateOptions.spec`, else on.                                                                                                             |
+| `--dry-run`, `-d`        | Print the file tree and a diff of every edited file; write nothing.                                                                                                                       |
+| `--skip-import`          | Don't add the module to a parent module.                                                                                                                                                  |
+| `--project <name>`, `-p` | The target app in a [workspace](/docs/cli/workspaces).                                                                                                                                    |
+| `--config <file>`, `-c`  | Use this config file instead of the `bunavel.config.ts` or `bunavel.json` found upward.                                                                                                   |
+
+The name may include folders: `bunavel g resource admin/audit-logs` writes `src/admin/audit-logs/` and registers `AuditLogsModule` in the closest module above it.
+
+### Where the module is registered
+
+The generator walks up from the new folder to the source root and registers `ProductsModule` in the first `*.module.ts` it finds. When a folder holds several modules, the one named after the folder wins, then `app.module.ts`; otherwise nothing is guessed. The edit keeps the file's layout, quote and semicolon style, and does nothing if the module is already listed.
+
+It refuses to edit, and prints the two lines to add yourself, when it can't be sure: the `imports` array is a variable, a call or a spread, the options aren't an object literal, the file has no or several `@Module()`, or the name `ProductsModule` is already taken there.
+
+Every write is all or nothing: if anything fails, the files already written are undone. See [CLI usage](/docs/cli/usage) for the full behaviour of `generate` and the other schematics.

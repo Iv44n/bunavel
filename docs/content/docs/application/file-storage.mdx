@@ -1,0 +1,239 @@
+---
+title: File storage
+description: Store files in S3, R2, MinIO and other S3-compatible services through named disks on Bun's native S3 client.
+---
+
+Most apps store files somewhere other than their own disk: uploaded photos, generated reports, backups.
+`bunavel/storage` gives you an injectable `Storage` service over Bun's native S3 client
+(`Bun.S3Client`), with no AWS SDK. It works with AWS S3, Cloudflare R2, MinIO, Tigris and other
+S3-compatible services, and an in-memory disk for tests.
+
+## Getting started
+
+With no options, `StorageModule.forRoot()` uses `Bun.s3`, which reads its settings from environment
+variables: `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, and their
+`AWS_*` equivalents.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { StorageModule } from 'bunavel/storage';
+
+@Module({
+  imports: [StorageModule.forRoot()],
+})
+export class AppModule {}
+```
+
+The module is global, so inject `Storage` anywhere:
+
+```ts title="src/cats/cat-photos.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Storage } from 'bunavel/storage';
+
+@Injectable()
+export class CatPhotos {
+  private readonly storage = inject(Storage);
+
+  async save(id: string, file: File) {
+    await this.storage.write(`cats/${id}`, file, { type: file.type });
+
+    return this.storage.presign(`cats/${id}`, { expiresIn: 3600 });
+  }
+}
+```
+
+The options are Bun's `S3Options` (`accessKeyId`, `secretAccessKey`, `bucket`, `region`, `endpoint`,
+`sessionToken`, `acl`, `virtualHostedStyle` and the rest), so you can also pass them directly:
+
+```ts
+StorageModule.forRoot({
+  endpoint: 'https://s3.eu-west-1.amazonaws.com',
+  bucket: 'cats',
+  accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+});
+```
+
+## Reading and writing
+
+`Storage`'s methods act on the default disk:
+
+| Method                       | Description                                                 |
+| ---------------------------- | ----------------------------------------------------------- |
+| `write(key, data, options?)` | Uploads `data` and resolves to the number of bytes written. |
+| `text(key)`                  | The object as a string.                                     |
+| `json(key)`                  | The object parsed as JSON (`json<T>()` types it).           |
+| `bytes(key)`                 | The object as a `Uint8Array`.                               |
+| `stream(key)`                | The object's body as a `ReadableStream`.                    |
+| `exists(key)`                | Whether the key exists.                                     |
+| `stat(key)`                  | Size, last modified time, ETag and type.                    |
+| `delete(key)`                | Deletes the object.                                         |
+| `list(prefix or options)`    | One page of keys (up to 1000).                              |
+| `presign(key, options?)`     | A signed URL.                                               |
+| `file(key, options?)`        | The native lazy `S3File` (S3 disks only).                   |
+
+`write()` accepts anything `S3Client.write()` does: strings, buffers, `Blob`s, files, `Request`s and
+`Response`s. Without an explicit `type`, the content type comes from the key's extension, not from the
+data.
+
+`list()` returns one page. Follow `nextContinuationToken` for the rest:
+
+```ts
+let token: string | undefined;
+
+do {
+  const page = await this.storage.list({ prefix: 'cats/', continuationToken: token });
+
+  for (const object of page.contents ?? []) console.log(object.key, object.size);
+  token = page.nextContinuationToken;
+} while (token);
+```
+
+`presign(key, { expiresIn, method })` signs a URL locally, without a network call. The default expiry is
+Bun's, 24 hours. Use `method: 'PUT'` to let a client upload directly:
+
+```ts
+const uploadUrl = this.storage.presign('uploads/new.png', { method: 'PUT', expiresIn: 600 });
+```
+
+### Missing keys
+
+A missing key rejects with an error whose `code` is `'NoSuchKey'`, as S3 does. `delete()` of a missing
+key succeeds.
+
+```ts
+try {
+  return await this.storage.text(key);
+} catch (error) {
+  if ((error as { code?: string }).code === 'NoSuchKey') return null;
+
+  throw error;
+}
+```
+
+### Keys
+
+Keys are normalized the way Bun's client sends them: backslashes become `/`, and leading and trailing
+slashes are dropped, so `dir/` is stored as `dir`. `list()` prefixes get the same leading-slash handling.
+
+Empty keys, `.` and `..` segments, and URL-like keys (`s3://`, `https://`, any `scheme://`) are
+rejected, so a key built from user input can't leave the bucket path.
+
+## Serving files
+
+Returning `new Response(storage.file(key))` from a handler answers with a **302 redirect to a presigned
+URL**. That is Bun's behaviour for an `S3File` body, and it keeps the bytes off your server. To proxy the
+bytes yourself, return the stream instead:
+
+```ts title="src/cats/cat-photos.controller.ts"
+import { Controller, Get, inject, type Ctx } from 'bunavel';
+import { Storage } from 'bunavel/storage';
+
+@Controller('cats')
+export class CatPhotosController {
+  private readonly storage = inject(Storage);
+
+  @Get(':id/photo')
+  photo(ctx: Ctx<'/:id/photo'>) {
+    return new Response(this.storage.file(`cats/${ctx.params.id}`)); // 302 to a presigned URL
+  }
+
+  @Get(':id/photo/raw')
+  raw(ctx: Ctx<'/:id/photo/raw'>) {
+    return new Response(this.storage.stream(`cats/${ctx.params.id}`)); // proxied
+  }
+}
+```
+
+For files uploaded through your own routes, see [File upload](/docs/http/file-upload).
+
+## Several disks
+
+`disks` configures named disks. Top-level S3 options are shared by every disk configured with S3
+options, and `default` names the disk `Storage`'s own methods use:
+
+```ts title="src/app.module.ts"
+StorageModule.forRoot({
+  endpoint: `https://${process.env.R2_ACCOUNT}.r2.cloudflarestorage.com`, // shared by every S3 disk
+  accessKeyId: process.env.R2_ACCESS_KEY_ID,
+  secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+  disks: {
+    uploads: { bucket: 'uploads' },
+    backups: { bucket: 'backups', region: 'eu-west-1' },
+  },
+  default: 'uploads',
+});
+```
+
+`storage.disk(name)` returns another disk, with the same methods:
+
+```ts
+backup(key: string, data: Blob) {
+  return this.storage.disk('backups').write(key, data);
+}
+```
+
+`storage.file(key, { disk: 'backups' })` gets an `S3File` from a named disk, and `storage.diskNames` lists
+them.
+
+A disk is configured with S3 options, an existing `Bun.S3Client`, or any `Disk` object (such as a
+`MemoryDisk`). The shared options include `sessionToken`, `acl` and `virtualHostedStyle`, so set those per
+disk when disks point at different providers. A per-disk value that is `undefined` (an unset environment
+variable) keeps the shared one.
+
+Without `disks`, the top-level options build a single disk named `default`. With several disks, `default`
+is required unless one of them is named `default`; an unknown name fails at boot with the list of
+configured disks.
+
+## Async configuration
+
+`forRootAsync({ imports, inject, useFactory })` builds the options from other providers, such as
+[config](/docs/application/configuration):
+
+```ts title="src/app.module.ts"
+StorageModule.forRootAsync({
+  inject: [S3Config],
+  useFactory: (config: S3Config) => ({
+    endpoint: `https://${config.R2_ACCOUNT}.r2.cloudflarestorage.com`,
+    accessKeyId: config.R2_KEY,
+    secretAccessKey: config.R2_SECRET,
+    bucket: 'cats',
+  }),
+});
+```
+
+Both `forRoot()` and `forRootAsync()` take `global` (default `true`).
+
+## Testing
+
+`MemoryDisk` keeps objects in memory and passes the same behaviour suite as a real S3 disk. Replace
+`Storage` with one backed by it:
+
+```ts title="src/cats/cat-photos.service.spec.ts"
+import { Test } from 'bunavel';
+import { MemoryDisk, Storage } from 'bunavel/storage';
+import { AppModule } from '../app.module';
+
+const app = await Test.createTestingModule(AppModule)
+  .overrideProvider(Storage)
+  .useValue(new Storage({ disks: { default: new MemoryDisk() } }))
+  .compile();
+```
+
+A `MemoryDisk` has no `file()`, and `storage.file()` throws on a disk that isn't S3-backed. Code that
+should run against both should use `stream()` and `bytes()`.
+
+## Reference
+
+`StorageModule.forRoot(options?)` takes Bun's `S3Options` plus:
+
+| Option    | Default                                 | Description                                         |
+| --------- | --------------------------------------- | --------------------------------------------------- |
+| `disks`   | one disk, `default`, from the top level | Named disks: S3 options, an `S3Client` or a `Disk`. |
+| `default` | `'default'`                             | The disk `Storage`'s own methods use.               |
+| `global`  | `true`                                  | Inject `Storage` everywhere without importing.      |
+
+The package exports `Storage`, `StorageModule`, `S3Disk` (an `S3Client` wrapped as a disk, with `client`
+and `file()`), `MemoryDisk`, and the types `Disk`, `StorageOptions`, `StorageAsyncOptions`,
+`StorageDiskConfig`, `StorageData` and `StorageListInput`. Implement `Disk` to store files somewhere
+else.

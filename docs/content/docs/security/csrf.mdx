@@ -1,0 +1,210 @@
+---
+title: CSRF protection
+description: Stop other sites from making a signed-in user's browser send state-changing requests, with an origin check and optional signed tokens.
+---
+
+Cross-site request forgery (CSRF) gets a signed-in user's browser to send a request to your app from
+another site, with the user's cookies attached. A hidden form on `evil.example` that posts to
+`/account/delete` is enough, if your app trusts the cookie alone.
+
+## When you need it
+
+If requests are authenticated by cookies (a session cookie, Better Auth's default), protect them.
+
+If they are authenticated by an `Authorization: Bearer` header that the page's own script adds,
+another site can't make the browser send it, so CSRF doesn't apply. Leave those routes out, or skip
+the middleware.
+
+## Turning it on
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+
+app.useCsrf(); // unsafe requests must come from the app's own origin
+await app.listen(3000);
+```
+
+`app.useCsrf(options)` is `app.use(csrf(options))`. Safe methods (`GET`, `HEAD` and `OPTIONS`) are
+never checked, so make sure those never change state.
+
+## The origin check
+
+The origin check is always on. It looks at what the browser says about where an unsafe request
+comes from:
+
+- With `Sec-Fetch-Site` (every current browser sends it): `same-origin` and `none` pass,
+  `same-site` passes only with `allowSameSite: true`, and `cross-site` fails.
+- Without it, an `Origin` header must name the request's own host. `Origin: null` fails.
+- A request with neither header isn't from a browser (curl, another server) and passes: nothing can
+  make it carry the user's cookies.
+
+Hosts are compared without the scheme, so the check holds behind a proxy that ends TLS. To accept
+requests from other origins you own, list them:
+
+```ts title="src/main.ts"
+app.useCsrf({ trustedOrigins: ['https://admin.example.com'] });
+```
+
+In current browsers this check alone stops CSRF.
+
+## Tokens
+
+`token: true` adds a double-submit token check on top, for browsers too old to send
+`Sec-Fetch-Site` and for defence in depth:
+
+```ts title="src/main.ts"
+app.useCsrf({ token: true, secret: process.env.CSRF_SECRET });
+```
+
+`csrfToken(ctx)` returns the request's token: the one in its cookie while that still verifies, or a
+new one from `Bun.CSRF.generate()`, with its cookie set on the response. The page sends it back, and
+an unsafe request then needs that token to equal its cookie and to pass `Bun.CSRF.verify()` (its
+signature and expiry, 24 hours by default).
+
+### Single-page apps
+
+An SPA reads the token from the cookie (it is readable by scripts unless `httpOnly: true`), or from
+an endpoint that returns it, and sends it in the `X-CSRF-Token` header:
+
+```ts title="src/csrf/csrf.controller.ts"
+import { Controller, Get, csrfToken, type Ctx } from 'bunavel';
+
+@Controller('/csrf')
+export class CsrfController {
+  @Get('/')
+  token(ctx: Ctx<'/'>) {
+    return { token: csrfToken(ctx) };
+  }
+}
+```
+
+### Server-rendered forms
+
+`csrfField(ctx)` renders a hidden `_csrf` input to put inside the form:
+
+```ts title="src/pages/pages.controller.ts"
+import { Controller, Get, csrfField, type Ctx } from 'bunavel';
+
+@Controller('/settings')
+export class SettingsController {
+  @Get('/')
+  form(ctx: Ctx<'/'>) {
+    return new Response(`<form method="post">${csrfField(ctx)}<button>Save</button></form>`, {
+      headers: { 'content-type': 'text/html' },
+    });
+  }
+}
+```
+
+The form field is read with `ctx.formData()`, which caches it, so the handler can still read the
+body.
+
+### The cookie
+
+The cookie is named `csrf`, or `__Host-csrf` when it is secure (by default when `NODE_ENV` is
+`production`). It has `Path=/` and `SameSite=Lax`, and is readable by scripts unless
+`httpOnly: true`.
+
+### Binding tokens to a session
+
+Without binding, any token the server signed is valid for every user. Pass `sessionId` in the token
+options to tie tokens to the session, as Bun's docs recommend:
+
+```ts title="src/main.ts"
+app.useCsrf({
+  token: { sessionId: (ctx) => ctx.cookies.get('sid') ?? undefined },
+  secret: process.env.CSRF_SECRET,
+});
+```
+
+Return `undefined` for anonymous requests. The function runs when a token is made and again in the
+CSRF middleware, which comes before guards, so `ctx.user` isn't set there yet: read something the
+request itself carries, such as the session cookie. With [sessions](/docs/http/session#csrf-tokens),
+pass `app.get(SessionManager).csrfSessionId`.
+
+### The secret
+
+The secret comes from the `secret` option, else the `CSRF_SECRET` environment variable. It must be
+the same on every instance and at least 16 characters. Without one, development uses Bun's random
+per-process secret (tokens die with the process), and production refuses to boot.
+
+### Tokens and compression
+
+A response that calls `csrfToken(ctx)` or `csrfField(ctx)` is sent uncompressed (see
+[Compression](/docs/http/compression)): a token next to text an attacker can influence would
+otherwise leak through the compressed size (the BREACH attack). For an SPA the token endpoint is a
+few bytes anyway; for server-rendered forms, only the pages with a form lose compression.
+
+## Skipping routes
+
+Use `@SkipCsrf()` on a controller or route that authenticates another way, such as a webhook that
+checks its own signature:
+
+```ts title="src/webhooks/webhooks.controller.ts"
+import { Controller, Post, SkipCsrf } from 'bunavel';
+
+@Controller('/webhooks')
+export class WebhooksController {
+  @SkipCsrf()
+  @Post('/stripe')
+  stripe() {}
+}
+```
+
+`@SkipCsrf(false)` on a method undoes its controller's. To skip by path, pass `exclude`: exact paths,
+`'/webhooks/*'` prefixes, or RegExps.
+
+```ts
+app.useCsrf({ exclude: ['/webhooks/*', /^\/public\//] });
+```
+
+Static files are only read with `GET`, so the middleware leaves them to Bun's native serving.
+
+## Failures
+
+A failed check throws a `CsrfException`, a 403 whose JSON says why:
+
+```json
+{
+  "statusCode": 403,
+  "message": "CSRF check failed: cross-origin request",
+  "reason": "cross-origin"
+}
+```
+
+| `reason`         | Meaning                                                   |
+| ---------------- | --------------------------------------------------------- |
+| `cross-origin`   | The request came from another site.                       |
+| `same-site`      | Another origin of the same site, without `allowSameSite`. |
+| `null-origin`    | An opaque origin (`Origin: null`).                        |
+| `token-missing`  | No token in the header or form field, or no cookie.       |
+| `token-mismatch` | The token doesn't match the cookie.                       |
+| `token-invalid`  | The token's signature or expiry didn't verify.            |
+
+The 403 carries the headers of `enableCors()` and `useSecurityHeaders()` whatever order they were
+registered in, so an SPA on another origin can read the reason.
+
+## Options
+
+| Option           | Default       | Description                                                                            |
+| ---------------- | ------------- | -------------------------------------------------------------------------------------- |
+| `secret`         | `CSRF_SECRET` | HMAC secret for tokens, at least 16 characters. Required in production with tokens on. |
+| `trustedOrigins` | `[]`          | Other origins that may send unsafe requests.                                           |
+| `allowSameSite`  | `false`       | Let requests from another origin of the same site through.                             |
+| `token`          | `false`       | `true` or token options (below) to require a token as well.                            |
+| `exclude`        | `[]`          | Paths to leave unchecked: exact paths, `'/prefix/*'`, or RegExps.                      |
+
+Token options:
+
+| Option      | Default                                    | Description                                                |
+| ----------- | ------------------------------------------ | ---------------------------------------------------------- |
+| `cookie`    | `'__Host-csrf'` when secure, else `'csrf'` | Cookie holding the token. A `__Host-` name needs `secure`. |
+| `header`    | `'x-csrf-token'`                           | Header an SPA sends the token in.                          |
+| `field`     | `'_csrf'`                                  | Form field a server-rendered form sends it in.             |
+| `expiresIn` | 24 hours                                   | Milliseconds a token stays valid.                          |
+| `sessionId` | none                                       | `(ctx) => string \| undefined`: bind tokens to a session.  |
+| `secure`    | `NODE_ENV === 'production'`                | Secure cookie.                                             |
+| `httpOnly`  | `false`                                    | Keep page scripts from reading the cookie.                 |

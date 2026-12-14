@@ -1,0 +1,141 @@
+---
+title: Interceptors
+description: Wrap message handlers with logic before and after them, typed for RpcContext.
+---
+
+Interceptors work on message handlers as they do on HTTP routes (see
+[Interceptors](/docs/overview/interceptors)). An interceptor wraps the handler: code before `next()`
+runs on the way in, code after it on the way out, and what it returns is the reply. On a message
+handler it receives the `RpcContext`.
+
+## Timing a handler
+
+Type the interceptor `Interceptor<RpcContext>`:
+
+```ts title="src/common/timing.interceptor.ts"
+import type { Interceptor } from 'bunavel';
+import type { RpcContext } from 'bunavel/microservices';
+
+export class TimingInterceptor implements Interceptor<RpcContext> {
+  async intercept(ctx: RpcContext, next: () => Promise<unknown>) {
+    const started = performance.now();
+    try {
+      return await next();
+    } finally {
+      console.log(`${ctx.kind} ${ctx.pattern} ${(performance.now() - started).toFixed(1)}ms`);
+    }
+  }
+}
+```
+
+`ctx.kind` is `'message'` or `'event'`, and `ctx.state` passes data between stages of one message.
+
+## Changing the reply
+
+What `intercept()` returns replaces the handler's result:
+
+```ts title="src/common/envelope.interceptor.ts"
+export class EnvelopeInterceptor implements Interceptor<RpcContext> {
+  async intercept(ctx: RpcContext, next: () => Promise<unknown>) {
+    return { data: await next(), pattern: ctx.pattern };
+  }
+}
+```
+
+An interceptor can also answer without calling `next()` at all, a cache hit for example. On RabbitMQ
+with `noAck: false`, acknowledge the message in that case, through its `RmqContext`, or it keeps its
+prefetch slot (no handler ran to ack it):
+
+```ts title="src/common/cache.interceptor.ts"
+import type { Interceptor, InterceptorNext } from 'bunavel';
+import type { RmqContext, RpcContext } from 'bunavel/microservices';
+
+const cache = new Map<string, unknown>();
+
+export class CacheInterceptor implements Interceptor<RpcContext<unknown, RmqContext>> {
+  async intercept(ctx: RpcContext<unknown, RmqContext>, next: InterceptorNext) {
+    const key = `${ctx.pattern}:${JSON.stringify(ctx.data)}`;
+    if (cache.has(key)) {
+      ctx.getContext().ack();
+      return cache.get(key);
+    }
+    const value = await next();
+    cache.set(key, value);
+    return value;
+  }
+}
+```
+
+## Binding interceptors
+
+Bind interceptors with `@UseInterceptors()` on a controller or a handler, or globally on the
+microservice:
+
+```ts title="src/cats/cats.controller.ts"
+@MessagePattern('cats.create', { schema: CreateCat })
+@UseInterceptors(EnvelopeInterceptor)
+create(cat: z.infer<typeof CreateCat>) {
+  return cat;
+}
+```
+
+```ts title="src/main.ts"
+app.useGlobalInterceptors(new TimingInterceptor());
+```
+
+The first interceptor registered is the outermost: global, then controller, then method. In a hybrid
+app, the HTTP app's global interceptors apply to message handlers only with `inheritAppConfig: true`.
+
+## Where interceptors run
+
+A message goes through pre-request hooks, guards, interceptors, validation, then the handler. So an
+interceptor wraps validation: a failed `schema` rejects its `next()`.
+
+On a streamed reply, interceptors see its start (the handler returning the iterable), not each item.
+See [Streaming](/docs/microservices/streaming).
+
+## Cancellation
+
+`next({ signal })` stops what it starts when `signal` aborts: it rejects at once with the signal's
+reason, and `ctx.signal` aborts, so the handler stops at its next checkpoint:
+
+```ts title="src/common/deadline.interceptor.ts"
+import type { Interceptor, InterceptorNext } from 'bunavel';
+import type { RpcContext } from 'bunavel/microservices';
+
+export class DeadlineInterceptor implements Interceptor<RpcContext> {
+  intercept(_ctx: RpcContext, next: InterceptorNext) {
+    return next({ signal: AbortSignal.timeout(5_000) });
+  }
+}
+```
+
+A request aborted this way replies "The call was aborted". After an abort, what runs inside that
+`next()` (inner interceptors, the handler) finishes in the background: `finally` blocks run, values are
+dropped, and errors other than the abort are logged.
+
+When a transport cancels a call (a gRPC cancel or deadline), `ctx.signal` aborts too. By default the
+interceptors still wait for the handler. With `@CancelOnDisconnect()` on a controller or a handler (the
+method wins), the outermost interceptor's `next()` rejects at once, so after-steps such as logging run
+straight away. The `cancelOnDisconnect` server option sets the default for every handler:
+
+```ts title="src/heroes/heroes.controller.ts"
+@Controller()
+@CancelOnDisconnect()
+export class HeroesController {
+  @GrpcMethod('HeroService', 'FindOne')
+  async findOne(req: { id: number }, _ctx: GrpcContext, rpc: RpcContext) {
+    await this.heroes.load(req.id, { signal: rpc.signal });
+    return { id: req.id };
+  }
+}
+```
+
+See [Cancellation](/docs/fundamentals/cancellation) for signals and checkpoints across the framework.
+
+## Details
+
+- A request-scoped interceptor gets one instance per message.
+- `overrideInterceptor()` in the testing module takes interceptors written for `RpcContext`.
+- An interceptor that throws refuses the message: filters handle the error, and on RabbitMQ the
+  message is nacked without requeue.

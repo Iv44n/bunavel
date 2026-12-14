@@ -1,0 +1,84 @@
+---
+title: Hot reload
+description: Restart or reload your app on every save with bunavel start --watch or --hot, and know what each one keeps.
+---
+
+During development you want your changes running as soon as you save. `bunavel start` runs your TypeScript entry file with Bun directly, with no build step, and hands the reloading to Bun itself. It has two modes:
+
+- `--watch` restarts the whole process.
+- `--hot` re-evaluates your modules inside the same process.
+
+## Watch mode
+
+```sh
+bunavel start --watch   # or -w
+```
+
+A new project's `start:dev` script runs exactly this:
+
+```sh
+bun run start:dev
+```
+
+`--watch` runs `bun --watch` on your entry file (`src/main.ts` by default). Bun watches every file your app imports, and when one changes it restarts the process with the same arguments and environment. Your app boots from scratch each time: every module, provider, connection and timer is new, and nothing from the previous run is left over.
+
+That makes it the predictable choice and the one to use by default. The cost is a full boot per save, which for a typical bunavel app is a few tens of milliseconds plus whatever your `onModuleInit` hooks do (connecting to databases, warming caches).
+
+<Callout type="warn">
+  Bun restarts the process right after starting your app's handlers for its kill signal (`SIGTERM`),
+  without waiting for them. Async shutdown work in `onModuleDestroy` or `onApplicationShutdown` may
+  not finish before the restart, so don't rely on it in development.
+</Callout>
+
+## Hot mode
+
+```sh
+bunavel start --hot
+```
+
+`--hot` runs `bun --hot`. When a file changes, Bun re-evaluates all of your modules in the same process instead of restarting it. `globalThis` persists across reloads, and so does the HTTP server: your `main.ts` runs again, creates a new application and calls `app.listen()` on the same port, and Bun swaps the running server over to the new handlers without closing the socket.
+
+That makes reloads faster than a restart, and open connections survive them. But your previous application instance is never closed:
+
+- Its shutdown hooks (`onModuleDestroy`, `onApplicationShutdown`) don't run.
+- Timers and intervals it started keep firing. A `setInterval` in an `onModuleInit` hook ends up running once per reload.
+- Connections it opened (database pools, Redis clients, queue workers) stay open alongside the new ones.
+
+For example, with an interval that logs a version string, here is the output after one edit from `v1` to `v2`:
+
+```text
+listening v1
+tick v1
+listening v2
+tick v1
+tick v2
+```
+
+So `--hot` suits apps, or stretches of work, that are mostly request handlers. When your app runs schedulers, queue workers, microservice consumers or anything else with background work, use `--watch`.
+
+You can't combine them: `bunavel start --watch --hot` fails with `Use --watch or --hot, not both.`
+
+## Comparison
+
+|                                       | `--watch`                      | `--hot`                                  |
+| ------------------------------------- | ------------------------------ | ---------------------------------------- |
+| On a change                           | Restarts the process           | Re-evaluates modules in the same process |
+| Server socket                         | Closed and opened again        | Kept; handlers swapped in place          |
+| `globalThis`                          | Fresh                          | Kept                                     |
+| Previous app's timers and connections | Gone with the process          | Still running                            |
+| Shutdown hooks of the previous app    | Not waited for; may not finish | Never run                                |
+
+## Related options
+
+| Option                      | What it does                                                                                                         |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `--no-clear-screen`         | Keep the terminal output between reloads (passed to Bun with `--watch` or `--hot`).                                  |
+| `--debug[=host:port]`, `-d` | Start the inspector (`bun --inspect`). Combine with watch: `-wd`.                                                    |
+| `--env-file <file>`         | Load this env file instead of `.env`, relative to where you run the command. Repeatable; a missing file is an error. |
+| `--port <n>`                | Set `PORT` for the app.                                                                                              |
+| `-- <args>`                 | Everything after `--` goes to your app: `bunavel start -w -- --seed`.                                                |
+| `[project]`                 | In a [workspace](/docs/cli/workspaces), the app to run.                                                              |
+
+Your app loads its own env files on every restart or reload; the CLI loads none of its own, and variables set in your shell always pass through. Ctrl-C reaches the app, which shuts down through its hooks when you've called `app.enableShutdownHooks()`.
+
+See [CLI usage](/docs/cli/usage) for every `start` option, and [Deployment](/docs/deployment) for running the app in production, where you build it instead.

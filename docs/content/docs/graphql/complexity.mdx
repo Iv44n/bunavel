@@ -1,0 +1,126 @@
+---
+title: Complexity and limits
+description: Reject operations that are too deep or too expensive before they run, and bound what a request may cost to parse.
+---
+
+A GraphQL client chooses what to fetch, so it can also ask for a lot: deeply nested relations, or a field
+that fans out over thousands of rows. bunavel checks each operation against limits you set, during
+validation, before any resolver runs.
+
+## Depth
+
+`maxDepth` rejects operations nested deeper than the limit. `{ cat { owner { name } } }` has depth 3:
+
+```ts title="src/app.module.ts"
+GraphQLModule.forRoot({ maxDepth: 10 });
+```
+
+A deeper operation fails validation:
+
+```json
+{
+  "errors": [
+    {
+      "message": "Operation depth exceeds the limit of 10",
+      "extensions": { "code": "QUERY_TOO_DEEP", "limit": 10 }
+    }
+  ]
+}
+```
+
+## Complexity
+
+`maxComplexity` rejects operations whose cost exceeds the limit. Every field costs 1 by default; give
+expensive fields a higher `complexity`, on `@Field()` or on a resolver decorator:
+
+```ts title="src/cats/models/cat.model.ts"
+@ObjectType()
+export class Cat {
+  @Field(String) name!: string;
+  @Field(String, { complexity: 5 }) biography!: string;
+}
+```
+
+```ts title="src/cats/cats.resolver.ts"
+@ResolveField(() => [Cat], { complexity: 10 })
+@Parent()
+siblings(cat: Cat): Promise<Cat[]> {
+  return this.catsService.siblingsOf(cat);
+}
+```
+
+```ts title="src/app.module.ts"
+GraphQLModule.forRoot({ maxComplexity: 200 });
+```
+
+The cost of an operation is the sum of its fields' costs: `{ cats { name biography } }` costs
+1 + 1 + 5 = 7. An operation over the limit fails with `Operation complexity exceeds the limit of 200` and
+`extensions.code: 'QUERY_TOO_COMPLEX'`.
+
+Both limits:
+
+- follow fragments, inline and named. Each named fragment is measured once per validation, so a document
+  whose fragments spread each other many times is still cheap to check;
+- don't count introspection fields (`__schema`, `__type`, `__typename`), so IDEs keep working;
+- must be positive integers; anything else fails boot.
+
+The rules are exported as `depthLimit(n)` and `complexityLimit(n)` for use in your own list of validation
+rules.
+
+## Custom validation rules
+
+`validationRules` adds graphql-js validation rules, run after the specified ones and the limits above:
+
+```ts title="src/app.module.ts"
+import { GraphQLError, GraphQLModule } from 'bunavel/graphql';
+
+GraphQLModule.forRoot({
+  validationRules: [
+    (context) => ({
+      Field(node) {
+        if (node.name.value === 'secretField') context.reportError(new GraphQLError('Not allowed'));
+      },
+    }),
+  ],
+});
+```
+
+## Introspection
+
+Introspection is on unless `NODE_ENV` is `production`. `introspection: true` or `false` decides explicitly.
+With it off, introspection queries fail validation.
+
+## Parsing limits
+
+These bound what a request costs before validation even starts:
+
+- **`maxBodySize`** (default `'1mb'`): the largest POST body, in bytes or as a size string like `'512kb'`.
+  A larger body gets a 413; a chunked body without a `Content-Length` is cut off at the limit. A body that
+  middleware already read with `ctx.readBody()` was bounded by the middleware's limit, not this one, but a
+  declared `Content-Length` over `maxBodySize` is still refused. It is also the WebSocket message limit
+  (larger messages close the socket with 1009).
+- **`maxTokens`** (default 10000): the most tokens a document may have. Parsing stops past it, and the
+  request fails.
+
+## The document cache
+
+Parsing and validating a document takes time, and most clients send the same few documents again and again.
+bunavel keeps valid documents of up to 8 KB of query text after parsing and validation, so a repeated query
+skips both steps. `documentCacheSize` sets how many it keeps (default 1000; `0` turns the cache off), evicting
+the oldest.
+
+Only valid documents of at most 8 KB are kept, so memory stays bounded whatever clients send. In the worst
+case, where every entry is an 8 KB query, each entry holds about 80 KB once parsed: around 80 MB at the
+default size, and around 0.4 GB at 5000 entries.
+
+## Options
+
+| Option              | Default                         | Description                                      |
+| ------------------- | ------------------------------- | ------------------------------------------------ |
+| `maxDepth`          | none                            | Reject operations nested deeper than this.       |
+| `maxComplexity`     | none                            | Reject operations that cost more than this.      |
+| `validationRules`   | `[]`                            | More validation rules, after the specified ones. |
+| `introspection`     | unless `NODE_ENV` is production | Allow introspection queries.                     |
+| `maxBodySize`       | `'1mb'`                         | Largest POST body and WebSocket message.         |
+| `maxTokens`         | `10000`                         | Most tokens a document may have.                 |
+| `documentCacheSize` | `1000`                          | Parsed, validated documents kept; `0` disables.  |

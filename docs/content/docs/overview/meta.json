@@ -1,0 +1,16 @@
+{
+  "title": "Overview",
+  "pages": [
+    "first-steps",
+    "controllers",
+    "providers",
+    "modules",
+    "middleware",
+    "exception-filters",
+    "validation",
+    "guards",
+    "interceptors",
+    "custom-decorators"
+  ],
+  "defaultOpen": true
+}

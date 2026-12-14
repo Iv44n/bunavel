@@ -1,0 +1,154 @@
+---
+title: Workspaces
+description: Grow a standard project into a monorepo of several apps and shared libraries.
+---
+
+A bunavel project starts in standard mode: one app, its code in `src/`. When you need a second app, an
+admin API next to the shop for example, the CLI converts the project into a monorepo. It has two kinds of
+projects: apps, which have an entry file and run, and libraries, which hold code the apps share.
+
+## Adding a second app
+
+Run `generate app` in a standard project:
+
+```sh
+bunavel g app admin
+```
+
+The first time, this converts the project. The existing app moves to `apps/<package name>` (`apps/shop`
+for a package named `shop` or `@acme/shop`), and the new app is written to `apps/admin`:
+
+```text
+shop/
+├── bunavel.config.ts
+├── package.json
+├── tsconfig.json
+└── apps/
+    ├── shop/
+    │   ├── tsconfig.app.json
+    │   ├── src/
+    │   │   ├── main.ts
+    │   │   └── ...
+    │   └── test/
+    └── admin/
+        ├── tsconfig.app.json
+        ├── src/
+        │   ├── main.ts
+        │   ├── app.module.ts
+        │   ├── app.controller.ts
+        │   ├── app.controller.spec.ts
+        │   └── app.service.ts
+        └── test/
+            └── app.e2e.spec.ts
+```
+
+The config now lists every project:
+
+```ts title="bunavel.config.ts"
+import { defineConfig } from 'bunavel/cli';
+
+export default defineConfig({
+  monorepo: true,
+  defaultProject: 'shop',
+  projects: {
+    shop: { type: 'app', root: 'apps/shop', sourceRoot: 'apps/shop/src', entryFile: 'main' },
+    admin: { type: 'app', root: 'apps/admin', sourceRoot: 'apps/admin/src', entryFile: 'main' },
+  },
+});
+```
+
+The original app stays the default project. Later `generate app` calls only add a folder under `apps/`
+and an entry to `projects`.
+
+## Running and building apps
+
+`start`, `build` and `generate` take a project name. Without one they use `defaultProject`, or the only
+app when there is exactly one:
+
+```sh
+bunavel start                    # the default project (shop)
+bunavel start admin --port 3001  # admin, side by side
+bunavel build admin              # dist/apps/admin/main.js
+bunavel build --all              # every app
+bunavel g service audit -p admin # generate into admin
+bun check -p apps/admin/tsconfig.app.json
+```
+
+Apps read their port from `PORT`, so `--port` lets you run several at once. Each app builds into
+`dist/apps/<name>` unless its `build.outdir` says otherwise. `build --all` can't be combined with
+`--outdir`, since every app would write to one folder.
+
+Each app's `tsconfig.app.json` extends the root `tsconfig.json` and includes the app's `src` and `test`
+folders, so `bun check -p` type-checks one app at a time.
+
+## Sharing code
+
+Shared code goes in a library:
+
+```sh
+bunavel g library shared   # libs/shared: a workspace package, @app/shared
+bun install                # links @app/shared (tsconfig paths resolve it already)
+```
+
+[Libraries](/docs/cli/libraries) covers what this creates and how apps import it. `generate library` also
+converts a standard project the first time, in the same way as `generate app`.
+
+## What conversion changes
+
+- **`src` and `test` move together** to `apps/<name>/`, so the tests' relative imports still work.
+- **Each app gets `tsconfig.app.json`**, extending the root one.
+- **The root `tsconfig.json`** includes `apps` and `libs` instead of `src` and `test`. Entries in
+  `compilerOptions.paths` that point into `src/` or `test/` follow them (`./src/shared/*` becomes
+  `./apps/shop/src/shared/*`).
+- **Scripts.** A `start:prod` script that is exactly `bun dist/main.js` becomes
+  `bun dist/apps/<name>/main.js`. Other `package.json` scripts that still mention `src/` or `test/` are
+  listed after the command, for you to update.
+- **The config** loses its top-level `sourceRoot` and `entryFile`, and gains `monorepo`, `defaultProject`
+  and `projects`. The original `entryFile` carries over to the app's project entry.
+
+### When it refuses
+
+Conversion needs the standard layout. It stops without changing anything when:
+
+- the source root folder doesn't exist;
+- `sourceRoot` is nested (such as `app/src`); move it to the root first;
+- an `apps/` folder already exists.
+
+### Config rewriting
+
+The CLI edits `bunavel.config.ts` in place when the object passed to `defineConfig()` (or to
+`export default`) is plain data, which it checks by parsing the object with `Bun.JSON5`. If the object
+computes anything, such as an environment lookup, a spread or a function call, rewriting would lose it.
+Then nothing is moved, and the command prints the new config object for you to paste. A `bunavel.json`
+is always re-serialized.
+
+<Callout type="warn">
+  Rewriting a JSON file or a config object that has comments drops the comments. The CLI warns when
+  it does.
+</Callout>
+
+## Projects reference
+
+Each entry of `projects` is a `ProjectConfig`. Paths are relative to the workspace root.
+
+| Field        | Type                 | Description                                                                                                        |
+| ------------ | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `type`       | `'app' \| 'library'` | Required. Something to run, or code shared by apps. `'application'` is read as `'app'`.                            |
+| `root`       | `string`             | Required. The project's folder: `apps/api`, `libs/shared`.                                                         |
+| `sourceRoot` | `string`             | Required. Where its code lives: `apps/api/src`.                                                                    |
+| `entryFile`  | `string`             | Apps only. The file `start` runs and `build` bundles, without extension, relative to `sourceRoot`. Default `main`. |
+| `build`      | `BuildConfig`        | Overrides the top-level `build` options for this project.                                                          |
+
+Project names use letters, digits, `.`, `_` and `-`. The config is rejected when `monorepo` is `true`
+without a `projects` map, when `defaultProject` isn't in `projects`, or when `defaultProject` names a
+library.
+
+How a command picks its project:
+
+1. The name you pass (`bunavel start admin`, `generate --project admin`).
+2. Otherwise `defaultProject`.
+3. Otherwise the only app, if there is exactly one.
+4. Otherwise the command fails and lists the projects.
+
+Naming a project in a standard-mode project is an error, and `start` or `build` on a library fails,
+since libraries have no entry file.

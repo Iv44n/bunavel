@@ -1,0 +1,356 @@
+---
+title: Authorization
+description: Decide what a signed-in user may do with roles, a Gate of abilities, resource policies and Better Auth permissions.
+---
+
+Once [authentication](/docs/security/authentication) has put the user on `ctx.user`, authorization
+decides what that user may do. `bunavel/auth` gives you four tools, from the simplest to the most
+specific:
+
+- **`@Roles()`**: the user must hold a role, such as `admin`.
+- **The `Gate`**: named abilities (`reports.view`) checked in code or with `@Can()`.
+- **Policies**: classes that hold the rules about one kind of resource (`cat.update`: only the
+  cat's owner).
+- **Better Auth permissions**: `@HasPermission()` and `@HasAdminPermission()`, when roles live in
+  Better Auth's organization or admin plugins.
+
+All of them answer `401` when there is no user and `403` when the user isn't allowed. They resolve
+the user through the same lookup as `AuthGuard`, so they work with or without it.
+
+## Roles
+
+`@Roles()` requires one of the listed roles:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get } from 'bunavel';
+import { Roles } from 'bunavel/auth';
+
+@Controller('/cats')
+export class CatsController {
+  @Get('/admin')
+  @Roles('admin')
+  admin() {}
+
+  @Get('/moderation')
+  @Roles('admin', 'moderator') // either role
+  moderation() {}
+}
+```
+
+Several roles in one `@Roles()` mean any of them. Stack two decorators to require both. On a class
+and a method, both apply: the method's roles don't replace the controller's.
+
+By default the roles come from the user object: a `user.roles` array, or `user.role` split on commas
+(Better Auth's admin plugin stores several roles as `'admin,user'`). For anything else, tell
+`AuthModule` where to find them:
+
+```ts title="src/app.module.ts"
+AuthModule.forRoot({
+  authenticate: (ctx) => findUser(ctx),
+  roles: (user) => user.memberships.map((m) => m.role),
+});
+```
+
+`roles` must return the array synchronously. Anything that isn't an array denies.
+
+Register the role names to have them checked at compile time:
+
+```ts title="src/types.d.ts"
+declare module 'bunavel' {
+  interface Register {
+    roles: 'admin' | 'moderator' | 'user';
+  }
+}
+```
+
+Roles answer "is this user an admin?". For rules about a specific resource ("may edit this cat")
+use a policy, and for roles inside an organization use `@HasPermission()`.
+
+## The Gate
+
+The `Gate` holds named abilities. Define one with `gate.define()`, usually in a provider's
+constructor:
+
+```ts title="src/reports/reports.abilities.ts"
+import { Injectable, inject } from 'bunavel';
+import { Gate } from 'bunavel/auth';
+
+@Injectable()
+export class ReportsAbilities {
+  constructor() {
+    inject(Gate).define('reports.view', (user) => user.role === 'staff');
+  }
+}
+```
+
+Then check it on a route with `@Can()`:
+
+```ts title="src/reports/reports.controller.ts"
+import { Controller, Get } from 'bunavel';
+import { Can } from 'bunavel/auth';
+
+@Controller('/reports')
+export class ReportsController {
+  @Get('/')
+  @Can('reports.view')
+  findAll() {}
+}
+```
+
+Or in code, by injecting the `Gate`. Pass `ctx` and the request's user is used:
+
+```ts
+await this.gate.authorize(ctx, 'reports.view'); // throws 401 or 403
+const ok = await this.gate.allows(ctx, 'reports.view'); // true or false
+const no = await this.gate.denies(ctx, 'reports.view');
+```
+
+`allows()` and `denies()` return `false`/`true` for an anonymous request instead of throwing. You can
+also pass a user object instead of `ctx`, for checks outside a request.
+
+A check returns `true` to allow. Anything else denies. Checks may be async.
+
+### Global overrides
+
+`gate.before()` registers a check that runs before every ability. Return `true` to allow, `false` to
+deny, or `undefined` to fall through to the ability's own check:
+
+```ts
+inject(Gate).before((user, ability) => (user.banned ? false : undefined));
+```
+
+`define()` and `before()` return the gate, so they chain.
+
+## Policies
+
+Rules about one kind of resource belong together in a policy. A policy is a class decorated with
+`@Policy(name)`; each method is an ability named `<name>.<method>`, called with the user and the
+ability's arguments:
+
+```ts title="src/cats/cat.policy.ts"
+import { inject, type User } from 'bunavel';
+import { Policy } from 'bunavel/auth';
+import { CatsService, type Cat } from './cats.service';
+
+@Policy('cat')
+export class CatPolicy {
+  private readonly cats = inject(CatsService);
+
+  before(user: User) {
+    if (user.role === 'admin') return true;
+  }
+
+  update(user: User, cat: Cat) {
+    return cat.ownerId === user.id;
+  }
+
+  adopt(user: User, id: string) {
+    return this.cats.find(id)?.ownerId !== user.id;
+  }
+}
+```
+
+Policies are ordinary providers: list them in a module's `providers`, and they can inject services.
+The Gate finds them when the app boots.
+
+```ts title="src/cats/cats.module.ts"
+@Module({ providers: [CatsService, CatPolicy], controllers: [CatsController] })
+export class CatsModule {}
+```
+
+The optional `before` method runs first for every ability of that policy (after the gate's global
+`before` checks), with the same `true`/`false`/`undefined` meaning. Here it lets admins do anything
+with cats.
+
+Check a policy ability in the handler, once you have loaded the resource:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, NotFoundException, Patch, inject, type Ctx } from 'bunavel';
+import { Gate } from 'bunavel/auth';
+import { CatsService } from './cats.service';
+
+@Controller('/cats')
+export class CatsController {
+  private readonly cats = inject(CatsService);
+  private readonly gate = inject(Gate);
+
+  @Patch('/:id')
+  async update(ctx: Ctx<'/:id'>) {
+    const cat = this.cats.find(ctx.params.id);
+
+    if (!cat) throw new NotFoundException();
+
+    await this.gate.authorize(ctx, 'cat.update', cat);
+
+    return cat;
+  }
+}
+```
+
+Or with `@Can()`, giving it a function that resolves the ability's arguments from the request:
+
+```ts title="src/cats/cats.controller.ts"
+@Patch('/:id/adopt')
+@Can('cat.adopt', (ctx) => [(ctx.params as { id: string }).id])
+adopt() {}
+```
+
+`@Can()` answers `401` before it resolves the arguments, so an anonymous caller never learns whether
+a resource exists. The resolver may be async. Several `@Can()` on one route must all pass.
+
+### Typed abilities
+
+Register your policies and standalone abilities, and every ability name and its arguments are
+type-checked in `@Can()`, `authorize()`, `allows()` and `define()`:
+
+```ts title="src/types.d.ts"
+import type { CatPolicy } from './cats/cat.policy';
+
+declare module 'bunavel' {
+  interface Register {
+    user: { id: string; email: string; role: string };
+    policies: { cat: CatPolicy }; // → 'cat.update', 'cat.adopt'
+    abilities: { 'reports.view': [] }; // → gate.define('reports.view', ...)
+  }
+}
+```
+
+Each `abilities` entry maps a name to the tuple of arguments after the user. An ability that takes
+arguments then requires a resolver in `@Can()`. Without `Register`, ability names are plain strings
+and arguments are `unknown[]`.
+
+### Rules the Gate enforces
+
+- **An unknown ability is a bug, not a denial.** Checking a name that is neither defined nor a policy
+  method throws an error instead of returning `false`.
+- **Policy names** use letters, digits, `_` and `-` (no dots). Two policies with the same name fail
+  the boot.
+- **Abilities can't shadow policies.** `gate.define('cat.feed', ...)` throws when a `cat` policy
+  exists: add a `feed` method to the policy instead. Defining the same ability twice throws.
+- **Policies are singletons.** A request-scoped or transient policy fails the boot. Take what you
+  need from the request as an argument instead of injecting request-scoped providers.
+
+## Better Auth permissions
+
+With Better Auth's organization and admin plugins, roles and permissions belong to Better Auth.
+bunavel asks Better Auth on each check instead of keeping a second copy. Declare access control
+exactly as Better Auth's docs describe:
+
+```ts title="src/permissions.ts"
+import { createAccessControl } from 'better-auth/plugins/access';
+import {
+  adminAc,
+  defaultStatements,
+  memberAc,
+  ownerAc,
+} from 'better-auth/plugins/organization/access';
+
+export const statement = { ...defaultStatements, project: ['create', 'update', 'delete'] } as const;
+export const ac = createAccessControl(statement);
+export const member = ac.newRole({ project: ['create'], ...memberAc.statements });
+export const admin = ac.newRole({ project: ['create', 'update'], ...adminAc.statements });
+export const owner = ac.newRole({ project: ['create', 'update', 'delete'], ...ownerAc.statements });
+```
+
+```ts title="src/auth.ts"
+import { admin as adminPlugin, organization } from 'better-auth/plugins';
+import { ac, admin, member, owner } from './permissions';
+
+export const auth = betterAuth({
+  // ...
+  plugins: [
+    adminPlugin(),
+    organization({ ac, roles: { owner, admin, member }, dynamicAccessControl: { enabled: true } }),
+  ],
+});
+```
+
+Import `BetterAuthModule.forRoot({ auth })` (see [Authentication](/docs/security/authentication#better-auth))
+and guard routes with the decorators from `bunavel/auth/better-auth`:
+
+```ts title="src/projects/projects.controller.ts"
+import { Controller, Get, Patch, Post } from 'bunavel';
+import { HasAdminPermission, HasPermission } from 'bunavel/auth/better-auth';
+
+@Controller('/projects')
+export class ProjectsController {
+  @Patch('/')
+  @HasPermission({ project: ['update'] }) // the member's role(s) in the active organization
+  update() {}
+
+  @Post('/in/:orgId')
+  @HasPermission(
+    { project: ['create'] },
+    { organizationId: (ctx) => (ctx.params as { orgId: string }).orgId },
+  )
+  createIn() {}
+
+  @Get('/users')
+  @HasAdminPermission({ user: ['list'] }) // admin plugin: the app-wide user.role
+  users() {}
+}
+```
+
+`@HasPermission()` checks the active organization of the session by default. With `organizationId`,
+it checks the organization the resolver returns; a resolver that returns no id (`undefined`, `''`)
+denies rather than falling back to the active organization. A user who isn't a member, or has no
+active organization, is denied.
+
+| Kind of role      | Declared                                              | Where it lives                                              | Checked by                                   |
+| ----------------- | ----------------------------------------------------- | ----------------------------------------------------------- | -------------------------------------------- |
+| Static org roles  | `ac.newRole(...)` in code                             | Your code; a member's role names are stored in the database | `@HasPermission`                             |
+| Dynamic org roles | At runtime: `POST /api/auth/organization/create-role` | `organizationRole` table, per organization                  | `@HasPermission` (same guard, nothing extra) |
+| App-wide roles    | `admin({ ac, roles })`                                | `user.role` (comma-separated for several)                   | `@HasAdminPermission`                        |
+
+Register the statements to have permission names type-checked, which Better Auth itself does not do:
+
+```ts title="src/types.d.ts"
+import type { defaultStatements as adminStatement } from 'better-auth/plugins/admin/access';
+import type { statement } from './permissions';
+
+declare module 'bunavel' {
+  interface Register {
+    permissions: typeof statement; // @HasPermission
+    adminPermissions: typeof adminStatement; // @HasAdminPermission
+  }
+}
+```
+
+### Checks always reach Better Auth
+
+Nothing is cached in bunavel, so a role change, a new dynamic role or a ban applies on the next
+request. One exception: if you enable Better Auth's `session.cookieCache`, organization checks can
+see a role up to that cache's `maxAge` old. Admin checks always read the authoritative session.
+
+### Permissions inside a policy
+
+Resource rules stay in policies. "The owner, or anyone whose org role grants `project:delete`" is a
+policy that injects `BetterAuthPermissions`:
+
+```ts title="src/projects/project.policy.ts"
+import { inject, type User } from 'bunavel';
+import { Policy } from 'bunavel/auth';
+import { BetterAuthPermissions } from 'bunavel/auth/better-auth';
+
+@Policy('project')
+export class ProjectPolicy {
+  private readonly permissions = inject(BetterAuthPermissions);
+
+  async remove(user: User, project: { id: string; ownerId: string }) {
+    return (
+      project.ownerId === user.id || (await this.permissions.has(user, { project: ['delete'] }))
+    );
+  }
+}
+```
+
+`BetterAuthPermissions` has two methods:
+
+- `has(subject, permissions, { organizationId? })`: organization plugin.
+- `hasAdmin(subject, permissions)`: admin plugin.
+
+The subject is the request's `ctx`, or the exact `ctx.user` object of the current request (as a
+policy receives it). A copy (`{ ...user }`), a user from elsewhere, or a user kept after its request
+ended throws: without its request there is no session to check against. Don't hold on to a user for
+a queued job or a timer. Calling `has()` without the organization plugin, or `hasAdmin()` without
+the admin plugin, throws.

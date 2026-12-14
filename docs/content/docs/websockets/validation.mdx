@@ -1,0 +1,87 @@
+---
+title: Validation
+description: Validate and type a gateway message's data with any Standard Schema.
+---
+
+A message's `data` is whatever the client sent, so check it before you use it. `@SubscribeMessage()` takes
+a [Standard Schema](https://standardschema.dev) as its second argument (zod, valibot, arktype and any other
+library that implements the standard), and bunavel validates each message's `data` against it before the
+handler runs.
+
+## Declaring a schema
+
+```ts title="src/chat/chat.gateway.ts"
+import { SubscribeMessage, WebSocketGateway, type WsCtx } from 'bunavel/ws';
+import { z } from 'zod';
+
+const Say = z.object({
+  room: z.string().min(1),
+  text: z.string().trim().min(1).max(200),
+});
+
+@WebSocketGateway('/chat')
+export class ChatGateway {
+  @SubscribeMessage('say', Say)
+  say(ctx: WsCtx<typeof Say>) {
+    ctx.client.broadcast(ctx.data.room, 'said', { text: ctx.data.text });
+  }
+}
+```
+
+`WsCtx<typeof Say>` types `ctx.data` as the schema's output, `{ room: string; text: string }`. The schema
+and the parameter type are checked against each other: a handler declared as `ctx: WsCtx` (or with another
+schema's type) for a handler that has a schema doesn't compile, so the two can't drift apart.
+
+## What the handler receives
+
+`ctx.data` is replaced by the schema's output before the handler runs, so transforms apply: above, `text`
+arrives trimmed. Guards run before validation (see the order below), so they see the raw data; an
+interceptor sees the raw data before it calls `next()` and the parsed value after.
+
+Schemas that validate asynchronously work as well.
+
+## Invalid data
+
+Data that fails answers the sender with an `exception` listing the issues, carrying the message's `id`, and
+the handler doesn't run:
+
+```json
+{
+  "event": "exception",
+  "data": {
+    "status": "error",
+    "message": "Validation failed",
+    "issues": [
+      {
+        "in": "body",
+        "path": "room",
+        "message": "Too small: expected string to have >=1 characters"
+      }
+    ]
+  },
+  "id": 7
+}
+```
+
+Each issue has `in` (always `'body'` for messages), `path` (dot-separated, empty for the data itself) and
+`message`. The connection stays open.
+
+The failure is a `ValidationException`, so a filter can catch it like any other error and answer
+differently; see [Exception filters](/docs/websockets/exception-filters).
+
+## Order
+
+Validation runs after the message's guards and interceptors, right before the handler, in the same order as
+on HTTP routes:
+
+1. guards;
+2. interceptors, outermost first;
+3. validation of `data`;
+4. the handler.
+
+So a guard that refuses saves the validation, and an interceptor can time or log the whole message, failed
+validations included.
+
+## Without a schema
+
+A handler without a schema receives `data` as it arrived, typed `unknown`. Narrow it yourself before use.

@@ -1,0 +1,127 @@
+---
+title: HTTPS and multiple servers
+description: Serve HTTPS with Bun's built-in TLS, several certificates by SNI, and what to do when you need more than one listener.
+---
+
+An application listens on one Bun server, started by `app.listen()`. This page covers serving that server over
+HTTPS, and the options when one listener isn't enough.
+
+## HTTPS
+
+Pass `tls` to `listen()` to serve HTTPS (and `wss://` for gateways) with Bun's built-in TLS:
+
+```ts title="src/main.ts"
+const app = await Bunavel.create(AppModule);
+
+await app.listen({
+  port: 443,
+  tls: {
+    key: Bun.file('./certs/key.pem'),
+    cert: Bun.file('./certs/cert.pem'),
+  },
+});
+```
+
+The options go to `Bun.serve` unchanged. `key` and `cert` are the PEM contents: a string, a `Buffer` or a
+`Bun.file()`, or arrays of those. `passphrase`, `ca`, `requestCert` (for mutual TLS), `ciphers` and Bun's other
+TLS options are passed through too.
+
+`tls: null` or `false` means plain HTTP, so a flag works:
+
+```ts
+await app.listen({
+  port: 3000,
+  tls: useTls && { key: Bun.file(keyPath), cert: Bun.file(certPath) },
+});
+```
+
+### Several certificates
+
+Pass an array of entries, each with a `serverName`, to serve several certificates by SNI from one port:
+
+```ts
+await app.listen({
+  port: 443,
+  tls: [
+    { serverName: 'example.com', key: Bun.file('./example.key'), cert: Bun.file('./example.crt') },
+    { serverName: 'api.example.com', key: Bun.file('./api.key'), cert: Bun.file('./api.crt') },
+  ],
+});
+```
+
+### Mistakes `listen()` refuses
+
+Bun silently serves plain HTTP when a TLS entry has no key or cert, for example when `process.env.TLS_KEY` is
+unset, and accepts a key without a cert, then fails every handshake. `listen()` refuses both, naming the entry:
+
+- an entry without both a `key` and a `cert` (or an empty `tls` array);
+- a string that isn't PEM (no `-----BEGIN` header), which is almost always a file path that should be wrapped
+  in `Bun.file()`. The value itself stays out of the message, since it might be key material;
+- Bun's deprecated `keyFile`, `certFile` and `caFile` options; use `key: Bun.file(path)` and so on.
+
+A bad TLS config fails before any lifecycle hook runs.
+
+### Behind a proxy
+
+When a proxy or load balancer terminates TLS, the app serves plain HTTP and needs no `tls`. Note that a
+gateway's `'same-origin'` WebSocket origin check compares the scheme, so it only matches when the scheme reaches
+the app unchanged; the default `'same-host'` check works behind such a proxy. See
+[Gateways](/docs/websockets/gateways).
+
+## More than one listener
+
+`listen()` starts one server per application. There is no option for a second port. Depending on what the
+second listener is for:
+
+**One process per core.** `listen({ reusePort: true })` lets several processes bind the same port on Linux, so
+you can run one copy of the app per core. It is off by default, because on macOS it lets a second server
+silently bind a port that's already in use.
+
+**Redirect HTTP to HTTPS.** Start a plain `Bun.serve` next to the app:
+
+```ts title="src/main.ts"
+await app.listen({ port: 443, tls });
+
+const redirect = Bun.serve({
+  port: 80,
+  fetch(req) {
+    const url = new URL(req.url);
+
+    url.protocol = 'https:';
+    url.port = '';
+
+    return Response.redirect(url.href, 308);
+  },
+});
+```
+
+Stop it yourself (`redirect.stop()`) when the app closes; `app.close()` only stops the app's own server.
+
+**The same routes on another port.** `app.handle(request)` runs a request through the app's compiled handlers,
+so another `Bun.serve` can forward to it:
+
+```ts
+const internal = Bun.serve({ port: 9000, hostname: '127.0.0.1', fetch: (req) => app.handle(req) });
+```
+
+Requests served this way skip what only the main server provides: WebSocket upgrades answer 426, `useHtml()`
+pages answer 501, `ctx.ip()` returns `undefined`, and `ctx.server` isn't a real server (so
+`ctx.server.timeout()` does nothing). Use it for internal endpoints, not as a second public listener.
+
+**Separate apps.** Two applications from `Bunavel.create()`, each with its own `listen()`, are fully
+independent, with separate containers and separate singletons. That suits two distinct services in one
+process, such as a public API and an admin API built from different root modules.
+
+## Related listen options
+
+| Option               | Default                                       | Meaning                                                                                                                                         |
+| -------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `port`               | `$BUN_PORT`, `$PORT`, `$NODE_PORT`, else 3000 | The port. `app.listen(8080)` is short for `{ port: 8080 }`.                                                                                     |
+| `hostname`           | all interfaces                                | Pass `'127.0.0.1'` for local and test servers; on macOS an all-interfaces bind can share its port with another process on the loopback address. |
+| `reusePort`          | `false`                                       | Share the port between processes (Linux).                                                                                                       |
+| `tls`                | none                                          | HTTPS, as above.                                                                                                                                |
+| `idleTimeout`        | 10 (Bun's)                                    | Seconds before an idle connection closes; max 255, 0 disables.                                                                                  |
+| `maxRequestBodySize` | 128 MB (Bun's)                                | Largest body any route accepts.                                                                                                                 |
+| `development`        | on unless `NODE_ENV=production`               | Bun's development mode for `useHtml()` pages.                                                                                                   |
+
+See [HTTP server](/docs/http/http-server) for the rest of serving and stopping the server.

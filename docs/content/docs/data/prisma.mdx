@@ -1,0 +1,319 @@
+---
+title: Prisma
+description: Register your generated Prisma 7 client, run it on Bun.sql, and carry interactive transactions through the call.
+---
+
+`bunavel/prisma` registers your generated [Prisma](https://www.prisma.io) 7 client as a provider.
+`PrismaModule.forRoot()` builds the client, connects it at boot and disconnects it on shutdown, and
+a `PrismaTransactionHost` with `@Transactional()` carries an interactive transaction through every
+service a call reaches.
+
+It also ships `PrismaBunSql`, a Prisma driver adapter on `Bun.sql`. With it Prisma runs on Bun's own
+Postgres driver, can share `SqlModule`'s pool, and an outbox message can commit inside a Prisma
+transaction.
+
+## Installation
+
+```sh
+bun add @prisma/client
+bun add -d prisma
+```
+
+Prisma 7's TypeScript query compiler runs on Bun with no Rust engine. Use the `prisma-client`
+generator with `runtime = "bun"`:
+
+```prisma title="prisma/schema.prisma"
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+  runtime  = "bun"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Cat {
+  id      Int    @id @default(autoincrement())
+  name    String
+  age     Int
+  ownerId Int?
+  owner   Owner? @relation(fields: [ownerId], references: [id])
+}
+
+model Owner {
+  id       Int    @id @default(autoincrement())
+  name     String
+  catCount Int    @default(0)
+  cats     Cat[]
+}
+```
+
+Run `bunx prisma generate` to produce the client. Migrations stay with the Prisma CLI; this module
+doesn't run them.
+
+## Registering the client
+
+Pass the generated `PrismaClient` class. With `sql: 'default'` it runs on `PrismaBunSql` over the
+pool of [`SqlModule`](/docs/data/sql):
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { PrismaModule } from 'bunavel/prisma';
+import { SqlModule } from 'bunavel/sql';
+import { PrismaClient } from './generated/prisma/client';
+
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!),
+    PrismaModule.forRoot({ client: PrismaClient, sql: 'default' }),
+  ],
+})
+export class AppModule {}
+```
+
+The module builds the class with one adapter, chosen by which option you give:
+
+```ts title="src/app.module.ts"
+import { PrismaPg } from '@prisma/adapter-pg';
+
+// PrismaBunSql on SqlModule's pool (or `sql: 'name'` for a named connection)
+PrismaModule.forRoot({ client: PrismaClient, sql: 'default' });
+
+// PrismaBunSql with a pool of its own
+PrismaModule.forRoot({ client: PrismaClient, connection: process.env.DATABASE_URL! });
+
+// Any Prisma driver adapter, through the constructor options
+PrismaModule.forRoot({
+  client: PrismaClient,
+  options: { adapter: new PrismaPg(process.env.DATABASE_URL!), log: ['query'] },
+});
+```
+
+`options` holds the class's constructor options (`log`, `omit`, `transactionOptions`...). You can
+also pass a client you built yourself, such as one from `$extends()`; it is used as it is.
+
+## Injecting the client
+
+Put `@InjectPrisma()` on a field; its type annotation is the client's type:
+
+```ts title="src/cats/cats.repository.ts"
+import { InjectPrisma } from 'bunavel/prisma';
+import type { PrismaClient } from '../generated/prisma/client';
+
+export class CatsRepository {
+  @InjectPrisma() private readonly prisma!: PrismaClient;
+
+  findAll() {
+    return this.prisma.cat.findMany({ include: { owner: true } });
+  }
+}
+```
+
+Without the decorator: `private readonly prisma = inject(getPrismaToken<PrismaClient>())`.
+
+## Transactions
+
+Inject the host with `@InjectTransactionHost()` and query through `host.tx`. Inside a transaction
+it is Prisma's transaction client; everywhere else it is the client:
+
+```ts title="src/owners/owners.repository.ts"
+import { InjectTransactionHost, PrismaTransactionHost } from 'bunavel/prisma';
+import type { PrismaClient } from '../generated/prisma/client';
+
+export class OwnersRepository {
+  @InjectTransactionHost() private readonly host!: PrismaTransactionHost<PrismaClient>;
+
+  addCat(ownerId: number) {
+    return this.host.tx.owner.update({
+      where: { id: ownerId },
+      data: { catCount: { increment: 1 } },
+    });
+  }
+}
+```
+
+`@Transactional()` runs a method in `$transaction(async (tx) => ...)`, and every `host.tx` the call
+reaches is that transaction:
+
+```ts title="src/cats/cats.service.ts"
+import { inject } from 'bunavel';
+import { InjectTransactionHost, PrismaTransactionHost, Transactional } from 'bunavel/prisma';
+import type { PrismaClient } from '../generated/prisma/client';
+import { OwnersRepository } from '../owners/owners.repository';
+
+export class CatsService {
+  @InjectTransactionHost() private readonly host!: PrismaTransactionHost<PrismaClient>;
+  private readonly owners = inject(OwnersRepository);
+
+  @Transactional()
+  async adopt(catId: number, ownerId: number) {
+    await this.host.tx.cat.update({ where: { id: catId }, data: { ownerId } });
+    await this.owners.addCat(ownerId); // same transaction
+  } // throws? both updates roll back
+}
+```
+
+`host.withTransaction(fn)` does the same without a decorator. The method must return a promise, and
+its class must be built by the container.
+
+### Propagation and transaction config
+
+A call inside a transaction joins it (`propagation: 'required'`). `'nested'` runs a nested
+`$transaction()`, which Prisma 7 runs in a savepoint that rolls back on its own. `'requiresNew'`
+runs a separate transaction on another connection.
+
+`config` goes to `$transaction(fn, config)` when a transaction starts, and is refused on a call
+that joins or nests:
+
+```ts
+@Transactional({ config: { isolationLevel: 'Serializable', timeout: 15_000 } })
+async transfer() {}
+```
+
+<Callout type="warn">
+  Prisma rolls back an interactive transaction that runs longer than its `timeout`, 5 seconds by
+  default. Raise it in `config`, or for every transaction in the client's `transactionOptions`.
+</Callout>
+
+`host.afterCommit(fn)`, `host.withoutTransaction(fn)`, `host.isTransactionActive()`, cancellation and
+`TransactionFinishedError` behave as on every host; see the [overview](/docs/data/overview).
+`@Transactional('audit')`, or `{ connection: 'audit' }`, picks a named client.
+
+## Outbox writes
+
+On `PrismaBunSql` (`connection` or `sql`), each transaction the host opens is bound to the
+`Bun.sql` transaction under it. So `outbox.add(host.tx, ...)` writes in Prisma's transaction,
+savepoints included:
+
+```ts title="src/cats/cats.service.ts"
+@Transactional()
+async adopt(catId: number, ownerId: number) {
+  await this.host.tx.cat.update({ where: { id: catId }, data: { ownerId } });
+  await this.outbox.add(this.host.tx, {
+    topic: 'cat.adopted',
+    key: String(catId),
+    payload: { catId, ownerId },
+  });
+}
+```
+
+`inbox.processInTransaction(host.tx, ...)` works the same way, and `host.sql` is the `Bun.sql`
+handle for any other `Bun.sql` API. Point Prisma and the outbox at one connection, ideally
+`sql: 'default'` and the outbox's default. See the
+[transactional outbox](/docs/reliability/transactional-outbox).
+
+A transaction Prisma opened itself (`prisma.$transaction()` outside the host) has no such binding,
+and on another adapter `host.sql` throws.
+
+## PrismaBunSql without the module
+
+`PrismaBunSql` is a plain Prisma 7 driver adapter for Postgres, usable anywhere:
+
+```ts
+import { PrismaBunSql } from 'bunavel/prisma';
+
+const prisma = new PrismaClient({ adapter: new PrismaBunSql(process.env.DATABASE_URL!) });
+```
+
+`new PrismaBunSql(urlOrOptionsOrSql, options?)` takes a URL, `Bun.sql` options, or a `Bun.SQL` you
+opened. A client you pass in is left open when Prisma disconnects; one the adapter opened is
+closed.
+
+It reads each column's type from `Bun.sql`'s result metadata and hands Prisma the same values
+`@prisma/adapter-pg` does, for every field type: scalars, `Real`, enums, `Json`, `Bytes`, `Decimal`,
+`BigInt`, and lists. Errors map to Prisma's codes (`P2002` for a unique violation...), with the
+SQLSTATE and message as the error's `Code` and `Message`. Interactive transactions are real
+`sql.begin()` transactions held open until Prisma commits, and nested ones are savepoints.
+Date-time parameters carry an explicit `+00:00`, so a `timestamptz` keeps its instant whatever the
+session's `TimeZone`.
+
+Postgres only: `Bun.sql`'s MySQL and SQLite adapters are refused.
+
+### JSON in raw queries
+
+`Bun.sql` sends a string bound to a `json` or `jsonb` parameter as a JSON string. To store the
+object, `PrismaBunSql` sends a string parameter cast to JSON through `text` instead, so Postgres
+parses it:
+
+```ts
+await prisma.$executeRaw`update cats set meta = ${JSON.stringify(meta)}::jsonb where id = ${id}`;
+```
+
+These casts are recognized, in any case and spacing: `$1::jsonb`, `$1::json`, `$1::jsonb[]`,
+`$1::"jsonb"`, `$1::pg_catalog.jsonb`, `CAST($1 AS jsonb)`, `CAST($1 AS json[])`. String literals,
+`$tag$` bodies, quoted identifiers and comments are left alone.
+
+Not covered, so the text lands as a JSON string: a JSON type Postgres infers from context
+(`jsonb_typeof(${text})`, or a value bound to a JSON column with no cast), and a parameter used
+both with a cast and bare in one query. Cast JSON text explicitly in raw SQL. A number or boolean
+cast to JSON (`${5}::jsonb`) fails with `cannot cast type integer to jsonb`, because `Bun.sql`
+binds it with a concrete type; pass JSON text (`${'5'}::jsonb`).
+
+## Async configuration
+
+```ts title="src/app.module.ts"
+PrismaModule.forRootAsync({
+  imports: [ConfigModule],
+  inject: [DatabaseConfig],
+  useFactory: (config: DatabaseConfig) => ({ client: PrismaClient, connection: config.url }),
+});
+```
+
+It also takes `useClass` or `useExisting`: a `PrismaOptionsFactory` whose
+`createPrismaOptions(name)` receives the client's name. `name` and `sql` go to `forRootAsync()`
+itself, because the shared connection is injected before the factory runs.
+
+## Lifecycle
+
+At boot the client is connected (`$connect()`) and runs `SELECT 1`, so a bad URL fails startup
+naming the client; `verifyConnection: false` skips the query. A class the module built is
+disconnected on shutdown, which closes the pool `PrismaBunSql` opened for `connection`; with `sql`,
+`SqlModule` closes its pool. A client you built is left connected unless `autoDisconnect: true`.
+
+## Health checks
+
+`prismaCheck({ connection? })` in `bunavel/health` runs `SELECT 1` through the client. Prisma can't
+cancel a query, so a ping past its timeout is abandoned and reported down. See
+[health checks](/docs/reliability/health-checks).
+
+## Options
+
+| Option             | Default                          | Description                                                                                |
+| ------------------ | -------------------------------- | ------------------------------------------------------------------------------------------ |
+| `client`           | required                         | Your generated `PrismaClient` class, or a client you built.                                |
+| `name`             | `'default'`                      | Names a second client; inject it with `getPrismaToken(name)` or `@InjectPrisma(name)`.     |
+| `options`          |                                  | Constructor options for a class, including `adapter`.                                      |
+| `connection`       |                                  | A Postgres URL or `Bun.sql` options: `PrismaBunSql` with its own pool. Class only.         |
+| `sql`              |                                  | A `SqlModule` connection for `PrismaBunSql`: `true`, `'default'`, or its name. Class only. |
+| `schema`           | the search path's                | The Postgres schema `PrismaBunSql` reports to Prisma, with `connection` or `sql`.          |
+| `autoDisconnect`   | `true` for a class, else `false` | Disconnect the client on shutdown.                                                         |
+| `verifyConnection` | `true`                           | Run `SELECT 1` at boot.                                                                    |
+
+Unknown keys are refused where `forRoot()` is called. A second client needs a `name`, and two
+registrations with one name fail boot.
+
+`PrismaBunSql` options: `schema` (the schema Prisma's queries name), `closeClient` (default `true`
+for a URL or options, `false` for a `Bun.SQL` you pass), and `closeTimeout` (seconds, default 5).
+
+### Transaction options
+
+| Option        | Default      | Description                                                         |
+| ------------- | ------------ | ------------------------------------------------------------------- |
+| `propagation` | `'required'` | `'required'`, `'nested'` or `'requiresNew'`.                        |
+| `config`      |              | `isolationLevel`, `maxWait`, `timeout`, passed to `$transaction()`. |
+| `cancellable` | `true`       | Roll back when the request was aborted.                             |
+| `connection`  | `'default'`  | `@Transactional()` only: which client.                              |
+
+### Details
+
+- **What `PrismaBunSql` undoes.** `Bun.sql` decodes a few types differently from `pg`: `int4[]` and
+  `real[]` come back as typed arrays over the binary protocol (any query with a parameter) and are
+  turned into plain arrays, and a `real` is reported at its shortest decimal (`0.1`, not
+  `0.10000000149011612`).
+- **`@prisma/adapter-pg` and time zones.** That adapter sends date-times without an offset and
+  reads `timestamptz` in the session's zone labelled as UTC, so outside a UTC session the stored
+  instant is shifted and only Prisma reads it back right. Keep that session in UTC, or use
+  `PrismaBunSql`. For the same reason, moving an existing non-UTC database from
+  `@prisma/adapter-pg` to `PrismaBunSql` shifts the `timestamptz` values adapter-pg wrote.
+- **On Bun**, both `PrismaBunSql` and `@prisma/adapter-pg` (`pg` on Bun's `node:net`) work.

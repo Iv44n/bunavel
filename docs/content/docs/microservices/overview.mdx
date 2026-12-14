@@ -1,0 +1,392 @@
+---
+title: Overview
+description: Serve message and event handlers over TCP, Redis, NATS, RabbitMQ, Kafka, MQTT, gRPC or in-process, and call them with typed clients.
+---
+
+A microservice is an app that takes messages from a transport instead of HTTP requests. You write
+handlers on controllers, as you do for routes, but decorate them with a **pattern** instead of a
+path. A client in another app sends a message with that pattern, and the handler's return value
+comes back as the reply.
+
+`bunavel/microservices` has eight transports:
+
+| Transport              | Runs on                                           | Page                                         |
+| ---------------------- | ------------------------------------------------- | -------------------------------------------- |
+| `Transport.TCP`        | `Bun.listen` / `Bun.connect`                      | [TCP](/docs/microservices/tcp)               |
+| `Transport.REDIS`      | Bun's `RedisClient`                               | [Redis](/docs/microservices/redis)           |
+| `Transport.MQTT`       | bunavel's own MQTT client (or the `mqtt` package) | [MQTT](/docs/microservices/mqtt)             |
+| `Transport.NATS`       | `@nats-io/transport-node`                         | [NATS](/docs/microservices/nats)             |
+| `Transport.RMQ`        | `amqplib` and `amqp-connection-manager`           | [RabbitMQ](/docs/microservices/rabbitmq)     |
+| `Transport.KAFKA`      | `@platformatic/kafka`                             | [Kafka](/docs/microservices/kafka)           |
+| `Transport.GRPC`       | `@grpc/grpc-js` and `@grpc/proto-loader`          | [gRPC](/docs/microservices/grpc)             |
+| `Transport.IN_PROCESS` | bunavel's own bus, no sockets                     | [In-process](/docs/microservices/in-process) |
+
+This page builds a small cats service over TCP. Every transport page reuses it and only changes the
+transport.
+
+## Installation
+
+The microservices package ships with `bunavel`. Import `bunavel/microservices` once, for its side
+effects, before you create a microservice: `Bunavel.createMicroservice()` and
+`app.connectMicroservice()` live on the HTTP app and throw an error naming that import until it is
+loaded. In practice, importing anything from it (`Transport`, the decorators) is enough.
+
+The main entry has TCP and in-process. Every other transport has an entry of its own, which
+registers it when imported:
+
+```ts title="src/main.ts"
+import { Transport } from 'bunavel/microservices';
+import 'bunavel/microservices/kafka'; // once, before the module that creates the microservice or a client
+```
+
+| Entry                         | Registers         | Also exports                                                             |
+| ----------------------------- | ----------------- | ------------------------------------------------------------------------ |
+| `bunavel/microservices/redis` | `Transport.REDIS` | `RedisServerTransport`, `RedisClientTransport`, `RedisStreams*Transport` |
+| `bunavel/microservices/nats`  | `Transport.NATS`  | `NatsServerTransport`, `NatsClientTransport`                             |
+| `bunavel/microservices/rmq`   | `Transport.RMQ`   | `RmqServerTransport`, `RmqClientTransport`                               |
+| `bunavel/microservices/kafka` | `Transport.KAFKA` | `KafkaServerTransport`, `KafkaClientTransport`                           |
+| `bunavel/microservices/mqtt`  | `Transport.MQTT`  | `MqttServerTransport`, `MqttClientTransport`                             |
+| `bunavel/microservices/grpc`  | `Transport.GRPC`  | `GrpcServerTransport`, `GrpcClientTransport`, `ClientGrpc`               |
+| `bunavel/microservices/all`   | all of the above  | all of the above                                                         |
+
+`@bunavel/microservices/<name>` works the same. A transport used without its entry fails when the
+microservice or client is created, with an error naming the import to add. Everything else stays in
+the main entry: `Transport`, the decorators (`@GrpcMethod` too), the transport contexts, the record
+builders, `KafkaRetriableException`, `ClientsModule` and every options type. See
+[Details](#details) for why the entries are split.
+
+## Message handlers
+
+A handler is a controller method decorated with `@MessagePattern()` (request and reply) or
+`@EventPattern()` (fire and forget):
+
+```ts title="src/cats/cats.controller.ts"
+import { z } from 'zod';
+import { Controller } from 'bunavel';
+import { EventPattern, MessagePattern, RpcContext, TcpContext } from 'bunavel/microservices';
+
+const CreateCat = z.object({ name: z.string(), age: z.number().int() });
+type Cat = z.infer<typeof CreateCat> & { id: number };
+
+@Controller()
+export class CatsController {
+  private readonly cats: Cat[] = [];
+
+  @MessagePattern({ cmd: 'cats.count' })
+  count() {
+    return this.cats.length;
+  }
+
+  @MessagePattern('cats.create', { schema: CreateCat })
+  create(data: z.infer<typeof CreateCat>) {
+    const cat = { id: this.cats.length + 1, ...data };
+    this.cats.push(cat);
+    return cat;
+  }
+
+  @MessagePattern({ cmd: 'sum' })
+  sum(data: number[], ctx: TcpContext, rpc: RpcContext) {
+    console.log(ctx.remoteAddress, rpc.pattern);
+    return data.reduce((a, b) => a + b, 0);
+  }
+
+  @EventPattern('cat.adopted')
+  async onAdopted(cat: Cat) {
+    console.log('adopted', cat.name);
+  }
+}
+```
+
+```ts title="src/cats/cats.module.ts"
+import { Module } from 'bunavel';
+import { CatsController } from './cats.controller';
+
+@Module({ controllers: [CatsController] })
+export class CatsModule {}
+```
+
+A handler returns a value, a Promise, or an async iterable to stream several replies (see
+[Streaming](/docs/microservices/streaming)). The decorators go on controller methods or on methods
+of singleton providers.
+
+### Patterns
+
+A pattern is a string, a number or an object. An object pattern matches by its keys sorted, so
+`{ role, cmd }` and `{ cmd, role }` are the same pattern. The route string built from it is the same
+one other implementations build, so patterns match across the wire. Pass an array to listen to
+several patterns with one handler.
+
+There are limits on object patterns: past 5 levels of nesting, 20 keys in one object, 100 keys in
+all, 256-character keys or 4096-character values, that part of the route becomes a marker such as
+`[TOO_MANY_KEYS]`, which no handler matches. A handler decorated with such a pattern throws.
+
+`patternToRoute(pattern)` returns the route string of a pattern.
+
+### Handler arguments
+
+A handler gets three arguments: `(data, transportContext, rpcContext)`.
+
+- `data` is the payload (parsed by the `schema`, when the handler declares one).
+- The transport context is the transport's own: `TcpContext` (`getSocketRef()`, `getPattern()`,
+  `remoteAddress`), `RedisContext`, `NatsContext`, `RmqContext`, `KafkaContext`, `MqttContext`,
+  `GrpcContext` or `InProcessContext`. Each transport page lists what it has.
+- `RpcContext` is what guards, interceptors and filters see: `data`, `pattern`, `kind`
+  (`'message'` or `'event'`), `id`, `user`, `state`, `header(name)`, `signal` and `route.metadata`.
+
+### Events
+
+`@EventPattern()` handlers return nothing to the sender. Several handlers may share an event
+pattern, and every one of them runs. A failing event handler is logged. An event with no
+`@EventPattern` handler runs the pattern's `@MessagePattern` handler instead. Two message handlers
+for one pattern fail at startup.
+
+### Options
+
+`@MessagePattern(pattern, options)` and `@EventPattern(pattern, options)` take:
+
+| Option      | Description                                                                                                                  |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `schema`    | A Standard Schema (zod, valibot...) that validates and parses the payload. See [Validation](/docs/microservices/validation). |
+| `transport` | Register the handler only on servers of this transport, such as `Transport.IN_PROCESS`. Default: every server.               |
+| `extras`    | Options of the handler for its transport. The MQTT transport reads `{ qos }`.                                                |
+
+## A standalone microservice
+
+`Bunavel.createMicroservice()` builds an app without HTTP that serves the handlers over one
+transport:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { Transport } from 'bunavel/microservices';
+import { CatsModule } from './cats/cats.module';
+
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.TCP,
+  options: { host: '0.0.0.0', port: 3001 },
+});
+app.enableShutdownHooks();
+await app.listen();
+```
+
+`listen()` initializes the app (`onModuleInit`, `onApplicationBootstrap`), then starts receiving
+messages. `createMicroservice()` is also exported as a function. The app has `get()`, `init()`,
+`close()` and `enableShutdownHooks()` like the HTTP app, plus:
+
+- `useGlobalGuards()`, `useGlobalInterceptors()`, `useGlobalFilters()` (chainable),
+- `registerPreRequestHook()` (see [Pre-request hooks](/docs/microservices/pre-request-hooks)),
+- `port`, the TCP or gRPC port bound (useful with `port: 0`),
+- `transport`, the server transport, and `logger`,
+- `onUnhandledError`, called with `(error, ctx)` for errors that are not `RpcException`s (logged by
+  default; you can replace it).
+
+## A hybrid app
+
+To serve HTTP and messages from one app, connect microservices to the HTTP app. `listen()` doesn't
+start them; `startAllMicroservices()` does:
+
+```ts title="src/main.ts"
+const app = await Bunavel.create(CatsModule);
+app.connectMicroservice({
+  transport: Transport.TCP,
+  options: { port: 3001 },
+  inheritAppConfig: true,
+});
+await app.startAllMicroservices();
+await app.listen({ port: 3000 });
+```
+
+You can connect several. `connectMicroservice()` returns the microservice, which has
+`useGlobal*()` and `registerPreRequestHook()` of its own. The HTTP app's global guards,
+interceptors and filters apply to its microservices only with `inheritAppConfig: true`; they then
+receive an `RpcContext`.
+
+## Clients
+
+`ClientsModule.register()` provides a client per name. Inject it with `injectClient(name)`:
+
+```ts title="src/adoption/adoption.module.ts"
+import { Module } from 'bunavel';
+import { ClientsModule, Transport } from 'bunavel/microservices';
+import { AdoptionService } from './adoption.service';
+
+@Module({
+  imports: [
+    ClientsModule.register([
+      { name: 'CATS', transport: Transport.TCP, options: { host: 'localhost', port: 3001 } },
+    ]),
+  ],
+  providers: [AdoptionService],
+})
+export class AdoptionModule {}
+```
+
+```ts title="src/adoption/adoption.service.ts"
+import { Injectable } from 'bunavel';
+import { injectClient } from 'bunavel/microservices';
+
+type Cat = { id: number; name: string; age: number };
+
+@Injectable()
+export class AdoptionService {
+  private readonly cats = injectClient('CATS');
+
+  async adopt(name: string) {
+    const cat = await this.cats.send<Cat>('cats.create', { name, age: 1 }, { timeout: 2000 });
+    await this.cats.emit('cat.adopted', cat);
+    const total = await this.cats.send<number>({ cmd: 'cats.count' }, null);
+    return { cat, total };
+  }
+}
+```
+
+`injectClient(name)` works in field initializers and constructors, like `inject()`.
+`inject(ClientsModule.token('CATS'))` (or `clientToken(name)`) does the same. A client connects on
+first use; call `connect()` at boot to fail fast. `ClientsModule` closes its clients on shutdown.
+
+### send() and emit()
+
+`send(pattern, data, options?)` returns a `ReplyStream`, which is both a PromiseLike and an
+AsyncIterable:
+
+- Awaiting it resolves to the reply (the last value, for a streamed reply).
+- Iterating it yields every value of a streamed reply. See [Streaming](/docs/microservices/streaming).
+- It's cold: nothing is sent until you await or iterate it. It's sent once, so it can be awaited
+  again but not also iterated.
+
+A request rejects with:
+
+- `RpcException`, when the service replied with an error. `getError()` is what it sent.
+- `RpcTimeoutError`, when no reply arrived within `timeout` (client default 30 s, overridden per
+  call; `0` or `Infinity` means none). For a streamed reply it counts again after each value.
+- `RpcConnectionError`, when the client could not reach the service or lost the connection.
+- The signal's reason, when the `signal` you passed aborts.
+
+`emit(pattern, data, options?)` sends an event and resolves once the transport has it on its way
+(written to the socket, or acknowledged by the broker where the transport says so).
+
+`send()` options:
+
+| Option    | Description                                                                                                                |
+| --------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `timeout` | ms before the request rejects with `RpcTimeoutError`. Overrides the client's `timeout`.                                    |
+| `signal`  | An `AbortSignal` that abandons the request.                                                                                |
+| `credit`  | For an iterated streamed reply: items that may wait unread before the server holds back (1024; `0` doesn't pace).          |
+| `headers` | Text headers for the server, read with `ctx.header(name)`. See [Pre-request hooks](/docs/microservices/pre-request-hooks). |
+
+`emit()` takes `headers` too.
+
+### registerAsync() and createClient()
+
+`ClientsModule.registerAsync()` builds each client's options from a factory. The second argument of
+both `register()` and `registerAsync()` takes `{ isGlobal: true }` to make the clients injectable
+everywhere:
+
+```ts title="src/adoption/adoption.module.ts"
+ClientsModule.registerAsync(
+  [
+    {
+      name: 'CATS',
+      imports: [SettingsModule],
+      inject: [SETTINGS],
+      useFactory: (settings: { catsHost: string }) => ({
+        transport: Transport.TCP,
+        options: { host: settings.catsHost, port: 3001 },
+      }),
+    },
+  ],
+  { isGlobal: true },
+);
+```
+
+A name may be a string or an `InjectionToken`. Registering a name twice throws.
+
+`createClient(options)` makes a client outside dependency injection. Close it yourself:
+
+```ts title="scripts/count.ts"
+import { Transport, createClient } from 'bunavel/microservices';
+
+const client = createClient({ transport: Transport.TCP, options: { port: 3001 } });
+await client.connect();
+console.log(await client.send<number>({ cmd: 'cats.count' }, null));
+await client.close();
+```
+
+`client.connected` says whether the client has a connection now.
+
+## Errors
+
+A handler replies with an error by throwing:
+
+- `throw new RpcException({ code: 42 })` replies that object.
+- `throw new RpcException('nope')` replies `{ status: 'error', message: 'nope' }`.
+- An `HttpException` (thrown by a service shared with HTTP routes) replies its body with
+  `status: 'error'` and its `statusCode`: `{ status: 'error', statusCode: 404, message }`.
+- Anything else replies `{ status: 'error', message: 'Internal server error' }` and goes to
+  `app.onUnhandledError`.
+
+See [Exception filters](/docs/microservices/exception-filters) to change replies.
+
+## Wire format
+
+Every transport but gRPC and in-process takes `wire` and `codec` beside `transport`, on servers and
+clients. By default servers and clients speak bunavel's own wire format, encoded as JSON. The native
+wire marks what it sends, so a peer on another wire or codec is told apart instead of misread.
+`codec` swaps JSON for an encoding of your own. See [Wire format](/docs/microservices/wire-format).
+
+With `wire: 'nest'` a server or client speaks the format of `@nestjs/microservices` instead, so
+services built with it and bunavel services call each other. See
+[NestJS interop](/docs/microservices/nest-interop).
+
+## Shutdown
+
+`app.close()` (and SIGTERM with `enableShutdownHooks()`) stops accepting connections, replies
+"The remote service is shutting down" to new requests on open ones, and waits up to `drainTimeout`
+(10 s) for handlers in flight to reply before closing connections. Events that arrive while it
+drains are still handled. It drains in `beforeApplicationShutdown`, before providers'
+`onApplicationShutdown`, so handlers can still use them. Every transport drains this way; the
+transport pages describe the details.
+
+## Health checks and the outbox
+
+`microserviceCheck({ client: 'CATS' })` (or `{ transport, options }`) from `bunavel/health` checks
+that a service accepts a connection. See [Health checks](/docs/reliability/health-checks).
+
+`microservicePublisher({ client, mode?: 'emit' | 'send', pattern?, data? })` from `bunavel/outbox`
+publishes outbox messages through a client. See
+[Transactional outbox](/docs/reliability/transactional-outbox).
+
+## Details
+
+### Server options
+
+Every server takes these options beside `transport` and `options`:
+
+| Option                | Default      | Description                                                                                                                                                                                  |
+| --------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `drainTimeout`        | 10 000       | ms `close()` waits for handlers in flight and their replies. As a positive number it also caps how long a handler an abort left running keeps its scope and in-flight slot (otherwise 30 s). |
+| `streamCreditTimeout` | 300 000      | ms a paced streamed reply waits for its client to read on before it is stopped with an error.                                                                                                |
+| `inheritAppConfig`    | `false`      | Hybrid apps only: run the HTTP app's global guards, interceptors and filters on message handlers.                                                                                            |
+| `cancelOnDisconnect`  | `false`      | The default for `@CancelOnDisconnect()` on this server's handlers. See [Interceptors](/docs/microservices/interceptors).                                                                     |
+| `preRequestHooks`     | none         | Hooks run before guards. See [Pre-request hooks](/docs/microservices/pre-request-hooks).                                                                                                     |
+| `wire`, `codec`       | native, JSON | See [Wire format](/docs/microservices/wire-format).                                                                                                                                          |
+
+Clients take `timeout` (30 000 ms; `0` or `Infinity`: none) beside `transport`, `options`, `wire`
+and `codec`.
+
+### Request-scoped providers
+
+Request-scoped controllers and providers get one instance per message.
+
+### Why each transport has its own entry
+
+Each optional peer used to be reachable from the main entry, so `bun build --compile` bundled all of
+them: the TCP microservice of the AOT probe built to 135.8 MB with `--compile` (1008 modules) and
+81.4 MB with `--aot`, with 11 build warnings from peers it never used. With separate entries it
+builds to 132.2 MB and 63.1 MB (241 modules), with no warnings (Bun 1.4.6-canary.1, Apple M2 Max).
+`test/microservices-entries.test.ts` checks what each entry bundles.
+
+When upgrading from a version without the entries, an app on Redis, NATS, RabbitMQ, Kafka, MQTT or
+gRPC adds the import of its transport's entry, or `import 'bunavel/microservices/all'` to keep
+everything as before. Code that imported a transport class (`KafkaServerTransport`, `ClientGrpc` as
+a value...) from `bunavel/microservices` imports it from that entry. `ClientGrpc` is still exported
+as a type from the main entry.

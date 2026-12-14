@@ -1,0 +1,188 @@
+---
+title: Durable workflows
+description: Run long, multi-step processes that survive restarts, with their state in your own database and no workflow server.
+---
+
+Some work takes longer than a request: charge a card, wait two days for a manual review, ship, send an invoice an hour later. If the process restarts halfway through, you need to pick up where you left off, without charging twice.
+
+`bunavel/workflows` runs durable workflows inside your app. Their state lives in the app's own database (Postgres, MySQL or SQLite through `Bun.sql`), so there is no separate workflow server to run.
+
+## How it works
+
+A workflow is a class with a `run(ctx, input)` method. Each unit of work inside it is a **step**: `ctx.step(name, fn)`. A step runs once, and its result is written to a **journal** in the database.
+
+`run()` is **replayed from the top** every time the instance resumes: after a restart, after a sleep, after a signal arrives. On replay, a step that already finished doesn't run again: its result comes straight from the journal. So `run()` reads like ordinary sequential code, and the journal makes it durable.
+
+Sleeps, signal waits and child workflows **suspend** the instance in the database. A suspended instance takes no memory and survives restarts; a worker picks it up again when it is due.
+
+## Your first workflow
+
+Decorate a class with `@Workflow(name)` and implement `WorkflowRunner<Input, Output>`. The class is an ordinary provider, so it can `inject()` services.
+
+```ts title="src/orders/fulfil-order.workflow.ts"
+import { inject } from 'bunavel';
+import { Workflow, type WorkflowContext, type WorkflowRunner } from 'bunavel/workflows';
+import { Payments } from '../payments/payments.service';
+import { Stock } from '../stock/stock.service';
+import type { Order, Receipt } from './orders.types';
+
+@Workflow('order.fulfil')
+export class FulfilOrder implements WorkflowRunner<Order, Receipt> {
+  private readonly payments = inject(Payments);
+  private readonly stock = inject(Stock);
+
+  async run(ctx: WorkflowContext, order: Order): Promise<Receipt> {
+    const hold = await ctx.step('reserve-stock', () => this.stock.reserve(order));
+    const charge = await ctx.step('charge', ({ idempotencyKey, signal }) =>
+      this.payments.charge(order, { idempotencyKey, signal }),
+    );
+    const label = await ctx.step('label', () => this.stock.label(hold));
+
+    return { label, chargeId: charge.id };
+  }
+}
+```
+
+Register `WorkflowsModule` and list the workflow class in a module's `providers`:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { SqlModule } from 'bunavel/sql';
+import { WorkflowsModule } from 'bunavel/workflows';
+
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!),
+    WorkflowsModule.forRoot({
+      store: {}, // SqlModule's connection
+      worker: { concurrency: 20 },
+    }),
+  ],
+  providers: [Payments, Stock, FulfilOrder],
+})
+export class AppModule {}
+```
+
+`WorkflowsModule` is global: `@Workflow` classes in any module's providers are found at boot, and `inject(WorkflowClient)` works anywhere. `store: {}` uses SqlModule's connection; `{ connection: 'name' }` picks a named one and `{ sql }` takes a client. The tables are created at boot outside production (see [Storage](/docs/reliability/workflow-operations#storage)).
+
+## Starting an instance
+
+Inject `WorkflowClient` and call `start()`:
+
+```ts title="src/orders/orders.service.ts"
+import { inject } from 'bunavel';
+import { WorkflowClient } from 'bunavel/workflows';
+import { FulfilOrder } from './fulfil-order.workflow';
+
+export class OrdersService {
+  private readonly workflows = inject(WorkflowClient);
+
+  async place(order: Order) {
+    const handle = await this.workflows.start(FulfilOrder, order, { id: `order-${order.id}` });
+
+    return handle.id;
+  }
+}
+```
+
+`start()` resolves `{ id, created, result() }`. Input and output are typed from the class. The `id` defaults to a UUIDv7; giving your own makes starting idempotent: the same id with the same input returns the existing instance (`created: false`), and the same id with a different input throws `WorkflowIdConflictError`.
+
+`handle.result()` waits for the output. The worker in this process (or any other process with a worker) runs the instance in the background. [Workflow operations](/docs/reliability/workflow-operations) covers the rest of the client, including starting inside your own database transaction.
+
+## Steps
+
+`ctx.step(name, fn, options?)` runs `fn` **at least once** and journals its result. The result goes through JSON both live and on replay, so return plain data: a `Date` comes back as a string, a class instance as a plain object.
+
+The step function receives a step context:
+
+| Field            | What it is                                                                                                                                                                                |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `idempotencyKey` | `<instance id>:<step name>`, the same on every attempt and every replay. Pass it to the system the step calls (an `Idempotency-Key` header).                                              |
+| `signal`         | Aborts on the step's `timeout`, a lapsed `heartbeatTimeout`, a cancel, a lost lease or shutdown. It is also the step's call signal: `callSignal()` in services the step calls returns it. |
+| `attempt`        | 1 on the first attempt.                                                                                                                                                                   |
+| `progress`       | The last `heartbeat()` value from an earlier attempt, if any.                                                                                                                             |
+| `heartbeat(p)`   | Checkpoints JSON progress and resets `heartbeatTimeout`.                                                                                                                                  |
+
+"At least once" means a crash after `fn` finished but before its result was journaled runs it again. The `idempotencyKey` is how you make that harmless: a payment provider that dedups by key charges once, however many times the step runs.
+
+### Retries and timeouts
+
+A step that throws is retried. By default it gets 3 attempts, with a delay starting at 1 s and doubling up to 5 minutes, with equal jitter (half fixed, half random). Set retries per step, per workflow (`@Workflow({ retry })`) or for the module (`forRoot({ retry })`):
+
+```ts title="src/orders/fulfil-order.workflow.ts"
+const charge = await ctx.step(
+  'charge',
+  ({ idempotencyKey, signal }) => this.payments.charge(order, { idempotencyKey, signal }),
+  {
+    retry: { attempts: 5, backoff: { delay: '2s', factor: 2, maxDelay: '1m' } },
+    timeout: '30s', // per attempt
+  },
+);
+```
+
+`retry` also takes a number of attempts, or `false` for a single attempt. A retry's backoff is written to the journal and the instance suspends until it ends, so a backoff survives a restart.
+
+To give up at once, throw `NonRetryableStepError`, or return `false` from `retryIf(error, attempt)`:
+
+```ts title="src/payments/payments.service.ts"
+import { NonRetryableStepError } from 'bunavel/workflows';
+
+if (order.amount <= 0) throw new NonRetryableStepError('nothing to charge');
+```
+
+A step past its `timeout` fails the attempt with `StepTimeoutError`; one that goes `heartbeatTimeout` without a `heartbeat()` fails it with `StepHeartbeatTimeoutError`. Both abort the step's `signal`.
+
+### Long steps and heartbeats
+
+For a long step, call `heartbeat(progress)` as you go. A retry receives the last value as `progress`, so it can resume rather than start over:
+
+```ts title="src/imports/import-rows.workflow.ts"
+const imported = await ctx.step<number>(
+  'import',
+  async ({ progress, heartbeat, signal }) => {
+    let done = (progress as number | undefined) ?? 0;
+
+    while (done < input.total) {
+      signal.throwIfAborted();
+      done += await this.importer.batch(done, 100);
+      await heartbeat(done);
+    }
+
+    return done;
+  },
+  { heartbeatTimeout: '1m' },
+);
+```
+
+### When a step gives up
+
+A step that runs out of attempts rejects in `run()` with `StepFailedError`; its `cause` is the last error. You may catch it and carry on. Uncaught, the instance fails, and the [compensations](/docs/reliability/workflow-compensation) of completed steps run.
+
+```ts
+try {
+  await ctx.step('notify', () => this.notifier.send(order));
+} catch (error) {
+  if (!(error instanceof StepFailedError)) throw error;
+  // notifications are best effort
+}
+```
+
+## Rules for `run()`
+
+Because `run()` replays, it must make the same calls in the same way each time. In short:
+
+- Keep I/O (databases, HTTP, the clock, randomness) inside steps.
+- Give steps, waits and children unique names.
+- Keep no per-run state on `this`: the class is a singleton shared by every instance.
+- Never call `ctx` from inside a step function; that throws `WorkflowDefinitionError`.
+
+[Compensation and determinism](/docs/reliability/workflow-compensation#determinism) explains these rules and how to change a workflow safely.
+
+## Next steps
+
+<Cards>
+  <Card title="Waits, signals and children" href="/docs/reliability/workflow-waits" />
+  <Card title="Compensation and determinism" href="/docs/reliability/workflow-compensation" />
+  <Card title="Schedules" href="/docs/reliability/workflow-schedules" />
+  <Card title="Operations" href="/docs/reliability/workflow-operations" />
+</Cards>

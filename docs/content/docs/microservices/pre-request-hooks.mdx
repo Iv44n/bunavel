@@ -1,0 +1,147 @@
+---
+title: Pre-request hooks
+description: Run code before guards on every message and event a microservice handles, to set call-wide context, measure, or answer early.
+---
+
+A pre-request hook runs before guards on every message and event a server handles, on every transport.
+Use it to set context for the whole call (a tenant id from a header, in an `AsyncLocalStorage`), to
+measure, or to answer early.
+
+HTTP routes have [middleware](/docs/overview/middleware) for this, which also runs before guards.
+WebSocket upgrades run no middleware: use [guards](/docs/websockets/guards) on the gateway, and
+[interceptors](/docs/websockets/interceptors) (with `inheritAppConfig` for global ones) on its
+messages.
+
+## A first hook
+
+A hook is a function `(ctx, next)`. Call `next()` to run the rest of the pipeline:
+
+```ts title="src/main.ts"
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { Bunavel } from 'bunavel';
+import { Transport } from 'bunavel/microservices';
+import { CatsModule } from './cats/cats.module';
+
+export const tenant = new AsyncLocalStorage<string>();
+
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.TCP,
+  options: { port: 3001 },
+});
+app.registerPreRequestHook(
+  // the handler and the services it calls see the tenant
+  (ctx, next) => tenant.run(ctx.header('x-tenant') ?? 'public', next),
+  async (ctx, next) => {
+    const started = performance.now();
+    try {
+      return await next();
+    } finally {
+      console.log(ctx.pattern, performance.now() - started);
+    }
+  },
+);
+await app.listen();
+```
+
+A client sends headers with a request or an event:
+
+```ts title="src/adoption/adoption.service.ts"
+await this.cats.send('cats.find', { id }, { headers: { 'x-tenant': 'acme' } });
+await this.cats.emit('cat.adopted', cat, { headers: { 'x-tenant': 'acme' } });
+```
+
+## Hooks as providers
+
+A hook can be a class with a `handle(ctx, next)` method, so it can inject services. List it in the
+`preRequestHooks` option; it must be a provider of some module of the app (not only the root):
+
+```ts title="src/tenancy/tenant.hook.ts"
+import { Injectable } from 'bunavel';
+import type { PreRequestHookHandler, PreRequestNext, RpcContext } from 'bunavel/microservices';
+import { tenant } from './tenant.store';
+
+@Injectable()
+export class TenantHook implements PreRequestHookHandler {
+  handle(ctx: RpcContext, next: PreRequestNext) {
+    return tenant.run(ctx.header('x-tenant') ?? 'public', next);
+  }
+}
+```
+
+```ts title="src/main.ts"
+const app = await Bunavel.createMicroservice(AppModule, {
+  transport: Transport.NATS,
+  preRequestHooks: [TenantHook], // a provider of TenancyModule
+});
+```
+
+A class no module provides, or a request-scoped one, fails at start. `handle` may be a method or an
+arrow property. You can also pass an object with `handle()`.
+
+## Order
+
+Hooks run in the order given: the `preRequestHooks` option first, then each `registerPreRequestHook()`
+call in turn. Then come guards, interceptors, validation and the handler.
+
+Hooks are registered before the server starts; later calls throw. A server without hooks has no extra
+stage.
+
+On a hybrid app, `app.connectMicroservice(...)` returns the microservice to register hooks on:
+
+```ts title="src/main.ts"
+const app = await Bunavel.create(AppModule);
+const microservice = app.connectMicroservice({ transport: Transport.TCP, options: { port: 3001 } });
+microservice.registerPreRequestHook((ctx, next) =>
+  tenant.run(ctx.header('x-tenant') ?? 'public', next),
+);
+await app.startAllMicroservices();
+```
+
+## next()
+
+`next()` runs the rest of the pipeline once and resolves to the handler's result.
+
+- A hook that calls it replies with that result, whatever it returns itself (`await next()` without
+  `return` is fine).
+- A hook that catches the error `next()` rejects with replies with what it returns instead.
+- A second call rejects.
+
+## Answering early and refusing
+
+A hook that returns without calling `next()` replies with its return value, and guards and the handler
+never run:
+
+```ts title="src/main.ts"
+app.registerPreRequestHook((ctx, next) =>
+  ctx.header('x-maintenance') ? { status: 'maintenance' } : next(),
+);
+```
+
+A hook that throws refuses the message: the handler's filters get the error, as they would a guard's,
+and it counts as a rejection (RabbitMQ nacks such a message, for one).
+
+## The context
+
+A hook gets the message's `RpcContext`: `pattern`, `data`, `kind`, `id`, `transport` (the transport's
+own context), `state`, and `header(name)`.
+
+`header()` ignores the name's case. It reads the transport's own headers first (Kafka, NATS, AMQP and
+MQTT 5 headers, gRPC metadata), so a sender can't mask one a broker or proxy set, then the headers a
+bunavel client sent. `send()` and `emit()` take `headers` as text values only (anything else is a
+`TypeError`), and trace context the app adds wins over a header of the same name. Numbers and bytes a
+transport carries come back as text.
+
+## Cancellation and tracing
+
+Hooks run inside the message's call. `ctx.signal` and `callSignal()` work in them, and a checkpoint
+before each hook stops an aborted call there. A message's span and log context cover its hooks too.
+
+A streamed reply (an `async *` handler, an Observable) runs after `next()` resolved. Each step of it
+runs in the context the hook called `next()` in, so an `AsyncLocalStorage` set around `next()` reaches
+its body. For that, a hook's `await next()` gets a wrapper around the stream, not the object the
+handler returned (`instanceof` checks on it fail).
+
+## Scope
+
+Hooks run once per handler: an event two handlers listen to runs them twice, each time with that
+handler's context. A message no handler takes runs none.

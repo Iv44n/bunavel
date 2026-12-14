@@ -1,0 +1,175 @@
+---
+title: Other features
+description: The HTTP transport, GraphiQL, the schema host, schema options, async configuration, cancellation, and every module option.
+---
+
+## The HTTP endpoint
+
+The endpoint follows [GraphQL over HTTP](https://graphql.github.io/graphql-over-http/). It is served at
+exactly `path` (default `/graphql`, and `/graphql/`) on the app's route table:
+
+- **POST** with a JSON body `{ query, variables?, operationName? }` and `Content-Type: application/json`
+  (any other content type gets a 415). Queries, mutations and, with `Accept: text/event-stream`,
+  subscriptions.
+- **GET** with `query`, `variables` and `operationName` in the query string, for queries only. A mutation
+  over GET gets a 405 with `Allow: POST`.
+- **OPTIONS** answers 204 with `Allow: GET, POST`; other methods get a 405.
+
+Responses are `application/graphql-response+json` when the client accepts it, with 4xx statuses for
+request errors; otherwise `application/json` with 200 once the request is well formed. See
+[Error handling](/docs/graphql/error-handling#request-errors).
+
+`app.use()` and module middleware run on HTTP requests to the endpoint, and their `Context` reaches resolvers
+as `context.http`; guards, interceptors and filters run per resolver instead (see
+[Guards and interceptors](/docs/graphql/guards-and-interceptors)). WebSocket upgrades skip middleware, as
+on gateways.
+
+`app.handle('/graphql', init)` runs operations in process, without a port: the way to test resolvers.
+
+Batched requests (an array body) aren't supported.
+
+## GraphiQL
+
+A browser GET of the endpoint without a `query` parameter serves GraphiQL 6, with a graphql-ws client for
+subscriptions.
+
+<Callout type="warn">
+  GraphiQL is on only when `NODE_ENV` isn't `production`, because the page loads its scripts from
+  esm.sh. The versions are pinned, but the modules esm.sh serves aren't integrity-checked.
+</Callout>
+
+The page has a strict Content-Security-Policy: its own inline scripts are allowed by hash, other scripts only
+from esm.sh, and `frame-ancestors 'none'`. Set `graphiql: true` (or `{ title: 'Cats API' }`) to serve it in
+production too, or `false` to turn it off everywhere.
+
+## The schema host
+
+`GraphQLSchemaHost` gives the built schema, once the app has initialized:
+
+```ts title="scripts/print-schema.ts"
+import { Bunavel } from 'bunavel';
+import { GraphQLSchemaHost } from 'bunavel/graphql';
+import { AppModule } from '../src/app.module';
+
+const app = await Bunavel.create(AppModule);
+
+await app.init();
+console.log(app.get(GraphQLSchemaHost).printSchema());
+await app.close();
+```
+
+`schema` is the graphql-js `GraphQLSchema`, for running operations with graphql-js directly in a test, and
+`printSchema()` returns it as SDL. Inject it anywhere with `inject(GraphQLSchemaHost)`. Reading it before
+`app.init()`, `listen()` or `handle()` throws: the schema is built in `onApplicationBootstrap`, after
+`app.useGlobalGuards()` and the rest of the setup.
+
+## Schema options
+
+| Option            | Description                                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `autoSchemaFile`  | Write the generated SDL to this file at boot (`true`: `schema.gql`), only when it changed. Code first only.                                |
+| `sortSchema`      | Sort types and fields alphabetically.                                                                                                      |
+| `orphanedTypes`   | Object types to include although no resolver reaches them. Types that implement an interface in the schema are added without being listed. |
+| `transformSchema` | `(schema) => schema`: replace the built schema before it is served, to add directives or wrap fields.                                      |
+
+`transformSchema` runs after `sortSchema`, and the result is validated: an invalid schema fails boot.
+
+## Async configuration
+
+`GraphQLModule.forRootAsync()` takes options from other providers:
+
+```ts title="src/app.module.ts"
+import { GraphQLModule } from 'bunavel/graphql';
+
+GraphQLModule.forRootAsync({
+  imports: [ConfigModule],
+  inject: [AppConfig],
+  useFactory: (config: AppConfig) => ({
+    graphiql: config.isDev,
+    maxComplexity: config.graphqlMaxComplexity,
+  }),
+});
+```
+
+The factory may be async. The options are also available as the `GRAPHQL_OPTIONS` token.
+
+## Cancellation
+
+Every resolver call has a signal. `ctx.signal` on the `GqlExecutionContext` (and `callSignal()` from a
+service it calls) aborts when:
+
+- the client goes away (over WebSocket, when the connection closes);
+- an interceptor's `next({ signal })` signal aborts;
+- a [resilience](/docs/reliability/resilience) `@Timeout` on the resolver gives up.
+
+```ts title="src/cats/cats.resolver.ts"
+import { UseInterceptors, type Interceptor } from 'bunavel';
+import type { GqlExecutionContext } from 'bunavel/graphql';
+
+const deadline: Interceptor<GqlExecutionContext> = {
+  intercept: (_ctx, next) => next({ signal: AbortSignal.timeout(2_000) }),
+};
+
+@Resolver(() => Cat)
+export class CatsResolver {
+  @Query(() => [Cat])
+  @UseInterceptors(deadline)
+  cats(ctx: GqlExecutionContext): Promise<Cat[]> {
+    return this.catsService.search(ctx.signal);
+  }
+}
+```
+
+A field aborted by an interceptor's signal fails at once with a `SERVICE_UNAVAILABLE` error, without a log
+line; work it left running finishes in the background.
+
+bunavel checks before each resolver method runs, and before its guards and interceptors, so after a
+disconnect no later resolver method starts, including a mutation's later fields. `@CancelOnDisconnect()`
+(or `app.cancelOnDisconnect()`) makes the outermost interceptor's `next()` reject as soon as the client
+leaves. Execution aborted by a disconnect logs nothing.
+
+How far the abort reaches depends on the graphql-js version: on 17 execution stops at once and resolvers can
+read `info.getAbortSignal()`; on 16 the operation waits for resolvers already running, then drops the result.
+Plain functions in the `resolvers` option and default field resolvers aren't checked. See
+[Choosing graphql-js 16 or 17](/docs/graphql/quick-start#choosing-graphql-js-16-or-17) and
+[Cancellation](/docs/fundamentals/cancellation).
+
+## Not supported
+
+These aren't available (yet):
+
+- federation;
+- schema directives in code first (`@Directive`) and `@Extensions`;
+- `@Scalar()` provider classes (pass a `GraphQLScalarType`);
+- incremental delivery (`@defer` and `@stream`);
+- batched HTTP requests (an array body);
+- the legacy `subscriptions-transport-ws` protocol;
+- TypeScript type generation from SDL.
+
+## All options
+
+`GraphQLModule.forRoot(options)`:
+
+| Option                   | Default                         | See                                                                               |
+| ------------------------ | ------------------------------- | --------------------------------------------------------------------------------- |
+| `path`                   | `'/graphql'`                    | [The HTTP endpoint](#the-http-endpoint)                                           |
+| `autoSchemaFile`         | off                             | [Schema options](#schema-options)                                                 |
+| `sortSchema`             | `false`                         | [Schema options](#schema-options)                                                 |
+| `orphanedTypes`          | `[]`                            | [Schema options](#schema-options)                                                 |
+| `transformSchema`        |                                 | [Schema options](#schema-options)                                                 |
+| `typeDefs`, `typePaths`  |                                 | [Schema first](/docs/graphql/schema-first)                                        |
+| `resolvers`              |                                 | [Schema first](/docs/graphql/schema-first#the-resolvers-option)                   |
+| `context`                |                                 | [Resolvers](/docs/graphql/resolvers#adding-to-the-context)                        |
+| `maskErrors`             | `true`                          | [Error handling](/docs/graphql/error-handling#unexpected-errors)                  |
+| `formatError`            |                                 | [Error handling](/docs/graphql/error-handling#formaterror)                        |
+| `fieldResolverEnhancers` | `false`                         | [Guards and interceptors](/docs/graphql/guards-and-interceptors#global-enhancers) |
+| `maxDepth`               | none                            | [Complexity](/docs/graphql/complexity)                                            |
+| `maxComplexity`          | none                            | [Complexity](/docs/graphql/complexity)                                            |
+| `validationRules`        | `[]`                            | [Complexity](/docs/graphql/complexity#custom-validation-rules)                    |
+| `introspection`          | unless `NODE_ENV` is production | [Complexity](/docs/graphql/complexity#introspection)                              |
+| `documentCacheSize`      | `1000`                          | [Complexity](/docs/graphql/complexity#the-document-cache)                         |
+| `maxTokens`              | `10000`                         | [Complexity](/docs/graphql/complexity#parsing-limits)                             |
+| `maxBodySize`            | `'1mb'`                         | [Complexity](/docs/graphql/complexity#parsing-limits)                             |
+| `graphiql`               | unless `NODE_ENV` is production | [GraphiQL](#graphiql)                                                             |
+| `subscriptions`          | on with a `Subscription` type   | [Subscriptions](/docs/graphql/subscriptions#options)                              |
+| `sse`                    | `true`                          | [Subscriptions](/docs/graphql/subscriptions#over-server-sent-events)              |

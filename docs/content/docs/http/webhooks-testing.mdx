@@ -1,0 +1,107 @@
+---
+title: Testing webhooks
+description: Test outgoing webhooks against a fake receiver and incoming ones with requests signed the way a sender would.
+---
+
+`bunavel/webhooks/testing` has two helpers: `FakeWebhookReceiver`, which stands in for your customers' servers, and `signWebhook()`, which signs a request the way a sender would.
+
+## Outgoing webhooks
+
+Pass a `FakeWebhookReceiver` as the transport. It receives in-process, without the network, records every request and answers 204 unless told otherwise. Turn off the outbox relay and the worker so the test decides when things happen:
+
+```ts title="test/orders-webhooks.test.ts"
+import { expect, test } from 'bun:test';
+import { SQL } from 'bun';
+import { Bunavel, Module } from 'bunavel';
+import { Outbox, OutboxModule, OutboxRelay } from 'bunavel/outbox';
+import { WebhookEndpoints, Webhooks, WebhooksModule, WebhookWorker } from 'bunavel/webhooks';
+import { FakeWebhookReceiver } from 'bunavel/webhooks/testing';
+
+test('an order.shipped webhook is signed and retried', async () => {
+  const sql = new SQL(':memory:');
+  const fake = new FakeWebhookReceiver();
+
+  @Module({
+    imports: [
+      OutboxModule.forRoot({ sql, relay: { enabled: false } }),
+      WebhooksModule.forRoot({
+        eventTypes: ['order.shipped'],
+        transport: fake,
+        worker: { enabled: false },
+      }),
+    ],
+  })
+  class TestModule {}
+
+  const app = await Bunavel.create(TestModule);
+
+  await app.init();
+
+  const scope = { tenant: 'partner-1' };
+  const { secret } = await app
+    .get(WebhookEndpoints)
+    .create(scope, { url: 'https://partner.example.com/hooks', eventTypes: ['*'] });
+
+  await app.get(Outbox).transaction((tx) =>
+    app.get(Webhooks).dispatch(tx, {
+      type: 'order.shipped',
+      tenant: 'partner-1',
+      data: { orderId: 'o1' },
+    }),
+  );
+
+  fake.respondWith(503); // the first request fails, later ones get 204
+
+  await app.get(OutboxRelay).runOnce(); // fan out committed messages
+  const round = await app.get(WebhookWorker).runOnce(); // send one round
+
+  expect(round.retried).toBe(1);
+  expect(fake.sent[0]!.isSignedWith(secret)).toBe(true);
+
+  await app.close();
+});
+```
+
+Without a `store`, the webhooks are kept in memory, which is what a test wants. `OutboxRelay.runOnce()` fans out committed messages into deliveries, and `WebhookWorker.runOnce()` sends one round of due deliveries and resolves what it did.
+
+### The fake receiver
+
+- `respondWith(...replies)` queues the answers to the next requests, in order; after them, the default (204) applies. A reply is a status, or `{ status, headers, body }`. A function instead answers every request: `fake.respondWith((sent) => (sent.type === 'order.cancelled' ? 410 : 204))`.
+- `sent` lists every request received, and `ofType(type)` those of one message type. Each has `url`, `headers`, `body`, the parsed `data` and `type`, the `id` (`webhook-id`) and `receivedAt`.
+- `sent[i].isSignedWith(secret)` checks that a `v1` signature in the request matches the secret, within a 5 minute window.
+- `clear()` forgets what was received and the queued replies.
+
+For end-to-end tests through the real HTTP transport, `listen(path = '/webhooks')` serves the fake on a free port of `127.0.0.1` and returns the URL to subscribe. The SSRF policy blocks loopback, so the sender needs `delivery: { allowHttp: true, allowPrivateNetworks: true }`. Call `close()` to stop the server.
+
+## Incoming webhooks
+
+`signWebhook()` returns a body and the headers that sign it, ready to post to a `@VerifyWebhook()` route. With `app.handle()`, the request needs no port:
+
+```ts title="test/payment-webhooks.test.ts"
+import { signWebhook } from 'bunavel/webhooks/testing';
+
+const { headers, body } = signWebhook({
+  scheme: 'standard',
+  secret,
+  payload: { type: 'payment.succeeded', data: { paymentId: 'p1' } },
+});
+
+const res = await app.handle('/webhooks/payments', { method: 'POST', headers, body });
+
+expect(res.status).toBe(200);
+```
+
+It takes:
+
+| Option      | Description                                                                                         |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `scheme`    | `'standard'`, `'stripe'` or `'github'`.                                                             |
+| `secret`    | The secret to sign with: a `whsec_` secret for `'standard'`.                                        |
+| `payload`   | An object, serialized with `JSON.stringify`, or the exact body string.                              |
+| `id`        | `'standard'`: the `webhook-id`. `'github'`: the `x-github-delivery` header. Generated when omitted. |
+| `timestamp` | When it was signed, as a `Date` or epoch milliseconds. Defaults to now.                             |
+| `header`    | `'stripe'` and `'github'`: the signature header name.                                               |
+
+Use an old `timestamp` to test the replay window, and the same `id` twice to test deduplication. A fresh secret for a test comes from `generateSecret()` in `bunavel/webhooks`.
+
+Outside tests, `signStandard(keys, id, timestamp, body)` and `standardHeaders(keys, id, timestamp, body)` from `bunavel/webhooks` produce the Standard Webhooks signature and headers, with keys from `secretKey(secret)`.

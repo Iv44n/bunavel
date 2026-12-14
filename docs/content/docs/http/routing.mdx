@@ -1,0 +1,181 @@
+---
+title: Routing
+description: How controller routes become Bun.serve routes, and how to place whole modules under a path or mount a fetch handler.
+---
+
+Every route in a bunavel app ends up as a path in `Bun.serve({ routes })`. Controllers, versions, the
+global prefix and module paths are resolved once, while routes compile, so Bun's own router matches
+each request with no extra work per request. An app that uses none of the features on this page
+compiles exactly the same as one that does not know they exist.
+
+This page covers what sits on top of the plain `@Controller()` and `@Get()` routes from
+[Controllers](/docs/overview/controllers): how matching works, how to serve a whole module under a
+path with `RouterModule`, and how to hand a path prefix to a fetch-style handler with a mount.
+
+## How routes are matched
+
+A controller's prefix and a method's path are joined into one route, which is handed to Bun as is.
+Bun picks the most specific route for a request: an exact path beats a `:param` segment, and a
+`:param` segment beats a `*` wildcard.
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get, type Ctx } from 'bunavel';
+
+@Controller('cats')
+export class CatsController {
+  @Get('mine') // GET /cats/mine
+  mine() {
+    return [];
+  }
+
+  @Get(':id') // GET /cats/7, but not /cats/mine
+  find(ctx: Ctx<':id'>) {
+    return { id: ctx.params.id };
+  }
+
+  @Get('*') // anything else under /cats/
+  fallback() {
+    return { hint: 'try /cats/:id' };
+  }
+}
+```
+
+A request no route matches gets the app's JSON 404. The same routing runs in tests through
+`app.handle()`, which dispatches a request in process without opening a port.
+
+To see what the app serves, `app.routeList()` returns a printable summary (method, path,
+controller, handler), and `app.routeDefinitions()` returns every compiled route with its kind
+(`'controller'`, `'gateway'`, `'mount'` or `'static'`), schemas, resolved guards, metadata and API
+version. Tools such as the [OpenAPI](/docs/openapi/introduction) generator read the latter.
+
+```ts title="src/main.ts"
+const app = await Bunavel.create(AppModule);
+
+for (const route of app.routeDefinitions()) {
+  console.log(route.kind, route.method, route.path, route.version ?? '');
+}
+```
+
+## Serving a module under a path
+
+As an app grows, you often want every route of one module under a common path: everything in
+`AdminModule` under `/admin`, and its users area under `/admin/users`. Repeating the prefix on every
+controller couples the controllers to where they are mounted. `RouterModule.register()` describes
+the tree once instead.
+
+```ts title="src/app.module.ts"
+import { Module, RouterModule } from 'bunavel';
+import { AdminModule } from './admin/admin.module';
+import { UsersModule } from './users/users.module';
+
+@Module({
+  imports: [
+    AdminModule,
+    UsersModule,
+    RouterModule.register([
+      {
+        path: 'admin',
+        module: AdminModule,
+        children: [{ path: 'users', module: UsersModule }],
+      },
+    ]),
+  ],
+})
+export class AppModule {}
+```
+
+With this tree, a `UsersModule` controller declared as `@Controller('list')` with `@Get(':id')` is
+served at `GET /admin/users/list/:id`, and `ctx.route.path` reports that full path.
+
+The rules:
+
+- Every controller of a module in the tree is served under the module's path. Children are served
+  under their parent's path joined with their own.
+- A bare module class as a child means `{ path: '', module }`: its controllers sit directly under
+  the parent's path.
+- The tree only says where routes live. Modules are still imported where they belong, and a module
+  that is imported but not in the tree keeps its own paths.
+- Under a [global prefix](/docs/faq/global-prefix) and URI [versioning](/docs/http/versioning), the
+  parts come in this order: prefix, version, module path, controller prefix. For example
+  `/api/v2/admin/users/list/1`.
+- Global-prefix `exclude` patterns are matched against the path including the module path, so
+  `exclude: ['admin/dashboard']` covers a dashboard controller inside the admin tree.
+- In a module listed in the tree, the module's own middleware patterns (from `configure()`) also
+  cover its tree path: `forRoutes('admin')` in a module at `'internal'` covers `/internal/admin`.
+
+The boot fails, with a message saying why, when:
+
+- the tree names a module the app does not import,
+- one module appears at two paths (across several `register()` calls too),
+- a module path contains a wildcard,
+- the tree makes two routes collide, or
+- `RouterModule` is imported without `register()`.
+
+## Mounting a fetch handler
+
+Some code already speaks the Web `fetch` interface: an authentication server's handler, a Hono app,
+a proxy. A mount hands it every request under a path prefix, for every method.
+
+```ts title="src/main.ts"
+import { auth } from './auth';
+
+app.mount('/api/auth', auth.handler);
+```
+
+`app.mount(path, fetch)` serves `path` and everything under it. Pass `{ exact: true }` to serve only
+`path` and `path/`, leaving what is under it to the rest of the app (other routes, static files, the
+404). Call it before `listen()`, `init()` or `handle()`. The handler receives the same three
+arguments as a `@Mount()` provider's `fetch()`, described below: the request, Bun's server and the
+middleware's `Context`.
+
+Controller routes that are more specific than the mount still win. Mounted handlers bypass guards,
+interceptors and exception filters: the mounted handler owns its own request handling. Global
+middleware from `app.use()` does run in front of a mount. An error the handler throws becomes a 500.
+
+### Mounts as providers
+
+When the handler needs dependencies from the container, make it a provider with `@Mount()`. The
+class implements `Mountable`: a `path` and a `fetch()` method.
+
+```ts title="src/legacy/legacy-api.mount.ts"
+import type { Server } from 'bun';
+import { Mount, type Context, type Mountable } from 'bunavel';
+
+@Mount()
+export class LegacyApi implements Mountable {
+  readonly path = '/legacy';
+
+  fetch(req: Request, server: Server<unknown>, ctx?: Context) {
+    return Response.json({ path: new URL(req.url).pathname, requestId: ctx?.requestId });
+  }
+}
+```
+
+```ts title="src/legacy/legacy.module.ts"
+import { Module } from 'bunavel';
+import { LegacyApi } from './legacy-api.mount';
+
+@Module({ providers: [LegacyApi] })
+export class LegacyModule {}
+```
+
+`fetch()` receives the request, Bun's server (a stand-in under `app.handle()`, useful for
+`server.timeout(req, 0)`), and, when middleware ran on the request, the `Context` it saw, so the
+handler can read `ctx.user`, `ctx.state` or `ctx.requestId`.
+
+The other `Mountable` members are optional:
+
+| Member      | Type                                     | Description                                                                                                                                                                                                    |
+| ----------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `path`      | `string \| null`                         | The path prefix to serve. `null` disables the mount, for mounts switched on by configuration.                                                                                                                  |
+| `exact`     | `boolean`                                | Serve only `path` and `path/`, as `app.mount(path, fetch, { exact: true })`.                                                                                                                                   |
+| `observe`   | `boolean`                                | `false`: requests here get no access log line, span or request metric, as for a metrics scrape.                                                                                                                |
+| `upgrade()` | `(req, server) => Response \| undefined` | Takes over WebSocket upgrade requests under `path`, before middleware. Return `undefined` once `server.upgrade()` succeeded, or a `Response` to refuse. Without it, upgrades reach `fetch()` like any request. |
+
+A `@Mount()` provider keeps its own `path` wherever its module sits: it is not placed under a
+`RouterModule` path or the global prefix, because a mount already names its full path.
+
+<Callout title="Hint">
+  Mounts are also how [authentication](/docs/security/authentication) servers such as Better Auth
+  plug in: the auth handler owns `/api/auth/*`, and your controllers read the signed-in user.
+</Callout>

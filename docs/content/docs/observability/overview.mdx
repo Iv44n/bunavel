@@ -1,0 +1,134 @@
+---
+title: Overview
+description: How logging, tracing, metrics and health checks fit together in a bunavel app, with no dependencies to install.
+---
+
+A service in production needs to answer four questions: what happened (logs), where the time went (traces), how much and how often (metrics), and whether it can take traffic right now (health checks). bunavel ships all four as modules built on Bun, with no third-party dependencies, and wires them to each other so a log line, a span and a metric about the same request can be found from one another.
+
+| Question               | Module                      | Package             | Page                                             |
+| ---------------------- | --------------------------- | ------------------- | ------------------------------------------------ |
+| What happened?         | `LoggerModule`              | `bunavel/logger`    | [Logging](/docs/application/logging)             |
+| Where did the time go? | `TelemetryModule` (tracing) | `bunavel/telemetry` | [Tracing](/docs/observability/tracing)           |
+| How much, how often?   | `TelemetryModule` (metrics) | `bunavel/telemetry` | [Metrics](/docs/observability/metrics)           |
+| Can it serve traffic?  | `HealthModule`              | `bunavel/health`    | [Health checks](/docs/reliability/health-checks) |
+
+Each module works on its own. This page shows them together and explains the threads that tie them.
+
+## Turning it all on
+
+Add the three modules to your root module. Each is global, so one import covers the whole app.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { HealthModule, sqlCheck } from 'bunavel/health';
+import { LoggerModule } from 'bunavel/logger';
+import { SqlModule } from 'bunavel/sql';
+import { TelemetryModule } from 'bunavel/telemetry';
+import { CatsModule } from './cats/cats.module';
+
+@Module({
+  imports: [
+    LoggerModule.forRoot({ base: { service: 'cats' } }),
+    TelemetryModule.forRoot({
+      serviceName: 'cats',
+      tracing: { exporter: { endpoint: 'http://collector:4318' } },
+      metrics: { prometheus: { port: 9464, hostname: '127.0.0.1' } },
+    }),
+    SqlModule.forRoot(process.env.DATABASE_URL!),
+    HealthModule.forRoot({ checks: [sqlCheck()] }),
+    CatsModule,
+  ],
+})
+export class AppModule {}
+```
+
+With nothing else changed, a request to `GET /cats/7` now produces:
+
+- an access log line, `GET /cats/7 200 3.12ms`, carrying the request id and the trace and span ids;
+- a SERVER span named `GET /cats/:id`, exported over OTLP to the collector;
+- a sample in the `http.server.request.duration` histogram, served at `http://127.0.0.1:9464/metrics`;
+- and, separately, `GET /health/live` and `GET /health/ready` for your orchestrator.
+
+You write no controllers, interceptors or middleware for any of it.
+
+## The request id
+
+Every call the framework runs gets a request id: each HTTP request, microservice message, queue job and scheduled run. It is either a valid incoming `x-request-id` (always trusted for messages and jobs; for HTTP only with `requestId: { trustIncoming: true }`), the id of the call that started this one, or a new time-ordered UUIDv7.
+
+The id is the thread that runs through everything:
+
+- It is `ctx.requestId` in handlers, guards and interceptors.
+- It is written on every log line logged while the call runs, including from services several `await`s deep, because it rides on the call's own async context.
+- It is sent on outgoing calls (`trace.fetch()`, every microservice client, `queue.add()`), so the next service logs the same id.
+- CQRS handlers and events inherit the id of the call that dispatched them.
+- The idempotency events include it, so a replay or a conflict can be traced back to the request.
+
+`LoggerModule` assigns the id. Without it, the `requestId()` middleware does the same for HTTP. Both are covered in [Request IDs](/docs/http/request-ids) and [Logging](/docs/application/logging).
+
+## Trace context
+
+Request ids group lines by call. Traces add the shape: which call started which, and how long each part took. `TelemetryModule` reads the W3C `traceparent` and `tracestate` headers on incoming requests, starts a span for each call as a child of that context, and writes the context into outgoing calls, next to the request id.
+
+The active span lives in the same async context as the request. That is what lets the pieces find each other:
+
+- With `LoggerModule` and `TelemetryModule` together, every log line written inside a span carries `traceId` and `spanId`. Your log backend can link a line to its trace, and your trace backend can show a span's lines.
+- `trace.active()` returns the current span anywhere in the call, so a service can add attributes without being passed anything.
+- Spans started with `@Span()` or `trace.startActiveSpan()` nest under the request's span automatically.
+
+```ts title="src/cats/cats.service.ts"
+import { Injectable } from 'bunavel';
+import { InjectLogger, type Logger } from 'bunavel/logger';
+import { Span, trace } from 'bunavel/telemetry';
+
+@Injectable()
+export class CatsService {
+  @InjectLogger() private readonly log!: Logger;
+
+  @Span() // a child span 'CatsService.findOne' under 'GET /cats/:id'
+  async findOne(id: string) {
+    trace.active()?.setAttribute('cat.id', id);
+    this.log.info('loading cat', { id }); // carries requestId, traceId and spanId
+    // ...
+  }
+}
+```
+
+## Metrics and health together
+
+Metrics answer questions over time rather than per request. `TelemetryModule` records request durations, message and job durations, handler durations and runtime figures (event loop delay, memory, CPU) with no code. With `HealthModule` in the app as well, the readiness checks are also reported as gauges (`health.status`, and `health.check.status` per check), so a dashboard can show when a dependency went down without polling the endpoint itself.
+
+The two modules also stay out of each other's way: the access log skips `/health`, `/health/*` and `/metrics`, and a Prometheus scrape makes no span and no request metric.
+
+## Other signals from bunavel's packages
+
+bunavel's packages log through `LoggerModule` once it is imported (each under its own context, such as `bunavel:queue` or `bunavel:http`), and several of them emit typed events you can subscribe to:
+
+- [Resilience](/docs/reliability/resilience): retries, timeouts and circuit breaker transitions, through `ResilienceService.onEvent()` and, with `EventsModule`, as `resilience.<type>` events.
+- [Idempotency keys](/docs/reliability/idempotency-keys), the [transactional outbox](/docs/reliability/transactional-outbox) and [webhooks](/docs/http/webhooks): an `onEvent` option and `node:diagnostics_channel` channels named `bunavel:<package>:<type>`.
+- [Durable workflows](/docs/reliability/durable-workflows): `onEvent`, `WorkflowEvents`, and an `instrumentation` hook that wraps executions and steps, for spans of your own.
+
+## What it costs
+
+Observability is opt-in per module, and each is built to pay only for what it observes. Without `TelemetryModule` and `LoggerModule`, a request pays one property read. With them, nothing reads the request's URL or headers unless an observer needs them, and the observed call rides on the request's existing call scope rather than a second `AsyncLocalStorage` run.
+
+`bun bench/observability.ts` serves one JSON route in fresh processes under `oha` (64 connections, 4 s per run, five interleaved rounds, medians, Apple M2 Max on a shared machine):
+
+| Setup                                             |  req/s | vs plain |
+| ------------------------------------------------- | -----: | -------: |
+| plain                                             | 101.5k |        — |
+| `LoggerModule` (access log, request ids)          |  85.5k |   −15.8% |
+| tracing on, `alwaysOff`                           |  97.2k |    −4.2% |
+| metrics (Prometheus endpoint, all automatic ones) |  95.4k |    −6.1% |
+| tracing, every request sampled and exported       |  75.0k |   −26.1% |
+| `LoggerModule` and tracing                        |  69.2k |   −31.8% |
+
+On this route the framework's whole request costs about 10 µs. An access line adds about 1.5 µs and a sampled span about 2.5 µs, so on real handlers that do real work the share is far smaller. [Tracing](/docs/observability/tracing#overhead) and [Metrics](/docs/observability/metrics#overhead) break the numbers down.
+
+## Where to next
+
+<Cards>
+  <Card title="Logging" href="/docs/application/logging" />
+  <Card title="Tracing" href="/docs/observability/tracing" />
+  <Card title="Metrics" href="/docs/observability/metrics" />
+  <Card title="Health checks" href="/docs/reliability/health-checks" />
+</Cards>

@@ -1,0 +1,311 @@
+---
+title: Controllers
+description: Handle incoming requests with controller classes, route decorators and a typed request context.
+---
+
+A controller handles incoming requests and returns responses. Each controller groups the routes of
+one part of your application: a `CatsController` handles everything under `/cats`. Routes are methods
+on the controller, marked with a decorator for their HTTP method.
+
+## Routing
+
+Create a controller with `@Controller()` and add a route with `@Get()`:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get } from 'bunavel';
+
+@Controller('cats')
+export class CatsController {
+  @Get('/')
+  findAll() {
+    return 'This action returns all cats';
+  }
+}
+```
+
+The string passed to `@Controller()` is a path prefix for every route in the class, and the string
+passed to `@Get()` is the route's own path. Together they make the route `GET /cats`. Leading and
+trailing slashes don't matter: `'cats'`, `'/cats'` and `'/cats/'` all mean the same prefix, and
+`@Get()` with no path (or `'/'`) is the prefix itself.
+
+The CLI can write the class for you and register it in the nearest module:
+
+```sh
+bunavel generate controller cats
+```
+
+When the app boots, every route compiles to one function and goes into `Bun.serve({ routes })` under
+its full path, so Bun's own router matches requests. A route doesn't pay at runtime for features it
+doesn't use.
+
+There is a decorator for each HTTP method: `@Get()`, `@Post()`, `@Put()`, `@Patch()`, `@Delete()`,
+`@Head()` and `@Options()`. Bun answers `HEAD` requests with a path's `GET` route when it has no `HEAD`
+route of its own.
+
+The same method, path and version declared twice fails the boot with a `Duplicate route` error.
+
+## The request context
+
+Every handler receives one argument: the request context, `ctx`. One context is allocated per request
+and shared by middleware, guards, interceptors, filters and the handler. It carries the request and
+everything known about it:
+
+| Member                         | What it is                                                                                                                   |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.req`                      | Bun's `BunRequest`.                                                                                                          |
+| `ctx.params`                   | The path parameters.                                                                                                         |
+| `ctx.query`                    | The query string, as an object.                                                                                              |
+| `ctx.headers`                  | The request headers (`ctx.req.headers`).                                                                                     |
+| `ctx.cookies`                  | Bun's `CookieMap` for the request (see [Cookies](/docs/http/cookies)).                                                       |
+| `ctx.body`                     | The validated body, when the route declares a body schema.                                                                   |
+| `ctx.readBody()`               | Reads and parses the body once: JSON is parsed, forms become an object, anything else is text. Later calls reuse the result. |
+| `ctx.formData()`               | The body as Bun's native `FormData`, parsed once.                                                                            |
+| `ctx.ip()`                     | The client's IP address.                                                                                                     |
+| `ctx.state`                    | A per-request `Map` for passing data between stages.                                                                         |
+| `ctx.user`                     | The authenticated user, set by an authentication guard.                                                                      |
+| `ctx.route`                    | The route: `controller`, `handler`, `method`, `path`, `version` and `metadata`.                                              |
+| `ctx.signal`                   | An `AbortSignal` that aborts when the client disconnects (see [Cancellation](/docs/fundamentals/cancellation)).              |
+| `ctx.server`                   | Bun's `Server`.                                                                                                              |
+| `ctx.status()`, `ctx.header()` | Set the response status and headers (below).                                                                                 |
+
+Type the parameter as `Ctx`, with the route's path as its first type argument:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get, type Ctx } from 'bunavel';
+
+@Controller('cats')
+export class CatsController {
+  @Get('/:id')
+  findOne(ctx: Ctx<'/:id'>) {
+    return `This action returns cat #${ctx.params.id}`;
+  }
+}
+```
+
+`ctx.params` is inferred from the path alone: here it is `{ id: string }`. A handler that doesn't need
+the context can leave the parameter out.
+
+The type you write is checked against the decorator. If the handler's `ctx` type doesn't match the
+route's path and schemas, the decorator is a compile error:
+
+```ts
+@Get('/:catId')
+findOne(ctx: Ctx<'/:id'>) {} // error: Handler ctx type does not match the route schema
+```
+
+So a renamed parameter or a changed schema can't silently drift away from the handler. Write `Ctx`
+for handlers and the plain `Context` class for guards, interceptors and middleware, which see every
+route. For a helper that should accept either, take a `RequestContext`: what every context shares,
+whatever its route types.
+
+## Route parameters
+
+A `:name` segment captures one path segment. A route can have several, and Bun names a segment's
+parameter after its last colon (`'/:from-:to'` captures `to`):
+
+```ts title="src/cats/cats.controller.ts"
+@Get('/:id/toys/:toyId')
+findToy(ctx: Ctx<'/:id/toys/:toyId'>) {
+  return { cat: ctx.params.id, toy: ctx.params.toyId };
+}
+```
+
+Parameters are always strings. To turn `id` into a number and reject anything else, give the route a
+params schema; the [Validation](/docs/overview/validation) page shows how.
+
+A `*` as the last segment matches everything under the path: `@Get('/files/*')` matches `/files/` and
+`/files/a/b.txt`, but not `/files` itself. A wildcard
+anywhere else (`'*.png'`, `'**'`, `'/a/*/b'`) fails the boot, since Bun would never match it the way it
+reads.
+
+Bun picks the most specific route, so a static route such as `@Get('/breeds')` wins over
+`@Get('/:id')` whatever order you declare them in.
+
+## Query string
+
+`ctx.query` is the query string as an object of strings. Without a schema it is typed
+`Record<string, string | undefined>`; with a query schema it is the schema's output:
+
+```ts title="src/cats/cats.controller.ts"
+@Get('/')
+findAll(ctx: Ctx<'/'>) {
+  const breed = ctx.query.breed; // string | undefined
+  return breed ? `All ${breed} cats` : 'All cats';
+}
+```
+
+## Request body
+
+A `POST` route usually reads a body. Declare a schema for it in the route's options, and bunavel reads,
+parses and validates the body before your handler runs. `ctx.body` is then the schema's output type:
+
+```ts title="src/cats/dto/create-cat.dto.ts"
+import { z } from 'zod';
+
+export const CreateCatDto = z.object({
+  name: z.string().min(1),
+  age: z.number().int().nonnegative(),
+  breed: z.string(),
+});
+
+export type CreateCatDto = z.output<typeof CreateCatDto>;
+```
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Post, type Ctx } from 'bunavel';
+import { CreateCatDto } from './dto/create-cat.dto';
+
+@Controller('cats')
+export class CatsController {
+  @Post('/', { body: CreateCatDto })
+  create(ctx: Ctx<'/', { body: typeof CreateCatDto }>) {
+    return `Added ${ctx.body.name}`;
+  }
+}
+```
+
+Any [Standard Schema](https://standardschema.dev) library works here: zod, valibot, arktype. An
+invalid body is answered with a `400` listing the issues, and the handler never runs. The
+[Validation](/docs/overview/validation) page goes through the options.
+
+Without a body schema, read the body yourself with `await ctx.readBody()` (parsed once, then cached)
+or `await ctx.formData()`.
+
+## Responses
+
+What a handler returns becomes the response:
+
+| Return value                                                                       | Response                  |
+| ---------------------------------------------------------------------------------- | ------------------------- |
+| A string                                                                           | The string as the body.   |
+| An object, array, number or boolean                                                | JSON (`Response.json()`). |
+| `undefined` or `null`                                                              | `204 No Content`.         |
+| A `Blob` (including `Bun.file()`), `ReadableStream`, `ArrayBuffer` or `Uint8Array` | The value as the body.    |
+| A `Response`                                                                       | Sent as is.               |
+
+Handlers can be `async` and return a promise of any of these. The status is `200` unless you change it.
+A route whose stages are all synchronous allocates no promise at all.
+
+### Status code and headers
+
+Set the status and headers on the context before returning. Both return `ctx`, so they chain:
+
+```ts title="src/cats/cats.controller.ts"
+@Post('/', { body: CreateCatDto })
+create(ctx: Ctx<'/', { body: typeof CreateCatDto }>) {
+  ctx.status(201).header('location', '/cats/1');
+  return this.catsService.create(ctx.body);
+}
+```
+
+Headers set with `ctx.header()`, by the handler or by a guard or interceptor earlier in the request,
+also apply when the handler returns its own `Response`. The `Response`'s own headers win, and
+`Set-Cookie` headers from both are kept. Returning `null` or `undefined` after `ctx.status(200)` sends
+an empty `200` instead of the `204`.
+
+### Returning a Response
+
+For anything else, return a Web `Response`. A redirect, for example:
+
+```ts title="src/cats/cats.controller.ts"
+@Get('/docs')
+docs() {
+  return Response.redirect('https://bun.com/docs', 302);
+}
+```
+
+Or a file, streamed by Bun from disk:
+
+```ts title="src/cats/cats.controller.ts"
+@Get('/photo')
+photo() {
+  return Bun.file('./photos/tom.jpg');
+}
+```
+
+### Errors
+
+To answer with an error, throw an `HttpException`, such as `NotFoundException`. It becomes a JSON
+response with its status:
+
+```ts title="src/cats/cats.controller.ts"
+@Get('/:id')
+findOne(ctx: Ctx<'/:id'>) {
+  const cat = this.catsService.findOne(Number(ctx.params.id));
+  if (!cat) throw new NotFoundException(`Cat ${ctx.params.id} not found`);
+  return cat;
+}
+```
+
+Any other error is logged and answered with a `500`. [Exception filters](/docs/overview/exception-filters)
+lists the built-in exceptions and shows how to change the response.
+
+## A full resource controller
+
+Here is the controller with a create, a list and a lookup route. It uses `CatsService`, which the next
+page writes:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get, NotFoundException, Post, inject, type Ctx } from 'bunavel';
+import { CatsService } from './cats.service';
+import { CreateCatDto } from './dto/create-cat.dto';
+
+@Controller('cats')
+export class CatsController {
+  private readonly catsService = inject(CatsService);
+
+  @Post('/', { body: CreateCatDto })
+  create(ctx: Ctx<'/', { body: typeof CreateCatDto }>) {
+    ctx.status(201);
+    return this.catsService.create(ctx.body);
+  }
+
+  @Get('/')
+  findAll() {
+    return this.catsService.findAll();
+  }
+
+  @Get('/:id')
+  findOne(ctx: Ctx<'/:id'>) {
+    const cat = this.catsService.findOne(Number(ctx.params.id));
+    if (!cat) throw new NotFoundException(`Cat ${ctx.params.id} not found`);
+    return cat;
+  }
+}
+```
+
+## Registering the controller
+
+A controller only serves requests once a module lists it. Add it to the root module's `controllers`:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { CatsController } from './cats/cats.controller';
+
+@Module({
+  controllers: [CatsController],
+})
+export class AppModule {}
+```
+
+A class listed in `controllers` without `@Controller()` fails the boot with a message naming it.
+
+## Options
+
+`@Controller()` also takes an options object: `@Controller({ path: 'cats', version: '1' })`. `version`
+sets the API version of every route in the class; see [Versioning](/docs/http/versioning).
+
+Each route decorator takes the path and, optionally, the route's schemas:
+
+| Option        | What it does                                                            |
+| ------------- | ----------------------------------------------------------------------- |
+| `body`        | Validates the request body; `ctx.body` is the output.                   |
+| `query`       | Validates the query string; `ctx.query` is the output.                  |
+| `params`      | Validates the path parameters; `ctx.params` is the output.              |
+| `headers`     | Validates the request headers.                                          |
+| `files`       | Multipart file fields; see [File upload](/docs/http/file-upload).       |
+| `maxBodySize` | The largest body the route reads, in bytes or `'10mb'` (`413` past it). |
+
+Related pages: [Routing](/docs/http/routing) for the global prefix and route trees,
+[Server-Sent Events](/docs/http/server-sent-events) for `@Sse()` routes, and
+[Static files](/docs/http/static-files) for serving a folder.

@@ -1,0 +1,85 @@
+---
+title: Adapters
+description: Carry room and namespace broadcasts between several instances of your app, with Redis or your own transport.
+---
+
+Rooms live on Bun's pub/sub, inside one process. When you run several instances of the app behind a load
+balancer, each client is connected to one of them, and a broadcast sent on instance A reaches only A's
+clients. A WebSocket adapter relays broadcasts between instances, so every member of a room gets them,
+wherever it is connected.
+
+## Redis
+
+`RedisWsAdapter` from `bunavel/redis` relays broadcasts over Redis pub/sub, on Bun's `RedisClient`. Import
+`RedisModule` (see [Redis](/docs/application/redis)) and set the adapter before `listen()`:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { Redis, RedisWsAdapter } from 'bunavel/redis';
+import { AppModule } from './app.module'; // imports RedisModule.forRoot(process.env.REDIS_URL)
+
+const app = await Bunavel.create(AppModule);
+
+app.useWebSocketAdapter(new RedisWsAdapter(app.get(Redis), { channel: 'myapp:ws' }));
+await app.listen(3000);
+```
+
+Your gateways don't change. These now reach the clients of every instance:
+
+- `WsServer.to(room).emit()`, `WsServer.emit()` and the same on a namespace (`ws.of('/chat')...`);
+- `client.broadcast(room, ...)`.
+
+`client.send()` and replies stay local: a client lives on one instance.
+
+### How it behaves
+
+- `listen()` subscribes the adapter before the server accepts connections, so broadcasts are relayed from
+  the first connection. If the adapter can't open, `listen()` rejects without binding the port.
+- `useWebSocketAdapter()` after `listen()` throws.
+- `close()` unsubscribes the adapter. The Redis client stays the app's: the adapter closes only its own
+  subscriber connection, which is a duplicate of the client and is re-subscribed after a reconnect.
+- Each frame is published once, tagged with the instance's id, so no instance delivers its own broadcast
+  twice. Frames are relayed as they are, without re-encoding.
+- Redis pub/sub is at-most-once: a broadcast sent while an instance is disconnected from Redis doesn't
+  reach its clients.
+- The status a broadcast returns, and `subscriberCount()`, count this instance's clients only.
+
+### Options
+
+| Option    | Default        | Description                                                                                           |
+| --------- | -------------- | ----------------------------------------------------------------------------------------------------- |
+| `channel` | `'bunavel:ws'` | The Redis channel the instances share. Apps sharing a Redis need their own.                           |
+| `logger`  | the console    | `{ warn(message), error(message, error) }`: where failed publishes and malformed messages are logged. |
+
+The first argument is the app's `Redis` client, or any Bun `RedisClient`.
+
+## Your own adapter
+
+Any transport fits the `WsAdapter` interface from `bunavel/ws`:
+
+```ts title="src/ws/my.adapter.ts"
+import type { WsAdapter } from 'bunavel/ws';
+
+export class MyAdapter implements WsAdapter {
+  async open(deliver: (topic: string, payload: string, compress: boolean) => void): Promise<void> {
+    // Subscribe to your bus; for each message from another instance:
+    //   deliver(topic, payload, compress);
+  }
+
+  publish(topic: string, payload: string, compress: boolean): void {
+    // Send what this instance published to the other instances.
+  }
+
+  async close(): Promise<void> {
+    // Unsubscribe.
+  }
+}
+```
+
+- `open(deliver)` runs when the app listens; `listen()` waits for a returned promise. `deliver` publishes a
+  message from another instance to this instance's subscribers.
+- `publish(topic, payload, compress)` runs for every broadcast this instance makes, after it was published
+  locally. The topic is a Bun pub/sub topic and the payload the encoded frame.
+- `close()` runs when the app closes.
+
+An adapter must not hand an instance its own messages back: they were already published locally.

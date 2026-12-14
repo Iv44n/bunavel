@@ -1,0 +1,245 @@
+---
+title: Subscriptions
+description: Push events to clients with GraphQL subscriptions over WebSocket or Server-Sent Events.
+---
+
+A subscription is a long-lived operation: the client subscribes once and receives a result each time an
+event happens. bunavel serves subscriptions two ways, both on the GraphQL endpoint's path:
+
+- over WebSocket, with the [graphql-ws](https://github.com/enisdenjo/graphql-ws) protocol
+  (`graphql-transport-ws` subprotocol), on Bun's native WebSocket;
+- over HTTP, as Server-Sent Events in [graphql-sse](https://github.com/enisdenjo/graphql-sse)'s format, to
+  requests sent with `Accept: text/event-stream`.
+
+Both are on by default once the schema has a `Subscription` type.
+
+## Publishing and subscribing
+
+A `@Subscription()` method returns an `AsyncIterable` of events. The simplest source is `PubSub`, an
+in-process, typed publish/subscribe. Give it an event map and keep one instance in a provider:
+
+```ts title="src/cats/cats.service.ts"
+import { PubSub } from 'bunavel/graphql';
+import { Cat } from './models/cat.model';
+
+type CatEvents = {
+  catAdded: { catAdded: Cat };
+};
+
+export class CatsService {
+  readonly pubSub = new PubSub<CatEvents>();
+  private readonly cats: Cat[] = [];
+
+  create(input: CreateCatInput): Cat {
+    const cat = Object.assign(new Cat(), { ...input, id: String(this.cats.length + 1) });
+
+    this.cats.push(cat);
+    this.pubSub.publish('catAdded', { catAdded: cat });
+
+    return cat;
+  }
+}
+```
+
+The resolver returns a subscription to the trigger:
+
+```ts title="src/cats/cats.resolver.ts"
+import { Subscription } from 'bunavel/graphql';
+
+@Resolver(() => Cat)
+export class CatsResolver {
+  private readonly catsService = inject(CatsService);
+
+  @Subscription(() => Cat)
+  catAdded() {
+    return this.catsService.pubSub.subscribe('catAdded');
+  }
+}
+```
+
+```graphql title="schema.gql"
+type Subscription {
+  catAdded: Cat!
+}
+```
+
+Each event becomes one result. By default the field's value is `payload[fieldName]` when the payload has
+that property, otherwise the whole payload. That is why the event above is published as `{ catAdded: cat }`;
+publishing `cat` itself works too.
+
+An async generator is a source as well, and the subscription completes when it returns:
+
+```ts title="src/cats/cats.resolver.ts"
+@Subscription(() => Int)
+async *countdown(): AsyncGenerator<number> {
+  for (let i = 3; i > 0; i--) yield i;
+}
+```
+
+## Filtering events
+
+`filter` drops events a subscriber shouldn't see. It runs for each event and each subscriber, with the
+payload, the subscriber's arguments and its context, and may return a promise:
+
+```ts title="src/cats/cats.resolver.ts"
+@Subscription(() => Cat, {
+  filter: (payload: CatEvents['catAdded'], args) => payload.catAdded.breed === args.breed,
+})
+@Args('breed', () => Breed)
+catAdded(_breed: Breed) {
+  return this.catsService.pubSub.subscribe('catAdded');
+}
+```
+
+```graphql
+subscription {
+  catAdded(breed: Siamese) {
+    name
+  }
+}
+```
+
+## Mapping events
+
+`resolve` turns an event into the field's value, in place of the default:
+
+```ts title="src/cats/cats.resolver.ts"
+@Subscription(() => String, { resolve: (cat: Cat) => cat.name })
+catRenamed() {
+  return this.catsService.pubSub.subscribe('catRenamed');
+}
+```
+
+It receives the payload, the arguments, the context and the `GraphQLResolveInfo`. Each event is resolved
+with fresh [loaders](/docs/graphql/loaders), so an event never reads a value cached by an earlier one.
+
+## PubSub
+
+| Member                           | Description                                                           |
+| -------------------------------- | --------------------------------------------------------------------- |
+| `new PubSub<Events>(options?)`   | `options.bufferSize`: events kept per slow subscriber (default 1000). |
+| `publish(trigger, payload)`      | Delivers to every current subscriber; returns how many there were.    |
+| `subscribe(trigger \| triggers)` | The events of one trigger, or of several, from now on.                |
+| `asyncIterableIterator(...)`     | The same as `subscribe()`.                                            |
+| `subscriberCount(trigger)`       | How many subscribers a trigger has.                                   |
+
+A subscriber that reads slower than events are published keeps up to `bufferSize` of them; past that the
+oldest are dropped. When a client unsubscribes, graphql-js returns the iterator and the subscriber is
+removed at once, even while it waits for an event.
+
+`PubSub` works within one process. With several instances of the app, publish from a shared bus into each
+instance's `PubSub`, for example from a [Redis](/docs/application/redis) pub/sub subscription.
+
+## Guards and interceptors
+
+Guards, interceptors and filters on a subscription run once, when it starts, not for each event. A guard
+that refuses sends an error result for that subscription. The app's global guards, interceptors and filters
+run on subscriptions too. See [Guards and interceptors](/docs/graphql/guards-and-interceptors).
+
+## Over WebSocket
+
+Clients connect to the endpoint's path (`ws://localhost:3000/graphql`) with the `graphql-transport-ws`
+subprotocol; a socket without it is closed with 4406. The connection goes through the same upgrade as
+gateways, on the app's single Bun `websocket` handler. Queries and mutations work over the socket too.
+
+With the `graphql-ws` client:
+
+```ts title="client.ts"
+import { createClient } from 'graphql-ws';
+
+const client = createClient({
+  url: 'ws://localhost:3000/graphql',
+  connectionParams: { token: 'secret' },
+});
+
+for await (const result of client.iterate({
+  query: 'subscription { catAdded(breed: Siamese) { name } }',
+})) {
+  console.log(result.data);
+}
+```
+
+### Authenticating the connection
+
+`subscriptions.onConnect` runs on the client's `connection_init` message. It receives the init payload as
+`connectionParams` and the upgrade request as `req`. Return `false` (or throw) to refuse the connection,
+which closes it with 4403 Forbidden; return an object to send it back in the ack's payload:
+
+```ts title="src/app.module.ts"
+GraphQLModule.forRoot({
+  subscriptions: {
+    onConnect: ({ connectionParams }) => connectionParams?.token === process.env.WS_TOKEN,
+    connectionInitWaitTimeout: 5_000,
+  },
+});
+```
+
+`connectionParams` reaches resolvers and enhancers as `context.connectionParams`. `context.http` is an HTTP
+`Context` for the upgrade request, but the upgrade skips `app.use()` and module middleware, so check
+credentials in `onConnect` or in a guard rather than relying on middleware:
+
+```ts title="src/cats/no-guests.guard.ts"
+import type { CanActivate } from 'bunavel';
+import type { GqlExecutionContext } from 'bunavel/graphql';
+
+export class NoGuestsGuard implements CanActivate<GqlExecutionContext> {
+  canActivate(ctx: GqlExecutionContext) {
+    return ctx.context.connectionParams?.token !== 'guest';
+  }
+}
+```
+
+### Origins
+
+Browsers don't apply the same-origin policy to WebSocket handshakes, so with cookie authentication another
+site could open a socket as the signed-in user. `subscriptions.origin` decides which pages may connect, with
+the same choices as a gateway's `origin` and the same default, `'same-host'`; see
+[Gateways](/docs/websockets/gateways#origins). A foreign origin is refused before the upgrade. Requests
+without an `Origin` header (non-browser clients) are always allowed.
+
+### Limits and closing
+
+- A message larger than `maxBodySize` (default `'1mb'`) closes the socket with 1009.
+- A failure while handling a message closes it with 4500.
+- `app.close()` closes the open sockets.
+- When the connection closes, its subscriptions' sources are returned and running operations are aborted.
+
+## Over Server-Sent Events
+
+A request with `Accept: text/event-stream` gets its results as Server-Sent Events: a `next` event per result,
+then `complete`. This works for any operation, so a query is one `next` and `complete`; for a subscription
+it is the way to subscribe over plain HTTP:
+
+```sh
+curl -N http://localhost:3000/graphql \
+  -H 'content-type: application/json' \
+  -H 'accept: text/event-stream' \
+  -d '{"query":"subscription { catAdded(breed: Siamese) { name } }"}'
+```
+
+```text
+event: next
+data: {"data":{"catAdded":{"name":"Kit"}}}
+
+event: complete
+data:
+```
+
+- When the client disconnects, even while guards are still running, the subscription's source is returned.
+- A source that throws sends a masked error result, then `complete`.
+- The stream keeps the request scope (its own, or one middleware opened) until it ends.
+- `sse: false` turns Server-Sent Events off. A subscription sent over HTTP without
+  `Accept: text/event-stream` gets a 400.
+
+## Options
+
+| Option                                    | Default                       | Description                                                           |
+| ----------------------------------------- | ----------------------------- | --------------------------------------------------------------------- |
+| `subscriptions`                           | on with a `Subscription` type | `false` turns WebSocket subscriptions off; an object configures them. |
+| `subscriptions.onConnect`                 |                               | Checks `connection_init`; `false` or a throw closes with 4403.        |
+| `subscriptions.connectionInitWaitTimeout` | `3000`                        | How long a client may take to send `connection_init`, in ms.          |
+| `subscriptions.origin`                    | `'same-host'`                 | Which browser origins may open the socket.                            |
+| `sse`                                     | `true`                        | Serve `Accept: text/event-stream` requests as Server-Sent Events.     |
+| `maxBodySize`                             | `'1mb'`                       | Also the largest WebSocket message.                                   |
+
+The `@Subscription()` options are those of `@Query()` plus `filter` and `resolve`.

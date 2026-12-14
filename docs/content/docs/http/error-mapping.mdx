@@ -1,0 +1,167 @@
+---
+title: Error mapping
+description: Turn known non-HTTP errors, such as database constraint violations, into proper HTTP responses instead of 500s.
+---
+
+Some errors your code throws are not `HttpException`s but still have an obvious HTTP meaning: a
+unique constraint that failed means 409, a domain error such as "out of stock" means 409 or 422.
+Error mappers turn such errors into `HttpException`s, so the client gets a proper response instead of
+a 500, without a `try`/`catch` in every handler.
+
+## Adding a mapper
+
+A mapper receives the error and the request's context, and returns an `HttpException` or
+`undefined` to leave the error alone. Register mappers with `app.mapErrors()`:
+
+```ts title="src/main.ts"
+import { ConflictException, validationErrors } from 'bunavel';
+import { OutOfStock } from './orders/out-of-stock.error';
+
+app.mapErrors(
+  validationErrors(), // opt-in: zod/valibot parse() errors thrown in handlers → 400 with issues
+  (e) => (e instanceof OutOfStock ? new ConflictException('Out of stock') : undefined),
+);
+```
+
+The first mapper that returns an exception wins. Mappers must return an `HttpException`; anything
+else they return is ignored. Call `mapErrors()` before `listen()`, `init()` or `handle()`.
+
+## Mappers and exception filters
+
+Mappers run before [exception filters](/docs/overview/exception-filters) pick a handler:
+
+- A filter that formats `HttpException`s also formats mapped errors.
+- A filter whose `@Catch()` names the original error type still receives the original.
+- Catch-all filters (`@Catch()` with no types) receive the mapped `HttpException`; the original error
+  is its `cause`.
+
+An error thrown inside a [Server-Sent Events](/docs/http/server-sent-events) stream after it has
+started cannot change the response: it is logged as unhandled and ends the stream.
+
+## Database errors
+
+Constraint violations from `Bun.sql` and `bun:sqlite` are mapped by default:
+
+| Error                                                                   | Response                                |
+| ----------------------------------------------------------------------- | --------------------------------------- |
+| Unique or primary key                                                   | 409 `Already exists`                    |
+| Foreign key: row still referenced (or the database doesn't say which)   | 409 `Conflicts with related records`    |
+| Foreign key: referenced row missing (Postgres, MySQL)                   | 422 `Related record not found`          |
+| Not null                                                                | 422 `Missing required value`            |
+| Check                                                                   | 422 `Value not allowed`                 |
+| Exclusion constraint (Postgres)                                         | 409 `Conflicts with an existing record` |
+| Malformed value (`'abc'` as uuid, too long, out of range, STRICT types) | 400 `Invalid value`                     |
+
+Errors are recognised on Postgres (the SQLSTATE in `errno`), MySQL and MariaDB (the error number in
+`errno`) and SQLite (the extended `code`), through `Bun.sql`, and in `bun:sqlite`. SQLite reports
+one code for both foreign-key directions, so both get 409.
+
+Response bodies hold only the generic message, since database messages name tables, columns and
+values. Mapped errors keep the original as `cause`.
+
+### Changing the database mapping
+
+Pass your own `sqlErrors()` to replace the default:
+
+```ts title="src/main.ts"
+import { sqlErrors } from 'bunavel';
+
+app.mapErrors(
+  sqlErrors({
+    expose: process.env.NODE_ENV !== 'production', // add the database's details in development
+    responses: { foreignKey: { status: 422 } },
+  }),
+);
+```
+
+- `expose: true` adds the database's own message and details (`detail`, `code`, `errno`,
+  `constraint`, `table`, `column`) to the body. Use it in development only.
+- `responses` overrides the status and message per kind.
+- `app.disableDefaultErrorMappings()` removes the default mapping without adding another.
+
+### Logging mapped errors
+
+Mapped errors do not reach `app.onUnhandledError`. Instead, `onMappedError(original, mapped, ctx,
+kind)` runs. By default it warns, with the route and request id, for `notNull`, `check`,
+`invalidValue` and `missingReference`, since those usually mean missing validation. It stays quiet
+for `unique`, `foreignKey` and `exclusion`, which are normal races.
+
+```ts title="src/main.ts"
+app.mapErrors(
+  sqlErrors({
+    onMappedError: (original, mapped, ctx, kind) =>
+      logger.warn({ kind, status: mapped.status, route: ctx.route.path, err: original }),
+  }),
+);
+```
+
+Pass `() => {}` to silence it.
+
+### Classifying errors yourself
+
+`classifySqlError(e)` returns the kind (`'unique'`, `'foreignKey'`, `'missingReference'`,
+`'notNull'`, `'check'`, `'exclusion'`, `'invalidValue'`) or `undefined` for anything else, such as
+connection or syntax errors:
+
+```ts title="src/cats/cats.service.ts"
+import { ConflictException, classifySqlError } from 'bunavel';
+
+try {
+  await this.sql`insert into cats ${this.sql(cat)}`;
+} catch (e) {
+  if (classifySqlError(e) === 'unique') throw new ConflictException('A cat with that name exists');
+
+  throw e;
+}
+```
+
+## Malformed bodies
+
+A malformed JSON or form body, read through `ctx.readBody()` or a route's body schema, answers
+400 `Malformed request body`.
+
+A body already read by middleware some other way (`ctx.req.text()` instead of `ctx.readBody()`) is a
+server bug, so it answers a logged 500, not a 400.
+
+## Validation errors
+
+Route schemas need no mapper: failed validation already answers 400 (see
+[Validation](/docs/overview/validation)).
+
+`validationErrors()` covers schemas you call in your own code: zod's or valibot's `parse()`, or
+anything carrying Standard Schema `issues`. It answers 400 with the same body as route validation,
+without `in`. It is off by default, because a schema that fails on server-side data (a third-party
+response) would otherwise answer 400 and show its issues to the client.
+
+## Mappers from modules
+
+Modules can add mappers too. A provider calls `inject(ErrorMappers).add(mapper)` in its constructor:
+
+```ts title="src/payments/payment-errors.ts"
+import { HttpException, Injectable, inject, ErrorMappers } from 'bunavel';
+import { PaymentDeclined } from './payment-declined.error';
+
+@Injectable()
+export class PaymentErrors {
+  constructor() {
+    inject(ErrorMappers).add((e) =>
+      e instanceof PaymentDeclined ? new HttpException(402, 'Payment declined') : undefined,
+    );
+  }
+}
+```
+
+These run after the app's own `mapErrors()` mappers and before the built-in database mapping.
+`disableDefaultErrorMappings()` does not remove them: the module that added them decides.
+`ResilienceModule` adds its own this way, and `ResilienceModule.forRoot({ mapErrors: false })` turns
+them off (see [Resilience](/docs/reliability/resilience)).
+
+## Options
+
+`sqlErrors(options)`:
+
+| Option          | Type                                                   | Default              | Description                                               |
+| --------------- | ------------------------------------------------------ | -------------------- | --------------------------------------------------------- |
+| `expose`        | `boolean`                                              | `false`              | Add the database's message and details to the body.       |
+| `responses`     | `Partial<Record<SqlErrorKind, { status?, message? }>>` |                      | Status and message per kind.                              |
+| `onMappedError` | `(original, mapped, ctx, kind) => void`                | warns on likely bugs | Called for every error this mapper turns into a response. |

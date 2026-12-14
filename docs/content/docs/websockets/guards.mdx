@@ -1,0 +1,189 @@
+---
+title: Guards
+description: Guard the WebSocket upgrade and individual gateway messages, and choose where class-level guards run.
+---
+
+A gateway has two places a guard can stand: the **upgrade**, the HTTP request that opens the connection,
+and each **message** on it. A guard on the upgrade decides who may connect; a guard on messages decides
+what a connected client may do. Guards themselves are introduced in [Guards](/docs/overview/guards).
+
+## Guarding the upgrade
+
+Class-level guards run on the upgrade by default. They get an HTTP `Context`, exactly as on a route, so a
+guard that refuses answers the handshake with an HTTP error and no connection opens:
+
+```ts title="src/auth/auth.guard.ts"
+import { UnauthorizedException, type CanActivate, type Context } from 'bunavel';
+
+export class AuthGuard implements CanActivate {
+  async canActivate(ctx: Context) {
+    const user = await this.sessions.verify(ctx.headers.get('authorization'));
+
+    if (!user) throw new UnauthorizedException();
+
+    ctx.user = user;
+
+    return true;
+  }
+}
+```
+
+```ts title="src/chat/chat.gateway.ts"
+@WebSocketGateway('/chat')
+@UseGuards(AuthGuard)
+export class ChatGateway implements OnGatewayConnection {
+  handleConnection(client: WsClient) {
+    client.send('welcome', { user: client.user }); // what AuthGuard set
+  }
+}
+```
+
+What the upgrade's guards set on `ctx.user` and `ctx.state` stays on the connection: `client.user` and
+`client.state`, and `ctx.user` and `ctx.state` on every message. Guards written for routes, an auth guard or
+`ThrottlerGuard`, work on the upgrade unchanged.
+
+The app's global guards always run on the upgrade too, so a global auth guard can't be bypassed by
+connecting over WebSocket.
+
+<Callout title="Hint">
+  Browsers can't set headers on a WebSocket handshake. Browser clients usually authenticate the
+  upgrade with a cookie, or with a token in the query string (`new URL(ctx.req.url).searchParams`).
+</Callout>
+
+## Guarding messages
+
+Method-level guards always run on their handler's messages. They get a `WsContext`, the message's context:
+
+```ts title="src/chat/in-room.guard.ts"
+import type { CanActivate } from 'bunavel';
+import type { WsContext } from 'bunavel/ws';
+
+export class InRoomGuard implements CanActivate<WsContext> {
+  canActivate(ctx: WsContext) {
+    return ctx.client.isIn((ctx.data as { room: string }).room);
+  }
+}
+```
+
+```ts title="src/chat/chat.gateway.ts"
+@SubscribeMessage('say', Say)
+@UseGuards(InRoomGuard)
+say(ctx: WsCtx<typeof Say>) {
+  ctx.client.broadcast(ctx.data.room, 'said', { text: ctx.data.text });
+}
+```
+
+A guard that returns `false` answers the message with an `exception`, `Forbidden resource`; one that throws
+answers with what it threw (see [Exception filters](/docs/websockets/exception-filters)). Either way the
+connection stays open and the handler doesn't run. `WsGuard` is a shorthand for `CanActivate<WsContext>`.
+
+Guards run before validation, so `ctx.data` is still the raw data in a guard.
+
+### Reading metadata
+
+`ctx.route.metadata` holds what `@SetMetadata()` put on the gateway class and the handler, so the usual
+roles pattern works:
+
+```ts title="src/auth/roles.guard.ts"
+import { SetMetadata, type CanActivate } from 'bunavel';
+import type { WsContext } from 'bunavel/ws';
+
+const ROLES = Symbol('roles');
+
+export const Roles = (...roles: string[]) => SetMetadata(ROLES, roles);
+
+export class RolesGuard implements CanActivate<WsContext> {
+  canActivate(ctx: WsContext) {
+    const roles = ctx.route.metadata.get(ROLES) as string[] | undefined;
+
+    return !roles || roles.includes(String(ctx.user?.role));
+  }
+}
+```
+
+```ts title="src/chat/chat.gateway.ts"
+@SubscribeMessage('kick', Kick)
+@Roles('admin')
+@UseGuards(RolesGuard)
+kick(ctx: WsCtx<typeof Kick>) {
+  ctx.namespace.to(ctx.data.room).emit('kicked', ctx.data);
+}
+```
+
+On a message, `ctx.route.path` is the event and `ctx.route.method` is `'MESSAGE'`.
+
+### Guards shared with routes
+
+A `WsContext` reads like an HTTP `Context` where that makes sense: `req` and `headers` are the upgrade
+request's, `user` and `state` the connection's, and `route.metadata` the handler's. So a guard written for
+routes that reads headers, `user` or metadata works on messages unchanged. One that needs to tell them
+apart checks the context's class:
+
+```ts title="src/auth/lobby.guard.ts"
+import type { CanActivate, Context } from 'bunavel';
+import { WsContext } from 'bunavel/ws';
+
+export class LobbyGuard implements CanActivate<Context | WsContext> {
+  canActivate(ctx: Context | WsContext) {
+    if (ctx instanceof WsContext) return ctx.client.isIn('lobby');
+
+    return true;
+  }
+}
+```
+
+`WsContext.create(ctx)` returns the context as a `WsContext`, throwing for any other kind, and
+`ctx.getType()` returns `'ws'` on a message.
+
+## Where class-level guards run
+
+The `classGuards` option moves the gateway's class-level guards:
+
+```ts title="src/chat/chat.gateway.ts"
+@WebSocketGateway('/chat', { classGuards: 'both' })
+@UseGuards(AuthGuard)
+export class ChatGateway {}
+```
+
+| `classGuards`         | Class-level guards run              | Context         |
+| --------------------- | ----------------------------------- | --------------- |
+| `'upgrade'` (default) | on the upgrade request only         | HTTP `Context`  |
+| `'messages'`          | on every message only               | `WsContext`     |
+| `'both'`              | on the upgrade and on every message | each in its own |
+
+Method-level guards always run on their handler's messages, whatever `classGuards` says. Within a message,
+class-level guards run before method-level ones.
+
+A method-level `@UseGuards()` on a method that isn't a `@SubscribeMessage` handler (`handleConnection`, say)
+fails at startup, since it would never run: put it on the class to guard the upgrade.
+
+## Global guards
+
+The app's global guards (`app.useGlobalGuards()`) always run on the upgrade. With `inheritAppConfig: true`
+they also follow `classGuards`: with `'messages'` or `'both'` they run on every message too, before the
+gateway's own guards.
+
+```ts title="src/chat/chat.gateway.ts"
+@WebSocketGateway('/chat', { inheritAppConfig: true, classGuards: 'both' })
+export class ChatGateway {}
+```
+
+## Rate limiting messages
+
+`ThrottlerGuard` from `bunavel/throttler` works on messages too, as a method-level guard or with
+`classGuards: 'messages'` or `'both'`. It counts per gateway and event against the connection's IP (or the
+upgrade request's forwarded header with `trustProxy`), refuses with an `exception` (`Too Many Requests`),
+and sets no headers, since a message has none. See [Rate limiting](/docs/security/rate-limiting).
+
+```ts title="src/chat/chat.gateway.ts"
+import { ThrottlerGuard } from 'bunavel/throttler';
+
+@SubscribeMessage('say', Say)
+@UseGuards(ThrottlerGuard)
+say(ctx: WsCtx<typeof Say>) {}
+```
+
+## Request-scoped guards
+
+A request-scoped guard on a message gets the instances the upgrade built: messages share their connection's
+scope, `REQUEST` is the upgrade request, and the instances live until the socket closes.

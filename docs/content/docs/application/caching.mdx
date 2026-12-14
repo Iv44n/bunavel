@@ -1,0 +1,128 @@
+---
+title: Caching
+description: Cache JSON values in memory or in Redis with TTLs, and compute missing values once with wrap().
+---
+
+Caching keeps the results of expensive work, such as a slow query or a call to another service, so the
+next request can reuse them. `CacheModule` from `bunavel/redis` provides an injectable `Cache` that
+stores JSON values with a time to live, in process memory or in [Redis](/docs/application/redis).
+
+## Getting started
+
+Import `CacheModule.forRoot()` in the root module. By default it keeps values in memory. The module is
+global.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { CacheModule } from 'bunavel/redis';
+
+@Module({
+  imports: [CacheModule.forRoot({ ttl: 30 })], // seconds
+})
+export class AppModule {}
+```
+
+Inject `Cache` and wrap the expensive call:
+
+```ts title="src/cats/cats.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Cache } from 'bunavel/redis';
+
+@Injectable()
+export class CatsService {
+  private readonly cache = inject(Cache);
+
+  findOne(id: number) {
+    return this.cache.wrap(`cat:${id}`, 60, () => this.load(id));
+  }
+}
+```
+
+`wrap(key, ttl, fn)` returns the cached value, or calls `fn`, caches its result for `ttl` seconds and
+returns it.
+
+## Reading and writing
+
+| Method                  | Description                                                         |
+| ----------------------- | ------------------------------------------------------------------- |
+| `get(key)`              | The value, or `undefined` when there is none (`get<T>()` types it). |
+| `set(key, value, ttl?)` | Stores a value; `ttl` defaults to the module's.                     |
+| `del(key)`              | Removes a key; resolves to whether it existed.                      |
+| `has(key)`              | Whether the key exists.                                             |
+| `wrap(key, ttl, fn)`    | Gets, or computes and stores.                                       |
+
+Values are stored as JSON, so they come back as plain data: a `Date` becomes a string, a class instance a
+plain object. `undefined` can't be cached (JSON has no `undefined`), so `set()` throws for it; store
+`null` instead. A `wrap()` whose `fn` returns `undefined` returns it without caching.
+
+TTLs are in seconds, fractions allowed. `0` means no expiry, and is the module default. A negative or
+non-finite TTL throws a `RangeError` (`wrap()` rejects instead).
+
+## Avoiding stampedes
+
+When a popular key expires, many requests miss it at once. `wrap()` shares one computation between
+concurrent calls for the same key in the process, so the backing service is called once, not once per
+request. A failed computation isn't cached, and the next call tries again.
+
+The shared computation runs outside the first caller's request, so that caller aborting doesn't fail the
+others.
+
+A `set()` or `del()` of the key while `fn` runs wins: the computed value is returned to the callers but
+not written over the newer value or the invalidation.
+
+## Stores
+
+**Memory** (the default) keeps entries in the process. Expired entries are dropped when read and by a
+periodic sweep every `sweepIntervalMs` (60 seconds; `0` turns the sweep off). The sweep's timer doesn't
+keep the process alive and stops on shutdown. `maxEntries` caps memory by evicting the oldest writes
+first.
+
+```ts
+CacheModule.forRoot({ ttl: 30, maxEntries: 10_000 });
+```
+
+**Redis** shares the cache between instances and survives restarts. Import `RedisModule.forRoot()` and
+choose the `redis` store; `redis` names a connection other than the default:
+
+```ts title="src/app.module.ts"
+import { CacheModule, RedisModule } from 'bunavel/redis';
+
+@Module({
+  imports: [
+    RedisModule.forRoot(),
+    CacheModule.forRoot({ store: 'redis', ttl: 60, prefix: 'cats:' }),
+  ],
+})
+export class AppModule {}
+```
+
+The Redis store writes TTLs in milliseconds (`PX`), so fractional TTLs work there too.
+
+`prefix` is prepended to every key, which keeps apps that share a store apart.
+
+### Your own store
+
+A store is any `CacheStore`: `get`, `set(key, value, ttlSeconds)`, `del`, `has` on raw strings, and an
+optional `close()`. Build a `Cache` around it yourself:
+
+```ts
+import { Cache, MemoryStore } from 'bunavel/redis';
+
+const cache = new Cache(new MemoryStore({ maxEntries: 100 }), 30, 'local:');
+```
+
+The constructor takes the store, the default TTL and the prefix. `cache.store` exposes the store, and
+`assertTtl(ttl, where)` is exported for stores that validate TTLs the same way.
+
+## Options
+
+`CacheModule.forRoot(options?)`:
+
+| Option            | Default         | Description                                        |
+| ----------------- | --------------- | -------------------------------------------------- |
+| `store`           | `'memory'`      | `'memory'` or `'redis'`.                           |
+| `redis`           | the default     | Named Redis connection, for the `redis` store.     |
+| `ttl`             | `0` (no expiry) | Default TTL in seconds.                            |
+| `prefix`          | `''`            | Prepended to every key.                            |
+| `maxEntries`      | unbounded       | Memory store: evict the oldest writes beyond this. |
+| `sweepIntervalMs` | `60_000`        | Memory store: how often expired entries are swept. |

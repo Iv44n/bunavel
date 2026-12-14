@@ -1,0 +1,95 @@
+---
+title: Overview
+description: The database integrations bunavel ships, what they share, and how to pick one.
+---
+
+bunavel doesn't tie you to a database or an ORM. It ships one module per data layer, each a thin
+integration that registers the client as a provider, opens it at boot, closes it on shutdown and,
+for the ORMs, carries a transaction through your services without passing it around.
+
+| Package            | What you get                                                                  | Databases                                 |
+| ------------------ | ----------------------------------------------------------------------------- | ----------------------------------------- |
+| `bunavel/sql`      | `SqlModule`: Bun's own SQL client (`Bun.sql`), injected as `Sql`              | Postgres, MySQL, SQLite                   |
+| `bunavel/drizzle`  | `DrizzleModule`: a typed Drizzle database on Bun's drivers                    | Postgres, bun:sqlite; MySQL on Drizzle v1 |
+| `bunavel/prisma`   | `PrismaModule`: your generated Prisma 7 client, plus a Bun.sql driver adapter | Postgres (any Prisma adapter works)       |
+| `bunavel/typeorm`  | `TypeOrmModule`: data sources and repositories, SQLite on bun:sqlite          | Every TypeORM driver                      |
+| `bunavel/mongoose` | `MongooseModule`: connections, models, and schemas from classes               | MongoDB                                   |
+
+## Choosing
+
+- **Raw SQL** with no ORM: [`SqlModule`](/docs/data/sql). It is also the connection the rest of
+  bunavel uses when it needs a database (the outbox, locks, webhooks, workflows, sessions and
+  idempotency keys), so most SQL apps register it even when they use an ORM.
+- **A typed query builder** close to SQL: [Drizzle](/docs/data/drizzle). It runs on `Bun.sql` and
+  can share `SqlModule`'s pool, so Drizzle queries, raw SQL and outbox writes run on one set of
+  connections and in one transaction.
+- **A schema file and generated client**: [Prisma](/docs/data/prisma). bunavel's `PrismaBunSql`
+  adapter runs Prisma on `Bun.sql` and can share `SqlModule`'s pool as well.
+- **Entities and repositories** declared with decorators: [TypeORM](/docs/data/typeorm).
+- **MongoDB**: [Mongoose](/docs/data/mongodb).
+
+You can register more than one. Each module takes a `name` for a second connection, so an app can
+run Drizzle on Postgres for its main data and a bun:sqlite cache next to it.
+
+## What every module shares
+
+All five follow the same shape, so moving between them is mostly a matter of names.
+
+- **`forRoot()` and `forRootAsync()`.** `forRoot()` takes the options directly. `forRootAsync()`
+  reads them from other providers with `useFactory` and `inject`, or from a class with `useClass`
+  or `useExisting` (see [async providers](/docs/fundamentals/async-providers)).
+- **Global connections.** A registered connection is injectable everywhere; you register it once,
+  in the root module.
+- **Checked at boot, closed on shutdown.** A connection the module opens is pinged while the app
+  starts, so a bad URL fails startup with the connection's name, not the first request. It is
+  closed when the app shuts down. A client you built yourself and hand over is borrowed: the
+  module leaves it open unless you ask otherwise.
+- **Field injection.** bunavel uses standard decorators, which have no constructor parameter
+  decorators. Inject with `inject(token)` in a field initializer, or with the module's field
+  decorator (`@InjectDrizzle()`, `@InjectPrisma()`, `@InjectRepository()`, `@InjectModel()`).
+- **Migrations stay with the tool.** None of these modules runs migrations. Use drizzle-kit, the
+  Prisma CLI, the TypeORM CLI, or plain SQL files.
+
+## Transactions without passing them around
+
+The four ORM modules each come with a **transaction host**. Mark a method `@Transactional()` (or
+call `host.withTransaction(fn)`), and inside it `host.tx` is the transaction, in every service the
+call reaches. Outside a transaction, `host.tx` is the plain client, so a repository can always use
+`host.tx` and works both ways.
+
+```ts title="src/cats/cats.service.ts"
+@Transactional()
+async adopt(catId: number, ownerId: number) {
+  await this.host.tx.update(cats).set({ ownerId }).where(eq(cats.id, catId));
+  await this.owners.addCat(ownerId); // uses host.tx too: the same transaction
+} // throws? both writes roll back
+```
+
+The host keeps the transaction in an `AsyncLocalStorage` of its own, used only inside these calls.
+The hosts agree on the rest:
+
+| Feature                       | Behaviour                                                                                                                                                  |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `propagation: 'required'`     | The default. Join the transaction in progress, or start one.                                                                                               |
+| `propagation: 'nested'`       | A savepoint inside the transaction in progress, rolled back on its own (not on MongoDB).                                                                   |
+| `propagation: 'requiresNew'`  | A separate transaction on another connection.                                                                                                              |
+| `host.afterCommit(fn)`        | Runs `fn` once the outermost transaction commits; dropped on rollback.                                                                                     |
+| `host.withoutTransaction(fn)` | Runs `fn` with no transaction, so `host.tx` is the plain client there.                                                                                     |
+| `host.isTransactionActive()`  | Whether a transaction of this connection is open in the current call.                                                                                      |
+| Cancellation                  | A transaction doesn't start once its request was aborted, and rolls back if it was aborted by the time it would commit. `{ cancellable: false }` opts out. |
+
+Work a transaction starts but doesn't await, such as a timer, sees no transaction once it has
+ended: `host.tx` is the plain client there, and `afterCommit()` throws `TransactionFinishedError`.
+
+A `@Transactional()` method must return a promise, and its class must be built by the container.
+Cancellation is described in [Cancellation](/docs/fundamentals/cancellation).
+
+## Outbox and health checks
+
+Drizzle and Prisma transactions on `Bun.sql` can carry an outbox message: pass `host.tx` to
+`outbox.add()` and the message commits or rolls back with your rows. See the
+[transactional outbox](/docs/reliability/transactional-outbox).
+
+Each module has a health indicator in `bunavel/health`: `sqlCheck()`, `drizzleCheck()`,
+`prismaCheck()`, `typeormCheck()` and `mongooseCheck()`. See
+[health checks](/docs/reliability/health-checks).

@@ -1,0 +1,207 @@
+---
+title: Common errors
+description: What the framework's most frequent error messages mean, and how to fix them.
+---
+
+Most mistakes in wiring an app are caught at boot, by `Bunavel.create()`, `init()` or `listen()`, with a message
+that names the class, token or module involved. This page lists the frequent ones, grouped by where they come
+from. `X`, `Y` and `M` stand for the names in your message; an `InjectionToken` appears as
+`InjectionToken(description)`.
+
+## Dependency injection
+
+### `Cannot resolve X in module M`
+
+```text
+Cannot resolve CatsService in module OwnersModule. Is it listed in providers, or exported by an imported module?
+```
+
+A class in `M` called `inject(X)`, and `M` can't see `X`. A module sees its own providers, the exports of the
+modules it imports, and the exports of global modules. Check that:
+
+- `X` is in some module's `providers`;
+- that module lists `X` in `exports`;
+- `M` imports that module (or the module is global);
+- the token is the same object: two `new InjectionToken('X')` calls make two different tokens.
+
+For an optional dependency, use `inject(X, { optional: true })`. See
+[Modules](/docs/overview/modules) and [Custom providers](/docs/fundamentals/custom-providers).
+
+### `Cannot resolve X (dependency of factory Y) in module M`
+
+The same problem for a factory provider's `inject` list. It is checked at boot for every factory, including
+request-scoped and transient ones that only run later.
+
+### `Circular dependency detected: A → B → A`
+
+Two or more providers inject each other, directly or through a chain. The message shows the whole loop. Extract
+what they share into a third provider, or look one side up lazily with `ModuleRef`. See
+[Circular dependency](/docs/fundamentals/circular-dependency).
+
+### `inject(X) was called outside an injection context`
+
+`inject()` only works while the container builds something: in a field initializer, in a constructor, or in a
+factory's synchronous part. This error means it ran elsewhere, typically in a method, a callback, after an
+`await`, or in a class you built with `new` yourself. Move the call to a field initializer, or inject
+[`ModuleRef`](/docs/fundamentals/module-reference) and call `moduleRef.get(X)` later.
+
+### `X is request-scoped, so it only exists inside a request`
+
+```text
+Billing is request-scoped (it injects Tenant), so it only exists inside a request. Inject it from a
+request-scoped provider or a controller, or resolve it with moduleRef.resolve(token, scope).
+```
+
+A `RequestScopeRequiredError`. Something asked for a request-scoped provider (declared, or through what it
+injects, as the chain shows) outside a request: `app.get()`, a singleton built at boot, a module class. Inject
+it where requests are handled, or build it with `app.resolve(X, new RequestScope(request))`. See
+[Injection scopes](/docs/fundamentals/injection-scopes).
+
+Related boot errors name the same chain:
+
+- `Module M can't be request-scoped (...)`: a module class injects something request-scoped. Module classes
+  are built once.
+- `@Mount()` providers, and classes with `@Cron`, `@Interval`, `@Timeout`, `@OnEvent` or `@Policy`, must also be
+  singletons.
+
+### `X is a request-scoped factory and returned a Promise`
+
+Request-scoped and transient factories run per request or per injection, so they must be synchronous. Move the
+async part into a singleton factory and inject its result. See
+[Async providers](/docs/fundamentals/async-providers).
+
+### `X is a factory provider that has not been resolved yet`
+
+Something injected a factory provider before its factory ran, outside the boot sequence that awaits factories.
+
+### `Cannot resolve X: its request scope has ended`
+
+A `RequestScope` was used after `scope.end()`. Create a new scope.
+
+### `resolve(X) needs a RequestScope`
+
+`moduleRef.resolve()` and `app.resolve()` take a `new RequestScope(request)` as their second argument. Testing
+modules and standalone contexts also accept `resolve(X)` with no scope.
+
+## Modules
+
+### `X is not a module. Did you forget @Module()?`
+
+A class in an `imports` list (or the root passed to `Bunavel.create()`) has no `@Module()` decorator. The
+message ends with the import path that led to it. A dynamic module's class needs the decorator too;
+`@Module({})` is enough. A class that is `undefined` here usually comes from two files importing each other.
+
+### `M exports module X which it does not import`
+
+A module can only re-export modules it imports itself. Add `X` to `M`'s `imports`.
+
+### `RouterModule must be imported as RouterModule.register([...routes])`
+
+`RouterModule` was imported as the bare class. Call `register()` with the route tree.
+
+### `RouterModule: X is in the route tree but not imported anywhere in the app`
+
+The route tree names a module the app doesn't import. Import it where it belongs; the tree only says where its
+routes live.
+
+## Controllers and routes
+
+### `X is listed in controllers but has no @Controller()`
+
+Add `@Controller()` to the class, or move it to `providers` if it isn't a controller.
+
+### `Duplicate route GET /cats/:id (in CatsController.findOne)`
+
+Two handlers claim the same method and path (and version, when versioning is on). Duplicates can come from a
+global prefix, a version or a route tree making two paths equal.
+
+### `a wildcard must be the whole final segment`
+
+Bun reads a wildcard only as a whole last segment (`'*'` or `'*name'`). `'*.png'` or `'**'` would match every
+path, and a `*` mid-path would never match. Use a trailing `'/*'` and filter inside the handler.
+
+### `X must be called before listen(), init() or handle()`
+
+Routes compile once, on the first `listen()`, `init()` or `handle()`. Settings that change routes
+(`setGlobalPrefix()`, `enableVersioning()`, `use()`, `useGlobalGuards()`, `useStaticAssets()`, `useHtml()` and
+the like) must come before that.
+
+### `M.configure() must be synchronous`
+
+A module's middleware `configure(consumer)` runs while routes compile. Do async setup in a provider's
+`onModuleInit` instead.
+
+### `forRoutes(X) is not a @Controller() or @Mount() class`
+
+A class passed to `forRoutes()` must be a controller or a mount. Pass a path pattern for anything else.
+
+### `X() needs the microservices package`
+
+`connectMicroservice()` or `Bunavel.createMicroservice()` was called without `bunavel/microservices` loaded.
+Import it once for its side effects (`import 'bunavel/microservices'`), not only its types.
+
+## Requests
+
+These answer a request with a 500 and are logged, since they are bugs in the app rather than client errors.
+
+| Message                                                                        | Cause                                                                                                  |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `Request body was already read; read it with ctx.readBody() or ctx.formData()` | Code read `ctx.req` directly before `readBody()` or a body schema. See [Raw body](/docs/faq/raw-body). |
+| `Middleware X neither returned a response nor called next()`                   | A middleware returned `undefined` without calling `next()`.                                            |
+| `Middleware X called next() more than once`                                    | Call `next()` once per request.                                                                        |
+| `Middleware X called next() after it had already finished`                     | `next()` ran from a timer or a floating promise after the middleware returned.                         |
+
+## Startup and shutdown
+
+### `Application was closed before it started listening`
+
+`close()` was called while `listen()` was still initializing. It is expected when a signal arrives during boot.
+Use [`SHUTDOWN_SIGNAL`](/docs/fundamentals/lifecycle-events#shutdown_signal) to stop bootstrap hooks from waiting.
+
+### `listen({ tls }): ...`
+
+A TLS entry is missing its key or cert, has a file path where PEM contents belong, or uses Bun's deprecated
+`keyFile`/`certFile`/`caFile`. See [HTTPS and multiple servers](/docs/faq/multiple-servers#mistakes-listen-refuses).
+
+### `beforeShutdown hooks still running after 30000ms (beforeShutdownTimeout); continuing shutdown`
+
+A `beforeShutdown` hook ran longer than `app.beforeShutdownTimeout`. Shutdown went on without it. Shorten the
+hook, or raise the timeout.
+
+### `forced exit: shutdown still running`
+
+With `enableShutdownHooks()`, a second signal arrived more than 1.5 s after the first while shutdown was still
+running, so the process exited at once. Find the hook that hangs.
+
+## Standalone contexts
+
+| Message                                                                                           | Fix                                                                                  |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `X is provided by 2 modules (A, B) and none of them is visible from M: select() the one you mean` | `ctx.select(A).get(X)`.                                                              |
+| `select(X): the app has 2 instances of X (dynamic modules)`                                       | Pass the `DynamicModule` object the imports list holds.                              |
+| `Cannot find X among the providers of M (strict: true ...)`                                       | `strict` looks only at the module's own providers; drop it or select another module. |
+| `resolve(X): the application context has closed its request scopes`                               | Resolve before `close()`, or pass a `RequestScope` of your own.                      |
+
+See [Standalone applications](/docs/standalone-applications).
+
+## Testing
+
+- **An override that matched nothing.** `compile()` throws for an `overrideModule()` that matched no import
+  (usually the class was passed while the app imports `X.forRoot()`, or a new `forRoot()` object was passed),
+  and for an `overrideProvider()` token no module registers.
+- **`Override of X was never used`.** A warning from `close()`: a class override nothing built, as a provider,
+  guard, interceptor, filter, controller or through `resolve()`.
+- **`overrideProvider(X).useFactory(): X is not a provider of any module`.** A factory can't replace a class
+  that is only built on its own (a guard in `@UseGuards()`); use `useValue()` or `useClass()`.
+
+See [Testing](/docs/fundamentals/testing).
+
+## Lazy loading
+
+- **`LazyModuleLoader.load(X): X declares controllers`.** Lazily loaded modules can only add providers. Import
+  modules with controllers at boot.
+- **`LazyModuleLoader.load(): expected a module`.** The loader function returned the import namespace or a class
+  without `@Module()`. Return the module class: `import('./x.module').then((m) => m.XModule)`.
+- **`circular lazy load B → A → B`.** Two lazy modules' hooks await each other's load.
+
+See [Lazy-loading modules](/docs/fundamentals/lazy-loading-modules).

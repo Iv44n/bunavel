@@ -1,0 +1,253 @@
+---
+title: Authentication
+description: Resolve the user behind each request into ctx.user and require a signed-in user with AuthGuard, using your own scheme or Better Auth.
+---
+
+Authentication answers one question per request: who is calling? `bunavel/auth` splits that into two
+parts. An **authenticator** turns a request into a user (or nothing), and **`AuthGuard`** refuses
+requests that have no user. Everything else in the security packages, from `@Roles()` to policies,
+reads the user the authenticator produced, so you write that part once.
+
+You can back the authenticator with anything: API keys, JWTs, a session cookie, or
+[Better Auth](https://www.better-auth.com), which `bunavel/auth/better-auth` wires in for you.
+
+## Your first authenticator
+
+Import `AuthModule` and give it an `authenticate` function. It receives the request's context and
+returns the user, or `null`/`undefined` for an anonymous request. Here the cats app accepts an API
+key in a header:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule } from 'bunavel/auth';
+import { CatsModule } from './cats/cats.module';
+
+const apiKeys = new Map([['k_live_1', { id: 'u1', email: 'ada@example.com', role: 'admin' }]]);
+
+@Module({
+  imports: [
+    AuthModule.forRoot({
+      authenticate: (ctx) => apiKeys.get(ctx.headers.get('x-api-key') ?? '') ?? null,
+    }),
+    CatsModule,
+  ],
+})
+export class AppModule {}
+```
+
+`AuthModule` is global: `Authenticator`, `AuthGuard` and `Gate` (see
+[Authorization](/docs/security/authorization)) can be injected anywhere once it is imported.
+
+Defining the authenticator does not protect anything yet. Turn on `AuthGuard` for the whole app:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+
+app.useGlobalGuards(AuthGuard);
+await app.listen(3000);
+```
+
+Every route now answers `401 Unauthorized` unless `authenticate` returned a user. When it did, the
+user is on `ctx.user` for the guards, interceptors and handler that follow:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get, type Ctx } from 'bunavel';
+
+@Controller('/cats')
+export class CatsController {
+  @Get('/mine')
+  mine(ctx: Ctx<'/mine'>) {
+    return { owner: ctx.user };
+  }
+}
+```
+
+You can also apply the guard to a single controller or route with `@UseGuards(AuthGuard)`; see
+[Guards](/docs/overview/guards).
+
+## Public routes
+
+Mark a route or a whole controller with `@Public()` to let anonymous requests through `AuthGuard`:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get, type Ctx } from 'bunavel';
+import { Public } from 'bunavel/auth';
+
+@Controller('/cats')
+export class CatsController {
+  @Get('/')
+  @Public()
+  findAll(ctx: Ctx<'/'>) {
+    return { viewer: ctx.user ?? null };
+  }
+}
+```
+
+The user is still resolved on public routes, so a page can personalize itself for a signed-in
+visitor: `ctx.user` is the user when there is one, and `undefined` otherwise.
+
+## Typing ctx.user
+
+`ctx.user` is `unknown` until you tell bunavel what a user looks like. Register the type once,
+app-wide, by augmenting the `Register` interface:
+
+```ts title="src/types.d.ts"
+declare module 'bunavel' {
+  interface Register {
+    user: { id: string; email: string; role: string };
+  }
+}
+```
+
+From then on `ctx.user` is typed everywhere, and `authenticate` must return that shape. The same
+`Register` interface types ability, role and permission names; see
+[Authorization](/docs/security/authorization).
+
+## How the user is resolved
+
+`authenticate` runs at most once per request. `AuthGuard`, `@Roles()`, `@Can()` and the `Gate` all
+share the result, so stacking several of them never authenticates twice. Concurrent checks on the
+same request wait for the first lookup instead of starting their own.
+
+- **Synchronous or async.** `authenticate` may return the user directly or a promise (or any
+  thenable, such as an ORM query). A synchronous authenticator, like an in-memory API key map or an
+  already-verified JWT, keeps guarded routes free of promises.
+- **Anonymous is remembered.** A request that resolved to no user is not asked again.
+- **Errors are not.** If `authenticate` throws or rejects, the error propagates (a 500 unless you map
+  it) and is not cached as "anonymous".
+
+For a guard of your own, `resolveUser(ctx, authenticator)` returns the request's user through the
+same shared lookup. Inject `Authenticator` to get the authenticator.
+
+## Options from configuration
+
+Use `forRootAsync()` when `authenticate` needs other providers, such as a config service or a token
+verifier:
+
+```ts title="src/app.module.ts"
+AuthModule.forRootAsync({
+  imports: [TokensModule],
+  inject: [TokenVerifier],
+  useFactory: (tokens: TokenVerifier) => ({
+    authenticate: (ctx) => tokens.verify(ctx.headers.get('authorization')),
+  }),
+});
+```
+
+## Better Auth
+
+[Better Auth](https://www.better-auth.com) handles sign-up, sign-in, sessions, OAuth and
+organizations. `bunavel/auth/better-auth` connects it to the app. `better-auth` is an optional peer
+dependency, so install it yourself:
+
+```sh
+bun add better-auth
+```
+
+Create the Better Auth instance as Better Auth's own docs describe (it runs on `bun:sqlite`), then
+import `BetterAuthModule`:
+
+```ts title="src/auth.ts"
+import { Database } from 'bun:sqlite';
+import { betterAuth } from 'better-auth';
+import { bunPassword } from 'bunavel/auth/better-auth';
+
+export const auth = betterAuth({
+  database: new Database('app.sqlite'),
+  emailAndPassword: { enabled: true, password: bunPassword() },
+});
+```
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { BetterAuthModule } from 'bunavel/auth/better-auth';
+import { auth } from './auth';
+
+@Module({ imports: [BetterAuthModule.forRoot({ auth })] })
+export class AppModule {}
+```
+
+`BetterAuthModule.forRoot({ auth })` does three things:
+
+1. Mounts Better Auth's handler at its `basePath` (default `/api/auth`), so its endpoints
+   (`/api/auth/sign-in/email` and the rest) are served by the app.
+2. Configures `AuthModule` for you, with an authenticator that reads Better Auth's session into
+   `ctx.user`. `app.useGlobalGuards(AuthGuard)` and `@Public()` work exactly as above.
+3. Provides `BetterAuthPermissions` (see [Authorization](/docs/security/authorization)) and the
+   instance itself under the `BETTER_AUTH` token.
+
+`bunPassword()` makes Better Auth hash passwords with `Bun.password` (argon2id). It is optional; see
+[Encryption and hashing](/docs/security/encryption-and-hashing#with-better-auth) for what it does to
+existing users.
+
+Type `ctx.user` from Better Auth's inferred session:
+
+```ts title="src/types.d.ts"
+import type { auth } from './auth';
+
+declare module 'bunavel' {
+  interface Register {
+    user: typeof auth.$Infer.Session.user;
+    session: typeof auth.$Infer.Session.session;
+  }
+}
+```
+
+### The session
+
+The authenticator calls Better Auth's `getSession` with the request's headers. When Better Auth
+rolls the session or refreshes its cookie cache, its `Set-Cookie` headers are forwarded through
+`ctx.cookies`, so they reach the response. A session that vanished mid-refresh counts as anonymous,
+not as an error.
+
+Read the session itself (the active organization, impersonation, and so on) with `currentSession`,
+once `ctx.user` has been resolved:
+
+```ts title="src/me/me.controller.ts"
+import { Controller, Get, type Ctx } from 'bunavel';
+import { currentSession } from 'bunavel/auth/better-auth';
+
+@Controller('/me')
+export class MeController {
+  @Get('/')
+  me(ctx: Ctx<'/'>) {
+    return { user: ctx.user, org: currentSession(ctx)?.activeOrganizationId ?? null };
+  }
+}
+```
+
+`currentSession` is typed from `Register['session']`, or takes a type argument.
+
+### Creating the instance from configuration
+
+`BetterAuthModule.forRootAsync({ imports, inject, useFactory })` builds the instance from other
+providers. To use Better Auth with your own `AuthModule` settings instead of `BetterAuthModule`, the
+`betterAuth(auth)` function from `bunavel/auth/better-auth` returns the options (an `authenticate`
+function and a `mount`) to pass to `AuthModule.forRoot()`. You don't get `BetterAuthPermissions`
+that way.
+
+## Mounting an auth server
+
+`AuthModule.forRoot()` takes an optional `mount: { path, fetch }`, which serves a fetch-style handler
+under a path prefix. That is how the Better Auth handler is served, and you can use it for any other
+auth server that exposes a `fetch(req)` function. Mounted handlers run outside guards, interceptors
+and filters. Mounting in general (`app.mount()` and `@Mount()` providers) is covered in
+[Routing](/docs/http/routing).
+
+## Options
+
+`AuthModule.forRoot(options)` / `forRootAsync({ imports, inject, useFactory })`:
+
+| Option         | Type                                                | Description                                                                                |
+| -------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `authenticate` | `(ctx) => User \| null \| undefined` (or a promise) | Required. Resolves the request's user.                                                     |
+| `roles`        | `(user) => string[]`                                | The user's roles, for `@Roles()`. See [Authorization](/docs/security/authorization#roles). |
+| `mount`        | `{ path: string; fetch(req): Response }`            | Serve an auth server under a path prefix.                                                  |
+
+`BetterAuthModule.forRoot({ auth })` / `forRootAsync({ imports, inject, useFactory })`: `auth` is the
+Better Auth instance. Only its `handler`, `api.getSession` (plus `api.hasPermission` and
+`api.userHasPermission` for permissions) and `options.basePath` are used.

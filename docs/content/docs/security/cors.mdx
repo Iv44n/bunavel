@@ -1,0 +1,144 @@
+---
+title: CORS
+description: Let pages on other origins call your API with app-wide CORS settings, per-route overrides and correct preflight handling.
+---
+
+Browsers stop a page on one origin from reading responses from another unless the server says it
+may, through Cross-Origin Resource Sharing (CORS) headers. For requests that aren't "simple" (a JSON
+body, a custom header, `PUT` or `DELETE`), the browser first sends a preflight `OPTIONS` request and
+only sends the real one if the answer allows it.
+
+## Enabling CORS
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+
+app.enableCors({ origin: ['https://app.example.com', /\.example\.com$/], credentials: true });
+await app.listen(3000);
+```
+
+`app.enableCors(options)` is `app.use(cors(options))`. With no options, any origin may read
+responses, without credentials (`origin: '*'`).
+
+`cors()` also works as module middleware, to cover only part of the app:
+
+```ts title="src/app.module.ts"
+import { Module, cors, type MiddlewareConsumer } from 'bunavel';
+
+@Module({})
+export class AppModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(cors({ origin: true })).forRoutes('/public/*');
+  }
+}
+```
+
+## Choosing origins
+
+The `origin` option decides which pages may read responses:
+
+| `origin`                    | Effect                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------ |
+| `'*'` (default)             | Any origin, without credentials.                                                           |
+| `true`                      | The request's origin is echoed back, so credentials can be allowed.                        |
+| a string, RegExp, or a list | Those origins only. `'*'` can't be in a list.                                              |
+| `(origin, ctx) => ...`      | Return `true` to allow, a string to send instead, `false` to refuse. May return a promise. |
+| `false`                     | CORS off: no headers.                                                                      |
+
+`origin: '*'` with `credentials: true` throws at boot, since browsers refuse that combination: list
+the origins that may send credentials instead.
+
+## Per-route settings
+
+`@Cors()` on a controller or a route replaces the fields it names and keeps the middleware's others.
+`@Cors(false)` sends no CORS headers there:
+
+```ts title="src/items/items.controller.ts"
+import { Controller, Cors, Delete, Get } from 'bunavel';
+
+@Controller('/items')
+export class ItemsController {
+  @Cors({ origin: 'https://partner.example.com', maxAge: 600 })
+  @Delete('/:id')
+  remove() {}
+
+  @Cors(false)
+  @Get('/internal')
+  internal() {}
+}
+```
+
+`@Cors()` refines a `cors()` middleware; it does not turn CORS on by itself.
+
+The merged settings are checked when the routes compile, so a conflict (credentials on a route under
+an app-wide `'*'`) fails the boot with the route's name rather than every request. A `cors()` scoped
+to `/public/*` isn't checked against routes it never serves. A route it covers only on some paths
+(`'/files/private/*'` on `'/files/:bucket/:key'`) is checked on its first request there.
+
+## Preflights
+
+Preflights (`OPTIONS` with `Access-Control-Request-Method`) are answered for every path, including
+mounts, static files and paths with no route, since `app.use()` middleware also runs on 404s.
+
+A preflight is matched to the route the browser asks about, the way Bun would route the real
+request: a `@Cors()` on `DELETE /items/:id` applies to a preflight for `DELETE /items/7`, not to one
+for `GET /items/me`. That holds when the preflight lands on an `@Options()` handler or a mount too,
+so an `@Options('/items/:id')` route can't lift a `@Cors(false)` on `DELETE /items/:id`; only a
+`@Cors()` on the `@Options()` route itself takes precedence there.
+
+Set `preflightContinue: true` to pass preflights on to the route (or the 404) with the headers added,
+instead of answering them with `optionsSuccessStatus` (204).
+
+## Order with other middleware
+
+`cors()` runs where it is registered. Middleware registered before it (a rate limit, an IP block)
+also sees preflights, and an `origin` function sees what that middleware put on `ctx`, such as a
+tenant. It does not see the user from a guard, which runs later.
+
+<Callout type="warn">
+  An auth middleware registered before `enableCors()` answers preflights `401`, so every non-simple
+  cross-origin request fails. Register `enableCors()` before auth, or let `OPTIONS` requests
+  carrying `Access-Control-Request-Method` through it.
+</Callout>
+
+Errors and 404s still carry the headers, so the page can read them, in any registration order:
+
+- A response from a later middleware or the route passes through `cors()`.
+- A response that an earlier `app.use()` middleware answered or failed with (a 403 from `useCsrf()`,
+  a 429) gets the plain CORS headers on its way out, with the target route's `@Cors()` applied (so
+  `@Cors(false)` still sends none). On that path the `origin` function runs after the early
+  middleware, without the state of any middleware that never ran. If it throws, that response goes
+  out without CORS headers and the error is logged once.
+
+Module middleware runs after all `app.use()` middleware, and that last step covers only `app.use()`:
+a `cors()` applied in a module misses errors thrown by `app.use()` middleware.
+
+## Caches and Vary
+
+A fixed origin (`'*'` or one string) sends the same headers on every response, requests without an
+`Origin` header included. Where the allowed origin depends on the request (`true`, lists, patterns,
+functions), every response gets `Vary: Origin`, again including those without an `Origin` header, so
+a cache or CDN never hands one origin's answer to another.
+
+## Static files
+
+With a fixed origin (`'*'` or one string) the headers are the same on every response, so Bun keeps
+serving static files natively, with the CORS headers added to the native routes. Any other `origin`
+setting needs the request's `Origin`, so the files are served from JavaScript instead. See
+[Static files](/docs/http/static-files).
+
+## Options
+
+| Option                 | Default                          | Description                                                                                                    |
+| ---------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `origin`               | `'*'`                            | Which origins may read responses (see above).                                                                  |
+| `credentials`          | `false`                          | Send `Access-Control-Allow-Credentials: true`, so browsers include cookies.                                    |
+| `methods`              | `GET,HEAD,PUT,PATCH,POST,DELETE` | Methods a preflight allows.                                                                                    |
+| `allowedHeaders`       | echo the preflight               | Request headers a preflight allows. By default, `Access-Control-Request-Headers` is echoed, with `Vary` on it. |
+| `exposedHeaders`       | none                             | Response headers the page may read beyond the safelisted ones.                                                 |
+| `maxAge`               | not sent                         | Seconds a browser may cache a preflight's answer.                                                              |
+| `preflightContinue`    | `false`                          | Pass preflights on to the route after adding the headers.                                                      |
+| `optionsSuccessStatus` | `204`                            | The status of an answered preflight (a 2xx).                                                                   |

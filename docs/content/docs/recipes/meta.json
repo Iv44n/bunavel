@@ -1,0 +1,10 @@
+{
+  "title": "Recipes",
+  "pages": [
+    "cqrs",
+    "cqrs-aggregates-and-sagas",
+    "crud-generator",
+    "hot-reload",
+    "async-local-storage"
+  ]
+}

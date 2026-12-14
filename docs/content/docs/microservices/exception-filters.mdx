@@ -1,0 +1,130 @@
+---
+title: Exception filters
+description: How message handlers turn errors into replies, and how exception filters change them.
+---
+
+A message handler replies with an error by throwing. The error is serialized into the reply, and the
+client's `send()` rejects with an `RpcException` holding it. Exception filters let you change what a
+given error replies, the same way they do for HTTP routes (see
+[Exception filters](/docs/overview/exception-filters)).
+
+## What an error replies
+
+| Thrown                                      | Reply                                                                                                   |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `new RpcException({ code: 42 })`            | That object: `{ code: 42 }`.                                                                            |
+| `new RpcException('nope')`                  | `{ status: 'error', message: 'nope' }`.                                                                 |
+| An `HttpException` (`NotFoundException`...) | Its body, with `status: 'error'` and its `statusCode`: `{ status: 'error', statusCode: 404, message }`. |
+| Anything else                               | `{ status: 'error', message: 'Internal server error' }`, and the error goes to `app.onUnhandledError`.  |
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, NotFoundException } from 'bunavel';
+import { MessagePattern, RpcException } from 'bunavel/microservices';
+
+@Controller()
+export class CatsController {
+  @MessagePattern('cats.remove')
+  remove(id: number) {
+    if (id < 0) throw new RpcException({ code: 'BAD_ID', id });
+    if (id === 0) throw new RpcException('nope');
+    throw new NotFoundException(`Cat ${id} not found`); // { status: 'error', statusCode: 404, ... }
+  }
+}
+```
+
+An `HttpException` replies its body because a service shared with HTTP routes often throws one; its
+body is what an HTTP client would see, so nothing more leaks than over HTTP. An `RpcException` that
+wraps an `Error` replies Internal server error, since an error's enumerable fields could hold secrets.
+
+On the client:
+
+```ts title="src/adoption/adoption.service.ts"
+try {
+  await this.cats.send('cats.remove', 0);
+} catch (error) {
+  if (error instanceof RpcException) console.log(error.getError()); // { status: 'error', message: 'nope' }
+}
+```
+
+`RpcException`'s `message` is the string, or the `message` field of the object.
+
+## Unhandled errors
+
+An error that isn't an `RpcException` or an `HttpException` goes to `app.onUnhandledError(error, ctx)`,
+which logs it by default. Replace it to report errors elsewhere:
+
+```ts title="src/main.ts"
+app.onUnhandledError = (error, ctx) => console.error(ctx.pattern, error);
+```
+
+A failing event handler has no one to reply to: its error is logged.
+
+## Writing a filter
+
+A filter is a class with `catch(error, ctx)`, decorated with `@Catch()`. On a message handler `ctx` is
+the `RpcContext`. Type the filter `ExceptionFilter<E, RpcContext>`:
+
+```ts title="src/cats/out-of-cats.filter.ts"
+import { Catch, type ExceptionFilter } from 'bunavel';
+import type { RpcContext } from 'bunavel/microservices';
+
+export class OutOfCats extends Error {}
+
+@Catch(OutOfCats)
+export class OutOfCatsFilter implements ExceptionFilter<OutOfCats, RpcContext> {
+  catch(error: OutOfCats, ctx: RpcContext) {
+    return { cats: [], reason: error.message, pattern: ctx.pattern };
+  }
+}
+```
+
+A filter's return value is sent as the reply. A filter that throws sends that error instead, so a
+catch-all filter can turn any error into an `RpcException` of your shape:
+
+```ts title="src/common/all-errors.filter.ts"
+import { Catch, type ExceptionFilter } from 'bunavel';
+import { RpcException, type RpcContext } from 'bunavel/microservices';
+
+@Catch()
+export class AllErrorsFilter implements ExceptionFilter<unknown, RpcContext> {
+  catch(error: unknown) {
+    throw new RpcException({ status: 'error', message: `cats: ${(error as Error).message}` });
+  }
+}
+```
+
+`@Catch(Type, ...)` catches those error classes; `@Catch()` with no argument catches everything.
+
+## Binding filters
+
+Bind filters with `@UseFilters()` on a handler or a controller, or globally on the microservice:
+
+```ts title="src/cats/cats.controller.ts"
+@MessagePattern('cats.list')
+@UseFilters(OutOfCatsFilter, AllErrorsFilter)
+list() {
+  throw new OutOfCats('none left');
+}
+```
+
+```ts title="src/main.ts"
+app.useGlobalFilters(AllErrorsFilter);
+```
+
+The most specific filter that catches the error handles it: method, then class, then global. In a
+hybrid app, the HTTP app's global filters apply to message handlers only with
+`inheritAppConfig: true`.
+
+Filters also handle errors raised before the handler runs: a guard that denies a message (its error
+is `Forbidden resource`), a failed `schema`, a throwing interceptor or pre-request hook. An error a
+streamed reply throws midway goes through the filters too.
+
+## Transport notes
+
+- **gRPC** maps errors to status codes: `RpcException({ code, message })` answers that status. See
+  [gRPC](/docs/microservices/grpc#status-codes).
+- **RabbitMQ** nacks a message refused before its handler, even when a filter answers it, and
+  `nackOnInternalError` nacks one whose handler failed with an internal error. See
+  [RabbitMQ](/docs/microservices/rabbitmq#acknowledgements).
+- **Kafka** retries a failed event in place, and `KafkaRetriableException` retries a request. See
+  [Kafka](/docs/microservices/kafka#retries-and-dead-letters).

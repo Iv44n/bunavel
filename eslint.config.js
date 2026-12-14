@@ -7,7 +7,16 @@ const blocks = ['if', 'for', 'while', 'do', 'try', 'switch', 'block-like'];
 
 export default [
   // Flat config doesn't read .gitignore: agent worktrees under .claude/ are skipped here.
-  { ignores: ['**/dist/**', '**/node_modules/**', '.claude/**'] },
+  {
+    ignores: [
+      '**/dist/**',
+      '**/node_modules/**',
+      '.claude/**',
+      'docs/.next/**',
+      'docs/.source/**',
+      'docs/out/**',
+    ],
+  },
   {
     files: ['**/*.ts', '**/*.tsx', '**/*.js', '**/*.mjs', '**/*.cjs'],
     languageOptions: { parser: tsParser, ecmaVersion: 'latest', sourceType: 'module' },

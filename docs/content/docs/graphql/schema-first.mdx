@@ -1,0 +1,160 @@
+---
+title: Schema first
+description: Write the schema in SDL files and bind resolver classes to it by name.
+---
+
+In schema first, the schema is the source of truth: you write it in GraphQL's schema definition language
+(SDL), and resolver classes bind to its types and fields by name. Everything else (guards, interceptors,
+filters, argument validation, loaders, subscriptions) works the same as in code first.
+
+## The schema
+
+Put the SDL in `.graphql` or `.gql` files:
+
+```graphql title="src/cats/cats.graphql"
+interface Node {
+  id: ID!
+}
+
+type Cat implements Node {
+  id: ID!
+  name: String!
+  owner: Owner!
+}
+
+type Query {
+  cats: [Cat!]!
+  cat(id: ID!): Cat
+}
+
+type Mutation {
+  createCat(name: String!): Cat!
+}
+```
+
+```graphql title="src/owners/owners.graphql"
+type Owner implements Node {
+  id: ID!
+  name: String!
+}
+
+extend type Query {
+  owner(id: ID!): Owner
+}
+```
+
+and point `typePaths` at them:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { GraphQLModule } from 'bunavel/graphql';
+
+@Module({
+  imports: [GraphQLModule.forRoot({ typePaths: ['src/**/*.graphql'] })],
+  providers: [CatsService, CatsResolver],
+})
+export class AppModule {}
+```
+
+`typePaths` are [Bun.Glob](https://bun.com/docs/api/glob) patterns, relative to the working directory or
+absolute. The files are read in sorted order and combined, and `extend type` across files is merged. A
+pattern that matches no file fails boot.
+
+`typeDefs` takes SDL strings instead (one or an array), and combines with `typePaths`:
+
+```ts title="src/app.module.ts"
+GraphQLModule.forRoot({
+  typeDefs: 'type Query { hello(name: String!): String! }',
+});
+```
+
+Passing either option switches the module to schema first. `autoSchemaFile` doesn't apply, since the app
+already has its SDL.
+
+## Binding resolvers
+
+Resolver classes bind by name. `@Resolver('Cat')` names the type whose fields its `@ResolveField()` methods
+resolve, and the root decorators take the field's name (default: the method name). No types are given:
+they come from the SDL.
+
+```ts title="src/cats/cats.resolver.ts"
+import { inject } from 'bunavel';
+import { Args, Mutation, Parent, Query, ResolveField, Resolver } from 'bunavel/graphql';
+import { z } from 'zod';
+
+@Resolver('Cat')
+export class CatsResolver {
+  private readonly catsService = inject(CatsService);
+
+  @Query()
+  cats() {
+    return this.catsService.findAll();
+  }
+
+  @Query('cat')
+  @Args('id')
+  findOne(id: string) {
+    return this.catsService.findOne(id);
+  }
+
+  @ResolveField()
+  @Parent()
+  owner(cat: { ownerId: string }) {
+    return this.catsService.ownerOf(cat.ownerId);
+  }
+
+  @Mutation()
+  @Args({ schema: z.object({ name: z.string().min(1) }) })
+  createCat(input: { name: string }) {
+    return this.catsService.create(input.name);
+  }
+}
+```
+
+- `@Query()`, `@Mutation()` and `@Subscription()` bind the method to the field of the same name on the
+  root type; `@Query('cat')` binds it to `cat`.
+- `@ResolveField()` binds to the field of the same name on the resolver's type; `@ResolveField('owner')`
+  names it.
+- `@Args('id')` passes one argument by name; `@Args()` passes them all as one object, and
+  `@Args({ schema })` validates them all first (see [Mutations](/docs/graphql/mutations#validating-input)).
+- `@Parent()`, `@Context()` and `@Info()` work as in code first.
+
+A resolver method for a field the SDL doesn't declare fails boot, as does a `@Mutation()` or
+`@Subscription()` when the SDL has no such root type, so a typo can't leave a field unresolved.
+
+## The resolvers option
+
+Some implementations aren't methods of a resolver class: scalars, how interfaces and unions pick a type,
+and small field functions. Pass them by type name in `resolvers`:
+
+```ts title="src/app.module.ts"
+import { GraphQLModule } from 'bunavel/graphql';
+import { Upper } from './common/scalars/upper.scalar';
+
+GraphQLModule.forRoot({
+  typePaths: ['src/**/*.graphql'],
+  resolvers: {
+    Upper, // scalar Upper in the SDL
+    Node: {
+      __resolveType: (value) => ('ownerId' in (value as object) ? 'Cat' : 'Owner'),
+    },
+    Query: { version: () => '1.0' },
+  },
+});
+```
+
+- A `GraphQLScalarType` implements the SDL's scalar of that name (see [Scalars](/docs/graphql/scalars)).
+- `__resolveType(value, context)` returns the type name of an interface's or union's value. Without one,
+  graphql-js reads the value's `__typename`.
+- Other entries are plain graphql-js field resolvers, `(parent, args, context, info)`. They don't go through
+  guards, interceptors or argument validation, and they aren't checked for cancellation.
+
+An entry naming a type or field the SDL doesn't have fails boot, as does `__resolveType` on a type that is
+neither an interface nor a union.
+
+## Code first or schema first?
+
+Both build a graphql-js schema and execute it the same way; pick by where you want the schema to live.
+Code first keeps types next to the TypeScript that produces them and generates the SDL (`autoSchemaFile`).
+Schema first suits a team that designs the SDL first or shares it with other services. bunavel doesn't
+generate TypeScript types from SDL, so in schema first you type resolver values yourself.

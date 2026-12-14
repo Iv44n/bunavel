@@ -1,0 +1,296 @@
+---
+title: MongoDB
+description: Use MongoDB through Mongoose, with injected models, schemas built from classes, and transactions every query joins.
+---
+
+`bunavel/mongoose` registers [Mongoose](https://mongoosejs.com) connections and models as
+providers. `MongooseModule.forRoot()` opens a connection at boot and closes it on shutdown,
+`forFeature()` compiles models on it, and `@Schema()`, `@Prop()` and `SchemaFactory` build schemas
+from classes. A `MongooseTransactionHost` with `@Transactional()` runs a transaction that every
+query of the connection's models joins, without passing `{ session }`.
+
+## Installation
+
+```sh
+bun add mongoose
+```
+
+Mongoose 9 and the MongoDB driver run on Bun, over `node:net` and `node:tls`.
+
+## Defining a schema
+
+Describe the document as a class. `@Prop()` records each path, `@Schema()` the schema options, and
+`SchemaFactory.createForClass()` builds the `mongoose.Schema`:
+
+```ts title="src/cats/cat.schema.ts"
+import { Types, type HydratedDocument } from 'mongoose';
+import { Prop, Schema, SchemaFactory } from 'bunavel/mongoose';
+
+@Schema({ timestamps: true })
+export class Cat {
+  @Prop({ type: String, required: true }) name!: string;
+  @Prop({ type: Number, min: 0 }) age!: number;
+  @Prop([String]) tags!: string[];
+  @Prop({ type: Types.ObjectId, ref: 'Owner' }) owner?: Types.ObjectId;
+
+  greet() {
+    return `meow, I am ${this.name}`; // methods, statics and getters come along
+  }
+}
+
+export const CatSchema = SchemaFactory.createForClass(Cat);
+export type CatDocument = HydratedDocument<Cat>;
+```
+
+<Callout type="warn">
+  Give every `@Prop()` its type: `@Prop(String)`, `@Prop({ type: Number, min: 0 })`,
+  `@Prop([String])`. Standard decorators carry no type metadata. An options object without `type`
+  is refused, since Mongoose would read `required` as a nested path.
+</Callout>
+
+## Registering the connection and models
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { MongooseModule } from 'bunavel/mongoose';
+import { CatsModule } from './cats/cats.module';
+
+@Module({
+  imports: [MongooseModule.forRoot(process.env.MONGO_URL!), CatsModule],
+})
+export class AppModule {}
+```
+
+`forFeature()` compiles each model on the connection and provides it to the module that imports
+it:
+
+```ts title="src/cats/cats.module.ts"
+import { Module } from 'bunavel';
+import { MongooseModule } from 'bunavel/mongoose';
+import { Owner, OwnerSchema } from '../owners/owner.schema';
+import { Cat, CatSchema } from './cat.schema';
+import { CatsService } from './cats.service';
+
+@Module({
+  imports: [
+    MongooseModule.forFeature([
+      { name: Cat.name, schema: CatSchema },
+      { name: Owner.name, schema: OwnerSchema },
+    ]),
+  ],
+  providers: [CatsService],
+})
+export class CatsModule {}
+```
+
+Connections are global; models are provided where `forFeature()` is imported.
+
+## Injecting models
+
+Put `@InjectModel(name)` on a field:
+
+```ts title="src/cats/cats.service.ts"
+import type { Model } from 'mongoose';
+import { InjectModel } from 'bunavel/mongoose';
+import { Cat } from './cat.schema';
+
+export class CatsService {
+  @InjectModel(Cat.name) private readonly cats!: Model<Cat>;
+
+  create(name: string, age: number) {
+    return this.cats.create({ name, age });
+  }
+
+  findAll() {
+    return this.cats.find().exec();
+  }
+}
+```
+
+Without the decorator: `private readonly cats = inject(getModelToken(Cat.name))`.
+`@InjectConnection()` injects the Mongoose `Connection`.
+
+## Transactions
+
+`@Transactional()` runs a method in `connection.transaction()`. Every query of the connection's
+models inside it uses the transaction's session by itself:
+
+```ts title="src/cats/cats.service.ts"
+import type { Model } from 'mongoose';
+import { InjectModel, Transactional } from 'bunavel/mongoose';
+import { Owner } from '../owners/owner.schema';
+import { Cat } from './cat.schema';
+
+export class CatsService {
+  @InjectModel(Cat.name) private readonly cats!: Model<Cat>;
+  @InjectModel(Owner.name) private readonly owners!: Model<Owner>;
+
+  @Transactional()
+  async adopt(catId: string, ownerId: string) {
+    await this.cats.updateOne({ _id: catId }, { owner: ownerId }); // in the transaction
+    await this.owners.updateOne({ _id: ownerId }, { $inc: { cats: 1 } }); // same one
+  } // throws? both are rolled back
+}
+```
+
+This uses Mongoose's `transactionAsyncLocalStorage` option, which the module turns on by default.
+It is a setting of the `mongoose` instance, shared by all its connections.
+
+Inject the host with `@InjectTransactionHost()` when you need it: `host.session` is the
+transaction's session wherever the call goes, and `host.withTransaction(fn)` runs `fn` in a
+transaction without a decorator.
+
+<Callout type="warn">
+  Transactions need a replica set or a sharded cluster. A single-node replica set is enough for
+  development. On a standalone `mongod` they fail with `TransactionsUnsupportedError`.
+</Callout>
+
+### Propagation and options
+
+A call inside a transaction joins it (`propagation: 'required'`); `'requiresNew'` runs one in a
+session of its own. MongoDB has no savepoints, so there is no `'nested'`.
+
+`options` goes to the driver when a transaction starts (read and write concern, read preference),
+and is refused on a call that joins:
+
+```ts
+@Transactional({ options: { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } } })
+async transfer() {}
+```
+
+### Retries and side effects
+
+The driver retries the whole function on a transient error. Documents saved in it, including ones
+loaded or built outside it, are given the transaction's session, so Mongoose resets them between
+attempts and the retry writes them again.
+
+Because the function can run more than once, keep side effects for `host.afterCommit(fn)`. It runs
+after the commit, not after an abort (an `abortTransaction()` of your own included), and callbacks
+from an attempt that was retried are dropped.
+
+`host.withoutTransaction(fn)` runs `fn` with no session at all: its writes are its own and survive a
+rollback. Work left running after a transaction, such as a timer, sees no session. Cancellation
+works as on every host: an aborted request's transaction is aborted instead of committed
+(`{ cancellable: false }` opts out).
+
+### MongoDB's limits
+
+These come from MongoDB and Mongoose:
+
+- Operations of one transaction run one at a time: `Promise.all` over its queries, or
+  `Model.create(a, b)`, fails.
+- `Model.collection.*` and `connection.db` go around Mongoose and don't join the transaction.
+- `estimatedDocumentCount()` can't run in a transaction.
+- Mongoose's async storage holds one session for every connection, so inside a transaction a query
+  of another connection's model fails with `ClientSession must be from the same MongoClient`. Pass
+  it `{ session: null }`.
+
+## Several connections
+
+```ts title="src/app.module.ts"
+MongooseModule.forRoot(process.env.MONGO_URL!),
+MongooseModule.forRoot(process.env.LOGS_URL!, { connectionName: 'logs' }),
+MongooseModule.forFeature([{ name: Log.name, schema: LogSchema }], 'logs'),
+```
+
+```ts
+@InjectModel(Log.name, 'logs') private readonly logs!: Model<Log>;
+@InjectConnection('logs') private readonly logsConnection!: Connection;
+
+@Transactional('logs') // or { connection: 'logs' }
+async archive() {}
+```
+
+The tokens are `getConnectionToken(name)`, `getModelToken(model, name)` and
+`getTransactionHostToken(name)`.
+
+## Schemas in detail
+
+- `@Prop()` fields of base classes are included; a subclass's replaces one of the same name.
+- Methods, statics, getters and setters come along through `schema.loadClass()`.
+- `@Prop({ type: { street: String } })` makes a single nested subdocument; use
+  `@Prop({ type: Object })` for an untyped one. `@Prop(SubSchema)` embeds a schema.
+- Type documents with `HydratedDocument<Cat>`.
+
+## Discriminators
+
+A model definition can list discriminators. Each is injectable by its own name, from its base
+model:
+
+```ts title="src/cats/cats.module.ts"
+MongooseModule.forFeature([
+  {
+    name: Cat.name,
+    schema: CatSchema,
+    discriminators: [{ name: Lion.name, schema: LionSchema }],
+  },
+]);
+```
+
+```ts
+@InjectModel(Lion.name) private readonly lions!: Model<Lion>;
+```
+
+A model is compiled once per connection: a second import of the same name reuses it, and one with
+another schema keeps the first, with a process warning.
+
+## Async configuration
+
+The factory returns the URI with the options:
+
+```ts title="src/app.module.ts"
+MongooseModule.forRootAsync({
+  imports: [ConfigModule],
+  inject: [DatabaseConfig],
+  useFactory: (config: DatabaseConfig) => ({ uri: config.mongoUrl, dbName: 'cats' }),
+});
+```
+
+It also takes `useClass` or `useExisting`: a `MongooseOptionsFactory` whose
+`createMongooseOptions(name)` receives the connection's name. `connectionName` goes on
+`forRootAsync()` itself.
+
+## Lifecycle
+
+The connection is opened at boot, so a bad URI fails startup naming it, after `retryAttempts`
+retries; lower `serverSelectionTimeoutMS` to fail sooner. It is destroyed on shutdown, which also
+drops it from `mongoose.connections`. When a connection fails, or its `connectionFactory` throws,
+the connections the app already opened are destroyed.
+
+A `lazyConnection` doesn't wait at boot. If it can't connect it retries in the background every
+`retryDelay`, with one process warning per outage, until it connects or the app closes;
+`retryAttempts` doesn't apply to it.
+
+## Health checks
+
+`mongooseCheck({ connection? })` in `bunavel/health` runs a `ping` command, cancelled on timeout
+through the driver's `signal`. It is down while the connection isn't connected. See
+[health checks](/docs/reliability/health-checks).
+
+## Options
+
+`forRoot(uri, options?)` takes Mongoose's `ConnectOptions` (`dbName`, `serverSelectionTimeoutMS`...)
+plus:
+
+| Option                         | Default     | Description                                                                      |
+| ------------------------------ | ----------- | -------------------------------------------------------------------------------- |
+| `connectionName`               | `'default'` | Names a second connection.                                                       |
+| `retryAttempts`                | `0`         | Times to retry connecting at boot.                                               |
+| `retryDelay`                   | `3000`      | ms between retries.                                                              |
+| `lazyConnection`               | `false`     | Don't wait for the connection at boot.                                           |
+| `connectionFactory`            |             | `(connection, name)`, called once the connection is created: plugins, listeners. |
+| `transactionAsyncLocalStorage` | `true`      | Let queries inside a host transaction use its session without `{ session }`.     |
+
+Two registrations with one name fail boot before either connects.
+
+`forFeature(models, connectionName?)` takes `{ name, schema, collection?, discriminators? }` per
+model; a discriminator is `{ name, schema, value? }`.
+
+### Transaction options
+
+| Option        | Default      | Description                                                  |
+| ------------- | ------------ | ------------------------------------------------------------ |
+| `propagation` | `'required'` | `'required'` or `'requiresNew'`.                             |
+| `options`     |              | The driver's transaction options, when a transaction starts. |
+| `cancellable` | `true`       | Abort the transaction when the request was aborted.          |
+| `connection`  | `'default'`  | `@Transactional()` only: which connection.                   |

@@ -1,0 +1,95 @@
+---
+title: Decorators
+description: Every decorator bunavel/openapi exports, where it can go and what it documents.
+---
+
+All OpenAPI decorators are exported from `bunavel/openapi`. They only add documentation: none of
+them changes how a route behaves. Each is a standard (TC39) decorator, so they compose with route,
+guard and validation decorators in any order.
+
+Decorators placed on a controller class apply to every route in it. Class-level entries come first
+and the method's own entries after, so a method can add to or override what the class declares.
+
+## Operations and grouping
+
+| Decorator                 | Applies to    | Description                                                                                                     |
+| ------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------- |
+| `@ApiTags(...tags)`       | class, method | Groups operations. On a method, adds to the controller's tags. Default: the controller name minus `Controller`. |
+| `@ApiOperation(options)`  | method        | `summary`, `description`, `operationId`, `deprecated`, `tags`, `externalDocs`.                                  |
+| `@ApiExcludeEndpoint()`   | method        | Leaves the route out of the document.                                                                           |
+| `@ApiExcludeController()` | class         | Leaves every route of the controller out.                                                                       |
+
+See [Operations](/docs/openapi/operations).
+
+## Responses
+
+| Decorator                                   | Applies to    | Status                       |
+| ------------------------------------------- | ------------- | ---------------------------- |
+| `@ApiResponse(options)`                     | class, method | `200` unless `status` is set |
+| `@ApiOkResponse(options?)`                  | class, method | `200`                        |
+| `@ApiCreatedResponse(options?)`             | class, method | `201`                        |
+| `@ApiAcceptedResponse(options?)`            | class, method | `202`                        |
+| `@ApiNoContentResponse(options?)`           | class, method | `204`                        |
+| `@ApiBadRequestResponse(options?)`          | class, method | `400`                        |
+| `@ApiUnauthorizedResponse(options?)`        | class, method | `401`                        |
+| `@ApiForbiddenResponse(options?)`           | class, method | `403`                        |
+| `@ApiNotFoundResponse(options?)`            | class, method | `404`                        |
+| `@ApiConflictResponse(options?)`            | class, method | `409`                        |
+| `@ApiUnprocessableEntityResponse(options?)` | class, method | `422`                        |
+| `@ApiTooManyRequestsResponse(options?)`     | class, method | `429`                        |
+| `@ApiInternalServerErrorResponse(options?)` | class, method | `500`                        |
+| `@ApiDefaultResponse(options?)`             | class, method | `default`                    |
+
+Options: `status`, `description`, `type`, `schema`, `isArray`, `contentType`, `headers`, `example`,
+`examples`. See [Responses](/docs/openapi/operations#responses).
+
+## Parameters and bodies
+
+| Decorator             | Applies to    | Description                                                      |
+| --------------------- | ------------- | ---------------------------------------------------------------- |
+| `@ApiParam(options)`  | class, method | Describes a path parameter. Only names in the path are accepted. |
+| `@ApiQuery(options)`  | class, method | Describes or adds a query parameter.                             |
+| `@ApiHeader(options)` | class, method | Describes or adds a request header (matched case-insensitively). |
+| `@ApiCookie(options)` | class, method | Describes or adds a cookie parameter.                            |
+| `@ApiBody(options)`   | class, method | Describes, overrides or adds the request body.                   |
+
+Parameter options: `name` (required), `description`, `required`, `deprecated`, `type`, `schema`,
+`example`. Body options: `description`, `type`, `schema`, `isArray`, `required`, `contentType`,
+`example`, `examples`. See [Types and parameters](/docs/openapi/types-and-parameters).
+
+## Security
+
+| Decorator                     | Applies to    | Description                                                                    |
+| ----------------------------- | ------------- | ------------------------------------------------------------------------------ |
+| `@ApiBearerAuth(name?)`       | class, method | Requires the bearer scheme `name` (default `'bearer'`), defining it if needed. |
+| `@ApiCookieAuth(name?)`       | class, method | Requires the cookie scheme `name` (default `'cookie'`).                        |
+| `@ApiSecurity(name, scopes?)` | class, method | Requires the scheme `name`, with optional scopes.                              |
+
+Several requirement decorators are alternatives. See [Security](/docs/openapi/security).
+
+## Types
+
+The option objects are exported as types for helpers that build decorators:
+
+```ts title="src/common/api-problem.ts"
+import { ApiResponse, type ApiResponseOptions } from 'bunavel/openapi';
+
+export const ApiProblem = (status: number, options: Omit<ApiResponseOptions, 'status'> = {}) =>
+  ApiResponse({ ...options, status, schema: { $ref: '#/components/schemas/Problem' } });
+```
+
+| Type                  | For                                                            |
+| --------------------- | -------------------------------------------------------------- |
+| `ApiOperationOptions` | `@ApiOperation()`                                              |
+| `ApiResponseOptions`  | `@ApiResponse()` and its shorthands                            |
+| `ApiParameterOptions` | `@ApiParam()`, `@ApiQuery()`, `@ApiHeader()`, `@ApiCookie()`   |
+| `ApiBodyOptions`      | `@ApiBody()`                                                   |
+| `ResponseStatus`      | A status code, `'1XX'` to `'5XX'`, or `'default'`              |
+| `TypeSchema`          | What `type` accepts: a Standard Schema or Standard JSON Schema |
+| `JsonSchema`          | What `schema` accepts: raw JSON Schema as plain data           |
+
+<Callout title="Hint">
+  A raw `schema` may reference a component with `$ref`. Define the component in the
+  `components.schemas` option so the reference resolves; references that already point at
+  `#/components/...` are left as written.
+</Callout>

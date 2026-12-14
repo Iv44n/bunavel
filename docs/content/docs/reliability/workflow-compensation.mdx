@@ -1,0 +1,102 @@
+---
+title: Compensation and determinism
+description: Undo completed steps when a workflow fails or is cancelled, and keep run() deterministic so replays and new versions stay safe.
+---
+
+A workflow that charged a card and then fails to ship has to give the money back. Database transactions can't span two days and three services, so instead each step can declare how to **undo** itself. This pattern is often called a saga.
+
+## Compensating a step
+
+Pass `compensate` to a step. It receives the step's result:
+
+```ts title="src/orders/fulfil-order.workflow.ts"
+const hold = await ctx.step('reserve-stock', () => this.stock.reserve(order), {
+  compensate: (hold) => this.stock.release(hold),
+});
+
+const charge = await ctx.step(
+  'charge',
+  ({ idempotencyKey, signal }) => this.payments.charge(order, { idempotencyKey, signal }),
+  {
+    compensate: (charge, { idempotencyKey }) => this.payments.refund(charge, { idempotencyKey }),
+  },
+);
+```
+
+When the instance **fails, is cancelled or times out**, the compensations of completed steps run, newest first (by completion time). Each one is:
+
+- **journaled**, with kind `compensation` under the step's name, so a restart doesn't undo twice;
+- **retried like a step**, with the same retry settings;
+- given a context of `{ idempotencyKey, signal, attempt }`, where the key is `<instance id>:compensate:<step name>`.
+
+A step that never completed has nothing to undo, so its compensation doesn't run.
+
+## Failing on purpose
+
+`ctx.fail(message, { cause? })` fails the instance at once, after its compensations:
+
+```ts title="src/orders/fulfil-order.workflow.ts"
+if (decision.key === 'expired' || !decision.value.approved) ctx.fail('not approved');
+```
+
+Its return type is `never`, so TypeScript narrows after it. Cancelling from outside (`client.cancel(id)`) runs the same compensations and ends the instance `cancelled`; `client.terminate(id)` stops it without them.
+
+## The point of no return
+
+Some steps shouldn't be undone once later steps start: after an order ships, a failed invoice email shouldn't refund the customer. `ctx.commit(name)` marks that point:
+
+```ts title="src/orders/fulfil-order.workflow.ts"
+await ctx.step('ship', () => this.shipping.ship(order));
+await ctx.commit('shipped'); // nothing before this is undone any more
+await ctx.step('send-invoice', () => this.mailer.invoice(order));
+```
+
+`commit()` drops the compensations of steps that finished before it, by journal time. A step that a concurrent branch finishes after the commit is still undone.
+
+## When an undo fails
+
+A compensation that runs out of attempts ends the instance `compensation_failed`. Its error is a `CompensationFailedError`, whose `original` is what started the unwind (the failure or the cancel). Fix the cause, then call `client.retry(id)`: it resumes the remaining compensations. You can also finish the cleanup by hand and leave the instance as it is.
+
+## Determinism
+
+`run()` is replayed from the top on every resume, and the journal answers each operation it has already seen. That only works if `run()` asks for the same operations each time. The rules:
+
+- **Keep I/O in steps.** Database reads, HTTP calls, `Date.now()` and `Math.random()` give different answers on replay. Put them in a step, or use `ctx.now()`, `ctx.random()` and `ctx.uuid()`, which are journaled or seeded by the instance id.
+- **Never call `ctx` inside a step function.** It throws `WorkflowDefinitionError`.
+- **Give steps, waits and children unique names.**
+- **Keep no per-run state on `this`.** The class is a singleton: concurrent instances share it.
+- **In concurrent branches, await only `ctx` operations.** See [Running branches concurrently](/docs/reliability/workflow-waits#running-branches-concurrently).
+- **Use `waitForAny`, not `Promise.race` or `Promise.any`**, over durable operations.
+
+### Unnamed operations
+
+Operations without a name are named from what they are: `ctx.sleep('5m')` is `sleep:5m`, and a keyed `waitForSignal` includes its key. Repeats are numbered (`#2`, `#3`...). `ctx.sleep({ until })` is counted as `sleep:until`, so compute its time with `ctx.now()` or give it a name. Repeats of the same unnamed operation in concurrent branches are interchangeable, which is why `ctx.now()` should be named there.
+
+### What is detected
+
+The journal is keyed by each operation's kind and name, not its position. Two changes are caught and fail the instance with `WorkflowNonDeterminismError`:
+
+- a name the journal holds under another kind (a step that became a sleep);
+- journal entries that a run which returned never asked for (a step renamed or removed).
+
+A renamed step is new to the journal, so it runs before the leftover entry is noticed at the end. **Changing a step's body isn't detected at all.**
+
+Invalid options (a bad duration, a priority out of range, a backoff function that throws) throw in `run()` or fail the instance with `WorkflowDefinitionError`. Only store failures are retried.
+
+## Versioning a workflow
+
+To change a workflow that has instances in flight, ship the change as a new version and keep the old class registered until its instances finish:
+
+```ts title="src/orders/fulfil-order.workflow.ts"
+@Workflow('order.fulfil', { version: 1 })
+export class FulfilOrderV1 implements WorkflowRunner<Order, Receipt> {
+  // the old run(), unchanged
+}
+
+@Workflow('order.fulfil', { version: 2 })
+export class FulfilOrder implements WorkflowRunner<Order, Receipt> {
+  // the new run()
+}
+```
+
+List both in `providers`. `start()` picks the highest registered version (or the one in `start({ version })`), and each instance keeps the version it started with. Workers claim only versions they register, so during a rolling deploy an old worker never runs a version-2 instance. Once `client.list({ workflow: 'order.fulfil', version: 1 })` comes back empty of unfinished instances, remove the old class.

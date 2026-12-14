@@ -1,0 +1,32 @@
+import { createGetUrl } from 'fumadocs-core/source';
+
+export const appName = 'bunavel';
+export const docsRoute = '/docs';
+export const docsImageRoute = '/og/docs';
+
+// The repository the "Edit on GitHub" and header links point at. Set `user` and `repo` once
+// the repository is public; while `user` is empty, the site shows no GitHub links.
+export const gitConfig = {
+  user: '',
+  repo: 'bunavel',
+  branch: 'main',
+};
+
+export const repoUrl = gitConfig.user
+  ? `https://github.com/${gitConfig.user}/${gitConfig.repo}`
+  : undefined;
+
+// The docs live in docs/content/docs inside the framework repository.
+export function editUrl(pagePath: string): string | undefined {
+  if (!repoUrl) return undefined;
+
+  return `${repoUrl}/blob/${gitConfig.branch}/docs/content/docs/${encodeURI(pagePath)}`;
+}
+
+const getImageUrl = createGetUrl(docsImageRoute);
+
+export function getPageImageUrl(page: { slugs: string[]; locale?: string }) {
+  const segments = [...page.slugs, 'image.png'];
+
+  return { segments, url: getImageUrl(segments, page.locale) };
+}

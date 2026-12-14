@@ -10,3 +10,11 @@ bench/results*.json
 bench/public/
 test/fixtures/prisma/generated/
 bench/logs/
+
+# docs site (Next.js build output and generated files)
+docs/.next/
+docs/.source/
+docs/out/
+docs/next-env.d.ts
+docs/*.tsbuildinfo
+docs/.vercel/

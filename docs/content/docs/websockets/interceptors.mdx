@@ -1,0 +1,107 @@
+---
+title: Interceptors
+description: Wrap gateway message handlers with interceptors for logging, timing, mapping replies and deadlines.
+---
+
+Interceptors wrap a message's handler, onion-style: code before `next()` runs on the way in, code after it
+on the way out, and what the interceptor returns is the reply. They are introduced in
+[Interceptors](/docs/overview/interceptors); this page covers how they apply to gateway messages.
+
+## An interceptor on messages
+
+On a message, an interceptor receives the `WsContext`:
+
+```ts title="src/common/timing.interceptor.ts"
+import type { Interceptor } from 'bunavel';
+import type { WsContext } from 'bunavel/ws';
+
+export const timing: Interceptor<WsContext> = {
+  async intercept(ctx, next) {
+    const started = performance.now();
+    const reply = await next();
+
+    console.log(
+      `${ctx.event} from ${ctx.client.id}: ${(performance.now() - started).toFixed(1)} ms`,
+    );
+
+    return reply;
+  },
+};
+```
+
+```ts title="src/chat/chat.gateway.ts"
+import { UseInterceptors } from 'bunavel';
+
+@WebSocketGateway('/chat')
+@UseInterceptors(timing)
+export class ChatGateway {
+  @SubscribeMessage('join', Join)
+  join(ctx: WsCtx<typeof Join>) {
+    ctx.client.join(ctx.data.room);
+
+    return { joined: ctx.data.room };
+  }
+}
+```
+
+`WsInterceptor` is a shorthand for `Interceptor<WsContext>`.
+
+## Mapping the reply
+
+What `next()` resolves to is the handler's return value, and what `intercept()` returns is sent as the
+reply. An interceptor can wrap every reply in an envelope:
+
+```ts title="src/common/envelope.interceptor.ts"
+export const envelope: Interceptor<WsContext> = {
+  async intercept(ctx, next) {
+    return { ok: true, at: Date.now(), result: await next() };
+  },
+};
+```
+
+On a streamed handler (an `async *` method), interceptors see its start, the handler returning the iterable,
+not each item.
+
+## Deadlines
+
+`next({ signal })` stops what it starts when the signal aborts: it rejects at once with the signal's reason,
+and `ctx.signal` aborts, so the handler stops at its next checkpoint.
+
+```ts title="src/common/deadline.interceptor.ts"
+export const deadline: Interceptor<WsContext> = {
+  intercept: (_ctx, next) => next({ signal: AbortSignal.timeout(5_000) }),
+};
+```
+
+The sender gets an `exception`, `The call was aborted`, without a log line. What was running inside that
+`next()` finishes in the background: `finally` blocks run and its value is dropped. A retrying interceptor
+that calls `next()` again starts afresh. See [Gateways](/docs/websockets/gateways#cancellation) for every way
+a message is cancelled.
+
+## Where interceptors apply
+
+- **Method-level** and **class-level** interceptors run on messages only; the upgrade request has none.
+- The app's **global** interceptors run on messages only with `inheritAppConfig: true`.
+
+They nest outermost first: global, then class, then method. The full order of a message is:
+
+1. guards (see [Guards](/docs/websockets/guards));
+2. interceptors, outermost first;
+3. validation of `data` (see [Validation](/docs/websockets/validation));
+4. the handler;
+
+and on an error, filters from the method's to the class's to the global ones. Each handler's pipeline is
+compiled once at startup. A handler with no guards, interceptors, schema or filters is called directly, at
+the same cost as before the pipeline existed (about 104 ns per message in process for a handler returning
+nothing).
+
+A method-level `@UseInterceptors()` on a method that isn't a `@SubscribeMessage` handler fails at startup,
+since it would never run.
+
+## Interceptors shared with routes
+
+A `WsContext` has `req`, `headers`, `user`, `state`, `ip()` and `route.metadata`, read like an HTTP
+`Context`, so an interceptor written for routes that reads those works on messages unchanged. Interceptors
+that return an HTTP `Response` don't make sense on a message, whose reply is a plain value.
+
+A request-scoped interceptor on a message gets the connection's instances, built by the upgrade request.

@@ -1,0 +1,234 @@
+---
+title: Types and parameters
+description: How route schemas become OpenAPI parameters, request bodies and components, and how to describe what they leave out.
+---
+
+Most of an operation's input is already declared on the route: the `params`, `query`, `headers` and
+`body` schemas you validate with. The OpenAPI module reads the same schemas, converts them to JSON
+Schema and places each part where OpenAPI expects it. This page shows how that conversion works and
+how to describe the inputs a schema doesn't cover.
+
+## From schemas to JSON Schema
+
+OpenAPI 3.1 uses JSON Schema draft 2020-12. The module converts each schema through
+[Standard JSON Schema](https://standardschema.dev/json-schema): it calls the schema's
+`~standard.jsonSchema.input()` or `output()` with the target `draft-2020-12`.
+
+Which side it asks for depends on where the schema appears:
+
+- **Requests** (parameters and bodies) use the schema's **input** type: what the client sends.
+- **Responses** use the schema's **output** type: what the server returns.
+
+The two can differ. A zod field with `.default([])` is optional in the input and required in the
+output, and zod closes objects in its output shape.
+
+## Path parameters
+
+Route paths use Bun's syntax; the document uses OpenAPI templates. `:id` becomes `{id}`:
+
+```ts title="src/cats/cats.controller.ts"
+export const CatParams = z.object({ id: z.uuid().describe('Cat id') });
+
+@Controller('/cats')
+export class CatsController {
+  @Get('/:id', { params: CatParams })
+  find(ctx: Ctx<'/:id', { params: typeof CatParams }>) {
+    return { id: ctx.params.id };
+  }
+}
+```
+
+The operation is documented at `/cats/{id}` with one parameter:
+
+```json
+{
+  "name": "id",
+  "in": "path",
+  "required": true,
+  "schema": { "type": "string", "format": "uuid", "description": "Cat id" },
+  "description": "Cat id"
+}
+```
+
+A property's `description`, `deprecated` flag and `example` are copied onto the parameter. Path
+parameters are always required. Without a `params` schema, each one is documented as a required
+string.
+
+A final wildcard segment becomes a path parameter too: `*` is named `{wildcard}` and `*name` is
+named `{name}`. It is described as "The rest of the path after the prefix (may contain '/')" unless
+you give it a description. A segment like `/:from-:to` is named after its last `:` (`{to}`), the
+same way Bun names it.
+
+## Query parameters
+
+Each property of a `query` object schema becomes one query parameter, required when the property
+is:
+
+```ts title="src/cats/cats.controller.ts"
+export const ListCats = z.object({
+  page: z.coerce.number().int().min(1).optional().describe('Page number'),
+  q: z.string().optional(),
+});
+
+@Get('/', { query: ListCats })
+list(ctx: Ctx<'/', { query: typeof ListCats }>) {
+  return [];
+}
+```
+
+This documents `page` (an optional integer, "Page number") and `q` (an optional string).
+
+A `query` schema that isn't a plain object (a union, for example) can't be split into properties.
+It is documented as one parameter named `query` with `style: form` and `explode: true`, which is
+how OpenAPI describes an object spread over the query string.
+
+## Headers
+
+A `headers` object schema is listed the same way, one header parameter per property:
+
+```ts title="src/cats/cats.controller.ts"
+export const TenantHeaders = z.object({ 'x-tenant': z.string().describe('Tenant id') });
+
+@Get('/:id', { params: CatParams, headers: TenantHeaders })
+find(ctx: Ctx<'/:id', { params: typeof CatParams }>) {
+  return { id: ctx.params.id };
+}
+```
+
+`Authorization`, `Accept` and `Content-Type` are skipped, as the OpenAPI specification requires:
+security schemes and content types describe them. A `headers` schema that isn't an object lists no
+headers and logs a warning.
+
+## Request bodies
+
+A `body` schema becomes the operation's request body, required, under `application/json`:
+
+```ts title="src/cats/cats.controller.ts"
+export const CreateCat = z.object({
+  name: z.string().min(1).describe('Display name'),
+  age: z.number().int().min(0),
+});
+
+@Post('/', { body: CreateCat })
+create(ctx: Ctx<'/', { body: typeof CreateCat }>) {
+  return ctx.body;
+}
+```
+
+## Named schemas and components
+
+A schema with an id becomes a reusable component. With zod, set it with `.meta({ id })`:
+
+```ts title="src/cats/cat.schema.ts"
+export const Cat = z
+  .object({ id: z.string(), name: z.string(), tags: z.array(z.string()).default([]) })
+  .meta({ id: 'Cat' });
+```
+
+Every place `Cat` appears refers to `#/components/schemas/Cat` instead of repeating the schema.
+Nested named schemas are hoisted the same way. Recursive schemas are hoisted too, so their
+self-references resolve inside the document; an anonymous recursive schema is named after its
+operation (for example `CatsControllerCreateBody` for the body of `CatsController_create`).
+
+Names stay unique:
+
+- When the same named schema is used as a request and as a response and the two shapes differ, the
+  input claims the plain name and the output is named with an `Output` suffix (`CatOutput`).
+- When two different schemas share an id, the second one gets a number (`Cat2`).
+- Names you put in `components.schemas` yourself are never reused for generated schemas.
+
+## Describing parameters with decorators
+
+Decorators describe parameters a schema doesn't, or add ones the route doesn't validate. Each takes
+a `name` and optional `description`, `required`, `deprecated`, `example`, and a `type` (a Standard
+Schema) or `schema` (raw JSON Schema):
+
+```ts title="src/cats/cats.controller.ts"
+import { ApiCookie, ApiHeader, ApiParam, ApiQuery } from 'bunavel/openapi';
+
+@Post('/:id/photo')
+@ApiParam({ name: 'id', description: 'Cat id', type: z.uuid() })
+@ApiQuery({ name: 'resize', type: z.coerce.number(), required: false })
+@ApiHeader({ name: 'x-api-key', required: true, description: 'Partner key' })
+@ApiCookie({ name: 'locale', description: 'Preferred language' })
+upload() {}
+```
+
+When a parameter with that name and location already exists (from the route's schema), the
+decorator's values are merged into it. Otherwise a new parameter is added, a string unless you
+give a `type` or `schema`.
+
+A few rules apply:
+
+- `@ApiParam()` can only describe a parameter that is in the path; for any other name it logs a
+  warning and does nothing. Path parameters stay required whatever `required` says.
+- Header names match case-insensitively. `@ApiHeader()` for `Authorization`, `Accept` or
+  `Content-Type` is ignored with a warning; use a security scheme or `contentType` instead.
+- `required` defaults to the route schema's answer, else `true` for path parameters and `false`
+  for the rest.
+- Decorators apply bottom-up, so parameters they add appear in that order.
+
+## Describing the body
+
+`@ApiBody()` overrides or adds the request body. Use it for bodies the route doesn't validate as
+JSON, like a multipart upload (see [File upload](/docs/http/file-upload)):
+
+```ts title="src/cats/cats.controller.ts"
+import { ApiBody } from 'bunavel/openapi';
+
+@Post('/:id/photo')
+@ApiBody({
+  description: 'The photo',
+  contentType: 'multipart/form-data',
+  schema: { type: 'object', properties: { file: { type: 'string', format: 'binary' } } },
+})
+upload() {}
+```
+
+| Option        | Default                   | Description                                              |
+| ------------- | ------------------------- | -------------------------------------------------------- |
+| `description` | none                      | The body's description.                                  |
+| `type`        | the route's `body` schema | A Standard Schema for the body.                          |
+| `schema`      | none                      | Raw JSON Schema, when there's no Standard Schema for it. |
+| `isArray`     | `false`                   | The body is an array of `type`.                          |
+| `required`    | `true`                    | Whether the body is required.                            |
+| `contentType` | `'application/json'`      | One content type or several; each gets the same schema.  |
+| `example`     | none                      | One example value.                                       |
+| `examples`    | none                      | Named OpenAPI example objects.                           |
+
+## Schemas that can't be converted
+
+Some schemas have no JSON Schema form: a transform's output, or zod's `z.date()`. When conversion
+fails, the module logs a warning naming the route and documents that part as any value (`{}`). For a
+`query` or `headers` schema it lists no parameters instead.
+
+Zod can describe such types as any value itself with its `unrepresentable` option. The
+`libraryOptions` document option is passed through to the library's converter:
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+  libraryOptions: { unrepresentable: 'any' },
+});
+```
+
+## Other schema libraries
+
+For a validation library without Standard JSON Schema support, pass a `schemaConverter`. It
+receives each Standard Schema and whether the document needs its input or output side, and returns
+JSON Schema 2020-12, or `undefined` to fall back to the built-in conversion:
+
+```ts title="src/openapi.ts"
+import type { SchemaConverter } from 'bunavel/openapi';
+import { myLibToJsonSchema } from './my-lib';
+
+export const schemaConverter: SchemaConverter = (schema, { io }) =>
+  schema['~standard'].vendor === 'mylib' ? myLibToJsonSchema(schema, io) : undefined;
+```
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, { info: { title: 'Cats', version: '1.0.0' }, schemaConverter });
+```
+
+Wherever a decorator accepts `schema`, you can also pass raw JSON Schema directly; it is used as
+written.

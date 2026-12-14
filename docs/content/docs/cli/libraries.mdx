@@ -1,0 +1,133 @@
+---
+title: Libraries
+description: Share modules and services between the apps of a workspace with generated library packages.
+---
+
+A library holds code that several apps use: a module of shared services, DTO schemas, guards. In bunavel
+a library is a real Bun workspace package. Apps import it by its package name, and Bun resolves it to the
+TypeScript source, so there is no build step for libraries.
+
+## Creating a library
+
+```sh
+bunavel g library shared
+```
+
+If the project is still in standard mode, this converts it to a monorepo first (see
+[Workspaces](/docs/cli/workspaces)). Then it writes `libs/shared`:
+
+```text
+libs/shared/
+├── package.json
+├── tsconfig.lib.json
+└── src/
+    ├── index.ts
+    ├── shared.module.ts
+    ├── shared.service.ts
+    └── shared.service.spec.ts
+```
+
+The library starts with a module that provides and exports one service:
+
+```ts title="libs/shared/src/shared.module.ts"
+import { Module } from 'bunavel';
+import { SharedService } from './shared.service';
+
+@Module({
+  providers: [SharedService],
+  exports: [SharedService],
+})
+export class SharedModule {}
+```
+
+`src/index.ts` re-exports the module and the service, and is the package's entry:
+
+```json title="libs/shared/package.json"
+{
+  "name": "@app/shared",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" }
+}
+```
+
+The command also wires the library into the workspace:
+
+- the root `package.json` gets `"workspaces": ["libs/*"]` and a `"@app/shared": "workspace:*"`
+  dependency;
+- the root `tsconfig.json` gets `paths` for `@app/shared` (pointing at `./libs/shared/src/index.ts`) and
+  `@app/shared/*` (pointing at `./libs/shared/src/*`);
+- the config gets a `projects` entry of type `library`.
+
+Run `bun install` afterwards to link the package. Until then the `paths` already resolve it.
+
+## Using a library in an app
+
+Import the library's module where you need its providers:
+
+```ts title="apps/shop/src/app.module.ts"
+import { Module } from 'bunavel';
+import { SharedModule } from '@app/shared';
+import { AppController } from './app.controller';
+import { AppService } from './app.service';
+
+@Module({
+  imports: [SharedModule],
+  controllers: [AppController],
+  providers: [AppService],
+})
+export class AppModule {}
+```
+
+Bun reads `tsconfig.json` `paths` at runtime and in `Bun.build`, so
+`import { SharedModule } from '@app/shared'` works in every app, under `bunavel start`, in tests and in `bunavel build`. The bundle
+includes the library's code.
+
+## Generating into a library
+
+`generate` writes into the default project unless you name another one with `--project` (`-p`). To add
+code to the library:
+
+```sh
+bunavel g service formatting -p shared
+```
+
+This writes `libs/shared/src/formatting/formatting.service.ts` and registers it in `SharedModule`. Export
+what apps should see from `src/index.ts` and from the module's `exports`.
+
+## Scopes
+
+Libraries are named `@app/<name>` by default. Pick another scope with `--scope`:
+
+```sh
+bunavel g library shared --scope @acme   # @acme/shared
+```
+
+The `@` is optional (`--scope acme` works too). When you use a scope other than `@app` and the config has
+no `libraryScope` yet, the CLI saves it as `libraryScope`, so later libraries use it without the flag. You
+can also set it yourself:
+
+```ts title="bunavel.config.ts"
+import { defineConfig } from 'bunavel/cli';
+
+export default defineConfig({
+  libraryScope: '@acme',
+  // ...
+});
+```
+
+The order of precedence is `--scope`, then `libraryScope`, then `@app`. A scope must look like `@app`:
+lowercase letters, digits, `.`, `_` and `-` after the `@`.
+
+## Details
+
+- A project name can't be used twice: `generate library` fails if an app or library of that name exists.
+- If the root `package.json` has `workspaces` as an object rather than an array, the CLI can't edit it and
+  asks you to add `libs/*` yourself.
+- `generate library` needs a `tsconfig.json` at the workspace root.
+- `--no-spec` (or `generateOptions.spec: false`) leaves out the service spec.
+- `tsconfig.lib.json` extends the root `tsconfig.json` and includes `src` and `test`, for
+  `bun check -p libs/shared/tsconfig.lib.json`.
+- Libraries have no entry file: `bunavel start shared` and `bunavel build shared` fail with a message that
+  names the problem.

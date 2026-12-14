@@ -1,0 +1,140 @@
+---
+title: Security
+description: Document which routes need credentials, using your guards, security schemes and per-route decorators.
+---
+
+OpenAPI describes authentication in two parts. **Security schemes** say how a client
+authenticates (a bearer token, a cookie, an API key header), and **security requirements** say
+which schemes an operation accepts. The OpenAPI module derives the requirements from your
+[guards](/docs/overview/guards), so a route that needs credentials is documented as needing them
+without decorating every handler.
+
+## Security schemes
+
+Define your schemes once, in the `securitySchemes` option. The keys are the names requirements
+refer to:
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+  securitySchemes: {
+    bearer: { type: 'http', scheme: 'bearer' },
+    cookie: { type: 'apiKey', in: 'cookie', name: 'sid' },
+    apiKey: { type: 'apiKey', in: 'header', name: 'x-api-key' },
+  },
+});
+```
+
+Each value is an OpenAPI security scheme object, so `oauth2` and `openIdConnect` schemes work as
+well. Schemes are listed under `components.securitySchemes`.
+
+## Requirements from guards
+
+The `security` option is the requirement for routes behind a guard: a global guard, a controller
+guard or a route guard:
+
+```ts title="src/main.ts"
+OpenApiModule.setup(app, {
+  info: { title: 'Cats', version: '1.0.0' },
+  securitySchemes: { bearer: { type: 'http', scheme: 'bearer' } },
+  security: [{ bearer: [] }],
+});
+```
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get, Post, UseGuards } from 'bunavel';
+import { AuthGuard, Public } from 'bunavel/auth';
+
+@Controller('/cats')
+export class CatsController {
+  @Get('/')
+  list() {} // open: no requirement
+
+  @Post('/', { body: CreateCat })
+  @UseGuards(AuthGuard)
+  create() {} // security: [{ bearer: [] }]
+}
+
+@Controller('/account')
+@UseGuards(AuthGuard)
+export class AccountController {
+  @Get('/me')
+  me() {} // security: [{ bearer: [] }]
+
+  @Get('/plans')
+  @Public()
+  plans() {} // open: @Public() lets anonymous callers through
+}
+```
+
+Any guard counts, including the ones `@Roles()` adds and those registered with
+`app.useGlobalGuards()`. Routes without guards stay open, and routes marked `@Public()` (from
+`bunavel/auth`, see [Authentication](/docs/security/authentication)) are documented as open too.
+
+The module never sets a document-level `security` field, because that would also apply to the open
+routes. Each guarded operation carries its own requirement.
+
+## Declaring requirements on a route
+
+To state a route's requirement explicitly, use `@ApiBearerAuth()`, `@ApiCookieAuth()` or
+`@ApiSecurity()`. Declared requirements win over the `security` option:
+
+```ts title="src/account/account.controller.ts"
+import { ApiBearerAuth, ApiCookieAuth, ApiSecurity } from 'bunavel/openapi';
+
+@Controller('/account')
+@UseGuards(AuthGuard)
+export class AccountController {
+  @Get('/me')
+  @ApiBearerAuth()
+  me() {} // security: [{ bearer: [] }]
+
+  @Get('/export')
+  @ApiCookieAuth()
+  @ApiSecurity('apiKey', ['export'])
+  export() {} // security: [{ apiKey: ['export'] }, { cookie: [] }]
+}
+```
+
+- `@ApiBearerAuth(name = 'bearer')` requires a bearer token. If you didn't define a scheme with that
+  name, it defines one as `{ type: 'http', scheme: 'bearer' }`.
+- `@ApiCookieAuth(name = 'cookie')` requires the cookie scheme of that name. Define it yourself in
+  `securitySchemes`, with the cookie's name.
+- `@ApiSecurity(name, scopes = [])` requires any scheme by name, with OAuth2 or OpenID Connect
+  scopes where they apply.
+
+Several requirement decorators on one route are alternatives: a client may satisfy any one of them.
+On a controller class, they apply to every route in it, alongside any declared on the route itself.
+
+A requirement that names a scheme you never defined (other than an `@ApiBearerAuth()` name) is kept,
+and a warning names the missing scheme.
+
+## Public routes on a secured controller
+
+A `@Public()` route keeps only the requirements declared on its own method. A controller-wide
+`@ApiBearerAuth()` doesn't make its public routes look secured:
+
+```ts title="src/account/account.controller.ts"
+@Controller('/account')
+@UseGuards(AuthGuard)
+@ApiBearerAuth()
+export class AccountController {
+  @Get('/me')
+  me() {} // security: [{ bearer: [] }]
+
+  @Get('/plans')
+  @Public()
+  plans() {} // no security, no 401 or 403
+}
+```
+
+## 401 and 403 responses
+
+Security also shapes the automatic [error responses](/docs/openapi/operations#error-responses):
+
+- An operation with a security requirement gets a `401` response.
+- An operation behind a guard gets a `403` response, unless it is `@Public()`.
+
+Both refer to shared responses under `components.responses` (`Unauthorized`, `Forbidden`) with an
+`HttpError` body of `statusCode` and `message`. Declare the status yourself to replace one, or set
+`errorResponses: false` to leave all automatic error responses out.

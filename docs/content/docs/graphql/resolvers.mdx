@@ -1,0 +1,354 @@
+---
+title: Resolvers
+description: Declare object types, queries, arguments and field resolvers, and read the operation's context.
+---
+
+Resolvers turn a GraphQL operation into data. In bunavel a resolver is a provider class decorated with
+`@Resolver()`; its methods resolve the fields of the root `Query` type (`@Query()`), the `Mutation` type
+(`@Mutation()`, see [Mutations](/docs/graphql/mutations)), the `Subscription` type (`@Subscription()`, see
+[Subscriptions](/docs/graphql/subscriptions)), or fields of an object type (`@ResolveField()`).
+
+This page continues the cats app from the [Quick start](/docs/graphql/quick-start).
+
+## Object types and fields
+
+`@ObjectType()` makes a class an output type, named after the class unless you pass a name:
+`@ObjectType('Kitten')`. Its fields are the members decorated with `@Field()`, including those of classes it
+extends.
+
+```ts title="src/cats/models/cat.model.ts"
+import { Field, ID, Int, ObjectType } from 'bunavel/graphql';
+
+@ObjectType({ description: 'A cat' })
+export class Cat {
+  @Field(() => ID) id!: string;
+  @Field(String) name!: string;
+  @Field(() => Int) age!: number;
+  @Field(() => [String]) tags!: string[];
+  @Field(() => Date) adoptedAt!: Date; // the DateTime scalar
+  @Field(String, { nullable: true, description: 'What the family calls it' })
+  nickname?: string | null;
+  ownerId!: string; // no @Field: not in the schema
+
+  @Field(() => Int, { description: 'Age in human years' })
+  get humanAge(): number {
+    return this.age * 7;
+  }
+}
+```
+
+```graphql title="schema.gql"
+"""
+A cat
+"""
+type Cat {
+  id: ID!
+  name: String!
+  age: Int!
+  tags: [String!]!
+  adoptedAt: DateTime!
+  """
+  What the family calls it
+  """
+  nickname: String
+  """
+  Age in human years
+  """
+  humanAge: Int!
+}
+```
+
+`@Field()` works on public properties, getters and methods. A getter runs when the field is read; a method
+is called by graphql-js's default resolver.
+
+### Field types
+
+The type is the first argument, or the `type` option. It can be:
+
+- a scalar: `String`, `Boolean`, `Number` (Float), `Date` (DateTime), or `ID`, `Int`, `Float`, `DateTime`
+  and any `GraphQLScalarType` (see [Scalars](/docs/graphql/scalars));
+- a class decorated with `@ObjectType()`, `@InputType()` or `@InterfaceType()`;
+- an enum registered with `registerEnumType()` or a union from `createUnionType()` (see
+  [Unions and enums](/docs/graphql/unions-and-enums));
+- a one-element array for a list: `[String]`, `() => [Cat]`, `() => [[Int]]` for a nested list.
+
+Use the function form (`() => Cat`) when the type is declared later in the file.
+
+### Nullability
+
+Fields are non-null by default. The `nullable` option relaxes that:
+
+| `nullable`       | On `[String]` | Meaning                         |
+| ---------------- | ------------- | ------------------------------- |
+| not set          | `[String!]!`  | neither the list nor items null |
+| `true`           | `[String!]`   | the field (list) may be null    |
+| `'items'`        | `[String]!`   | items may be null, the list not |
+| `'itemsAndList'` | `[String]`    | both may be null                |
+
+`'items'` and `'itemsAndList'` need a list type; on any other type they fail boot.
+
+### Field options
+
+| Option              | Description                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------- |
+| `type`              | The type, when not given as the first argument.                                               |
+| `name`              | The field's name in the schema (default: the property name).                                  |
+| `description`       | Shown in the schema and in GraphiQL.                                                          |
+| `nullable`          | See above.                                                                                    |
+| `deprecationReason` | Marks the field `@deprecated(reason: ...)`.                                                   |
+| `defaultValue`      | An input field's default value.                                                               |
+| `complexity`        | The field's cost for `maxComplexity` (default 1). See [Complexity](/docs/graphql/complexity). |
+
+A renamed field reads its property: `@Field(String, { name: 'slug' }) internalSlug!: string` is `slug` in
+the schema and reads `internalSlug`.
+
+`@ObjectType()` accepts `description`, `implements` (see [Interfaces](/docs/graphql/interfaces)) and
+`isAbstract: true`, which keeps a base class that only shares fields out of the schema.
+
+## Queries
+
+`@Query()` declares a field of the `Query` type, resolved by the method. The first argument is the field's
+type:
+
+```ts title="src/cats/cats.resolver.ts"
+@Resolver(() => Cat)
+export class CatsResolver {
+  private readonly catsService = inject(CatsService);
+
+  @Query(() => [Cat], { description: 'Every cat' })
+  cats(): Cat[] {
+    return this.catsService.findAll();
+  }
+}
+```
+
+The options are `name` (the field's name, default the method name), `description`, `nullable`,
+`deprecationReason`, `complexity` and `type`. A method may return a value or a promise.
+
+## Arguments
+
+`@Args()` declares the method's parameters. Each `@Args()` (and each `@Parent()`, `@Context()` and
+`@Info()` below) stands for one parameter, in the order you list them:
+
+```ts title="src/cats/cats.resolver.ts"
+@Query(() => Cat, { nullable: true })
+@Args('id', () => ID)
+cat(id: string): Cat | undefined {
+  return this.catsService.findOne(id);
+}
+
+@Query(() => [Cat])
+@Args('breed', () => Breed, { nullable: true })
+@Args('limit', () => Int, { defaultValue: 10 })
+byBreed(breed: Breed | null | undefined, limit: number): Cat[] {
+  return this.catsService.findByBreed(breed, limit);
+}
+```
+
+```graphql title="schema.gql"
+type Query {
+  cat(id: ID!): Cat
+  byBreed(breed: Breed, limit: Int! = 10): [Cat!]!
+}
+```
+
+Arguments are non-null unless `nullable` says otherwise. The options are `nullable`, `description`,
+`defaultValue`, `deprecationReason` and `schema`, a [Standard Schema](https://standardschema.dev) that
+validates the value before the method runs (see [Mutations](/docs/graphql/mutations#validating-input)).
+
+`@Args()` has several forms:
+
+| Form                                    | The parameter receives                               |
+| --------------------------------------- | ---------------------------------------------------- |
+| `@Args('id', () => ID, options?)`       | one argument, with its type                          |
+| `@Args({ name: 'id', type: () => ID })` | the same, in object form                             |
+| `@Args(PageArgs)`                       | every field of an `@ArgsType()` class, as one object |
+| `@Args({ type: () => PageArgs })`       | the same, in object form                             |
+| `@Args({ schema })`                     | every argument as one object, validated by `schema`  |
+| `@Args()`                               | every argument, as one object                        |
+| `@Args('id')`                           | schema first only: the type comes from the SDL       |
+
+### Argument classes
+
+When several fields share a set of arguments, declare them once with `@ArgsType()`. Each `@Field()` becomes
+an argument of the field, and the method gets them as one object:
+
+```ts title="src/common/page.args.ts"
+import { ArgsType, Field, Int } from 'bunavel/graphql';
+
+@ArgsType()
+export class PageArgs {
+  @Field(() => Int, { defaultValue: 0 }) skip!: number;
+  @Field(() => Int, { defaultValue: 10 }) take!: number;
+}
+```
+
+```ts title="src/cats/cats.resolver.ts"
+@Query(() => [Cat])
+@Args(PageArgs)
+cats(page: PageArgs): Cat[] {
+  return this.catsService.findAll(page.skip, page.take);
+}
+```
+
+```graphql title="schema.gql"
+type Query {
+  cats(skip: Int! = 0, take: Int! = 10): [Cat!]!
+}
+```
+
+An `@ArgsType()` class is not a type of the schema; it only lists arguments.
+
+## Field resolvers
+
+Some fields need their own resolver: a related object loaded from elsewhere, a computed value that takes
+arguments. `@Resolver(() => Cat)` names the object type, and each `@ResolveField()` method adds or resolves
+one of its fields. `@Parent()` gives the object whose field it is:
+
+```ts title="src/cats/cats.resolver.ts"
+import { inject } from 'bunavel';
+import { Args, Parent, ResolveField, Resolver } from 'bunavel/graphql';
+import { OwnersService } from '../owners/owners.service';
+import { Owner } from '../owners/models/owner.model';
+import { Cat } from './models/cat.model';
+
+@Resolver(() => Cat)
+export class CatsResolver {
+  private readonly owners = inject(OwnersService);
+
+  @ResolveField(() => Owner)
+  @Parent()
+  owner(cat: Cat): Promise<Owner> {
+    return this.owners.findOne(cat.ownerId);
+  }
+
+  @ResolveField('name')
+  @Parent()
+  @Args('upper', () => Boolean, { nullable: true })
+  nameOf(cat: Cat, upper?: boolean | null): string {
+    return upper ? cat.name.toUpperCase() : cat.name;
+  }
+}
+```
+
+```graphql title="schema.gql"
+type Cat {
+  name(upper: Boolean): String!
+  owner: Owner!
+  # ...
+}
+```
+
+- `@ResolveField(() => Owner)` adds a field `owner`, named after the method.
+- `@ResolveField('name')` resolves the `name` field the class already declares with `@Field()`. The type
+  comes from that declaration, so it can be left out, and the method may have another name.
+- `@ResolveField('name', () => String, options)` names the field and gives its type.
+
+The options are those of `@Query()`. Field resolvers run once per object, so a list of 100 cats runs
+`owner` 100 times; [Loaders](/docs/graphql/loaders) batch those loads into one.
+
+## The context
+
+Every operation has a context, shared by all its resolvers. `@Context()` passes it to a parameter, and
+`@Context('key')` passes one of its properties:
+
+```ts title="src/cats/cats.resolver.ts"
+import { Context, Info, Query, type GraphQLContext, type GraphQLResolveInfo } from 'bunavel/graphql';
+
+@Query(() => String)
+@Context()
+@Info()
+whoAsked(context: GraphQLContext, info: GraphQLResolveInfo): string {
+  return `${context.http.requestId ?? '-'} asked for ${info.fieldName}`;
+}
+```
+
+The context (`GraphQLContext`) has:
+
+| Property           | Description                                                                      |
+| ------------------ | -------------------------------------------------------------------------------- |
+| `req`              | The HTTP request; for a subscription over WebSocket, the upgrade request.        |
+| `http`             | The request's HTTP `Context`: `user`, `state`, `requestId`, headers and cookies. |
+| `connectionParams` | A WebSocket subscription's `connection_init` payload; `undefined` over HTTP.     |
+| `loader(def)`      | This request's instance of a loader. See [Loaders](/docs/graphql/loaders).       |
+
+`app.use()` and module middleware run on the GraphQL endpoint, and the `Context` they saw is `context.http`,
+so what an auth middleware sets on `ctx.user` reaches resolvers.
+
+`@Info()` passes graphql-js's `GraphQLResolveInfo`.
+
+### Adding to the context
+
+The module's `context` option adds properties to each operation's context. It receives the base context
+and returns an object (or a promise of one) whose properties are merged in:
+
+```ts title="src/app.module.ts"
+GraphQLModule.forRoot({
+  context: ({ http }) => ({ tenant: http.req.headers.get('x-tenant') ?? 'default' }),
+});
+```
+
+Type the new properties by augmenting `GraphQLContext`. Declare them optional: bunavel builds the base
+context without them, then assigns what your `context` function returned.
+
+```ts title="src/graphql-context.d.ts"
+declare module 'bunavel/graphql' {
+  interface GraphQLContext {
+    tenant?: string;
+  }
+}
+```
+
+A `context` function that throws answers the request with an error: over HTTP, the status of the
+`HttpException` it threw (else 500), mapped and masked like any other error; over WebSocket, an error for
+that operation.
+
+### The execution context
+
+A method with none of the parameter decorators is called with the `GqlExecutionContext`, the same object
+guards and interceptors receive:
+
+```ts title="src/cats/cats.resolver.ts"
+import { Query, type GqlExecutionContext } from 'bunavel/graphql';
+
+@Query(() => String)
+whoAmI(ctx: GqlExecutionContext): string {
+  return `${ctx.route.path}: ${ctx.user ? 'signed in' : 'anonymous'}`;
+}
+```
+
+It has `args`, `parent`, `context` and `info` (also as `getArgs()`, `getRoot()`, `getContext()` and
+`getInfo()`), and the request's HTTP side, read as on an HTTP `Context`: `http`, `req`, `headers`,
+`cookies`, `user`, `state` and `ip()`. `route` describes the resolver as guards read a route: `controller`
+is the resolver class, `handler` the method name, `method` `'QUERY'`, `'MUTATION'`, `'SUBSCRIPTION'` or
+`'FIELD'`, `path` like `'Query.cats'`, and `metadata` what `@SetMetadata()` put on the class and method.
+`signal`, `aborted` and `throwIfAborted()` report cancellation (see
+[Other features](/docs/graphql/other-features#cancellation)). `getType()` returns `'graphql'`.
+
+## Scopes
+
+Resolvers are singletons by default. A request-scoped resolver gets one instance per HTTP request, and over
+WebSocket one per connection, built from the upgrade request and ended when the socket closes:
+
+```ts title="src/owners/owners.resolver.ts"
+import { Injectable, Scope } from 'bunavel';
+import { Resolver } from 'bunavel/graphql';
+
+@Injectable({ scope: Scope.REQUEST })
+@Resolver(() => Owner)
+export class OwnersResolver {
+  // one instance per request
+}
+```
+
+See [Injection scopes](/docs/fundamentals/injection-scopes).
+
+## Inheritance
+
+Resolver methods are inherited. A subclass that decorates an inherited method again replaces the parent's
+declaration for it, so an override isn't a second resolver of the same field. Parameter decorators behave
+the same way: an override that declares its parameters again replaces the parent's.
+
+Object types inherit fields from the classes they extend. A subclass can redeclare a field with
+`@Field()` to change it, or leave inherited fields out with `@HideField()`; see
+[Mapped types](/docs/graphql/mapped-types#hiding-inherited-fields).

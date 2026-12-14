@@ -1,0 +1,283 @@
+---
+title: Task scheduling
+description: Run methods on a cron schedule, at fixed intervals or once after a delay, with Bun's native in-process cron.
+---
+
+Task scheduling runs code at a fixed date or time, at regular intervals, or once after a delay: a nightly
+cleanup, a heartbeat every thirty seconds, a cache warmed shortly after boot. `bunavel/schedule` lets you
+declare these jobs with decorators on provider methods. Cron jobs run on `Bun.cron`, Bun's native
+in-process scheduler, and intervals and timeouts on the runtime's timers, so there's nothing to install.
+
+Jobs run inside the app's process. They share its providers, connections and memory, and they stop when
+the process does. Work that must survive a restart, run on another machine or be retried belongs in a
+[queue](/docs/application/queues) instead.
+
+## Getting started
+
+Import `ScheduleModule.forRoot()` once, in the root module. It is global, so the decorators work in every
+module.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { ScheduleModule } from 'bunavel/schedule';
+import { CatsModule } from './cats/cats.module';
+
+@Module({
+  imports: [ScheduleModule.forRoot(), CatsModule],
+})
+export class AppModule {}
+```
+
+When the app starts, the module finds every method decorated with `@Cron()`, `@Interval()` or
+`@Timeout()` on providers, controllers, module classes and enhancers built at boot, and starts it. That
+happens in the `onApplicationBootstrap` phase, after every module has initialized, so a job's dependencies
+are ready before its first run.
+
+## Cron jobs
+
+`@Cron(expression)` runs a method on a cron schedule:
+
+```ts title="src/cats/cats-cleanup.service.ts"
+import { Injectable } from 'bunavel';
+import { Cron } from 'bunavel/schedule';
+
+@Injectable()
+export class CatsCleanupService {
+  @Cron('0 3 * * *')
+  async removeStaleCats() {
+    // runs every day at 03:00
+  }
+}
+```
+
+An expression has five fields: minute, hour, day of month, month and day of week.
+
+```text
+* * * * *
+| | | | |
+| | | | day of week (0-7 or SUN-SAT; 0 and 7 are Sunday)
+| | | month (1-12 or JAN-DEC)
+| | day of month (1-31)
+| hour (0-23)
+minute (0-59)
+```
+
+Each field takes `*`, a number, a range (`1-5`), a step (`*/15`, `1-30/2`) or a list (`1,5,10`). Month and
+weekday names are case-insensitive. When both day of month and day of week are restricted, the job runs
+when either matches. Nicknames work too: `@yearly` (or `@annually`), `@monthly`, `@weekly`, `@daily` (or
+`@midnight`) and `@hourly`.
+
+| Expression     | Runs                         |
+| -------------- | ---------------------------- |
+| `* * * * *`    | every minute                 |
+| `*/5 * * * *`  | every five minutes           |
+| `0 * * * *`    | at the start of every hour   |
+| `0 9 * * 1-5`  | at 09:00, Monday to Friday   |
+| `30 2 * * MON` | at 02:30 every Monday        |
+| `0 0 1 * *`    | at midnight on the first day |
+
+Expressions are interpreted in the system's local time zone. Pass `timeZone` with an IANA name to fix
+it:
+
+```ts title="src/cats/cats-cleanup.service.ts"
+@Cron('0 3 * * *', { timeZone: 'UTC' })
+async removeStaleCats() {}
+```
+
+`runOnInit: true` also runs the job once as soon as the scheduler starts, which is useful for work that
+should happen at boot and then on a schedule:
+
+```ts
+@Cron('@hourly', { runOnInit: true })
+refreshStats() {}
+```
+
+Every expression is checked when the app starts, before any job runs. An invalid one, or one that never
+fires (`0 0 30 2 *`, February 30th), fails boot with the job's name: `Scheduled job "bad-job": Invalid cron expression`.
+
+## Intervals
+
+`@Interval(ms)` runs a method every `ms` milliseconds, starting one interval after boot:
+
+```ts title="src/cats/cats-cleanup.service.ts"
+import { Interval } from 'bunavel/schedule';
+
+@Interval(30_000)
+heartbeat() {
+  // every 30 seconds
+}
+```
+
+## Timeouts
+
+`@Timeout(ms)` runs a method once, `ms` milliseconds after the scheduler starts:
+
+```ts title="src/cats/cats-cleanup.service.ts"
+import { Timeout } from 'bunavel/schedule';
+
+@Timeout(5_000)
+async warmCache() {}
+```
+
+For both, `ms` must be a positive number; anything else fails boot.
+
+## Overlap, errors and shutdown
+
+A run never overlaps the previous one. Bun computes a cron job's next fire time only after the run
+settles, so a slow run delays the next one rather than stacking. An interval keeps ticking, but a tick
+that comes while the previous run is still in progress is skipped: the job's `skipped` count goes up and
+a warning is logged (`"slow" is still running; skipping this tick`).
+
+A job that throws, or whose promise rejects, doesn't crash the app or stop the schedule. The error is
+logged with the job's name (`"flaky" failed`), kept on the job as `lastError`, and the job runs again at
+its next time.
+
+Each run executes outside any request, with a request id of its own, and the lines it logs carry it
+(see [Logging](/docs/application/logging)). Scheduled runs get access lines only when you opt in with
+`accessLog: { schedule: true }` in `LoggerModule.forRoot()`.
+
+On shutdown, the scheduler stops every job and then waits for the runs in progress to finish, so they
+complete while the database and other connections they use are still open. The wait is bounded by
+`shutdownTimeout` (10 seconds by default); past it, a warning names the jobs still running and shutdown
+continues.
+
+## Requirements for job classes
+
+A job needs one long-lived instance to call, so it must be on a singleton class. A decorated method on a
+transient class, or on a class that becomes request-scoped because it injects a request-scoped
+provider, fails boot with an error that names the class and the dependency chain.
+
+Decorated methods take no arguments; the decorators only accept methods without parameters.
+
+## Job names
+
+Every job is registered under a name. The default is `ClassName.method` (`CatsCleanupService.removeStaleCats`);
+pass `name` to choose one:
+
+```ts
+@Cron('0 3 * * *', { name: 'cats-cleanup' })
+async removeStaleCats() {}
+
+@Timeout(5_000, { name: 'warm-cache' })
+async warmCache() {}
+```
+
+Names are unique across the app: two jobs with the same name fail boot (`A scheduled job named "dup" already exists`).
+
+## Dynamic jobs
+
+`SchedulerRegistry` holds every job, decorated or added at runtime. Inject it to look jobs up, pause and
+resume them, or create new ones from code:
+
+```ts title="src/cats/feeding.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { SchedulerRegistry } from 'bunavel/schedule';
+
+@Injectable()
+export class FeedingService {
+  private readonly scheduler = inject(SchedulerRegistry);
+
+  scheduleFeeding(catId: number, delayMs: number) {
+    this.scheduler.addTimeout(`feed-${catId}`, delayMs, () => this.feed(catId)).start();
+  }
+
+  scheduleReport() {
+    this.scheduler
+      .addCron('weekly-report', '30 2 * * MON', () => this.report(), { timeZone: 'Europe/London' })
+      .start();
+  }
+
+  private feed(catId: number) {}
+  private async report() {}
+}
+```
+
+`addCron(name, expression, fn, { timeZone })`, `addInterval(name, ms, fn)` and `addTimeout(name, ms, fn)`
+validate the schedule, register the job and return it without starting it; call `start()` on the
+result. They throw if the expression or delay is invalid, or if the name is taken.
+
+A job added from inside a request belongs to the app, not to that request: it keeps running after the
+request ends, and isn't cancelled when the request is aborted.
+
+To control an existing job, get it by name:
+
+```ts title="src/cats/feeding.service.ts"
+pause() {
+  const job = this.scheduler.get('cats-cleanup');
+
+  job.stop();
+  console.log(job.active, job.nextRun()); // false, null
+  job.start();
+}
+```
+
+`delete(name)` stops a job and removes it, so its name can be used again. `stopAll()` stops every job
+without removing them.
+
+## Apps without HTTP
+
+Jobs start when the app initializes. `listen()` does that for you; a process that only runs schedules
+can call `app.init()` instead, or boot with `Bunavel.createApplicationContext()` (see
+[Standalone applications](/docs/standalone-applications)). The jobs keep the process alive until it is
+closed.
+
+```ts title="src/worker.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.createApplicationContext(AppModule);
+
+app.enableShutdownHooks(); // close on SIGTERM and SIGINT, after running jobs finish
+```
+
+## Options
+
+`ScheduleModule.forRoot(options?)`:
+
+| Option            | Type             | Default                                | Description                                     |
+| ----------------- | ---------------- | -------------------------------------- | ----------------------------------------------- |
+| `logger`          | `ScheduleLogger` | the app's `LoggerModule`, else console | Receives skipped-tick warnings and job errors.  |
+| `shutdownTimeout` | `number`         | `10_000`                               | Milliseconds to wait for running jobs on close. |
+
+A `ScheduleLogger` is any object with `warn(message)` and `error(message, error)`; a `Logger` from
+`bunavel/logger` fits. Without one, lines go through `LoggerModule` with the context `bunavel:schedule`
+when it is imported, and to the console otherwise.
+
+Decorator options:
+
+| Decorator                | Option      | Description                                                |
+| ------------------------ | ----------- | ---------------------------------------------------------- |
+| `@Cron(expr, options)`   | `name`      | Registry name. Default `ClassName.method`.                 |
+|                          | `timeZone`  | IANA time zone, such as `UTC`. Default: system local time. |
+|                          | `runOnInit` | Also run once immediately when the scheduler starts.       |
+| `@Interval(ms, options)` | `name`      | Registry name.                                             |
+| `@Timeout(ms, options)`  | `name`      | Registry name.                                             |
+
+`SchedulerRegistry`:
+
+| Member                                    | Description                                                            |
+| ----------------------------------------- | ---------------------------------------------------------------------- |
+| `list()`                                  | Every registered job.                                                  |
+| `has(name)`                               | Whether a job with that name exists.                                   |
+| `get(name)`                               | The job; throws `No scheduled job named "..."` if there is none.       |
+| `addCron(name, expression, fn, options?)` | Registers a cron job (`options.timeZone`) and returns it, not started. |
+| `addInterval(name, ms, fn)`               | Registers an interval job and returns it, not started.                 |
+| `addTimeout(name, ms, fn)`                | Registers a one-off job and returns it, not started.                   |
+| `delete(name)`                            | Stops and removes the job; returns whether it existed.                 |
+| `stopAll()`                               | Stops every job.                                                       |
+| `logger`, `shutdownTimeout`               | The values set through the module options.                             |
+
+`ScheduledJob`:
+
+| Member                     | Description                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------ |
+| `name`, `kind`, `schedule` | The name, `'cron'`, `'interval'` or `'timeout'`, and the expression or milliseconds. |
+| `timeZone`                 | The cron job's time zone, if set.                                                    |
+| `start()`, `stop()`        | Start or stop scheduling. Both return the job; starting an active job does nothing.  |
+| `active`                   | Whether the job is scheduled. A timeout becomes inactive once it has fired.          |
+| `run()`                    | Runs now. Never rejects; skipped if a run is in progress.                            |
+| `idle()`                   | Resolves when the run in progress, if any, settles.                                  |
+| `nextRun()`                | The next fire time, or `null` when inactive.                                         |
+| `running`                  | Whether a run is in progress.                                                        |
+| `runs`, `skipped`          | Runs started, and ticks skipped because the previous run was still going.            |
+| `lastRun`, `lastError`     | When the last run started, and the last error thrown.                                |

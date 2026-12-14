@@ -1,0 +1,12 @@
+{
+  "title": "Security",
+  "pages": [
+    "authentication",
+    "authorization",
+    "encryption-and-hashing",
+    "security-headers",
+    "cors",
+    "csrf",
+    "rate-limiting"
+  ]
+}

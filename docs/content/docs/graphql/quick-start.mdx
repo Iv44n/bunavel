@@ -1,0 +1,221 @@
+---
+title: Quick start
+description: Serve a GraphQL endpoint from your bunavel app, with types and resolvers declared by decorators.
+---
+
+`bunavel/graphql` serves a GraphQL API on the app's own `Bun.serve` route table. It is a thin layer over
+[graphql-js](https://github.com/graphql/graphql-js), with no separate server underneath: the endpoint is an
+ordinary route, so your middleware, guards, interceptors, exception filters and error mappers apply to it.
+Subscriptions run over Bun's native WebSocket, through the same handler that
+[gateways](/docs/websockets/gateways) use.
+
+You can build the schema two ways:
+
+- **Code first** (the default): classes decorated with `@ObjectType()`, `@Field()` and friends describe the
+  types, and bunavel generates the schema from them and from your resolvers.
+- **Schema first**: you write the schema in SDL (`.graphql` files), and resolvers bind to it by name. See
+  [Schema first](/docs/graphql/schema-first).
+
+This page builds a small code-first API for cats. Later pages extend it.
+
+## Installation
+
+`graphql` is a peer dependency. Install version 16 or 17:
+
+```sh
+bun add graphql@16
+# or
+bun add graphql@17
+```
+
+The package's only other dependency is `graphql-ws`, which has no dependencies of its own; bunavel uses only
+its transport-agnostic server core.
+
+bunavel imports your app's copy of `graphql`, so the schema and execution share one graphql-js. Boot fails
+on any other major version, and logs a warning for a 16 older than 16.8.1 (CVE-2023-26144, a denial of
+service in validation). The section [Choosing graphql-js 16 or 17](#choosing-graphql-js-16-or-17) below
+explains the difference.
+
+## An object type
+
+An object type is a class decorated with `@ObjectType()`. Each property you want in the schema gets
+`@Field()`, with its type:
+
+```ts title="src/cats/models/cat.model.ts"
+import { Field, ID, Int, ObjectType } from 'bunavel/graphql';
+
+@ObjectType()
+export class Cat {
+  @Field(() => ID) id!: string;
+  @Field(String) name!: string;
+  @Field(() => Int) age!: number;
+  @Field(String, { nullable: true }) nickname?: string | null;
+}
+```
+
+A field always states its type, because standard decorators carry no runtime type information. Pass the
+type directly (`@Field(String)`) or as a function (`@Field(() => Int)`); use the function form when the type
+is a class declared later in the file. Fields are non-null unless you pass `nullable`. A property without
+`@Field()` stays out of the schema. [Resolvers](/docs/graphql/resolvers) covers fields in detail.
+
+## A resolver
+
+A resolver is a provider whose methods resolve fields. Decorate the class with `@Resolver()` and each root
+field with `@Query()`:
+
+```ts title="src/cats/cats.resolver.ts"
+import { inject } from 'bunavel';
+import { Args, ID, Query, Resolver } from 'bunavel/graphql';
+import { CatsService } from './cats.service';
+import { Cat } from './models/cat.model';
+
+@Resolver(() => Cat)
+export class CatsResolver {
+  private readonly catsService = inject(CatsService);
+
+  @Query(() => [Cat])
+  cats(): Cat[] {
+    return this.catsService.findAll();
+  }
+
+  @Query(() => Cat, { nullable: true })
+  @Args('id', () => ID)
+  cat(id: string): Cat | undefined {
+    return this.catsService.findOne(id);
+  }
+}
+```
+
+`@Args('id', () => ID)` declares an argument named `id` and passes it to the method. Standard decorators
+can't decorate parameters, so argument decorators are method decorators, listed in parameter order between
+the field decorator and the method.
+
+The service is an ordinary provider:
+
+```ts title="src/cats/cats.service.ts"
+import { Cat } from './models/cat.model';
+
+export class CatsService {
+  private readonly cats: Cat[] = [{ id: '1', name: 'Tom', age: 3 }];
+
+  findAll(): Cat[] {
+    return this.cats;
+  }
+
+  findOne(id: string): Cat | undefined {
+    return this.cats.find((cat) => cat.id === id);
+  }
+}
+```
+
+## The module
+
+Import `GraphQLModule.forRoot()` once, in the root module, and list your resolvers as providers in any
+module. `@Resolver()` providers are found in every module of the app.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { GraphQLModule } from 'bunavel/graphql';
+import { CatsResolver } from './cats/cats.resolver';
+import { CatsService } from './cats/cats.service';
+
+@Module({
+  imports: [GraphQLModule.forRoot({ autoSchemaFile: 'schema.gql' })],
+  providers: [CatsService, CatsResolver],
+})
+export class AppModule {}
+```
+
+`GraphQLModule` is global. The schema is built when the app initializes (`app.init()`, `listen()` or
+`handle()`), after your global guards and other setup are in place. An invalid schema fails boot.
+
+`autoSchemaFile` writes the generated SDL to a file at boot (`true` writes `schema.gql` in the working
+directory). The file is written only when its content changed, so `bun --watch` doesn't restart on its own
+output. For this app it contains:
+
+```graphql title="schema.gql"
+type Query {
+  cats: [Cat!]!
+  cat(id: ID!): Cat
+}
+
+type Cat {
+  id: ID!
+  name: String!
+  age: Int!
+  nickname: String
+}
+```
+
+## Running a query
+
+Start the app as usual. The endpoint is `/graphql` (change it with `path`):
+
+```sh
+curl -X POST http://localhost:3000/graphql \
+  -H 'content-type: application/json' \
+  -d '{"query":"{ cats { id name } }"}'
+```
+
+```json
+{ "data": { "cats": [{ "id": "1", "name": "Tom" }] } }
+```
+
+Open `http://localhost:3000/graphql` in a browser and you get GraphiQL, an in-browser IDE with a
+subscriptions client. It is on by default only when `NODE_ENV` isn't `production`; see
+[Other features](/docs/graphql/other-features#graphiql).
+
+In tests, `app.handle()` runs operations without opening a port:
+
+```ts title="test/cats.test.ts"
+const res = await app.handle('/graphql', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ query: '{ cats { id name } }' }),
+});
+
+expect(await res.json()).toEqual({ data: { cats: [{ id: '1', name: 'Tom' }] } });
+```
+
+## Choosing graphql-js 16 or 17
+
+Both versions are supported and behave the same in bunavel, except for speed and cancellation.
+
+**Pick 16 for speed.** graphql-js 17 creates an `AbortController` for every operation and aborts it with no
+reason when the operation ends, which builds a `DOMException` and its stack trace on every request.
+Measured on Apple Silicon with other work running (read the ratios, not the absolute numbers):
+
+- In process: an app with one `@Query() hello` resolver, `{ hello }` posted through `app.handle()` in a loop
+  (20,000 warm-up requests, then 5 rounds of 50,000). 16 handled about 330k req/s and 17 about 197k req/s,
+  so 16 is about 1.7 times as fast. This measures only bunavel and graphql-js, without the network.
+- Over HTTP: oha with 128 connections against `app.listen()`, 5 s per query after 1 s of warm-up, median of
+  3 interleaved runs. On `{ hello }`, 16 served 63.8k req/s (p50 1.97 ms) and 17 served 53.2k (2.30 ms),
+  about 20% more for 16. On `{ user(id: "1") { id name posts { id title } } }`, where `posts` has a field
+  resolver, 16 served 53.1k (2.32 ms) and 17 served 46.2k (2.67 ms), about 15% more.
+
+**Pick 17 for graphql-js' own cancellation.** Resolvers can read `info.getAbortSignal()`, and when the client
+leaves, execution stops at once without waiting for resolvers already running. On both versions,
+`ctx.signal` and `callSignal()` abort when the client leaves, and bunavel checks before each resolver method
+runs (and before its guards, interceptors and the method itself), so after a disconnect no later resolver
+method starts, including a mutation's later fields. On 16, the operation still waits for resolvers that are
+already running, then drops the result. Plain functions in the `resolvers` option and default field
+resolvers aren't checked.
+
+Other differences:
+
+- Both versions quote the value of an invalid variable in their error messages: 16 in
+  `got invalid value <value>`, 17 in `found: <value>`, and the built-in scalars in
+  `cannot represent ... value: <value>`. bunavel removes the quoted value and keeps the path into the
+  variable.
+- A custom scalar that must work on 16 uses `serialize`, `parseValue` and `parseLiteral`; see
+  [Scalars](/docs/graphql/scalars#graphql-js-16-and-17).
+- Incremental delivery (`@defer` and `@stream`) isn't supported with either.
+
+bunavel's own test suite and type checks run against both versions.
+
+## Next steps
+
+- [Resolvers](/docs/graphql/resolvers): arguments, field resolvers, the context.
+- [Mutations](/docs/graphql/mutations): input types and validation.
+- [Subscriptions](/docs/graphql/subscriptions): real-time events over WebSocket or Server-Sent Events.
+- [Guards and interceptors](/docs/graphql/guards-and-interceptors): protecting resolvers.

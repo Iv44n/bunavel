@@ -1,0 +1,354 @@
+---
+title: CQRS
+description: Send writes, reads and domain events through typed buses to handlers that are ordinary providers.
+---
+
+CQRS (Command Query Responsibility Segregation) splits what your application does into three kinds of message:
+
+- **Commands** change state: `AdoptCat`.
+- **Queries** read state: `GetCat`.
+- **Events** say what happened: `CatAdopted`.
+
+Each kind goes through its own bus to handlers. A controller no longer calls a service method directly; it sends a message, and whichever provider handles that message runs. This keeps controllers thin and lets several parts of the app react to one event without knowing about each other.
+
+`bunavel/cqrs` is in-process and has no dependencies. This page covers commands, queries and events. [Aggregates and sagas](/docs/recipes/cqrs-aggregates-and-sagas) builds on it.
+
+## Installation
+
+The package ships with `bunavel`. Import `CqrsModule.forRoot()` once, usually in the root module. It is global, so every module can inject the buses:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { CqrsModule } from 'bunavel/cqrs';
+import { CatsModule } from './cats/cats.module';
+
+@Module({
+  imports: [CqrsModule.forRoot(), CatsModule],
+})
+export class AppModule {}
+```
+
+Importing `CqrsModule` without `forRoot()` anywhere in the app fails boot with an error that says so.
+
+## The example
+
+The examples on this page adopt cats. They use a small in-memory repository; any data layer works the same way:
+
+```ts title="src/cats/cats.repository.ts"
+export interface Cat {
+  id: number;
+  name: string;
+  owner?: string;
+}
+
+export class CatsRepository {
+  private readonly cats = new Map<number, Cat>([[1, { id: 1, name: 'Tom' }]]);
+
+  findOne(id: number) {
+    return this.cats.get(id);
+  }
+
+  async save(cat: Cat) {
+    this.cats.set(cat.id, cat);
+  }
+}
+```
+
+## Commands
+
+A command is a class. Extend `Command<T>`, where `T` is what executing it resolves to:
+
+```ts title="src/cats/commands/adopt-cat.command.ts"
+import { Command } from 'bunavel/cqrs';
+import type { Cat } from '../cats.repository';
+
+export class AdoptCat extends Command<Cat> {
+  constructor(
+    readonly catId: number,
+    readonly owner: string,
+  ) {
+    super();
+  }
+}
+```
+
+The result type is a phantom: nothing is added to instances at runtime. It only tells the compiler what `execute()` returns.
+
+A command handler is a provider decorated with `@CommandHandler()`. It implements `execute(command)`:
+
+```ts title="src/cats/commands/adopt-cat.handler.ts"
+import { NotFoundException, inject } from 'bunavel';
+import { CommandHandler, type ICommandHandler } from 'bunavel/cqrs';
+import { CatsRepository } from '../cats.repository';
+import { AdoptCat } from './adopt-cat.command';
+
+@CommandHandler(AdoptCat)
+export class AdoptCatHandler implements ICommandHandler<AdoptCat> {
+  private readonly repository = inject(CatsRepository);
+
+  async execute({ catId, owner }: AdoptCat) {
+    const cat = this.repository.findOne(catId);
+    if (!cat) throw new NotFoundException(`Cat ${catId} not found`);
+
+    cat.owner = owner;
+    await this.repository.save(cat);
+
+    return cat; // must be a Cat: checked against Command<Cat>
+  }
+}
+```
+
+Send it from a controller with the `CommandBus`:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Post, inject, type Ctx } from 'bunavel';
+import { CommandBus } from 'bunavel/cqrs';
+import { z } from 'zod';
+import { AdoptCat } from './commands/adopt-cat.command';
+
+const IdParams = z.object({ id: z.coerce.number().int().positive() });
+const AdoptBody = z.object({ owner: z.string().min(1) });
+
+@Controller('/cats')
+export class CatsController {
+  private readonly commandBus = inject(CommandBus);
+
+  @Post('/:id/adopt', { params: IdParams, body: AdoptBody })
+  async adopt(ctx: Ctx<'/:id/adopt', { params: typeof IdParams; body: typeof AdoptBody }>) {
+    const cat = await this.commandBus.execute(new AdoptCat(ctx.params.id, ctx.body.owner)); // Cat
+    return { id: cat.id, owner: cat.owner };
+  }
+}
+```
+
+Register the handler like any provider:
+
+```ts title="src/cats/cats.module.ts"
+import { Module } from 'bunavel';
+import { CatsController } from './cats.controller';
+import { CatsRepository } from './cats.repository';
+import { AdoptCatHandler } from './commands/adopt-cat.handler';
+
+@Module({
+  controllers: [CatsController],
+  providers: [CatsRepository, AdoptCatHandler],
+})
+export class CatsModule {}
+```
+
+A command has exactly one handler. `execute()` never throws synchronously: a handler's error, sync or async, rejects the promise, so an `HttpException` thrown in a handler answers the request as if the controller had thrown it.
+
+## Queries
+
+Queries work the same way, through the `QueryBus`, with `Query<T>` and `@QueryHandler()`:
+
+```ts title="src/cats/queries/get-cat.query.ts"
+import { Query, QueryHandler, type IQueryHandler } from 'bunavel/cqrs';
+import { inject } from 'bunavel';
+import type { Cat } from '../cats.repository';
+import { CatsRepository } from '../cats.repository';
+
+export class GetCat extends Query<Cat | undefined> {
+  constructor(readonly id: number) {
+    super();
+  }
+}
+
+@QueryHandler(GetCat)
+export class GetCatHandler implements IQueryHandler<GetCat> {
+  private readonly repository = inject(CatsRepository);
+
+  execute({ id }: GetCat) {
+    return this.repository.findOne(id);
+  }
+}
+```
+
+```ts title="src/cats/cats.controller.ts"
+@Get('/:id', { params: IdParams })
+async findOne(ctx: Ctx<'/:id', { params: typeof IdParams }>) {
+  const cat = await this.queryBus.execute(new GetCat(ctx.params.id)); // Cat | undefined
+  if (!cat) throw new NotFoundException(`Cat ${ctx.params.id} not found`);
+  return cat;
+}
+```
+
+The two buses don't mix: a `Query<T>` can't go through the `CommandBus` or have a `@CommandHandler`, and a `Command<T>` can't go through the `QueryBus` or have a `@QueryHandler`. Both are compile errors.
+
+## Typed results
+
+For `Command<T>` and `Query<T>`, `execute()` resolves to `T`, and the decorator checks that the handler's `execute` takes the message and returns `T` (or a promise of it). Returning the wrong type from a handler is a compile error.
+
+A message class that extends neither base class is untyped: `execute()` resolves to `unknown`, or to what you state:
+
+```ts
+class Ping {}
+
+const pong = await commandBus.execute<number>(new Ping()); // number
+```
+
+`execute()` takes that one type argument, the result (not the message type). Stating a different result for a typed command is an error.
+
+## Events
+
+An event is a plain class. Nothing to extend:
+
+```ts title="src/cats/events/cat-adopted.event.ts"
+export class CatAdopted {
+  constructor(
+    readonly catId: number,
+    readonly owner: string,
+  ) {}
+}
+```
+
+Any number of providers can handle it with `@EventsHandler()` and a `handle(event)` method:
+
+```ts title="src/cats/events/notify-shelter.handler.ts"
+import { EventsHandler, type IEventHandler } from 'bunavel/cqrs';
+import { CatAdopted } from './cat-adopted.event';
+
+@EventsHandler(CatAdopted)
+export class NotifyShelter implements IEventHandler<CatAdopted> {
+  async handle(event: CatAdopted) {
+    // email the shelter
+  }
+}
+```
+
+Publish it with the `EventBus`, for example from the command handler once the change is saved:
+
+```ts title="src/cats/commands/adopt-cat.handler.ts"
+private readonly eventBus = inject(EventBus);
+
+async execute({ catId, owner }: AdoptCat) {
+  // ...save the cat
+  await this.eventBus.publish(new CatAdopted(catId, owner));
+  return cat;
+}
+```
+
+`@EventsHandler(A, B)` handles several event classes; `handle()` must then take `A | B`.
+
+How publishing behaves:
+
+- `publish(event)` hands the event to every saga, then starts each handler of the event's class synchronously, in registration order.
+- It returns a promise that resolves when those handlers settle. It never rejects because of a handler.
+- An event without handlers is fine.
+- `publish()` takes one event. An array is refused, pointing you to `publishAll(events)`, which checks every event first and publishes nothing if one is invalid.
+
+Event handlers run outside the request's call: a client disconnecting doesn't stop them, and their errors never reach the publisher.
+
+### Unhandled exceptions
+
+Because nobody awaits an event handler's result, its errors go to the `UnhandledExceptionBus`, along with saga failures (see [Aggregates and sagas](/docs/recipes/cqrs-aggregates-and-sagas)). Subscribe to report them:
+
+```ts title="src/errors/cqrs-errors.service.ts"
+import { inject, type OnModuleInit } from 'bunavel';
+import { UnhandledExceptionBus } from 'bunavel/cqrs';
+
+export class CqrsErrors implements OnModuleInit {
+  private readonly bus = inject(UnhandledExceptionBus);
+
+  onModuleInit() {
+    this.bus.subscribe(({ exception, cause, source, handler }) => {
+      console.error(`${source} ${handler} failed`, exception, cause);
+    });
+  }
+}
+```
+
+Each report is `{ exception, cause, source, handler }`: `source` is `'event-handler'`, `'saga'` or `'saga-command'`, `cause` is the event (or the command a saga sent), and `handler` is `Class.method`. `subscribe()` returns an unsubscribe function, which also has an `.unsubscribe()` method. With no subscriber, each one is logged through the module's `logger` (the console by default); a subscriber that throws is logged too.
+
+## Routing by class
+
+Messages are class instances matched by their exact class, so a subclass of `AdoptCat` needs its own handler. A plain object, a primitive or `null` is refused with a `TypeError` (a rejection from `execute()`, a throw from `publish()`).
+
+## Registration
+
+Handlers are registered while the app initialises, once every provider is built:
+
+- The decorators go on classes listed in any module's `providers`, also as `useClass`, `useFactory` or `useValue`.
+- A decorated class without `execute()` (or `handle()` for events) throws where it is defined.
+- A class listed in several modules registers once.
+- A subclass of a handler isn't a handler unless it is decorated itself.
+- Stacking decorators lets one class handle several commands, or be both a command and an event handler.
+
+Dispatching from an `onModuleInit` hook works: the handlers are registered first, so the dispatch reaches every one of them. A dispatch while providers are still being built (from a constructor, a field initializer or a provider factory, even after an `await` in an async one) is refused, because providers built after it would be missed.
+
+Errors at boot stick:
+
+- Two handlers for one command or query class fail boot with `DuplicateHandlerError`, naming both and their modules.
+- If an early dispatch caught a boot error, boot still fails, and every later dispatch rejects with the same error. The app never runs half-registered.
+
+`execute()` with no handler rejects with `CommandHandlerNotFoundError` (or `QueryHandlerNotFoundError`), which names the class and the decorator to add.
+
+## Scopes
+
+Handlers may be request-scoped (declared, or bubbled from a request-scoped dependency) or transient. See [Injection scopes](/docs/fundamentals/injection-scopes).
+
+- A request-scoped handler is built for each dispatch in a new `RequestScope`, ended (`onRequestDestroy`) once the handler settles, even when it fails.
+- Pass `{ scope }` as the last argument of `execute()` or `publish()` to resolve in your own scope instead, sharing its instances and its `REQUEST`. The bus doesn't end that scope.
+- A transient handler gets one instance at boot.
+
+## Cancellation, logs and traces
+
+`CommandBus.execute()` and `QueryBus.execute()` are cancellation checkpoints: once the request's call was aborted, a new command or query is refused. See [Cancellation](/docs/fundamentals/cancellation).
+
+Handlers inherit the request id of the call that dispatched them, so their log lines carry it. With `LoggerModule`, access lines for CQRS handlers are opt-in with `accessLog: { cqrs: true }` ([Logging](/docs/application/logging)). With `TelemetryModule`, each dispatch gets an INTERNAL span named `command AdoptCat`, `query GetCat` or `event CatAdopted`, and a `bunavel.handler.duration` metric ([Tracing](/docs/observability/tracing), [Metrics](/docs/observability/metrics)).
+
+## Durable events
+
+The buses are in-process: an event lives in memory until its handlers run. For an event that must survive a crash, write it to the [transactional outbox](/docs/reliability/transactional-outbox) in the same transaction as your data, and in an `@OnOutboxMessage` handler rebuild the event from its JSON payload and `eventBus.publish()` it.
+
+## Testing
+
+The decorated class is the token that decides what a provider handles, so overriding it keeps the routing:
+
+```ts title="src/cats/cats.controller.spec.ts"
+import { test } from 'bun:test';
+import { EventBus, type ICommandHandler } from 'bunavel/cqrs';
+import { Test, request } from 'bunavel/testing';
+import { AppModule } from '../app.module';
+import { AdoptCat } from './commands/adopt-cat.command';
+import { AdoptCatHandler } from './commands/adopt-cat.handler';
+
+const fakeAdopt: ICommandHandler<AdoptCat> = {
+  execute: async ({ catId, owner }) => ({ id: catId, name: 'Tom', owner }),
+};
+
+test('adopt', async () => {
+  await using app = await Test.createTestingModule(AppModule)
+    .overrideProvider(AdoptCatHandler)
+    .useValue(fakeAdopt as AdoptCatHandler) // the real class has private fields
+    .compile();
+
+  await request(app)
+    .post('/cats/1/adopt')
+    .send({ owner: 'Ann' })
+    .expect(200, { id: 1, owner: 'Ann' });
+  await app.get(EventBus).idle(); // wait for event handlers and sagas
+});
+```
+
+`.useValue()`, `.useClass(UndecoratedFake)` and factories (request-scoped ones included) all keep handling `AdoptCat`. A singleton replacement without the method (`execute`, or `handle`) fails boot, naming the handler.
+
+`eventBus.idle()` resolves once running event handlers, saga commands and queued saga events are done.
+
+## Shutdown
+
+In its `beforeApplicationShutdown` hook the `EventBus` waits up to `shutdownTimeout` for running event handlers and saga commands, and for every saga to take its queued events. Past that it logs how many are still running and how many queued saga events it drops, naming each saga. In `onApplicationShutdown` sagas stop. Apps in one process never share handlers.
+
+## Options
+
+```ts
+CqrsModule.forRoot({ logger, shutdownTimeout, sagaQueueWarnAt });
+```
+
+| Option            | Default   | What it does                                                                                                                                           |
+| ----------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `logger`          | `console` | Where unhandled exceptions go when nothing subscribes, and where shutdown timeouts and long saga queues are reported.                                  |
+| `shutdownTimeout` | `10000`   | Milliseconds to wait at shutdown for event handlers, saga commands and queued saga events.                                                             |
+| `sagaQueueWarnAt` | `10000`   | Queue length at which a saga that falls behind is warned about, and how many events a saga that isn't reading holds. `Infinity` turns the warning off. |
+
+Exports of `bunavel/cqrs`: `CqrsModule`, `CommandBus`, `QueryBus`, `EventBus`, `EventPublisher`, `UnhandledExceptionBus`, `EventStream`, `Command`, `Query`, `AggregateRoot`, the decorators `@CommandHandler`, `@QueryHandler`, `@EventsHandler` and `@Saga`, the errors `CommandHandlerNotFoundError`, `QueryHandlerNotFoundError` and `DuplicateHandlerError`, and the types `ICommandHandler`, `IQueryHandler`, `IEventHandler`, `ExecuteOptions`, `CqrsModuleOptions` and `UnhandledExceptionInfo`.

@@ -1,0 +1,126 @@
+---
+title: Module reference
+description: Use ModuleRef to look providers up at runtime, resolve scoped providers and build classes in a module's injection context.
+---
+
+`inject()` covers dependencies known when a class is written. Sometimes the token is only known at runtime,
+or the lookup has to wait until after boot. `ModuleRef` is the module itself, as an object you can query.
+
+Inject it like any provider:
+
+```ts title="src/cats/cats.service.ts"
+import { inject, ModuleRef } from 'bunavel';
+
+export class CatsService {
+  private readonly moduleRef = inject(ModuleRef);
+}
+```
+
+You get the module the provider is registered in. Injecting it adds no dependency, so it is also the usual
+way to [break a circular dependency](/docs/fundamentals/circular-dependency#look-one-side-up-lazily).
+
+## Getting a provider: `get()`
+
+`get(token)` returns a provider the module can see, the same way `inject()` would find it: the module's own
+providers, then its imports' exports, then global modules.
+
+```ts
+const store = this.moduleRef.get(CatsStore)!;
+```
+
+It's typed `T | undefined` (because of the optional form below), so add `!` where you know the provider
+exists. A token the module can't see throws `Cannot resolve X in module Y`. Pass `{ optional: true }` to get
+`undefined` instead:
+
+```ts
+const cache = this.moduleRef.get(CatsCache, { optional: true });
+```
+
+Use it from methods, after boot. Called during construction, it behaves like `inject()` for the token,
+including its circular dependency check.
+
+Looking up a transient provider builds a new instance each time. Looking up a request-scoped one throws a
+`RequestScopeRequiredError`; use `resolve()`.
+
+## Strategy objects chosen at runtime
+
+A frequent use is picking an implementation by name:
+
+```ts title="src/payments/payments.service.ts"
+import { inject, ModuleRef, type Class } from 'bunavel';
+
+const PROVIDERS: Record<string, Class<PaymentProvider>> = {
+  card: CardPayments,
+  wire: WirePayments,
+};
+
+export class PaymentsService {
+  private readonly moduleRef = inject(ModuleRef);
+
+  charge(method: string, cents: number) {
+    const provider = this.moduleRef.get(PROVIDERS[method]!)!;
+
+    return provider.charge(cents);
+  }
+}
+```
+
+Both classes are listed in the module's `providers`, so they are built at boot and `get()` only returns them.
+
+## Request-scoped providers: `resolve()`
+
+`resolve(token, scope)` builds a request-scoped or transient provider inside a `RequestScope`. Pass the same
+scope to share instances between calls, a new one for fresh instances. Singletons come back as they are.
+
+```ts
+import { RequestScope } from 'bunavel';
+
+const scope = new RequestScope(ctx); // what inject(REQUEST) returns while building
+const tenant = this.moduleRef.resolve(Tenant, scope);
+
+await scope.end(); // runs onRequestDestroy hooks
+```
+
+The scope argument is required, and an ended scope refuses to resolve anything. A token nothing provides that
+is a class is built on its own, in this module's context, as `instantiate()` does.
+
+See [Injection scopes](/docs/fundamentals/injection-scopes) for what scopes are.
+
+## Building classes: `instantiate()`
+
+`instantiate(cls)` builds a class in the module's injection context without it being registered as a
+provider. Its `inject()` calls resolve from this module. The result is cached per module, unless the class is
+transient. It throws for classes that turn out to be request-scoped.
+
+```ts
+const exporter = this.moduleRef.instantiate(CsvExporter);
+```
+
+This is how the framework builds controllers, guards, interceptors and filters that aren't listed as
+providers. A class already registered in the module is returned as the registered provider.
+
+## For explorer authors
+
+Two more members help modules that act on other providers (see
+[Discovery](/docs/fundamentals/discovery-service)):
+
+- `nonSingletons()` lists the classes in the module that discovery can't hand you an instance of, because
+  they are request-scoped (declared, or through what they inject) or transient. Each entry has the class
+  (`cls`) and a `reason` naming the chain, so you can fail the boot instead of silently skipping one:
+
+  ```ts
+  for (const { cls, reason } of moduleRef.nonSingletons()) {
+    if (hasMyDecorator(cls)) throw new Error(`${cls.name} must be a singleton: it is ${reason}`);
+  }
+  ```
+
+- `name` is the module class's name, and `type` the class itself.
+
+## `ModuleRef` elsewhere
+
+- `LazyModuleLoader.load()` resolves with the loaded module's `ModuleRef`. See
+  [Lazy-loading modules](/docs/fundamentals/lazy-loading-modules).
+- `DiscoveryService` results carry their module as `wrapper.host`, a `ModuleRef`.
+- The application's `app.get(token)` is `get()` on the root module, and `app.resolve(token, scope)` is
+  `resolve()` on it. A standalone context's `get()` and `select()` search further; see
+  [Standalone applications](/docs/standalone-applications).

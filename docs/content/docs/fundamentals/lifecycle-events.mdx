@@ -1,0 +1,205 @@
+---
+title: Lifecycle events
+description: Hook into the application's start and shutdown with onModuleInit, onApplicationBootstrap, beforeShutdown and the other lifecycle methods.
+---
+
+An application goes through a fixed sequence: it builds its providers, initializes them, starts serving, and
+eventually shuts down. Providers, controllers and module classes can run code at each step by implementing a
+method with the step's name. The container calls it if it's there; there is nothing to register.
+
+```ts title="src/cats/cats.service.ts"
+import { type OnApplicationShutdown, type OnModuleInit } from 'bunavel';
+
+export class CatsService implements OnModuleInit, OnApplicationShutdown {
+  async onModuleInit() {
+    await this.warmCache();
+  }
+
+  async onApplicationShutdown(signal?: string) {
+    await this.flush();
+  }
+}
+```
+
+The interfaces are optional; they only check the method's signature.
+
+## The sequence
+
+**Start**
+
+| Step | Method                     | When                                                                                       |
+| ---- | -------------------------- | ------------------------------------------------------------------------------------------ |
+| 1    | constructor                | `Bunavel.create()`: every singleton is built, async factories awaited.                     |
+| 2    | `onModuleInit()`           | `Bunavel.create()`, once every provider, controller and module class exists.               |
+| 3    | `onApplicationBootstrap()` | `app.init()`, which `listen()` calls (and the first `app.handle()`), after routes compile. |
+
+**Shutdown** (`app.close(signal?)`)
+
+| Step | Method / event                       | Notes                                                |
+| ---- | ------------------------------------ | ---------------------------------------------------- |
+| 1    | `SHUTDOWN_SIGNAL` aborts             | Synchronously, before any hook.                      |
+| 2    | `beforeShutdown(signal?)`            | All at once, awaited together, server still serving. |
+| 3    | `onModuleDestroy()`                  | One provider at a time, reverse order.               |
+| 4    | `beforeApplicationShutdown(signal?)` | One provider at a time, reverse order.               |
+| 5    | the server stops                     | In-flight requests finish, connections close.        |
+| 6    | `onApplicationShutdown(signal?)`     | One provider at a time, reverse order.               |
+
+## Start
+
+Hooks run on every instance the container built: providers (including values and factory results that have
+the method), controllers, and module classes. They run one at a time, in construction order, and each is
+awaited before the next starts. A dependency always finishes constructing before its dependents, so a
+provider's `onModuleInit` runs after the `onModuleInit` of everything it injects.
+
+`onModuleInit` runs at the end of `Bunavel.create()`. Guards, interceptors and filters are built later, when
+routes compile, and `init()` runs `onModuleInit` for them before `onApplicationBootstrap`, so every instance
+gets both hooks in order.
+
+`onApplicationBootstrap` runs once routes and gateways are compiled, just before the server accepts its first
+request. `listen()` calls `init()` for you. For an app with no HTTP server (a queue worker, a cron process)
+call `init()` yourself, or use a [standalone application](/docs/standalone-applications).
+
+A hook that throws or rejects fails the step: `Bunavel.create()` or `init()` rejects. A failed `init()` can be
+retried; hooks that already succeeded don't run again.
+
+Module classes get hooks too, which suits setup that belongs to a whole module:
+
+```ts title="src/cats/cats.module.ts"
+@Module({ providers: [CatsService] })
+export class CatsModule implements OnApplicationBootstrap {
+  private readonly cats = inject(CatsService);
+
+  onApplicationBootstrap() {
+    this.cats.startSync();
+  }
+}
+```
+
+Module classes are built after providers and controllers, in dependency order, so imported modules initialize
+first and are destroyed last.
+
+Request-scoped instances don't get these hooks; they have `onRequestDestroy()` instead. See
+[Injection scopes](/docs/fundamentals/injection-scopes#ending-a-request-onrequestdestroy).
+
+## Shutdown
+
+Call `app.close()` to shut down. It is safe to call more than once; every caller awaits the same run.
+
+```ts title="src/main.ts"
+const app = await Bunavel.create(AppModule);
+
+app.enableShutdownHooks(); // close() on SIGTERM and SIGINT
+await app.listen(3000);
+```
+
+`enableShutdownHooks(signals?)` listens for `SIGTERM` and `SIGINT` by default (pass your own list to change
+them), calls `close(signal)` and exits when it finishes. A repeat signal within 1.5 s of the first, such as the
+terminal's Ctrl-C plus a forwarded one, waits for the same shutdown. One after that forces the exit at once: it
+prints `forced exit: shutdown still running` and exits with `128 +` the signal number (130 for `SIGINT`), so a
+second Ctrl-C always gets you out of a hung shutdown.
+
+### Where each kind of work goes
+
+The phases exist so that work happens while what it needs is still open:
+
+- **Stop taking new work at once** with `SHUTDOWN_SIGNAL`: fail readiness checks, abort long steps.
+- **Hold shutdown back** in `beforeShutdown`: a pre-stop delay so load balancers stop sending traffic, while the
+  server still serves. `HealthModule`'s `shutdownDelay` works this way.
+- **Stop producing work** in `onModuleDestroy`: stop timers and consumers.
+- **Drain work that needs open connections** in `beforeApplicationShutdown`: finish active jobs.
+- **Close connections** in `onApplicationShutdown`, after the server has stopped.
+
+`onModuleDestroy`, `beforeApplicationShutdown` and `onApplicationShutdown` run one instance at a time in
+reverse construction order: dependents before their dependencies. Where a provider lands in that order
+depends on the import graph. The first two steps don't depend on it.
+
+A throwing shutdown hook is logged and doesn't stop the others.
+
+### `SHUTDOWN_SIGNAL`
+
+`SHUTDOWN_SIGNAL` is an `AbortSignal` you can inject anywhere. It aborts synchronously as soon as `close()` is
+called (or a hook from `enableShutdownHooks()` fires), before any shutdown hook runs. Its `reason` is the
+signal name passed to `close()`, or `'close'`.
+
+It matters most during boot. `close()` waits for an `init()` or `listen()` still running before it shuts down.
+A bootstrap hook that waits on something outside the app (a broker, a first connection) would make that close
+hang for as long as the wait lasts. Race the signal in the hook and give up:
+
+```ts title="src/broker/broker.service.ts"
+import { inject, SHUTDOWN_SIGNAL, type OnApplicationBootstrap } from 'bunavel';
+
+export class BrokerService implements OnApplicationBootstrap {
+  private readonly shutdown = inject(SHUTDOWN_SIGNAL);
+
+  async onApplicationBootstrap() {
+    await Promise.race([
+      this.waitForBroker(),
+      new Promise((_, reject) =>
+        this.shutdown.addEventListener('abort', () => reject(this.shutdown.reason), { once: true }),
+      ),
+    ]);
+  }
+}
+```
+
+### `beforeShutdown`
+
+`beforeShutdown(signal?)` hooks all start at once and are awaited together, before the first
+`onModuleDestroy`, while everything is still open and the server still serves. A throwing hook is logged and
+doesn't stop the others.
+
+`app.beforeShutdownTimeout` (ms, default `30_000`, `Infinity` for no limit) bounds the whole phase. Once it
+passes, the overrun is logged and shutdown continues, so a hung hook can't stall `close()`. Keep pre-stop
+delays below it.
+
+```ts
+import { type BeforeShutdown } from 'bunavel';
+
+export class Drain implements BeforeShutdown {
+  async beforeShutdown() {
+    await Bun.sleep(5_000); // let the load balancer notice
+  }
+}
+```
+
+### Stopping the server
+
+`close()` stops accepting connections, then waits up to `app.shutdownTimeout` (ms, default `10_000`) for
+requests still in flight (streamed responses and static files included) and open WebSockets, which are closed
+with code 1001. Once none are left for about 50 ms (a settle window, so a request already on the wire is still
+dispatched and served), it closes the remaining connections. That includes a keep-alive connection whose
+request body the app answered without reading (a 413, a guard's 401, a 404), which Bun's graceful stop alone
+would wait on until the idle timeout.
+
+`shutdownTimeout` also bounds how long `close()` then waits for request scopes still held by work an
+[abort](/docs/fundamentals/cancellation) left running (0 or less: not at all), before the hooks that close
+connections.
+
+## Failed boots
+
+When `Bunavel.createApplicationContext()` fails while building or initializing, the
+[standalone application](/docs/standalone-applications#options) is torn down before the error is
+reported. It never served anything, so there is no `beforeShutdown` phase, and only instances whose
+`onModuleInit` completed get their shutdown hooks (instances without that hook count as initialized).
+That teardown gets at most 10 s.
+
+A failed `Bunavel.create()`, `init()` or `listen()` rejects without running shutdown hooks. A failed
+`init()` can be called again.
+
+## Testing modules
+
+A testing module follows the same sequence: `compile()` runs `onModuleInit`, `init()` (or the first request)
+runs `onApplicationBootstrap`, and `close()` runs the shutdown phases. See
+[Testing](/docs/fundamentals/testing).
+
+## Reference
+
+| Interface                   | Method                               | Runs                                                      |
+| --------------------------- | ------------------------------------ | --------------------------------------------------------- |
+| `OnModuleInit`              | `onModuleInit()`                     | Boot, construction order, sequential                      |
+| `OnApplicationBootstrap`    | `onApplicationBootstrap()`           | `init()`, construction order, sequential                  |
+| `BeforeShutdown`            | `beforeShutdown(signal?)`            | `close()`, concurrent, bounded by `beforeShutdownTimeout` |
+| `OnModuleDestroy`           | `onModuleDestroy()`                  | `close()`, reverse order, sequential                      |
+| `BeforeApplicationShutdown` | `beforeApplicationShutdown(signal?)` | `close()`, reverse order, sequential                      |
+| `OnApplicationShutdown`     | `onApplicationShutdown(signal?)`     | `close()` after the server stops, reverse order           |
+| `OnRequestDestroy`          | `onRequestDestroy()`                 | When a request's response is ready                        |

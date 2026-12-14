@@ -1,0 +1,78 @@
+---
+title: Request IDs
+description: Give every request an id that follows it through your logs and back to the client in the X-Request-Id header.
+---
+
+A request id ties together everything that happened for one request: the access log line, the error
+log, the response the client saw, and the calls it made to other services. The `requestId()`
+middleware gives every request one.
+
+## Adding ids
+
+Register the middleware first, so other middleware and the handler can read the id:
+
+```ts title="src/main.ts"
+import { requestId } from 'bunavel';
+
+app.use(requestId());
+```
+
+The id is:
+
+- the incoming `X-Request-Id` when it is valid, so one id follows a request across services;
+- otherwise a new `Bun.randomUUIDv7()`, which is time-ordered, so ids sort by arrival.
+
+A valid incoming id is 1 to 128 characters from `A-Z a-z 0-9 - _ . : / + = @ ~`. That covers UUIDs,
+ULIDs, base64 and the ids AWS, Heroku and nginx send, and keeps spaces, quotes and newlines out of
+your logs.
+
+The id is set on `ctx.requestId` and sent back on every response, including errors and 404s.
+
+With the [logger](/docs/application/logging), every request already has an id, on its log lines
+too, and this middleware reuses it.
+
+## Logging the id
+
+The default unhandled-error log already includes the id. To log it yourself, read it from the
+context:
+
+```ts title="src/main.ts"
+app.use(async (ctx, next) => {
+  const start = performance.now();
+  const res = await next();
+
+  console.log(
+    JSON.stringify({
+      id: ctx.requestId,
+      method: ctx.req.method,
+      status: res.status,
+      ms: performance.now() - start,
+    }),
+  );
+
+  return res;
+});
+
+app.onUnhandledError = (error, ctx) => logger.error({ requestId: ctx.requestId, err: error });
+```
+
+A `@Mount()` handler receives the middleware's `Context` as its third argument, so it can read
+`ctx.requestId` too. See [Routing](/docs/http/routing).
+
+## Choosing the header and trust
+
+```ts title="src/main.ts"
+app.use(requestId({ header: 'x-correlation-id', trustIncoming: false }));
+```
+
+Set `trustIncoming: false` at an edge where clients should not choose the id that appears in your
+logs: every request then gets a fresh id.
+
+## Options
+
+| Option          | Type                      | Default                | Description                                           |
+| --------------- | ------------------------- | ---------------------- | ----------------------------------------------------- |
+| `header`        | `string`                  | `'x-request-id'`       | Header read from the request and set on the response. |
+| `trustIncoming` | `boolean`                 | `true`                 | Reuse a valid incoming id.                            |
+| `validate`      | `(id: string) => boolean` | the safe pattern above | Whether an incoming id is acceptable.                 |
+| `generate`      | `() => string`            | `Bun.randomUUIDv7()`   | Makes new ids.                                        |

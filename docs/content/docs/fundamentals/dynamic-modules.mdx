@@ -1,0 +1,197 @@
+---
+title: Dynamic modules
+description: Write modules that take options when imported, with static forRoot() and forRootAsync() methods that return a DynamicModule.
+---
+
+A module declared with `@Module()` is static: every app that imports it gets the same providers. A
+configurable module, one that needs a connection string, an API key or a feature list, takes its options when
+it is imported. It does so through a static method that returns a `DynamicModule`.
+
+```ts title="src/app.module.ts"
+@Module({
+  imports: [ConfigModule.forRoot({ folder: './config' }), CatsModule],
+})
+export class AppModule {}
+```
+
+## A `DynamicModule`
+
+A `DynamicModule` is an object with the same fields as `@Module()` (`imports`, `providers`, `controllers`,
+`exports`, `global`) plus `module`, the module class it extends.
+
+```ts title="src/config/config.module.ts"
+import { InjectionToken, Module, type DynamicModule } from 'bunavel';
+import { ConfigService } from './config.service';
+
+export interface ConfigOptions {
+  folder: string;
+}
+
+export const CONFIG_OPTIONS = new InjectionToken<ConfigOptions>('CONFIG_OPTIONS');
+
+@Module({
+  providers: [ConfigService],
+  exports: [ConfigService],
+})
+export class ConfigModule {
+  static forRoot(options: ConfigOptions): DynamicModule {
+    return {
+      module: ConfigModule,
+      providers: [{ provide: CONFIG_OPTIONS, useValue: options }],
+    };
+  }
+}
+```
+
+The container merges the two: the static `@Module()` metadata first, then the fields of the returned object.
+Here `ConfigModule` ends up with both `ConfigService` and `CONFIG_OPTIONS`, and exports `ConfigService`.
+
+The service reads the options like any other provider:
+
+```ts title="src/config/config.service.ts"
+import { inject } from 'bunavel';
+import { CONFIG_OPTIONS } from './config.module';
+
+export class ConfigService {
+  private readonly options = inject(CONFIG_OPTIONS);
+
+  get(key: string): string | undefined {
+    return Bun.env[key]; // or read from this.options.folder
+  }
+}
+```
+
+`@Module({})` with an empty object is enough for a module whose content is entirely dynamic. The class still
+needs the decorator: importing a class without it fails with `X is not a module. Did you forget @Module()?`.
+
+## Global dynamic modules
+
+Set `global: true` on the returned object to make the module's exports visible to every module, without
+importing it. The returned value overrides the `@Module()` setting, so one module can be global when
+configured one way and local another.
+
+```ts
+static forRoot(options: ConfigOptions): DynamicModule {
+  return {
+    module: ConfigModule,
+    global: true,
+    providers: [{ provide: CONFIG_OPTIONS, useValue: options }],
+  };
+}
+```
+
+Most first-party modules (`ConfigModule.forRoot()`, `DrizzleModule.forRoot()`, `MailModule.forRoot()`...) are
+global, since you configure them once at the root.
+
+## Async configuration
+
+When the options themselves need other providers, or asynchronous work, take a factory instead of a value.
+By convention the method is called `forRootAsync()` and accepts `imports`, `inject` and `useFactory`:
+
+```ts title="src/config/config.module.ts"
+import type { ModuleImport, Token } from 'bunavel';
+
+@Module({
+  providers: [ConfigService],
+  exports: [ConfigService],
+})
+export class ConfigModule {
+  static forRoot(options: ConfigOptions): DynamicModule {
+    return { module: ConfigModule, providers: [{ provide: CONFIG_OPTIONS, useValue: options }] };
+  }
+
+  static forRootAsync(options: {
+    imports?: ModuleImport[];
+    inject?: Token[];
+    useFactory: (...deps: never[]) => ConfigOptions | Promise<ConfigOptions>;
+  }): DynamicModule {
+    return {
+      module: ConfigModule,
+      imports: options.imports ?? [],
+      providers: [
+        { provide: CONFIG_OPTIONS, useFactory: options.useFactory, inject: options.inject ?? [] },
+      ],
+    };
+  }
+}
+```
+
+```ts title="src/app.module.ts"
+@Module({
+  imports: [
+    ConfigModule.forRootAsync({
+      imports: [VaultModule],
+      inject: [VaultService],
+      useFactory: async (vault: VaultService) => ({ folder: await vault.read('config-folder') }),
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+`imports` makes `VaultService` visible to the factory. The factory is an
+[async provider](/docs/fundamentals/async-providers), so it is awaited at boot before `ConfigService` is built.
+
+### Returning a promise
+
+An `imports` entry may also be a `Promise<DynamicModule>`. The container awaits it while it reads the module
+graph, before anything is built. Use this when deciding the module's shape (which providers, which
+controllers) takes asynchronous work; for options alone, an async factory is simpler.
+
+```ts
+@Module({})
+export class FeatureFlagsModule {
+  static async forRoot(): Promise<DynamicModule> {
+    const flags = await Bun.file('./flags.json').json();
+
+    return {
+      module: FeatureFlagsModule,
+      providers: flags.audit ? [AuditService] : [],
+      exports: flags.audit ? [AuditService] : [],
+    };
+  }
+}
+```
+
+## Several registrations of one module
+
+Each `DynamicModule` object is a module of its own. Importing `Db.forFeature('cats')` and
+`Db.forFeature('dogs')` gives two modules, each with its own providers (and its own middleware, if the module
+configures some). Two imports of the same object are one module.
+
+That identity matters in a few places:
+
+- **Re-exporting.** A module that imports `ConfigModule.forRoot(...)` can list `ConfigModule` (the class) in its
+  `exports` to re-export it. The container matches the class against the module's own imports first.
+- **Testing.** `overrideModule()` matches by reference: pass the same object the app imports, not a new
+  `forRoot()` call. See [Testing](/docs/fundamentals/testing#overriding-modules).
+- **Selecting.** A standalone context's `select()` takes the object to tell registrations apart. See
+  [Standalone applications](/docs/standalone-applications).
+- **Lazy loading.** `LazyModuleLoader` caches by object, so create the object once. See
+  [Lazy-loading modules](/docs/fundamentals/lazy-loading-modules).
+
+## Re-exporting modules
+
+A module can export a module it imports, so its importers see that module's exports too:
+
+```ts
+@Module({
+  imports: [ConfigModule.forRoot({ folder: './config' })],
+  exports: [ConfigModule],
+})
+export class CoreModule {}
+```
+
+Exporting a module the module doesn't import fails the boot: `CoreModule exports module X which it does not
+import`.
+
+## Reference
+
+| Field         | Type                                                      | Meaning                                                              |
+| ------------- | --------------------------------------------------------- | -------------------------------------------------------------------- |
+| `module`      | class                                                     | The `@Module()` class this registration extends. Required.           |
+| `imports`     | `Array<Class \| DynamicModule \| Promise<DynamicModule>>` | Added after the static imports.                                      |
+| `providers`   | `Provider[]`                                              | Added after the static providers.                                    |
+| `controllers` | `Class[]`                                                 | Added after the static controllers.                                  |
+| `exports`     | tokens or modules                                         | Added after the static exports.                                      |
+| `global`      | `boolean`                                                 | Overrides the static value. Default: the static value, else `false`. |

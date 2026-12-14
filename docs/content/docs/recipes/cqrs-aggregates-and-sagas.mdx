@@ -1,0 +1,183 @@
+---
+title: Aggregates and sagas
+description: Record domain events on aggregates, publish them on commit, and turn events into commands with sagas.
+---
+
+The [CQRS](/docs/recipes/cqrs) page publishes events by hand from a command handler. Two tools make that more structured:
+
+- An **aggregate** is a domain object that records the events it applies, so the decision ("this cat is adopted") and its event live in one place. Its events are published when you commit it.
+- A **saga** listens to every event and sends commands in reaction, so one feature can follow up on another (an adoption sends a welcome pack) without either knowing about the other.
+
+## Aggregates
+
+Extend `AggregateRoot<Events>`. A method that changes state calls `apply(event)` instead of changing fields directly. `apply()` records the event and calls `on<EventClassName>(event)` if the aggregate has one, and that method changes the state:
+
+```ts title="src/cats/cat.ts"
+import { ConflictException } from 'bunavel';
+import { AggregateRoot } from 'bunavel/cqrs';
+import { CatAdopted } from './events/cat-adopted.event';
+import { CatRenamed } from './events/cat-renamed.event';
+
+export class Cat extends AggregateRoot<CatAdopted | CatRenamed> {
+  owner: string | undefined;
+
+  constructor(
+    readonly id: number,
+    public name: string,
+  ) {
+    super();
+  }
+
+  adopt(owner: string) {
+    if (this.owner) throw new ConflictException(`${this.name} already has a home`);
+    this.apply(new CatAdopted(this.id, owner));
+  }
+
+  onCatAdopted(event: CatAdopted) {
+    this.owner = event.owner;
+  }
+
+  onCatRenamed(event: CatRenamed) {
+    this.name = event.name;
+  }
+}
+```
+
+`CatsRepository` now stores `Cat` aggregates instead of plain objects. The aggregate is plain domain code: until it is merged with the event bus, publishing does nothing. In the command handler, merge it with `EventPublisher`, save it, then `commit()`:
+
+```ts title="src/cats/commands/adopt-cat.handler.ts"
+import { NotFoundException, inject } from 'bunavel';
+import { CommandHandler, EventPublisher, type ICommandHandler } from 'bunavel/cqrs';
+import { CatsRepository } from '../cats.repository';
+import { AdoptCat } from './adopt-cat.command';
+
+@CommandHandler(AdoptCat)
+export class AdoptCatHandler implements ICommandHandler<AdoptCat> {
+  private readonly repository = inject(CatsRepository);
+  private readonly publisher = inject(EventPublisher);
+
+  async execute({ catId, owner }: AdoptCat) {
+    const found = this.repository.findOne(catId);
+    if (!found) throw new NotFoundException(`Cat ${catId} not found`);
+
+    const cat = this.publisher.mergeObjectContext(found);
+    cat.adopt(owner); // records CatAdopted, sets cat.owner
+    await this.repository.save(cat);
+    await cat.commit(); // publishes CatAdopted
+
+    return cat;
+  }
+}
+```
+
+`commit()` publishes the recorded events with `publishAll()` and clears them. It resolves once their handlers settle. Events applied while it runs wait for the next commit. If `publishAll()` throws, `commit()` rejects and keeps the batch.
+
+### Merging
+
+- `eventPublisher.mergeObjectContext(aggregate)` merges one instance and returns it. The added methods are non-enumerable, so `Object.keys()`, JSON and `structuredClone` see only your state.
+- `eventPublisher.mergeClassContext(Cat)` returns a subclass with the same name whose instances publish. `instanceof Cat` still holds. Use it when the repository builds the instances:
+
+```ts
+const MergedCat = this.publisher.mergeClassContext(Cat);
+const cat = new MergedCat(1, 'Tom');
+```
+
+### Replaying history
+
+To rebuild an aggregate from stored events, replay them. Only the `on...` methods run; nothing is recorded or published:
+
+```ts
+const cat = new Cat(5, 'Kit');
+cat.loadFromHistory([new CatAdopted(5, 'Zed'), new CatRenamed(5, 'Kitty')]);
+
+cat.owner; // 'Zed'
+cat.name; // 'Kitty'
+cat.getUncommittedEvents(); // []
+```
+
+### Aggregate reference
+
+| Member                                 | What it does                                                                                        |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `apply(event)`                         | Records the event and calls `on<EventClassName>(event)` if it exists.                               |
+| `apply(event, true)`                   | Same as `{ fromHistory: true }`: only calls the handler.                                            |
+| `apply(event, { skipHandler: true })`  | Only records the event.                                                                             |
+| `loadFromHistory(events)`              | Replays stored events through `apply(event, true)`.                                                 |
+| `getUncommittedEvents()`               | A copy of the events recorded since the last commit.                                                |
+| `uncommit()`                           | Drops the recorded events without publishing them.                                                  |
+| `commit()`                             | Publishes the recorded events and clears them.                                                      |
+| `autoCommit`                           | When `true`, `apply()` publishes each event at once instead of recording it.                        |
+| `getEventHandler()` / `getEventName()` | Protected; override them to change how the `on...` method is found (the default is the class name). |
+
+`apply()` refuses anything that isn't a class instance at once, rather than later in `commit()`. The recorded events are kept in private fields, so `JSON.stringify(cat)` shows only your state.
+
+## Sagas
+
+A saga is a method or function-valued property decorated with `@Saga()` on a singleton provider. It is called once at boot with an `EventStream` of every published event, and returns the commands to send:
+
+```ts title="src/cats/adoption.sagas.ts"
+import { EventStream, Saga } from 'bunavel/cqrs';
+import { SendWelcomePack } from './commands/send-welcome-pack.command';
+import { CatAdopted } from './events/cat-adopted.event';
+
+export class AdoptionSagas {
+  @Saga()
+  welcome = (events: EventStream) =>
+    events.ofType(CatAdopted).map((event) => new SendWelcomePack(event.owner));
+}
+```
+
+List `AdoptionSagas` in the module's `providers`, next to a `@CommandHandler(SendWelcomePack)`. Now every adoption sends a welcome pack, and the adoption handler knows nothing about it.
+
+Commands a saga yields go through the `CommandBus` without blocking the saga. Their failures, including a missing handler, go to the `UnhandledExceptionBus` with `source: 'saga-command'`.
+
+### The event stream
+
+`EventStream` is an async iterable with lazy operators. Each takes sync or async callbacks, and the next event waits for an async one:
+
+| Operator             | What it does                                                           |
+| -------------------- | ---------------------------------------------------------------------- |
+| `ofType(...classes)` | Only events that are instances of one of the classes (subclasses too). |
+| `filter(predicate)`  | Only events for which the predicate is truthy.                         |
+| `map(fn)`            | Each event transformed.                                                |
+| `flatMap(fn)`        | Each event turned into any number of values, flattened.                |
+| `tap(fn)`            | Calls `fn` for each event and passes it on unchanged.                  |
+
+A saga can return:
+
+- an async iterable: an `EventStream` chain, or an `async function*`;
+- an iterable;
+- anything with `subscribe()`, so an RxJS Observable works, including `from(events)`.
+
+Yielded `null` and `undefined` are skipped. The stream can be iterated by one loop at a time; `ofType()` takes several classes for the cases that would need two.
+
+An async generator is the natural fit when a saga needs setup or state:
+
+```ts title="src/cats/adoption.sagas.ts"
+@Saga()
+async *reminders(events: EventStream) {
+  const rules = await this.loadRules(); // events published meanwhile are held
+  for await (const event of events.ofType(CatAdopted)) {
+    if (rules.remind(event)) yield new SendCheckupReminder(event.catId);
+  }
+}
+```
+
+### How sagas receive events
+
+**Every saga sees every event, serially.** Each saga has its own queue and takes one event at a time, in publish order. `publish()` never waits for a saga, and a slow saga only delays itself. Sagas get each event before its handlers, so an event a handler publishes while handling this one reaches the sagas after it.
+
+**Backlog.** While a saga reads its stream, its queue is unbounded; when it falls `sagaQueueWarnAt` events behind (10,000 by default), a warning is logged, once until it catches up. While it isn't reading (async setup before its first loop, a restart, a gap between two loops), up to `sagaQueueWarnAt` events are held for it. Past that, events are dropped and a warning says so, once per saga. A saga whose output has completed holds nothing and is forgotten.
+
+**A failing saga restarts.** If the stream throws (or the observable errors), the error is reported with `source: 'saga'` and the saga is called again with a fresh stream over the same queue: only the event in flight is lost, and the failed run's observer is ignored from then on. A run that fails before taking any event is reported and the saga ends, so it can't spin.
+
+**Boot.** A saga that throws or returns something unusable at boot fails boot. Sagas start after every handler is registered, so a saga that dispatches while it starts (RxJS `of(cmd)` or `startWith(cmd)`) reaches its handler whatever the provider order. A saga needs a singleton: on a request-scoped class it fails boot, naming the chain. `@Saga()` on a static or private member throws.
+
+### Idle and shutdown
+
+`eventBus.idle()` and shutdown wait for held and queued events to be taken, and for the one a saga is working on. A saga stuck on an event keeps `idle()` pending and delays shutdown until `shutdownTimeout`, which then logs how many events it dropped per saga and which sagas weren't reading. Two exceptions:
+
+- A saga that left its loop on its own (`break`, `return`) isn't waited for, since nothing says it will read again. It keeps at most `sagaQueueWarnAt` of what it left queued.
+- Shutdown doesn't wait for a saga that never read its stream before shutdown began. `idle()` still does, so tests see async setup finish.
+
+In `onApplicationShutdown` sagas stop: their streams end, subscriptions are unsubscribed, nothing they yield later is sent, and later events don't reach them.

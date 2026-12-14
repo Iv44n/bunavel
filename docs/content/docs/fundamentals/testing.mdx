@@ -1,0 +1,267 @@
+---
+title: Testing
+description: Build testing modules with overrides and auto-mocks, and send requests to the app in-process with request(app), no port needed.
+---
+
+`bunavel/testing` builds an application for a test: you start from a module, replace the providers, guards or
+modules you want to fake, and get back the app itself. Requests go through the same compiled handlers a real
+server uses, without opening a port. The examples use Bun's test runner (`bun test`).
+
+```ts title="src/cats/cats.controller.test.ts"
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { Test, request, type TestingModule } from 'bunavel/testing';
+import { CatsModule } from './cats.module';
+import { CatsService } from './cats.service';
+
+describe('CatsController', () => {
+  let app: TestingModule;
+
+  beforeAll(async () => {
+    app = await Test.createTestingModule(CatsModule)
+      .overrideProvider(CatsService)
+      .useValue({ findAll: () => [{ name: 'Tom' }] } as unknown as CatsService)
+      .compile();
+  });
+
+  afterAll(() => app.close());
+
+  test('GET /cats', async () => {
+    await request(app)
+      .get('/cats')
+      .expect(200, [{ name: 'Tom' }]);
+  });
+});
+```
+
+## Testing modules
+
+`Test.createTestingModule()` takes a module class, a dynamic module, or a plain
+`{ imports, providers, controllers }` object:
+
+```ts
+const app = await Test.createTestingModule({
+  controllers: [CatsController],
+  providers: [CatsService],
+}).compile();
+```
+
+`compile()` scans the modules, applies the overrides before anything is built, resolves every provider and runs
+`onModuleInit`, like `Bunavel.create()`. It returns a `TestingModule`, which is the application: `get()`,
+`resolve()`, `handle()`, `init()`, `close()` and everything else work on it, with no separate step to create
+an application (`createNestApplication()` exists and returns the same object).
+
+Unit-test a provider by getting it from the module:
+
+```ts
+const service = app.get(CatsService);
+
+expect(service.findAll()).toHaveLength(1);
+```
+
+Each `compile()` builds a new container, so testing modules in one process, or several from one builder, share
+no instances.
+
+## Overriding providers
+
+`overrideProvider(token)` replaces a provider with a value, a class or a factory:
+
+```ts
+const app = await Test.createTestingModule(AppModule)
+  .overrideProvider(CatsService)
+  .useClass(FakeCatsService)
+  .overrideProvider(APP_CONFIG)
+  .useFactory({ factory: (store: CatsStore) => ({ ...defaults, store }), inject: [CatsStore] })
+  .overrideProvider(Clock)
+  .useFactory(() => new FixedClock('2026-01-01'))
+  .compile();
+```
+
+The override applies everywhere the token is used: every module that registers it (deep imports and global
+modules too), every `inject()` in constructors and field initializers, and classes the app builds on its own,
+such as guards, interceptors and filters from `@UseGuards()` / `@UseInterceptors()` / `@UseFilters()` and
+classes passed to `app.useGlobalGuards()`. An instance passed to a decorator (`@UseGuards(new AuthGuard())`)
+can't be overridden.
+
+The replacements are typed: `useValue` must be the token's type, `useClass` a class of it, and a factory's
+arguments are typed from `inject`. A partial fake needs a cast (`fake as unknown as CatsService`).
+
+## Overriding guards, interceptors and filters
+
+`overrideGuard`, `overrideInterceptor` and `overrideFilter` take `useValue` or `useClass`:
+
+```ts
+const app = await Test.createTestingModule(AppModule)
+  .overrideGuard(AuthGuard)
+  .useValue({ canActivate: (ctx) => ctx.headers.get('authorization') === 'test' })
+  .compile();
+
+await request(app).get('/cats').set('authorization', 'test').expect(200);
+await request(app).get('/cats').expect(403); // the fake guard refuses
+```
+
+A guard override must have `canActivate`, an interceptor override `intercept`, a filter override `catch`. A
+replacement filter's own `@Catch()` decides what it catches (none: everything). Validation comes from the
+route's schemas, not from a class, so it has no override.
+
+## Overriding modules
+
+`overrideModule(Mod).useModule(Other)` swaps a module wherever it is imported, including in `exports`:
+
+```ts
+const app = await Test.createTestingModule(AppModule)
+  .overrideModule(DatabaseModule)
+  .useModule(InMemoryDatabaseModule)
+  .compile();
+```
+
+Modules are matched by reference. When the app imports `DatabaseModule.forRoot(...)`, pass that same object,
+since a new `forRoot()` call creates a different module:
+
+```ts title="src/app.module.ts"
+export const database = DatabaseModule.forRoot({ url: Bun.env.DATABASE_URL! });
+
+@Module({ imports: [database, CatsModule] })
+export class AppModule {}
+```
+
+```ts
+Test.createTestingModule(AppModule).overrideModule(database).useModule(InMemoryDatabaseModule);
+```
+
+## Overrides that match nothing fail
+
+A typo in an override would otherwise test the real thing without telling you. `compile()` throws for an
+`overrideModule()` that matched no import, and names the usual mistake: the class was passed when the app
+imports `X.forRoot()`, or a new `forRoot()` object was passed. It also throws for an `overrideProvider()` token
+that no module registers.
+
+A class can first be used late: as a guard, interceptor, filter or controller, or through
+`moduleRef.resolve()` inside a handler. So an unused class override is reported as a warning by `close()`
+instead.
+
+## Auto-mocking
+
+`useMocker(factory)` supplies dependencies that no module provides. The factory is called once per missing
+token, and its value is shared by every module (`app.get(token)` returns it):
+
+```ts
+import { mock } from 'bun:test';
+
+const app = await Test.createTestingModule({ controllers: [CatsController] })
+  .useMocker((token) => (token === CatsService ? { findAll: mock(() => ['test']) } : undefined))
+  .compile();
+```
+
+Returning `undefined` leaves the token unresolved, which gives the usual error. Optional injections
+(`inject(X, { optional: true })`) and `REQUEST` are never mocked, and mocks get no lifecycle hooks.
+
+## Request-scoped providers
+
+`app.resolve(Token)` builds a request-scoped or transient provider in a new scope on each call, so two calls
+give different instances (`REQUEST` is `undefined` there):
+
+```ts
+@Injectable({ scope: Scope.REQUEST })
+class Tenant {
+  readonly id = inject(REQUEST).headers.get('x-tenant');
+}
+
+const app = await Test.createTestingModule(AppModule)
+  .overrideProvider(Tenant)
+  .useClass(FakeTenant) // still request-scoped: FakeTenant declares no scope
+  .compile();
+
+expect(app.resolve(Tenant)).not.toBe(app.resolve(Tenant));
+await request(app).get('/invoices').set('x-tenant', 't1').expect(200); // one FakeTenant per request
+```
+
+Pass a scope to share instances or set the request: `app.resolve(Token, new RequestScope(fakeCtx))`, then
+`scope.end()` to run `onRequestDestroy`. `close()` ends the scopes `resolve()` created on its own (those that
+built something), and `resolve()` throws after `close()`. A token no module provides goes to the mocker, as
+with `get()`.
+
+Overrides keep scopes: `useClass` and `useFactory` keep the original's scope unless the replacement declares
+its own with `@Injectable({ scope })`; `useValue` is a singleton. A factory can't replace a class that no
+module registers (a guard used only in `@UseGuards()`), because singleton factories are awaited during boot;
+that fails at `init()` with a message saying so.
+
+## Sending requests: `request(app)`
+
+`request(app)` builds a request, sends it through the app, and checks the response:
+
+```ts
+const user = await request(app)
+  .post('/users')
+  .set('content-type', 'application/json')
+  .send({ name: 'Ada' })
+  .expect(201)
+  .json<User>();
+```
+
+| Method                                                | Does                                                                                                                           |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `.get/.post/.put/.patch/.delete/.head/.options(path)` | Starts a request.                                                                                                              |
+| `.set(name, value)`, `.set({ ... })`                  | Sets headers.                                                                                                                  |
+| `.query({ ... })`                                     | Adds query parameters.                                                                                                         |
+| `.send(body)`                                         | Objects are sent as JSON; strings, `FormData`, `URLSearchParams`, `Blob`s and buffers as is. `.send(undefined)` sends no body. |
+| `.expect(status)`                                     | Checks the status.                                                                                                             |
+| `.expect(status, body)`                               | Also deep-equals the parsed JSON, or the exact text for a string. An `undefined` body checks nothing.                          |
+| `.expect(header, string \| RegExp)`                   | Checks a header.                                                                                                               |
+| `.expect((res) => ...)`                               | Runs your own check.                                                                                                           |
+| `.json<T>()`, `.text()`                               | Send, run the checks, and return the body.                                                                                     |
+
+Checks run in order. A repeated header is compared as `Headers.get()` joins it (`a, b`), except `set-cookie`,
+which passes if any one cookie matches. A failure names the request and shows what came back, and its stack
+points at the `.expect()` line.
+
+Awaiting the request gives `{ status, ok, headers, text, body, response }`. Once it has been sent, `.expect()`,
+`.set()`, `.send()` and `.query()` throw. `.json()` on an empty or non-JSON body fails with the request named.
+The body is read in full, so for a stream (SSE) use `app.handle()` and read it yourself.
+
+`request(app)` works with any app, including one from `Bunavel.create()`.
+
+## Requests without a port: `app.handle()`
+
+`request(app)` is built on `app.handle()`, which you can also call directly. It sends a request through the same
+compiled handlers `listen()` serves, so guards, validation, interceptors, filters and 404s all behave
+identically:
+
+```ts
+const res = await app.handle('/users', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ name: 'Ada' }),
+});
+
+expect(res.status).toBe(201);
+```
+
+`handle()` takes a path or a `Request`, plus optional `RequestInit`. Routing follows Bun's rules: exact paths,
+then static over `:param` over `*`, and `HEAD` falls back to `GET`; a test checks this against a live
+`Bun.serve`. WebSocket upgrades answer 426; use `listen()` and `connectWs()` for those (see
+[Gateways](/docs/websockets/gateways)). HTML pages from `useHtml()` answer 501 with an `x-bunavel-html` header.
+
+## Lifecycle in tests
+
+As with `Bunavel.create()`: `compile()` runs `onModuleInit`; `init()` (or the first request) compiles routes
+and runs `onApplicationBootstrap`; `close()` aborts `SHUTDOWN_SIGNAL` and runs `beforeShutdown`,
+`onModuleDestroy`, `beforeApplicationShutdown` and `onApplicationShutdown`. Nothing listens, so nothing else
+needs closing.
+
+`await using` closes the app when the block ends:
+
+```ts
+test('lists cats', async () => {
+  await using app = await Test.createTestingModule(CatsModule).compile();
+
+  await request(app).get('/cats').expect(200);
+});
+```
+
+## Imports
+
+`Test` is also exported from `bunavel` for existing code. Prefer `bunavel/testing`: bundlers drop the unused
+root export, so production builds don't include it.
+
+Some packages ship testing helpers of their own, such as `bunavel/inngest/testing`,
+`bunavel/locks/testing`, `bunavel/logger/testing` and `bunavel/webhooks/testing`; their pages describe them.

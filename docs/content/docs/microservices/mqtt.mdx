@@ -1,0 +1,276 @@
+---
+title: MQTT
+description: Serve and call message handlers over an MQTT broker, with topic wildcards, QoS, MQTT 5 user properties and shared subscriptions.
+---
+
+The MQTT transport maps each handler's pattern to a topic filter on an MQTT broker. It runs on
+bunavel's own MQTT client by default: MQTT 3.1.1 and 5 over TCP and TLS, on `Bun.connect`, with no
+package to install.
+
+## Installation
+
+Import the transport's entry once:
+
+```ts title="src/main.ts"
+import 'bunavel/microservices/mqtt';
+```
+
+For `ws://` and `wss://` URLs, or MQTT 5 enhanced authentication (AUTH), run the transport on the
+`mqtt` package instead, with `client: 'mqtt.js'` (or `MQTT_CLIENT=mqtt.js`). It's an optional peer,
+loaded the first time a server or client connects:
+
+```sh
+bun add mqtt
+```
+
+bunavel's client refuses those features with an error naming `client: 'mqtt.js'`. A clear error says
+so if `mqtt` is missing.
+
+## Server
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { Transport } from 'bunavel/microservices';
+import 'bunavel/microservices/mqtt';
+import { SensorsModule } from './sensors/sensors.module';
+
+const app = await Bunavel.createMicroservice(SensorsModule, {
+  transport: Transport.MQTT,
+  options: { url: 'mqtt://localhost:1883', subscribeOptions: { qos: 1 } },
+});
+await app.listen();
+```
+
+`url` defaults to `MQTT_URL`, else `mqtt://localhost:1883`. Handlers get an `MqttContext`:
+
+```ts title="src/sensors/sensors.controller.ts"
+import { Controller } from 'bunavel';
+import {
+  EventPattern,
+  MessagePattern,
+  MqttContext,
+  MqttRecordBuilder,
+} from 'bunavel/microservices';
+
+@Controller()
+export class SensorsController {
+  @EventPattern('sensors/+/temperature')
+  reading(celsius: number, ctx: MqttContext) {
+    const sensor = ctx.getTopic().split('/')[1];
+    const tenant = ctx.getMetadata()?.tenant; // MQTT 5 user properties
+    console.log(sensor, tenant, celsius);
+  }
+
+  @MessagePattern('sensors/+/get', { extras: { qos: 1 } })
+  get(_: unknown, ctx: MqttContext) {
+    return new MqttRecordBuilder({ topic: ctx.getTopic() }).setQoS(1).build();
+  }
+}
+```
+
+| Method          | Returns                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------- |
+| `getTopic()`    | The topic the message was published on (`sensors/7/temperature` for `sensors/+/temperature`).             |
+| `getPacket()`   | The PUBLISH packet: `qos`, `retain`, `properties`...                                                      |
+| `getMetadata()` | The MQTT 5 user properties that have a single value; undefined when there are none (always, over MQTT 3). |
+
+An object pattern's topic is its JSON with the keys sorted (`{"cmd":"sum"}`). A request is published
+on the topic as `{ pattern, data, id }`; a message without an id is an event.
+
+## Client
+
+```ts title="src/gateway/gateway.module.ts"
+ClientsModule.register([
+  {
+    name: 'SENSORS',
+    transport: Transport.MQTT,
+    options: { url: 'mqtt://localhost:1883', userProperties: { tenant: 'acme' } },
+  },
+]);
+```
+
+```ts title="src/gateway/gateway.service.ts"
+await this.sensors.emit(
+  'sensors/7/temperature',
+  new MqttRecordBuilder(21.5).setQoS(1).setRetain(true).build(),
+);
+```
+
+On the native wire each client gets its replies on a topic of its own, `<replyPrefix>/r/<id>`. A
+client subscribes to a reply topic before it publishes the first request on it and counts the requests
+waiting there. Once none is left, the topic stays subscribed for `replyTopicIdleTimeout` (30 s), so
+back-to-back requests to one pattern cost one round trip each. After that it is unsubscribed, so
+patterns built from data (one per device) don't pile up subscriptions.
+
+- A topic holding `+`, `#` or U+0000, or longer than 65 535 bytes, is refused before anything is
+  published, because the broker would close the shared connection over it.
+- Nobody answers a topic that no server subscribes to, so such a request fails at its `timeout`.
+- `emit()` resolves once the event is written (QoS 0) or acknowledged (QoS 1 and 2).
+
+## Records and QoS
+
+`MqttRecordBuilder(data)` sends `data` in the packet and the rest as the PUBLISH options, from
+`send()`, `emit()`, or as a handler's return value (the reply's options):
+
+```ts
+new MqttRecordBuilder(data)
+  .setQoS(1) // 0, 1 or 2
+  .setRetain(true)
+  .setDup(true)
+  .setProperties({ userProperties: { tenant: 'acme' }, contentType: 'application/json' })
+  .build();
+```
+
+User properties need `protocolVersion: 5`. A client's `userProperties` go on every message it sends,
+and a record's own values win key by key.
+
+A server subscribes with `subscribeOptions` (default `{ qos: 0 }`), and the broker delivers at most that
+QoS. A handler can subscribe with a QoS of its own: `@MessagePattern('orders/+', { extras: { qos: 1 } })`.
+
+## Wildcards and shared subscriptions
+
+`+` matches one level and a final `#` matches the rest, including the parent level (`tree/#` matches
+`tree`). A topic with a handler of its own goes to that handler; otherwise it goes to the first filter
+that matches it. A request goes to the first of those that has a message handler, so an
+`@EventPattern('e/#')` doesn't keep a request on `e/1/get` from its `@MessagePattern('e/+/get')`.
+
+`$share/<group>/<filter>` patterns make a shared subscription, so servers in one group split the
+messages between them.
+
+A broker sends a message once for each subscription it matches, and the server handles it once:
+
+- Over MQTT 5, when filters can overlap (a wildcard, or one topic twice), the server subscribes to each
+  pattern with a subscription identifier of its own and handles only the copy for the route it chose
+  (when the broker supports identifiers; its CONNACK says).
+- Over MQTT 3.1.1, a request on a topic that several of the server's filters match is handled once per
+  id for a second, because the copies arrive back to back. A topic only one filter matches gets no such
+  check, since ids are only unique per client. Two clients that send the same id to an overlapping
+  topic within that second get one answer, and copies of an event can't be told apart from an event
+  published twice, so an event runs once per matching filter.
+
+Use MQTT 5 (the native wire's default) when filters overlap.
+
+A server never runs its own replies. A `#` filter also matches `<topic>/reply` and the native clients'
+`<replyPrefix>/r/<id>`, so a message there that carries no pattern (and, on `/reply`, an id) is
+skipped, unless a handler's filter itself names those topics (ends in `/reply`, or starts with
+`<replyPrefix>/r/`).
+
+## Messages from other publishers
+
+A message that isn't a packet (no `pattern` and no `data`, from another system) is an event carrying
+the whole message.
+
+On the native wire (the default) a message the server can't read is dropped with a warning: with the
+JSON codec, one that is neither JSON nor UTF-8 text (a binary payload of another codec looks like that
+over MQTT 3.1.1, which carries no content type); with another codec, one that is neither its encoding
+nor JSON, plain text included. So binary payloads other publishers send (protobuf, CBOR...) don't reach
+an `@EventPattern` handler. Give the server a codec that decodes them, so the handler gets the decoded
+value, or use `wire: 'nest'`, where a message that isn't JSON is an event carrying its text (bytes that
+aren't UTF-8 don't survive that).
+
+## Sessions and reconnects
+
+The client reconnects by itself every `reconnectPeriod` ms (1000) and subscribes again afterwards. Both
+sides connect with `reconnectOnConnackError: true`, so a broker that refuses a reconnect is retried like
+one that's down.
+
+- A server's `listen()` waits for the broker at startup, with a warning per failed attempt, unless
+  `maxConnectionAttempts` limits the attempts; `close()` stops it.
+- With `reconnectPeriod: 0` nothing reconnects: `listen()` rejects on the first failed attempt, and a
+  server that loses its connection logs an error and receives nothing more.
+- A client's requests and events made while it is disconnected are queued and go out once it is back.
+  Requests stay in order among themselves, and so do events, but not across the two. `close()` rejects
+  whatever is still queued with `RpcConnectionError`.
+- A request already published when the connection dropped fails with `RpcConnectionError`, because its
+  reply may have been lost.
+- A client whose first connection fails rejects with `RpcConnectionError` and tries again on its next
+  use, as does one with `reconnectPeriod: 0` after it loses the connection.
+
+Messages published while a server is away are lost unless its session persists: `clean: false`, a
+fixed `clientId`, and QoS 1 or 2. Over MQTT 5 a session also needs a Session Expiry Interval, or it ends
+with its connection. With `clean: false` and no `properties.sessionExpiryInterval`, both clients send
+0xFFFFFFFF, which means never expires, so the session lasts as it does over 3.1.1, until the broker's
+own limit (EMQX's default is 2 hours).
+
+## Draining
+
+On draining, a server unsubscribes first and then lets handlers in flight reply. `close()` waits up to
+a second for the broker to acknowledge QoS 1 and 2 messages still in flight, then closes the connection
+anyway.
+
+Streamed replies aren't paced or cancelled over MQTT (yet). See
+[Streaming](/docs/microservices/streaming).
+
+## The underlying client
+
+`unwrap()` on the server transport, and on the client transport, returns the MQTT client (bunavel's, or
+`mqtt`'s):
+
+```ts title="src/main.ts"
+import { MqttServerTransport } from 'bunavel/microservices/mqtt';
+
+const mqtt = (app.transport as MqttServerTransport).unwrap();
+```
+
+## Options
+
+`client` and `url` are the transport's own, along with `subscribeOptions`, `userProperties`,
+`replyTopicIdleTimeout`, `replyPrefix` and `maxConnectionAttempts`. Every other key is a `connect()`
+option as `mqtt` names them, passed through to either client.
+
+| Option                                    | Side   | Default                                | Description                                                                                                                    |
+| ----------------------------------------- | ------ | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `client`                                  | both   | `MQTT_CLIENT`, else `'bunavel'`        | `'bunavel'` or `'mqtt.js'`.                                                                                                    |
+| `url`                                     | both   | `MQTT_URL`, `mqtt://localhost:1883`    | `mqtt://`, `mqtts://`; `ws://`, `wss://` with `'mqtt.js'`.                                                                     |
+| `subscribeOptions`                        | server | `{ qos: 0 }`                           | Options of every subscription (`qos`, and MQTT 5 `nl`, `rap`, `rh`).                                                           |
+| `maxConnectionAttempts`                   | server | no limit (1 with `reconnectPeriod: 0`) | Attempts `listen()` makes before it rejects.                                                                                   |
+| `userProperties`                          | client | none                                   | MQTT 5 user properties on every message.                                                                                       |
+| `replyTopicIdleTimeout`                   | client | 30 000                                 | ms a reply topic stays subscribed once no request waits on it.                                                                 |
+| `replyPrefix`                             | both   | `'b'`                                  | Native wire: replies go to `<replyPrefix>/r/<id>`; servers and clients must agree, and an ACL can keep each client to its own. |
+| `protocolVersion`                         | both   | 5 (native wire), 4 ('nest' wire)       | 3, 4 (MQTT 3.1.1) or 5.                                                                                                        |
+| `clientId`                                | both   | random (`bunavel_...` / `mqttjs_...`)  | The client id.                                                                                                                 |
+| `username`, `password`                    | both   | none                                   | Credentials.                                                                                                                   |
+| `clean`                                   | both   | `true`                                 | Start a clean session. `clean: false` needs a `clientId`.                                                                      |
+| `keepalive`                               | both   | 60                                     | Seconds between pings.                                                                                                         |
+| `reconnectPeriod`                         | both   | 1000                                   | ms between reconnect attempts; `0` turns reconnecting off.                                                                     |
+| `connectTimeout`                          | both   | 30 000                                 | ms to wait for the broker's CONNACK.                                                                                           |
+| `will`                                    | both   | none                                   | The last will.                                                                                                                 |
+| `properties`                              | both   | none                                   | MQTT 5 CONNECT properties (`sessionExpiryInterval`...).                                                                        |
+| `ca`, `cert`, `key`, `rejectUnauthorized` | both   | none                                   | TLS.                                                                                                                           |
+
+`protocol`, `host` and `port` work when there is no URL. As in mqtt.js, `cert` and `key` on an
+`mqtt://` URL mean TLS, and `auth: 'user:pass'` and a URL's `?clientId=` are read. A `ca` on a
+plaintext URL is refused, where mqtt.js would ignore it.
+
+Options of mqtt.js that bunavel's client can't honour are refused, with the error naming
+`client: 'mqtt.js'`, rather than ignored: `servers`, SOCKS proxies (`socksProxy`, or
+`MQTTJS_SOCKS_PROXY` set), Unix sockets, WebSocket options, message stores, `messageIdProvider`, topic
+aliases on publish, `subscribeBatchSize`, `customHandleAcks`, `reschedulePings: false`, and Node TLS
+options Bun doesn't take (`pfx`, `minVersion`, `checkServerIdentity`...).
+
+The main entry exports `MqttContext`, `MqttRecord`, `MqttRecordBuilder` and the options types;
+`bunavel/microservices/mqtt` exports `MqttServerTransport` and `MqttClientTransport`.
+
+## The two clients compared
+
+`bench/mqtt-clients.ts` measures both clients side by side, each with a server and a client of its own
+in one process, alternating in short slices so they share the machine and the broker. Thousands of
+requests a second, the median of 3 rounds, with a 180-byte payload, run in a container on the brokers'
+network (OrbStack on an Apple M2 Max, Bun 1.4.5), bunavel / mqtt.js:
+
+| Broker      | Wire     | Protocol | 1 in flight | 64 in flight |
+| ----------- | -------- | -------- | ----------- | ------------ |
+| Mosquitto 2 | native   | 5        | 14.7 / 15.8 | 133 / 59.7   |
+|             | native   | 3.1.1    | 21.1 / 14.0 | 152 / 65.0   |
+|             | `'nest'` | 5        | 20.4 / 15.4 | 147 / 60.7   |
+|             | `'nest'` | 3.1.1    | 18.1 / 12.8 | 149 / 70.5   |
+| EMQX 6.3    | native   | 5        | 10.3 / 9.2  | 91.4 / 70.8  |
+|             | native   | 3.1.1    | 9.8 / 10.6  | 98.6 / 74.7  |
+|             | `'nest'` | 5        | 13.5 / 10.9 | 94.7 / 73.9  |
+|             | `'nest'` | 3.1.1    | 12.9 / 11.3 | 87.4 / 68.5  |
+
+With 64 requests in flight bunavel's client serves 2.1 to 2.5 times the requests of mqtt.js on
+Mosquitto, and 1.2 to 1.3 times on EMQX, whose own work bounds both. With one in flight the broker's
+round trip dominates and rounds vary widely (Mosquitto's native 5 row spanned 12.9k to 24.7k). On
+bunavel's client MQTT 5 and 3.1.1 fall within each other's spread across the rounds, which is why the
+native wire defaults to MQTT 5.

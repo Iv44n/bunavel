@@ -1,0 +1,185 @@
+---
+title: Execution context
+description: The Context object a request's middleware, guards, interceptors, filters and handler share, and its counterparts for WebSockets, microservices and GraphQL.
+---
+
+Every HTTP request gets one `Context` object. Middleware, guards, interceptors, the handler and exception
+filters all receive that same object, so whatever one stage sets (a status, a header, the authenticated user)
+the next one sees. It is the only allocation the framework makes per request; everything beyond the request
+itself is computed when first read.
+
+```ts title="src/cats/cats.controller.ts"
+@Controller('/cats')
+export class CatsController {
+  @Get('/:id')
+  findOne(ctx: Ctx<'/:id'>) {
+    ctx.header('cache-control', 'max-age=60');
+
+    return { id: ctx.params.id, from: ctx.ip() };
+  }
+}
+```
+
+## What a context holds
+
+| Member                                  | What it is                                                                                       |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `req`                                   | Bun's `BunRequest`.                                                                              |
+| `server`                                | The Bun `Server` that received the request.                                                      |
+| `route`                                 | The matched route's `RouteInfo` (below).                                                         |
+| `params`, `query`                       | Path parameters and query string. Validated values when the route has `params`/`query` schemas.  |
+| `headers`, `cookies`                    | `ctx.req.headers` and Bun's `CookieMap`.                                                         |
+| `body`, `files`                         | The validated body and uploaded files, set when the route declares `body`/`files` schemas.       |
+| `user`                                  | The authenticated user, set by an authentication guard; `undefined` when anonymous.              |
+| `requestId`                             | The request id, set by the `requestId()` middleware.                                             |
+| `state`                                 | A `Map` for passing data between stages of one request.                                          |
+| `status(code)`                          | Sets the response status. Returns the context.                                                   |
+| `header(name, value)`                   | Sets a response header. Also applies to a `Response` the handler returns, whose own headers win. |
+| `readBody()`, `formData()`              | Parse the body once; later calls reuse the result. `bodyCached` says whether one ran.            |
+| `ip()`                                  | The client's address.                                                                            |
+| `signal`, `aborted`, `throwIfAborted()` | The request's cancellation state. See [Cancellation](/docs/fundamentals/cancellation).           |
+
+Handlers usually take `Ctx<Path, Schemas>`, the same object typed from the route's path and schemas. Guards,
+interceptors and filters take `Context`. For a helper that should accept both, use `RequestContext`.
+
+## Route information
+
+`ctx.route` describes the handler the request reached:
+
+| Field         | Meaning                                                                                        |
+| ------------- | ---------------------------------------------------------------------------------------------- |
+| `controller`  | The controller class.                                                                          |
+| `handler`     | The method name.                                                                               |
+| `method`      | The HTTP method.                                                                               |
+| `path`        | The route path as served (global prefix and version included).                                 |
+| `metadata`    | What `@SetMetadata()` put on the class and the method; a method's value wins for the same key. |
+| `version`     | The API version the handler serves; `undefined` when unversioned or `VERSION_NEUTRAL`.         |
+| `maxBodySize` | The largest body the route reads, in bytes, when it sets one.                                  |
+
+Guards read `metadata` to make decisions per route. Pair it with a decorator of your own:
+
+```ts title="src/auth/public.decorator.ts"
+import { SetMetadata } from 'bunavel';
+
+export const IS_PUBLIC = Symbol('public');
+export const Public = () => SetMetadata(IS_PUBLIC, true);
+```
+
+```ts title="src/auth/api-key.guard.ts"
+import { UnauthorizedException, type CanActivate, type Context } from 'bunavel';
+import { IS_PUBLIC } from './public.decorator';
+
+export class ApiKeyGuard implements CanActivate {
+  canActivate(ctx: Context) {
+    if (ctx.route.metadata.get(IS_PUBLIC)) return true;
+
+    if (ctx.headers.get('x-api-key') !== Bun.env.API_KEY) throw new UnauthorizedException();
+
+    return true;
+  }
+}
+```
+
+Metadata is resolved once per route at boot, so reading it costs a `Map` lookup.
+
+## Passing data between stages
+
+`ctx.state` is a per-request `Map`, created on first use. A guard can store what it worked out for the handler
+or an interceptor to read:
+
+```ts
+const TENANT = Symbol('tenant');
+
+class TenantGuard implements CanActivate {
+  canActivate(ctx: Context) {
+    ctx.state.set(TENANT, ctx.headers.get('x-tenant'));
+
+    return true;
+  }
+}
+
+// in the handler
+const tenant = ctx.state.get(TENANT) as string | null;
+```
+
+For the authenticated user there is a typed field. Declare its type once and `ctx.user` is typed everywhere:
+
+```ts title="src/types.d.ts"
+declare module 'bunavel' {
+  interface Register {
+    user: { id: string; email: string; role: 'admin' | 'member' };
+  }
+}
+```
+
+## Other transports
+
+Guards, interceptors and filters also run on WebSocket messages, microservice messages and GraphQL resolvers.
+Each transport passes its own context, named in the `EnhancerContexts` registry:
+
+| Context               | Transport                     | Import                  | Specific members                                       |
+| --------------------- | ----------------------------- | ----------------------- | ------------------------------------------------------ |
+| `Context`             | HTTP routes                   | `bunavel`               | as above                                               |
+| `WsContext`           | `@SubscribeMessage` handlers  | `bunavel/ws`            | `client`, `event`, `data`, `id`, `server`, `namespace` |
+| `RpcContext`          | Microservice message handlers | `bunavel/microservices` | `pattern`, `data`, `transport`, `kind`, `header(name)` |
+| `GqlExecutionContext` | GraphQL resolvers             | `bunavel/graphql`       | `args`, `parent`, `context`, `info`, `http`            |
+
+They share a common shape where it makes sense: `route` (with `controller`, `handler` and `metadata`), `user`,
+`state`, and `signal` / `aborted` / `throwIfAborted()`. WebSocket and GraphQL contexts also read the HTTP
+request behind them (`req`, `headers`, `ip()`). So a guard that only reads metadata and the user works on every
+transport unchanged.
+
+The non-HTTP contexts have a `getType()` method (`'ws'`, `'rpc'`, `'graphql'`), and `WsContext` and
+`GqlExecutionContext` have a static `create(ctx)` that narrows an unknown context or throws. To branch on the
+transport, test with `instanceof`:
+
+```ts title="src/auth/roles.guard.ts"
+import { Context, type CanActivate } from 'bunavel';
+import { WsContext } from 'bunavel/ws';
+
+export const ROLE = Symbol('role');
+
+export class RolesGuard implements CanActivate<Context | WsContext> {
+  canActivate(ctx: Context | WsContext) {
+    const role = ctx.route.metadata.get(ROLE);
+
+    if (role === undefined) return true;
+
+    if (ctx instanceof WsContext && !ctx.client.isIn('staff')) return false;
+
+    return ctx.user?.role === role;
+  }
+}
+```
+
+`@UseGuards()`, `@UseInterceptors()` and `@UseFilters()` accept enhancers written for any registered context.
+A transport package adds its context to the registry when you import it, so `CanActivate<RpcContext>` type-checks
+once `bunavel/microservices` is imported.
+
+## Outside the pipeline: `currentCall()`
+
+Services the handler calls don't receive the context. When they only need to know whether the call is still
+wanted, they can reach it through async-local storage:
+
+```ts title="src/reports/reports.service.ts"
+import { callSignal, currentCall, throwIfCallAborted } from 'bunavel';
+
+export class ReportsService {
+  async build() {
+    const res = await fetch(Bun.env.UPSTREAM_URL!, { signal: callSignal() });
+
+    throwIfCallAborted(); // stop here if the client went away
+
+    return res.json();
+  }
+}
+```
+
+`currentCall()` returns the call the code runs in (an HTTP request, a microservice message, a GraphQL resolver)
+as a `CallScope` with `signal`, `aborted` and `throwIfAborted()`, or `undefined` outside any call. Work the
+framework runs in the background (queue jobs, scheduled jobs, event listeners) runs outside any call. See
+[Cancellation](/docs/fundamentals/cancellation).
+
+For anything else request-specific in a service (headers, the user), make the service
+[request-scoped](/docs/fundamentals/injection-scopes) and inject `REQUEST`, or pass the values in as
+arguments.

@@ -1,0 +1,191 @@
+---
+title: Idempotency keys
+description: Make unsafe routes safe to retry with the Idempotency-Key header, so a repeated request replays the first response instead of running twice.
+---
+
+A client that sends `POST /payments` and loses the connection before the response arrives can't tell whether the payment went through. If it retries, the customer may be charged twice. `bunavel/idempotency` solves this with the `Idempotency-Key` header, as the IETF [draft-ietf-httpapi-idempotency-key-header](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/) describes: the first request runs and its response is stored, and a retry with the same key gets that response again instead of running twice.
+
+## Setup
+
+Import `IdempotencyModule.forRoot()` with a store every instance shares, and mark the routes to protect with `@Idempotent()`:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { IdempotencyModule, redisStore } from 'bunavel/idempotency';
+import { hours } from 'bunavel/throttler';
+import { PaymentsModule } from './payments/payments.module';
+
+@Module({
+  imports: [IdempotencyModule.forRoot({ store: redisStore(), ttl: hours(24) }), PaymentsModule],
+})
+export class AppModule {}
+```
+
+```ts title="src/payments/payments.controller.ts"
+import { Controller, Post, inject, type Ctx } from 'bunavel';
+import { Idempotent } from 'bunavel/idempotency';
+import { Payment } from './payment.schema';
+import { Payments } from './payments.service';
+
+@Controller('/payments')
+export class PaymentsController {
+  private readonly payments = inject(Payments);
+
+  @Post('/', { body: Payment })
+  @Idempotent({ required: true })
+  async pay(ctx: Ctx<'/', { body: typeof Payment }>) {
+    return this.payments.charge(ctx.body);
+  }
+}
+```
+
+The module is global and registers its own middleware. The client sends a fresh key with each operation, and the same key with each retry of it:
+
+```http
+POST /payments
+Idempotency-Key: "8e03978e-40d5-43e8-bc93-6894a57f9324"
+```
+
+To cover every POST and PATCH without decorating each route, register the interceptor globally instead:
+
+```ts title="src/main.ts"
+app.useGlobalInterceptors(IdempotencyInterceptor);
+```
+
+`methods` (default `['POST', 'PATCH']`) sets which methods the global interceptor covers. `@Idempotent()` routes are covered whatever their method. On a controller, `@Idempotent()` covers every route; a method's options replace its controller's.
+
+## What a retry gets
+
+A retry with the same key and the same request gets the stored status and status text, the selected headers and the body back, with `Idempotent-Replayed: true`. The headers kept are `content-type`, `content-language`, `content-disposition`, `location`, `etag`, `last-modified`, `cache-control` and `retry-after`, plus any you list in `headers: [...]`. `set-cookie` is never stored.
+
+Keys are kept for `ttl` (24 hours). A key belongs to one served route: its method and template, the global prefix and URI version included, and its API version. The same key on another route, or another version, is another key.
+
+## When a request is refused
+
+Refusals answer `application/problem+json`, as the draft suggests:
+
+| Situation                                      | Status |
+| ---------------------------------------------- | ------ |
+| The same key with a different request          | 422    |
+| A duplicate while the first is still running   | 409    |
+| A missing key where `required` is set          | 400    |
+| A malformed key                                | 400    |
+| A keyed body larger than the limit (see below) | 413    |
+
+A valid key is 1 to 255 printable ASCII characters, as a quoted structured-field string or bare. `docsUrl` puts your policy page in the problem's `type` and a `Link` header.
+
+A duplicate that arrives while the first is still running gets a 409 by default (`inFlight: 'reject'`). `inFlight: { wait: 5000 }` waits up to that many ms for the first to finish and replays its response instead (still a 409 if it doesn't finish in time).
+
+## Fingerprints
+
+A retry must be the same request. To tell, the module stores a fingerprint with each key. The default is a SHA-256 of the method, the path and query exactly as sent (so `?a=1&b=2` and `?b=2&a=1` differ), the scope, and the body:
+
+- JSON is hashed in a canonical form (object keys sorted).
+- Forms are hashed field by field in order, every value of a repeated field, and files by name, type and the SHA-256 of their content, so a new multipart boundary doesn't matter.
+- Anything else is hashed as raw bytes.
+
+The body is read from a clone of the request, so validation, the handler and code reading `ctx.req` directly still get it. A keyed body is read in full (from that clone) before the handler runs. Past `maxRequestBodySize` (10 MiB), or the route's own `maxBodySize` when smaller, it isn't read further and the request is answered 413 (`application/problem+json`) without running or claiming the key. The rest of the upload is never read, so oversized uploads don't pile up in memory.
+
+`fingerprint: false` turns the check off, or pass your own `(ctx) => string`.
+
+## What is stored
+
+- **Stored:** 2xx and 3xx responses, and 4xx ones (`storeClientErrors: false` skips them), including the response an `HttpException` thrown by the handler becomes. A response the handler encoded itself (a proxied `Content-Encoding: gzip` body) keeps its encoding, and compression leaves it alone on replay.
+- **Released, so the client can retry with the same key** (after fixing the request): a failed validation, a 5xx, an unhandled error, and the retryable statuses (`retryableStatuses`, default 408, 409, 423, 425 and 429).
+- **Sent but not stored:** streams, SSE, files (`Bun.file()`), async iterables and bodies over `maxBodySize` (1 MiB). Their key is released, so a retry runs again.
+
+## Scopes
+
+Keys are per user. By default the scope is `ctx.user.id` (or `.sub`, `.userId`), so one user's key never replays another's response; anonymous requests share one scope. Change it for the whole module:
+
+```ts title="src/app.module.ts"
+IdempotencyModule.forRoot({
+  store: redisStore(),
+  scope: (ctx) => ctx.req.headers.get('x-tenant'),
+});
+```
+
+`@Idempotent({ scope: 'payments' })` adds a namespace for one route; a function there replaces the module's scope. Stores see a SHA-256 of the scope, route and key, never the raw values.
+
+## Where it runs
+
+The interceptor claims the key after guards (so `ctx.user` is known) and before validation. `IdempotencyModule`'s middleware stores the final response, after filters. That middleware sits inside `app.use()` middleware, so with `app.useCompression()` the uncompressed body is stored and each replay is compressed for the client asking (or not). Its order against `SessionModule`'s middleware doesn't matter: session cookies go through `ctx.cookies`, never into the stored response.
+
+## Locks and their limit
+
+A claim is locked for `lockTimeout` (60 s) and renewed every third of it while the handler runs, so the key of an instance that crashed frees itself.
+
+There is no fencing token. If renewals fail for longer than `lockTimeout` (the store unreachable, the event loop blocked), another request can claim the key and run while the first is still running, and the first's response is then not stored. The `lost` event (the claim was gone at a renewal) and `renew-failed` (the store didn't answer) report it.
+
+<Callout type="warn">
+  Pick a `lockTimeout` well above your slowest handler, and keep side effects that must happen once
+  idempotent themselves (a unique constraint, an upsert).
+</Callout>
+
+## Timeouts, disconnects and retries
+
+A handler can outlive its response: an interceptor's `next({ signal })` gives up, or the client goes away under `@CancelOnDisconnect()` (see [Cancellation](/docs/fundamentals/cancellation)). Its result then reaches the client through no interceptor or filter, so it is never replayed. Instead the key stays claimed (and renewed) until the handler really ends, so a retry meanwhile gets a 409 rather than running alongside it.
+
+- If the handler then succeeds (or throws a client error worth keeping), the key is completed as "finished, result unavailable" for its ttl. Repeats get a 409 `application/problem+json` (`type` `urn:bunavel:idempotency:result-unavailable`, or `docsUrl#result-unavailable`) with `Idempotent-Replayed: true`, saying the original request completed after its response was abandoned, so the client checks the outcome instead of running the operation twice.
+- If it fails (a 5xx, an unhandled error, a retryable status), the key is released and the client's retry runs again, after the first run ended.
+- A handler still going after `maxHeldWork` (10 s, the app's default `shutdownTimeout`) stops being renewed and its lock expires after `lockTimeout` (the `abandoned` event), whichever interceptor's timeout answered first. Set `maxHeldWork` to match when you change `app.shutdownTimeout`.
+- Only aborts of the call count. An `AbortError` or `TimeoutError` the handler throws itself (its own fetch timing out) is an ordinary failure.
+
+What can't be seen: a timeout the framework doesn't run (a race inside the handler, a wrapping decorator below `@Idempotent()`) looks like a failure, and releases the key while that work may still run. With only the global interceptor (no `@Idempotent()` on the method), a handler abandoned by an inner timeout is waited for through the framework's held work, then released.
+
+Each `next()` an outer interceptor calls (a retry interceptor) claims again, reusing the request's fingerprint (the body is read once), and a success on retry is stored. A release on a failure is awaited (at most 2 s) before the error goes on, so an immediate retry finds the key free.
+
+## Stores
+
+| Store                                                               | Use                                                                                         |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `memoryStore({ maxKeys, maxBytes, sweepInterval })`                 | One process: tests, development. The default.                                               |
+| `redisStore({ client?, connection?, prefix? })`                     | Bun's `RedisClient`: RedisModule's connection (or a named one), else Bun's default `redis`. |
+| `sqlStore({ sql?, connection?, table?, migrate?, pruneInterval? })` | `Bun.sql`: Postgres, MySQL 8, SQLite. SqlModule's connection by default.                    |
+
+- **Memory.** Pending claims are never evicted. Finished responses go least recently used first past `maxKeys` (10,000) or `maxBytes` (64 MiB), and expired keys are swept every `sweepInterval` (one minute).
+- **Redis.** A claim is one `SET key pending NX PX lockTimeout`, and storing, releasing and renewing are owner-checked Lua scripts, so expiry runs on the Redis server's clock. Keys are prefixed with `prefix` (`bunavel:idempotency:`).
+- **SQL.** A claim is an insert on the primary key (`on conflict do nothing`, `on duplicate key update` on MySQL), an expired row is taken over with a conditional update, expiry is judged on the database's clock, bodies go in binary columns, and expired rows are pruned every `pruneInterval` (10 minutes). The table (`idempotency_keys`) is created at boot unless `NODE_ENV=production` (or `migrate: false`). `idempotencySchemaSql(dialect, { table })` gives the DDL for your migrations.
+
+Every store passes the same contract tests, including 20 parallel claims of one key (exactly one wins). Your own store implements `IdempotencyStore` (`claim`, `get`, `complete`, `release`, `renew`, optional `init` and `close`).
+
+## Events
+
+`claimed`, `replayed`, `conflict`, `mismatch`, `stored`, `released`, `lost`, `renew-failed`, `abandoned` and `store-failed` go to `onEvent` and to the `node:diagnostics_channel` channel `bunavel:idempotency:<type>`, with the key, scope, method, route and `ctx.requestId` (and the status, reason or error where they apply). `store-failed`, `lost`, `renew-failed` and `abandoned` are logged when nobody listens.
+
+```ts title="src/app.module.ts"
+IdempotencyModule.forRoot({
+  store: redisStore(),
+  onEvent: (e) => metrics.record(e.type, e.route),
+});
+```
+
+## Options
+
+`IdempotencyModule.forRoot(options)`, or `forRootAsync({ imports, inject, useFactory })` to build them from other providers.
+
+| Option               | Default                 | Description                                                                     |
+| -------------------- | ----------------------- | ------------------------------------------------------------------------------- |
+| `store`              | `memoryStore()`         | Where keys live.                                                                |
+| `ttl`                | 24 hours                | How long a finished response is replayed, in ms.                                |
+| `header`             | `'Idempotency-Key'`     | The request header carrying the key.                                            |
+| `required`           | `false`                 | Answer 400 when the header is missing (otherwise the request runs unprotected). |
+| `methods`            | `['POST', 'PATCH']`     | Methods the global interceptor covers.                                          |
+| `fingerprint`        | SHA-256 of the request  | `false`, or `(ctx) => string`.                                                  |
+| `scope`              | the user's id           | `(ctx) => string`: whose keys these are.                                        |
+| `lockTimeout`        | 60 s                    | How long a claim stays locked; renewed every third.                             |
+| `inFlight`           | `'reject'`              | Or `{ wait, interval? }`: wait for the first and replay it.                     |
+| `maxBodySize`        | 1 MiB                   | Largest response body stored.                                                   |
+| `storeClientErrors`  | `true`                  | Store 4xx responses too.                                                        |
+| `retryableStatuses`  | 408, 409, 423, 425, 429 | Statuses that release the key instead of being stored.                          |
+| `maxRequestBodySize` | 10 MiB                  | Largest request body the fingerprint reads.                                     |
+| `maxHeldWork`        | 10 s                    | How long a handler that outlived its response keeps its key.                    |
+| `headers`            | none                    | Extra response headers to store and replay.                                     |
+| `docsUrl`            | none                    | Your policy page, in the problem `type` and a `Link` header.                    |
+| `onEvent`            | none                    | Receives every event.                                                           |
+
+`@Idempotent(options)` takes `ttl`, `required`, `scope` (a string namespace or a function), `fingerprint` and `inFlight`, overriding the module's for that route or controller.
+
+## Cost
+
+Measured in process (`bun bench/idempotency-session.ts`, memory store): a covered route without a key costs 0.5 µs more than without the module, a new key 15 µs (the body is cloned and hashed, the key claimed, the response read and stored), and a replay 5.6 µs.

@@ -1,0 +1,184 @@
+---
+title: Interceptors
+description: Wrap route handlers with onion-style async interceptors to add logic before and after them.
+---
+
+An interceptor wraps the rest of a request: the inner interceptors, validation and the handler. It runs
+code before them, calls `next()` to run them, and can then look at or replace what they returned. That
+makes interceptors the place for logic that surrounds handlers: timing, response mapping, caching,
+error translation, timeouts.
+
+Interceptors are plain `async` functions around `next()`. There are no streams or observables to learn.
+
+## Writing an interceptor
+
+An interceptor implements `Interceptor`: one `intercept(ctx, next)` method. Here is one that logs how
+long each request took:
+
+```ts title="src/common/logging.interceptor.ts"
+import type { Context, Interceptor, InterceptorNext } from 'bunavel';
+
+export class LoggingInterceptor implements Interceptor {
+  async intercept(ctx: Context, next: InterceptorNext) {
+    const start = performance.now();
+    const result = await next();
+    console.log(`${ctx.req.method} ${ctx.route.path} ${(performance.now() - start).toFixed(1)}ms`);
+    return result;
+  }
+}
+```
+
+Code before `await next()` runs on the way in, code after it on the way out. `next()` resolves with the
+handler's return value (after any inner interceptors had their say), and what `intercept()` returns is
+what the next interceptor out, and in the end the response, gets.
+`bunavel generate interceptor logging` writes a timing interceptor like this one.
+
+## Binding interceptors
+
+`@UseInterceptors()` binds interceptors to a controller or a route, like guards and filters:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, UseInterceptors } from 'bunavel';
+import { LoggingInterceptor } from '../common/logging.interceptor';
+
+@Controller('cats')
+@UseInterceptors(LoggingInterceptor)
+export class CatsController {}
+```
+
+Pass a class, created with DI in the controller's module, or an instance. To use one on every route,
+register it on the app before `listen()`:
+
+```ts title="src/main.ts"
+app.useGlobalInterceptors(LoggingInterceptor);
+```
+
+## The onion
+
+With several interceptors, the first registered is the outermost: global ones, then the controller's,
+then the route's. Each wraps everything registered after it:
+
+```text
+global before → controller before → route before → handler
+global after  ← controller after  ← route after  ←
+```
+
+## Mapping the response
+
+Because an interceptor returns what the handler returns, it can reshape it. This one wraps every
+response in a `data` envelope:
+
+```ts title="src/common/transform.interceptor.ts"
+import type { Context, Interceptor, InterceptorNext } from 'bunavel';
+
+export class TransformInterceptor implements Interceptor {
+  async intercept(_ctx: Context, next: InterceptorNext) {
+    return { data: await next() };
+  }
+}
+```
+
+`GET /cats` now answers `{ "data": [...] }`. If the handler returned a `Response`, `next()` resolves with
+that `Response`, so check for one when your interceptor should leave it alone.
+
+Interceptors can also set response headers on the way out with `ctx.header()`, which apply to whatever
+the handler returned:
+
+```ts title="src/common/timing.interceptor.ts"
+export class TimingInterceptor implements Interceptor {
+  async intercept(ctx: Context, next: InterceptorNext) {
+    const start = performance.now();
+    const result = await next();
+    ctx.header('x-response-time', `${(performance.now() - start).toFixed(2)}ms`);
+    return result;
+  }
+}
+```
+
+## Translating errors
+
+When anything inside throws, `await next()` throws too, so an interceptor can catch the error and throw
+a different one:
+
+```ts title="src/common/errors.interceptor.ts"
+import {
+  GatewayTimeoutException,
+  type Context,
+  type Interceptor,
+  type InterceptorNext,
+} from 'bunavel';
+import { UpstreamTimeoutError } from '../upstream/errors';
+
+export class ErrorsInterceptor implements Interceptor {
+  async intercept(_ctx: Context, next: InterceptorNext) {
+    try {
+      return await next();
+    } catch (error) {
+      if (error instanceof UpstreamTimeoutError) throw new GatewayTimeoutException();
+      throw error;
+    }
+  }
+}
+```
+
+Errors that leave the outermost interceptor go to the [exception filters](/docs/overview/exception-filters).
+
+## Skipping the handler
+
+An interceptor doesn't have to call `next()`. Returning a value without it skips everything inside,
+the handler included. A small cache:
+
+```ts title="src/common/cache.interceptor.ts"
+export class CacheInterceptor implements Interceptor {
+  private readonly cache = new Map<string, unknown>();
+
+  async intercept(ctx: Context, next: InterceptorNext) {
+    if (ctx.req.method !== 'GET') return next();
+
+    const key = ctx.req.url;
+    if (this.cache.has(key)) return this.cache.get(key);
+
+    const result = await next();
+    this.cache.set(key, result);
+    return result;
+  }
+}
+```
+
+## Timeouts
+
+`next()` takes options. Pass `{ signal }` to stop what it starts when the signal aborts:
+
+```ts title="src/common/timeout.interceptor.ts"
+import type { Context, Interceptor, InterceptorNext } from 'bunavel';
+
+export class TimeoutInterceptor implements Interceptor {
+  intercept(_ctx: Context, next: InterceptorNext) {
+    return next({ signal: AbortSignal.timeout(5_000) });
+  }
+}
+```
+
+When the signal aborts, `next()` rejects at once with its reason, and the signal everything inside sees
+(`ctx.signal`, and `callSignal()` in the handler and the services it calls) aborts too, so the handler
+stops at its next checkpoint. Unless a filter handles the error, such a timeout is answered with a
+`503`.
+
+The signal covers that one `next()` call: your own code after it (a `catch`, a `finally`) still runs, and
+a later `next()`, a retry, starts with a signal that isn't aborted. What was running inside finishes in
+the background: `finally` blocks run, values are dropped, and errors other than the abort are logged.
+[Cancellation](/docs/fundamentals/cancellation) explains checkpoints and `@CancelOnDisconnect()`, which
+makes the outermost `next()` reject as soon as the client goes away.
+
+## Details
+
+- **Where interceptors run.** After middleware and guards, and around validation and the handler. A
+  request that fails validation still passes through the interceptors' code before `next()`, and their
+  `next()` rejects with the `ValidationException`.
+- **Streams.** On a streamed response (an `@Sse()` route, for example), interceptors see its start, the
+  handler returning the iterable, not each item.
+- **Synchronous interceptors.** `intercept()` doesn't have to be `async`; returning `next()` directly, as
+  the timeout example does, is fine.
+- **Other transports.** WebSocket gateways and message handlers use the same `@UseInterceptors()` with
+  their own context; see [WebSockets](/docs/websockets/interceptors) and
+  [Microservices](/docs/microservices/interceptors).

@@ -1,0 +1,239 @@
+---
+title: Cancellation
+description: Stop work a client no longer waits for, with one AbortSignal per call, interceptor deadlines and checkpoints.
+---
+
+Every call the framework runs (an HTTP request, a microservice message, a GraphQL resolver) has one
+`AbortSignal`. It aborts when the call is no longer wanted: the client went away, a deadline passed, the
+transport cancelled it. Cancellation is cooperative. An abort stops the call at its next checkpoint, and code
+that never looks at the signal keeps running.
+
+## Reading the signal
+
+In a handler, the signal is `ctx.signal`. Pass it to anything that accepts one:
+
+```ts title="src/reports/reports.controller.ts"
+@Controller('/reports')
+export class ReportsController {
+  private readonly reports = inject(ReportsService);
+
+  @Get('/')
+  async list(ctx: Ctx<'/'>) {
+    const res = await fetch(Bun.env.UPSTREAM_URL!, { signal: ctx.signal }); // stops at once
+
+    return res.json();
+  }
+}
+```
+
+`ctx.aborted` tells you whether the call was aborted, and `ctx.throwIfAborted()` throws the abort's reason if
+it was. Both are cheaper than reading `ctx.signal`, which builds the signal on first read.
+
+Services don't need the context. Three functions from `bunavel` reach the call the code runs in, through
+async-local storage:
+
+```ts title="src/reports/reports.service.ts"
+import { callSignal, currentCall, throwIfCallAborted } from 'bunavel';
+
+export class ReportsService {
+  async load(signal = callSignal()) {
+    const res = await fetch(`${Bun.env.UPSTREAM_URL}/rows`, { signal });
+    const rows = (await res.json()) as Row[];
+
+    throwIfCallAborted(); // a checkpoint of your own
+
+    return rows;
+  }
+}
+```
+
+`callSignal()` returns the signal (or `undefined` outside a call), `throwIfCallAborted()` is a checkpoint, and
+`currentCall()` returns the whole `CallScope` (`signal`, `aborted`, `throwIfAborted()`), or `undefined`.
+
+## Deadlines from interceptors
+
+An interceptor stops what it starts by passing a signal to `next()`:
+
+```ts title="src/common/deadline.interceptor.ts"
+import type { Context, Interceptor, InterceptorNext } from 'bunavel';
+
+export class Deadline implements Interceptor {
+  intercept(ctx: Context, next: InterceptorNext) {
+    return next({ signal: AbortSignal.timeout(5_000) });
+  }
+}
+```
+
+```ts
+@Get('/report')
+@UseInterceptors(Deadline)
+async report(ctx: Ctx<'/report'>) {
+  const rows = await this.reports.load(ctx.signal); // drivers that take a signal stop at once
+  await this.reports.save(rows); // a @Transactional method: not started once the call aborted
+}
+```
+
+When the signal aborts, that `next()` rejects at once with the signal's reason, and the signal the rest of the
+chain sees (`ctx.signal`, and `callSignal()` in the handler and its services) aborts, so the handler stops at
+its next checkpoint.
+
+The signal covers that `next()` only:
+
+- the interceptor's own code after it (a `catch`, a `finally`) isn't refused;
+- a later `next()` (a retry) starts with a signal that isn't aborted;
+- a signal that is already aborted starts nothing.
+
+A client going away still aborts the whole call. Any `AbortSignal` composes with this: `AbortSignal.timeout()`,
+an upstream's signal, `AbortSignal.any()`. There is no timer to clear, and the API is the same on routes,
+message handlers and resolvers.
+
+## What an abort answers
+
+The abort's reason is thrown, so exception filters see it.
+
+- An `HttpException` reason answers itself.
+- A signal's own reason (`AbortSignal.timeout()`'s `TimeoutError`, a plain `abort()`) answers 503 on a route, a
+  `SERVICE_UNAVAILABLE` error on a resolver, and `The call was aborted` to a message. It isn't logged.
+- A client that went away gets 499, which nobody reads.
+- A cancelled gRPC call gets no reply.
+
+To answer something else, catch the reason in the interceptor:
+
+```ts
+export class Deadline implements Interceptor {
+  async intercept(ctx: Context, next: InterceptorNext) {
+    const signal = AbortSignal.timeout(5_000);
+
+    try {
+      return await next({ signal });
+    } catch (e) {
+      if (e === signal.reason) throw new GatewayTimeoutException();
+
+      throw e;
+    }
+  }
+}
+```
+
+A resilience `@Timeout` on the handler keeps its own error; see [Resilience](/docs/reliability/resilience).
+
+## Checkpoints
+
+The framework checks the call:
+
+- before each guard, before validation, before each interceptor and before the handler;
+- in resilience-decorated methods, and their retries and fallbacks;
+- in `@Transactional()` methods and `withTransaction()`, before they start and before they commit;
+- in `CommandBus.execute()` and `QueryBus.execute()`.
+
+A route with no guards, interceptors, validation or middleware calls its handler at once, with nothing to
+check.
+
+**The guarantee.** After an abort, the handler never performs its next write, if that write goes through a
+checkpoint or is given `ctx.signal`. A write already in flight completes. Code that ignores the signal keeps
+running until its next checkpoint: a CPU loop, a driver that takes no `AbortSignal`, and in
+`await a(); await b();` a `b()` that goes through no checkpoint. Add your own with `ctx.throwIfAborted()` or
+`throwIfCallAborted()`.
+
+## Several writes: use a transaction
+
+Two writes with no checkpoint between them can leave the first without the second. In a transaction they stay
+together: the Drizzle, Prisma, TypeORM and Mongoose transaction hosts refuse to commit once the call was
+aborted, so it rolls back.
+
+Work that must commit whatever happens to the call (a background job a request starts) opts out:
+
+- `@Transactional({ cancellable: false })` runs the method outside the call, along with the transactions it
+  starts in turn;
+- `runOutsideCall(fn)` leaves the call altogether:
+
+  ```ts
+  import { runOutsideCall } from 'bunavel';
+
+  runOutsideCall(() => void this.audit.record(event));
+  ```
+
+Leaving the call doesn't leave a transaction: work that joins a transaction already open still commits or
+rolls back with it.
+
+Work the framework runs in the background runs outside any call, even when a request started it: queue job
+handlers, scheduled jobs, `EventEmitter.emit()` listeners, CQRS event handlers and sagas (`EventBus.publish()`,
+awaited or not: their errors never reach the publisher), and a gateway's `handleConnection`.
+`EventEmitter.emitAsync()` is the exception: the caller waits for its listeners and gets their errors, so they
+run in the caller's call.
+
+## Client disconnects are opt-in
+
+By default nothing listens for a disconnect while the chain runs. Bun builds a request's signal the first time
+it is read, so reading it on every guarded request would cost; the stage checkpoints (before guards,
+validation, interceptors and the handler) therefore don't read the client's signal. A disconnect is still seen
+by the checkpoints services go through (resilient methods, transactions, the buses, `throwIfCallAborted()`),
+by code that reads `ctx.signal`, and by the stage checkpoints once something has read it. Interceptors'
+after-steps run when the chain finishes.
+
+`@CancelOnDisconnect()` changes that for a controller or a method (the method's setting wins). The outermost
+interceptor's `next()` rejects at once when the client goes away, so logging and metrics run straight away,
+and the route's checkpoints read the client's signal too.
+
+```ts
+import { CancelOnDisconnect, Controller } from 'bunavel';
+
+@Controller('/reports')
+@CancelOnDisconnect()
+export class ReportsController {}
+```
+
+`app.cancelOnDisconnect()` sets the default for routes and resolvers, and `cancelOnDisconnect: true` in a
+microservice's options does it for its handlers (a gRPC cancel or deadline). It costs one listener on the
+request's signal per request whose handler is still running.
+
+## Details
+
+**When the signal aborts.** `ctx.signal` aborts, with the first abort's reason:
+
+- when the client goes away (Bun's request signal; for gateway messages and GraphQL over WebSocket, the
+  connection closing);
+- when the transport cancels the call (a gRPC cancel or deadline);
+- when a streamed reply is stopped (a cancel, a closed connection, shutdown);
+- when an interceptor's `next({ signal })` signal aborts, for the code that `next()` runs;
+- when a resilience `@Timeout` on the handler gives up, for the handler's invocation. That is its own timeout,
+  not a service's `TimeoutError` passing through, and only with no `@Fallback` answering instead. It works
+  under other decorators too, `@Transactional()` or your own, even one that awaits first.
+
+**Late results.** A handler that finishes after the abort has its value dropped: the call answers once, and
+nothing set late (a status, a header, a body) reaches a connection.
+
+**After-steps on abort.** The `next()` the abort concerns rejects at once: the one given the signal, or, under
+`@CancelOnDisconnect()`, the outermost interceptor's when the client goes away or the transport cancels.
+Everything inside it finishes in the background. Inner interceptors' `finally` blocks still run (logging,
+metrics), their return values are dropped (no response mapping), and their errors go to
+`app.onUnhandledError` (a microservice's logger) instead of to anyone waiting, unless they are the abort
+itself, an error caused by it, or an `HttpException` / `RpcException`.
+
+The response (and a microservice message's ack or nack) goes at once, but the call stays open until that work
+settles, or until a `@Timeout` on the handler left it running. Its `RequestScope` ends then, and a
+microservice handler leaves the in-flight count then, so a shutdown drain waits for it. The wait is capped by
+the app's `shutdownTimeout` (a microservice's `drainTimeout`), after which the scope ends anyway with a
+warning naming the route or pattern; when that timeout isn't a positive number, the cap is 30 s, so held work
+always ends. `app.close()` waits for those scopes within `shutdownTimeout` (0 or less: not at all), then ends
+any still held, before the hooks that close connections.
+
+A stream that `next()` resolved with (an `@Sse()` source, a streamed body) isn't cut by its signal: the signal
+stops applying once `next()` settled. A message handler stopped midway is an internal error (RabbitMQ's
+`nackOnInternalError` nacks it), and an aborted event is logged as a warning.
+
+**Streams.** On `@Sse()` routes and streamed microservice replies, interceptors see the start of the stream (the
+handler returning the async iterable or Observable), not each item; to act per item, return a wrapped
+generator. An abort of the call stops the stream: the generator's `return()` runs its `finally`, and
+`ctx.signal` is aborted for one parked on a long wait.
+
+**Order.** Interceptors run in the order they are registered, the first outermost: global, then controller,
+then method, after the guards. An error from the handler (or from validation) reaches them inner to outer; one
+an interceptor throws reaches only those outside it; exception filters run after them all. See
+[Request lifecycle](/docs/faq/request-lifecycle).
+
+**Cost.** A request pays one async-local storage entry. Its own `AbortSignal` isn't built unless something
+reads it (`ctx.signal`, `ctx.aborted`, or a checkpoint under `@CancelOnDisconnect()`). The call's
+`AbortController` is made only when something reads `ctx.signal` or aborts it, and `next()` listens for an
+abort only when given a signal (or, under `@CancelOnDisconnect()`, for the outermost interceptor while the rest
+of the chain is still running).

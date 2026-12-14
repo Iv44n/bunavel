@@ -1,0 +1,140 @@
+---
+title: Cookies
+description: Read and write cookies through Bun's CookieMap, and sign them with rotating keys so clients can't tamper with them.
+---
+
+An HTTP cookie is a small piece of data the browser stores and sends back with every request to
+your app. bunavel exposes the request's cookies through Bun's own `CookieMap`, and adds signed
+cookies on top for values that must not be tampered with.
+
+## Reading and writing cookies
+
+`ctx.cookies` is the request's `Bun.CookieMap`. Read a cookie with `get()`, write one with `set()`,
+and remove one with `delete()`:
+
+```ts title="src/preferences/preferences.controller.ts"
+import { Controller, Get, Post, type Ctx } from 'bunavel';
+
+@Controller('preferences')
+export class PreferencesController {
+  @Get()
+  show(ctx: Ctx) {
+    return { theme: ctx.cookies.get('theme') ?? 'light' }; // null when missing
+  }
+
+  @Post('dark')
+  dark(ctx: Ctx<'dark'>) {
+    ctx.cookies.set('theme', 'dark', { maxAge: 60 * 60 * 24 * 365, sameSite: 'lax' });
+  }
+
+  @Post('reset')
+  reset(ctx: Ctx<'reset'>) {
+    ctx.cookies.delete('theme');
+  }
+}
+```
+
+You never build a `Set-Cookie` header yourself. Bun turns the changes you make to the `CookieMap`
+into `Set-Cookie` headers on the response, and bunavel does the same for responses Bun does not
+build for a route: 404s, mounts and requests dispatched with `app.handle()`.
+
+The options of `set()` are Bun's cookie attributes (`maxAge`, `expires`, `path`, `domain`,
+`secure`, `httpOnly`, `sameSite`, `partitioned`). To delete a cookie that was set with a specific
+`path` or `domain`, pass them too, since the browser only drops a cookie whose attributes match:
+`ctx.cookies.delete({ name: 'theme', path: '/', domain: 'example.com' })`.
+
+## Signed cookies
+
+A plain cookie can be changed by the client. When your app trusts a cookie's value (an id, a
+preference that unlocks something), sign it. A signed cookie carries an HMAC of its name and value,
+and reading it returns the value only when the signature checks out.
+
+Register the keys once:
+
+```ts title="src/main.ts"
+app.useSignedCookies({ keys: [config.get('COOKIE_KEY'), config.get('COOKIE_KEY_OLD')] });
+```
+
+Then use `signedCookies(ctx)` in any handler:
+
+```ts title="src/auth/login.controller.ts"
+import { Controller, Get, signedCookies, type Ctx } from 'bunavel';
+
+@Controller()
+export class LoginController {
+  @Get('login')
+  login(ctx: Ctx<'login'>) {
+    signedCookies(ctx).set('sid', session.id, { maxAge: 3600 });
+  }
+
+  @Get('me')
+  me(ctx: Ctx<'me'>) {
+    const sid = signedCookies(ctx).get('sid'); // null when missing or tampered with
+  }
+}
+```
+
+`signedCookies(ctx)` has `get(name)`, `has(name)`, `set(name, value, options?)` and
+`delete(name, options?)`. Calling it on a request without `app.useSignedCookies()` throws.
+
+### How signing works
+
+- `set()` stores `value.signature`, where the signature is a base64url HMAC of the cookie's name and
+  value, computed with `Bun.CryptoHasher`. The hash is SHA-256 by default; pass
+  `algorithm: 'sha384'` or `'sha512'` to change it.
+- `get()` returns the value only when one of the keys verifies it, compared in constant time.
+- The name is part of what is signed, so a value signed for one cookie cannot be replayed in
+  another.
+- The value is still readable by the client. Signing stops tampering, not reading: keep secrets out
+  of signed cookies.
+
+### Secure defaults
+
+`set()` and `delete()` use `httpOnly: true`, `sameSite: 'lax'`, `path: '/'`, and `secure` when
+`NODE_ENV=production`. The `defaults` option overrides them for every cookie, and each call's
+options override both.
+
+### Rotating keys
+
+`keys` are newest first: the first key signs, and every key verifies. To rotate:
+
+1. Put the new key first.
+2. Keep the old key until the cookies it signed have expired.
+3. Drop it.
+
+Each key must be at least 32 characters. To re-sign cookies that an older key signed, read them with
+`SignedCookies.read()`, which also reports `stale: true` for those, and set them again:
+
+```ts title="src/auth/cookies.ts"
+import { SignedCookies } from 'bunavel';
+
+export const cookies = new SignedCookies({ keys: [env.COOKIE_KEY, env.COOKIE_KEY_OLD] });
+
+// in a handler
+const sid = cookies.read(ctx, 'sid');
+
+if (sid?.stale) cookies.set(ctx, 'sid', sid.value);
+```
+
+### Without the middleware
+
+`new SignedCookies(options)` works on any context, with no middleware: `cookies.get(ctx, name)`,
+`cookies.has(ctx, name)`, `cookies.set(ctx, name, value, options?)`,
+`cookies.delete(ctx, name, options?)`, and `sign(name, value)` and `unsign(name, signed)` for raw
+strings. Pass the same instance to `app.useSignedCookies(cookies)` to share it with
+`signedCookies(ctx)`.
+
+<Callout title="Hint">
+  For data that should stay on the server, use a [session](/docs/http/session) instead: it keeps the
+  data in a store and puts only a signed, random id in the cookie.
+</Callout>
+
+## Options
+
+`SignedCookiesOptions`, for `app.useSignedCookies()` and `new SignedCookies()`:
+
+| Option      | Type                               | Default    | Description                                                                                       |
+| ----------- | ---------------------------------- | ---------- | ------------------------------------------------------------------------------------------------- |
+| `keys`      | `string \| string[]`               |            | HMAC keys, newest first. The first signs, every one verifies. Each at least 32 characters.        |
+| `algorithm` | `'sha256' \| 'sha384' \| 'sha512'` | `'sha256'` | The HMAC hash.                                                                                    |
+| `defaults`  | `SignedCookieInit`                 |            | Attributes for `set()` and `delete()`, over `httpOnly`, `sameSite: 'lax'`, `path: '/'`, `secure`. |

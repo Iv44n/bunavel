@@ -1,0 +1,19 @@
+{
+  "title": "GraphQL",
+  "pages": [
+    "quick-start",
+    "resolvers",
+    "mutations",
+    "subscriptions",
+    "scalars",
+    "interfaces",
+    "unions-and-enums",
+    "mapped-types",
+    "schema-first",
+    "guards-and-interceptors",
+    "error-handling",
+    "loaders",
+    "complexity",
+    "other-features"
+  ]
+}

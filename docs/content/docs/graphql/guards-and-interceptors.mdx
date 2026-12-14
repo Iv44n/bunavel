@@ -1,0 +1,222 @@
+---
+title: Guards and interceptors
+description: Protect and wrap resolvers with the same guards, interceptors, filters and metadata you use on routes.
+---
+
+Resolvers take bunavel's enhancers: `@UseGuards()`, `@UseInterceptors()`, `@UseFilters()` and
+`@SetMetadata()` work on resolver classes and methods, and the app's global ones apply too. They run per
+resolver, not per HTTP request: one GraphQL request that selects three root fields runs each field's guards
+separately, and a guard that refuses fails only its own field.
+
+If you haven't met these yet, read [Guards](/docs/overview/guards),
+[Interceptors](/docs/overview/interceptors) and [Exception filters](/docs/overview/exception-filters)
+first.
+
+## Guards
+
+A guard on a resolver class applies to all its methods; on a method, to that field only:
+
+```ts title="src/cats/cats.resolver.ts"
+import { UseGuards } from 'bunavel';
+import { Mutation, Resolver } from 'bunavel/graphql';
+import { AuthGuard } from '../auth/auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
+
+@Resolver(() => Cat)
+@UseGuards(AuthGuard)
+export class CatsResolver {
+  @Mutation(() => Cat)
+  @Roles('admin')
+  @UseGuards(RolesGuard)
+  @Args('input', () => CreateCatInput)
+  createCat(input: CreateCatInput): Cat {
+    return this.catsService.create(input);
+  }
+}
+```
+
+A guard that returns `false` answers the field with a `FORBIDDEN` error; the other fields of the operation
+still resolve:
+
+```json
+{
+  "data": { "createCat": null, "cats": [{ "name": "Tom" }] },
+  "errors": [
+    {
+      "message": "Forbidden",
+      "path": ["createCat"],
+      "extensions": { "code": "FORBIDDEN", "status": 403 }
+    }
+  ]
+}
+```
+
+A guard that throws an `HttpException` answers with that exception instead:
+`UnauthorizedException` becomes `UNAUTHENTICATED` with status 401. See
+[Error handling](/docs/graphql/error-handling).
+
+### The execution context
+
+Enhancers on resolvers receive a `GqlExecutionContext` (registered as the `graphql` enhancer context), the
+same object a resolver method without parameter decorators gets. Besides the field's `args`, `parent`,
+`context` and `info`, it reads like an HTTP `Context`: `req`, `headers`, `cookies`, `user`, `state`, `ip()`
+and `route.metadata`. So a guard written for HTTP routes works on resolvers unchanged:
+
+```ts title="src/auth/auth.guard.ts"
+import { UnauthorizedException, type CanActivate, type Context } from 'bunavel';
+
+export class AuthGuard implements CanActivate<Context> {
+  canActivate(ctx: Context) {
+    const token = ctx.headers.get('authorization');
+
+    if (!token) throw new UnauthorizedException();
+
+    ctx.user = { id: token.slice(7), role: 'member' };
+
+    return true;
+  }
+}
+```
+
+`user` and `state` are the request's, shared by every resolver of the operation, so a user an outer guard
+set is visible to field resolvers below it.
+
+A guard written for resolvers types its context as `GqlExecutionContext`. `route` describes the field:
+`path` is like `'Query.cats'` or `'Cat.owner'`, `method` is `'QUERY'`, `'MUTATION'`, `'SUBSCRIPTION'` or
+`'FIELD'`, and `metadata` holds what `@SetMetadata()` put on the class and the method:
+
+```ts title="src/auth/roles.guard.ts"
+import { SetMetadata, type CanActivate } from 'bunavel';
+import type { GqlExecutionContext } from 'bunavel/graphql';
+
+const ROLES = Symbol('roles');
+
+export const Roles = (...roles: string[]) => SetMetadata(ROLES, roles);
+
+export class RolesGuard implements CanActivate<GqlExecutionContext> {
+  canActivate(ctx: GqlExecutionContext) {
+    const roles = ctx.route.metadata.get(ROLES) as string[] | undefined;
+
+    return !roles || roles.includes(String(ctx.user?.role));
+  }
+}
+```
+
+An enhancer shared between transports can tell them apart: `ctx.getType()` returns `'graphql'` on a
+resolver, and `GqlExecutionContext.create(ctx)` returns the context as a `GqlExecutionContext` (throwing for
+any other kind):
+
+```ts title="src/auth/signed-in.guard.ts"
+import type { CanActivate } from 'bunavel';
+import { GqlExecutionContext } from 'bunavel/graphql';
+
+export class SignedInGuard implements CanActivate {
+  canActivate(ctx: unknown) {
+    if (ctx instanceof GqlExecutionContext) return ctx.user !== undefined;
+
+    return true;
+  }
+}
+```
+
+## Interceptors
+
+Interceptors wrap the resolver method, onion-style:
+
+```ts title="src/common/timing.interceptor.ts"
+import type { Interceptor } from 'bunavel';
+import type { GqlExecutionContext } from 'bunavel/graphql';
+
+export const timing: Interceptor<GqlExecutionContext> = {
+  async intercept(ctx, next) {
+    const started = performance.now();
+    const value = await next();
+
+    console.log(`${ctx.route.path} took ${(performance.now() - started).toFixed(1)} ms`);
+
+    return value;
+  },
+};
+```
+
+What `next()` resolves to is the field's value, and what the interceptor returns replaces it.
+`next({ signal })` stops the resolver when the signal aborts, for example
+`next({ signal: AbortSignal.timeout(5_000) })`; see
+[Other features](/docs/graphql/other-features#cancellation).
+
+## Exception filters
+
+`@UseFilters()` on a resolver class or method catches errors from its guards, interceptors and method. A
+filter's return value becomes the field's value, and an `Error` it returns or throws becomes the field's
+error. Return a `GraphQLError` to choose the message and extensions:
+
+```ts title="src/cats/out-of-food.filter.ts"
+import { Catch, type ExceptionFilter } from 'bunavel';
+import { GraphQLError, type GqlExecutionContext } from 'bunavel/graphql';
+
+export class OutOfFood extends Error {}
+
+@Catch(OutOfFood)
+export class OutOfFoodFilter implements ExceptionFilter<OutOfFood, GqlExecutionContext> {
+  catch(error: OutOfFood, ctx: GqlExecutionContext) {
+    return new GraphQLError(error.message, {
+      extensions: { code: 'OUT_OF_FOOD', field: ctx.info.fieldName },
+    });
+  }
+}
+```
+
+The most specific filter wins: the method's, then the class's, then the global ones. See
+[Error handling](/docs/graphql/error-handling) for what happens to errors no filter handles.
+
+## Order
+
+Enhancers run in the same order as on HTTP routes:
+
+1. guards: global, then class, then method;
+2. interceptors, outermost first: global, then class, then method;
+3. validation of `@Args()` schemas;
+4. the resolver method.
+
+On an error, filters are tried from the method's to the class's to the global ones.
+
+## Global enhancers
+
+The app's global guards, interceptors and filters (`app.useGlobalGuards()` and the like) run on every
+query, mutation and subscription field.
+
+They don't run on `@ResolveField()` methods unless you set `fieldResolverEnhancers: true`, so a global auth
+guard doesn't run once per item of a list. Enhancers on the resolver class or the method itself always run,
+field resolvers included.
+
+```ts title="src/app.module.ts"
+GraphQLModule.forRoot({ fieldResolverEnhancers: true });
+```
+
+The endpoint itself is not a controller route: global guards don't run on the HTTP request as a whole, only
+on each resolver. `app.use()` and module middleware do run on the HTTP request.
+
+## Subscriptions
+
+A subscription's guards, interceptors and filters run once, when it starts, not for each event. A guard that
+refuses sends an error result for that subscription. See [Subscriptions](/docs/graphql/subscriptions).
+
+## Scopes and lifecycle
+
+- Request-scoped guards, interceptors and filters work: they are built once per HTTP request (or once per
+  WebSocket connection) and shared by every resolver of it.
+- Guards, interceptors and filters used only by resolvers (not by any route) still get `onModuleInit` and
+  `onApplicationBootstrap`, as route enhancers do.
+- `overrideGuard()` in a testing module replaces a resolver's guard:
+
+```ts title="test/cats.resolver.test.ts"
+import { Test } from 'bunavel/testing';
+
+const app = await Test.createTestingModule(AppModule)
+  .overrideGuard(RolesGuard)
+  .useValue({ canActivate: () => true })
+  .compile();
+```
+
+See [Testing](/docs/fundamentals/testing).

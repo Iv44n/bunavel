@@ -1,0 +1,213 @@
+---
+title: Receiving webhooks
+description: Verify incoming webhook signatures against the raw body, reject replays and process each webhook exactly once.
+---
+
+When another service sends you webhooks, you need to know each request really came from it, wasn't replayed, and isn't processed twice when the sender retries. `@VerifyWebhook(name)` does all three before your handler runs.
+
+## Declaring a receiver
+
+Each sender gets a named receiver in the module's `receivers` option, with its signature scheme and secret:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { OutboxModule } from 'bunavel/outbox';
+import { SqlModule } from 'bunavel/sql';
+import { WebhooksModule } from 'bunavel/webhooks';
+import { PaymentWebhooksController } from './payments/payment-webhooks.controller';
+
+@Module({
+  imports: [
+    SqlModule.forRoot(process.env.DATABASE_URL!),
+    OutboxModule.forRoot(), // deduplication uses its inbox table
+    WebhooksModule.forRoot({
+      outgoing: false, // this service only receives
+      receivers: {
+        payments: { scheme: 'standard', secret: process.env.PAYMENTS_WEBHOOK_SECRET! },
+      },
+    }),
+  ],
+  controllers: [PaymentWebhooksController],
+})
+export class AppModule {}
+```
+
+A service that also sends webhooks leaves `outgoing` at its default and adds `receivers` to the same `forRoot()` call.
+
+## Verifying a route
+
+Put `@VerifyWebhook('payments')` on the handler, and read the verified webhook with `incomingWebhook(ctx)`:
+
+```ts title="src/payments/payment-webhooks.controller.ts"
+import { Controller, inject, Post, type Ctx } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { incomingWebhook, VerifyWebhook } from 'bunavel/webhooks';
+import { markPaid, type PaymentEvent } from './payments';
+
+@Controller('/webhooks')
+export class PaymentWebhooksController {
+  private readonly sql = inject(Sql);
+
+  @Post('/payments')
+  @VerifyWebhook('payments')
+  async receive(ctx: Ctx) {
+    const webhook = incomingWebhook<PaymentEvent>(ctx);
+
+    await this.sql.begin((tx) =>
+      webhook.processInTransaction(tx, (tx) => markPaid(tx, webhook.payload.data)),
+    );
+
+    return null;
+  }
+}
+```
+
+Decorators can't mark parameters, so the verified webhook comes from `incomingWebhook(ctx)` rather than an argument. It has the receiver name, the sender's `id`, the signed `timestamp` (when the scheme has one), the parsed `payload`, the `rawBody` bytes and the request `headers`. Calling `incomingWebhook()` on a route without the decorator throws.
+
+### What the decorator checks
+
+`@VerifyWebhook()` is an [interceptor](/docs/overview/interceptors). Before the handler runs, it:
+
+1. Reads the raw body. It reads a clone, so validation and the handler can still read the body; middleware must not have consumed it first.
+2. Checks the signature in constant time.
+3. Checks the signed timestamp against the receiver's `tolerance` (5 minutes), so an old request can't be replayed.
+4. Checks that the body is JSON.
+
+A failure answers a generic 401, a 400 for a body that isn't JSON, or a 413 for a body over `maxBodySize` (1 MiB). The response never says why; the reason goes only to the `verification-failed` [event](/docs/http/webhooks-deliveries#events) and the logger:
+
+| Reason                       | Meaning                                                   |
+| ---------------------------- | --------------------------------------------------------- |
+| `missing-header`             | A signature header is missing.                            |
+| `invalid-header`             | A signature header is malformed.                          |
+| `invalid-signature`          | No signature matched any secret.                          |
+| `timestamp-out-of-tolerance` | The signed timestamp is outside the replay window.        |
+| `invalid-payload`            | The body is not JSON.                                     |
+| `missing-id`                 | No id to deduplicate by (set the receiver's `id` option). |
+| `body-too-large`             | The body is over `maxBodySize`.                           |
+
+## Processing each webhook once
+
+Senders retry, so the same webhook can arrive more than once, sometimes at the same moment. The decorator deduplicates by the sender's id:
+
+- **Already processed.** An id the inbox already holds is answered with an empty 200, and the handler doesn't run.
+- **Being processed.** Otherwise the id is claimed before the handler runs. A copy that arrives while the first is still being handled gets a 409, so the sender retries it later: it then gets the 200, or runs the handler if the first attempt failed. Claiming and the "already processed" check are one step, so a copy can't slip in between the first finishing and its own claim.
+- **Recorded on success.** The id is recorded once the handler succeeds. A handler that throws, or answers with a 4xx or 5xx status, leaves it unrecorded, so the sender's retry runs it again.
+
+To make the record and your own writes commit together, call `processInTransaction(tx, work)` as in the example above. It records the id inside `tx`, then runs `work(tx)`, so the webhook takes effect exactly once. It resolves `{ duplicate }`, which is `true` when the id had already committed. The transaction is any handle the [outbox](/docs/reliability/transactional-outbox) accepts.
+
+### Claims
+
+A claim belongs to the request that took it, and only that request releases it. While the handler runs, the claim is renewed every `claimTimeout / 3`, so a long handler keeps it, for up to `maxProcessing` (5 minutes). After that, renewal stops, so a hung handler can't keep its id answered with 409 forever: the claim expires `claimTimeout` later and the sender's retry runs the handler again. A claim left by a crashed process expires after `claimTimeout` (5 minutes).
+
+Claims are dated with each instance's clock, so keep your instances' clocks in sync.
+
+### The inbox
+
+Deduplication uses the outbox inbox (`OutboxInbox`), with the consumer name `webhooks:<receiver name>` (the `consumer` option changes it). `OutboxModule` must therefore be registered unless every receiver sets `dedupe: false`; otherwise boot fails with `WebhooksConfigError`. Ids longer than 64 characters are hashed to 64 hex characters to fit.
+
+## Signature schemes
+
+Three schemes are built in:
+
+| Scheme       | Header                                                                   | Signed content                               | Id                                      |
+| ------------ | ------------------------------------------------------------------------ | -------------------------------------------- | --------------------------------------- |
+| `'standard'` | `webhook-id`, `webhook-timestamp`, `webhook-signature` (a `v1,...` list) | `id.timestamp.body`, base64                  | `webhook-id`                            |
+| `'stripe'`   | `header` (default `stripe-signature`): `t=...,v1=...`                    | `t.body`, hex, keyed with the secret's bytes | the payload's `id`                      |
+| `'github'`   | `header` (default `x-hub-signature-256`): `sha256=...`                   | the body, hex                                | the unsigned `x-github-delivery` header |
+
+`'standard'` takes a `whsec_` secret, as [outgoing webhooks](/docs/http/webhooks#the-request) produce, so two bunavel services can talk to each other with no extra setup. For `'stripe'` and `'github'`, `header` renames the signature header for senders that use the same format under another name:
+
+```ts
+receivers: {
+  carrier: { scheme: 'stripe', header: 'carrier-signature', secret: process.env.CARRIER_SECRET! },
+  github: { scheme: 'github', secret: process.env.GITHUB_WEBHOOK_SECRET! },
+},
+```
+
+GitHub signs no timestamp, so there is no replay window, and its delivery id header isn't signed. When replays matter, set the receiver's `id` to derive the id from the signed body:
+
+```ts
+github: {
+  scheme: 'github',
+  secret: process.env.GITHUB_WEBHOOK_SECRET!,
+  id: (payload) => (payload as { hook_id?: number }).hook_id?.toString(),
+},
+```
+
+`id(payload, request)` works for any scheme, and wins over the id the scheme finds.
+
+`secret` takes a list during a rotation: a request passes if any secret matches.
+
+### A custom scheme
+
+For any other sender, extend `WebhookSignatureScheme`. `verify()` throws through `this.fail(reason)` when the signature doesn't match, and returns the id and timestamp it found:
+
+```ts title="src/webhooks/acme.scheme.ts"
+import { WebhookSignatureScheme, type IncomingWebhookRequest } from 'bunavel/webhooks';
+
+export class AcmeScheme extends WebhookSignatureScheme {
+  verify({ headers, body }: IncomingWebhookRequest, keys: readonly Uint8Array[]) {
+    const sent = headers.get('x-acme-signature') ?? this.fail('missing-header');
+    const ok = keys.some((key) =>
+      WebhookSignatureScheme.matches(
+        sent,
+        Buffer.from(WebhookSignatureScheme.hmac('sha256', key, body)).toString('hex'),
+      ),
+    );
+
+    if (!ok) this.fail('invalid-signature');
+
+    return { id: headers.get('x-acme-id') ?? undefined };
+  }
+
+  override idFromPayload(payload: unknown) {
+    return (payload as { id?: string }).id;
+  }
+}
+```
+
+Pass an instance as the scheme:
+
+```ts
+receivers: {
+  acme: { scheme: new AcmeScheme(), secret: process.env.ACME_SECRET! },
+},
+```
+
+The base class gives you:
+
+- `verify(request, keys, context)`: the method you implement. `keys` are the secrets turned into HMAC keys; `context` has `tolerance` and `now` in milliseconds, and the receiver's `header`.
+- `idFromPayload(payload, request)`: optional, the id when `verify()` returned none.
+- `key(secret)`: turns a configured secret into an HMAC key. The default is its UTF-8 bytes.
+- `this.fail(reason, detail?)`: throws a verification failure.
+- `this.checkTimestamp(seconds, context)`: checks a signed epoch-seconds timestamp against the replay window and returns it as a `Date`.
+- `WebhookSignatureScheme.matches(a, b)`: constant-time comparison of two signatures.
+- `WebhookSignatureScheme.hmac(algorithm, key, ...parts)`: HMAC with `'sha256'`, `'sha1'` or `'sha512'`.
+
+The built-in schemes are exported too, as `StandardWebhookScheme`, `StripeWebhookScheme` and `GithubWebhookScheme`.
+
+## Verifying outside a route
+
+`WebhookVerifier` verifies raw bytes the same way, for webhooks that don't arrive through a controller:
+
+```ts
+const verifier = inject(WebhookVerifier);
+const webhook = await verifier.verify('payments', { headers, body }); // body: Uint8Array
+```
+
+It throws `WebhookVerificationError`, whose `reason` is one of the reasons above and whose `status` is 401, 400 or 413. `verifyRequest(name, request)` reads the body of a `Request` first.
+
+## Options
+
+| Option          | Default           | Description                                                                   |
+| --------------- | ----------------- | ----------------------------------------------------------------------------- |
+| `scheme`        |                   | `'standard'`, `'stripe'`, `'github'`, or a `WebhookSignatureScheme` instance. |
+| `secret`        |                   | The secret, or a list during a rotation.                                      |
+| `tolerance`     | `'5m'`            | The replay window: a signed timestamp further from now fails.                 |
+| `header`        | per scheme        | The signature header for `'stripe'` and `'github'`.                           |
+| `id`            |                   | `(payload, request) => id`, the id to deduplicate by.                         |
+| `dedupe`        | `true`            | Skip ids already processed, through the outbox inbox.                         |
+| `consumer`      | `webhooks:<name>` | The inbox consumer name.                                                      |
+| `maxBodySize`   | `1048576` (1 MiB) | The largest body read, in bytes.                                              |
+| `claimTimeout`  | `'5m'`            | How long a claim holds before another request may take it over.               |
+| `maxProcessing` | `'5m'`            | The longest a handler keeps its claim by renewing it.                         |

@@ -1,0 +1,109 @@
+---
+title: TCP
+description: Serve and call message handlers over plain TCP sockets on Bun.listen and Bun.connect, with no broker and nothing to install.
+---
+
+The TCP transport connects clients straight to a server, with no broker in between. It runs on
+`Bun.listen` and `Bun.connect` and is in the main `bunavel/microservices` entry, so there is nothing
+to install or import besides it.
+
+## Server
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { Transport } from 'bunavel/microservices';
+import { CatsModule } from './cats/cats.module';
+
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.TCP,
+  options: { host: '0.0.0.0', port: 3001 },
+});
+await app.listen();
+```
+
+`host` defaults to `'localhost'` and `port` to 3000. `port: 0` picks a free port: read it from
+`app.port`.
+
+Handlers get a `TcpContext` as their transport context:
+
+```ts title="src/cats/cats.controller.ts"
+@MessagePattern({ cmd: 'sum' })
+sum(data: number[], ctx: TcpContext) {
+  console.log(ctx.remoteAddress); // the peer's IP address
+  return data.reduce((a, b) => a + b, 0);
+}
+```
+
+| Method           | Returns                                                                            |
+| ---------------- | ---------------------------------------------------------------------------------- |
+| `getSocketRef()` | Bun's socket for the connection. Writing to it yourself would corrupt the framing. |
+| `getPattern()`   | The pattern the message was routed to.                                             |
+| `remoteAddress`  | The peer's IP address.                                                             |
+
+## Client
+
+```ts title="src/adoption/adoption.module.ts"
+ClientsModule.register([
+  { name: 'CATS', transport: Transport.TCP, options: { host: 'localhost', port: 3001 } },
+]);
+```
+
+The client connects on first use (or on `connect()` at boot), keeps one connection, and matches
+replies by id. When the connection drops it fails every request in flight with `RpcConnectionError`
+and reconnects on the next request. `connectTimeout` (10 s) bounds a connect, and `emit()` rejects
+with `RpcConnectionError` if the connection drops before the event was sent. `close()` waits at most
+a second for queued writes.
+
+## TLS
+
+`tls` takes Bun's TLS options. A server needs `{ key, cert }`; `tls: true` is refused on a server. A
+client may pass `true` for the system CAs, or `{ ca }`:
+
+```ts title="src/main.ts"
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.TCP,
+  options: {
+    port: 3001,
+    tls: { key: Bun.file('certs/key.pem'), cert: Bun.file('certs/cert.pem') },
+  },
+});
+```
+
+## Backpressure and limits
+
+Small writes are batched per tick, and a frame of 16 KiB or more written while nothing else waits
+goes out at once. What the socket doesn't take is queued until it drains.
+
+Once more than 256 KiB is queued for a peer, the server stops reading that connection and
+dispatching its requests, and streamed replies wait until the peer catches up. A peer whose queue
+passes `maxSendBuffer` (128 MiB) is dropped, and so is one that takes no bytes at all from a
+backlogged queue for `writeStallTimeout` (30 s). A slow reader that keeps taking some is never
+dropped.
+
+A frame over `maxBufferSize` (16 MiB), a bad length header or invalid JSON closes that connection
+only, and is logged. So does a frame left incomplete for `incompleteMessageTimeout` (30 s) or still
+arriving after `messageReceiveTimeout` (5 min). `maxConnections` caps open connections; connections
+past it are closed on arrival. A reply JSON can't encode (a BigInt, a cycle) is logged and answered
+with Internal server error.
+
+On the native wire frame lengths count bytes. On the 'nest' wire they count UTF-16 code units, as
+`@nestjs/microservices` counts them, so multi-byte text interoperates. See
+[Wire format](/docs/microservices/wire-format).
+
+## Options
+
+| Option                     | Side   | Default       | Description                                                                                 |
+| -------------------------- | ------ | ------------- | ------------------------------------------------------------------------------------------- |
+| `host`                     | both   | `'localhost'` | Host to bind or connect to.                                                                 |
+| `port`                     | both   | 3000          | Port; `0` on a server picks a free one.                                                     |
+| `tls`                      | both   | none          | Bun's TLS options; a client may pass `true`.                                                |
+| `maxBufferSize`            | both   | 16 MiB        | Largest frame: bytes on the native wire, characters of its JSON on the 'nest' wire.         |
+| `maxSendBuffer`            | both   | 128 MiB       | Bytes queued for a peer that isn't reading before its connection is dropped; `0`: no limit. |
+| `incompleteMessageTimeout` | server | 30 000        | ms a peer may stay silent in the middle of a frame; `0`: none.                              |
+| `messageReceiveTimeout`    | server | 300 000       | ms a frame may take from its first byte to its last; `0`: none.                             |
+| `writeStallTimeout`        | server | 30 000        | ms a backlogged peer may take no bytes at all before it's dropped; `0`: never.              |
+| `maxConnections`           | server | no limit      | Connections accepted at once; more are closed on arrival.                                   |
+| `connectTimeout`           | client | 10 000        | ms to wait for the connection.                                                              |
+
+The main entry also exports `TcpServerTransport`, `TcpClientTransport`, and `encodeFrame`,
+`FrameDecoder` and `FrameError` for the framing.

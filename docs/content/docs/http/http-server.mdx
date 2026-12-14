@@ -1,0 +1,255 @@
+---
+title: HTTP server
+description: Start the Bun server with app.listen(), tune its port, timeouts, body size and TLS, and stop it gracefully.
+---
+
+`app.listen()` starts a `Bun.serve` server with the app's compiled routes. This page covers the
+options it takes, how timeouts and body limits work, serving HTTPS, and what happens when the
+server stops.
+
+## Starting the server
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+
+await app.listen(); // $BUN_PORT, $PORT, $NODE_PORT, else 3000 (Bun's own default)
+```
+
+Pass a port, or an options object:
+
+```ts title="src/main.ts"
+await app.listen({
+  port: 8080,
+  idleTimeout: 30,
+  maxRequestBodySize: 50 * 1024 * 1024,
+});
+```
+
+`listen()` resolves to Bun's `Server`. It initializes the app first if `init()` has not run yet.
+
+## Hostname and port
+
+- **`port`** defaults to Bun's own default: `$BUN_PORT`, then `$PORT`, then `$NODE_PORT`, otherwise 3000.
+- **`hostname`** defaults to all interfaces. On macOS that bind can share its port with another
+  process listening on `127.0.0.1` or `[::1]`, and connections to that loopback address (or to
+  `localhost`) then reach the other process. Local and test servers should pass
+  `hostname: '127.0.0.1'`.
+- **`reusePort`** is off by default. Pass `reusePort: true` to run one process per core on Linux. It
+  stays off by default because on macOS it lets a second server silently bind a port that is already
+  in use.
+
+## Idle timeout
+
+`idleTimeout` is the number of seconds before Bun closes an idle connection: Bun's default is 10,
+the maximum 255, and 0 disables it. It also covers a request whose handler has not written anything
+yet, so a slow report or upstream call is cut after 10 seconds by default.
+
+For a single long-lived request, turn the timeout off for that request only:
+
+```ts title="src/reports/reports.controller.ts"
+@Get('yearly')
+async yearly(ctx: Ctx<'yearly'>) {
+  ctx.server.timeout(ctx.req, 0);
+
+  return this.reports.buildYearly();
+}
+```
+
+[`@Sse()` routes](/docs/http/server-sent-events) do this for you.
+
+## Request body size
+
+`maxRequestBodySize` is the largest request body Bun accepts on any route, in bytes (Bun's default is
+128 MB). Bun answers 413 before a handler runs. Routes can lower the limit with `maxBodySize`, but
+not raise it; see [File upload](/docs/http/file-upload).
+
+## HTTPS
+
+`tls` serves HTTPS, and `wss://` for WebSockets, with Bun's built-in TLS:
+
+```ts title="src/main.ts"
+await app.listen({
+  port: 443,
+  tls: { key: Bun.file('./key.pem'), cert: Bun.file('./cert.pem') },
+});
+```
+
+The options go to `Bun.serve` unchanged. `key` and `cert` are the PEM contents (a string, `Buffer`
+or `Bun.file()`, or arrays of those), plus `passphrase`, `ca`, `requestCert` for mutual TLS,
+`ciphers` and so on.
+
+- `tls: null` or `false` means plain HTTP, so `tls: useTls && { ... }` works.
+- Pass an array of entries, each with a `serverName`, to serve several certificates by SNI:
+
+  ```ts title="src/main.ts"
+  await app.listen({
+    tls: [
+      { serverName: 'a.example.com', key: Bun.file('./a.key'), cert: Bun.file('./a.crt') },
+      { serverName: 'b.example.com', key: Bun.file('./b.key'), cert: Bun.file('./b.crt') },
+    ],
+  });
+  ```
+
+`listen()` checks the configuration before any lifecycle hook runs, and rejects:
+
+- an entry without both a key and a cert (Bun would otherwise serve plain HTTP, for example when
+  `process.env.TLS_KEY` is unset, or fail every handshake);
+- an empty array;
+- a string that is not PEM, which is almost always a file path that should be wrapped in
+  `Bun.file()`;
+- Bun's deprecated `keyFile`, `certFile` and `caFile` (use `key: Bun.file(path)`).
+
+## Development mode
+
+`development` passes Bun's development option through, for HTML pages served with `app.useHtml()`.
+It is on unless `NODE_ENV=production`. See [Static files](/docs/http/static-files).
+
+## WebSocket settings
+
+Gateways run on the same server. Two server-wide concerns are worth knowing here; see
+[Gateways](/docs/websockets/gateways) for the rest.
+
+**Origins.** Browsers do not apply the same-origin policy to WebSocket handshakes, so with cookie
+auth another site could open a socket as the signed-in user. By default (`'same-host'`), a browser
+may only connect from a page on the same host: the `Origin` header's host and port must equal the
+request's `Host` header. The scheme is ignored, so this works behind a proxy that terminates TLS and
+keeps `Host`.
+
+- For a frontend on another domain, list exact origins:
+  `@WebSocketGateway('/ws', { origin: ['https://app.example.com'] })`.
+- For wildcards or app schemes such as `capacitor://`, pass a function that returns `true` to allow.
+- `'same-origin'` also compares the scheme against the request URL, so it only works when the scheme
+  reaches bunavel unchanged: plain HTTP, or `listen({ tls })`. Behind a proxy that terminates TLS it
+  never matches.
+- `'*'` allows any origin.
+- Requests without an `Origin` header (non-browser clients) are always allowed.
+
+Under the default (no `origin` set), the first refused connection logs a warning naming the gateway,
+the `Origin` and the `Host`; an explicit policy refuses silently. Behind a proxy
+that rewrites `Host` (nginx's default `proxy_pass` sends the upstream name), or with a frontend on
+another port such as a Vite dev server, list the allowed origins.
+
+**Backpressure.** `client.send()`, `client.broadcast()` and `WsServer.to()` return Bun's send
+status: the bytes sent, `-1` if the message was queued because the client reads slower than you send,
+or `0` if it was dropped (the connection is closed, or it already buffers more than
+`backpressureLimit`).
+
+- For a room, `-1` means some member is backpressured. `0` means the room is empty, the server is
+  not listening, or the message was dropped for some member (check `subscriberCount()` for an empty
+  room). A truthy result means every member got the message or has it queued.
+- After a `-1`, implement `handleDrain(client)` (`OnGatewayDrain`) to send more once the queue is
+  written out. `client.bufferedAmount` shows what is queued.
+- `client.pause()` and `resume()` stop and restart reading a client that sends faster than you can
+  handle. Its idle timeout is suspended while paused, so a peer that disappeared is not noticed until
+  `resume()`.
+- The gateway options `backpressureLimit` (Bun's default 16 MB, `0` for no limit),
+  `closeOnBackpressureLimit` (close with 1006 instead of dropping) and `perMessageDeflate` apply to
+  the whole server in Bun, so gateways that set them must agree, or the boot fails.
+  `perMessageDeflate: true` equals `{ compress: 'shared', decompress: 'shared' }`.
+- With deflate on, a message is compressed only when its send passes `true` as the last argument.
+  That includes `WsServer.to()`, which does not compress by default.
+
+## Stopping the server
+
+`app.close()` stops accepting connections, then waits up to `app.shutdownTimeout` (default 10
+seconds) for requests still in flight (streamed responses and static files included) and open
+WebSockets. Once none are left for about 50 ms (a settle window, so a request already on the wire is
+still dispatched and served), it closes the remaining connections. That includes a keep-alive
+connection whose request body the app answered without reading (a 413, a guard's 401, a 404), which
+Bun's graceful stop alone would wait on until the idle timeout.
+
+`app.enableShutdownHooks()` calls `close()` on `SIGTERM` and `SIGINT` (or the signals you pass):
+
+```ts title="src/main.ts"
+app.enableShutdownHooks();
+await app.listen();
+```
+
+### The shutdown sequence
+
+`app.close(signal?)` runs, in order:
+
+1. `SHUTDOWN_SIGNAL` aborts, synchronously, before any hook runs.
+2. `beforeShutdown(signal?)` hooks (`BeforeShutdown`) run, all concurrently, while everything is
+   still open and the server still serves.
+3. `onModuleDestroy`, then `beforeApplicationShutdown`.
+4. The server stops, as described above.
+5. `onApplicationShutdown`.
+
+Steps 3 to 5 run one provider at a time in reverse construction order, so where a provider lands
+depends on the import graph. Steps 1 and 2 do not.
+
+- `SHUTDOWN_SIGNAL` suits stopping new work at once: failing readiness, aborting long steps.
+- `beforeShutdown` hooks hold shutdown back, as the [health checks](/docs/reliability/health-checks)
+  `shutdownDelay` does. A throwing hook is logged and does not stop the others.
+  `app.beforeShutdownTimeout` (ms, default 30,000, `Infinity` for no limit) bounds the whole phase:
+  once it passes, the overrun is logged and shutdown continues, so a hung hook cannot stall
+  `close()`.
+- With `enableShutdownHooks()`, a repeat signal within 1.5 seconds of the first (the terminal's
+  Ctrl-C plus a forwarded one) waits for the same shutdown. One after that force-quits at once: it
+  prints `forced exit: shutdown still running` and exits with `128 + signal number` (130 for
+  `SIGINT`), so a second Ctrl-C always gets you out of a hung shutdown.
+
+See [Lifecycle events](/docs/fundamentals/lifecycle-events) for the hooks themselves.
+
+### Closing during boot
+
+`app.close()` waits for an `init()` or `listen()` still running before it shuts down. A bootstrap
+hook that waits on something outside the app (a broker, a first connection) would make that close
+hang for as long as the wait lasts. `inject(SHUTDOWN_SIGNAL)` gives an `AbortSignal` that aborts as
+soon as `close()` is called (or a signal from `enableShutdownHooks()` arrives), before that wait.
+Race it in the hook and give up:
+
+```ts title="src/broker/broker.service.ts"
+import { Injectable, inject, SHUTDOWN_SIGNAL, type OnApplicationBootstrap } from 'bunavel';
+
+@Injectable()
+export class BrokerService implements OnApplicationBootstrap {
+  private readonly shutdown = inject(SHUTDOWN_SIGNAL);
+
+  async onApplicationBootstrap() {
+    const aborted = new Promise((resolve) =>
+      this.shutdown.addEventListener('abort', resolve, { once: true }),
+    );
+
+    await Promise.race([this.connect(), aborted]);
+  }
+
+  private async connect() {
+    // wait for the broker
+  }
+}
+```
+
+The abort `reason` is the signal name, or `'close'`.
+
+Redis connections have a similar bound at boot: `RedisModule.forRoot({ healthTimeout })` (default
+5000 ms) caps the boot-time connection check and `check()`, which would otherwise take about 30
+seconds to fail through Bun's reconnect backoff. See [Redis](/docs/application/redis).
+
+## Requests without a port
+
+`app.handle(request)` dispatches a request in process through the exact handlers `listen()` serves,
+with no port opened. It is how tests call the app; see [Testing](/docs/fundamentals/testing).
+
+## Options
+
+| Option               | Type                                          | Default              | Description                                    |
+| -------------------- | --------------------------------------------- | -------------------- | ---------------------------------------------- |
+| `port`               | `number`                                      | Bun's default        | `$BUN_PORT`, `$PORT`, `$NODE_PORT`, else 3000. |
+| `hostname`           | `string`                                      | all interfaces       | Pass `'127.0.0.1'` for local and test servers. |
+| `reusePort`          | `boolean`                                     | `false`              | Let several processes share a port, on Linux.  |
+| `idleTimeout`        | `number` (seconds)                            | `10`                 | Max 255; 0 disables.                           |
+| `maxRequestBodySize` | `number` (bytes)                              | 128 MB               | Bun answers 413 past it.                       |
+| `development`        | `boolean \| { hmr?, console? }`               | on unless production | Bun's development mode for HTML pages.         |
+| `tls`                | `TLSOptions \| TLSOptions[] \| null \| false` |                      | Serve HTTPS with Bun's TLS.                    |
+
+Application settings:
+
+| Setting                     | Default | Description                                                         |
+| --------------------------- | ------- | ------------------------------------------------------------------- |
+| `app.shutdownTimeout`       | 10,000  | Milliseconds `close()` waits for in-flight requests and WebSockets. |
+| `app.beforeShutdownTimeout` | 30,000  | Milliseconds the `beforeShutdown` phase may take.                   |

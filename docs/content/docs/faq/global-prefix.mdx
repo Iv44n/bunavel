@@ -1,0 +1,93 @@
+---
+title: Global prefix
+description: Serve every controller route under a common path such as /api with app.setGlobalPrefix(), and exclude the routes that shouldn't have it.
+---
+
+To put every route of the app under one path, such as `/api`, call `setGlobalPrefix()` before the app starts:
+
+```ts title="src/main.ts"
+const app = await Bunavel.create(AppModule);
+
+app.setGlobalPrefix('api');
+await app.listen(3000);
+// @Controller('cats') @Get(':id') is now GET /api/cats/:id
+```
+
+Call it before `listen()`, `init()` or `handle()`; afterwards it throws
+`setGlobalPrefix() must be called before listen(), init() or handle()`. The prefix is resolved once, while
+routes compile: every route still ends up as a plain path in `Bun.serve({ routes })`, so a prefix costs nothing
+per request.
+
+## What gets the prefix
+
+The prefix applies to controller routes, including `@Sse()` and upload routes, and to WebSocket gateways'
+upgrade paths. It comes before the version segment and the [route tree](/docs/http/routing) path:
+
+```text
+/api/v2/admin/users
+ │   │  └ RouterModule path
+ │   └ URI version
+ └ global prefix
+```
+
+These keep the paths they were given:
+
+- static files from `useStaticAssets()`, which has its own `prefix` option;
+- HTML pages from `useHtml()`;
+- mounts (`app.mount()`, `@Mount()`);
+- and therefore the health (`/health/live`, `/health/ready`), metrics (`/metrics`) and OpenAPI
+  (`/openapi.json`, `/docs`) endpoints.
+
+Those stay where probes, scrapers and browsers expect them. Give them a prefixed path yourself if you want one.
+
+## Excluding routes
+
+Pass `exclude` to leave routes out:
+
+```ts
+app.setGlobalPrefix('api', { exclude: ['health', { path: 'webhooks/*', method: 'POST' }] });
+// GET /api/v2/users/1, GET /health, POST /webhooks/stripe, GET /api/webhooks/stripe
+```
+
+Each entry is a path pattern or `{ path, method }`:
+
+- `'health'` is one path;
+- `'users/:id'` matches a parameter segment;
+- `'webhooks/*'` matches the path and everything under it. A wildcard must be the whole last segment.
+
+Patterns are matched against the route's path without the prefix and the version segment (with its
+RouterModule path). An excluded route keeps its version segment. A pattern covers every route it matches as a
+template: `'users/:id'` also excludes a literal `@Get('users/me')`.
+
+## Valid prefixes
+
+The prefix must be literal, URL-safe text: `'api'` or `'api/v1'`. Letters, digits, `.`, `_`, `-` and `~` are
+allowed; parameters, wildcards, spaces, `?`, `#`, `%`, empty segments (`//`) and `.` or `..` segments are
+refused when you call `setGlobalPrefix()`. Leading and trailing slashes are ignored (`'/api/v1/'` is
+`'api/v1'`), and `'/'` or `''` means no prefix.
+
+## How the prefix interacts with other features
+
+**Versioning.** With URI versioning the version follows the prefix: `/api/v2/users`, never `/v2/api/users`. See
+[Versioning](/docs/http/versioning).
+
+**Middleware.** Middleware patterns match with and without the prefix and the URI version segment:
+`forRoutes('cats')` covers `/api/cats`, `/api/v2/cats` and an unprefixed `/cats` (a mount or an excluded route
+there). `{ path, version: '2' }` limits a target to one version, under any versioning type. In a module listed in
+`RouterModule.register()`, the module's own `configure()` patterns also cover its tree path:
+`forRoutes('admin')` in a module at `'internal'` covers `/api/internal/admin`. The no-match warning names the
+pattern as written. See [Middleware](/docs/overview/middleware).
+
+**WebSockets.** `inject(WsServer).of('/live')` and `.of('/api/live')` name the same gateway. A namespace taken
+before routes compile finds its gateway on first use.
+
+**Single-page apps.** A wildcard page from `useHtml('/*', ...)` keeps the JSON 404 under the global prefix
+(`/api/anything`, and unknown versions such as `/api/v9/users`) and under every URI version a route is served at
+(`/v1/nothing`), as it does under its `exclude` prefixes and controller prefixes. Without a global prefix, an
+unknown version (`/v9/users/1`) can't be told apart from a client-side route, so it gets the page.
+
+**OpenAPI.** The document lists the paths as served: prefixed and versioned. See
+[OpenAPI](/docs/openapi/introduction).
+
+**Route lists.** `app.routeList()` and `app.routeDefinitions()` show the prefixed paths, and so does
+`ctx.route.path`.

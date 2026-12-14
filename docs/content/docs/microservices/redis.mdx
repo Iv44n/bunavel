@@ -1,0 +1,204 @@
+---
+title: Redis
+description: Serve and call message handlers over Redis pub/sub on Bun's RedisClient, with glob patterns or Redis Streams consumer groups when you need them.
+---
+
+The Redis transport carries messages over Redis (or Valkey) pub/sub, on Bun's own `RedisClient`. A
+request is published on the pattern's channel and the reply on `<pattern>.reply`. Every server
+subscribed to a channel gets its messages. For work queues, where each request goes to one server
+and waits while every server is down, turn on [Redis Streams](#redis-streams).
+
+## Installation
+
+There is no package to install. Import the transport's entry once, before you create the
+microservice or a client:
+
+```ts title="src/main.ts"
+import 'bunavel/microservices/redis';
+```
+
+## Server
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { Transport } from 'bunavel/microservices';
+import 'bunavel/microservices/redis';
+import { CatsModule } from './cats/cats.module';
+
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.REDIS,
+  options: { url: 'redis://localhost:6379' },
+});
+await app.listen();
+```
+
+`url` defaults to `REDIS_URL` or `VALKEY_URL`, else `redis://localhost:6379`. You can pass `host`,
+`port`, `username`, `password` and `db` instead, and any other Bun `RedisClient` option.
+
+Handlers get a `RedisContext`, whose `getChannel()` names the channel the message came on:
+
+```ts title="src/cats/cats.controller.ts"
+@MessagePattern('cats.find')
+find(id: number, ctx: RedisContext) {
+  return { id, channel: ctx.getChannel() };
+}
+```
+
+## Client
+
+```ts title="src/adoption/adoption.module.ts"
+ClientsModule.register([
+  { name: 'CATS', transport: Transport.REDIS, options: { url: 'redis://localhost:6379' } },
+]);
+```
+
+Each client subscribes to a reply channel once, before its first request on it. `connect()`,
+`connected` and `microserviceCheck()` reflect the real Redis connection.
+
+When a client's own connection reconnects, requests Redis had already taken fail with
+`RpcConnectionError`, since their replies may have been missed. Requests made while Redis was down
+are sent after the reconnect and answered as usual, so a caller that retries on failure doesn't run
+them twice.
+
+## Reusing a RedisModule connection
+
+`connection` reuses a connection of [`RedisModule`](/docs/application/redis) instead of opening one:
+its client publishes, and its pub/sub subscriber subscribes.
+
+```ts title="src/main.ts"
+const app = await Bunavel.createMicroservice(AppModule, {
+  transport: Transport.REDIS,
+  options: { connection: 'default' }, // or a forRoot({ name }) name
+});
+```
+
+`close()` on a borrowed connection unsubscribes its reply channels and leaves the connection open.
+
+## Wildcard patterns
+
+With `wildcards: true` a server subscribes to each pattern as a Redis glob (PSUBSCRIBE: `*`, `?`,
+`[a-z]`, `\` to escape). So `@MessagePattern('users.*')` answers a request sent to `users.created`,
+and `@EventPattern('audit.*')` gets `audit.login`. Replies go to `<channel>.reply`.
+
+```ts title="src/main.ts"
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.REDIS,
+  options: { url: 'redis://localhost:6379', wildcards: true },
+});
+```
+
+```ts title="src/cats/cats.controller.ts"
+@EventPattern('cats.*')
+any(data: unknown, ctx: RedisContext) {
+  console.log(ctx.getChannel(), data); // 'cats.adopted', ...
+}
+```
+
+A route with one of those characters in it is a glob, so it doesn't match its own name literally
+(`orders[eu]` is `orderse` or `ordersu`).
+
+Redis delivers a message once per pattern it matches, and the server routes each the same way:
+
+- A request is answered once: by the channel's own message handler if it has one, else by the first
+  matching message-handler pattern in the order the handlers are declared, else the first matching
+  pattern answers that no handler takes it.
+- Every matching event-only pattern gets the request as an event.
+- An event runs every matching event handler once.
+
+The server skips its own replies that a pattern also matches, and any packet without a pattern that
+comes through a pattern ending in `.reply`.
+
+Bun's Redis client sends PSUBSCRIBE but can't deliver the messages it brings, so a wildcard server
+reads them on a connection of its own. It needs `url` (or `host` / `port`), not `connection`. See
+[Wildcard details](#wildcard-details).
+
+## Redis Streams
+
+By default Redis stays on pub/sub. With `streams` (native wire only), requests and events go in a
+stream per pattern, `<prefix>:{<pattern>}:in`, read through a consumer group:
+
+```ts title="src/main.ts"
+const app = await Bunavel.createMicroservice(CatsModule, {
+  transport: Transport.REDIS,
+  options: { url: 'redis://localhost:6379', streams: { group: 'cats', maxDeliveries: 3 } },
+});
+```
+
+```ts title="src/adoption/adoption.module.ts"
+ClientsModule.register([{ name: 'CATS', transport: Transport.REDIS, options: { streams: true } }]);
+```
+
+`streams: true` takes the defaults. With streams:
+
+- Each request is handled by one server of the group, and each event by every group. Servers of one
+  service share a group; services that each handle an event take groups of their own.
+- A request made while every server is down waits for one.
+- Replies come back over pub/sub, on a channel of each client's own.
+- An entry is acked once handled (and deleted too, with XACKDEL, on Redis 8.2+). A request past its
+  client's timeout is acked without running.
+- An entry left pending past `claimIdle` (60 s: its server died, or an event's handler failed) is
+  taken over by another server, up to `maxDeliveries` (5) deliveries, then moved to
+  `<prefix>:{<pattern>}:dead`. A server passes over pending entries every `claimInterval` (30 s);
+  `claimInterval` × 1.2 must stay below `claimIdle`, or the server refuses to start.
+- A client checks before a pattern's first request that one group reads it.
+
+Servers need XCLAIM in their Redis user's ACL. It takes over pending entries, moves them to the dead
+stream, and keeps long handlers' entries from being taken over. It is the one stream command whose
+refusal is tolerated (a pass also uses XPENDING, XRANGE, XADD, XACK and XINFO): refused, a pass warns
+(at most once a minute per stream and kind) and goes on, but pending entries are then never run
+again or moved to the dead stream.
+
+<Callout type="warn">
+  Streams don't combine with `wildcards`, and don't run on Redis Cluster (Bun's client doesn't
+  support it): both are refused.
+</Callout>
+
+| `streams` option | Side   | Default     | Description                                                                                     |
+| ---------------- | ------ | ----------- | ----------------------------------------------------------------------------------------------- |
+| `group`          | server | `'bunavel'` | The consumer group.                                                                             |
+| `maxLength`      | client | 100 000     | Entries a pattern's stream is capped near (`XADD MAXLEN ~`).                                    |
+| `prefix`         | both   | `'bv'`      | Prefix of the stream keys and reply channels; the same on servers and clients.                  |
+| `block`          | server | 2000        | ms a read blocks for. Keep it under the client's `idleTimeout`.                                 |
+| `count`          | server | 64          | Entries it reads at once and runs at most at a time.                                            |
+| `maxDeliveries`  | server | 5           | Deliveries of an entry before it moves to the dead stream.                                      |
+| `claimIdle`      | server | 60 000      | ms an entry stays pending before another server takes it over. Longer than the longest handler. |
+| `claimInterval`  | server | 30 000      | ms between passes over pending entries (jittered by up to 20 %).                                |
+
+## Wire format
+
+Redis can't mark pub/sub messages, so the server and its clients must agree on `wire`. Redis carries
+text and refuses a binary codec. See [Wire format](/docs/microservices/wire-format) and
+[NestJS interop](/docs/microservices/nest-interop).
+
+## Options
+
+| Option                                       | Side   | Default                                             | Description                                                             |
+| -------------------------------------------- | ------ | --------------------------------------------------- | ----------------------------------------------------------------------- |
+| `url`                                        | both   | `REDIS_URL`, `VALKEY_URL`, `redis://localhost:6379` | The Redis URL.                                                          |
+| `host`, `port`, `username`, `password`, `db` | both   | none                                                | Instead of `url`.                                                       |
+| `connection`                                 | both   | none                                                | Reuse a `RedisModule` connection by name.                               |
+| `wildcards`                                  | server | `false`                                             | Subscribe to patterns as globs.                                         |
+| `streams`                                    | both   | `false`                                             | Use Redis Streams (see above).                                          |
+| `maxWildcardChannelLength`                   | server | 1024                                                | With `wildcards`: longest channel a request may come on; `0`: no limit. |
+| `maxBufferSize`                              | server | 16 MiB                                              | With `wildcards`: largest message kept from the pattern subscription.   |
+
+Any other key is a Bun `RedisClient` option.
+
+### Wildcard details
+
+- `maxWildcardChannelLength` (1024) drops a request on a longer channel, since the sender picks the
+  channel and every reply goes to a copy of it. `0` lifts the limit, which lets any client make the
+  server publish on channels as long as it likes.
+- The pattern connection takes `url` (or `host` / `port`) in any form Bun takes: `redis://`,
+  `valkey://`, `rediss://` / `valkeys://` / `redis+tls://` for TLS, `redis+unix:///path`, or a bare
+  `host:port`; or `tls`.
+- Every command on it, the handshake included, must be answered within `connectionTimeout` (10 s) or
+  the connection is dropped. A quiet connection is PINGed, and after a drop it reconnects with
+  backoff and subscribes its patterns again.
+- A message over `maxBufferSize` (16 MiB, counted as Redis frames it, with its pattern and channel) is
+  skipped, with a warning once per channel, and the connection kept.
+- A range with a multi-byte character (`[a-é]`) matches differently on different Redis builds (C
+  `char` is signed on some). For a channel such a range may or may not take, every message-handler
+  pattern Redis delivers through answers, and the duplicate check keeps the first answer.
+- A connect still pending when the server closes (an unreachable host) keeps the process alive until
+  the operating system gives it up, since a pending `Bun.connect` can't be cancelled.
