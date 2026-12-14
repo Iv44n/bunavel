@@ -98,11 +98,23 @@ To skip by request rather than by route, pass `skipIf: (ctx) => boolean`, either
 or on a single limit:
 
 ```ts
+import { safeEqual } from 'bunavel/auth';
+
+// An empty or missing INTERNAL_TOKEN means no internal callers, not "an empty header skips".
+const internalToken = process.env.INTERNAL_TOKEN || undefined;
+
 ThrottlerModule.forRoot({
   throttlers: [{ ttl: minutes(1), limit: 100, skipIf: (ctx) => ctx.user?.role === 'admin' }],
-  skipIf: (ctx) => ctx.headers.get('x-internal-token') === process.env.INTERNAL_TOKEN,
+  skipIf: (ctx) => {
+    const sent = ctx.headers.get('x-internal-token');
+
+    return internalToken !== undefined && sent !== null && safeEqual(sent, internalToken);
+  },
 });
 ```
+
+`safeEqual()` compares in constant time, so response times don't reveal how much of a guessed token
+was right. `skipIf` must be synchronous.
 
 ## Response headers
 
@@ -123,10 +135,20 @@ Bun's `server.requestIP()`:
   `ipv6Subnet` (1 to 128), or `false` to key by full address.
 - Requests without an address (Unix sockets, `app.handle()` in tests) share one bucket.
 
+Guards run before pipes, so a request counts even when validation then rejects its body or query.
+That is on purpose: a login form must count failed attempts, malformed ones included, and a client
+can't get around the limit by sending invalid input. It also means the limit is checked before the
+app spends any work parsing and validating the request.
+
 ### Behind a proxy
 
 Proxy headers are ignored unless you set `trustProxy`, because any client can send them. Behind a
 proxy without it, every client shares the proxy's bucket.
+
+Set `trustProxy` only when every request really comes through that proxy. If clients can also reach
+the app directly, they write the forwarded header themselves, so each request can name a new address
+and get a fresh bucket, or name a victim's address and use up theirs. Keep the app's port reachable
+only from the proxy (a private network, or a firewall rule), or leave `trustProxy` off.
 
 ```ts title="src/app.module.ts"
 ThrottlerModule.forRoot({
@@ -234,6 +256,73 @@ To limit messages, put the guard on a `@SubscribeMessage` method, or set `classG
 `'both'`) on the gateway. Each event of each connection is then counted against the connection's IP,
 without headers, and a refusal is an `exception` reply. See
 [WebSocket guards](/docs/websockets/guards).
+
+## GraphQL resolvers
+
+`ThrottlerGuard` works on resolvers unchanged. Put it on a resolver class or field with
+`@UseGuards(ThrottlerGuard)`, or register it app-wide:
+
+```ts title="src/accounts/accounts.resolver.ts"
+import { UseGuards } from 'bunavel';
+import { Args, Mutation, Resolver } from 'bunavel/graphql';
+import { Throttle, ThrottlerGuard } from 'bunavel/throttler';
+
+@Resolver()
+export class AccountsResolver {
+  @Mutation(() => Boolean)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5 } })
+  @Args('email', () => String)
+  requestPasswordReset(email: string): boolean {
+    // ...send the email
+    return true;
+  }
+}
+```
+
+- The client is the address of the operation's HTTP request (with `trustProxy` as usual). Over
+  graphql-ws it is the address the socket was opened from, so the socket's operations and the same
+  client's HTTP requests share a bucket.
+- Guards on resolvers run per field call: `{ a: signIn(...) b: signIn(...) }` counts twice, so aliases
+  don't multiply the limit. Each field (`Mutation.signIn`) has its own window.
+- An over-limit field fails, as any resolver error does, with the extensions
+  `{ code: 'TOO_MANY_REQUESTS', status: 429 }`. Resolvers set no `RateLimit-*` or `Retry-After` headers,
+  since one response can carry many fields, and the error doesn't say how long to wait. A client that
+  sees the code should back off; to tell it when to retry, copy the wait into the error with the GraphQL
+  module's `formatError`:
+
+```ts title="src/app.module.ts"
+GraphQLModule.forRoot({
+  formatError: (formatted, error) => {
+    const cause = error.originalError;
+
+    if (!(cause instanceof ThrottlerException)) return formatted;
+
+    const headers = cause.headers as Record<string, string>;
+
+    return {
+      ...formatted,
+      extensions: { ...formatted.extensions, retryAfter: Number(headers['retry-after']) },
+    };
+  },
+});
+```
+
+The error then carries `retryAfter`, in seconds.
+
+## Microservice messages
+
+Message handlers take the guard too, and an over-limit message is answered with a `Too Many Requests`
+error. A message has no client address, so without `getTracker` every caller shares one bucket per
+handler: one busy caller uses up the limit for all of them. Name the caller with `getTracker`, from
+the payload (a tenant or client id) or a transport header:
+
+```ts
+ThrottlerModule.forRoot({
+  throttlers: [{ ttl: minutes(1), limit: 100 }],
+  getTracker: (ctx: unknown) => (ctx instanceof RpcContext ? ctx.header('x-tenant') : undefined),
+});
+```
 
 ## Options
 

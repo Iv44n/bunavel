@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@bunavel/core';
-import type { CanActivate, Context, RouteInfo } from '@bunavel/http';
+import { Context, type CanActivate, type RouteInfo } from '@bunavel/http';
 import type { ThrottleOverride } from './interfaces/throttle-override.interface';
 import type { ThrottlerRecord } from './interfaces/throttler-record.interface';
 import { ThrottlerStorage } from './storage/throttler.storage';
@@ -76,7 +76,10 @@ function skips(skipIf: ((ctx: Context) => unknown) | undefined, ctx: Context, wh
  * `app.useGlobalGuards(ThrottlerGuard)` or per controller with `@UseGuards(ThrottlerGuard)`.
  * Stays synchronous with the memory store and a synchronous tracker. On a gateway message
  * (a WsContext) it counts per event, against the connection's IP (or the upgrade request's
- * forwarded header with `trustProxy`), and sets no headers.
+ * forwarded header with `trustProxy`), and sets no headers. On a GraphQL resolver it counts
+ * per field call against the operation's HTTP request (the upgrade request's over graphql-ws),
+ * and on a microservice message (no client address) against one shared bucket; neither gets
+ * headers.
  *
  * Extend it to change who requests count against:
  *
@@ -158,8 +161,9 @@ export class ThrottlerGuard implements CanActivate {
       this.count(ctx, { limit, ttl: plan.ttl, record }, outcomes);
     }
 
-    // A gateway message (a WsContext) has no response to carry headers.
-    if (this.options.headers !== false && outcomes.length > 0 && typeof ctx.header === 'function')
+    // Only an HTTP route's response carries them: not a resolver (whose request may run many),
+    // a gateway message or a microservice message (an RpcContext's header() reads one).
+    if (this.options.headers !== false && outcomes.length > 0 && ctx instanceof Context)
       this.setHeaders(ctx, outcomes);
 
     return true;
