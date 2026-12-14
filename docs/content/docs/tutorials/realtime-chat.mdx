@@ -633,12 +633,13 @@ count each user once. A user comes online with their first connection and goes o
 wherever those are.
 
 Every instance refreshes its own connections' entries every 20 seconds with an `@Interval()` job, so the
-connections of an instance that crashed fade out within a minute. On a normal shutdown the service
-doesn't wait for that: `beforeApplicationShutdown` runs while Redis is still open, waits for disconnects
-already under way, and removes this instance's connections at once.
+connections of an instance that crashed fade out within a minute. A normal shutdown doesn't wait for
+that: the server closes the sockets, and `close()` waits for every `handleDisconnect` (within
+`shutdownTimeout`) before `onApplicationShutdown` hooks close Redis, so each connection leaves its
+rooms at once.
 
 ```ts title="src/chat/presence.service.ts"
-import { Injectable, inject, type BeforeApplicationShutdown } from 'bunavel';
+import { Injectable, inject } from 'bunavel';
 import { Redis } from 'bunavel/redis';
 import { Interval } from 'bunavel/schedule';
 import { RedisKeys } from '../redis/redis-keys';
@@ -660,13 +661,12 @@ interface Connection {
  * seconds, so the connections of an instance that crashed drop out within a minute.
  */
 @Injectable()
-export class PresenceService implements BeforeApplicationShutdown {
+export class PresenceService {
   private readonly redis = inject(Redis);
   private readonly keys = inject(RedisKeys);
   // Tells this instance's connections apart from other instances' in the shared sets.
   private readonly instanceId = crypto.randomUUID();
   private readonly connections = new Map<string, Connection>();
-  private readonly leaving = new Map<string, Promise<string[]>>();
 
   /** Adds the connection; returns whether its user just came online in the room. */
   async join(clientId: string, user: ChatUser, room: string): Promise<boolean> {
@@ -692,16 +692,15 @@ export class PresenceService implements BeforeApplicationShutdown {
   }
 
   /** Leaves every room of a closed connection; returns the rooms its user went offline in. */
-  disconnect(clientId: string): Promise<string[]> {
-    // Kept until done, so shutdown can wait for it (see beforeApplicationShutdown).
-    let leaving = this.leaving.get(clientId);
+  async disconnect(clientId: string): Promise<string[]> {
+    const rooms = [...(this.connections.get(clientId)?.rooms ?? [])];
+    const offline: string[] = [];
 
-    if (!leaving) {
-      leaving = this.leaveAll(clientId).finally(() => this.leaving.delete(clientId));
-      this.leaving.set(clientId, leaving);
-    }
+    for (const room of rooms) if (await this.leave(clientId, room)) offline.push(room);
 
-    return leaving;
+    this.connections.delete(clientId);
+
+    return offline;
   }
 
   /** How many rooms the connection is in. */
@@ -736,15 +735,6 @@ export class PresenceService implements BeforeApplicationShutdown {
     }
   }
 
-  /**
-   * Shutting down: takes this instance's connections out of presence while Redis is still
-   * open, including disconnects already under way. The server closes the sockets afterwards,
-   * and their `disconnect()` then finds nothing left to do.
-   */
-  async beforeApplicationShutdown(): Promise<void> {
-    await Promise.all([...this.connections.keys()].map((clientId) => this.disconnect(clientId)));
-  }
-
   private async isOnline(room: string, userId: string): Promise<boolean> {
     return (await this.online(room)).some((user) => user.id === userId);
   }
@@ -755,17 +745,6 @@ export class PresenceService implements BeforeApplicationShutdown {
     await this.redis.zadd(key, expires, member);
     // An abandoned room's set disappears on its own.
     await this.redis.pexpire(key, PRESENCE_TTL_MS * 2);
-  }
-
-  private async leaveAll(clientId: string): Promise<string[]> {
-    const rooms = [...(this.connections.get(clientId)?.rooms ?? [])];
-    const offline: string[] = [];
-
-    for (const room of rooms) if (await this.leave(clientId, room)) offline.push(room);
-
-    this.connections.delete(clientId);
-
-    return offline;
   }
 
   /** One member per connection, built the same way every time. */
@@ -1005,7 +984,7 @@ more, in case it was signed out between the handshake and the socket being regis
 seconds and its presence removed:
 
 ```ts title="src/chat/chat.gateway.ts"
-import { SHUTDOWN_SIGNAL, UseGuards, inject } from 'bunavel';
+import { UseGuards, inject } from 'bunavel';
 import { Throttle, ThrottlerGuard, seconds } from 'bunavel/throttler';
 import {
   SubscribeMessage,
@@ -1037,7 +1016,6 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly presence = inject(PresenceService);
   private readonly connections = inject(ConnectionsService);
   private readonly sessions = inject(SessionsService);
-  private readonly shutdown = inject(SHUTDOWN_SIGNAL);
 
   async handleConnection(client: WsClient) {
     const session = sessionOf(client);
@@ -1058,9 +1036,6 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     this.connections.remove(sessionOf(client), client);
 
     const offline = await this.presence.disconnect(client.id);
-
-    // When the app is shutting down, Redis may already be closed: skip the announcements.
-    if (this.shutdown.aborted) return;
 
     for (const room of offline) {
       client.namespace.to(room).emit('presence', { room, user: client.user, online: false });
@@ -1147,9 +1122,8 @@ function sessionOf(client: WsClient): string {
 }
 ```
 
-`SHUTDOWN_SIGNAL` aborts as soon as the app starts closing. The server closes the remaining sockets late
-in the shutdown, when Redis may already be gone, so `handleDisconnect` skips its announcements then;
-`PresenceService` has already cleaned up.
+On shutdown the server closes the remaining sockets, and `handleDisconnect` runs for each while Redis
+is still open: `close()` waits for it before the `onApplicationShutdown` hooks.
 
 A page that renders before its socket connects can read the room over HTTP:
 

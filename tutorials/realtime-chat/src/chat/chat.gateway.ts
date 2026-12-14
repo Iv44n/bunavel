@@ -1,4 +1,4 @@
-import { SHUTDOWN_SIGNAL, UseGuards, inject } from 'bunavel';
+import { UseGuards, inject } from 'bunavel';
 import { Throttle, ThrottlerGuard, seconds } from 'bunavel/throttler';
 import {
   SubscribeMessage,
@@ -30,7 +30,6 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly presence = inject(PresenceService);
   private readonly connections = inject(ConnectionsService);
   private readonly sessions = inject(SessionsService);
-  private readonly shutdown = inject(SHUTDOWN_SIGNAL);
 
   async handleConnection(client: WsClient) {
     const session = sessionOf(client);
@@ -51,9 +50,6 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     this.connections.remove(sessionOf(client), client);
 
     const offline = await this.presence.disconnect(client.id);
-
-    // When the app is shutting down, Redis may already be closed: skip the announcements.
-    if (this.shutdown.aborted) return;
 
     for (const room of offline) {
       client.namespace.to(room).emit('presence', { room, user: client.user, online: false });

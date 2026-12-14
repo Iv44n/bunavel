@@ -6,6 +6,9 @@ import { RedisPubSub } from '../pubsub/redis-pubsub';
 import type { Redis } from '../redis.constants';
 import { subscriberFactories } from '../redis.providers';
 
+/** How long close() waits for publishes still in flight (a Redis that stopped answering). */
+const FLUSH_MS = 2_000;
+
 export interface RedisWsAdapterOptions {
   /** The Redis channel the instances share. Default `'bunavel:ws'`; apps sharing a Redis need their own. */
   channel?: string;
@@ -34,6 +37,11 @@ export class RedisWsAdapter implements WsAdapter {
   private pubsub: RedisPubSub | undefined;
   private readonly logger: PubSubLogger;
   private readonly client: Redis;
+  /**
+   * The latest publish: replies on one connection come in order, so once it settles every
+   * earlier one has. close() waits for it (broadcasts sent by handleDisconnect at shutdown).
+   */
+  private lastPublish: Promise<unknown> | undefined;
 
   constructor(client: Redis | RedisClient, options: RedisWsAdapterOptions = {}) {
     this.channel = options.channel ?? 'bunavel:ws';
@@ -88,15 +96,29 @@ export class RedisWsAdapter implements WsAdapter {
 
     if (!pubsub) return;
 
-    pubsub.publish(this.channel, `${header}\n${payload}`).catch((error: unknown) => {
-      this.logger.error(`RedisWsAdapter: publishing on "${this.channel}" failed`, error);
-    });
+    this.lastPublish = pubsub
+      .publish(this.channel, `${header}\n${payload}`)
+      .catch((error: unknown) => {
+        this.logger.error(`RedisWsAdapter: publishing on "${this.channel}" failed`, error);
+      });
   }
 
   async close(): Promise<void> {
     const pubsub = this.pubsub;
+    const last = this.lastPublish;
 
     this.pubsub = undefined;
+    this.lastPublish = undefined;
+
+    // Before the app's client closes (RedisModule's onApplicationShutdown): sent, not dropped.
+    // Bounded, so a Redis that stopped answering can't hold shutdown.
+    if (last) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      await Promise.race([last, new Promise((resolve) => (timer = setTimeout(resolve, FLUSH_MS)))]);
+      clearTimeout(timer);
+    }
+
     await pubsub?.close();
   }
 }

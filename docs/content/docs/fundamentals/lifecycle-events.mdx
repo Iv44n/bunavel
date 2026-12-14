@@ -169,7 +169,10 @@ requests still in flight (streamed responses and static files included) and open
 with code 1001. Once none are left for about 50 ms (a settle window, so a request already on the wire is still
 dispatched and served), it closes the remaining connections. That includes a keep-alive connection whose
 request body the app answered without reading (a 413, a guard's 401, a 404), which Bun's graceful stop alone
-would wait on until the idle timeout.
+would wait on until the idle timeout. Within the same timeout it then waits for the gateways'
+`handleDisconnect` hooks still running, so they can still use what `onApplicationShutdown` closes. With
+`shutdownTimeout` set to 0 or less it doesn't wait for them; with `Infinity`, a hook that never settles
+keeps `close()` waiting.
 
 `shutdownTimeout` also bounds how long `close()` then waits for request scopes still held by work an
 [abort](/docs/fundamentals/cancellation) left running (0 or less: not at all), before the hooks that close

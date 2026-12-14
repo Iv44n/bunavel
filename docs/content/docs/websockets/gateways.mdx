@@ -46,7 +46,8 @@ ws.onmessage = (e) => console.log(e.data); // {"event":"ping","data":{"pong":42}
 
 The upgrade is an ordinary `GET` route on the gateway's path, so the app's global prefix applies to it
 (versions don't), and a gateway can't share its path with a `GET` route. A request to the path that isn't
-a WebSocket handshake gets a 426.
+a WebSocket handshake gets a 426 once it passes the upgrade's guards and origin check (a request they
+reject gets their error response instead).
 
 ## The wire format
 
@@ -220,6 +221,12 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
 - `handleDrain(client)` runs when a client that was backpressured has had its queued messages written.
 
 Hooks may be async. An error they throw is reported to the app's `onUnhandledError`.
+
+On shutdown the server closes every connection, and `app.close()` waits for the `handleDisconnect` hooks
+still running (within `shutdownTimeout`: not at all when it is 0 or less, and for as long as they take
+when it is `Infinity`) before the `onApplicationShutdown` hooks run. So a
+`handleDisconnect` can still use Redis or a database that a module closes in `onApplicationShutdown`,
+and broadcasts it sends through a [WebSocket adapter](/docs/websockets/adapters) still go out.
 
 ## The client
 

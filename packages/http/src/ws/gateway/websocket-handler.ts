@@ -15,6 +15,8 @@ export interface WebSocketRuntime {
   handler: WebSocketHandler<SocketData>;
   /** Close every open connection (used on shutdown so server.stop() can finish). */
   closeAll(code: number, reason: string): void;
+  /** Settles once every handleDisconnect still running has; undefined when none is. */
+  disconnects(): Promise<void> | undefined;
   /** Starts the heartbeat and idle timers, once Bun.serve is up (none leak if it throws). */
   start(): void;
 }
@@ -29,6 +31,8 @@ export function createWebSocketHandler(
   const open = new Set<WsClient>();
   /** Sockets upgraded with upgradeRaw(), which handle their own frames. */
   const rawOpen = new Set<ServerWebSocket<SocketData>>();
+  /** handleDisconnect hooks still running (async ones). */
+  const disconnecting = new Set<Promise<unknown>>();
   let closing = false;
 
   const rawCall = (where: string, fn: () => void) => {
@@ -139,9 +143,15 @@ export function createWebSocketHandler(
       const r = gw.onDisconnect(client, code, reason);
 
       if (isThenable(r)) {
-        Promise.resolve(r)
+        // Tracked until it settles: shutdown waits for it before closing what it uses.
+        const work: Promise<unknown> = Promise.resolve(r)
           .catch((e: unknown) => onUnhandled(e, `${gw.name}.handleDisconnect`))
-          .finally(endScope);
+          .finally(() => {
+            disconnecting.delete(work);
+            endScope();
+          });
+
+        disconnecting.add(work);
 
         return;
       }
@@ -277,6 +287,14 @@ export function createWebSocketHandler(
       for (const client of open) client.close(code, reason);
 
       for (const ws of rawOpen) ws.close(code, reason);
+    },
+    disconnects() {
+      if (disconnecting.size === 0) return undefined;
+
+      return (async () => {
+        // A hook may close other connections, whose hooks join the set.
+        while (disconnecting.size > 0) await Promise.allSettled(disconnecting);
+      })();
     },
   };
 }

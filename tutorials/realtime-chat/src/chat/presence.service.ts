@@ -1,4 +1,4 @@
-import { Injectable, inject, type BeforeApplicationShutdown } from 'bunavel';
+import { Injectable, inject } from 'bunavel';
 import { Redis } from 'bunavel/redis';
 import { Interval } from 'bunavel/schedule';
 import { RedisKeys } from '../redis/redis-keys';
@@ -20,13 +20,12 @@ interface Connection {
  * seconds, so the connections of an instance that crashed drop out within a minute.
  */
 @Injectable()
-export class PresenceService implements BeforeApplicationShutdown {
+export class PresenceService {
   private readonly redis = inject(Redis);
   private readonly keys = inject(RedisKeys);
   // Tells this instance's connections apart from other instances' in the shared sets.
   private readonly instanceId = crypto.randomUUID();
   private readonly connections = new Map<string, Connection>();
-  private readonly leaving = new Map<string, Promise<string[]>>();
 
   /** Adds the connection; returns whether its user just came online in the room. */
   async join(clientId: string, user: ChatUser, room: string): Promise<boolean> {
@@ -52,16 +51,15 @@ export class PresenceService implements BeforeApplicationShutdown {
   }
 
   /** Leaves every room of a closed connection; returns the rooms its user went offline in. */
-  disconnect(clientId: string): Promise<string[]> {
-    // Kept until done, so shutdown can wait for it (see beforeApplicationShutdown).
-    let leaving = this.leaving.get(clientId);
+  async disconnect(clientId: string): Promise<string[]> {
+    const rooms = [...(this.connections.get(clientId)?.rooms ?? [])];
+    const offline: string[] = [];
 
-    if (!leaving) {
-      leaving = this.leaveAll(clientId).finally(() => this.leaving.delete(clientId));
-      this.leaving.set(clientId, leaving);
-    }
+    for (const room of rooms) if (await this.leave(clientId, room)) offline.push(room);
 
-    return leaving;
+    this.connections.delete(clientId);
+
+    return offline;
   }
 
   /** How many rooms the connection is in. */
@@ -96,15 +94,6 @@ export class PresenceService implements BeforeApplicationShutdown {
     }
   }
 
-  /**
-   * Shutting down: takes this instance's connections out of presence while Redis is still
-   * open, including disconnects already under way. The server closes the sockets afterwards,
-   * and their `disconnect()` then finds nothing left to do.
-   */
-  async beforeApplicationShutdown(): Promise<void> {
-    await Promise.all([...this.connections.keys()].map((clientId) => this.disconnect(clientId)));
-  }
-
   private async isOnline(room: string, userId: string): Promise<boolean> {
     return (await this.online(room)).some((user) => user.id === userId);
   }
@@ -115,17 +104,6 @@ export class PresenceService implements BeforeApplicationShutdown {
     await this.redis.zadd(key, expires, member);
     // An abandoned room's set disappears on its own.
     await this.redis.pexpire(key, PRESENCE_TTL_MS * 2);
-  }
-
-  private async leaveAll(clientId: string): Promise<string[]> {
-    const rooms = [...(this.connections.get(clientId)?.rooms ?? [])];
-    const offline: string[] = [];
-
-    for (const room of rooms) if (await this.leave(clientId, room)) offline.push(room);
-
-    this.connections.delete(clientId);
-
-    return offline;
   }
 
   /** One member per connection, built the same way every time. */

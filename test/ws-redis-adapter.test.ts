@@ -193,6 +193,33 @@ describe.skipIf(!REDIS_URL)('RedisWsAdapter (two app instances, one Redis)', () 
     client.close();
   });
 
+  test('close() waits for publishes still in flight, so closing the client after it drops none', async () => {
+    const own = `${channel}:flush`;
+    const errors: string[] = [];
+    const logger: PubSubLogger = { warn: () => {}, error: (m) => errors.push(m) };
+    const client = new RedisClient(REDIS_URL!);
+    const listener = new RedisClient(REDIS_URL!);
+    const received: string[] = [];
+
+    await listener.subscribe(own, (message) => received.push(message));
+    const adapter = new RedisWsAdapter(client, { channel: own, logger });
+
+    await adapter.open(() => {});
+
+    // As at shutdown: handleDisconnect broadcasts, then the adapter and the app's client close.
+    for (let i = 0; i < 20; i++) adapter.publish('/live#bye', `"${i}"`, false);
+
+    await adapter.close();
+    client.close();
+    const start = Date.now();
+
+    while (received.length < 20 && Date.now() - start < 2000) await Bun.sleep(5);
+
+    expect(errors).toEqual([]);
+    expect(received).toHaveLength(20);
+    listener.close();
+  });
+
   test('the adapter is set before listen()', () => {
     const adapter = new RedisWsAdapter(apps[0]!.get(Redis), { channel });
 
@@ -200,3 +227,16 @@ describe.skipIf(!REDIS_URL)('RedisWsAdapter (two app instances, one Redis)', () 
     expect(() => new RedisWsAdapter(apps[0]!.get(Redis), { channel: '' })).toThrow(/non-empty/);
   });
 });
+
+test('close() waits for an unanswered publish only so long (Redis stopped replying)', async () => {
+  // No connection is made: the adapter is never opened, and its last publish never settles.
+  const adapter = new RedisWsAdapter(
+    new RedisClient('redis://127.0.0.1:1', { autoReconnect: false }),
+  );
+
+  (adapter as unknown as { lastPublish: Promise<unknown> }).lastPublish = new Promise(() => {});
+  const started = performance.now();
+
+  await adapter.close();
+  expect(performance.now() - started).toBeLessThan(3000);
+}, 5000);

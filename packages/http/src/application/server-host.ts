@@ -148,6 +148,16 @@ export class ServerHost {
 
       // Only leftover connections remain (or the timeout passed): close them now.
       if (outcome !== 'stopped') await server.stop(true);
+
+      // Then the handleDisconnect hooks still running (closeAll() set them off), within the
+      // same timeout: onApplicationShutdown hooks close what they use (Redis, a database).
+      // A timeout of 0 or less doesn't wait for them, as for held request scopes.
+      const disconnects = timeout > 0 ? this.ws?.disconnects() : undefined;
+
+      if (disconnects && (await Promise.race([disconnects, timedOut])) === 'timeout')
+        console.error(
+          `[bunavel] handleDisconnect hooks still running after ${timeout}ms (shutdownTimeout); continuing shutdown`,
+        );
     } catch (error) {
       console.error('[bunavel] Error stopping the server:', error);
     } finally {
