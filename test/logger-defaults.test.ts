@@ -2,9 +2,10 @@
 // isn't echoed unless asked; ids are UUIDv7s, unique and ordered; the access line's path is
 // rebuilt from the route and its params.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { Bunavel, Controller, Get, Module, type Application } from 'bunavel';
+import { Bunavel, Controller, Get, Injectable, Module, type Application } from 'bunavel';
 import { InjectLogger, Logger, LoggerModule, type LoggerModuleOptions } from 'bunavel/logger';
-import { captureLogs, testLoggerOptions } from 'bunavel/logger/testing';
+import { captureLogs, createTestLogger, testLoggerOptions } from 'bunavel/logger/testing';
+import { Test } from 'bunavel/testing';
 
 const apps: Application[] = [];
 
@@ -99,5 +100,34 @@ describe('forRootAsync and the default logger', () => {
 
     expect(log).toBeInstanceOf(Logger);
     expect(log.context).toBe('Audit');
+  });
+
+  test('a test logger put in place with overrideProvider() captures onModuleInit logs too', async () => {
+    @Injectable()
+    class Warmup {
+      @InjectLogger() private readonly log!: Logger;
+
+      onModuleInit() {
+        this.log.info('warming up');
+      }
+    }
+
+    @Module({ imports: [LoggerModule.forRoot(testLoggerOptions())], providers: [Warmup] })
+    class M {}
+
+    // captureLogs() after compile() starts too late: onModuleInit has already run.
+    const late = await Test.createTestingModule(M).compile();
+
+    expect(captureLogs(late.get(Logger)).find('warming up')).toBeUndefined();
+    await late.close();
+
+    const { logger, logs } = createTestLogger();
+    const app = await Test.createTestingModule(M)
+      .overrideProvider(Logger)
+      .useValue(logger)
+      .compile();
+
+    apps.push(app);
+    expect(logs.find('warming up')?.context).toBe('Warmup');
   });
 });

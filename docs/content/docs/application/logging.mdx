@@ -431,6 +431,26 @@ A capture has `records`, `find(match)` and `filter(match)` (a substring of the m
 predicate on the record), `atLeast(level)`, `text()` (the records as the formatter writes them),
 `clear()` and `stop()`.
 
+`captureLogs(app.get(Logger))` starts after `compile()`, so it misses what providers log while the app
+boots, in `onModuleInit`. To capture from the start, build the logger first with `createTestLogger()` and
+put it in place of the module's with `overrideProvider()`:
+
+```ts
+import { Logger } from 'bunavel/logger';
+import { createTestLogger } from 'bunavel/logger/testing';
+
+const { logger, logs } = createTestLogger();
+const app = await Test.createTestingModule({ imports: [AppModule] })
+  .overrideProvider(Logger)
+  .useValue(logger)
+  .compile();
+
+expect(logs.find('cache warmed')).toBeDefined(); // logged in onModuleInit
+```
+
+The override logger is built from `createTestLogger()`'s options, not the app's `LoggerModule` options: pass
+the ones the test depends on (`createTestLogger({ redact: ['password'] })`).
+
 For unit tests, `createTestLogger()` returns a logger of its own that writes nowhere, and its capture:
 
 ```ts
