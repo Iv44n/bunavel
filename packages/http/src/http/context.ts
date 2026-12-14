@@ -270,14 +270,14 @@ export interface RouteInfo {
   path: string;
   metadata: ReadonlyMap<unknown, unknown>;
   /** The API version the route answers (app.enableVersioning()); undefined when unversioned or VERSION_NEUTRAL. */
-  version?: string;
+  version?: string | undefined;
   /** Largest body the route reads, in bytes (`maxBodySize`, or derived from `files`). */
-  maxBodySize?: number;
+  maxBodySize?: number | undefined;
   /**
    * @internal The app the route belongs to (its DI container), so per-app hooks (validation
    * messages, translations) find their app from a call.
    */
-  app?: object;
+  app?: object | undefined;
 }
 
 function parseQuery(url: string): Record<string, string> {

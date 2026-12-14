@@ -82,6 +82,8 @@ function streamReply(call: WritableCall): ReplyFn {
       });
 
     if (out.isDisposed) call.end();
+
+    return undefined;
   };
 }
 

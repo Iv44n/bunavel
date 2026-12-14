@@ -126,6 +126,8 @@ export class BufferedSink implements LogSink {
 
       // Lines that came in meanwhile go next.
       if (this.size > 0 || this.unreported > 0) return this.drain();
+
+      return undefined;
     });
 
     return this.pending;

@@ -98,17 +98,23 @@ export function compileGateway(
 
         if (hasMethod(instance, 'handleConnection'))
           return (instance as OnGatewayConnection).handleConnection(c);
+
+        return undefined;
       },
       onDisconnect: (c, code, reason) => {
         const instance = perConnection(c);
 
         if (hasMethod(instance, 'handleDisconnect'))
           return (instance as OnGatewayDisconnect).handleDisconnect(c, code, reason);
+
+        return undefined;
       },
       onDrain: (c) => {
         const instance = perConnection(c);
 
         if (hasMethod(instance, 'handleDrain')) return (instance as OnGatewayDrain).handleDrain(c);
+
+        return undefined;
       },
     };
   }

@@ -99,7 +99,7 @@ export interface RouteShape {
   template: string | undefined;
   controller: Function | undefined;
   /** The API version a controller route answers (undefined: unversioned, neutral, or not a controller route). */
-  version?: string;
+  version?: string | undefined;
 }
 
 /**

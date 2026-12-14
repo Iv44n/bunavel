@@ -27,6 +27,6 @@ export interface AbortableCall extends CallScope {
    */
   _holder?(): CallAbort;
   /** The instance and method the pipeline calls as this call's handler (see markHandler). */
-  _handlerSelf?: object;
-  _handlerKey?: string | symbol;
+  _handlerSelf?: object | undefined;
+  _handlerKey?: string | symbol | undefined;
 }

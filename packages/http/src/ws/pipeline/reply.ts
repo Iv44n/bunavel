@@ -52,6 +52,8 @@ export function createReplier(
     }
 
     ctx.client.socket.send(text);
+
+    return undefined;
   };
 
   /**
@@ -83,6 +85,8 @@ export function createReplier(
     if (outcome.ok) return reply(ctx, outcome.value, true);
 
     if (outcome.payload) sendException(ctx, outcome.payload);
+
+    return undefined;
   };
 
   /**

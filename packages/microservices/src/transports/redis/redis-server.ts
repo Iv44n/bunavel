@@ -108,6 +108,8 @@ export class RedisServerTransport implements ServerTransport {
         this.logger.warn(
           `REDIS: dropped a message that is not ${codecLabel(this.codec)} on "${channel}"`,
         );
+
+        return undefined;
       }
     };
 
