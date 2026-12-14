@@ -1,8 +1,10 @@
 import { constants } from 'node:os';
-import type { ModuleRef, RequestScope, Token } from '@bunavel/core';
+import type { Class, DynamicModule, ModuleRef, RequestScope, Token } from '@bunavel/core';
 import { type Container, runAfterShutdown } from '@bunavel/core/internal';
+import type { GetOptions } from '../interfaces/application-context-options.interface';
 import { SHUTDOWN_CONTROLLER } from '../shutdown/shutdown.constants';
 import type { ContextHost } from './application.types';
+import { ModuleSelection } from './module-selection';
 
 const NO_HOST: ContextHost = { prepare: () => {}, stop: () => undefined };
 
@@ -31,6 +33,12 @@ export class ApplicationContext {
   private initializing: Promise<void> | undefined;
   private closing: Promise<void> | undefined;
   private readonly shutdownController: AbortController;
+  /** Request scopes that resolve() without a scope made, ended by close(). */
+  private readonly scopes = new Set<RequestScope>();
+  /** Set once close() has ended those scopes. */
+  private scopesEnded = false;
+  /** Lookups from the root module: get(), resolve() and select(). */
+  protected readonly selection: ModuleSelection;
 
   constructor(
     protected readonly container: Container,
@@ -39,22 +47,46 @@ export class ApplicationContext {
   ) {
     // Registered by bootstrap(): every entry point (Bunavel.create, the testing module) shares
     // it, and an app built without it fails here rather than never aborting SHUTDOWN_SIGNAL.
-    this.shutdownController = root.get(SHUTDOWN_CONTROLLER) as AbortController;
-  }
-
-  /** Resolve a provider from the root module (or anywhere it can see). */
-  get<T>(token: Token<T>): T {
-    return this.root.get(token) as T;
+    this.shutdownController = root.get(SHUTDOWN_CONTROLLER);
+    this.selection = new ModuleSelection(container, root, {
+      scopes: this.scopes,
+      assertOpen: (method) => {
+        if (this.scopesEnded)
+          throw new Error(
+            `${method}: the application has closed its request scopes (pass a RequestScope of your own)`,
+          );
+      },
+    });
   }
 
   /**
-   * Resolve a provider inside a request scope, e.g. a request-scoped service in a test:
-   * `app.resolve(Svc, new RequestScope(fakeRequest))`. Pass the same scope to share instances;
-   * end it with `scope.end()` to run onRequestDestroy hooks (an ended scope can't resolve
-   * anything more).
+   * A singleton (or a new transient) by token, as the root module sees it, else from any
+   * module of the app (a provider that isn't exported included); `{ strict: true }`: only the
+   * root module's own providers. In a testing module, a token no module provides goes to the
+   * mocker.
    */
-  resolve<T>(token: Token<T>, scope: RequestScope): T {
-    return this.root.resolve(token, scope);
+  get<T>(token: Token<T>, options?: GetOptions): T {
+    return this.selection.get(token, options);
+  }
+
+  /**
+   * One module of the app: `app.select(UsersModule).get(UsersRepo, { strict: true })`. For a
+   * class imported more than once as dynamic modules, pass the DynamicModule object imported.
+   */
+  select(module: Class | DynamicModule): ModuleSelection {
+    return this.selection.select(module);
+  }
+
+  /**
+   * A request-scoped or transient provider, found as get() finds it:
+   * `app.resolve(Svc, new RequestScope(fakeRequest))`. Pass the same scope to share instances
+   * and end it with `scope.end()` to run onRequestDestroy hooks (an ended scope can't resolve
+   * anything more). Without `scope`, each call gets a fresh one; those with onRequestDestroy
+   * hooks are kept until close() ends them, so code that runs for the app's whole life should
+   * pass its own scope. Singletons come back as they are.
+   */
+  resolve<T>(token: Token<T>, scope?: RequestScope, options?: GetOptions): T {
+    return this.selection.resolve(token, scope, options);
   }
 
   /**
@@ -107,6 +139,30 @@ export class ApplicationContext {
     return (this.closing ??= this.shutdown(signal));
   }
 
+  /** `await using app = await Bunavel.create(AppModule)` closes it as the block ends. */
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
+  /** Ends the scopes resolve() made, running their onRequestDestroy hooks. */
+  private endScopes(): Promise<void> | undefined {
+    this.scopesEnded = true;
+
+    if (this.scopes.size === 0) return undefined;
+
+    const pending: Promise<void>[] = [];
+
+    for (const scope of this.scopes) {
+      const ended = scope.end();
+
+      if (ended) pending.push(ended);
+    }
+
+    this.scopes.clear();
+
+    return pending.length > 0 ? Promise.all(pending).then(() => {}) : undefined;
+  }
+
   /** The beforeShutdown phase, bounded by beforeShutdownTimeout so a hung hook can't stall close(). */
   private async runBeforeShutdown(signal: string | undefined): Promise<void> {
     const hooks = this.container.runHook('beforeShutdown', signal, {
@@ -154,6 +210,11 @@ export class ApplicationContext {
     const stopping = this.host.stop(this.shutdownTimeout);
 
     if (stopping) await stopping;
+
+    // Scopes resolve() made end while the connections their onRequestDestroy hooks use are open.
+    const ending = this.endScopes();
+
+    if (ending) await ending;
 
     await this.container.runHook('onApplicationShutdown', signal, { reverse: true, isolate: true });
     // Last, after every app hook: what they log is still written (the logger closes here).

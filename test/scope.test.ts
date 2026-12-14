@@ -280,12 +280,10 @@ describe('Scope.REQUEST', () => {
     await scope.end();
     await scope.end(); // once
     expect(RequestInfo.destroyed).toEqual(['manual']);
-    // An ended scope can't build anything new; a scope argument is required.
+    // An ended scope can't build anything new; a scope must be a RequestScope.
     expect(() => app.resolve(Greeter, scope)).toThrow(/request scope has ended/);
     expect(app.resolve(Counter, scope)).toBe(app.get(Counter)); // singletons aren't scope-owned
-    expect(() => app.resolve(Greeter, undefined as unknown as RequestScope)).toThrow(
-      /needs a RequestScope/,
-    );
+    expect(() => app.resolve(Greeter, {} as RequestScope)).toThrow(/scope must be a RequestScope/);
   });
 });
 

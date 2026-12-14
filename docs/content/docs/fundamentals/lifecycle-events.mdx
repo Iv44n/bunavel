@@ -98,6 +98,19 @@ terminal's Ctrl-C plus a forwarded one, waits for the same shutdown. One after t
 prints `forced exit: shutdown still running` and exits with `128 +` the signal number (130 for `SIGINT`), so a
 second Ctrl-C always gets you out of a hung shutdown.
 
+Every application (`Bunavel.create()`, `Bunavel.createApplicationContext()`, `Bunavel.createMicroservice()`
+and a testing module) is also async-disposable: `await using` calls `close()` when the block ends, even when
+it ends with an error.
+
+```ts title="scripts/warm-cache.ts"
+{
+  await using app = await Bunavel.create(AppModule);
+
+  await app.init();
+  await app.get(CacheWarmer).run();
+} // close() has finished here
+```
+
 ### Where each kind of work goes
 
 The phases exist so that work happens while what it needs is still open:

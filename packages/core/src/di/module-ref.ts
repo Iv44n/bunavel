@@ -42,6 +42,13 @@ export class ModuleRef {
     return this.type.name;
   }
 
+  /**
+   * A provider as this module sees it (its own, its imports' exports, global modules). Throws
+   * when nothing provides the token; `{ optional: true }` returns undefined instead.
+   */
+  get<T>(token: Token<T>, options: InjectOptions & { optional: true }): T | undefined;
+  get<T>(token: Token<T>, options?: InjectOptions & { optional?: false }): T;
+  get<T>(token: Token<T>, options?: InjectOptions): T | undefined;
   get<T>(token: Token<T>, options?: InjectOptions): T | undefined {
     // Optional dependencies are never auto-mocked: their absence is meaningful.
     const record =

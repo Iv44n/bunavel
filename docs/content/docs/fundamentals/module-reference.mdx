@@ -25,15 +25,14 @@ way to [break a circular dependency](/docs/fundamentals/circular-dependency#look
 providers, then its imports' exports, then global modules.
 
 ```ts
-const store = this.moduleRef.get(CatsStore)!;
+const store = this.moduleRef.get(CatsStore); // CatsStore
 ```
 
-It's typed `T | undefined` (because of the optional form below), so add `!` where you know the provider
-exists. A token the module can't see throws `Cannot resolve X in module Y`. Pass `{ optional: true }` to get
-`undefined` instead:
+A token the module can't see throws `Cannot resolve X in module Y`, so the result is typed `T`. Pass
+`{ optional: true }` to get `undefined` instead; the result is then typed `T | undefined`:
 
 ```ts
-const cache = this.moduleRef.get(CatsCache, { optional: true });
+const cache = this.moduleRef.get(CatsCache, { optional: true }); // CatsCache | undefined
 ```
 
 Use it from methods, after boot. Called during construction, it behaves like `inject()` for the token,
@@ -58,7 +57,7 @@ export class PaymentsService {
   private readonly moduleRef = inject(ModuleRef);
 
   charge(method: string, cents: number) {
-    const provider = this.moduleRef.get(PROVIDERS[method]!)!;
+    const provider = this.moduleRef.get(PROVIDERS[method]!);
 
     return provider.charge(cents);
   }
@@ -121,6 +120,43 @@ Two more members help modules that act on other providers (see
 - `LazyModuleLoader.load()` resolves with the loaded module's `ModuleRef`. See
   [Lazy-loading modules](/docs/fundamentals/lazy-loading-modules).
 - `DiscoveryService` results carry their module as `wrapper.host`, a `ModuleRef`.
-- The application's `app.get(token)` is `get()` on the root module, and `app.resolve(token, scope)` is
-  `resolve()` on it. A standalone context's `get()` and `select()` search further; see
-  [Standalone applications](/docs/standalone-applications).
+- The application's `app.get(token)` and `app.resolve(token, scope?)` start like `get()` and `resolve()` on
+  the root module, then search further, as described below.
+
+## From the application: `app.get()` and `app.select()`
+
+The app from `Bunavel.create()`, a [testing module](/docs/fundamentals/testing) and a
+[standalone context](/docs/standalone-applications) all look providers up the same way. `app.get(token)`
+first looks as the root module sees it (its providers, its imports' exports, global modules), then among the
+providers of every other module, so a provider a feature module doesn't export is found too:
+
+```ts
+const repo = app.get(UsersRepo); // UsersModule doesn't export it
+```
+
+When more than one module provides the token and none of them is visible from the root, `get()` throws and
+asks you to pick the module. `app.select(Module)` looks from inside that module, and `{ strict: true }` looks
+only at the selected module's own providers:
+
+```ts
+const repo = app.select(UsersModule).get(UsersRepo, { strict: true });
+const config = app.get(AppConfig, { strict: true }); // only the root module's own providers
+```
+
+`select()` takes the module class, or, for a class imported more than once as dynamic modules, the
+`DynamicModule` object the `imports` list holds.
+
+`app.resolve(token, scope?)` and `app.select(Module).resolve(token, scope?)` find providers the same way, and
+build request-scoped and transient ones in `scope`. Without a scope, each call gets a fresh one. A fresh scope
+with `onRequestDestroy` hooks to run is kept until `close()` ends it, so server code (a handler, a worker loop)
+should pass its own and end it:
+
+```ts
+const scope = new RequestScope(job);
+
+try {
+  await app.resolve(JobHandler, scope).run();
+} finally {
+  await scope.end(); // runs onRequestDestroy hooks now, not at close()
+}
+```

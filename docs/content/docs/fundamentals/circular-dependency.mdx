@@ -64,7 +64,7 @@ export class CatsService {
   private readonly moduleRef = inject(ModuleRef);
 
   private get owners() {
-    return this.moduleRef.get(OwnersService)!;
+    return this.moduleRef.get(OwnersService);
   }
 
   describe(catId: number) {

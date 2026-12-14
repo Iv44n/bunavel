@@ -58,6 +58,23 @@ const service = app.get(CatsService);
 expect(service.findAll()).toHaveLength(1);
 ```
 
+`get()` finds a provider anywhere in the app, not only what the root module sees: a provider a feature module
+doesn't export is returned as it is, so you don't need to export it for the test. `app.select(UsersModule)`
+looks from inside one module, and `{ strict: true }` only at that module's own providers (see
+[Module reference](/docs/fundamentals/module-reference#from-the-application-appget-and-appselect)):
+
+```ts
+const repo = app.select(UsersModule).get(UsersRepo, { strict: true });
+```
+
+Controllers aren't providers, so `get(CatsController)` throws. Test a controller through its routes with
+[`request(app)`](#sending-requests-requestapp), or build one in its module's injection context with
+`instantiate()` on the module's `ModuleRef`. It returns the instance the routes use:
+
+```ts
+const controller = app.select(CatsModule).moduleRef.instantiate(CatsController);
+```
+
 Each `compile()` builds a new container, so testing modules in one process, or several from one builder, share
 no instances.
 
@@ -152,7 +169,11 @@ const app = await Test.createTestingModule({ controllers: [CatsController] })
   .compile();
 ```
 
-Returning `undefined` leaves the token unresolved, which gives the usual error. Optional injections
+Returning `undefined` leaves the token unresolved, which gives the usual error. A provider gets a mock when it
+injects a token it can't see, even if a module provides that token without exporting it. `app.get(token)`
+returns the mock providers were injected with, if there is one; otherwise the provider a module holds (so
+`app.get(UsersRepo)` finds `UsersModule`'s real one even though it isn't exported), and the mocker only for
+tokens no module provides. `app.select(UsersModule).get(UsersRepo)` always returns the real one. Optional injections
 (`inject(X, { optional: true })`) and `REQUEST` are never mocked, and mocks get no lifecycle hooks.
 
 ## Request-scoped providers
@@ -176,9 +197,10 @@ await request(app).get('/invoices').set('x-tenant', 't1').expect(200); // one Fa
 ```
 
 Pass a scope to share instances or set the request: `app.resolve(Token, new RequestScope(fakeCtx))`, then
-`scope.end()` to run `onRequestDestroy`. `close()` ends the scopes `resolve()` created on its own (those that
-built something), and `resolve()` throws after `close()`. A token no module provides goes to the mocker, as
-with `get()`.
+`scope.end()` to run `onRequestDestroy`. `close()` ends the scopes `resolve()` created on its own (those with
+`onRequestDestroy` hooks to run), and `resolve()` throws after `close()`. `resolve()` finds providers as `get()`
+does, with or without a scope: a provider a feature module doesn't export is found, and a token no module
+provides goes to the mocker.
 
 Overrides keep scopes: `useClass` and `useFactory` keep the original's scope unless the replacement declares
 its own with `@Injectable({ scope })`; `useValue` is a singleton. A factory can't replace a class that no

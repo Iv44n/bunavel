@@ -1,13 +1,13 @@
 import { Application } from '@bunavel/http';
-import { RequestScope, type Token } from '@bunavel/core';
+import type { RequestScope, Token } from '@bunavel/core';
 import { type Container, type ModuleRef, tokenName } from '@bunavel/core/internal';
 
 /**
- * A compiled testing module. It is the application itself: `get()`, `handle()`, `init()`,
- * `close()` and everything else `Bunavel.create()` returns, plus `resolve()` without a scope.
+ * A compiled testing module. It is the application itself: `get()`, `select()`, `resolve()`,
+ * `handle()`, `init()`, `close()` and everything else `Bunavel.create()` returns.
+ * `await using app = await Test.createTestingModule(...).compile()` closes it at scope exit.
  */
 export class TestingModule extends Application {
-  private readonly scopes: RequestScope[] = [];
   private closed: Promise<void> | undefined;
 
   /** @internal Built by `TestingModuleBuilder.compile()`. */
@@ -20,24 +20,16 @@ export class TestingModule extends Application {
   }
 
   /**
-   * Resolve a request-scoped or transient provider. Without `scope`, each call uses a new
-   * one (fresh instances, `REQUEST` undefined), ended by `close()` if it built anything.
-   * Pass `new RequestScope(fakeRequest)` to share instances or set `REQUEST`. Singletons
-   * come back as is; a token no module provides goes to the mocker, as with `get()`.
+   * Resolve a request-scoped or transient provider, found as `get()` finds it. Without
+   * `scope`, each call uses a new one (fresh instances, `REQUEST` undefined), ended by
+   * `close()` if it has onRequestDestroy hooks to run. Pass `new RequestScope(fakeRequest)`
+   * to share instances or set `REQUEST`. Singletons come back as is; a token no module
+   * provides goes to the mocker, as with `get()`.
    */
   override resolve<T>(token: Token<T>, scope?: RequestScope): T {
     if (this.closed) throw new Error(`resolve(${tokenName(token)}): the testing module is closed`);
 
-    if (scope !== undefined) return super.resolve(token, scope);
-
-    const fresh = new RequestScope();
-
-    try {
-      return super.resolve(token, fresh);
-    } finally {
-      // Only scopes that own something need ending (a singleton or mock owns nothing).
-      if (fresh.instances.size > 0 || fresh.destroyable) this.scopes.push(fresh);
-    }
+    return super.resolve(token, scope);
   }
 
   /**
@@ -49,14 +41,12 @@ export class TestingModule extends Application {
   }
 
   /**
-   * Ends the scopes `resolve()` created (onRequestDestroy), then shuts down like the app:
-   * SHUTDOWN_SIGNAL, beforeShutdown, onModuleDestroy, beforeApplicationShutdown,
+   * Shuts down like the app: SHUTDOWN_SIGNAL, beforeShutdown, onModuleDestroy,
+   * beforeApplicationShutdown, the scopes `resolve()` created end (onRequestDestroy), then
    * onApplicationShutdown. Idempotent.
    */
   override close(signal?: string): Promise<void> {
-    return (this.closed ??= this.endScopes()
-      .then(() => super.close(signal))
-      .then(() => this.warnUnused()));
+    return (this.closed ??= super.close(signal).then(() => this.warnUnused()));
   }
 
   /**
@@ -73,14 +63,5 @@ export class TestingModule extends Application {
         'and nothing built it (as a guard, interceptor, filter, controller or through resolve()). ' +
         'Is the class listed in providers, or did an overrideModule() remove the module that was?',
     );
-  }
-
-  /** `await using app = await Test.createTestingModule(AppModule).compile()` closes it at scope exit. */
-  [Symbol.asyncDispose](): Promise<void> {
-    return this.close();
-  }
-
-  private async endScopes(): Promise<void> {
-    for (const scope of this.scopes.splice(0)) await scope.end();
   }
 }

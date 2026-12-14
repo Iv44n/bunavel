@@ -13,7 +13,7 @@ export type * from './interfaces/standard-schema.interface';
 // container
 export type { Binding } from './interfaces/binding.interface';
 export { inject, currentModuleRef } from './di/injector';
-export { ModuleRef } from './di/module-ref';
+export { ModuleRef, type ProviderRecord } from './di/module-ref';
 export { LazyModuleLoader } from './di/lazy-module-loader';
 export { DiscoveryService } from './discovery/discovery.service';
 export type { InstanceWrapper, DiscoveryOptions } from './interfaces/discovery.interface';

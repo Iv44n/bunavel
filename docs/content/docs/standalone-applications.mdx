@@ -28,6 +28,8 @@ calls `close()` when the block ends, which runs the shutdown hooks.
 `get(token)` returns a singleton, or a new instance of a transient provider. It looks the way the root module
 sees things first: its own providers, its imports' exports, then global modules. If that finds nothing, it
 tries every other module's providers, so a script can reach a provider that isn't exported to the root.
+`get()`, `select()` and `{ strict }` work the same on the app from `Bunavel.create()` and on a testing module
+(see [Module reference](/docs/fundamentals/module-reference#from-the-application-appget-and-appselect)).
 
 If more than one module holds the token, `get()` throws and asks you to pick one with `select()`:
 

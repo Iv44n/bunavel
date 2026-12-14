@@ -757,20 +757,26 @@ describe('review fixes', () => {
     expect(built).toBe(1);
   });
 
-  test('resolve(): keeps only scopes that own something, uses the mocker, refuses after close()', async () => {
+  test('resolve(): keeps only scopes with hooks to run, uses the mocker, refuses after close()', async () => {
     @Injectable({ scope: Scope.REQUEST })
     class PerRequest {}
+    @Injectable({ scope: Scope.REQUEST })
+    class WithHook {
+      onRequestDestroy() {}
+    }
     const MISSING = new InjectionToken<string>('MISSING');
-    const app = await Test.createTestingModule({ providers: [Clock, PerRequest] })
+    const app = await Test.createTestingModule({ providers: [Clock, PerRequest, WithHook] })
       .useMocker((t) => (t === MISSING ? 'mocked' : undefined))
       .compile();
 
     for (let i = 0; i < 100; i++) app.resolve(Clock);
 
     expect(app.resolve(MISSING)).toBe('mocked');
-    expect(app['scopes'].length).toBe(0);
+    expect(app['scopes'].size).toBe(0);
     app.resolve(PerRequest);
-    expect(app['scopes'].length).toBe(1);
+    expect(app['scopes'].size).toBe(0);
+    app.resolve(WithHook);
+    expect(app['scopes'].size).toBe(1);
     await app.close();
     expect(() => app.resolve(Clock)).toThrow('the testing module is closed');
   });

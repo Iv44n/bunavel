@@ -24,7 +24,7 @@ export class ReportsCommand {
       import('../reports/reports.module').then((m) => m.ReportsModule),
     );
 
-    return reports.get(ReportsService)!.build();
+    return reports.get(ReportsService).build();
   }
 }
 ```

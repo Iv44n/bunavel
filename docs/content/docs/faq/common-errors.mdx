@@ -173,14 +173,17 @@ hook, or raise the timeout.
 With `enableShutdownHooks()`, a second signal arrived more than 1.5 s after the first while shutdown was still
 running, so the process exited at once. Find the hook that hangs.
 
-## Standalone contexts
+## Looking up providers: `app.get()`, `app.resolve()`, `app.select()`
 
-| Message                                                                                           | Fix                                                                                  |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `X is provided by 2 modules (A, B) and none of them is visible from M: select() the one you mean` | `ctx.select(A).get(X)`.                                                              |
-| `select(X): the app has 2 instances of X (dynamic modules)`                                       | Pass the `DynamicModule` object the imports list holds.                              |
-| `Cannot find X among the providers of M (strict: true ...)`                                       | `strict` looks only at the module's own providers; drop it or select another module. |
-| `resolve(X): the application context has closed its request scopes`                               | Resolve before `close()`, or pass a `RequestScope` of your own.                      |
+These come from the app of `Bunavel.create()`, a testing module and a standalone context alike.
+
+| Message                                                                                           | Fix                                                                                      |
+| ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `Cannot find X in M or any other module of the app. Is it listed in providers?`                   | No module provides `X`: add it to a module's `providers` (controllers aren't providers). |
+| `X is provided by 2 modules (A, B) and none of them is visible from M: select() the one you mean` | `app.select(A).get(X)`.                                                                  |
+| `select(X): the app has 2 instances of X (dynamic modules)`                                       | Pass the `DynamicModule` object the imports list holds.                                  |
+| `Cannot find X among the providers of M (strict: true ...)`                                       | `strict` looks only at the module's own providers; drop it or select another module.     |
+| `resolve(X): the application has closed its request scopes`                                       | Resolve before `close()`, or pass a `RequestScope` of your own.                          |
 
 See [Standalone applications](/docs/standalone-applications).
 
