@@ -1,0 +1,1592 @@
+---
+title: Emails and background jobs
+description: Build an app that sends a welcome email from a BullMQ queue and a daily digest planned by a cron job, with bunavel/queue, bunavel/mail and bunavel/schedule.
+---
+
+Sending email inside a request makes the request as slow and as fragile as your mail provider. In this
+tutorial you build a small app, Acme, that answers right away and sends its email in the background:
+a welcome email when someone signs up, and a digest every morning of who joined the day before. Jobs
+live in Redis, so they survive restarts and are retried when the provider has a bad minute. Each
+email carries an idempotency key, so with a provider that honors them (Resend does) a retry doesn't
+deliver it a second time.
+
+## What you'll build
+
+- `POST /users` stores a user in SQLite and answers at once. A worker sends the welcome email, a
+  [React Email](https://react.email) template, through the `mail` queue.
+- Every day at 08:00 UTC a cron job plans the previous day's digest. One job fans it out into a job
+  per subscriber, so a failing address is retried on its own.
+- Every email carries a signed one-click unsubscribe link.
+- Sign-ups are rate limited, so nobody can use the app to flood an inbox.
+- Tests run against an in-memory outbox, and the app builds into one file for production.
+
+The finished app is in the repository under `examples/emails-and-jobs`:
+
+```text title="emails-and-jobs/"
+emails-and-jobs/
+├── .env.example
+├── bunavel.config.ts
+├── package.json
+├── tsconfig.json
+├── src/
+│   ├── main.ts
+│   ├── app.module.ts
+│   ├── app.constants.ts
+│   ├── config.ts
+│   ├── database/        # bun:sqlite, created on first boot
+│   ├── emails/          # React Email templates and the messages built from them
+│   ├── users/           # sign-up and unsubscribe
+│   └── digest/          # the digest queue, its worker, the cron job and a CLI script
+└── test/
+```
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later.
+- Redis 6.2 or later, or Valkey. With Docker: `docker run -d -p 6379:6379 redis:7`.
+- The basics from [First steps](/docs/overview/first-steps): modules, controllers and providers.
+- A [Resend](https://resend.com) API key only when you want mail to really go out. Until then the
+  app prints each message instead.
+
+## 1. Create the project
+
+<Steps>
+<Step>
+
+Scaffold the app with the CLI:
+
+```sh
+bunx bunavel new emails-and-jobs
+cd emails-and-jobs
+```
+
+It writes a starter app (`src/main.ts`, `src/app.module.ts`, a controller, a service and their tests),
+installs `bunavel` and `zod`, and runs `git init`. The generated `tsconfig.json` already sets
+`"jsx": "react-jsx"`, which the email templates need.
+
+</Step>
+<Step>
+
+Add React Email for the templates:
+
+```sh
+bun add react react-dom react-email
+bun add -d @types/react
+```
+
+BullMQ, ioredis and everything else the app uses come with `bunavel`.
+
+</Step>
+<Step>
+
+Delete the starter controller, service and tests; you replace them as you go:
+
+```sh
+rm src/app.controller.ts src/app.controller.spec.ts src/app.service.ts test/app.e2e.spec.ts
+```
+
+</Step>
+</Steps>
+
+## 2. Configuration
+
+All settings come from environment variables, read once at startup. Each one has a development
+default so `bun run start:dev` works with nothing set, but the ones that would be wrong in production
+(the public URL in links, the signing secret, the mail provider's key) must be set there, or the app
+refuses to start:
+
+```ts title="src/config.ts"
+import { logTransport, resend, type MailTransport } from 'bunavel/mail';
+
+type Env = Record<string, string | undefined>;
+
+/** A value from the environment; the development default is used only outside production. */
+function fromEnv(env: Env, name: string, devDefault: string): string {
+  const value = env[name];
+
+  if (value) return value;
+
+  if (env.NODE_ENV === 'production') throw new Error(`${name} must be set in production`);
+
+  return devDefault;
+}
+
+/** The app's settings, read once at startup. */
+export function appConfig(env: Env = process.env) {
+  const unsubscribeSecret = fromEnv(
+    env,
+    'UNSUBSCRIBE_SECRET',
+    'dev-only-unsubscribe-secret-change-me-dev-only',
+  );
+
+  if (unsubscribeSecret.length < 32) throw new Error('UNSUBSCRIBE_SECRET needs 32+ characters');
+
+  return {
+    port: Number(env.PORT ?? 3000),
+    appUrl: fromEnv(env, 'APP_URL', 'http://localhost:3000'),
+    redisUrl: env.REDIS_URL ?? 'redis://localhost:6379',
+    // Prefix of every Redis key, so apps sharing a Redis stay apart.
+    queuePrefix: env.QUEUE_PREFIX ?? 'emails-and-jobs',
+    databasePath: env.DATABASE_PATH ?? 'app.sqlite',
+    from: env.MAIL_FROM ?? 'Acme <hello@example.com>',
+    unsubscribeSecret,
+    // Proxies in front of the app, so rate limits count the client's IP, not the proxy's.
+    trustProxy: Number(env.TRUST_PROXY ?? 0),
+    // Unset outside production: mail is printed, not sent.
+    resendApiKey: fromEnv(env, 'RESEND_API_KEY', ''),
+  };
+}
+
+export type AppConfig = ReturnType<typeof appConfig>;
+
+/** Resend when there is an API key, otherwise a transport that prints each message. */
+export function mailTransport(config: AppConfig): MailTransport {
+  return config.resendApiKey ? resend({ apiKey: config.resendApiKey }) : logTransport();
+}
+```
+
+Bun loads `.env` on its own. Copy this file to `.env` and adjust it:
+
+```sh title=".env.example"
+# Copy to .env (Bun loads it). Every value has a development default; production needs the marked ones.
+PORT=3000
+# Where links in emails point. Required in production.
+APP_URL=http://localhost:3000
+REDIS_URL=redis://localhost:6379
+QUEUE_PREFIX=emails-and-jobs
+DATABASE_PATH=app.sqlite
+MAIL_FROM=Acme <hello@example.com>
+# Signs unsubscribe links: 32+ random characters, the same on every instance. Required in production.
+# Generate one with: bun -e 'console.log(crypto.randomUUID() + crypto.randomUUID())'
+UNSUBSCRIBE_SECRET=
+# Unset: each message is printed instead of sent. Required in production.
+RESEND_API_KEY=
+# The number of proxies in front of the app (0: none).
+TRUST_PROXY=0
+```
+
+`UNSUBSCRIBE_SECRET` is empty on purpose: a placeholder like `change-me` would be long enough to
+start in production with a secret anyone can read here.
+
+## 3. Store users in SQLite
+
+Users go in SQLite with `bun:sqlite`, which ships with Bun. A provider opens the database, creates
+the table on first boot and closes it on shutdown:
+
+```ts title="src/database/database.constants.ts"
+import { InjectionToken } from 'bunavel';
+
+/** The SQLite file, or `:memory:`. */
+export const DATABASE_PATH = new InjectionToken<string>('DATABASE_PATH');
+```
+
+```ts title="src/database/database.service.ts"
+import { Database } from 'bun:sqlite';
+import { Injectable, inject, type OnApplicationShutdown } from 'bunavel';
+import { DATABASE_PATH } from './database.constants';
+
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    digest INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS users_created_at ON users (created_at);
+`;
+
+/** The app's SQLite database (bun:sqlite), created on first use and closed on shutdown. */
+@Injectable()
+export class DatabaseService implements OnApplicationShutdown {
+  readonly db = new Database(inject(DATABASE_PATH), { create: true, strict: true });
+
+  constructor() {
+    this.db.run('PRAGMA journal_mode = WAL');
+    this.db.run(SCHEMA);
+  }
+
+  onApplicationShutdown() {
+    this.db.close();
+  }
+}
+```
+
+`strict: true` makes a missing query parameter an error instead of a silent `NULL`. The module is
+global, so every feature module can inject `DatabaseService`, and takes the path from its caller (see
+[Dynamic modules](/docs/fundamentals/dynamic-modules)):
+
+```ts title="src/database/database.module.ts"
+import { Module, type DynamicModule } from 'bunavel';
+import { DATABASE_PATH } from './database.constants';
+import { DatabaseService } from './database.service';
+
+@Module({})
+export class DatabaseModule {
+  /** Global, so every feature module can inject DatabaseService. */
+  static forRoot(path: string): DynamicModule {
+    return {
+      module: DatabaseModule,
+      global: true,
+      providers: [{ provide: DATABASE_PATH, useValue: path }, DatabaseService],
+      exports: [DatabaseService],
+    };
+  }
+}
+```
+
+A user and the sign-up body. The email is trimmed and lowercased before it is checked, so
+`Ada@Example.com` with a stray space and `ada@example.com` are the same account. The name goes into
+the email's `To` header later, so control characters such as line breaks are refused:
+
+```ts title="src/users/interfaces/user.interface.ts"
+export interface User {
+  id: number;
+  name: string;
+  email: string;
+  /** Whether the user gets the daily digest. */
+  digest: boolean;
+  /** ISO 8601, UTC. */
+  createdAt: string;
+}
+```
+
+```ts title="src/users/dto/user.dto.ts"
+import { z } from 'zod';
+
+export const SignUpDto = z.object({
+  // No control characters (line breaks, tabs...): the name goes into the email's To header.
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .regex(/^[^\p{Cc}]*$/u, 'Must not contain control characters'),
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+});
+
+export type SignUp = z.output<typeof SignUpDto>;
+```
+
+The repository holds the SQL. `create()` is a single statement against the unique index on `email`,
+so two sign-ups with the same address at the same moment can't both succeed, which a "look it up,
+then insert" would allow:
+
+```ts title="src/users/users.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { DatabaseService } from '../database/database.service';
+import type { SignUp } from './dto/user.dto';
+import type { User } from './interfaces/user.interface';
+
+interface UserRow {
+  id: number;
+  name: string;
+  email: string;
+  digest: number;
+  created_at: string;
+}
+
+const toUser = (row: UserRow): User => ({
+  id: row.id,
+  name: row.name,
+  email: row.email,
+  digest: row.digest === 1,
+  createdAt: row.created_at,
+});
+
+/** Users in SQLite. Timestamps are ISO strings in UTC, so they compare as text. */
+@Injectable()
+export class UsersRepository {
+  private readonly db = inject(DatabaseService).db;
+
+  /**
+   * Inserts a user, or returns null when the email is taken. One statement against the unique
+   * index, so two sign-ups with the same email at once can't both succeed.
+   */
+  create(input: SignUp, now = new Date()): User | null {
+    const row = this.db
+      .query<UserRow, Record<string, string>>(
+        `INSERT INTO users (name, email, created_at) VALUES ($name, $email, $createdAt)
+         ON CONFLICT (email) DO NOTHING
+         RETURNING *`,
+      )
+      .get({ name: input.name, email: input.email, createdAt: now.toISOString() });
+
+    return row ? toUser(row) : null;
+  }
+
+  findById(id: number): User | null {
+    const row = this.db.query<UserRow, [number]>('SELECT * FROM users WHERE id = ?').get(id);
+
+    return row ? toUser(row) : null;
+  }
+}
+```
+
+## 4. A sign-up route, and a first run
+
+Before any email, get the route working. The service turns a taken email into a `409`:
+
+```ts title="src/users/users.service.ts"
+import { ConflictException, Injectable, inject } from 'bunavel';
+import type { SignUp } from './dto/user.dto';
+import { UsersRepository } from './users.repository';
+
+@Injectable()
+export class UsersService {
+  private readonly users = inject(UsersRepository);
+
+  signUp(input: SignUp) {
+    const user = this.users.create(input);
+
+    if (!user) throw new ConflictException('That email is already signed up');
+
+    return {
+      user: { id: user.id, name: user.name, email: user.email, createdAt: user.createdAt },
+    };
+  }
+}
+```
+
+```ts title="src/users/users.controller.ts"
+import { Controller, Post, inject, type Ctx } from 'bunavel';
+import { SignUpDto } from './dto/user.dto';
+import { UsersService } from './users.service';
+
+@Controller('/users')
+export class UsersController {
+  private readonly users = inject(UsersService);
+
+  @Post('/', { body: SignUpDto })
+  signUp(ctx: Ctx<'/', { body: typeof SignUpDto }>) {
+    ctx.status(201);
+
+    return this.users.signUp(ctx.body);
+  }
+}
+```
+
+```ts title="src/users/users.module.ts"
+import { Module } from 'bunavel';
+import { UsersController } from './users.controller';
+import { UsersRepository } from './users.repository';
+import { UsersService } from './users.service';
+
+@Module({
+  controllers: [UsersController],
+  providers: [UsersRepository, UsersService],
+  exports: [UsersRepository],
+})
+export class UsersModule {}
+```
+
+The root module takes its settings as options, so the tests can pass their own (an in-memory
+database, a Redis key prefix per run) without touching `process.env`:
+
+```ts title="src/app.module.ts"
+import { Module, type DynamicModule } from 'bunavel';
+import { DatabaseModule } from './database/database.module';
+import { UsersModule } from './users/users.module';
+
+export interface AppOptions {
+  databasePath: string;
+}
+
+@Module({})
+export class AppModule {
+  static forRoot(options: AppOptions): DynamicModule {
+    return {
+      module: AppModule,
+      imports: [DatabaseModule.forRoot(options.databasePath), UsersModule],
+    };
+  }
+}
+```
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+import { appConfig } from './config';
+
+const config = appConfig();
+const app = await Bunavel.create(AppModule.forRoot(config));
+
+app.enableShutdownHooks();
+const server = await app.listen(config.port);
+
+console.log(`Listening on ${server.url}`);
+```
+
+Start it:
+
+```sh
+bun run start:dev
+```
+
+```text
+Listening on http://localhost:3000/
+```
+
+Sign up, try the same address again, and send a bad body:
+
+```sh
+curl -X POST localhost:3000/users -H 'content-type: application/json' \
+  -d '{"name":"Ada","email":" Ada@Example.com "}'
+curl -X POST localhost:3000/users -H 'content-type: application/json' \
+  -d '{"name":"Ada","email":"ada@example.com"}'
+curl -X POST localhost:3000/users -H 'content-type: application/json' -d '{"name":"","email":"nope"}'
+```
+
+```text
+{"user":{"id":1,"name":"Ada","email":"ada@example.com","createdAt":"2026-12-14T14:58:57.790Z"}}
+{"statusCode":409,"message":"That email is already signed up"}
+{"statusCode":400,"message":"Validation failed","issues":[{"in":"body","path":"name","message":"Too small: expected string to have >=1 characters"},{"in":"body","path":"email","message":"Invalid email address"}]}
+```
+
+The validation comes from the zod schema on the route; see [Validation](/docs/overview/validation).
+
+## 5. Send the welcome email from a queue
+
+Now the email. Two modules do the work:
+
+- `QueueModule.forRoot()` connects to Redis. Every key gets the prefix, so several apps (or test
+  runs) can share one Redis. See [Queues](/docs/application/queues).
+- `MailModule.forRoot({ queue: {} })` sets the sender and the transport, and registers a `mail`
+  queue with a built-in worker that sends what `mailer.queue()` adds. See
+  [Mail](/docs/application/mail#background-sending).
+
+Two values that several modules need, the public URL and the signing secret, get injection tokens:
+
+```ts title="src/app.constants.ts"
+import { InjectionToken } from 'bunavel';
+
+/** The public URL of the app, for links in emails. */
+export const APP_URL = new InjectionToken<string>('APP_URL');
+
+/** The key that signs unsubscribe links. */
+export const UNSUBSCRIBE_SECRET = new InjectionToken<string>('UNSUBSCRIBE_SECRET');
+```
+
+The root module grows the new options and provides both tokens. It is `global`, so any module can
+inject them:
+
+```ts title="src/app.module.ts"
+export interface AppOptions {
+  appUrl: string;
+  redisUrl: string;
+  /** Prefix of every Redis key, so apps (and test runs) sharing a Redis stay apart. */
+  queuePrefix: string;
+  databasePath: string;
+  from: string;
+  transport: MailTransport;
+  unsubscribeSecret: string;
+}
+
+@Module({})
+export class AppModule {
+  static forRoot(options: AppOptions): DynamicModule {
+    return {
+      module: AppModule,
+      // Global, so APP_URL and UNSUBSCRIBE_SECRET can be injected in every module.
+      global: true,
+      imports: [
+        QueueModule.forRoot({ connection: options.redisUrl, prefix: options.queuePrefix }),
+        // queue: {} registers the `mail` queue and the worker that sends mailer.queue() messages.
+        MailModule.forRoot({ from: options.from, transport: options.transport, queue: {} }),
+        DatabaseModule.forRoot(options.databasePath),
+        UsersModule,
+      ],
+      providers: [
+        { provide: APP_URL, useValue: options.appUrl },
+        { provide: UNSUBSCRIBE_SECRET, useValue: options.unsubscribeSecret },
+      ],
+      exports: [APP_URL, UNSUBSCRIBE_SECRET],
+    };
+  }
+}
+```
+
+`main.ts` picks the transport: Resend when there is an API key, otherwise `logTransport()`, which
+prints one line per message. In production `appConfig()` has already refused to start without a key,
+so mail is never only printed there:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+import { appConfig, mailTransport } from './config';
+
+const config = appConfig();
+const transport = mailTransport(config);
+const app = await Bunavel.create(AppModule.forRoot({ ...config, transport }));
+
+app.enableShutdownHooks();
+const server = await app.listen(config.port);
+
+console.log(`Listening on ${server.url} (mail: ${transport.name})`);
+```
+
+The welcome email is a React Email component. `data-skip-in-text` keeps the footer out of the
+plain-text part the mailer generates:
+
+```tsx title="src/emails/welcome.tsx"
+import { Body, Container, Head, Heading, Html, Link, Preview, Text } from 'react-email';
+
+export interface WelcomeProps {
+  name: string;
+  appUrl: string;
+  unsubscribeUrl: string;
+}
+
+export function Welcome({ name, appUrl, unsubscribeUrl }: WelcomeProps) {
+  return (
+    <Html lang="en">
+      <Head />
+      <Preview>Welcome to Acme, {name}</Preview>
+      <Body style={{ fontFamily: 'sans-serif' }}>
+        <Container>
+          <Heading>Welcome, {name}!</Heading>
+          <Text>
+            Thanks for joining Acme. When new people join, we send you a short digest the next
+            morning.
+          </Text>
+          <Link href={appUrl}>Open Acme</Link>
+          <Text data-skip-in-text style={{ color: '#666', fontSize: 12 }}>
+            Don&apos;t want the digest? <Link href={unsubscribeUrl}>Unsubscribe</Link>.
+          </Text>
+        </Container>
+      </Body>
+    </Html>
+  );
+}
+
+Welcome.PreviewProps = {
+  name: 'Ada',
+  appUrl: 'http://localhost:3000',
+  unsubscribeUrl: 'http://localhost:3000/unsubscribe?token=preview',
+} satisfies WelcomeProps;
+
+export default Welcome;
+```
+
+Every email links to an unsubscribe page. The link carries the user id and an HMAC of it, signed with
+`UNSUBSCRIBE_SECRET`, so nothing is stored, and nobody can make a link for another user without the
+secret. The check uses `safeEqual()` from `bunavel/auth`, a constant-time comparison, so response times
+don't tell an attacker how much of a forged signature was right. The links don't expire, because they
+sit in old emails, and using one twice does nothing more:
+
+```ts title="src/users/unsubscribe-links.ts"
+import { Injectable, inject } from 'bunavel';
+import { safeEqual } from 'bunavel/auth';
+import { APP_URL, UNSUBSCRIBE_SECRET } from '../app.constants';
+
+/**
+ * Unsubscribe links carry `<userId>.<signature>`: an HMAC of the user id, so nothing is stored and
+ * no one can unsubscribe another user without the secret. They don't expire, since they sit in
+ * old emails, and using one twice does nothing more.
+ */
+@Injectable()
+export class UnsubscribeLinks {
+  private readonly secret = inject(UNSUBSCRIBE_SECRET);
+  private readonly appUrl = inject(APP_URL);
+
+  url(userId: number): string {
+    const url = new URL('/unsubscribe', this.appUrl);
+
+    url.searchParams.set('token', `${userId}.${this.sign(userId)}`);
+
+    return url.href;
+  }
+
+  /** The user id a token was signed for, or null. Compared in constant time. */
+  verify(token: string): number | null {
+    const [id, signature = ''] = token.split('.');
+    const userId = Number(id);
+
+    if (!Number.isSafeInteger(userId) || userId < 1) return null;
+
+    return safeEqual(signature, this.sign(userId)) ? userId : null;
+  }
+
+  private sign(userId: number): string {
+    return new Bun.CryptoHasher('sha256', this.secret)
+      .update(`unsubscribe:${userId}`)
+      .digest('base64url');
+  }
+}
+```
+
+`Bun.CryptoHasher` with a key computes an HMAC. The message adds `List-Unsubscribe` headers, which
+mail clients show as an "Unsubscribe" button:
+
+```ts title="src/emails/emails.ts"
+import { template, type MailMessage } from 'bunavel/mail';
+import type { User } from '../users/interfaces/user.interface';
+import { Welcome } from './welcome';
+
+/** Headers mail clients show as an "Unsubscribe" button. */
+const unsubscribeHeaders = (url: string) => ({
+  'List-Unsubscribe': `<${url}>`,
+  // One-click unsubscribe (RFC 8058): the client POSTs to the link.
+  'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+});
+
+export function welcomeEmail(user: User, appUrl: string, unsubscribeUrl: string): MailMessage {
+  return {
+    // An address object: a name can't change the recipients.
+    to: { name: user.name, address: user.email },
+    subject: `Welcome to Acme, ${user.name}`,
+    react: template(Welcome, { name: user.name, appUrl, unsubscribeUrl }),
+    headers: unsubscribeHeaders(unsubscribeUrl),
+    tags: { kind: 'welcome' },
+  };
+}
+```
+
+`template()` type-checks the props against the component's, so a missing prop is a compile error.
+The service queues the message after the user is stored (`unsubscribe()` is used in the next step):
+
+```ts title="src/users/users.service.ts"
+import { BadRequestException, ConflictException, Injectable, inject } from 'bunavel';
+import { Mailer, MailValidationError } from 'bunavel/mail';
+import { APP_URL } from '../app.constants';
+import { welcomeEmail } from '../emails/emails';
+import type { SignUp } from './dto/user.dto';
+import { UnsubscribeLinks } from './unsubscribe-links';
+import { UsersRepository } from './users.repository';
+
+@Injectable()
+export class UsersService {
+  private readonly users = inject(UsersRepository);
+  private readonly mailer = inject(Mailer);
+  private readonly links = inject(UnsubscribeLinks);
+  private readonly appUrl = inject(APP_URL);
+
+  async signUp(input: SignUp) {
+    const user = this.users.create(input);
+
+    if (!user) throw new ConflictException('That email is already signed up');
+
+    const message = welcomeEmail(user, this.appUrl, this.links.url(user.id));
+    let jobId: string | undefined;
+
+    try {
+      // Rendered and validated now, sent by the `mail` queue's worker. The key is tied to the
+      // user, so the queue's retries send the same key and the welcome isn't delivered twice.
+      ({ jobId } = await this.mailer.queue(message, { idempotencyKey: `welcome-${user.id}` }));
+    } catch (error) {
+      // No welcome could be queued (an address the mailer refuses, Redis down): undo the
+      // sign-up, so no account is left that its email never reaches. (If Redis took the job but
+      // the reply was lost, the welcome may still go out.)
+      this.users.delete(user.id);
+
+      if (error instanceof MailValidationError) throw new BadRequestException(error.message);
+
+      throw error;
+    }
+
+    return {
+      user: { id: user.id, name: user.name, email: user.email, createdAt: user.createdAt },
+      welcomeJobId: jobId,
+    };
+  }
+
+  /** Turns the digest off for the token's user; false for a token that isn't valid. */
+  unsubscribe(token: string): boolean {
+    const userId = this.links.verify(token);
+
+    return userId !== null && this.users.unsubscribe(userId);
+  }
+}
+```
+
+`mailer.queue()` validates and renders the message right away, so a broken template fails the
+request, not a job an hour later. The job stores only the final HTML and text. The worker then sends
+it with the mailer's retries, and BullMQ retries the job up to 5 times with exponential backoff from
+30 seconds. The idempotency key is tied to the user, so every retry sends the same key, and a
+provider that honors idempotency keys (Resend does) delivers one welcome even when a response was
+lost.
+
+If the welcome can't be queued, the sign-up is undone: an address or name the mailer refuses (it is
+stricter than the schema, about line separators for example) answers `400`, and an unreachable Redis
+an error, and either way no account is left that its email never reaches. The undo isn't perfect:
+`queue()` can throw after Redis already accepted the job (a reply lost on the way back, say), so the
+welcome may still go out to a user whose sign-up was rolled back.
+
+Register `UnsubscribeLinks` in `UsersModule` (the full module is in the next step), restart, and sign
+up someone new (Ada is already in the database from step 4):
+
+```sh
+curl -X POST localhost:3000/users -H 'content-type: application/json' \
+  -d '{"name":"Grace","email":"grace@example.com"}'
+```
+
+```text
+{"user":{"id":2,"name":"Grace","email":"grace@example.com","createdAt":"2026-12-14T15:14:46.413Z"},"welcomeJobId":"1"}
+```
+
+The response came back before the email was sent. A moment later the worker prints it:
+
+```text
+[bunavel:mail] log-1 from=Acme <hello@example.com> to=Grace <grace@example.com> subject="Welcome to Acme, Grace" [html 4.0 kB; text]
+```
+
+<Callout type="warn">
+  The user is stored in SQLite and the job in Redis, in two steps. If the process dies between them,
+  the user exists without a welcome email. When that matters, write the email to an outbox table in
+  the same transaction as the user; see [Transactional
+  outbox](/docs/reliability/transactional-outbox).
+</Callout>
+
+## 6. The unsubscribe page
+
+The token in the link has a fixed shape, a user id, a dot and 43 base64url characters. The query
+schema refuses anything else before the handler runs:
+
+```ts title="src/users/dto/user.dto.ts"
+// `<userId>.<signature>`: a SHA-256 HMAC in base64url is 43 characters of [A-Za-z0-9_-].
+export const UnsubscribeQuery = z.object({ token: z.string().regex(/^\d{1,15}\.[\w-]{43}$/) });
+```
+
+The repository gets a method to turn the digest off:
+
+```ts title="src/users/users.repository.ts"
+  /** Turns the digest off; false when there is no such user. */
+  unsubscribe(id: number): boolean {
+    return this.db.query('UPDATE users SET digest = 0 WHERE id = ?').run(id).changes === 1;
+  }
+```
+
+Mail scanners open the links in emails to check them, so `GET` only shows a button, and the change is
+a `POST`, from that button or from the mail client's one-click unsubscribe:
+
+```ts title="src/users/unsubscribe.controller.ts"
+import { Controller, Get, Post, inject, type Ctx } from 'bunavel';
+import { UnsubscribeQuery } from './dto/user.dto';
+import { UsersService } from './users.service';
+
+type WithToken = { query: typeof UnsubscribeQuery };
+
+function page(title: string, body: string, status = 200): Response {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body style="font-family:sans-serif"><h1>${title}</h1>${body}</body></html>`;
+
+  return new Response(html, { status, headers: { 'content-type': 'text/html; charset=utf-8' } });
+}
+
+/**
+ * The unsubscribe link from every email. GET only shows a button, because mail scanners open
+ * links; the change is a POST, from that button or from a mail client's one-click unsubscribe.
+ * There is no rate limit here: tokens are signed, so guessing one is hopeless, and one-click
+ * requests come from a few mail providers' servers, which a per-IP limit would block.
+ */
+@Controller('/unsubscribe')
+export class UnsubscribeController {
+  private readonly users = inject(UsersService);
+
+  @Get('/', { query: UnsubscribeQuery })
+  confirm(ctx: Ctx<'/', WithToken>) {
+    // The token matched UnsubscribeQuery's pattern (digits, a dot, base64url), so it is safe to
+    // put in the page as is.
+    return page(
+      'Unsubscribe from the Acme digest?',
+      `<form method="post" action="/unsubscribe?token=${ctx.query.token}"><button>Unsubscribe</button></form>`,
+    );
+  }
+
+  @Post('/', { query: UnsubscribeQuery })
+  unsubscribe(ctx: Ctx<'/', WithToken>) {
+    if (!this.users.unsubscribe(ctx.query.token))
+      return page('Link not valid', '<p>This unsubscribe link is not valid.</p>', 404);
+
+    return page('You are unsubscribed', '<p>You will not get the daily digest anymore.</p>');
+  }
+}
+```
+
+```ts title="src/users/users.module.ts"
+import { Module } from 'bunavel';
+import { UnsubscribeLinks } from './unsubscribe-links';
+import { UnsubscribeController } from './unsubscribe.controller';
+import { UsersController } from './users.controller';
+import { UsersRepository } from './users.repository';
+import { UsersService } from './users.service';
+
+@Module({
+  controllers: [UsersController, UnsubscribeController],
+  providers: [UsersRepository, UnsubscribeLinks, UsersService],
+  exports: [UsersRepository, UnsubscribeLinks],
+})
+export class UsersModule {}
+```
+
+To try it locally, compute Ada's token with the development secret (in production the link comes
+only in her email):
+
+```sh
+TOKEN=$(bun -e 'const s = "dev-only-unsubscribe-secret-change-me-dev-only";
+console.log("1." + new Bun.CryptoHasher("sha256", s).update("unsubscribe:1").digest("base64url"))')
+curl "localhost:3000/unsubscribe?token=$TOKEN"
+curl -X POST "localhost:3000/unsubscribe?token=$TOKEN"
+curl -X POST "localhost:3000/unsubscribe?token=2.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+curl -X POST "localhost:3000/unsubscribe?token=nope"
+```
+
+```text
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Unsubscribe from the Acme digest?</title></head><body style="font-family:sans-serif"><h1>Unsubscribe from the Acme digest?</h1><form method="post" action="/unsubscribe?token=1.VOb1OlDgrxelPr3mWjK1H9ClXb_ekrZBQ4th7oeSfd8"><button>Unsubscribe</button></form></body></html>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>You are unsubscribed</title></head><body style="font-family:sans-serif"><h1>You are unsubscribed</h1><p>You will not get the daily digest anymore.</p></body></html>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Link not valid</title></head><body style="font-family:sans-serif"><h1>Link not valid</h1><p>This unsubscribe link is not valid.</p></body></html>
+{"statusCode":400,"message":"Validation failed","issues":[{"in":"query","path":"token","message":"Invalid string: must match pattern /^\\d{1,15}\\.[\\w-]{43}$/"}]}
+```
+
+## 7. Rate-limit sign-ups
+
+Every sign-up sends an email to an address the caller chose, so without a limit the app could be used
+to flood someone's inbox. `bunavel/throttler` counts requests per client IP; with
+`RedisThrottlerStorage` the count lives in Redis, shared by every instance. Add it to the root module
+(see [Rate limiting](/docs/security/rate-limiting)):
+
+```ts title="src/app.module.ts"
+        // 5 sign-ups an hour per IP, counted in Redis so every instance shares the count.
+        ThrottlerModule.forRootAsync({
+          imports: [RedisModule.forRoot(options.redisUrl)],
+          inject: [Redis],
+          useFactory: (redis: Redis) => ({
+            throttlers: [{ ttl: hours(1), limit: 5 }],
+            storage: new RedisThrottlerStorage(redis, {
+              prefix: `${options.queuePrefix}:throttle:`,
+            }),
+            trustProxy: options.trustProxy ?? 0,
+          }),
+        }),
+```
+
+`trustProxy` is the number of proxies in front of the app (`TRUST_PROXY`): behind a load balancer,
+the IP the app sees is the balancer's, and the client's is in `X-Forwarded-For`. Then guard the
+route:
+
+```ts title="src/users/users.controller.ts"
+import { Controller, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import { ThrottlerGuard } from 'bunavel/throttler';
+import { SignUpDto } from './dto/user.dto';
+import { UsersService } from './users.service';
+
+@Controller('/users')
+export class UsersController {
+  private readonly users = inject(UsersService);
+
+  // Every sign-up sends an email, so it is rate limited per IP (see AppModule): the app can't be
+  // used to flood someone's inbox.
+  @Post('/', { body: SignUpDto })
+  @UseGuards(ThrottlerGuard)
+  signUp(ctx: Ctx<'/', { body: typeof SignUpDto }>) {
+    ctx.status(201);
+
+    return this.users.signUp(ctx.body);
+  }
+}
+```
+
+The unsubscribe routes stay unlimited: a forged token is refused anyway, and one-click requests come
+from a few mail providers' servers, which a per-IP limit would block.
+
+Restart, sign up Lin, then send a few more requests. Every request to the route counts, a rejected
+one too, and the sixth within an hour from one address is refused:
+
+```sh
+curl -X POST localhost:3000/users -H 'content-type: application/json' \
+  -d '{"name":"Lin","email":"lin@example.com"}'
+# ... three requests with a bad body, each answered 400 ...
+curl -i -X POST localhost:3000/users -H 'content-type: application/json' \
+  -d '{"name":"Mallory","email":"victim@example.com"}'
+```
+
+```text
+{"user":{"id":3,"name":"Lin","email":"lin@example.com","createdAt":"2026-12-14T15:14:54.628Z"},"welcomeJobId":"2"}
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/json;charset=utf-8
+ratelimit-limit: 5
+ratelimit-remaining: 0
+ratelimit-reset: 3592
+ratelimit-policy: 5;w=3600
+retry-after: 3592
+
+{"statusCode":429,"message":"Too Many Requests"}
+```
+
+## 8. The daily digest
+
+The digest runs in two kinds of job on a queue of its own:
+
+1. **`plan`** runs once a day. It builds the day's summary, then reads the subscribers page by page
+   and adds one `send` job for each, carrying the summary.
+2. **`send`** renders the digest from that summary and emails one user. A bad address or a provider hiccup affects only
+   that user's job.
+
+`plan` computes the day's summary once, and every `send` job carries it, so a thousand subscribers
+don't mean a thousand identical queries. `defineQueue()` declares the job names and a zod schema for
+each one's data. The worker validates `job.data` before a handler runs, and `add()` only accepts
+these names with this data. The job options keep finished jobs two days; the next steps explain why:
+
+```ts title="src/digest/digest.queue.ts"
+import { defineQueue, type JobsOptions } from 'bunavel/queue';
+import { z } from 'zod';
+
+/** What happened on a day: computed once by `plan`, carried by every `send` job. */
+const Summary = z.object({
+  day: z.iso.date(),
+  newcomers: z.array(z.string()),
+  joined: z.number().int().positive(),
+  members: z.number().int().positive(),
+});
+
+/**
+ * The `digest` queue. `plan` runs once per day and adds one `send` job per subscriber, so a
+ * failing address is retried on its own without holding up the rest.
+ */
+export const DigestQueue = defineQueue('digest', {
+  plan: z.object({ day: z.iso.date() }),
+  send: z.object({ userId: z.number().int().positive(), summary: Summary }),
+});
+
+/**
+ * Options of every digest job. Settled jobs are kept two days, so a second instance's cron finds
+ * the day's job and doesn't add another.
+ */
+export const digestJobOptions: JobsOptions = {
+  attempts: 5,
+  backoff: { type: 'exponential', delay: 30_000 },
+  removeOnComplete: { age: 2 * 24 * 3600 },
+  removeOnFail: { age: 7 * 24 * 3600 },
+};
+```
+
+Days are UTC dates, `YYYY-MM-DD`, so every instance agrees on what "yesterday" is:
+
+```ts title="src/digest/utils/days.util.ts"
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The UTC day of a date, as YYYY-MM-DD. */
+export function dayOf(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+/** The UTC day before the one `date` falls on. */
+export function previousDay(date: Date): string {
+  return dayOf(new Date(date.getTime() - DAY_MS));
+}
+
+/** The start of a day and of the next one, as ISO timestamps: the range [since, until). */
+export function dayRange(day: string): { since: string; until: string } {
+  const since = new Date(`${day}T00:00:00.000Z`);
+
+  return { since: since.toISOString(), until: new Date(since.getTime() + DAY_MS).toISOString() };
+}
+```
+
+The repository gets the queries the digest needs. Subscribers are read a page at a time, and only
+their ids: each page starts after the last id of the one before (keyset paging), which stays fast
+however far in it gets, unlike `OFFSET`:
+
+```ts title="src/users/users.repository.ts"
+  /**
+   * One page of the ids of users who get the digest and had signed up before `until`: those after
+   * `afterId`, in id order. Paging by id (not OFFSET) stays fast however far in, and a user who
+   * signs up meanwhile can't shift the pages.
+   */
+  subscriberIds(until: string, afterId: number, limit: number): number[] {
+    return this.db
+      .query<{ id: number }, [string, number, number]>(
+        'SELECT id FROM users WHERE digest = 1 AND created_at < ? AND id > ? ORDER BY id LIMIT ?',
+      )
+      .all(until, afterId, limit)
+      .map((row) => row.id);
+  }
+
+  /** The names of the first `limit` users who signed up in [since, until). */
+  namesJoined(since: string, until: string, limit: number): string[] {
+    return this.db
+      .query<{ name: string }, [string, string, number]>(
+        'SELECT name FROM users WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id LIMIT ?',
+      )
+      .all(since, until, limit)
+      .map((row) => row.name);
+  }
+
+  /** How many users signed up in [since, until); since '' counts from the start. */
+  countJoined(since: string, until: string): number {
+    const row = this.db
+      .query<{ n: number }, [string, string]>(
+        'SELECT count(*) AS n FROM users WHERE created_at >= ? AND created_at < ?',
+      )
+      .get(since, until);
+
+    return row?.n ?? 0;
+  }
+```
+
+The template, and the message built from it next to `welcomeEmail()`:
+
+```tsx title="src/emails/digest.tsx"
+import { Body, Container, Head, Heading, Html, Link, Preview, Text } from 'react-email';
+
+export interface DigestProps {
+  name: string;
+  /** The day the digest covers, YYYY-MM-DD. */
+  day: string;
+  /** Names of the people who joined that day (the first few). */
+  newcomers: string[];
+  joined: number;
+  members: number;
+  unsubscribeUrl: string;
+}
+
+export function Digest({ name, day, newcomers, joined, members, unsubscribeUrl }: DigestProps) {
+  const others = joined - newcomers.length;
+
+  return (
+    <Html lang="en">
+      <Head />
+      <Preview>
+        {joined === 1 ? '1 person' : `${joined} people`} joined Acme on {day}
+      </Preview>
+      <Body style={{ fontFamily: 'sans-serif' }}>
+        <Container>
+          <Heading>Your Acme digest for {day}</Heading>
+          <Text>Hi {name}, here is what happened.</Text>
+          <Text>
+            New members: {newcomers.join(', ')}
+            {others > 0 ? ` and ${others} more` : ''}.
+          </Text>
+          <Text>Acme now has {members} members.</Text>
+          <Text data-skip-in-text style={{ color: '#666', fontSize: 12 }}>
+            <Link href={unsubscribeUrl}>Unsubscribe from the digest</Link>
+          </Text>
+        </Container>
+      </Body>
+    </Html>
+  );
+}
+
+Digest.PreviewProps = {
+  name: 'Ada',
+  day: '2026-12-13',
+  newcomers: ['Grace', 'Lin'],
+  joined: 2,
+  members: 12,
+  unsubscribeUrl: 'http://localhost:3000/unsubscribe?token=preview',
+} satisfies DigestProps;
+
+export default Digest;
+```
+
+```ts title="src/emails/emails.ts"
+export type DigestSummary = Omit<DigestProps, 'name' | 'unsubscribeUrl'>;
+
+export function digestEmail(
+  user: User,
+  summary: DigestSummary,
+  unsubscribeUrl: string,
+): MailMessage {
+  return {
+    to: { name: user.name, address: user.email },
+    subject: `Your Acme digest for ${summary.day}`,
+    react: template(Digest, { ...summary, name: user.name, unsubscribeUrl }),
+    headers: unsubscribeHeaders(unsubscribeUrl),
+    tags: { kind: 'digest' },
+  };
+}
+```
+
+`DigestService` builds the summary and sends one user's digest. Sending runs inside a job that BullMQ
+already retries, so it calls `mailer.send()` directly rather than queueing again. Its idempotency key
+is the user and the day: a retried job sends the same key, so a provider that honors keys delivers
+the digest once. A failure that won't get better becomes an `UnrecoverableError`, which fails the job
+without using up its retries:
+
+```ts title="src/digest/digest.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Mailer, MailSendError } from 'bunavel/mail';
+import { UnrecoverableError } from 'bunavel/queue';
+import { digestEmail, type DigestSummary } from '../emails/emails';
+import { UnsubscribeLinks } from '../users/unsubscribe-links';
+import { UsersRepository } from '../users/users.repository';
+import { dayRange } from './utils/days.util';
+
+/** How many newcomers the digest names; the rest are counted. */
+const NAMED = 5;
+
+/** Builds a day's digest, and sends it to one user. */
+@Injectable()
+export class DigestService {
+  private readonly users = inject(UsersRepository);
+  private readonly mailer = inject(Mailer);
+  private readonly links = inject(UnsubscribeLinks);
+
+  /** What happened on `day`, or null when nobody joined. Called once per day, by `plan`. */
+  summary(day: string): DigestSummary | null {
+    const { since, until } = dayRange(day);
+    const joined = this.users.countJoined(since, until);
+
+    if (joined === 0) return null;
+
+    return {
+      day,
+      newcomers: this.users.namesJoined(since, until, NAMED),
+      joined,
+      members: this.users.countJoined('', until),
+    };
+  }
+
+  /** Sends the day's digest to one user. Called by the queue's `send` jobs. */
+  async sendTo(userId: number, summary: DigestSummary) {
+    const user = this.users.findById(userId);
+
+    // Unsubscribed (or deleted) between planning and sending.
+    if (!user?.digest) return { skipped: 'unsubscribed' };
+
+    const message = digestEmail(user, summary, this.links.url(user.id));
+
+    try {
+      // One key per user and day: a retried job sends the same key, so a provider that honors
+      // idempotency keys (Resend) delivers the digest once.
+      const { id } = await this.mailer.send(message, {
+        idempotencyKey: `digest-${summary.day}-${user.id}`,
+      });
+
+      return { sent: id };
+    } catch (error) {
+      // A 4xx (a bad address) won't get better, and a failure that may have been delivered by a
+      // provider without idempotency keys must not be sent again: fail the job without retries.
+      if (error instanceof MailSendError && (error.permanent || !error.retrySafe))
+        throw new UnrecoverableError(error.message);
+
+      throw error;
+    }
+  }
+}
+```
+
+The consumer handles both job names. `plan` reads the subscribers 500 at a time and adds each page's
+`send` jobs with one `addBulk()` round trip. Each job id is the day and the user, so if `plan` fails
+halfway and is retried, the jobs it already added aren't added twice:
+
+```ts title="src/digest/digest.consumer.ts"
+import { inject } from 'bunavel';
+import { OnWorkerEvent, Process, Processor, queueToken, type Job, type JobOf } from 'bunavel/queue';
+import { UsersRepository } from '../users/users.repository';
+import { DigestQueue } from './digest.queue';
+import { DigestService } from './digest.service';
+import { dayRange } from './utils/days.util';
+
+/** Subscribers read, and `send` jobs added, per page. */
+const PAGE = 500;
+
+@Processor(DigestQueue, { concurrency: 5 })
+export class DigestConsumer {
+  private readonly queue = inject(queueToken(DigestQueue));
+  private readonly users = inject(UsersRepository);
+  private readonly digest = inject(DigestService);
+
+  /** Computes the day's digest once, then fans it out: one `send` job per subscriber. */
+  @Process('plan')
+  async plan(job: JobOf<typeof DigestQueue, 'plan'>) {
+    const { day } = job.data;
+    const summary = this.digest.summary(day);
+
+    if (!summary) return { recipients: 0 };
+
+    const { until } = dayRange(day);
+    let recipients = 0;
+    let afterId = 0;
+
+    for (;;) {
+      const ids = this.users.subscriberIds(until, afterId, PAGE);
+
+      if (ids.length === 0) break;
+
+      // Job ids per user and day: if this job is retried, the jobs it already added are kept.
+      await this.queue.addBulk(
+        ids.map((userId) => ({
+          name: 'send' as const,
+          data: { userId, summary },
+          opts: { jobId: `digest-${day}-${userId}` },
+        })),
+      );
+      recipients += ids.length;
+      afterId = ids.at(-1)!;
+    }
+
+    return { recipients };
+  }
+
+  @Process('send')
+  send(job: JobOf<typeof DigestQueue, 'send'>) {
+    return this.digest.sendTo(job.data.userId, job.data.summary);
+  }
+
+  @OnWorkerEvent('failed')
+  onFailed(job: Job | undefined, error: Error) {
+    console.warn(`digest job ${job?.id} failed (try ${job?.attemptsMade}): ${error.message}`);
+  }
+}
+```
+
+Now the schedule. `@Cron` from `bunavel/schedule` runs a method on Bun's built-in cron, in the app's
+process (see [Task scheduling](/docs/application/task-scheduling)). `plan()` checks for the day's job
+first, so a caller can tell a new digest from one already queued:
+
+```ts title="src/digest/digest.scheduler.ts"
+import { Injectable, inject } from 'bunavel';
+import { queueToken } from 'bunavel/queue';
+import { Cron } from 'bunavel/schedule';
+import { DigestQueue } from './digest.queue';
+import { previousDay } from './utils/days.util';
+
+@Injectable()
+export class DigestScheduler {
+  private readonly queue = inject(queueToken(DigestQueue));
+
+  /**
+   * Every day at 08:00 UTC, plan the digest of the day before. @Cron runs in every instance of
+   * the app; the job id is the day, so BullMQ keeps one job however many instances add it.
+   */
+  @Cron('0 8 * * *', { name: 'daily-digest', timeZone: 'UTC' })
+  async daily() {
+    await this.plan(previousDay(new Date()));
+  }
+
+  /** Adds the day's `plan` job, unless it exists: then says what state it is in. */
+  async plan(day: string) {
+    const jobId = `digest-${day}`;
+    const existing = await this.queue.getJob(jobId);
+
+    if (existing) return { day, jobId, added: false, state: await existing.getState() };
+
+    // Another instance may add it at the same moment: the job id still keeps one.
+    await this.queue.add('plan', { day }, { jobId });
+
+    return { day, jobId, added: true, state: 'waiting' };
+  }
+}
+```
+
+<Callout title="Hint">
+  `@Cron` runs in every instance: with three instances, `daily()` runs three times at 08:00. That is
+  fine here because the job id is the day, and BullMQ ignores an `add()` whose id already exists.
+  The digest jobs are kept for two days after they finish, long enough for every instance's tick.
+  For work that can't be made idempotent this way, `@Scheduled` from `bunavel/queue` runs once per
+  tick across all instances; see [Scheduled jobs](/docs/application/queues#scheduled-jobs).
+</Callout>
+
+The digest module registers the queue with `digestJobOptions`, which a script in the next step
+shares:
+
+```ts title="src/digest/digest.module.ts"
+import { Module } from 'bunavel';
+import { QueueModule } from 'bunavel/queue';
+import { UsersModule } from '../users/users.module';
+import { DigestConsumer } from './digest.consumer';
+import { DigestQueue, digestJobOptions } from './digest.queue';
+import { DigestScheduler } from './digest.scheduler';
+import { DigestService } from './digest.service';
+
+@Module({
+  imports: [
+    UsersModule,
+    QueueModule.registerQueue({ ...DigestQueue, defaultJobOptions: digestJobOptions }),
+  ],
+  providers: [DigestService, DigestScheduler, DigestConsumer],
+  exports: [DigestScheduler],
+})
+export class DigestModule {}
+```
+
+Finally the root module imports `ScheduleModule` and the digest. The whole file now reads:
+
+```ts title="src/app.module.ts"
+import { Module, type DynamicModule } from 'bunavel';
+import { MailModule, type MailTransport } from 'bunavel/mail';
+import { QueueModule } from 'bunavel/queue';
+import { Redis, RedisModule } from 'bunavel/redis';
+import { ScheduleModule } from 'bunavel/schedule';
+import { RedisThrottlerStorage, ThrottlerModule, hours } from 'bunavel/throttler';
+import { APP_URL, UNSUBSCRIBE_SECRET } from './app.constants';
+import { DatabaseModule } from './database/database.module';
+import { DigestModule } from './digest/digest.module';
+import { UsersModule } from './users/users.module';
+
+export interface AppOptions {
+  appUrl: string;
+  redisUrl: string;
+  /** Prefix of every Redis key, so apps (and test runs) sharing a Redis stay apart. */
+  queuePrefix: string;
+  databasePath: string;
+  from: string;
+  transport: MailTransport;
+  unsubscribeSecret: string;
+  /** Proxies in front of the app, for the client IP rate limits count by. */
+  trustProxy?: number;
+}
+
+@Module({})
+export class AppModule {
+  static forRoot(options: AppOptions): DynamicModule {
+    return {
+      module: AppModule,
+      // Global, so APP_URL and UNSUBSCRIBE_SECRET can be injected in every module.
+      global: true,
+      imports: [
+        QueueModule.forRoot({ connection: options.redisUrl, prefix: options.queuePrefix }),
+        // queue: {} registers the `mail` queue and the worker that sends mailer.queue() messages.
+        MailModule.forRoot({ from: options.from, transport: options.transport, queue: {} }),
+        ScheduleModule.forRoot(),
+        // 5 sign-ups an hour per IP, counted in Redis so every instance shares the count.
+        ThrottlerModule.forRootAsync({
+          imports: [RedisModule.forRoot(options.redisUrl)],
+          inject: [Redis],
+          useFactory: (redis: Redis) => ({
+            throttlers: [{ ttl: hours(1), limit: 5 }],
+            storage: new RedisThrottlerStorage(redis, {
+              prefix: `${options.queuePrefix}:throttle:`,
+            }),
+            trustProxy: options.trustProxy ?? 0,
+          }),
+        }),
+        DatabaseModule.forRoot(options.databasePath),
+        UsersModule,
+        DigestModule,
+      ],
+      providers: [
+        { provide: APP_URL, useValue: options.appUrl },
+        { provide: UNSUBSCRIBE_SECRET, useValue: options.unsubscribeSecret },
+      ],
+      exports: [APP_URL, UNSUBSCRIBE_SECRET],
+    };
+  }
+}
+```
+
+## 9. Send a digest now
+
+Waiting for 08:00 to see a digest is slow. A small script queues one for any day. It boots only the
+queue it needs with `Bunavel.createApplicationContext()`, so it starts no worker and no cron job, adds
+the `plan` job and exits; the running app's workers do the rest (see
+[Standalone applications](/docs/standalone-applications)):
+
+```ts title="src/digest/send-digest.ts"
+// `bun run digest [YYYY-MM-DD]`: queues a day's digest now (default: yesterday, UTC). The
+// running app's workers send it. This process only adds the job: no workers, no cron.
+import { Bunavel, Module } from 'bunavel';
+import { QueueModule } from 'bunavel/queue';
+import { z } from 'zod';
+import { appConfig } from '../config';
+import { DigestQueue, digestJobOptions } from './digest.queue';
+import { DigestScheduler } from './digest.scheduler';
+import { previousDay } from './utils/days.util';
+
+const config = appConfig();
+const day = z.iso.date().parse(process.argv[2] ?? previousDay(new Date()));
+
+@Module({
+  imports: [
+    QueueModule.forRoot({ connection: config.redisUrl, prefix: config.queuePrefix }),
+    QueueModule.registerQueue({ ...DigestQueue, defaultJobOptions: digestJobOptions }),
+  ],
+  providers: [DigestScheduler],
+})
+class SendDigestModule {}
+
+const app = await Bunavel.createApplicationContext(SendDigestModule);
+const { jobId, added, state } = await app.get(DigestScheduler).plan(day);
+
+console.log(
+  added
+    ? `Queued the digest for ${day} (job ${jobId})`
+    : `The digest for ${day} was queued before (job ${jobId}, ${state}); nothing added`,
+);
+await app.close();
+```
+
+Add it to `package.json`:
+
+```json title="package.json"
+"digest": "bun src/digest/send-digest.ts",
+```
+
+Ada, Grace and Lin signed up today, and Ada unsubscribed in step 6. Queue today's digest:
+
+```sh
+bun run digest 2026-12-14
+```
+
+```text
+Queued the digest for 2026-12-14 (job digest-2026-12-14)
+```
+
+The app's log shows a digest for Grace and Lin, and none for Ada:
+
+```text
+[bunavel:mail] log-3 from=Acme <hello@example.com> to=Grace <grace@example.com> subject="Your Acme digest for 2026-12-14" [html 3.9 kB; text]
+[bunavel:mail] log-4 from=Acme <hello@example.com> to=Lin <lin@example.com> subject="Your Acme digest for 2026-12-14" [html 3.9 kB; text]
+```
+
+The `send` jobs run concurrently, so the order varies. Run the same command again, and nothing is
+added:
+
+```text
+The digest for 2026-12-14 was queued before (job digest-2026-12-14, completed); nothing added
+```
+
+Without a date the script queues yesterday's digest, which sends nothing when nobody joined that day.
+
+## 10. Test it
+
+The tests use `testTransport()`, an in-memory outbox that keeps every message fully rendered, as a
+provider would get it. Each run uses a Redis key prefix of its own and deletes it afterwards, so runs
+sharing a Redis never meet, and the app gets an in-memory database. A helper boots the whole app with
+those options:
+
+```ts title="test/helpers.ts"
+/** The whole app, started: its workers and cron jobs run, its routes answer `request(app)`. */
+export async function boot(prefix: string, transport = testTransport()) {
+  // The app module is the root, so app.get() reaches what its feature modules export.
+  const app = await Test.createTestingModule(
+    AppModule.forRoot(testOptions(prefix, transport)),
+  ).compile();
+
+  await app.init();
+
+  return app;
+}
+```
+
+A test that needs Redis is skipped when `TEST_REDIS_URL` is unset. This one signs up and waits for
+the worker to deliver the welcome email:
+
+```ts title="test/users.e2e.test.ts"
+describe.skipIf(!REDIS_URL)('sign-up and unsubscribe (TEST_REDIS_URL)', () => {
+  const prefix = runPrefix('users');
+  const outbox = testTransport();
+  let app: TestingModule;
+
+  beforeAll(async () => {
+    app = await boot(prefix, outbox);
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await deleteKeys(prefix);
+  });
+
+  test('signing up answers at once, and the worker sends the welcome email', async () => {
+    const body = await request(app)
+      .post('/users')
+      .send({ name: 'Ada', email: ' Ada@Example.com ' })
+      .expect(201)
+      .json<{ user: { id: number; email: string }; welcomeJobId: string }>();
+
+    expect(body.user.email).toBe('ada@example.com');
+    expect(body.welcomeJobId).toBeString();
+
+    await until(() => outbox.sent.length === 1);
+    const mail = outbox.last!;
+
+    expect(mail.subject).toBe('Welcome to Acme, Ada');
+    expect(mail.idempotencyKey).toBe(`welcome-${body.user.id}`);
+    expect(mail.headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
+  });
+});
+```
+
+The other tests in `test/`:
+
+| File                     | Needs Redis | Checks                                                                                                                                          |
+| ------------------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config.test.ts`         | no          | production refuses to start without each required value; signed links verify only for their own user.                                           |
+| `digest.service.test.ts` | no          | the day's summary in UTC, subscriber paging, the digest's content and link, and which failures the queue retries.                               |
+| `users.e2e.test.ts`      | yes         | the welcome email, concurrent sign-ups with one email, refused names leaving no account, forged tokens, unsubscribing (one-click too), the 429. |
+| `digest.e2e.test.ts`     | yes         | a planned day reaches each subscriber once, planning again sends nothing, the cron job's schedule.                                              |
+
+```sh
+bun test
+```
+
+```text
+14 pass
+ 19 skip
+ 0 fail
+ 30 expect() calls
+Ran 33 tests across 4 files. [459.00ms]
+```
+
+```sh
+TEST_REDIS_URL=redis://localhost:6379 bun test
+```
+
+```text
+25 pass
+ 0 fail
+ 54 expect() calls
+Ran 25 tests across 4 files. [1133.00ms]
+```
+
+See [Testing](/docs/fundamentals/testing) for `Test.createTestingModule()` and `request()`.
+
+## 11. Deploy
+
+Build the app into one file:
+
+```sh
+bun run build
+```
+
+```text
+  dist/main.js  5.5 MB
+  left external (optional peers not installed, loaded only if used): @react-email/render
+Built emails-and-jobs (bundle) in 79 ms → dist
+```
+
+`@react-email/render` is left out because `react-email` is installed instead, which the mailer
+prefers. In production the app refuses to start until every required value is set:
+
+```sh
+NODE_ENV=production bun dist/main.js
+```
+
+```text
+error: UNSUBSCRIBE_SECRET must be set in production
+```
+
+Set them, with a real secret and key, and it starts with Resend as the transport:
+
+```sh
+NODE_ENV=production APP_URL=https://acme.example UNSUBSCRIBE_SECRET=... RESEND_API_KEY=re_... \
+  REDIS_URL=redis://redis.internal:6379 DATABASE_PATH=/data/app.sqlite bun dist/main.js
+```
+
+```text
+Listening on http://localhost:3000/ (mail: resend)
+```
+
+What to know before you run it for real:
+
+- **Workers run in the web process.** Every instance serves HTTP, runs the `mail` and `digest`
+  workers, and ticks the cron job. On shutdown (`SIGTERM`) the workers finish the jobs they hold
+  before the process exits, for up to 30 seconds.
+- **SQLite is one file on one machine.** Keep `DATABASE_PATH` on a persistent volume. To run more
+  than one instance, move the users to a shared database such as Postgres (see
+  [SQL](/docs/data/sql)); the queues, the rate limit and the cron deduplication already work across
+  instances, since they live in Redis.
+- **Redis must keep its data.** Turn on persistence (AOF), so queued emails survive a Redis restart.
+- **Behind a proxy**, set `TRUST_PROXY` to the number of proxies, or every client shares the proxy's
+  sign-up limit.
+- **Containers.** The [Deployment](/docs/deployment#docker) page has a Dockerfile for the bundle.
+
+## Next steps
+
+- Look at your queues: mount `QueueStatus` for job counts and recent failures behind an admin guard;
+  see [Status](/docs/application/queues#status).
+- Send email in the recipient's language: [Internationalization](/docs/application/internationalization#mail).
+- Add a second provider as a fallback, or tune retries: [Mail](/docs/application/mail#fallback).
+- Never lose an email when Redis is down: [Transactional outbox](/docs/reliability/transactional-outbox).
+- Move from a digest to longer flows that sleep and wait for events: [Inngest](/docs/application/inngest).
+- Read settings through validated config classes: [Configuration](/docs/application/configuration).

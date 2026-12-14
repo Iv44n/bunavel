@@ -1,0 +1,1679 @@
+---
+title: File upload service
+description: Build a service where users upload, download and share files through expiring links, within a quota, stored on disk or in S3.
+---
+
+In this tutorial you build a small file upload service from an empty project to a deployable
+container. Users upload files, list and download their own, share a file through a link that
+stops working after a while, and stay within a storage quota. The bytes go to a directory on the
+server while you develop and to an S3-compatible bucket (AWS S3, Cloudflare R2, MinIO) in
+production, and switching between the two is a single environment variable.
+
+The finished app is in the repository under
+[`examples/file-uploads`](https://github.com/bunavel/bunavel/tree/main/examples/file-uploads).
+
+## What you'll build
+
+| Route                   | What it does                                           |
+| ----------------------- | ------------------------------------------------------ |
+| `POST /files`           | Upload one file (multipart, field `file`, up to 5 MB). |
+| `GET /files`            | List your files.                                       |
+| `GET /files/usage`      | How much of your quota you've used.                    |
+| `GET /files/:id`        | Download one of your files.                            |
+| `DELETE /files/:id`     | Delete one of your files.                              |
+| `POST /files/:id/links` | Create a download link that expires.                   |
+| `GET /links/:token`     | Open a download link, without an account.              |
+| `GET /me`               | Who your token belongs to.                             |
+
+Along the way you meet [file storage](/docs/application/file-storage) with named disks,
+[file uploads](/docs/http/file-upload), [authentication](/docs/security/authentication) with your
+own token scheme, [rate limiting](/docs/security/rate-limiting) and testing. Every request is
+checked against the same rules:
+
+- A user is whoever a signed bearer token names. The server never takes a user id from the client.
+- A user sees only their own files. Someone else's file answers 404, exactly like a missing one.
+- Files are stored under keys the server picks. The client's file name is only for display.
+- Downloads are attachments with `nosniff`, so an uploaded HTML file never runs as a page of the
+  site.
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later.
+- For the S3 step, an S3-compatible bucket. Locally, [MinIO](https://min.io) works:
+  `docker run -p 9000:9000 -p 9001:9001 minio/minio server /data --console-address :9001`, then
+  create a bucket in its console at `http://localhost:9001` (user and password `minioadmin`).
+
+You should know the basics from [First steps](/docs/overview/first-steps): modules, controllers and
+providers.
+
+## 1. Create the project
+
+<Steps>
+<Step>
+
+### Scaffold it
+
+```sh
+bunx bunavel new file-uploads
+cd file-uploads
+```
+
+The CLI writes a starter app and installs `bunavel`, `zod` and `@types/bun`. The
+[CLI overview](/docs/cli/overview) lists its options.
+
+</Step>
+<Step>
+
+### Check that it runs
+
+```sh
+bun run start:dev
+curl localhost:3000
+```
+
+```text
+Hello World!
+```
+
+</Step>
+<Step>
+
+### Clear out the starter
+
+You'll replace the starter controller and service, so delete them and their tests:
+
+```sh
+rm src/app.controller.ts src/app.controller.spec.ts src/app.service.ts test/app.e2e.spec.ts
+```
+
+Add the data directory and the build output to `.gitignore`:
+
+```text title=".gitignore"
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
+data/
+```
+
+</Step>
+</Steps>
+
+## 2. Configuration
+
+Everything the app reads from the environment is parsed once, at startup, into one typed object.
+A missing or malformed value stops the app before it takes a request, and the development
+defaults are refused in production.
+
+```ts title="src/config/app-config.ts"
+import type { S3Options } from 'bun';
+
+/** Everything the app reads from the environment, parsed once at startup. */
+export interface AppConfig {
+  /** The base URL links point at, e.g. `https://files.example.com`. */
+  publicUrl: string;
+  /** Signs API tokens and download links. */
+  secret: string;
+  /** The SQLite file that holds file records (`:memory:` in tests). */
+  databasePath: string;
+  /** Where file bytes go: a directory on this machine, or an S3 bucket. */
+  storage: { driver: 'local'; root: string } | { driver: 's3'; s3: S3Options };
+  /** Prepended to every storage key, so several apps can share a bucket. */
+  keyPrefix: string;
+  /** How many bytes each user may store in total. */
+  quotaBytes: number;
+  /** Requests each client may make per route and minute. */
+  rateLimit: number;
+  /** How many proxies sit in front of the app (their X-Forwarded-For is trusted); 0 for none. */
+  trustProxy: number;
+}
+
+type Env = Record<string, string | undefined>;
+
+/** A value from the environment; the development default is refused in production. */
+function required(env: Env, name: string, devDefault: string): string {
+  const value = env[name];
+
+  if (value) return value;
+
+  if (env.NODE_ENV === 'production') throw new Error(`${name} must be set in production`);
+
+  return devDefault;
+}
+
+function wholeNumber(env: Env, name: string, fallback: number, min = 1): number {
+  const value = Number(env[name] ?? fallback);
+
+  if (!Number.isSafeInteger(value) || value < min)
+    throw new Error(`${name} must be a whole number of at least ${min}`);
+
+  return value;
+}
+
+export function loadConfig(env: Env = process.env): AppConfig {
+  const port = env.PORT ?? '3000';
+  const driver = env.STORAGE_DRIVER ?? 'local';
+
+  if (driver !== 'local' && driver !== 's3')
+    throw new Error(`STORAGE_DRIVER must be "local" or "s3", not "${driver}"`);
+
+  const secret = required(env, 'APP_SECRET', 'dev-only-secret-dev-only-secret-dev-only');
+
+  if (secret.length < 32) throw new Error('APP_SECRET must be at least 32 characters');
+
+  const quotaBytes = wholeNumber(env, 'QUOTA_BYTES', 10 * 1024 * 1024);
+  const rateLimit = wholeNumber(env, 'RATE_LIMIT', 120);
+  const trustProxy = wholeNumber(env, 'TRUST_PROXY', 0, 0);
+
+  return {
+    publicUrl: required(env, 'PUBLIC_URL', `http://localhost:${port}`),
+    secret,
+    databasePath: env.DATABASE_PATH ?? 'data/files.sqlite',
+    storage:
+      driver === 'local'
+        ? { driver, root: env.STORAGE_DIR ?? 'data/files' }
+        : {
+            driver,
+            // Bun's own S3 variable names.
+            s3: {
+              bucket: required(env, 'S3_BUCKET', 'uploads'),
+              endpoint: env.S3_ENDPOINT,
+              region: env.S3_REGION ?? 'us-east-1',
+              accessKeyId: env.S3_ACCESS_KEY_ID,
+              secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+            },
+          },
+    keyPrefix: env.STORAGE_PREFIX ?? '',
+    quotaBytes,
+    rateLimit,
+    trustProxy,
+  };
+}
+```
+
+`loadConfig` takes the environment as an argument, so tests pass a plain object instead of
+changing `process.env`. A small global module makes the result injectable as `APP_CONFIG`:
+
+```ts title="src/config/config.constants.ts"
+import { InjectionToken } from 'bunavel';
+import type { AppConfig } from './app-config';
+
+export const APP_CONFIG = new InjectionToken<AppConfig>('AppConfig');
+```
+
+```ts title="src/config/config.module.ts"
+import { Module, type DynamicModule } from 'bunavel';
+import type { AppConfig } from './app-config';
+import { APP_CONFIG } from './config.constants';
+
+/** Makes the parsed configuration injectable everywhere as `APP_CONFIG`. */
+@Module({})
+export class ConfigModule {
+  static forRoot(config: AppConfig): DynamicModule {
+    return {
+      module: ConfigModule,
+      global: true,
+      providers: [{ provide: APP_CONFIG, useValue: config }],
+      exports: [APP_CONFIG],
+    };
+  }
+}
+```
+
+Bun loads `.env` by itself. Document the variables in `.env.example`; its `APP_SECRET` is a
+placeholder that fails the length check on purpose, so a copied file can't run with it:
+
+```sh title=".env.example"
+# Copy to .env (Bun loads it on start) and fill in. Every value has a development default.
+
+# Signs API tokens and download links: at least 32 random characters, e.g. `openssl rand -base64 48`.
+# Required in production; this placeholder is refused on purpose.
+APP_SECRET=change-me
+# The base URL download links point at. Required in production.
+PUBLIC_URL=http://localhost:3000
+PORT=3000
+
+DATABASE_PATH=data/files.sqlite
+QUOTA_BYTES=10485760
+RATE_LIMIT=120
+# Proxies in front of the app (load balancer, CDN) whose X-Forwarded-For is trusted; 0 for none.
+TRUST_PROXY=0
+
+# local: files in STORAGE_DIR. s3: an S3-compatible bucket (AWS S3, R2, MinIO), read with the S3_* variables.
+STORAGE_DRIVER=local
+STORAGE_DIR=data/files
+STORAGE_PREFIX=
+# S3_BUCKET=uploads
+# S3_ENDPOINT=http://localhost:9000
+# S3_REGION=us-east-1
+# S3_ACCESS_KEY_ID=
+# S3_SECRET_ACCESS_KEY=
+```
+
+The [Configuration](/docs/application/configuration) chapter covers `bunavel/config`, which
+validates the environment with a schema; a hand-written function is enough for this app.
+
+## 3. A disk for the files
+
+`bunavel/storage` gives you an injectable `Storage` service over named **disks**. A disk is
+configured with S3 options (Bun's native `S3Client`, no AWS SDK) or with any object that implements
+the `Disk` interface. That interface is what lets the same code write to a local directory today
+and a bucket tomorrow.
+
+Write a disk on the local file system with `Bun.file()` and `Bun.write()`. The important part is
+how a key becomes a path: empty, `.` and `..` segments are refused, so no key can reach outside the
+root directory.
+
+```ts title="src/storage/local-disk.ts"
+/**
+ * A disk on this machine: each key is a file under `root`, read and written with `Bun.file()` and
+ * `Bun.write()`. `Storage` uses it exactly like an S3 bucket.
+ */
+export class LocalDisk implements Disk {
+  constructor(readonly root: string) {}
+
+  /** The file for a key. Empty, `.` and `..` segments are refused, so a key can't leave `root`. */
+  private path(key: string): string {
+    const parts = key.replace(/^\/+|\/+$/g, '').split('/');
+
+    if (parts.some((part) => part === '' || part === '.' || part === '..' || part.includes('\\')))
+      throw new TypeError(`LocalDisk: invalid key "${key}"`);
+
+    return join(this.root, ...parts);
+  }
+
+  private async existing(key: string) {
+    const file = Bun.file(this.path(key));
+
+    if (!(await file.exists())) throw new NoSuchKeyError(key);
+
+    return file;
+  }
+
+  /** Writes to a temporary file, then renames it into place: readers never see half a file. */
+  async write(key: string, data: StorageData): Promise<number> {
+    const path = this.path(key);
+    const temp = `${path}.${crypto.randomUUID()}.tmp`;
+
+    await mkdir(dirname(path), { recursive: true });
+
+    try {
+      const body = data instanceof Request ? new Response(data.body) : data;
+      const bytes = await Bun.write(temp, body as Parameters<typeof Bun.write>[1]);
+
+      await rename(temp, path);
+
+      return bytes;
+    } catch (error) {
+      await rm(temp, { force: true });
+
+      throw error;
+    }
+  }
+```
+
+The rest of the class is short: `text()`, `bytes()`, `stream()`, `exists()`, `stat()` and
+`delete()` wrap `Bun.file()` and `node:fs/promises`, a missing file rejects with
+`code: 'NoSuchKey'` as S3 does, `list()` reads the directory, and `presign()` throws, since only
+the app can serve a local file. The full file is
+[`src/storage/local-disk.ts`](https://github.com/bunavel/bunavel/tree/main/examples/file-uploads/src/storage/local-disk.ts).
+
+Register one disk, `files`, in the root module. It is a `LocalDisk` or a set of S3 options,
+depending on the configuration; nothing else in the app knows which:
+
+```ts title="src/app.module.ts"
+import { Module, type DynamicModule } from 'bunavel';
+import { StorageModule } from 'bunavel/storage';
+import type { AppConfig } from './config/app-config';
+import { ConfigModule } from './config/config.module';
+import { LocalDisk } from './storage/local-disk';
+
+@Module({})
+export class AppModule {
+  static forRoot(config: AppConfig): DynamicModule {
+    const { storage } = config;
+
+    return {
+      module: AppModule,
+      imports: [
+        ConfigModule.forRoot(config),
+        // One disk, `files`: a directory on this machine or an S3 bucket. The code above it is the same.
+        StorageModule.forRoot({
+          disks: { files: storage.driver === 'local' ? new LocalDisk(storage.root) : storage.s3 },
+          default: 'files',
+        }),
+      ],
+    };
+  }
+}
+```
+
+`AppModule.forRoot(config)` is a [dynamic module](/docs/fundamentals/dynamic-modules): `main.ts`
+builds it from the environment and tests build it from their own config. There is nothing to
+call yet; the next step adds the first route.
+
+## 4. Who is calling
+
+Each request carries `Authorization: Bearer <token>`. A token is a small JSON payload and an
+HMAC-SHA256 signature of it, made with `APP_SECRET`. Anyone can read a token, but only the server
+can make one, and changing a single character breaks the signature. The same class signs the
+download links in step 7, so every payload says what it is for:
+
+```ts title="src/auth/interfaces/token-payload.interface.ts"
+/** Who a bearer token belongs to. */
+export interface UserToken {
+  typ: 'user';
+  /** The user id. */
+  sub: string;
+  /** Expiry, in seconds since the epoch. */
+  exp: number;
+}
+
+/** Which file a download link opens. */
+export interface LinkToken {
+  typ: 'link';
+  /** The file id. */
+  file: string;
+  exp: number;
+}
+
+export type TokenPayload = UserToken | LinkToken;
+```
+
+```ts title="src/auth/tokens.service.ts"
+import { safeEqual } from 'bunavel/auth';
+import type { TokenPayload } from './interfaces/token-payload.interface';
+
+/** What `verify()` found: the payload, and whether it is past its expiry. */
+export interface VerifiedToken {
+  payload: TokenPayload;
+  expired: boolean;
+}
+
+/**
+ * Signed tokens: `<payload>.<signature>`, both base64url. The payload is JSON and the signature an
+ * HMAC-SHA256 of it with APP_SECRET, so a client can read a token but can't change or forge one.
+ */
+export class Tokens {
+  constructor(private readonly secret: string) {}
+
+  sign(payload: TokenPayload): string {
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+
+    return `${body}.${this.signature(body)}`;
+  }
+
+  /** The payload if the signature matches, else null. Callers check `expired`. */
+  verify(token: string, now = Date.now()): VerifiedToken | null {
+    const [body, signature, ...rest] = token.split('.');
+
+    if (!body || !signature || rest.length > 0) return null;
+
+    // Constant-time, so the response time doesn't reveal how much of a guess was right.
+    if (!safeEqual(signature, this.signature(body))) return null;
+
+    const payload = JSON.parse(Buffer.from(body, 'base64url').toString()) as TokenPayload;
+
+    return { payload, expired: payload.exp * 1000 <= now };
+  }
+
+  private signature(body: string): string {
+    return new Bun.CryptoHasher('sha256', this.secret).update(body).digest('base64url');
+  }
+}
+```
+
+`Bun.CryptoHasher` computes the HMAC when you pass it a key. `safeEqual` from `bunavel/auth`
+compares in constant time (see [Encryption and hashing](/docs/security/encryption-and-hashing)).
+`Tokens` is a plain class, so a command-line script can use it without the app.
+
+User ids end up in storage keys, so they are limited to safe characters. Tokens live at most 90
+days, for a reason the callout below explains:
+
+```ts title="src/auth/auth.constants.ts"
+/** User ids: letters, digits, `_` and `-`. They become part of storage keys, so nothing else. */
+export const USER_ID = /^[\w-]{1,64}$/;
+
+/** The longest an API token may live. Tokens can't be revoked one by one, so keep them short. */
+export const MAX_TOKEN_DAYS = 90;
+```
+
+Now tell `bunavel/auth` how to find the user. `AuthModule.forRootAsync()` takes an `authenticate`
+function; whatever it returns becomes `ctx.user`. `AuthGuard`, which you turn on below, answers
+401 when it returns nothing. The module also serves `GET /me`, which tells a client whose token it
+holds:
+
+```ts title="src/auth/auth.module.ts"
+import { Module, type RequestContext } from 'bunavel';
+import { AuthModule as BunavelAuthModule } from 'bunavel/auth';
+import { APP_CONFIG } from '../config/config.constants';
+import type { AppConfig } from '../config/app-config';
+import { USER_ID } from './auth.constants';
+import { MeController } from './me.controller';
+import { Tokens } from './tokens.service';
+
+/** The user behind `Authorization: Bearer <token>`, or null. Link tokens are not accepted here. */
+export function userFromToken(tokens: Tokens, ctx: RequestContext) {
+  const [scheme, token] = (ctx.headers.get('authorization') ?? '').split(' ');
+
+  if (scheme !== 'Bearer' || !token) return null;
+
+  const verified = tokens.verify(token);
+
+  if (!verified || verified.expired || verified.payload.typ !== 'user') return null;
+
+  return USER_ID.test(verified.payload.sub) ? { id: verified.payload.sub } : null;
+}
+
+@Module({
+  providers: [
+    { provide: Tokens, inject: [APP_CONFIG], useFactory: (c: AppConfig) => new Tokens(c.secret) },
+  ],
+  exports: [Tokens],
+})
+class TokensModule {}
+
+/** Signed tokens, and `ctx.user` resolved from the bearer token on every request. */
+@Module({
+  imports: [
+    TokensModule,
+    BunavelAuthModule.forRootAsync({
+      imports: [TokensModule],
+      inject: [Tokens],
+      useFactory: (tokens: Tokens) => ({ authenticate: (ctx) => userFromToken(tokens, ctx) }),
+    }),
+  ],
+  controllers: [MeController],
+  exports: [TokensModule],
+})
+export class AuthModule {}
+```
+
+```ts title="src/auth/me.controller.ts"
+import { Controller, Get, type Ctx } from 'bunavel';
+
+/** Who the token belongs to: a quick way for a client to check its token. */
+@Controller('/me')
+export class MeController {
+  @Get('/')
+  me(ctx: Ctx<'/'>) {
+    return { id: ctx.user!.id };
+  }
+}
+```
+
+Type `ctx.user` for the whole app by augmenting `Register`:
+
+```ts title="src/types.d.ts"
+// Types ctx.user app-wide: the user the bearer token names.
+declare module 'bunavel' {
+  interface Register {
+    user: { id: string };
+  }
+}
+
+export {};
+```
+
+Tokens are issued by an operator, not by an API, so nobody can mint one for someone else. A script
+does it:
+
+```ts title="src/auth/issue-token.ts"
+// `bun run token <user-id> [days]`: prints an API token for a user, valid for 30 days by default.
+import { loadConfig } from '../config/app-config';
+import { MAX_TOKEN_DAYS, USER_ID } from './auth.constants';
+import { Tokens } from './tokens.service';
+
+const [userId, days = '30'] = process.argv.slice(2);
+
+if (!userId || !USER_ID.test(userId))
+  throw new Error('Usage: bun run token <user-id> [days] (letters, digits, "_" and "-")');
+
+if (!(Number(days) > 0 && Number(days) <= MAX_TOKEN_DAYS))
+  throw new Error(`days must be more than 0 and at most ${MAX_TOKEN_DAYS}`);
+
+const exp = Math.floor(Date.now() / 1000) + Number(days) * 86_400;
+
+console.log(new Tokens(loadConfig().secret).sign({ typ: 'user', sub: userId, exp }));
+```
+
+```json title="package.json"
+"scripts": {
+  "token": "bun src/auth/issue-token.ts"
+}
+```
+
+<Callout type="warn">
+  A signed token is valid until it expires: there is no list of tokens to delete one from. The only
+  way to revoke tokens early is to rotate `APP_SECRET`, which revokes every token and every download
+  link at once. That is why tokens are capped at 90 days. If you need to revoke one user's tokens,
+  add a token id (`jti`) to the payload and check it against a deny-list, or store a token version
+  per user, bump it to revoke, and compare it in `userFromToken`.
+</Callout>
+
+<Callout title="Hint">
+  In a larger product the token would come from a sign-in flow. `authenticate` is the only place
+  that changes: return the user from a session, a JWT or Better Auth instead, as
+  [Authentication](/docs/security/authentication) shows.
+</Callout>
+
+Import the module and turn on `AuthGuard` for every route. `configureApp` holds the app-wide setup,
+so `main.ts` and the tests share it:
+
+```ts title="src/app.module.ts"
+import { Module, type Application, type DynamicModule } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { StorageModule } from 'bunavel/storage';
+import type { AppConfig } from './config/app-config';
+import { ConfigModule } from './config/config.module';
+import { AuthModule } from './auth/auth.module';
+import { LocalDisk } from './storage/local-disk';
+
+@Module({})
+export class AppModule {
+  static forRoot(config: AppConfig): DynamicModule {
+    const { storage } = config;
+
+    return {
+      module: AppModule,
+      imports: [
+        ConfigModule.forRoot(config),
+        // One disk, `files`: a directory on this machine or an S3 bucket. The code above it is the same.
+        StorageModule.forRoot({
+          disks: { files: storage.driver === 'local' ? new LocalDisk(storage.root) : storage.s3 },
+          default: 'files',
+        }),
+        AuthModule,
+      ],
+    };
+  }
+}
+
+/** App-wide setup shared by main.ts and the tests. */
+export function configureApp(app: Application): Application {
+  // Every route needs a valid bearer token unless it is @Public().
+  app.useGlobalGuards(AuthGuard);
+
+  return app;
+}
+```
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule, configureApp } from './app.module';
+import { loadConfig } from './config/app-config';
+
+const config = loadConfig();
+const app = configureApp(await Bunavel.create(AppModule.forRoot(config)));
+
+app.enableShutdownHooks();
+// Port: $BUN_PORT, $PORT or $NODE_PORT, else 3000.
+const server = await app.listen();
+
+console.log(`Listening on ${server.url} (storage: ${config.storage.driver})`);
+```
+
+### Try it
+
+Start the app, then call `GET /me` without a token, with a token that has been tampered with, and
+with a real one:
+
+```sh
+bun run start:dev
+```
+
+```text
+Listening on http://localhost:3000/ (storage: local)
+```
+
+```sh
+TOKEN=$(bun run --silent token ada)
+curl -i localhost:3000/me
+curl localhost:3000/me -H "authorization: Bearer ${TOKEN}x"
+curl localhost:3000/me -H "authorization: Bearer $TOKEN"
+```
+
+```text
+HTTP/1.1 401 Unauthorized
+{"statusCode":401,"message":"Unauthorized"}
+{"statusCode":401,"message":"Unauthorized"}
+{"id":"ada"}
+```
+
+## 5. File records in SQLite
+
+The storage disk holds bytes. Who owns a file, its name and its size live in a database, so
+listing a user's files and adding up their usage are single queries. `bun:sqlite` is built into
+Bun:
+
+```ts title="src/database/database.service.ts"
+import { Database } from 'bun:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { Injectable, inject } from 'bunavel';
+import { APP_CONFIG } from '../config/config.constants';
+
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS files (
+    id         TEXT PRIMARY KEY,
+    owner_id   TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    type       TEXT NOT NULL,
+    size       INTEGER NOT NULL,
+    storage_key TEXT NOT NULL,
+    -- 0 while the bytes are being written: counted against the quota, not listed yet.
+    ready      INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS files_owner ON files (owner_id, created_at);
+`;
+
+/** The app's SQLite database (bun:sqlite), created on first start. */
+@Injectable()
+export class DatabaseService {
+  readonly db: Database;
+
+  constructor() {
+    const { databasePath } = inject(APP_CONFIG);
+
+    if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
+
+    this.db = new Database(databasePath, { strict: true, create: true });
+    this.db.run('PRAGMA journal_mode = WAL');
+    // Another process holding the write lock: wait up to 5 s for it instead of failing at once.
+    this.db.run('PRAGMA busy_timeout = 5000');
+    this.db.run(SCHEMA);
+  }
+
+  onApplicationShutdown() {
+    this.db.close();
+  }
+}
+```
+
+```ts title="src/database/database.module.ts"
+import { Module } from 'bunavel';
+import { DatabaseService } from './database.service';
+
+@Module({
+  providers: [DatabaseService],
+  exports: [DatabaseService],
+})
+export class DatabaseModule {}
+```
+
+`onApplicationShutdown` closes the database when the app stops (see
+[Lifecycle events](/docs/fundamentals/lifecycle-events)). WAL mode lets reads go on while a write
+happens, and `busy_timeout` makes a second process wait for the write lock instead of failing.
+
+The repository is where ownership is enforced: every read that a user can trigger takes the owner
+id, so there is no query that could return someone else's file.
+
+```ts title="src/files/files.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { DatabaseService } from '../database/database.service';
+import type { FileRecord, StoredFile } from './interfaces/stored-file.interface';
+
+const COLUMNS = `id, owner_id AS ownerId, name, type, size, storage_key AS storageKey,
+  created_at AS createdAt`;
+
+/** File records in SQLite. Every read takes the owner, so one user never sees another's files. */
+@Injectable()
+export class FilesRepository {
+  private readonly db = inject(DatabaseService).db;
+
+  /** Records a file whose bytes are about to be written. It is listed once `markReady()` runs. */
+  insert(file: FileRecord): void {
+    this.db
+      .query(
+        `INSERT INTO files (id, owner_id, name, type, size, storage_key, created_at)
+         VALUES ($id, $ownerId, $name, $type, $size, $storageKey, $createdAt)`,
+      )
+      .run({ ...file });
+  }
+
+  markReady(id: string): void {
+    this.db.query('UPDATE files SET ready = 1 WHERE id = $id').run({ id });
+  }
+
+  listFor(ownerId: string): StoredFile[] {
+    return this.db
+      .query<StoredFile, { ownerId: string }>(
+        `SELECT id, name, type, size, created_at AS createdAt FROM files
+         WHERE owner_id = $ownerId AND ready = 1 ORDER BY created_at, id`,
+      )
+      .all({ ownerId });
+  }
+
+  /** The owner's file, or null: someone else's file looks exactly like a missing one. */
+  findOwned(id: string, ownerId: string): FileRecord | null {
+    return this.db
+      .query<FileRecord, { id: string; ownerId: string }>(
+        `SELECT ${COLUMNS} FROM files WHERE id = $id AND owner_id = $ownerId AND ready = 1`,
+      )
+      .get({ id, ownerId });
+  }
+
+  /** For download links, which carry a signed file id instead of a user. */
+  findById(id: string): FileRecord | null {
+    return this.db
+      .query<FileRecord, { id: string }>(
+        `SELECT ${COLUMNS} FROM files WHERE id = $id AND ready = 1`,
+      )
+      .get({ id });
+  }
+
+  delete(id: string): void {
+    this.db.query('DELETE FROM files WHERE id = $id').run({ id });
+  }
+}
+```
+
+A record is inserted before its bytes are written, with `ready = 0`, and marked ready once the
+write succeeds. Until then it isn't listed or downloadable, so nobody sees half an upload. Step 8
+builds the quota on top of this. The types the repository uses:
+
+```ts title="src/files/interfaces/stored-file.interface.ts"
+/** A file as the API shows it. */
+export interface StoredFile {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  createdAt: string;
+}
+
+/** A file record, with what only the server needs. */
+export interface FileRecord extends StoredFile {
+  ownerId: string;
+  storageKey: string;
+}
+
+/** How much of their quota a user has used. */
+export interface Usage {
+  used: number;
+  quota: number;
+  remaining: number;
+}
+```
+
+## 6. Upload, list and download
+
+Declare the upload on the route. `UploadedFile({ maxSize: '5mb' })` makes bunavel parse the
+multipart body, refuse a larger file with 413 before your handler runs, and hand you a Bun `File`:
+
+```ts title="src/files/dto/file.dto.ts"
+import { UploadedFile } from 'bunavel';
+import { z } from 'zod';
+
+/** One file per upload, in the `file` field, up to 5 MB. Quotas are checked after this. */
+export const UploadFiles = { file: UploadedFile({ maxSize: '5mb' }) };
+
+export const FileParams = z.object({ id: z.uuid() });
+
+export const LinkBody = z.object({
+  /** Seconds until the link stops working: up to seven days, one hour by default. */
+  expiresIn: z.number().int().min(1).max(604_800).default(3600),
+});
+
+export const LinkParams = z.object({ token: z.string().max(1024) });
+```
+
+The service stores each upload under a key it makes up, `users/<owner>/<id>`, with a UUIDv7 id.
+The client's file name never reaches the storage layer. It is kept for display, without
+characters that could hide or reorder text, and cut to 200 code points (not UTF-16 units, so an
+emoji at the cut isn't split in half):
+
+```ts title="src/files/utils/display-name.util.ts"
+/**
+ * Control characters (C0, DEL, C1) and the invisible marks that reorder text (bidi controls), which
+ * could make `invoice.exe` display as `exe.eciovni` or hide part of a name.
+ */
+// eslint-disable-next-line no-control-regex
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * The client's file name, kept only for display and downloads: the last path segment, without
+ * hidden characters, at most 200 code points. It never decides where a file is stored.
+ */
+export function displayName(name: string): string {
+  const base = name.split(/[/\\]/).pop() ?? '';
+  const clean = base.replace(HIDDEN, '').trim();
+
+  // By code points, not UTF-16 units, so an emoji at the cut isn't split into half a pair.
+  return Array.from(clean).slice(0, 200).join('') || 'file';
+}
+```
+
+```ts title="src/files/files.service.ts"
+import { Injectable, NotFoundException, inject } from 'bunavel';
+import { Storage } from 'bunavel/storage';
+import { APP_CONFIG } from '../config/config.constants';
+import { FilesRepository } from './files.repository';
+import type { FileRecord, StoredFile } from './interfaces/stored-file.interface';
+import { displayName } from './utils/display-name.util';
+
+const toStoredFile = ({ id, name, type, size, createdAt }: FileRecord): StoredFile => ({
+  id,
+  name,
+  type,
+  size,
+  createdAt,
+});
+
+@Injectable()
+export class FilesService {
+  private readonly storage = inject(Storage);
+  private readonly files = inject(FilesRepository);
+  private readonly config = inject(APP_CONFIG);
+
+  list(ownerId: string): StoredFile[] {
+    return this.files.listFor(ownerId);
+  }
+
+  /**
+   * Stores an upload under a key the server picks (`users/<owner>/<id>`), never the client's
+   * file name.
+   */
+  async upload(ownerId: string, file: File): Promise<StoredFile> {
+    const id = Bun.randomUUIDv7();
+    const record: FileRecord = {
+      id,
+      ownerId,
+      name: displayName(file.name),
+      type: file.type || 'application/octet-stream',
+      size: file.size,
+      storageKey: `${this.config.keyPrefix}users/${ownerId}/${id}`,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.files.insert(record);
+
+    try {
+      await this.storage.write(record.storageKey, file, { type: record.type });
+    } catch (error) {
+      // The file was never listed; forget it.
+      this.files.delete(id);
+
+      throw error;
+    }
+
+    this.files.markReady(id);
+
+    return toStoredFile(record);
+  }
+
+  /** The owner's file; 404 for a missing file and for anyone else's alike. */
+  get(id: string, ownerId: string): FileRecord {
+    const file = this.files.findOwned(id, ownerId);
+
+    if (!file) throw new NotFoundException(`No file ${id}`);
+
+    return file;
+  }
+
+  /** The bytes, streamed from the disk. */
+  open(file: FileRecord): ReadableStream<Uint8Array> {
+    return this.storage.stream(file.storageKey);
+  }
+
+  async remove(id: string, ownerId: string): Promise<void> {
+    const file = this.get(id, ownerId);
+
+    await this.storage.delete(file.storageKey);
+    this.files.delete(file.id);
+  }
+}
+```
+
+`storage.write()` and `storage.stream()` go to the `files` disk, whichever kind it is. Downloads
+stream from the disk without loading the file into memory.
+
+A download must never be rendered by the browser as part of your site: an uploaded HTML or SVG
+file could run scripts with your cookies. `attachment` makes the browser save the file and
+`nosniff` stops it from guessing a different type. The name goes in twice, as RFC 5987
+`filename*` for any language and as an ASCII `filename` with quotes replaced, so a crafted name
+can't add header parameters:
+
+```ts title="src/files/utils/download-response.util.ts"
+import type { FileRecord } from '../interfaces/stored-file.interface';
+
+/**
+ * A download of a stored file. `attachment` and `nosniff` make the browser save it rather than
+ * render it, so an uploaded HTML or SVG file can't run as a page of this site. The name goes in
+ * `filename*` (RFC 5987, any language) with an ASCII-only `filename` fallback.
+ */
+export function downloadResponse(file: FileRecord, body: ReadableStream<Uint8Array>): Response {
+  const ascii = file.name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+
+  return new Response(body, {
+    headers: {
+      'content-type': file.type,
+      'content-length': String(file.size),
+      'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, no-store',
+    },
+  });
+}
+```
+
+The controller reads the user from `ctx.user`, which the global `AuthGuard` guarantees is set:
+
+```ts title="src/files/files.controller.ts"
+import { Controller, Delete, Get, Post, inject, type Ctx } from 'bunavel';
+import { FileParams, UploadFiles } from './dto/file.dto';
+import { FilesService } from './files.service';
+import { downloadResponse } from './utils/download-response.util';
+
+type WithId = { params: typeof FileParams };
+
+/** The signed-in user's files. Every route is behind the global AuthGuard. */
+@Controller('/files')
+export class FilesController {
+  private readonly files = inject(FilesService);
+
+  @Get('/')
+  list(ctx: Ctx<'/'>) {
+    return this.files.list(ctx.user!.id);
+  }
+
+  @Post('/', { files: UploadFiles })
+  async upload(ctx: Ctx<'/', { files: typeof UploadFiles }>) {
+    ctx.status(201);
+
+    return this.files.upload(ctx.user!.id, ctx.files.file);
+  }
+
+  @Get('/:id', { params: FileParams })
+  download(ctx: Ctx<'/:id', WithId>) {
+    const file = this.files.get(ctx.params.id, ctx.user!.id);
+
+    return downloadResponse(file, this.files.open(file));
+  }
+
+  @Delete('/:id', { params: FileParams })
+  async remove(ctx: Ctx<'/:id', WithId>) {
+    await this.files.remove(ctx.params.id, ctx.user!.id);
+    ctx.status(204);
+  }
+}
+```
+
+The `:id` parameter must be a UUID, so a value like `..%2F..%2Fetc` is refused with 400 before
+any lookup. Wire it up:
+
+```ts title="src/files/files.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule } from '../auth/auth.module';
+import { DatabaseModule } from '../database/database.module';
+import { FilesController } from './files.controller';
+import { FilesRepository } from './files.repository';
+import { FilesService } from './files.service';
+
+@Module({
+  imports: [AuthModule, DatabaseModule],
+  controllers: [FilesController],
+  providers: [FilesRepository, FilesService],
+})
+export class FilesModule {}
+```
+
+Add it to the root module:
+
+```ts title="src/app.module.ts"
+import { FilesModule } from './files/files.module';
+
+        AuthModule,
+        FilesModule,
+```
+
+### Try it
+
+Restart the app with a tiny quota, which step 8 puts to use, and upload a file as `ada`:
+
+```sh
+QUOTA_BYTES=100 bun run start:dev
+```
+
+```text
+Listening on http://localhost:3000/ (storage: local)
+```
+
+```sh
+printf 'Hello from bunavel\n' > hello.txt
+curl -i localhost:3000/files
+curl localhost:3000/files -H "authorization: Bearer $TOKEN" -F file=@hello.txt
+curl localhost:3000/files -H "authorization: Bearer $TOKEN"
+```
+
+```text
+HTTP/1.1 401 Unauthorized
+{"statusCode":401,"message":"Unauthorized"}
+{"id":"01a2750d-0e22-7375-b805-0a6fd06f5fd5","name":"hello.txt","type":"text/plain;charset=utf-8","size":19,"createdAt":"2026-12-14T14:55:19.586Z"}
+[{"id":"01a2750d-0e22-7375-b805-0a6fd06f5fd5","name":"hello.txt","type":"text/plain;charset=utf-8","size":19,"createdAt":"2026-12-14T14:55:19.586Z"}]
+```
+
+The file is now at `data/files/users/ada/01a2750d-0e22-7375-b805-0a6fd06f5fd5`. Download it:
+
+```sh
+curl -i localhost:3000/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5 -H "authorization: Bearer $TOKEN"
+```
+
+```text
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=utf-8
+Content-Disposition: attachment; filename="hello.txt"; filename*=UTF-8''hello.txt
+X-Content-Type-Options: nosniff
+Cache-Control: private, no-store
+content-length: 19
+
+Hello from bunavel
+```
+
+Another user gets the same 404 for Ada's file as for a file that doesn't exist, whether they read
+or delete it:
+
+```sh
+BOB=$(bun run --silent token bob)
+curl localhost:3000/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5 -H "authorization: Bearer $BOB"
+curl -X DELETE localhost:3000/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5 -H "authorization: Bearer $BOB"
+```
+
+```text
+{"statusCode":404,"message":"No file 01a2750d-0e22-7375-b805-0a6fd06f5fd5"}
+{"statusCode":404,"message":"No file 01a2750d-0e22-7375-b805-0a6fd06f5fd5"}
+```
+
+## 7. Expiring download links
+
+A download link lets someone without an account fetch one file, until it expires. It is another
+signed token, `{ typ: 'link', file, exp }`, in the URL path. Nothing is stored: the signature
+proves the server made the link, and the expiry is inside the signed payload, so it can't be
+extended. Add two methods to the service:
+
+```ts title="src/files/files.service.ts"
+import {
+  HttpException,
+  Injectable,
+  NotFoundException,
+  PayloadTooLargeException,
+  inject,
+} from 'bunavel';
+import { Storage } from 'bunavel/storage';
+import { Tokens } from '../auth/tokens.service';
+// ...
+
+@Injectable()
+export class FilesService {
+  private readonly storage = inject(Storage);
+  private readonly files = inject(FilesRepository);
+  private readonly tokens = inject(Tokens);
+  private readonly config = inject(APP_CONFIG);
+
+  // ...
+
+  /** A link anyone can open until it expires. Deleting the file makes it stop working. */
+  createLink(id: string, ownerId: string, expiresIn: number): { url: string; expiresAt: string } {
+    const file = this.get(id, ownerId);
+    const exp = Math.floor(Date.now() / 1000) + expiresIn;
+    const token = this.tokens.sign({ typ: 'link', file: file.id, exp });
+
+    return {
+      url: `${this.config.publicUrl}/links/${token}`,
+      expiresAt: new Date(exp * 1000).toISOString(),
+    };
+  }
+
+  /** The file a link opens: 403 for a forged or altered link, 410 once it has expired. */
+  resolveLink(token: string): FileRecord {
+    const verified = this.tokens.verify(token);
+
+    if (!verified || verified.payload.typ !== 'link')
+      throw new HttpException(403, 'This link is not valid');
+
+    if (verified.expired) throw new HttpException(410, 'This link has expired');
+
+    const file = this.files.findById(verified.payload.file);
+
+    if (!file) throw new NotFoundException('This file no longer exists');
+
+    return file;
+  }
+}
+```
+
+Only the owner can create a link, since `createLink` starts with `this.get(id, ownerId)`. The
+`typ` check matters in both directions: a link can't be used as a bearer token (step 4 accepts only
+`typ: 'user'`), and a bearer token can't be used as a link.
+
+Add the route that creates links to `FilesController`, with `LinkBody` from step 6 validating
+`expiresIn`:
+
+```ts title="src/files/files.controller.ts"
+import { FileParams, LinkBody, UploadFiles } from './dto/file.dto';
+
+  @Post('/:id/links', { params: FileParams, body: LinkBody })
+  createLink(ctx: Ctx<'/:id/links', WithId & { body: typeof LinkBody }>) {
+    ctx.status(201);
+
+    return this.files.createLink(ctx.params.id, ctx.user!.id, ctx.body.expiresIn);
+  }
+```
+
+Links are opened by people without a token, so their controller is `@Public()`:
+
+```ts title="src/files/links.controller.ts"
+import { Controller, Get, inject, type Ctx } from 'bunavel';
+import { Public } from 'bunavel/auth';
+import { LinkParams } from './dto/file.dto';
+import { FilesService } from './files.service';
+import { downloadResponse } from './utils/download-response.util';
+
+/**
+ * Download links: no account needed, the signed token in the URL is the permission. Anyone can
+ * call this route, so it has a tighter rate limit of its own.
+ */
+@Controller('/links')
+@Public()
+export class LinksController {
+  private readonly files = inject(FilesService);
+
+  @Get('/:token', { params: LinkParams })
+  open(ctx: Ctx<'/:token', { params: typeof LinkParams }>) {
+    const file = this.files.resolveLink(ctx.params.token);
+
+    return downloadResponse(file, this.files.open(file));
+  }
+}
+```
+
+```ts title="src/files/files.module.ts"
+import { LinksController } from './links.controller';
+
+@Module({
+  imports: [AuthModule, DatabaseModule],
+  controllers: [FilesController, LinksController],
+  providers: [FilesRepository, FilesService],
+})
+export class FilesModule {}
+```
+
+Create a link that lasts five seconds, open it, wait, and open it again:
+
+```sh
+curl -X POST localhost:3000/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5/links \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"expiresIn":5}'
+curl "http://localhost:3000/links/eyJ0eXAiOiJsaW5rIiwiZmlsZSI6IjAxYTI3NTBkLTBlMjItNzM3NS1iODA1LTBhNmZkMDZmNWZkNSIsImV4cCI6MTc5NzI2MDEyNH0.kbiIxr88fXkYbuTQoOn7motpRxoiO5cahSdnD4-jd3E"
+sleep 5
+curl "http://localhost:3000/links/eyJ0eXAiOiJsaW5rIiwiZmlsZSI6IjAxYTI3NTBkLTBlMjItNzM3NS1iODA1LTBhNmZkMDZmNWZkNSIsImV4cCI6MTc5NzI2MDEyNH0.kbiIxr88fXkYbuTQoOn7motpRxoiO5cahSdnD4-jd3E"
+```
+
+```text
+{"url":"http://localhost:3000/links/eyJ0eXAiOiJsaW5rIiwiZmlsZSI6IjAxYTI3NTBkLTBlMjItNzM3NS1iODA1LTBhNmZkMDZmNWZkNSIsImV4cCI6MTc5NzI2MDEyNH0.kbiIxr88fXkYbuTQoOn7motpRxoiO5cahSdnD4-jd3E","expiresAt":"2026-12-14T14:55:24.000Z"}
+Hello from bunavel
+{"statusCode":410,"message":"This link has expired"}
+```
+
+The link is served by the app, with the same `attachment` and `nosniff` headers as a normal
+download, on both disks. On an S3 disk you could hand out the bucket's own presigned URL instead
+(`storage.presign(key, { expiresIn })`, see [File storage](/docs/application/file-storage)), which
+keeps the bytes off your server but serves them with the bucket's headers.
+
+## 8. Quotas
+
+A quota needs two things: how much a user already stores, and a check that can't be raced. Add
+both to the repository. `reserve` adds up the owner's files, counting uploads still in progress,
+and inserts the new record only if it fits, in **one transaction**:
+
+```ts title="src/files/files.repository.ts"
+  /** Bytes the owner uses, counting uploads still in progress. */
+  usedBy(ownerId: string): number {
+    const row = this.db
+      .query<{ used: number }, { ownerId: string }>(
+        'SELECT COALESCE(SUM(size), 0) AS used FROM files WHERE owner_id = $ownerId',
+      )
+      .get({ ownerId });
+
+    return row?.used ?? 0;
+  }
+
+  /**
+   * Inserts the record if the file fits in the owner's quota; false when it doesn't. The check and
+   * the insert run in one transaction, so two uploads can't both squeeze into the last bytes.
+   */
+  readonly reserve = this.db.transaction((file: FileRecord, quota: number): boolean => {
+    if (this.usedBy(file.ownerId) + file.size > quota) return false;
+
+    this.insert(file);
+
+    return true;
+  });
+```
+
+In the service, add `usage()` and reserve the file instead of inserting it:
+
+```ts title="src/files/files.service.ts"
+import {
+  HttpException,
+  Injectable,
+  NotFoundException,
+  PayloadTooLargeException,
+  inject,
+} from 'bunavel';
+import type { FileRecord, StoredFile, Usage } from './interfaces/stored-file.interface';
+
+  usage(ownerId: string): Usage {
+    const used = this.files.usedBy(ownerId);
+    const quota = this.config.quotaBytes;
+
+    return { used, quota, remaining: Math.max(0, quota - used) };
+  }
+
+  // In upload(), in place of this.files.insert(record):
+    // BEGIN IMMEDIATE takes SQLite's write lock up front, so even several processes on one
+    // database file check and insert one at a time.
+    if (!this.files.reserve.immediate(record, this.config.quotaBytes)) {
+      const { used, quota } = this.usage(ownerId);
+
+      throw new PayloadTooLargeException(
+        `Quota exceeded: ${used} of ${quota} bytes used, this file needs ${file.size}`,
+      );
+    }
+```
+
+And a route that shows the numbers:
+
+```ts title="src/files/files.controller.ts"
+  @Get('/usage')
+  usage(ctx: Ctx<'/usage'>) {
+    return this.files.usage(ctx.user!.id);
+  }
+```
+
+Two things follow from reserving before writing:
+
+- Two uploads at the same moment can't both see the same free space and together go over the
+  quota. `reserve.immediate()` runs the transaction as `BEGIN IMMEDIATE`, which takes SQLite's write
+  lock before the check, so checks and inserts happen one at a time, even across processes.
+- If writing the bytes fails, the service deletes the record and the space is free again.
+
+With the 100-byte quota from step 6, Ada has 81 bytes left. A 70-byte file fits; a second one
+doesn't:
+
+```sh
+head -c 70 /dev/zero > big.bin
+curl localhost:3000/files/usage -H "authorization: Bearer $TOKEN"
+curl localhost:3000/files -H "authorization: Bearer $TOKEN" -F file=@big.bin
+curl localhost:3000/files -H "authorization: Bearer $TOKEN" -F file=@big.bin
+```
+
+```text
+{"used":19,"quota":100,"remaining":81}
+{"id":"01a2750d-232a-7632-b02c-8cfc784272a1","name":"big.bin","type":"application/octet-stream","size":70,"createdAt":"2026-12-14T14:55:24.970Z"}
+{"statusCode":413,"message":"Quota exceeded: 89 of 100 bytes used, this file needs 70"}
+```
+
+Deleting a file gives its bytes back:
+
+```sh
+curl -i -X DELETE localhost:3000/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5 -H "authorization: Bearer $TOKEN"
+curl localhost:3000/files/usage -H "authorization: Bearer $TOKEN"
+```
+
+```text
+HTTP/1.1 204 No Content
+{"used":70,"quota":100,"remaining":30}
+```
+
+The 5 MB limit from `UploadedFile()` still applies first: a bigger file is refused while the body
+is read, before the quota is even looked at. See [File upload](/docs/http/file-upload#body-size-limits)
+for how body limits work.
+
+### Uploads that never finished
+
+A failed write gives its bytes back, but a process that dies mid-write leaves a `ready = 0` record
+holding quota forever. Sweep those at startup. `onApplicationBootstrap` runs once the app is built,
+before it takes requests; an upload more than an hour old that never finished was cut off. Each
+file is removed on its own, and one that can't be (the bucket is down, say) is logged and left for
+the next start, so the sweep can never keep the app from starting:
+
+```ts title="src/files/stale-uploads.sweeper.ts"
+import { Injectable, inject } from 'bunavel';
+import { Storage } from 'bunavel/storage';
+import { FilesRepository } from './files.repository';
+
+/** An upload still unfinished after this long was cut off (the process stopped mid-write). */
+const STALE_AFTER_MS = 60 * 60 * 1000;
+
+/**
+ * Frees the quota held by uploads that never finished. The service removes a failed upload's record
+ * itself, but a crash or restart mid-write leaves a `ready = 0` record behind. This runs at startup.
+ */
+@Injectable()
+export class StaleUploadsSweeper {
+  private readonly files = inject(FilesRepository);
+  private readonly storage = inject(Storage);
+
+  async onApplicationBootstrap() {
+    await this.sweep();
+  }
+
+  /**
+   * Deletes stale uploads (their partial bytes too) and returns how many it removed. A file that
+   * can't be deleted (the bucket is unreachable, say) is logged and kept for the next start, so the
+   * sweep never stops the app from starting.
+   */
+  async sweep(now = Date.now()): Promise<number> {
+    let removed = 0;
+
+    try {
+      for (const file of this.files.findStale(new Date(now - STALE_AFTER_MS).toISOString())) {
+        try {
+          await this.storage.delete(file.storageKey);
+          this.files.delete(file.id);
+          removed++;
+        } catch (error) {
+          console.error(`Could not remove unfinished upload ${file.id}; will retry`, error);
+        }
+      }
+    } catch (error) {
+      console.error('Could not look for unfinished uploads', error);
+    }
+
+    if (removed > 0) console.log(`Removed ${removed} unfinished uploads`);
+
+    return removed;
+  }
+}
+```
+
+```ts title="src/files/files.module.ts"
+import { StaleUploadsSweeper } from './stale-uploads.sweeper';
+
+  providers: [FilesRepository, FilesService, StaleUploadsSweeper],
+```
+
+## 9. Rate limits
+
+`GET /links/:token` is open to anyone, and every route answers 401 to a wrong token, so both are
+places to guess at. A rate limit makes guessing slow. Add `ThrottlerModule` to the root module and
+put `ThrottlerGuard` before `AuthGuard`, so even requests without a valid token are counted:
+
+```ts title="src/app.module.ts"
+import { ThrottlerGuard, ThrottlerModule, minutes } from 'bunavel/throttler';
+
+        // Requests per client IP and route, per minute. Behind proxies, TRUST_PROXY says how many,
+        // so the client's address is read from X-Forwarded-For instead of the proxy's.
+        ThrottlerModule.forRoot({
+          throttlers: [{ ttl: minutes(1), limit: config.rateLimit }],
+          trustProxy: config.trustProxy || false,
+        }),
+
+/** App-wide setup shared by main.ts and the tests. */
+export function configureApp(app: Application): Application {
+  // Rate limits first, so guessing tokens or links is slowed down too. Then every route needs a
+  // valid bearer token unless it is @Public().
+  app.useGlobalGuards(ThrottlerGuard, AuthGuard);
+
+  return app;
+}
+```
+
+Give the public link route a tighter limit of its own with `@Throttle()`:
+
+```ts title="src/files/links.controller.ts"
+import { Throttle } from 'bunavel/throttler';
+
+@Controller('/links')
+@Public()
+@Throttle({ default: { limit: 30 } })
+export class LinksController {
+```
+
+The 31st request within a minute is refused, with a `Retry-After` header:
+
+```sh
+for i in $(seq 1 31); do curl -s -o /dev/null localhost:3000/links/guess.guess; done
+curl -i localhost:3000/links/guess.guess
+```
+
+```text
+HTTP/1.1 429 Too Many Requests
+retry-after: 55
+{"statusCode":429,"message":"Too Many Requests"}
+```
+
+Behind a load balancer every request comes from the balancer's address, so all clients would
+share one budget. Set `TRUST_PROXY` to the number of proxies in front of the app and the client's
+address is read from `X-Forwarded-For`, counted from the right, so entries a client adds itself are
+ignored. Leave it at 0 when clients reach the app directly: otherwise anyone could pick their own
+address. The counters live in memory, per instance; with several instances, see
+[Rate limiting](/docs/security/rate-limiting) for the Redis store.
+
+## 10. Store files in S3
+
+Nothing in the files module knows where bytes go, so moving to a bucket is configuration. Point the
+app at an S3-compatible service with Bun's own variable names; here, a local MinIO and a key
+prefix:
+
+```sh
+STORAGE_DRIVER=s3 S3_BUCKET=bunavel-test S3_ENDPOINT=http://127.0.0.1:9000 \
+S3_ACCESS_KEY_ID=minioadmin S3_SECRET_ACCESS_KEY=minioadmin \
+STORAGE_PREFIX=example_file_uploads/ bun run start:dev
+```
+
+```text
+Listening on http://localhost:3000/ (storage: s3)
+```
+
+Upload and download work as before:
+
+```sh
+printf 'Hello from S3\n' > hello.txt
+curl localhost:3000/files -H "authorization: Bearer $TOKEN" -F file=@hello.txt
+curl localhost:3000/files/01a2750d-5484-7624-ac7d-2ba66d3a7d0e -H "authorization: Bearer $TOKEN"
+```
+
+```text
+{"id":"01a2750d-5484-7624-ac7d-2ba66d3a7d0e","name":"hello.txt","type":"text/plain;charset=utf-8","size":14,"createdAt":"2026-12-14T14:55:37.604Z"}
+Hello from S3
+```
+
+The object is in the bucket under `example_file_uploads/users/ada/01a2750d-5484-7624-ac7d-2ba66d3a7d0e`.
+For AWS S3, leave `S3_ENDPOINT` unset and set `S3_REGION`; for R2, use your account's endpoint.
+
+## 11. Test it
+
+Tests build the app with their own config: an in-memory database, a temporary directory as the
+disk, and tokens signed with a test secret. A helper keeps that in one place:
+
+```ts title="test/helpers.ts"
+/** The app on a fresh temporary directory; `close()` removes it again. */
+export async function createTestApp(overrides: Partial<AppConfig> = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'file-uploads-'));
+  const app = configureApp(await Bunavel.create(AppModule.forRoot(testConfig(root, overrides))));
+
+  await app.init();
+
+  return {
+    app,
+    root,
+    close: async () => {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    },
+  };
+}
+```
+
+Here is the test that proves the quota holds when uploads race. Two app instances share one
+database file, each with its own connection, as two processes would. Six 40-byte uploads start at
+once against a 100-byte quota, and exactly two may succeed. Counting usage in memory, or awaiting
+anything between the check and the insert, makes it fail:
+
+```ts title="test/quota.e2e.test.ts"
+/*
+ * Two app instances, each with its own connection to one database file, as two processes would
+ * have. Six uploads start at once, alternating between them. This fails if the quota were
+ * counted in memory per instance, or if anything awaited between the check and the insert.
+ */
+test('parallel uploads through two instances never add up to more than the quota', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'file-uploads-db-'));
+  const databasePath = join(dir, 'files.sqlite');
+  const first = await createTestApp({ quotaBytes: 100, databasePath });
+  const second = await createTestApp({ quotaBytes: 100, databasePath });
+
+  try {
+    const statuses = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        (i % 2 ? second : first).app
+          .handle(
+            new Request('http://localhost/files', {
+              method: 'POST',
+              headers: { authorization: ada },
+              body: upload(`${i}.bin`, 'x'.repeat(40)),
+            }),
+          )
+          .then((res) => res.status),
+      ),
+    );
+
+    expect(statuses.filter((s) => s === 201)).toHaveLength(2);
+    expect(statuses.filter((s) => s === 413)).toHaveLength(4);
+
+    const { used } = await request(second.app)
+      .get('/files/usage')
+      .set('authorization', ada)
+      .expect(200)
+      .json<Usage>();
+
+    expect(used).toBe(80);
+  } finally {
+    await first.close();
+    await second.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+```
+
+The other test files cover the rest, each in
+[`examples/file-uploads/test`](https://github.com/bunavel/bunavel/tree/main/examples/file-uploads/test):
+
+| File                          | What it proves                                                               |
+| ----------------------------- | ---------------------------------------------------------------------------- |
+| `files.e2e.test.ts`           | 401 without a valid token; another user can't list, read, link or delete.    |
+| `quota.e2e.test.ts`           | 413 over the quota, space freed by deletes, quotas per user, racing uploads. |
+| `upload-failures.e2e.test.ts` | The 5 MB cap; a failed write frees its quota; the startup sweep.             |
+| `links.e2e.test.ts`           | Links download, expire (410), refuse tampering (403), die with the file.     |
+| `rate-limit.e2e.test.ts`      | `RATE_LIMIT`, `TRUST_PROXY` and the tighter link limit.                      |
+| `config.test.ts`              | Production refuses to start without secrets; the example secret is refused.  |
+| `local-disk.test.ts`          | Keys with `..` can't leave the disk's root.                                  |
+| `file-names.test.ts`          | Hidden characters, emoji at the cut, and quotes in `content-disposition`.    |
+| `files.s3.e2e.test.ts`        | The same flow on a real bucket, under a random prefix it cleans up.          |
+
+```sh
+bun test
+```
+
+```text
+ 35 pass
+ 3 skip
+ 0 fail
+Ran 38 tests across 9 files.
+```
+
+The S3 suite skips without `TEST_S3_ENDPOINT`. Point it at MinIO to run it too:
+
+```sh
+TEST_S3_ENDPOINT=http://127.0.0.1:9000 TEST_S3_BUCKET=bunavel-test \
+TEST_S3_ACCESS_KEY_ID=minioadmin TEST_S3_SECRET_ACCESS_KEY=minioadmin bun test
+```
+
+```text
+ 36 pass
+ 0 fail
+Ran 36 tests across 9 files.
+```
+
+[Testing](/docs/fundamentals/testing) covers `request()` and the testing module in depth.
+
+## 12. Deploy
+
+Build a bundle and run it in production mode. Without `APP_SECRET` and `PUBLIC_URL` the app
+refuses to start:
+
+```sh
+bun run build
+NODE_ENV=production bun dist/main.js
+```
+
+```text
+error: APP_SECRET must be set in production
+```
+
+```sh
+NODE_ENV=production APP_SECRET=$(openssl rand -base64 48) PUBLIC_URL=https://files.example.com \
+  bun dist/main.js
+```
+
+```text
+Listening on http://localhost:3000/ (storage: local)
+```
+
+A container image builds the bundle in one stage and runs it in a slim one. The database (and the
+files, with the local driver) live in `/app/data`, a volume:
+
+```dockerfile title="Dockerfile"
+FROM oven/bun:1 AS build
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY . .
+ENV NODE_ENV=production
+RUN bun run build
+
+FROM oven/bun:1-slim
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/dist ./dist
+# The SQLite database and, with STORAGE_DRIVER=local, the files themselves.
+RUN mkdir -p /app/data && chown bun:bun /app/data
+VOLUME /app/data
+USER bun
+EXPOSE 3000
+CMD ["bun", "dist/main.js"]
+```
+
+```text title=".dockerignore"
+node_modules
+dist
+data
+.env
+.env.*
+!.env.example
+.git
+```
+
+<Callout type="warn">
+  The quota lock and the file records are in one SQLite file, so run one instance per volume. To run
+  several instances, move the records to a shared database such as Postgres (see
+  [SQL](/docs/data/sql)) and keep the check and insert in one transaction there, and use the S3
+  driver so every instance sees the same files.
+</Callout>
+
+[Deployment](/docs/deployment) covers health checks, graceful shutdown and single-file executables.
+
+## Next steps
+
+- Run the stale-upload sweep on a timer too, not only at startup, by calling `sweep()` from a
+  scheduled job: [Task scheduling](/docs/application/task-scheduling).
+- Let browsers upload straight to the bucket with a presigned `PUT` URL, and record the file
+  afterwards: [File storage](/docs/application/file-storage).
+- Replace operator-issued tokens with sign-up and sign-in:
+  [Authentication](/docs/security/authentication).
+- Check what the bytes really are (magic numbers, an image decoder) before accepting a file type:
+  [File upload](/docs/http/file-upload#types-and-extensions).

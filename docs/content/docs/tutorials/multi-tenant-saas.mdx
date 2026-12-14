@@ -1,0 +1,2008 @@
+---
+title: Multi-tenant SaaS backend
+description: Build a Postgres API with accounts, organizations, roles, email invitations, tenant-owned projects and an audit log.
+---
+
+In this tutorial you build the backend of a team product, from an empty project to a production
+build. People sign up, create an organization, invite teammates by email with a role, and work on
+projects that belong to that organization. Nobody outside an organization can see or touch its data,
+and every change lands in an audit log.
+
+The finished app is in the repository under
+[`examples/multi-tenant-saas`](https://github.com/bunavel/bunavel/tree/main/examples/multi-tenant-saas).
+
+## What you'll build
+
+| Route                                           | Who         | What it does                                   |
+| ----------------------------------------------- | ----------- | ---------------------------------------------- |
+| `POST /auth/signup`, `/auth/login`              | anyone      | Create an account or sign in; returns a token. |
+| `POST /auth/logout`, `GET /auth/me`             | signed in   | End the session, or show the signed-in user.   |
+| `POST /orgs`, `GET /orgs`                       | signed in   | Create an organization, list yours.            |
+| `GET /orgs/:orgId/audit`                        | admin       | The organization's audit log, newest first.    |
+| `/orgs/:orgId/projects` (CRUD)                  | member      | Projects; deleting one takes an admin.         |
+| `POST /orgs/:orgId/invitations`                 | admin       | Invite someone by email, to a lower role.      |
+| `GET /orgs/:orgId/invitations`                  | admin       | List the open invitations.                     |
+| `DELETE /orgs/:orgId/invitations/:invitationId` | admin       | Revoke an open invitation.                     |
+| `POST /invitations/accept`                      | the invitee | Join with the token from the email.            |
+| `GET /orgs/:orgId/members`                      | member      | List the organization's members.               |
+| `PATCH /orgs/:orgId/members/:userId`            | owner       | Change a member's role.                        |
+| `DELETE /orgs/:orgId/members/:userId`           | admin       | Remove a member you outrank.                   |
+
+Three rules hold for every request, and the tests at the end prove each of them:
+
+- **The tenant comes from the signed-in user.** A request names an organization in its path, but the
+  app only serves it if the caller is a member, and every query uses the org id from that membership.
+  A request for someone else's organization answers 404, exactly like one that doesn't exist.
+- **Secrets are stored hashed.** Session and invitation tokens are random values; the database keeps
+  their SHA-256, so a leaked table hands out nothing usable.
+- **A change and its audit entry commit together**, in one transaction: a change that rolls back
+  leaves no entry, and an audit entry that can't be written undoes the change.
+
+You'll use [SQL](/docs/data/sql) (Bun's Postgres client), [authentication](/docs/security/authentication)
+with your own token scheme, [guards](/docs/overview/guards) with route metadata,
+[mail](/docs/application/mail) and [rate limiting](/docs/security/rate-limiting).
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later.
+- Postgres 13 or later (for `gen_random_uuid()`). With Docker:
+  `docker run -d -p 5432:5432 -e POSTGRES_USER=bunavel -e POSTGRES_PASSWORD=bunavel postgres:17`.
+- The basics from [First steps](/docs/overview/first-steps): modules, controllers and providers.
+
+## 1. Create the project
+
+<Steps>
+<Step>
+
+### Scaffold it
+
+```sh
+bunx bunavel new multi-tenant-saas
+cd multi-tenant-saas
+```
+
+The CLI writes a starter app and installs `bunavel`, `zod` and `@types/bun`.
+
+</Step>
+<Step>
+
+### Run it
+
+```sh
+bun run start:dev
+```
+
+```text
+Starting multi-tenant-saas: bun --watch src/main.ts
+Application is running on http://localhost:3000/
+```
+
+```sh
+curl localhost:3000/
+```
+
+```text
+Hello World!
+```
+
+The app reloads when you save a file, so leave it running. Delete `src/app.controller.ts`,
+`src/app.service.ts`, their spec and `test/app.e2e.spec.ts`: you'll replace them. Empty the
+`controllers` and `providers` of `src/app.module.ts` for now.
+
+</Step>
+</Steps>
+
+## 2. Configuration
+
+The app reads four settings. Outside production each has a development default, so `bun run
+start:dev` works with nothing set. In production a missing one stops the app at boot instead of
+sending invitation links to `localhost`:
+
+```ts title="src/config/app.config.ts"
+type Env = Record<string, string | undefined>;
+
+/** A value from `env`. The development default is used only outside production. */
+function fromEnv(env: Env, name: string, devDefault: string): string {
+  const value = env[name];
+
+  if (value) return value;
+
+  if (env.NODE_ENV === 'production') throw new Error(`${name} must be set in production`);
+
+  return devDefault;
+}
+
+/**
+ * The app's settings, read when the app boots (Bun loads `.env` for you). `env` is read at run
+ * time, so the production checks apply even to a bundle built without NODE_ENV=production.
+ */
+export const appConfig = (env: Env = process.env) => ({
+  databaseUrl: fromEnv(env, 'DATABASE_URL', 'postgres://bunavel:bunavel@localhost:5432/bunavel'),
+  // The web app's URL: invitation emails link to it.
+  appUrl: fromEnv(env, 'APP_URL', 'http://localhost:5173'),
+  mailFrom: env.MAIL_FROM ?? 'Acme <team@acme.dev>',
+  // Without a key, emails are printed to the console; that is refused in production.
+  resendApiKey: fromEnv(env, 'RESEND_API_KEY', ''),
+});
+
+export type AppConfig = ReturnType<typeof appConfig>;
+```
+
+`env` is a parameter for two reasons. The bundler replaces a literal `process.env.NODE_ENV` with its
+value at build time, while `env.NODE_ENV` is read when the app runs. And tests can pass an
+environment in instead of changing the real one.
+
+Document the settings in `.env.example`. Bun loads `.env` by itself, so copy it to `.env` and edit
+it. The API key is left empty on purpose: an empty value never passes the production check.
+
+```sh title=".env.example"
+# Postgres. Outside production it defaults to postgres://bunavel:bunavel@localhost:5432/bunavel
+DATABASE_URL=postgres://bunavel:bunavel@localhost:5432/saas
+# The public URL of your web app: invitation links point at it. Required in production.
+APP_URL=http://localhost:5173
+# The sender of every email.
+MAIL_FROM="Acme <team@acme.dev>"
+# Sends through Resend when set. Without it, emails are printed to the console (refused in production).
+RESEND_API_KEY=
+PORT=3000
+```
+
+For typed, validated settings with a schema, see [Configuration](/docs/application/configuration).
+
+## 3. The database
+
+`SqlModule` from `bunavel/sql` registers Bun's own SQL client, `Bun.sql`, as the `Sql` provider. It
+opens the connection at boot, fails startup if it can't, and closes it on shutdown:
+
+```ts title="src/database/database.module.ts"
+import { Module } from 'bunavel';
+import { SqlModule } from 'bunavel/sql';
+import { appConfig } from '../config/app.config';
+import { SchemaService } from './schema.service';
+
+@Module({
+  imports: [
+    // Global: every module can inject(Sql). The factory runs at boot, so DATABASE_URL is read then.
+    SqlModule.forRootAsync({ useFactory: () => ({ url: appConfig().databaseUrl }) }),
+  ],
+  providers: [SchemaService],
+})
+export class DatabaseModule {}
+```
+
+To keep the tutorial to one command, `SchemaService` creates the tables at boot. The file is imported
+as text, so `bun run build` inlines it into the bundle:
+
+```ts title="src/database/schema.service.ts"
+import { Injectable, inject, type OnModuleInit } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+// Imported as text, so `bun run build` inlines it into the bundle.
+import schema from './schema.sql' with { type: 'text' };
+
+/**
+ * Creates the tables at boot if they are missing. That keeps the tutorial to one command; a
+ * production app runs migrations instead (the statements in schema.sql are the first one).
+ */
+@Injectable()
+export class SchemaService implements OnModuleInit {
+  private readonly sql = inject(Sql);
+
+  async onModuleInit() {
+    await this.sql.unsafe(schema);
+  }
+}
+```
+
+TypeScript needs to know what a `.sql` import is:
+
+```ts title="src/assets.d.ts"
+// `import schema from './schema.sql' with { type: 'text' }` is a string.
+declare module '*.sql' {
+  const text: string;
+
+  export default text;
+}
+```
+
+Start `schema.sql` with users and their sessions. Each later step appends its tables to this file:
+
+```sql title="src/database/schema.sql"
+-- The app's tables. Every row a tenant owns carries its org_id.
+create table if not exists users (
+  id uuid primary key default gen_random_uuid(),
+  email text not null unique,
+  name text not null,
+  password_hash text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists sessions (
+  token_hash text primary key,
+  user_id uuid not null references users (id) on delete cascade,
+  expires_at timestamptz not null
+);
+```
+
+Import `DatabaseModule` in `AppModule`:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { DatabaseModule } from './database/database.module';
+
+@Module({
+  imports: [DatabaseModule],
+})
+export class AppModule {}
+```
+
+The app restarts and creates the two tables. If Postgres isn't reachable, it stops with
+`SqlModule: could not connect: ...` instead.
+
+## 4. Accounts and sessions
+
+A user signs up or logs in and gets a **token**: 32 random bytes, sent back on every request as
+`Authorization: Bearer <token>`. The database stores only the token's SHA-256.
+
+```ts title="src/common/tokens.ts"
+/** A random, URL-safe secret: 32 bytes from the system's CSPRNG. */
+export function randomToken(): string {
+  return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+}
+
+/**
+ * The SHA-256 of a token, as stored in the database. Only the hash is kept, so a leaked table
+ * doesn't hand out working sessions or invitations.
+ */
+export function hashToken(token: string): string {
+  return new Bun.CryptoHasher('sha256').update(token).digest('hex');
+}
+```
+
+<Steps>
+<Step>
+
+### Sessions
+
+`SessionsService` creates a session and turns a request back into its user:
+
+```ts title="src/sessions/sessions.service.ts"
+import { Injectable, inject, type RequestContext } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { hashToken, randomToken } from '../common/tokens';
+import type { AuthUser } from './interfaces/auth-user.interface';
+
+const SESSION_DAYS = 30;
+
+/** Opaque bearer tokens. The client keeps the token; the database keeps only its hash. */
+@Injectable()
+export class SessionsService {
+  private readonly sql = inject(Sql);
+
+  async create(userId: string): Promise<string> {
+    const token = randomToken();
+
+    // Housekeeping: the user's expired sessions go when they start a new one.
+    await this.sql`delete from sessions where user_id = ${userId} and expires_at <= now()`;
+    await this.sql`
+      insert into sessions (token_hash, user_id, expires_at)
+      values (${hashToken(token)}, ${userId}, now() + make_interval(days => ${SESSION_DAYS}))`;
+
+    return token;
+  }
+
+  /** The user behind `Authorization: Bearer <token>`, or null when the token is missing or expired. */
+  async authenticate(ctx: RequestContext): Promise<AuthUser | null> {
+    const token = bearerToken(ctx.headers.get('authorization'));
+
+    if (!token) return null;
+
+    const [user] = await this.sql<AuthUser[]>`
+      select u.id, u.email, u.name
+      from sessions s join users u on u.id = s.user_id
+      where s.token_hash = ${hashToken(token)} and s.expires_at > now()`;
+
+    return user ?? null;
+  }
+
+  async revoke(ctx: RequestContext): Promise<void> {
+    const token = bearerToken(ctx.headers.get('authorization'));
+
+    if (token) await this.sql`delete from sessions where token_hash = ${hashToken(token)}`;
+  }
+}
+
+function bearerToken(header: string | null): string | null {
+  const match = header?.match(/^Bearer ([\w-]{20,100})$/);
+
+  return match?.[1] ?? null;
+}
+```
+
+Values in a `sql` template are sent as parameters, never spliced into the SQL text, so they can't
+inject SQL. Export the service from `SessionsModule`
+(`@Module({ providers: [SessionsService], exports: [SessionsService] })`), and describe the user:
+
+```ts title="src/sessions/interfaces/auth-user.interface.ts"
+/** The signed-in user, as `ctx.user` holds it (see src/types.d.ts). */
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+}
+```
+
+```ts title="src/types.d.ts"
+import type { AuthUser } from './sessions/interfaces/auth-user.interface';
+
+// Types ctx.user app-wide: the user SessionsService.authenticate() resolves.
+declare module 'bunavel' {
+  interface Register {
+    user: AuthUser;
+  }
+}
+```
+
+</Step>
+<Step>
+
+### Sign-up and login
+
+The request bodies are zod schemas. Emails are trimmed and lowercased once, here, so every later
+comparison (login, invitations) is exact. Names refuse control characters, because they end up in
+email subjects:
+
+```ts title="src/accounts/dto/account.dto.ts"
+import { z } from 'zod';
+
+/** Emails are compared lowercased everywhere: sign-in, invitations, acceptance. */
+export const Email = z.string().trim().toLowerCase().max(254).pipe(z.email());
+
+/** A display name: no control characters, so it is safe in an email subject. */
+export const Name = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(/^[^\p{Cc}]+$/u, 'No control characters');
+
+export const SignupBody = z.object({
+  email: Email,
+  name: Name,
+  password: z.string().min(10).max(200),
+});
+
+export const LoginBody = z.object({ email: Email, password: z.string().max(200) });
+```
+
+`Passwords` from `bunavel/auth` hashes with `Bun.password` (argon2id) on Bun's worker threads. Login
+verifies against a dummy hash when the email is unknown, so a wrong email and a wrong password take as
+long and give the same answer:
+
+```ts title="src/accounts/accounts.service.ts"
+import { ConflictException, Injectable, UnauthorizedException, inject } from 'bunavel';
+import { Passwords } from 'bunavel/auth';
+import { Sql } from 'bunavel/sql';
+import type { AuthUser } from '../sessions/interfaces/auth-user.interface';
+import { SessionsService } from '../sessions/sessions.service';
+
+type UserRow = AuthUser & { password_hash: string };
+
+@Injectable()
+export class AccountsService {
+  private readonly sql = inject(Sql);
+  private readonly passwords = inject(Passwords);
+  private readonly sessions = inject(SessionsService);
+  // Verified when the email is unknown, so both failures take as long.
+  private readonly dummyHash = this.passwords.hash('not a real password');
+
+  async signup(input: { email: string; name: string; password: string }) {
+    const passwordHash = await this.passwords.hash(input.password);
+    const [user] = await this.sql<AuthUser[]>`
+      insert into users (email, name, password_hash)
+      values (${input.email}, ${input.name}, ${passwordHash})
+      on conflict (email) do nothing
+      returning id, email, name`;
+
+    if (!user) throw new ConflictException('An account with this email already exists');
+
+    return { user, token: await this.sessions.create(user.id) };
+  }
+
+  async login(input: { email: string; password: string }) {
+    const [row] = await this.sql<UserRow[]>`
+      select id, email, name, password_hash from users where email = ${input.email}`;
+    const valid = await this.passwords.verify(
+      input.password,
+      row?.password_hash ?? (await this.dummyHash),
+    );
+
+    if (!row || !valid) throw new UnauthorizedException('Wrong email or password');
+
+    const { password_hash: _, ...user } = row;
+
+    return { user, token: await this.sessions.create(user.id) };
+  }
+}
+```
+
+The controller marks sign-up and login `@Public()`: in a moment every other route requires a user.
+
+```ts title="src/accounts/accounts.controller.ts"
+import { Controller, Get, Post, inject, type Ctx } from 'bunavel';
+import { Public } from 'bunavel/auth';
+import { SessionsService } from '../sessions/sessions.service';
+import { AccountsService } from './accounts.service';
+import { LoginBody, SignupBody } from './dto/account.dto';
+
+@Controller('/auth')
+export class AccountsController {
+  private readonly accounts = inject(AccountsService);
+  private readonly sessions = inject(SessionsService);
+
+  @Post('/signup', { body: SignupBody })
+  @Public()
+  signup(ctx: Ctx<'/signup', { body: typeof SignupBody }>) {
+    ctx.status(201);
+
+    return this.accounts.signup(ctx.body);
+  }
+
+  @Post('/login', { body: LoginBody })
+  @Public()
+  login(ctx: Ctx<'/login', { body: typeof LoginBody }>) {
+    return this.accounts.login(ctx.body);
+  }
+
+  @Post('/logout')
+  async logout(ctx: Ctx<'/logout'>) {
+    await this.sessions.revoke(ctx);
+    ctx.status(204);
+  }
+
+  @Get('/me')
+  me(ctx: Ctx<'/me'>) {
+    return ctx.user;
+  }
+}
+```
+
+`AccountsModule` imports `SessionsModule` and lists the controller and the service.
+
+<Callout type="warn">
+  Sign-up doesn't verify the email address. Invitations below are only accepted by an account with
+  the invited email, so before production, send a verification link at sign-up and refuse to accept
+  invitations (or sign in) until the address is confirmed.
+</Callout>
+
+</Step>
+<Step>
+
+### Wire up authentication
+
+`AuthModule` takes an `authenticate` function that turns a request into a user. Give it the
+sessions service, and add `PasswordsModule` and `AccountsModule`:
+
+```ts title="src/app.module.ts"
+import { Module, type Application } from 'bunavel';
+import { AuthGuard, AuthModule, PasswordsModule } from 'bunavel/auth';
+import { AccountsModule } from './accounts/accounts.module';
+import { DatabaseModule } from './database/database.module';
+import { SessionsModule } from './sessions/sessions.module';
+import { SessionsService } from './sessions/sessions.service';
+
+@Module({
+  imports: [
+    DatabaseModule,
+    PasswordsModule.forRoot(),
+    // ctx.user comes from the bearer token, through SessionsService.
+    AuthModule.forRootAsync({
+      imports: [SessionsModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: (ctx) => sessions.authenticate(ctx),
+      }),
+    }),
+    AccountsModule,
+  ],
+})
+export class AppModule {}
+
+/** App-wide setup shared by main.ts and the tests. */
+export function configureApp(app: Application): Application {
+  app.useGlobalGuards(AuthGuard);
+
+  return app;
+}
+```
+
+`AuthGuard` as a global guard answers 401 on every route that isn't `@Public()`. `configureApp` is
+shared with the tests, so they run the app exactly as `main.ts` does:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule, configureApp } from './app.module';
+
+const app = configureApp(await Bunavel.create(AppModule));
+
+app.enableShutdownHooks();
+// Port: $BUN_PORT, $PORT or $NODE_PORT, else 3000.
+const server = await app.listen();
+
+console.log(`Application is running on ${server.url}`);
+```
+
+</Step>
+<Step>
+
+### Try it
+
+Sign up Ada:
+
+```sh
+curl -X POST localhost:3000/auth/signup -H 'content-type: application/json' \
+  -d '{"email":"ada@example.com","name":"Ada","password":"correct horse battery"}'
+```
+
+```json
+{
+  "user": {
+    "id": "73c490fd-4b70-40a5-b65d-00ad87b408ee",
+    "email": "ada@example.com",
+    "name": "Ada"
+  },
+  "token": "8cYQvzU1hFXhi1SRyTJuhzrXB_f7NOIWZ3Yzz_H3aZU"
+}
+```
+
+And Bob, whom later steps use as the outsider:
+
+```sh
+curl -X POST localhost:3000/auth/signup -H 'content-type: application/json' \
+  -d '{"email":"bob@example.com","name":"Bob","password":"correct horse battery"}'
+```
+
+```json
+{
+  "user": {
+    "id": "f56827c0-2360-4b16-9d9e-d6f0a852be9e",
+    "email": "bob@example.com",
+    "name": "Bob"
+  },
+  "token": "WWTxAbvHp64KTUWh-n9LQAfyPuK5v-xDhHNl73sUWJU"
+}
+```
+
+Keep both tokens in shell variables (yours differ), then call a protected route with Ada's:
+
+```sh
+ADA=8cYQvzU1hFXhi1SRyTJuhzrXB_f7NOIWZ3Yzz_H3aZU
+BOB=WWTxAbvHp64KTUWh-n9LQAfyPuK5v-xDhHNl73sUWJU
+curl localhost:3000/auth/me -H "authorization: Bearer $ADA"
+```
+
+```json
+{ "id": "73c490fd-4b70-40a5-b65d-00ad87b408ee", "email": "ada@example.com", "name": "Ada" }
+```
+
+Without a token:
+
+```sh
+curl -i localhost:3000/auth/me
+```
+
+```text
+HTTP/1.1 401 Unauthorized
+```
+
+Signing up twice:
+
+```sh
+curl -X POST localhost:3000/auth/signup -H 'content-type: application/json' \
+  -d '{"email":"ada@example.com","name":"Ada","password":"correct horse battery"}'
+```
+
+```json
+{ "statusCode": 409, "message": "An account with this email already exists" }
+```
+
+A wrong password:
+
+```sh
+curl -X POST localhost:3000/auth/login -H 'content-type: application/json' \
+  -d '{"email":"ada@example.com","password":"wrong password"}'
+```
+
+```json
+{ "statusCode": 401, "message": "Wrong email or password" }
+```
+
+</Step>
+</Steps>
+
+## 5. Rate limits
+
+Login can be brute-forced, and later steps add routes that send email. `bunavel/throttler` caps how
+often each client calls a route. Keep the limits in one place:
+
+```ts title="src/config/rate-limits.ts"
+import { minutes } from 'bunavel/throttler';
+
+/** Requests per minute and client on ordinary routes. */
+export const DEFAULT_LIMIT = 120;
+
+/**
+ * The strict limit on routes that guess passwords or tokens, or send email: sign-up, login,
+ * inviting and accepting. `AUTH_RATE_LIMIT` changes it (default 10 a minute).
+ */
+export const authLimit = {
+  ttl: minutes(1),
+  limit: () => Number(process.env.AUTH_RATE_LIMIT ?? 10),
+};
+```
+
+Register the module with the default limit, and run `ThrottlerGuard` before `AuthGuard`, so even
+requests with bad tokens are counted:
+
+```ts title="src/app.module.ts"
+import { ThrottlerGuard, ThrottlerModule, minutes } from 'bunavel/throttler';
+import { DEFAULT_LIMIT } from './config/rate-limits';
+// ...
+    ThrottlerModule.forRoot([{ ttl: minutes(1), limit: DEFAULT_LIMIT }]),
+// ...
+export function configureApp(app: Application): Application {
+  // Rate limits first, then: every route needs a signed-in user unless it is @Public().
+  app.useGlobalGuards(ThrottlerGuard, AuthGuard);
+
+  return app;
+}
+```
+
+Then tighten sign-up and login with `@Throttle()`:
+
+```ts title="src/accounts/accounts.controller.ts"
+import { Throttle } from 'bunavel/throttler';
+import { authLimit } from '../config/rate-limits';
+// ...
+  @Post('/signup', { body: SignupBody })
+  @Public()
+  @Throttle({ default: authLimit })
+  signup(ctx: Ctx<'/signup', { body: typeof SignupBody }>) {
+// ...
+  @Post('/login', { body: LoginBody })
+  @Public()
+  @Throttle({ default: authLimit })
+  login(ctx: Ctx<'/login', { body: typeof LoginBody }>) {
+```
+
+Saving restarts the app with fresh counters. Guess a password eleven times:
+
+```sh
+for i in $(seq 1 11); do
+  curl -s -o /dev/null -w '%{http_code} ' -X POST localhost:3000/auth/login \
+    -H 'content-type: application/json' -d '{"email":"ada@example.com","password":"guess guess"}'
+done
+```
+
+```text
+401 401 401 401 401 401 401 401 401 401 429
+```
+
+Ten attempts a minute are allowed; the eleventh is refused, and the 429 carries a `Retry-After`
+header. Clients are told apart by IP address; behind a proxy, set `trustProxy` (see
+[Rate limiting](/docs/security/rate-limiting#behind-a-proxy)), and with several instances use the
+Redis store so they share counts.
+
+## 6. Organizations, tenancy and the audit log
+
+<Steps>
+<Step>
+
+### The tables
+
+Append three tables to `schema.sql`, in this order, since each references the ones before it:
+
+```sql title="src/database/schema.sql"
+create table if not exists organizations (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists memberships (
+  org_id uuid not null references organizations (id) on delete cascade,
+  user_id uuid not null references users (id) on delete cascade,
+  role text not null check (role in ('owner', 'admin', 'member')),
+  created_at timestamptz not null default now(),
+  primary key (org_id, user_id)
+);
+
+create table if not exists audit_events (
+  id bigint generated always as identity primary key,
+  org_id uuid not null references organizations (id) on delete cascade,
+  actor_id uuid references users (id) on delete set null,
+  action text not null,
+  target text not null,
+  data jsonb not null default '{}',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists audit_events_org_idx on audit_events (org_id, id desc);
+```
+
+A membership is a user's role in one organization. Roles rank owner > admin > member:
+
+```ts title="src/tenancy/interfaces/membership.interface.ts"
+export type OrgRole = 'owner' | 'admin' | 'member';
+
+/** The signed-in user's membership in the organization a request is for. */
+export interface Membership {
+  orgId: string;
+  userId: string;
+  role: OrgRole;
+}
+```
+
+```ts title="src/tenancy/roles.ts"
+import type { OrgRole } from './interfaces/membership.interface';
+
+const RANK: Record<OrgRole, number> = { member: 1, admin: 2, owner: 3 };
+
+/** Whether `role` is `min` or above it: owner > admin > member. */
+export function hasRole(role: OrgRole, min: OrgRole): boolean {
+  return RANK[role] >= RANK[min];
+}
+
+/** Whether `role` ranks strictly above `other`. */
+export function outranks(role: OrgRole, other: OrgRole): boolean {
+  return RANK[role] > RANK[other];
+}
+```
+
+`MembershipsService.find(orgId, userId)` selects the row (see
+`src/tenancy/memberships.service.ts`), and `TenancyModule` exports it.
+
+</Step>
+<Step>
+
+### The audit log
+
+`record()` takes the database handle to write on. Services pass the transaction that made the change,
+so a rolled-back change leaves no entry and a committed one always has one:
+
+```ts title="src/audit/audit.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { SQL } from 'bun';
+import type { AuditEntry, AuditEvent } from './interfaces/audit-event.interface';
+
+@Injectable()
+export class AuditService {
+  private readonly sql = inject(Sql);
+
+  /**
+   * Records an event on `db`: pass the transaction that made the change, so the change and its
+   * audit entry commit (or roll back) together.
+   */
+  async record(db: SQL, entry: AuditEntry): Promise<void> {
+    await db`
+      insert into audit_events (org_id, actor_id, action, target, data)
+      values (${entry.orgId}, ${entry.actorId}, ${entry.action}, ${entry.target},
+              ${db.json(entry.data ?? {})})`;
+  }
+
+  /** The organization's newest events first, `limit` at a time, older than `before` if given. */
+  list(orgId: string, page: { limit: number; before?: string }): Promise<AuditEvent[]> {
+    return this.sql<AuditEvent[]>`
+      select id::text, actor_id as "actorId", action, target, data, created_at as "createdAt"
+      from audit_events
+      where org_id = ${orgId} ${page.before ? this.sql`and id < ${page.before}` : this.sql``}
+      -- The table's id, not the text column of the same name in the select list.
+      order by audit_events.id desc
+      limit ${page.limit}`;
+  }
+}
+```
+
+The ids leave as text, since a `bigint` can outgrow a JavaScript number. That is also why the
+`order by` names the table's column: `order by id` would pick the text column of the select list and
+sort `10` before `9`. `AuditEntry` (org, actor, action, target, data) and the `AuditAction` names are
+in `src/audit/interfaces/audit-event.interface.ts`.
+
+</Step>
+<Step>
+
+### The tenant guard
+
+This guard is the heart of the app. Every route under `/orgs/:orgId` uses it. It looks up the
+caller's membership in that organization and refuses the request when there is none. It stores the
+membership in `ctx.state`, and handlers read the org id from there, never from the request:
+
+```ts title="src/tenancy/guards/tenant.guard.ts"
+import {
+  ForbiddenException,
+  NotFoundException,
+  UnauthorizedException,
+  inject,
+  type CanActivate,
+  type Context,
+} from 'bunavel';
+import { Authenticator, resolveUser } from 'bunavel/auth';
+import { z } from 'zod';
+import { MIN_ROLE } from '../decorators/min-role.decorator';
+import type { Membership, OrgRole } from '../interfaces/membership.interface';
+import { MembershipsService } from '../memberships.service';
+import { hasRole } from '../roles';
+
+const MEMBERSHIP = Symbol('membership');
+const OrgId = z.uuid();
+
+/**
+ * Resolves the organization of a `/orgs/:orgId/...` route from the signed-in user's
+ * memberships. Someone who isn't a member gets a 404, the same answer as for an organization
+ * that doesn't exist, so ids can't be probed. `@MinRole()` then checks the member's role.
+ */
+export class TenantGuard implements CanActivate {
+  private readonly memberships = inject(MembershipsService);
+  private readonly authenticator = inject(Authenticator);
+
+  async canActivate(ctx: Context): Promise<boolean> {
+    // The same once-per-request lookup AuthGuard uses, so this guard works on its own too.
+    const user = await resolveUser(ctx, this.authenticator);
+
+    if (!user) throw new UnauthorizedException();
+
+    const orgId = OrgId.safeParse((ctx.params as { orgId?: string }).orgId);
+    const membership = orgId.success ? await this.memberships.find(orgId.data, user.id) : undefined;
+
+    if (!membership) throw new NotFoundException('Organization not found');
+
+    const min = ctx.route.metadata.get(MIN_ROLE) as OrgRole | undefined;
+
+    if (min && !hasRole(membership.role, min)) {
+      throw new ForbiddenException(`This needs the ${min} role`);
+    }
+
+    ctx.state.set(MEMBERSHIP, membership);
+
+    return true;
+  }
+}
+
+/** The membership TenantGuard resolved: queries take the org id from here, never from input. */
+export function currentMembership(ctx: Pick<Context, 'state'>): Membership {
+  const membership = ctx.state.get(MEMBERSHIP) as Membership | undefined;
+
+  if (!membership) throw new Error('currentMembership() needs @UseGuards(TenantGuard)');
+
+  return membership;
+}
+```
+
+Guards run before validation (see [Request lifecycle](/docs/faq/request-lifecycle)), so the guard
+checks the id's shape itself: `/orgs/acme` is a 404, not a database error. `@MinRole()` is a
+metadata decorator the guard reads from `ctx.route.metadata`:
+
+```ts title="src/tenancy/decorators/min-role.decorator.ts"
+import { SetMetadata } from 'bunavel';
+import type { OrgRole } from '../interfaces/membership.interface';
+
+export const MIN_ROLE = Symbol('minRole');
+
+/** `@MinRole('admin')`: the route needs that role or a higher one in the organization. */
+export const MinRole = (role: OrgRole) => SetMetadata(MIN_ROLE, role);
+```
+
+<Callout type="warn">
+  Never take the tenant from a header such as `X-Tenant-Id` or from the request body. The client
+  chooses those. The path names the organization the caller asks for; the membership decides whether
+  they get it.
+</Callout>
+
+</Step>
+<Step>
+
+### Organizations
+
+The request schemas for this folder, members included:
+
+```ts title="src/organizations/dto/organization.dto.ts"
+import { z } from 'zod';
+import { Name } from '../../accounts/dto/account.dto';
+
+export const CreateOrgBody = z.object({ name: Name });
+
+export const OrgParams = z.object({ orgId: z.uuid() });
+export const MemberParams = OrgParams.extend({ userId: z.uuid() });
+
+// The owner role isn't handed out: each organization has exactly one owner, its creator.
+export const ChangeRoleBody = z.object({ role: z.enum(['admin', 'member']) });
+```
+
+Creating an organization inserts it, makes its creator the owner and records the event, in one
+transaction:
+
+```ts title="src/organizations/organizations.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { AuditService } from '../audit/audit.service';
+import type { OrgRole } from '../tenancy/interfaces/membership.interface';
+import type { Organization } from './interfaces/organization.interface';
+
+@Injectable()
+export class OrganizationsService {
+  private readonly sql = inject(Sql);
+  private readonly audit = inject(AuditService);
+
+  /** Creates the organization with its creator as the owner, in one transaction. */
+  create(userId: string, name: string): Promise<Organization> {
+    return this.sql.begin(async (tx) => {
+      const [org] = await tx<{ id: string }[]>`
+        insert into organizations (name) values (${name}) returning id`;
+
+      await tx`
+        insert into memberships (org_id, user_id, role) values (${org!.id}, ${userId}, 'owner')`;
+      await this.audit.record(tx, {
+        orgId: org!.id,
+        actorId: userId,
+        action: 'org.created',
+        target: `org:${org!.id}`,
+        data: { name },
+      });
+
+      return { id: org!.id, name, role: 'owner' as const };
+    });
+  }
+
+  /** The organizations the user belongs to, with their role in each. */
+  listFor(userId: string): Promise<Organization[]> {
+    return this.sql<Organization[]>`
+      select o.id, o.name, m.role
+      from memberships m join organizations o on o.id = m.org_id
+      where m.user_id = ${userId}
+      order by o.created_at`;
+  }
+
+  async get(orgId: string, role: OrgRole): Promise<Organization> {
+    const [org] = await this.sql<{ id: string; name: string }[]>`
+      select id, name from organizations where id = ${orgId}`;
+
+    return { ...org!, role };
+  }
+}
+```
+
+```ts title="src/organizations/organizations.controller.ts"
+import { Controller, Get, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import { TenantGuard, currentMembership } from '../tenancy/guards/tenant.guard';
+import { CreateOrgBody } from './dto/organization.dto';
+import { OrganizationsService } from './organizations.service';
+
+@Controller('/orgs')
+export class OrganizationsController {
+  private readonly orgs = inject(OrganizationsService);
+
+  @Post('/', { body: CreateOrgBody })
+  create(ctx: Ctx<'/', { body: typeof CreateOrgBody }>) {
+    ctx.status(201);
+
+    return this.orgs.create(ctx.user!.id, ctx.body.name);
+  }
+
+  // Only the user's own organizations: the list is scoped by membership.
+  @Get('/')
+  list(ctx: Ctx<'/'>) {
+    return this.orgs.listFor(ctx.user!.id);
+  }
+
+  @Get('/:orgId')
+  @UseGuards(TenantGuard)
+  get(ctx: Ctx<'/:orgId'>) {
+    const { orgId, role } = currentMembership(ctx);
+
+    return this.orgs.get(orgId, role);
+  }
+}
+```
+
+`ctx.user!` is safe on these routes: the global `AuthGuard` already refused anonymous requests.
+
+The audit log gets its route, readable by admins and the owner:
+
+```ts title="src/audit/audit.controller.ts"
+import { Controller, Get, UseGuards, inject, type Ctx } from 'bunavel';
+import { z } from 'zod';
+import { MinRole } from '../tenancy/decorators/min-role.decorator';
+import { TenantGuard, currentMembership } from '../tenancy/guards/tenant.guard';
+import { AuditService } from './audit.service';
+
+const AuditQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  before: z
+    .string()
+    .regex(/^\d{1,18}$/)
+    .optional(),
+});
+
+@Controller('/orgs/:orgId/audit')
+@UseGuards(TenantGuard)
+export class AuditController {
+  private readonly audit = inject(AuditService);
+
+  // Admins and the owner read the log; members don't.
+  @Get('/', { query: AuditQuery })
+  @MinRole('admin')
+  list(ctx: Ctx<'/', { query: typeof AuditQuery }>) {
+    return this.audit.list(currentMembership(ctx).orgId, ctx.query);
+  }
+}
+```
+
+Three modules hold this: `TenancyModule` (exports `MembershipsService`), `AuditModule` (imports
+`TenancyModule`, has the controller, exports `AuditService`) and `OrganizationsModule` (imports both,
+since the guard and the service inject from them). Import `OrganizationsModule` and `AuditModule` in
+`AppModule`.
+
+</Step>
+<Step>
+
+### Try it
+
+Ada creates Acme:
+
+```sh
+curl -X POST localhost:3000/orgs -H "authorization: Bearer $ADA" \
+  -H 'content-type: application/json' -d '{"name":"Acme"}'
+```
+
+```json
+{ "id": "f45cd4d8-0d56-40fd-bcce-080bf7238985", "name": "Acme", "role": "owner" }
+```
+
+Bob belongs to no organization:
+
+```sh
+ORG=f45cd4d8-0d56-40fd-bcce-080bf7238985
+curl localhost:3000/orgs -H "authorization: Bearer $BOB"
+```
+
+```json
+[]
+```
+
+and Acme answers him as if it didn't exist:
+
+```sh
+curl localhost:3000/orgs/$ORG -H "authorization: Bearer $BOB"
+```
+
+```json
+{ "statusCode": 404, "message": "Organization not found" }
+```
+
+Ada's audit log has its first entry:
+
+```sh
+curl localhost:3000/orgs/$ORG/audit -H "authorization: Bearer $ADA"
+```
+
+```json
+[
+  {
+    "id": "1",
+    "actorId": "73c490fd-4b70-40a5-b65d-00ad87b408ee",
+    "action": "org.created",
+    "target": "org:f45cd4d8-0d56-40fd-bcce-080bf7238985",
+    "data": { "name": "Acme" },
+    "createdAt": "2026-12-14T15:16:05.905Z"
+  }
+]
+```
+
+</Step>
+</Steps>
+
+## 7. Projects
+
+Projects belong to an organization. The table carries `org_id`, and **every** query filters on it:
+
+```sql title="src/database/schema.sql"
+create table if not exists projects (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references organizations (id) on delete cascade,
+  name text not null,
+  description text not null default '',
+  created_by uuid not null references users (id),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists projects_org_idx on projects (org_id, created_at);
+```
+
+The update schema is written out, not derived with `.partial()`: a partial of the create schema would
+keep its `.default('')`, and renaming a project would wipe its description.
+
+```ts title="src/projects/dto/project.dto.ts"
+import { z } from 'zod';
+
+export const ProjectParams = z.object({ orgId: z.uuid(), projectId: z.uuid() });
+
+const ProjectName = z.string().trim().min(1).max(100);
+const ProjectDescription = z.string().trim().max(2000);
+
+export const CreateProjectBody = z.object({
+  name: ProjectName,
+  description: ProjectDescription.default(''),
+});
+
+// Its own schema, not CreateProjectBody.partial(): a partial keeps the default, so
+// `{ "name": "x" }` would reset the description to ''.
+export const UpdateProjectBody = z
+  .object({ name: ProjectName.optional(), description: ProjectDescription.optional() })
+  .refine((body) => body.name !== undefined || body.description !== undefined, 'Nothing to update');
+```
+
+The service takes the org id from the caller's membership. A project id from another organization
+matches no row, so get, update and delete answer 404 for it, as for a project that doesn't exist:
+
+```ts title="src/projects/projects.service.ts"
+// ...
+  async get(orgId: string, id: string): Promise<Project> {
+    const [project] = await this.sql<Project[]>`
+      select ${this.columns} from projects where org_id = ${orgId} and id = ${id}`;
+
+    if (!project) throw new NotFoundException('Project not found');
+
+    return project;
+  }
+// ...
+  remove(actor: Membership, id: string): Promise<void> {
+    return this.sql.begin(async (tx) => {
+      const [project] = await tx<{ name: string }[]>`
+        delete from projects where org_id = ${actor.orgId} and id = ${id} returning name`;
+
+      if (!project) throw new NotFoundException('Project not found');
+
+      await this.record(tx, actor, 'project.deleted', id, { name: project.name });
+    });
+  }
+```
+
+`list`, `create` and `update` follow the same pattern; the whole file is
+`src/projects/projects.service.ts`. The controller guards every route with `TenantGuard`, and deleting
+takes an admin:
+
+```ts title="src/projects/projects.controller.ts"
+import { Controller, Delete, Get, Patch, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import { MinRole } from '../tenancy/decorators/min-role.decorator';
+import { TenantGuard, currentMembership } from '../tenancy/guards/tenant.guard';
+import { CreateProjectBody, ProjectParams, UpdateProjectBody } from './dto/project.dto';
+import { ProjectsService } from './projects.service';
+
+type WithProject = { params: typeof ProjectParams };
+
+@Controller('/orgs/:orgId/projects')
+@UseGuards(TenantGuard)
+export class ProjectsController {
+  private readonly projects = inject(ProjectsService);
+
+  @Get('/')
+  list(ctx: Ctx<'/'>) {
+    return this.projects.list(currentMembership(ctx).orgId);
+  }
+
+  @Post('/', { body: CreateProjectBody })
+  create(ctx: Ctx<'/', { body: typeof CreateProjectBody }>) {
+    ctx.status(201);
+
+    return this.projects.create(currentMembership(ctx), ctx.body);
+  }
+
+  @Get('/:projectId', { params: ProjectParams })
+  get(ctx: Ctx<'/:projectId', WithProject>) {
+    return this.projects.get(currentMembership(ctx).orgId, ctx.params.projectId);
+  }
+
+  @Patch('/:projectId', { params: ProjectParams, body: UpdateProjectBody })
+  update(ctx: Ctx<'/:projectId', WithProject & { body: typeof UpdateProjectBody }>) {
+    return this.projects.update(currentMembership(ctx), ctx.params.projectId, ctx.body);
+  }
+
+  // Members create and edit projects; deleting one takes an admin.
+  @Delete('/:projectId', { params: ProjectParams })
+  @MinRole('admin')
+  async remove(ctx: Ctx<'/:projectId', WithProject>) {
+    await this.projects.remove(currentMembership(ctx), ctx.params.projectId);
+    ctx.status(204);
+  }
+}
+```
+
+`ProjectsModule` imports `TenancyModule` and `AuditModule`; add it to `AppModule`. Create a project:
+
+```sh
+curl -X POST localhost:3000/orgs/$ORG/projects -H "authorization: Bearer $ADA" \
+  -H 'content-type: application/json' -d '{"name":"Website","description":"The marketing site"}'
+```
+
+```json
+{
+  "id": "6fb9bf7e-04c1-46ad-932a-4380740607f1",
+  "name": "Website",
+  "description": "The marketing site",
+  "createdBy": "73c490fd-4b70-40a5-b65d-00ad87b408ee",
+  "createdAt": "2026-12-14T15:16:05.959Z",
+  "updatedAt": "2026-12-14T15:16:05.959Z"
+}
+```
+
+Rename it; the description stays:
+
+```sh
+PROJECT=6fb9bf7e-04c1-46ad-932a-4380740607f1
+curl -X PATCH localhost:3000/orgs/$ORG/projects/$PROJECT -H "authorization: Bearer $ADA" \
+  -H 'content-type: application/json' -d '{"name":"Site"}'
+```
+
+```json
+{
+  "id": "6fb9bf7e-04c1-46ad-932a-4380740607f1",
+  "name": "Site",
+  "description": "The marketing site",
+  "createdBy": "73c490fd-4b70-40a5-b65d-00ad87b408ee",
+  "createdAt": "2026-12-14T15:16:05.959Z",
+  "updatedAt": "2026-12-14T15:16:05.984Z"
+}
+```
+
+Bob can't read it:
+
+```sh
+curl localhost:3000/orgs/$ORG/projects/$PROJECT -H "authorization: Bearer $BOB"
+```
+
+```json
+{ "statusCode": 404, "message": "Organization not found" }
+```
+
+## 8. Invitations by email
+
+An admin invites someone by email with a role. The email carries a link with a token; the invitee
+signs in (or signs up with that email) and posts the token to `POST /invitations/accept`. Who may do
+what follows the role ranks: you can only invite to, and revoke, a role below your own. Admins invite
+members; the owner invites admins and members.
+
+<Steps>
+<Step>
+
+### Send email
+
+Add `MailModule`. With a Resend key it sends through Resend; without one, outside production, it
+prints each email to the console, link included:
+
+```ts title="src/app.module.ts"
+import { MailModule, logTransport, resend } from 'bunavel/mail';
+import { appConfig } from './config/app.config';
+// ...
+    MailModule.forRootAsync({
+      useFactory: () => {
+        const config = appConfig();
+
+        return {
+          from: config.mailFrom,
+          transport: config.resendApiKey
+            ? resend({ apiKey: config.resendApiKey })
+            : logTransport({ body: true }), // prints each email, link included
+        };
+      },
+    }),
+```
+
+The invitation email escapes the names in its HTML part: both come from users.
+
+```ts title="src/invitations/invitation.mailer.ts"
+import { Injectable, inject } from 'bunavel';
+import { Mailer } from 'bunavel/mail';
+import { appConfig } from '../config/app.config';
+import type { InvitationEmail } from './interfaces/invitation.interface';
+
+@Injectable()
+export class InvitationMailer {
+  private readonly mailer = inject(Mailer);
+  private readonly appUrl = appConfig().appUrl;
+
+  /** The link opens the web app, which posts the token to POST /invitations/accept. */
+  async send(invite: InvitationEmail): Promise<void> {
+    const url = new URL('/invitations/accept', this.appUrl);
+
+    url.searchParams.set('token', invite.token);
+
+    // Names come from users: escaped for the HTML part.
+    const org = Bun.escapeHTML(invite.orgName);
+    const inviter = Bun.escapeHTML(invite.inviterName);
+
+    await this.mailer.send({
+      to: invite.to,
+      subject: `${invite.inviterName} invited you to ${invite.orgName}`,
+      text:
+        `${invite.inviterName} invited you to join ${invite.orgName} as ${invite.role}.\n\n` +
+        `Accept the invitation: ${url.href}\n\nThe link works once and expires in 7 days.`,
+      html:
+        `<p>${inviter} invited you to join <strong>${org}</strong> as ${invite.role}.</p>` +
+        `<p><a href="${Bun.escapeHTML(url.href)}">Accept the invitation</a></p>` +
+        `<p>The link works once and expires in 7 days.</p>`,
+    });
+  }
+}
+```
+
+</Step>
+<Step>
+
+### Store invitations safely
+
+An invitation token is `<invitation id>.<secret>`. The table stores the secret's hash, an expiry, who
+invited and when it was accepted. A partial unique index allows one open invitation per email and
+organization:
+
+```sql title="src/database/schema.sql"
+create table if not exists invitations (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references organizations (id) on delete cascade,
+  email text not null,
+  role text not null check (role in ('admin', 'member')),
+  token_hash text not null,
+  invited_by uuid not null references users (id),
+  expires_at timestamptz not null,
+  accepted_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+-- One open invitation per email and organization: inviting again replaces its link.
+create unique index if not exists invitations_open_idx on invitations (org_id, email)
+  where accepted_at is null;
+```
+
+The request schemas:
+
+```ts title="src/invitations/dto/invitation.dto.ts"
+import { z } from 'zod';
+import { Email } from '../../accounts/dto/account.dto';
+
+export const InvitationParams = z.object({ orgId: z.uuid(), invitationId: z.uuid() });
+
+export const InviteBody = z.object({ email: Email, role: z.enum(['admin', 'member']) });
+
+// `<invitation id>.<secret>`, as the email link carries it.
+export const AcceptBody = z.object({
+  token: z
+    .string()
+    .regex(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[\w-]{43}$/,
+      'Malformed invitation token',
+    ),
+});
+```
+
+Inviting checks the role, then writes with one `insert ... on conflict ... do update` against that
+index. Two admins inviting the same person at once still leave a single invitation, and the newest
+link replaces the old one, unless it would let an admin downgrade the owner's admin invitation
+(an expired one may be replaced by anyone who could invite to that role). The email goes out after the transaction commits, so a rolled-back invitation never sends one:
+
+```ts title="src/invitations/invitations.service.ts"
+// ...
+  async invite(actor: Membership, inviter: AuthUser, email: string, role: Invitation['role']) {
+    if (!outranks(actor.role, role)) {
+      throw new ForbiddenException(`Your role (${actor.role}) can't invite someone as ${role}`);
+    }
+
+    const secret = randomToken();
+    const invitation = await this.sql.begin(async (tx) => {
+      const [member] = await tx`
+        select 1 from memberships m join users u on u.id = m.user_id
+        where m.org_id = ${actor.orgId} and u.email = ${email}`;
+
+      if (member) throw new ConflictException(`${email} is already a member`);
+
+      const [row] = await tx<Invitation[]>`
+        insert into invitations (org_id, email, role, token_hash, invited_by, expires_at)
+        values (${actor.orgId}, ${email}, ${role}, ${hashToken(secret)}, ${actor.userId},
+                now() + make_interval(days => ${INVITATION_DAYS}))
+        on conflict (org_id, email) where accepted_at is null do update
+          set role = excluded.role, token_hash = excluded.token_hash,
+              invited_by = excluded.invited_by, expires_at = excluded.expires_at
+          -- An admin can't replace (and so downgrade) the owner's open admin invitation,
+          -- unless it has expired.
+          where invitations.role = 'member' or ${actor.role} = 'owner'
+             or invitations.expires_at <= now()
+        returning id, email, role, expires_at as "expiresAt"`;
+
+      if (!row) throw new ForbiddenException('Only the owner can replace this invitation');
+
+      await this.audit.record(tx, {
+        orgId: actor.orgId,
+        actorId: actor.userId,
+        action: 'member.invited',
+        target: `invitation:${row.id}`,
+        data: { email, role },
+      });
+
+      return row;
+    });
+    const [org] = await this.sql<{ name: string }[]>`
+      select name from organizations where id = ${actor.orgId}`;
+
+    await this.mailer.send({
+      to: email,
+      orgName: org!.name,
+      inviterName: inviter.name,
+      role,
+      token: `${invitation.id}.${secret}`,
+    });
+
+    return invitation;
+  }
+```
+
+Revoking deletes an open invitation of the caller's organization, with the same rank rule, and
+records it:
+
+```ts title="src/invitations/invitations.service.ts"
+// ...
+  /** Deletes an open invitation, so its link stops working. Needs a role above the invited one. */
+  revoke(actor: Membership, id: string): Promise<void> {
+    return this.sql.begin(async (tx) => {
+      const [invitation] = await tx<Pick<Invitation, 'email' | 'role'>[]>`
+        select email, role from invitations
+        where id = ${id} and org_id = ${actor.orgId} and accepted_at is null
+        for update`;
+
+      if (!invitation) throw new NotFoundException('Invitation not found');
+
+      if (!outranks(actor.role, invitation.role)) {
+        throw new ForbiddenException(`Your role (${actor.role}) can't revoke this invitation`);
+      }
+
+      await tx`delete from invitations where id = ${id} and org_id = ${actor.orgId}`;
+      await this.audit.record(tx, {
+        orgId: actor.orgId,
+        actorId: actor.userId,
+        action: 'invitation.revoked',
+        target: `invitation:${id}`,
+        data: invitation,
+      });
+    });
+  }
+```
+
+</Step>
+<Step>
+
+### Accept once
+
+Accepting checks, in order: the invitation exists and is open, the secret matches (compared in
+constant time with `safeEqual` from `bunavel/auth`), and it was sent to the signed-in user's email.
+Then one `update` consumes it. It only matches an invitation that is still open **and** whose inviter
+still outranks the invited role, so an admin removed or demoted since can't bring anyone in, and of
+two concurrent accepts only one gets a row back. That condition is a SQL fragment kept on the
+service, so the list of open invitations can use it too and hide the ones that can no longer be
+accepted:
+
+```ts title="src/invitations/invitations.service.ts"
+// ...
+  // For a query over `invitations i`: the inviter is still a member who outranks the invited role.
+  private readonly inviterQualifies = this.sql`exists (
+    select 1 from memberships m
+    where m.org_id = i.org_id and m.user_id = i.invited_by
+      and (m.role = 'owner' or (m.role = 'admin' and i.role = 'member')))`;
+// ...
+  /** Invitations that can still be accepted: open, unexpired, and the inviter still outranks them. */
+  listOpen(orgId: string): Promise<Invitation[]> {
+    return this.sql<Invitation[]>`
+      select i.id, i.email, i.role, i.expires_at as "expiresAt" from invitations i
+      where i.org_id = ${orgId} and i.accepted_at is null and i.expires_at > now()
+        and ${this.inviterQualifies}
+      order by i.created_at`;
+  }
+```
+
+The accept itself:
+
+```ts title="src/invitations/invitations.service.ts"
+// ...
+  async accept(user: AuthUser, token: string) {
+    const [id = '', secret = ''] = token.split('.');
+    const [found] = await this.sql<{ email: string; token_hash: string }[]>`
+      select email, token_hash from invitations
+      where id = ${id} and accepted_at is null and expires_at > now()`;
+
+    if (!found || !safeEqual(hashToken(secret), found.token_hash)) {
+      throw new NotFoundException(GONE);
+    }
+
+    if (found.email !== user.email) {
+      throw new ForbiddenException('This invitation was sent to another email address');
+    }
+
+    return this.sql.begin(async (tx) => {
+      const [consumed] = await tx<{ orgId: string; role: Invitation['role'] }[]>`
+        update invitations i set accepted_at = now()
+        where i.id = ${id} and i.token_hash = ${found.token_hash}
+          and i.accepted_at is null and i.expires_at > now()
+          and ${this.inviterQualifies}
+        returning i.org_id as "orgId", i.role`;
+
+      if (!consumed) throw new NotFoundException(GONE);
+
+      const joined = await tx`
+        insert into memberships (org_id, user_id, role)
+        values (${consumed.orgId}, ${user.id}, ${consumed.role})
+        on conflict do nothing`;
+
+      if (joined.count === 0) throw new ConflictException('You are already a member');
+
+      await this.audit.record(tx, {
+        orgId: consumed.orgId,
+        actorId: user.id,
+        action: 'member.joined',
+        target: `user:${user.id}`,
+        data: { role: consumed.role, invitationId: id },
+      });
+
+      return { orgId: consumed.orgId, role: consumed.role };
+    });
+  }
+```
+
+The controllers: inviting, listing and revoking live under `/orgs/:orgId/invitations` with
+`@MinRole('admin')` on the class; accepting lives at `/invitations/accept`, since the invitee isn't a
+member yet. Inviting sends email and accepting guesses tokens, so both get the strict limit:
+
+```ts title="src/invitations/invitations.controller.ts"
+import { Controller, Delete, Get, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import { Throttle } from 'bunavel/throttler';
+import { authLimit } from '../config/rate-limits';
+import { MinRole } from '../tenancy/decorators/min-role.decorator';
+import { TenantGuard, currentMembership } from '../tenancy/guards/tenant.guard';
+import { AcceptBody, InvitationParams, InviteBody } from './dto/invitation.dto';
+import { InvitationsService } from './invitations.service';
+
+@Controller('/orgs/:orgId/invitations')
+@UseGuards(TenantGuard)
+@MinRole('admin')
+export class InvitationsController {
+  private readonly invitations = inject(InvitationsService);
+
+  // Each invitation sends an email, so this route has the strict limit too.
+  @Post('/', { body: InviteBody })
+  @Throttle({ default: authLimit })
+  async invite(ctx: Ctx<'/', { body: typeof InviteBody }>) {
+    const { email, role } = ctx.body;
+
+    ctx.status(201);
+
+    return this.invitations.invite(currentMembership(ctx), ctx.user!, email, role);
+  }
+
+  @Get('/')
+  list(ctx: Ctx<'/'>) {
+    return this.invitations.listOpen(currentMembership(ctx).orgId);
+  }
+
+  @Delete('/:invitationId', { params: InvitationParams })
+  async revoke(ctx: Ctx<'/:invitationId', { params: typeof InvitationParams }>) {
+    await this.invitations.revoke(currentMembership(ctx), ctx.params.invitationId);
+    ctx.status(204);
+  }
+}
+
+/** Accepting needs a signed-in user but no membership yet, so it lives outside /orgs/:orgId. */
+@Controller('/invitations')
+export class AcceptInvitationController {
+  private readonly invitations = inject(InvitationsService);
+
+  @Post('/accept', { body: AcceptBody })
+  @Throttle({ default: authLimit })
+  accept(ctx: Ctx<'/accept', { body: typeof AcceptBody }>) {
+    return this.invitations.accept(ctx.user!, ctx.body.token);
+  }
+}
+```
+
+`InvitationsModule` imports `TenancyModule` and `AuditModule`, and provides the service and the
+mailer; add it to `AppModule`.
+
+</Step>
+<Step>
+
+### Try it
+
+Ada invites Bob:
+
+```sh
+curl -X POST localhost:3000/orgs/$ORG/invitations -H "authorization: Bearer $ADA" \
+  -H 'content-type: application/json' -d '{"email":"bob@example.com","role":"member"}'
+```
+
+```json
+{
+  "id": "3cc43e63-7577-46bd-93d7-7e5116407069",
+  "email": "bob@example.com",
+  "role": "member",
+  "expiresAt": "2026-12-21T15:16:06.004Z"
+}
+```
+
+The app's console shows the email:
+
+```text
+[bunavel:mail] log-1 from=Acme <team@acme.dev> to=bob@example.com subject="Ada invited you to Acme" [html 282 B; text]
+Ada invited you to join Acme as member.
+
+Accept the invitation: http://localhost:5173/invitations/accept?token=3cc43e63-7577-46bd-93d7-7e5116407069.dfF9uy5c0h4Rg1jNE27c1u-p_8Q0INo33Ujkqf5osq0
+
+The link works once and expires in 7 days.
+```
+
+Bob accepts:
+
+```sh
+TOKEN=3cc43e63-7577-46bd-93d7-7e5116407069.dfF9uy5c0h4Rg1jNE27c1u-p_8Q0INo33Ujkqf5osq0
+curl -X POST localhost:3000/invitations/accept -H "authorization: Bearer $BOB" \
+  -H 'content-type: application/json' -d "{\"token\":\"$TOKEN\"}"
+```
+
+```json
+{ "orgId": "f45cd4d8-0d56-40fd-bcce-080bf7238985", "role": "member" }
+```
+
+The same command again:
+
+```json
+{ "statusCode": 404, "message": "Invitation not found, already used or expired" }
+```
+
+As a member, Bob can't delete the project:
+
+```sh
+curl -X DELETE localhost:3000/orgs/$ORG/projects/$PROJECT -H "authorization: Bearer $BOB"
+```
+
+```json
+{ "statusCode": 403, "message": "This needs the admin role" }
+```
+
+Ada invites Grace as an admin, then changes her mind:
+
+```sh
+curl -X POST localhost:3000/orgs/$ORG/invitations -H "authorization: Bearer $ADA" \
+  -H 'content-type: application/json' -d '{"email":"grace@example.com","role":"admin"}'
+```
+
+```json
+{
+  "id": "caee2acb-d41d-434a-b130-e7e2b649ea66",
+  "email": "grace@example.com",
+  "role": "admin",
+  "expiresAt": "2026-12-21T15:16:06.359Z"
+}
+```
+
+```sh
+curl -i -X DELETE localhost:3000/orgs/$ORG/invitations/caee2acb-d41d-434a-b130-e7e2b649ea66 \
+  -H "authorization: Bearer $ADA"
+```
+
+```text
+HTTP/1.1 204 No Content
+```
+
+The audit log's two newest entries:
+
+```sh
+curl "localhost:3000/orgs/$ORG/audit?limit=2" -H "authorization: Bearer $ADA"
+```
+
+```json
+[
+  {
+    "id": "7",
+    "actorId": "73c490fd-4b70-40a5-b65d-00ad87b408ee",
+    "action": "invitation.revoked",
+    "target": "invitation:caee2acb-d41d-434a-b130-e7e2b649ea66",
+    "data": { "role": "admin", "email": "grace@example.com" },
+    "createdAt": "2026-12-14T15:16:06.383Z"
+  },
+  {
+    "id": "6",
+    "actorId": "73c490fd-4b70-40a5-b65d-00ad87b408ee",
+    "action": "member.invited",
+    "target": "invitation:caee2acb-d41d-434a-b130-e7e2b649ea66",
+    "data": { "role": "admin", "email": "grace@example.com" },
+    "createdAt": "2026-12-14T15:16:06.359Z"
+  }
+]
+```
+
+</Step>
+</Steps>
+
+## 9. Members and roles
+
+The last feature lists members, lets the owner change roles and lets admins remove members:
+
+```ts title="src/organizations/members.controller.ts"
+import { Controller, Delete, Get, Patch, UseGuards, inject, type Ctx } from 'bunavel';
+import { MinRole } from '../tenancy/decorators/min-role.decorator';
+import { TenantGuard, currentMembership } from '../tenancy/guards/tenant.guard';
+import { ChangeRoleBody, MemberParams } from './dto/organization.dto';
+import { MembersService } from './members.service';
+
+type WithMember = { params: typeof MemberParams };
+
+@Controller('/orgs/:orgId/members')
+@UseGuards(TenantGuard)
+export class MembersController {
+  private readonly members = inject(MembersService);
+
+  @Get('/')
+  list(ctx: Ctx<'/'>) {
+    return this.members.list(currentMembership(ctx).orgId);
+  }
+
+  @Patch('/:userId', { params: MemberParams, body: ChangeRoleBody })
+  @MinRole('owner')
+  changeRole(ctx: Ctx<'/:userId', WithMember & { body: typeof ChangeRoleBody }>) {
+    return this.members.changeRole(currentMembership(ctx), ctx.params.userId, ctx.body.role);
+  }
+
+  @Delete('/:userId', { params: MemberParams })
+  @MinRole('admin')
+  async remove(ctx: Ctx<'/:userId', WithMember>) {
+    await this.members.remove(currentMembership(ctx), ctx.params.userId);
+    ctx.status(204);
+  }
+}
+```
+
+`ChangeRoleBody` allows only `admin` or `member`, and the update skips the owner's own row, so the
+organization always keeps its one owner:
+
+```ts title="src/organizations/members.service.ts"
+// ...
+  /** Only the owner changes roles (the route says so), and the owner's own role never changes. */
+  changeRole(actor: Membership, userId: string, role: Exclude<OrgRole, 'owner'>): Promise<Member> {
+    return this.sql.begin(async (tx) => {
+      const [member] = await tx<Member[]>`
+        update memberships m set role = ${role}
+        from users u
+        where m.org_id = ${actor.orgId} and m.user_id = ${userId}
+          and m.role <> 'owner' and u.id = m.user_id
+        returning u.id as "userId", u.email, u.name, m.role`;
+
+      if (!member) throw new NotFoundException('Member not found');
+
+      await this.audit.record(tx, {
+        orgId: actor.orgId,
+        actorId: actor.userId,
+        action: 'member.role_changed',
+        target: `user:${userId}`,
+        data: { role },
+      });
+
+      return member;
+    });
+  }
+```
+
+Removing checks that the actor outranks the member, with the row locked (`select ... for update`)
+while it decides: the owner removes admins, admins remove members, nobody removes the owner:
+
+```ts title="src/organizations/members.service.ts"
+// ...
+const [target] = await tx<{ role: OrgRole }[]>`
+        select role from memberships
+        where org_id = ${actor.orgId} and user_id = ${userId}
+        for update`;
+
+if (!target) throw new NotFoundException('Member not found');
+
+if (!outranks(actor.role, target.role)) {
+  throw new ForbiddenException(`An ${actor.role} can't remove an ${target.role}`);
+}
+```
+
+A removed member's next request to the organization answers 404: access ends with the membership.
+Register `MembersService` and `MembersController` in `OrganizationsModule`.
+
+### Try it
+
+Bob, a member, can't invite anyone:
+
+```sh
+curl -X POST localhost:3000/orgs/$ORG/invitations -H "authorization: Bearer $BOB" \
+  -H 'content-type: application/json' -d '{"email":"lin@example.com","role":"member"}'
+```
+
+```json
+{ "statusCode": 403, "message": "This needs the admin role" }
+```
+
+Ada makes him an admin:
+
+```sh
+BOB_ID=f56827c0-2360-4b16-9d9e-d6f0a852be9e
+curl -X PATCH localhost:3000/orgs/$ORG/members/$BOB_ID -H "authorization: Bearer $ADA" \
+  -H 'content-type: application/json' -d '{"role":"admin"}'
+```
+
+```json
+{
+  "userId": "f56827c0-2360-4b16-9d9e-d6f0a852be9e",
+  "email": "bob@example.com",
+  "name": "Bob",
+  "role": "admin"
+}
+```
+
+As an admin he can invite members, but not other admins:
+
+```sh
+curl -X POST localhost:3000/orgs/$ORG/invitations -H "authorization: Bearer $BOB" \
+  -H 'content-type: application/json' -d '{"email":"lin@example.com","role":"admin"}'
+```
+
+```json
+{ "statusCode": 403, "message": "Your role (admin) can't invite someone as admin" }
+```
+
+and he can't remove the owner:
+
+```sh
+ADA_ID=73c490fd-4b70-40a5-b65d-00ad87b408ee
+curl -X DELETE localhost:3000/orgs/$ORG/members/$ADA_ID -H "authorization: Bearer $BOB"
+```
+
+```json
+{ "statusCode": 403, "message": "An admin can't remove an owner" }
+```
+
+## 10. Tests
+
+The tests run the real app against a throwaway Postgres database, with emails caught by
+`testTransport()` instead of sent. `test/support.ts` boots the app the way `main.ts` does, swapping
+only the mail options (and, in the audit test, the audit service):
+
+```ts title="test/support.ts"
+// ...
+/**
+ * The app as main.ts builds it, on `databaseUrl`, with emails kept in `outbox`. `override` can
+ * replace more providers.
+ */
+export async function bootApp(
+  databaseUrl: string,
+  outbox: TestTransport,
+  override: (builder: TestingModuleBuilder) => TestingModuleBuilder = (builder) => builder,
+): Promise<TestingModule> {
+  process.env.DATABASE_URL = databaseUrl;
+
+  const builder = Test.createTestingModule(AppModule)
+    .overrideProvider(MAIL_OPTIONS)
+    .useValue({ from: 'Acme <team@acme.dev>', transport: outbox });
+  const app = await override(builder).compile();
+
+  configureApp(app);
+  await app.init();
+
+  return app;
+}
+```
+
+Each suite creates its own database (`example_saas_<suite>_<pid>`), drops it in `afterAll` and puts
+back the environment variables it changed. Without `TEST_PG_URL` the database suites are skipped with
+a message. Here is the test that matters most, the one proving a tenant can't reach another's data:
+
+```ts title="test/projects.e2e.test.ts"
+// ...
+test('another organization sees none of it: list, get, update and delete', async () => {
+  // Bob isn't a member of Acme: the organization itself is a 404.
+  await request(app).get(`/orgs/${acme}/projects`).set(bob.auth).expect(404);
+  await request(app).get(`/orgs/${acme}/projects/${acmeProject.id}`).set(bob.auth).expect(404);
+
+  // Through his own organization, Acme's project id matches nothing either.
+  const path = `/orgs/${globex}/projects/${acmeProject.id}`;
+
+  expect(
+    await request(app).get(`/orgs/${globex}/projects`).set(bob.auth).expect(200).json(),
+  ).toEqual([]);
+  await request(app).get(path).set(bob.auth).expect(404);
+  await request(app).patch(path).set(bob.auth).send({ name: 'Mine' }).expect(404);
+  await request(app).delete(path).set(bob.auth).expect(404);
+
+  // Acme's project is untouched.
+  const project = await request(app)
+    .get(`/orgs/${acme}/projects/${acmeProject.id}`)
+    .set(ada.auth)
+    .expect(200)
+    .json<Project>();
+
+  expect(project.name).toBe('Website');
+});
+```
+
+Drop `org_id = ${orgId}` from the service's `get` query and this test fails. The other files:
+
+| File                                 | What it proves                                                                                                                                    |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test/projects.e2e.test.ts`          | 401 without a session, member CRUD, partial updates, cross-tenant list/get/update/delete refused, roles, the audit log's order and paging.        |
+| `test/organizations.e2e.test.ts`     | Login, logout, duplicate sign-up, each user sees only their organizations, role changes and removals, a rolled-back change leaves no audit entry. |
+| `test/invitations.e2e.test.ts`       | The email and its escaping, single use, wrong email, wrong secret, expiry, re-inviting, concurrent accepts and invites.                           |
+| `test/invitation-rights.e2e.test.ts` | Who may invite to which role, revoking (audited, rank-checked, tenant-scoped), invitations dying with the inviter's rights, only hashes stored.   |
+| `test/audit-atomicity.e2e.test.ts`   | With the audit log made to fail, creating an organization or project, renaming a project and accepting an invitation all roll back.               |
+| `test/rate-limit.e2e.test.ts`        | The fourth login guess within a minute is a 429 with `Retry-After` (with `AUTH_RATE_LIMIT=3`).                                                    |
+| `test/tenant.guard.test.ts`          | `TenantGuard` and `@MinRole()` on their own, with a fake `MembershipsService`: no database.                                                       |
+| `test/config.test.ts`                | Development defaults, and production refusing to start without its settings: no database.                                                         |
+
+```sh
+TEST_PG_URL=postgres://bunavel:bunavel@localhost:5432/bunavel bun test
+```
+
+```text
+ 40 pass
+ 0 fail
+ 48 expect() calls
+Ran 40 tests across 8 files. [4.51s]
+```
+
+See [Testing](/docs/fundamentals/testing) for `Test.createTestingModule` and `request()`, and
+[Mail](/docs/application/mail#testing) for the test transport.
+
+## 11. Deploy
+
+Build the bundle. Set `NODE_ENV=production` while building too: Bun and some packages read it at
+build time, though the app's own checks read it when it runs.
+
+```sh
+NODE_ENV=production bun run build
+```
+
+```text
+Built multi-tenant-saas (bundle) in 110 ms → dist
+```
+
+Started in production without its settings, the bundle refuses to run:
+
+```sh
+NODE_ENV=production bun dist/main.js
+```
+
+```text
+error: DATABASE_URL must be set in production
+```
+
+Give it `DATABASE_URL`, `APP_URL` and `RESEND_API_KEY` (and a `MAIL_FROM` on a domain you verified
+with Resend), and it serves:
+
+```text
+Application is running on http://localhost:3000/
+```
+
+Before real traffic:
+
+- **Migrations.** Move `schema.sql` into your migration tool and drop `SchemaService`, so schema changes
+  are reviewed and run once, not at every boot.
+- **Several instances.** Point the throttler at Redis so instances share counts, and set `trustProxy`
+  behind a load balancer.
+- **Containers.** [Deployment](/docs/deployment#docker) has a multi-stage Dockerfile for exactly this
+  `bun run build` output.
+
+## Next steps
+
+- Send the invitation as a [React Email template](/docs/application/mail#templates), and queue it with
+  [background sending](/docs/application/queues) so a slow provider never slows the request.
+- Replace the hand-written sessions with [Better Auth](/docs/security/authentication#better-auth) and
+  its organization plugin, and check permissions with
+  [Authorization](/docs/security/authorization).
+- Publish audit events to other services reliably with the
+  [transactional outbox](/docs/reliability/transactional-outbox).
+- Describe the API with [OpenAPI](/docs/openapi/introduction).
