@@ -53,8 +53,8 @@ export interface IdempotencyModuleOptions {
    */
   retryableStatuses?: number[];
   /**
-   * Largest request body the fingerprint reads, in bytes. A larger request still runs and is
-   * still protected against concurrent duplicates, but its response isn't stored. Default 10 MiB.
+   * Largest request body the fingerprint reads, in bytes (the route's own `maxBodySize` when
+   * smaller). A keyed request with a larger body is answered 413 and doesn't run. Default 10 MiB.
    */
   maxRequestBodySize?: number;
   /**
@@ -66,8 +66,8 @@ export interface IdempotencyModuleOptions {
   maxHeldWork?: number;
   /**
    * Response headers stored and replayed besides `content-type`, `content-language`,
-   * `location`, `etag`, `last-modified`, `cache-control` and `retry-after`. `set-cookie` is
-   * never stored.
+   * `content-disposition`, `location`, `etag`, `last-modified`, `cache-control` and `retry-after`.
+   * `set-cookie` is never stored.
    */
   headers?: string[];
   /** A page documenting your idempotency policy: the problem `type` and a `Link` header. */
