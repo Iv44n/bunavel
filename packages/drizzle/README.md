@@ -8,7 +8,7 @@ Drizzle ORM for bunavel on Bun's own drivers (`Bun.sql` for Postgres, `bun:sqlit
 bun add bunavel drizzle-orm
 ```
 
-`bunavel` re-exports it as `bunavel/drizzle`. To install it on its own: `bun add @bunavel/drizzle @bunavel/core @bunavel/sql drizzle-orm`.
+`bunavel` re-exports it as `bunavel/drizzle`, and the Postgres `jsonb()` / `json()` columns for Bun.sql as `bunavel/drizzle/pg` (`@bunavel/drizzle/pg`). To install it on its own: `bun add @bunavel/drizzle @bunavel/core @bunavel/sql drizzle-orm`.
 
 ## Example
 

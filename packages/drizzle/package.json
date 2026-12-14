@@ -20,7 +20,8 @@
     "LICENSE"
   ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./pg": "./src/pg.ts"
   },
   "engines": {
     "bun": ">=1.4.5"

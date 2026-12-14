@@ -19,6 +19,8 @@ const SUITES = [
   'test/drizzle-frames.test.ts',
   'test/drizzle-postgres.test.ts',
   'test/drizzle-mysql.test.ts',
+  'test/drizzle-json.test.ts',
+  'test/drizzle-json-upstream.test.ts',
 ];
 
 function copy(path: string) {
@@ -83,6 +85,7 @@ try {
     'tsconfig.json',
     'packages',
     'test/fixtures/drizzle-version.ts',
+    'test/fixtures/drizzle-json.ts',
     ...SUITES,
   ])
     copy(p);

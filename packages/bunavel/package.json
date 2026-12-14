@@ -47,6 +47,7 @@
     "./health": "./src/health.ts",
     "./outbox": "./src/outbox.ts",
     "./drizzle": "./src/drizzle.ts",
+    "./drizzle/pg": "./src/drizzle-pg.ts",
     "./microservices": "./src/microservices.ts",
     "./microservices/redis": "./src/microservices-redis.ts",
     "./microservices/nats": "./src/microservices-nats.ts",

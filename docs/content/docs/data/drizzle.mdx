@@ -10,7 +10,9 @@ injected database runs in it), and the database can share `SqlModule`'s pool, so
 `Bun.sql` and outbox writes use one set of connections and one transaction.
 
 It works with drizzle-orm 0.45 (the `latest` tag) and 1.0 (the `rc` tag). Postgres and bun:sqlite
-work on both; MySQL, and SQLite through `Bun.sql`, need 1.0.
+work on both; MySQL, and SQLite through `Bun.sql`, need 1.0. On Postgres with 0.45, take `jsonb()` and
+`json()` from `bunavel/drizzle/pg`: Drizzle's own store JSON strings on a prepared `Bun.sql`
+client (see [JSON columns](#json-columns)).
 
 ## Installation
 
@@ -41,6 +43,12 @@ export const owners = pgTable('owners', {
 });
 ```
 
+<Callout type="warn">
+  On Postgres with drizzle-orm 0.45, import `json` and `jsonb` columns from `bunavel/drizzle/pg`,
+  not `drizzle-orm/pg-core`. Drizzle's own store every value as a JSON string on a prepared
+  `Bun.sql` client. See [JSON columns](#json-columns).
+</Callout>
+
 Give the database a type once, and reuse it wherever you inject it:
 
 ```ts title="src/db/db.ts"
@@ -50,6 +58,88 @@ import * as schema from './schema';
 export const dbSchema = schema;
 export type Db = BunSQLDatabase<typeof schema>;
 ```
+
+## JSON columns
+
+`bunavel/drizzle/pg` exports `jsonb()` and `json()` Postgres columns for `Bun.sql`. On
+drizzle-orm 0.45, use them in place of Drizzle's:
+
+```ts title="src/db/schema.ts"
+import { jsonb } from 'bunavel/drizzle/pg';
+import { pgTable, serial } from 'drizzle-orm/pg-core';
+
+type Address = { city: string; lines: string[] };
+
+export const orders = pgTable('orders', {
+  id: serial('id').primaryKey(),
+  address: jsonb('address').$type<Address>().notNull(),
+  tags: jsonb('tags').$type<string[]>(),
+});
+```
+
+They are typed like Drizzle's: the value is `unknown` until you give it a type with `.$type<T>()`.
+drizzle-kit generates the same DDL for them as for Drizzle's, defaults included. They are custom
+columns to drizzle-zod, which gives them `any`; give the schema field its own type there.
+
+### Why
+
+drizzle-orm 0.45's `jsonb()` and `json()` send `JSON.stringify(value)`. On a prepared `Bun.sql`
+client (the default), Bun JSON-encodes a string bound to a `json` or `jsonb` parameter (see
+[`sql.json`](https://bun.com/docs/runtime/sql#sql-json)), so the value is encoded twice. The
+column then holds a JSON string such as `"{\"city\":\"Lagos\"}"` instead of the object:
+
+```sql
+select address->>'city' from orders; -- NULL: the value is a string, not an object
+select jsonb_typeof(address) from orders; -- 'string'
+```
+
+Drizzle's reader parses strings, so `db.select()` gives the object back and nothing looks wrong
+until SQL looks inside the value (`->>`, `@>`, a GIN index, a `check`). Its reader also turns a
+JSON string written any other way (raw SQL, another service) into a value when the string is
+JSON text: the string `"42"` reads as the number `42`. With `prepare: false`, Bun sends the string
+as it is and Drizzle's columns store the value.
+
+The `bunavel/drizzle/pg` columns bind `Bun.sql`'s `sql.json(value)`, so `Bun.sql` encodes the
+value once, whatever it is: an object, an array, a string, a number or a boolean, prepared or not.
+`Bun.sql` decodes `json` and `jsonb` values itself, so the columns read values as they come. A
+top-level `null` is SQL `NULL`, as with Drizzle's columns.
+
+### Where they apply
+
+- **drizzle-orm 0.45 on `Bun.sql`**: needed on prepared clients. Drizzle's own columns store strings.
+- **drizzle-orm 1.0 on `Bun.sql`**: Drizzle's own columns already bind `sql.json()`. Either works.
+- **Other Postgres drivers** (node-postgres, postgres.js, PGlite): keep Drizzle's own columns.
+  These bind `Bun.sql`'s marker, which other drivers don't know.
+- **bun:sqlite**: not involved. These are Postgres columns; in a `sqliteTable` use Drizzle's
+  `text('x', { mode: 'json' })`.
+- **Arrays** (`jsonb[]`): on 0.45, `.array()` on these columns fails on insert. Keep Drizzle's
+  `jsonb().array()` there, which `Bun.sql` stores correctly. On 1.0 both work.
+
+The root `bunavel/drizzle` entry doesn't load `drizzle-orm/pg-core`; only `bunavel/drizzle/pg` does.
+
+### Rows already written
+
+Rows that Drizzle's columns wrote through a prepared `Bun.sql` client hold strings, and the new
+columns read them as strings. Each such row holds the JSON text of the original value, so one
+statement per column turns it back into the value:
+
+```sql
+update orders set address = (address #>> '{}')::jsonb where jsonb_typeof(address) = 'string';
+-- a json column:
+update orders set meta = (meta #>> '{}')::json where json_typeof(meta) = 'string';
+```
+
+Each statement must see only rows written that way:
+
+- **Order.** Stop the writers of the column, run the statement, then deploy the new columns. Without
+  downtime, run it before the deploy, then once more after the cutover, bounded to the rows written
+  between the first run and the cutover (with a timestamp column, for example). Never run it over
+  rows the new columns wrote: it would unwrap the strings you meant to store.
+- **Rows written with `prepare: false`** already hold the value and need no fix. Leave them out:
+  a stored string would be unwrapped.
+- **Locks and failure.** The statement rewrites every matching row in one transaction, holding
+  their row locks until it ends. If any matching string isn't JSON text (a real string value
+  written another way), the cast fails and nothing is rewritten.
 
 ## Registering the database
 
