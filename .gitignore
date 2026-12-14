@@ -18,3 +18,7 @@ docs/out/
 docs/next-env.d.ts
 docs/*.tsbuildinfo
 docs/.vercel/
+
+# Prisma clients generated inside samples and tutorial apps
+samples/*/src/generated/
+examples/*/src/generated/

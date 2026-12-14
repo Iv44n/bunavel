@@ -6,11 +6,11 @@
   ],
   "type": "module",
   "scripts": {
-    "prisma:generate": "prisma generate --schema test/fixtures/prisma/schema.prisma",
+    "prisma:generate": "prisma generate --schema test/fixtures/prisma/schema.prisma && bun scripts/samples.ts generate",
     "dev": "bun --watch examples/basic/main.ts",
     "test": "bun test",
     "test:graphql16": "bun test --preload ./test/fixtures/graphql16.preload.ts test/graphql test/cancellation-graphql test/cancellation-close test/cancellation-held test/cancellation-retry test/cancellation-shared test/telemetry-app",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json && tsc --noEmit -p tsconfig.graphql16.json && tsc -p test/types/enhancers",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.types.json && tsc --noEmit -p tsconfig.graphql16.json && tsc -p test/types/enhancers && bun scripts/samples.ts typecheck",
     "fmt": "bun fmt --no-script",
     "fmt:check": "bun fmt --no-script --check",
     "lint": "oxlint --deny-warnings",

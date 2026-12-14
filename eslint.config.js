@@ -15,6 +15,7 @@ export default [
       'docs/.next/**',
       'docs/.source/**',
       'docs/out/**',
+      '**/src/generated/**',
     ],
   },
   {
