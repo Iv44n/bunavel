@@ -1,7 +1,8 @@
+import { isThenable } from '@bunavel/core/internal';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RpcContext } from '../context/rpc.context';
 import type { PreRequestHookFn } from '../interfaces/pre-request-hook.interface';
-import { isAsyncIterable, isThenable } from '../utils/is-async-iterable';
+import { isAsyncIterable } from '../utils/is-async-iterable';
 import { isSubscribable } from '../utils/observable';
 import type { RpcStep } from './pipeline.types';
 

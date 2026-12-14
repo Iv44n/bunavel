@@ -1,4 +1,4 @@
-import { createFilterSelector } from '@bunavel/core/internal';
+import { createFilterSelector, isThenable } from '@bunavel/core/internal';
 import { HttpException } from '../../http/exceptions/http.exception';
 import { ValidationException } from '../../http/exceptions/validation.exception';
 import type { WsContext } from '../context/ws-context';
@@ -106,7 +106,9 @@ export function createWsErrorHandler(
     try {
       const out = (entry.filter as { catch(e: unknown, c: WsContext): unknown }).catch(error, ctx);
 
-      if (out instanceof Promise) return out.then(accept, (e: unknown) => serialize(e, ctx));
+      // Any thenable a filter returns is awaited, not sent as the reply.
+      if (isThenable(out))
+        return Promise.resolve(out).then(accept, (e: unknown) => serialize(e, ctx));
 
       return accept(out);
     } catch (e) {

@@ -1,3 +1,4 @@
+import { isThenable } from '@bunavel/core/internal';
 import type { Context } from '../context';
 import type { CorsOptions, CorsOriginItem } from './interfaces/cors-options.interface';
 
@@ -113,7 +114,7 @@ function allowFor(origin: NonNullable<CorsOptions['origin']>): CorsPolicy['allow
     return (o, ctx) => {
       const out = origin(o, ctx);
 
-      return out instanceof Promise ? out.then((v) => decide(v, o)) : decide(out, o);
+      return isThenable(out) ? Promise.resolve(out).then((v) => decide(v, o)) : decide(out, o);
     };
   }
 

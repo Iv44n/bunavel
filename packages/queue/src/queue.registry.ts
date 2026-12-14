@@ -1,5 +1,10 @@
 import { carryContext } from './utils/job-context.util';
-import { frameworkLogger, instrumentationOf, runDetached } from '@bunavel/core/internal';
+import {
+  frameworkLogger,
+  instrumentationOf,
+  isThenable,
+  runDetached,
+} from '@bunavel/core/internal';
 import { FlowProducer, Queue, type QueueOptions, type Worker } from 'bullmq';
 import { inject, ModuleRef } from '@bunavel/core';
 import { DEFAULT_CLIENTS, openConnection } from './connection';
@@ -300,8 +305,12 @@ export class QueueRegistry {
     try {
       const out = fn();
 
-      if (out instanceof Promise)
-        out.catch((error: unknown) => this.logger(config).error(`${where} failed`, error));
+      // Any thenable: run once (a lazy one) and its rejection logged.
+      if (isThenable(out)) {
+        Promise.resolve(out).catch((error: unknown) =>
+          this.logger(config).error(`${where} failed`, error),
+        );
+      }
     } catch (error) {
       this.logger(config).error(`${where} failed`, error);
     }

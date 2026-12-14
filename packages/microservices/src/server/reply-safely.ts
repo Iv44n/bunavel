@@ -1,7 +1,7 @@
+import { isThenable } from '@bunavel/core/internal';
 import type { WritePacket } from '../interfaces/packet.interface';
 import type { ReplyFn } from '../interfaces/transport.interface';
 import { UNKNOWN_EXCEPTION_MESSAGE } from '../microservices.constants';
-import { isThenable } from '../utils/is-async-iterable';
 import { ReplyClosedError, ReplySerializationError } from './reply-errors';
 
 /** Where reply failures are logged. */

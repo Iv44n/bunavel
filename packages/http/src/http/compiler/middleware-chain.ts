@@ -1,4 +1,4 @@
-import { isThenable } from '../../utils/is-thenable';
+import { isThenable } from '@bunavel/core/internal';
 import type { Context } from '../context';
 import type { MiddlewareFunction } from '../middleware/middleware.interface';
 import type { Responder } from './compiler.types';

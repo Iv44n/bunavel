@@ -1,4 +1,4 @@
-import { createFilterSelector, failObservedCall } from '@bunavel/core/internal';
+import { createFilterSelector, failObservedCall, isThenable } from '@bunavel/core/internal';
 import type { Context } from '../context';
 import type { ErrorMapper } from '../error-mapping/error-mapper.interface';
 import { HttpException } from '../exceptions/http.exception';
@@ -83,8 +83,11 @@ export function createErrorHandler(
     try {
       const out = filter.catch(error, ctx);
 
-      if (out instanceof Promise)
-        return out.then((v) => toResponse(v, ctx)).catch((e: unknown) => fallback(e, ctx));
+      // Any thenable a filter returns is awaited, not serialized.
+      if (isThenable(out))
+        return Promise.resolve(out)
+          .then((v) => toResponse(v, ctx))
+          .catch((e: unknown) => fallback(e, ctx));
 
       return toResponse(out, ctx);
     } catch (e) {

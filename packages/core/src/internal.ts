@@ -44,6 +44,7 @@ export type {
   Provider,
 } from './interfaces/provider.interface';
 export { tokenName } from './utils/token-name';
+export { isThenable } from './utils/is-thenable';
 // scope
 export { Scope, REQUEST, AFTER_SHUTDOWN_HOOK } from './core.constants';
 export { runAfterShutdown, AFTER_SHUTDOWN_BUDGET_MS } from './di/after-shutdown';

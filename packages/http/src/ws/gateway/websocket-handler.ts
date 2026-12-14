@@ -1,4 +1,4 @@
-import { runDetached, runInCall, runOutsideCall } from '@bunavel/core/internal';
+import { runDetached, runInCall, runOutsideCall, isThenable } from '@bunavel/core/internal';
 import type { ServerWebSocket, WebSocketHandler } from 'bun';
 import { type HeldScopes, UNTRACKED } from '../../http/compiler/held-scopes';
 import { type SocketData, WsClient } from '../client';
@@ -103,7 +103,9 @@ export function createWebSocketHandler(
     try {
       const r = gw.onConnect(client);
 
-      if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleConnection`));
+      // Any thenable is awaited (a lazy one runs), so its rejection is reported too.
+      if (isThenable(r))
+        Promise.resolve(r).catch((e: unknown) => onUnhandled(e, `${gw.name}.handleConnection`));
     } catch (e) {
       onUnhandled(e, `${gw.name}.handleConnection`);
     }
@@ -136,8 +138,10 @@ export function createWebSocketHandler(
     try {
       const r = gw.onDisconnect(client, code, reason);
 
-      if (r instanceof Promise) {
-        r.catch((e) => onUnhandled(e, `${gw.name}.handleDisconnect`)).finally(endScope);
+      if (isThenable(r)) {
+        Promise.resolve(r)
+          .catch((e: unknown) => onUnhandled(e, `${gw.name}.handleDisconnect`))
+          .finally(endScope);
 
         return;
       }
@@ -245,7 +249,8 @@ export function createWebSocketHandler(
     try {
       const r = gw.onDrain(client);
 
-      if (r instanceof Promise) r.catch((e) => onUnhandled(e, `${gw.name}.handleDrain`));
+      if (isThenable(r))
+        Promise.resolve(r).catch((e: unknown) => onUnhandled(e, `${gw.name}.handleDrain`));
     } catch (e) {
       onUnhandled(e, `${gw.name}.handleDrain`);
     }

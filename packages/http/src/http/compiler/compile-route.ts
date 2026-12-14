@@ -1,4 +1,4 @@
-import { nextOf, runInCall } from '@bunavel/core/internal';
+import { nextOf, runInCall, isThenable } from '@bunavel/core/internal';
 import { Context } from '../context';
 import { HttpException } from '../exceptions/http.exception';
 import type { MiddlewareFunction } from '../middleware/middleware.interface';
@@ -110,24 +110,29 @@ export function compileRoute(input: CompileInput): BunHandler {
             : sse(ctx, value as SseSource, sseOptions, (e) => input.onUnhandled(e, ctx))
     : toResponse;
 
+  // toResponse can throw (e.g. a BigInt in JSON); route that to filters like the sync path
+  // does, without an extra .catch promise per request.
+  const later = (out: Promise<unknown>, ctx: Context): Promise<Response> =>
+    out.then(
+      (value) => {
+        try {
+          return finish(value, ctx);
+        } catch (error) {
+          return handleError(error, ctx);
+        }
+      },
+      (error: unknown) => handleError(error, ctx),
+    );
+
   const respond = (ctx: Context): Response | Promise<Response> => {
     try {
       const out = pipeline(ctx);
 
-      if (out instanceof Promise) {
-        // toResponse can throw (e.g. a BigInt in JSON); route that to filters like the
-        // sync path does, without an extra .catch promise per request.
-        return out.then(
-          (value) => {
-            try {
-              return finish(value, ctx);
-            } catch (error) {
-              return handleError(error, ctx);
-            }
-          },
-          (error: unknown) => handleError(error, ctx),
-        );
-      }
+      if (out instanceof Promise) return later(out, ctx);
+
+      // Any other thenable (a query builder, a PromiseLike reply) is awaited, not serialized;
+      // a Response skips the check.
+      if (!(out instanceof Response) && isThenable(out)) return later(Promise.resolve(out), ctx);
 
       return finish(out, ctx);
     } catch (error) {

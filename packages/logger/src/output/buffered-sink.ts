@@ -1,3 +1,4 @@
+import { isThenable } from '@bunavel/core/internal';
 import { writeSync } from 'node:fs';
 import type { LogBufferOptions } from '../interfaces/logger-module-options.interface';
 import type { LogSink, SinkTarget } from '../interfaces/log-sink.interface';
@@ -91,8 +92,7 @@ export class BufferedSink implements LogSink {
 
       // Both awaited: a write that rejects while flush() resolves is a failed batch, not an
       // unhandled rejection.
-      if (wrote instanceof Promise || flushed instanceof Promise)
-        waiting = Promise.all([wrote, flushed]);
+      if (isThenable(wrote) || isThenable(flushed)) waiting = Promise.all([wrote, flushed]);
     } catch {
       this.failed(data.lines);
 

@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from '@bunavel/core';
-import { nextOf } from '@bunavel/core/internal';
+import { nextOf, isThenable } from '@bunavel/core/internal';
 import { validationMessage } from '../../http/exceptions/validation-messages';
 import { ValidationException } from '../../http/exceptions/validation.exception';
 import type { WsContext } from '../context/ws-context';
@@ -9,11 +9,6 @@ import type { CompiledMessage, CompileMessageInput, WsGuard, WsStep } from './pi
 import { createReplier } from './reply';
 
 export const FORBIDDEN_MESSAGE = 'Forbidden resource';
-
-const isThenable = (value: unknown): value is PromiseLike<unknown> =>
-  typeof value === 'object' &&
-  value !== null &&
-  typeof (value as { then?: unknown }).then === 'function';
 
 function unwrap(result: StandardSchemaV1.Result<unknown>): unknown {
   if (result.issues) {
@@ -61,8 +56,9 @@ function runGuards(
     ctx._checkpoint(client);
     const result = guards[i]!.canActivate(ctx);
 
-    if (result instanceof Promise) {
-      return result.then((ok) => {
+    // Any thenable is awaited: as a value it would be truthy and let the message through.
+    if (isThenable(result)) {
+      return Promise.resolve(result).then((ok) => {
         if (!ok) throw new WsException(FORBIDDEN_MESSAGE);
 
         return runGuards(guards, i + 1, ctx, next, client);

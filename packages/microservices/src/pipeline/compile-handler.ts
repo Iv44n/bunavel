@@ -1,10 +1,9 @@
 import type { StandardSchemaV1 } from '@bunavel/core';
-import { nextOf } from '@bunavel/core/internal';
+import { nextOf, isThenable } from '@bunavel/core/internal';
 import { validationMessage } from '@bunavel/http/internal';
 import type { RpcContext } from '../context/rpc.context';
 import { RpcException, RpcValidationException } from '../exceptions/rpc.exception';
 import { FORBIDDEN_MESSAGE } from '../microservices.constants';
-import { isThenable } from '../utils/is-async-iterable';
 import { createErrorHandler } from './error-handler';
 import { withPreRequestHooks } from './pre-request-hooks';
 import type {
@@ -54,8 +53,9 @@ function runGuards(guards: RpcGuard[], start: number, ctx: RpcContext, next: Rpc
     ctx.throwIfAborted();
     const result = guards[i]!.canActivate(ctx);
 
-    if (result instanceof Promise) {
-      return result.then((ok) => {
+    // Any thenable is awaited: as a value it would be truthy and let the call through.
+    if (isThenable(result)) {
+      return Promise.resolve(result).then((ok) => {
         if (!ok) throw new RpcException(FORBIDDEN_MESSAGE);
 
         return runGuards(guards, i + 1, ctx, next);

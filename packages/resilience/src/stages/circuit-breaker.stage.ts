@@ -1,10 +1,9 @@
-import { currentCall } from '@bunavel/core/internal';
+import { currentCall, isThenable } from '@bunavel/core/internal';
 import type { BreakerImpl } from '../circuit-breaker';
 import type { Hooks } from '../interfaces/hooks.interface';
 import type { Stages } from '../interfaces/stages.interface';
 import type { BreakerOutcome, Fn, Out } from '../resilience.types';
 import { isClientError } from '../utils/is-client-error';
-import { isPromise } from '../utils/is-promise';
 import { isRejection } from '../utils/is-rejection';
 import { limited } from './limits.stage';
 
@@ -82,7 +81,7 @@ async function guarded<T>(
   source: string | undefined,
 ): Promise<T> {
   const admitted = breaker.admit(source);
-  const admission = isPromise(admitted) ? await admitted : admitted;
+  const admission = isThenable(admitted) ? await admitted : admitted;
   let result: T;
 
   try {

@@ -4,7 +4,6 @@ export { handlerKeys } from './handler-keys';
 export { hasClassLayer } from './has-class-layer';
 export { hasStages } from './has-stages';
 export { isClientError } from './is-client-error';
-export { isPromise } from './is-promise';
 export { isRejection } from './is-rejection';
 export { checkObject, fnOption, intOption } from './option-checks';
 export { resolveBreaker } from './resolve-breaker';

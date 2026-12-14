@@ -1,5 +1,5 @@
 import type { InterceptorNext } from '@bunavel/core';
-import { createFilterSelector, nextOf } from '@bunavel/core/internal';
+import { createFilterSelector, nextOf, isThenable } from '@bunavel/core/internal';
 import { ForbiddenException, ServiceUnavailableException } from '@bunavel/http';
 import type { GqlExecutionContext } from './gql-execution-context';
 
@@ -38,8 +38,9 @@ function runGuards(
     ctx.throwIfAborted();
     const result = guards[i]!.canActivate(ctx);
 
-    if (result instanceof Promise) {
-      return result.then((ok) => {
+    // Any thenable is awaited: as a value it would be truthy and let the call through.
+    if (isThenable(result)) {
+      return Promise.resolve(result).then((ok) => {
         if (!ok) throw new ForbiddenException();
 
         return runGuards(guards, i + 1, ctx, next);
@@ -113,7 +114,9 @@ export function compileResolver(input: CompileResolverInput): GqlStep {
       try {
         const out = inner(ctx);
 
-        return out instanceof Promise ? out.catch((e: unknown) => throwAbort(e, ctx)) : out;
+        return isThenable(out)
+          ? Promise.resolve(out).catch((e: unknown) => throwAbort(e, ctx))
+          : out;
       } catch (error) {
         return throwAbort(error, ctx);
       }
@@ -137,7 +140,7 @@ export function compileResolver(input: CompileResolverInput): GqlStep {
 
     const out = entry.filter.catch(error, ctx);
 
-    return out instanceof Promise ? out.then(settle) : settle(out);
+    return isThenable(out) ? Promise.resolve(out).then(settle) : settle(out);
   };
 
   const pipeline = run;
@@ -146,7 +149,8 @@ export function compileResolver(input: CompileResolverInput): GqlStep {
     try {
       const out = pipeline(ctx);
 
-      return out instanceof Promise ? out.catch((e: unknown) => handle(e, ctx)) : out;
+      // Any thenable, so its rejection reaches the filters too.
+      return isThenable(out) ? Promise.resolve(out).catch((e: unknown) => handle(e, ctx)) : out;
     } catch (error) {
       return handle(error, ctx);
     }

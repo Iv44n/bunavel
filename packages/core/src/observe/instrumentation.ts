@@ -4,6 +4,7 @@ import type {
   MetricSource,
 } from '../interfaces/call-observer.interface';
 import type { CallEnd, CallStart } from '../interfaces/observed-call.interface';
+import { isThenable } from '../utils/is-thenable';
 import { currentObservedCall, ObservedCall } from './observed-call';
 
 let reported = false;
@@ -160,13 +161,4 @@ export function observe<R>(
   call.end(endOf ? endOf(out as Awaited<R>) : {});
 
   return out;
-}
-
-/** Whether `value` is a promise or anything else with a then() method. */
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    (typeof value === 'object' || typeof value === 'function') &&
-    value !== null &&
-    typeof (value as { then?: unknown }).then === 'function'
-  );
 }

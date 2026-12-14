@@ -1,4 +1,4 @@
-import { iterateInCall, type CallScope } from '@bunavel/core/internal';
+import { iterateInCall, type CallScope, isThenable } from '@bunavel/core/internal';
 import type { GraphQLFieldResolver } from 'graphql';
 import type { GraphQLContext } from '../interfaces/graphql-context.interface';
 import type { SubscriptionOptions } from '../interfaces/resolver-options.interface';
@@ -93,7 +93,7 @@ export function subscriptionConfig(
       return iterateInCall(call, events);
     };
 
-    return out instanceof Promise ? out.then(wrap) : wrap(out);
+    return isThenable(out) ? Promise.resolve(out).then(wrap) : wrap(out);
   };
 
   const custom = options.resolve;

@@ -1,3 +1,4 @@
+import { isThenable } from '@bunavel/core/internal';
 import { GraphQLEnumType, type GraphQLFieldResolver, type GraphQLTypeResolver } from 'graphql';
 import { getTypeDef } from '../decorators/type.decorators';
 import type { ResolveTypeFn } from '../interfaces/type-options.interface';
@@ -43,7 +44,7 @@ export function typeResolver(
     return (value, context, info) => {
       const r = custom(value, context as never, info);
 
-      return r instanceof Promise ? r.then(nameOf) : nameOf(r);
+      return isThenable(r) ? Promise.resolve(r).then(nameOf) : nameOf(r);
     };
   }
 

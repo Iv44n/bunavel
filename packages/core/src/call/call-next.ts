@@ -1,12 +1,8 @@
 import type { AbortableCall } from '../interfaces/call-scope.interface';
 import type { InterceptorNext } from '../interfaces/next-options.interface';
 import { abortFor, CallAttempt, holderOf } from './call-attempt';
+import { isThenable } from '../utils/is-thenable';
 import { runInCall } from './call-scope';
-
-const isThenable = (value: unknown): value is PromiseLike<unknown> =>
-  (typeof value === 'object' || typeof value === 'function') &&
-  value !== null &&
-  typeof (value as { then?: unknown }).then === 'function';
 
 /**
  * What a late rejection after an abort can be without being worth a log line: an abort

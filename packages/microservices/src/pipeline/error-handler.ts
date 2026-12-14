@@ -1,8 +1,7 @@
-import { createFilterSelector } from '@bunavel/core/internal';
+import { createFilterSelector, isThenable } from '@bunavel/core/internal';
 import type { RpcContext } from '../context/rpc.context';
 import { RpcException } from '../exceptions/rpc.exception';
 import { ABORTED_MESSAGE, UNKNOWN_EXCEPTION_MESSAGE } from '../microservices.constants';
-import { isThenable } from '../utils/is-async-iterable';
 import type { ErrorHandler, Outcome, RpcExceptionFilter } from './pipeline.types';
 import { serializeError } from './serialize-error';
 

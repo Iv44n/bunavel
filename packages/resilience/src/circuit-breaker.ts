@@ -1,3 +1,4 @@
+import { isThenable } from '@bunavel/core/internal';
 import { CircuitOpenError } from './errors';
 import type { CircuitBreaker } from './interfaces/circuit-breaker.interface';
 import type {
@@ -12,7 +13,6 @@ import type {
   BreakerTransition,
   CircuitState,
 } from './resilience.types';
-import { isPromise } from './utils/is-promise';
 
 const TRANSITION_EVENT = {
   open: 'circuit-open',
@@ -53,7 +53,10 @@ export class BreakerImpl implements CircuitBreaker {
   ): (BreakerAdmission & { ok: true }) | Promise<BreakerAdmission & { ok: true }> {
     const out = this.store.acquire(this.name, this.config, this.hooks.now());
 
-    return isPromise(out) ? out.then((a) => this.admitted(a, source)) : this.admitted(out, source);
+    // A store's thenable is resolved once here: the caller gets a native promise.
+    return isThenable(out)
+      ? Promise.resolve(out).then((a) => this.admitted(a, source))
+      : this.admitted(out, source);
   }
 
   private admitted(
@@ -86,7 +89,7 @@ export class BreakerImpl implements CircuitBreaker {
   ): void | Promise<void> {
     const out = this.store.record(this.name, this.config, outcome, admission, this.hooks.now());
 
-    if (isPromise(out)) return out.then((t) => this.transition(t, source));
+    if (isThenable(out)) return Promise.resolve(out).then((t) => this.transition(t, source));
 
     this.transition(out, source);
   }

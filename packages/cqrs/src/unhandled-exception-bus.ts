@@ -1,4 +1,4 @@
-import { appLogger } from '@bunavel/core/internal';
+import { appLogger, isThenable } from '@bunavel/core/internal';
 import { inject } from '@bunavel/core';
 import { consoleLogger, CQRS_OPTIONS } from './cqrs.constants';
 import type { CqrsLogger } from './interfaces/cqrs-logger.interface';
@@ -61,8 +61,8 @@ export class UnhandledExceptionBus {
       try {
         const result = listener(info);
 
-        if (result instanceof Promise) {
-          result.catch((error: unknown) => this.subscriberFailed(error));
+        if (isThenable(result)) {
+          Promise.resolve(result).catch((error: unknown) => this.subscriberFailed(error));
         }
       } catch (error) {
         this.subscriberFailed(error);
