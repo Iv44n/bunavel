@@ -6,8 +6,8 @@ through the `PrismaBunSql` adapter (`sql: 'default'`). Repositories query throug
 inject with `@InjectPrisma()`, and `CatsService.adopt()` is `@Transactional()`: the injected client
 joins its interactive transaction, so both repositories' writes share it and a failed adoption rolls
 both back. `update()` and `delete()` on a missing row throw Prisma's `P2025`, which
-`src/common/prisma-errors.ts` answers with a 404 naming the model (`Cat not found`), the same answer
-a `GET` of a missing cat gets.
+`prismaErrors()` from `bunavel/prisma` (registered in `src/common/prisma-errors.ts`) answers with a
+404 naming the model (`Cat not found`), the same answer a `GET` of a missing cat gets.
 
 Docs: [Prisma](/docs/data/prisma) (`docs/content/docs/data/prisma.mdx`) and [SQL](/docs/data/sql).
 

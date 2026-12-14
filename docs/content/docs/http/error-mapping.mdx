@@ -54,10 +54,24 @@ Constraint violations from `Bun.sql` and `bun:sqlite` are mapped by default:
 
 Errors are recognised on Postgres (the SQLSTATE in `errno`), MySQL and MariaDB (the error number in
 `errno`) and SQLite (the extended `code`), through `Bun.sql`, and in `bun:sqlite`. SQLite reports
-one code for both foreign-key directions, so both get 409.
+one code for both foreign-key directions, so both get 409. Drizzle's `DrizzleQueryError` is mapped by the
+driver error it holds as `cause`, so Drizzle queries need no mapper of their own (`expose` then describes the
+driver's error). Any error shaped like it (a string `query`, a `params` array and a `cause`) counts as such a wrapper, since minified builds rename the class. Other errors are not unwrapped: your own `new Error('...', { cause: dbError })` still
+answers 500, since wrapping it was your decision.
 
 Response bodies hold only the generic message, since database messages name tables, columns and
 values. Mapped errors keep the original as `cause`.
+
+Other ORMs that wrap or replace database errors with their own classes need their own mapper. For Prisma,
+register
+`prismaErrors()` from `bunavel/prisma`: it answers `P2002`, `P2003`, `P2025` and the other constraint codes
+with the statuses above, plus 404 for a missing record (see [Prisma](/docs/data/prisma#error-responses)).
+
+```ts title="src/main.ts"
+import { prismaErrors } from 'bunavel/prisma';
+
+app.mapErrors(prismaErrors());
+```
 
 ### Changing the database mapping
 

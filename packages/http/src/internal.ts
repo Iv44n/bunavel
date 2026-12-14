@@ -22,3 +22,4 @@ export {
   setAppValidationMessageFormatter,
   validationMessage,
 } from './http/exceptions/validation-messages';
+export { SQL_ERROR_RESPONSES, warnLikelyBug } from './http/error-mapping/sql-errors';

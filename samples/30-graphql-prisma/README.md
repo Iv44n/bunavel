@@ -3,9 +3,12 @@
 A code-first GraphQL API backed by Postgres through `bunavel/prisma`. Resolvers read through repositories
 that query the client injected with `@InjectPrisma()`, which joins the transaction of a
 `@Transactional()` caller; both `Cat.owner` and `Owner.cats` are batched with loaders (one `in (...)` query per
-level), `adoptCat` runs its three writes in one `@Transactional()` transaction, and a small error mapper
-turns Prisma's `P2002`, `P2025` and `P2003` (a foreign key naming a missing row) into `CONFLICT`,
-`NOT_FOUND` and `UNPROCESSABLE_ENTITY`. A concurrent adoption of the same cat answers `CONFLICT`.
+level), `adoptCat` runs its three writes in one `@Transactional()` transaction, and `prismaErrors()` from
+`bunavel/prisma` (registered in `src/common/prisma-errors.ts`) turns Prisma's `P2002`, `P2025` and `P2003` (a
+foreign key naming a missing row) into `CONFLICT`, `NOT_FOUND` and `UNPROCESSABLE_ENTITY`. A concurrent adoption of the same cat answers `CONFLICT`.
+Postgres says which side of a foreign key failed only in its message, so the `UNPROCESSABLE_ENTITY` answer needs a
+server whose messages are in English (`lc_messages`); others answer `CONFLICT`. These answers are expected, so the
+mapper logs them with `console.debug` instead of the default warning.
 
 The Prisma schema is [prisma/schema.prisma](./prisma/schema.prisma); its client is generated into
 `src/generated/prisma` (gitignored). The tables live in their own Postgres schema,

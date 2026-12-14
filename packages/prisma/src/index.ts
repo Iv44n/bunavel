@@ -11,6 +11,12 @@ export { InjectPrisma } from './decorators/inject-prisma.decorator';
 export { InjectTransactionHost } from './decorators/inject-transaction-host.decorator';
 export { Transactional } from './decorators/transactional.decorator';
 export { NoTransactionError, TransactionFinishedError } from './errors';
+export {
+  classifyPrismaError,
+  prismaErrors,
+  type PrismaErrorKind,
+  type PrismaErrorsOptions,
+} from './prisma-errors';
 export { PrismaBunSql, type PrismaBunSqlOptions } from './adapter/prisma-bun-sql';
 export { transactionAware } from './utils/transaction-aware-client';
 export type {

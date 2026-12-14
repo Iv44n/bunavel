@@ -9,11 +9,13 @@
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",
+    "@bunavel/http": "workspace:*",
     "@bunavel/sql": "workspace:*",
     "@prisma/client": "^7.10.1"
   },
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
+    "@bunavel/http": "workspace:^",
     "@bunavel/sql": "workspace:^",
     "@prisma/client": ">=7.0.0"
   },

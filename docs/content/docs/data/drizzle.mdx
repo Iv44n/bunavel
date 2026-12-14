@@ -324,6 +324,26 @@ SQLite has one connection, so transactions take turns on it:
   `withoutTransaction()`: on SQLite it only makes `host.tx` the database, and starting a
   transaction in it throws.
 
+## Error responses
+
+Drizzle wraps the driver's error in a `DrizzleQueryError` whose `cause` is the `Bun.sql` or bun:sqlite error.
+The built-in [database error mapping](/docs/http/error-mapping#database-errors) recognises a `DrizzleQueryError` and maps the error in its `cause`, so a
+Drizzle query that breaks a constraint answers like a raw query: 409 for a unique violation or a row still
+referenced, 422 for a foreign key naming a missing row (Postgres, MySQL), and so on. Nothing to register.
+`classifySqlError(e)` classifies a caught `DrizzleQueryError` the same way:
+
+```ts title="src/cats/cats.service.ts"
+import { ConflictException, classifySqlError } from 'bunavel';
+
+try {
+  await this.db.insert(cats).values(cat);
+} catch (e) {
+  if (classifySqlError(e) === 'unique') throw new ConflictException('A cat with that name exists');
+
+  throw e;
+}
+```
+
 ## Async configuration
 
 `forRootAsync()` reads the options from other providers:

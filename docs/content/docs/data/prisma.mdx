@@ -251,6 +251,56 @@ handle for any other `Bun.sql` API. Point Prisma and the outbox at one connectio
 A transaction Prisma opened itself (`$transaction()` on a client you hold, not the injected one)
 has no such binding, and on another adapter `host.sql` throws.
 
+## Error responses
+
+Prisma throws its own error class (`PrismaClientKnownRequestError`, with codes like `P2002`), so the
+built-in [database error mapping](/docs/http/error-mapping#database-errors) doesn't see it, and a unique
+violation would answer 500. Register `prismaErrors()` to answer them with the same statuses:
+
+```ts title="src/main.ts"
+import { prismaErrors } from 'bunavel/prisma';
+
+app.mapErrors(prismaErrors());
+```
+
+| Prisma code                                   | Kind               | Response                             |
+| --------------------------------------------- | ------------------ | ------------------------------------ |
+| `P2002` unique constraint                     | `unique`           | 409 `Already exists`                 |
+| `P2003` foreign key: row still referenced     | `foreignKey`       | 409 `Conflicts with related records` |
+| `P2003` foreign key: referenced row missing   | `missingReference` | 422 `Related record not found`       |
+| `P2014` the change would break a relation     | `foreignKey`       | 409 `Conflicts with related records` |
+| `P2025` record not found                      | `notFound`         | 404 `<Model> not found`              |
+| `P2001` record in the where condition missing | `notFound`         | 404 `<Model> not found`              |
+| `P2025` record a nested connect needs         | `missingReference` | 422 `Related record not found`       |
+| `P2015`, `P2018` related records not found    | `missingReference` | 422 `Related record not found`       |
+| `P2011` not null                              | `notNull`          | 422 `Missing required value`         |
+| `P2004` a constraint failed                   | `check`            | 422 `Value not allowed`              |
+| `P2000`, `P2007`, `P2020`, `P2023`, `P2033`   | `invalidValue`     | 400 `Invalid value`                  |
+| `P2034` write conflict or deadlock            | `conflict`         | 409 `Conflicting write, try again`   |
+
+`P2025` is what `update()`, `delete()` and `findUniqueOrThrow()` throw for a missing record. Its message
+names the Prisma model (`Cat not found`, or the nested record's model for a nested update) whether or not
+`expose` is set; pass `responses: { notFound: { message: 'Not found' } }` to keep model names out of
+responses. A `P2025` from a nested `connect` (or for a record a required relation needs) means the request
+named a related record that doesn't exist, so it answers 422, as a foreign key does.
+
+`P2003` reports both foreign-key directions. It is `missingReference` when the driver adapter's error says
+the referenced row is missing (MySQL and MariaDB error numbers, Postgres's message on a server whose messages
+are in English), else `foreignKey`, as in the SQL mapping.
+
+The options are `sqlErrors()`'s: `expose` adds Prisma's message, `code` and `meta` (field, constraint and
+relation names) to the body (development only), `responses` overrides the status and message per kind, and `onMappedError` is called for every mapped
+error (by default it warns for `notNull`, `check`, `invalidValue` and `missingReference`):
+
+```ts
+app.mapErrors(prismaErrors({ responses: { foreignKey: { status: 422 } } }));
+```
+
+For mapping inside a module, so a testing module built from it maps the same way, add it from a provider:
+`inject(ErrorMappers).add(prismaErrors())` (see
+[Mappers from modules](/docs/http/error-mapping#mappers-from-modules)). `classifyPrismaError(e)` returns
+the kind, or `undefined`, for code of your own.
+
 ## PrismaBunSql without the module
 
 `PrismaBunSql` is a plain Prisma 7 driver adapter for Postgres, usable anywhere:

@@ -74,10 +74,44 @@ function isSqliteError(error: unknown): error is Error & { code: string } {
 
 /**
  * Classify a database error from Bun.sql (Postgres, MySQL, SQLite) or bun:sqlite, or
- * undefined for anything else (connection errors, syntax errors, other exceptions).
- * Useful on its own: `if (classifySqlError(e) === 'unique') ...`.
+ * undefined for anything else (connection errors, syntax errors, other exceptions). Drizzle's
+ * DrizzleQueryError is classified by the driver error it holds as `cause`; other errors with
+ * a database error as `cause` are not. Useful on its own: `if (classifySqlError(e) === 'unique') ...`.
  */
 export function classifySqlError(error: unknown): SqlErrorKind | undefined {
+  return findSqlError(error)?.kind;
+}
+
+/**
+ * Query builders known to wrap the driver's error as their `cause`. Only these are unwrapped: an
+ * app's own `new Error(msg, { cause })` around a database error is a decision the app made, and
+ * stays unmapped. Drizzle's `DrizzleQueryError` is recognised by its shape (`query`, `params`,
+ * `cause`) as well as its class name, since minified builds rename classes.
+ */
+function isWrapper(error: unknown): error is Error {
+  if (!(error instanceof Error) || error.cause === undefined) return false;
+
+  if (error.constructor.name === 'DrizzleQueryError') return true;
+
+  const shape = error as Error & { query?: unknown; params?: unknown };
+
+  return typeof shape.query === 'string' && Array.isArray(shape.params);
+}
+
+/** The database error itself, or the one a known wrapper holds, with its kind. */
+function findSqlError(error: unknown): { kind: SqlErrorKind; source: unknown } | undefined {
+  const kind = classifyOne(error);
+
+  if (kind !== undefined) return { kind, source: error };
+
+  if (!isWrapper(error)) return undefined;
+
+  const inner = classifyOne(error.cause);
+
+  return inner === undefined ? undefined : { kind: inner, source: error.cause };
+}
+
+function classifyOne(error: unknown): SqlErrorKind | undefined {
   if (error instanceof SQL.PostgresError) {
     const kind = error.errno === undefined ? undefined : PG[error.errno];
 
@@ -99,7 +133,10 @@ export function classifySqlError(error: unknown): SqlErrorKind | undefined {
   return undefined;
 }
 
-const DEFAULTS: Record<SqlErrorKind, { status: number; message: string }> = {
+/** @internal The status and message per kind, shared with other database mappers (bunavel/prisma). */
+export const SQL_ERROR_RESPONSES: Readonly<
+  Record<SqlErrorKind, { status: number; message: string }>
+> = {
   unique: { status: 409, message: 'Already exists' },
   foreignKey: { status: 409, message: 'Conflicts with related records' },
   missingReference: { status: 422, message: 'Related record not found' },
@@ -134,18 +171,22 @@ export interface SqlErrorsOptions {
 }
 
 /** Kinds that usually mean the app let bad input through, rather than a normal race. */
-const LIKELY_BUGS: ReadonlySet<SqlErrorKind> = new Set([
+const LIKELY_BUGS: ReadonlySet<string> = new Set([
   'notNull',
   'check',
   'invalidValue',
   'missingReference',
-]);
+] satisfies SqlErrorKind[]);
 
-function warnLikelyBug(
+/**
+ * @internal The default onMappedError of database mappers: warns for kinds that usually mean
+ * missing validation (`notNull`, `check`, `invalidValue`, `missingReference`).
+ */
+export function warnLikelyBug(
   original: unknown,
   mapped: HttpException,
   ctx: Context,
-  kind: SqlErrorKind,
+  kind: string,
 ): void {
   if (!LIKELY_BUGS.has(kind)) return;
 
@@ -170,26 +211,28 @@ const SQL_ERRORS: unique symbol = Symbol.for('bunavel:sql-errors');
  * passing your own `sqlErrors({...})` to `app.mapErrors()` replaces the default one.
  */
 export function sqlErrors(options: SqlErrorsOptions = {}): ErrorMapper {
-  const responses = { ...DEFAULTS };
+  const responses = { ...SQL_ERROR_RESPONSES };
 
   for (const [kind, r] of Object.entries(options.responses ?? {}) as Array<
     [SqlErrorKind, { status?: number; message?: string }]
   >) {
-    responses[kind] = { ...DEFAULTS[kind], ...r };
+    responses[kind] = { ...SQL_ERROR_RESPONSES[kind], ...r };
   }
 
   const onMapped = options.onMappedError ?? warnLikelyBug;
 
   const mapper: ErrorMapper = (error, ctx) => {
-    const kind = classifySqlError(error);
+    const found = findSqlError(error);
 
-    if (kind === undefined) return undefined;
+    if (found === undefined) return undefined;
 
+    const { kind, source } = found;
     const { status, message } = responses[kind];
     const body: Record<string, unknown> = { message };
 
     if (options.expose) {
-      const e = error as Error & Record<string, unknown>;
+      // The driver's error, not a wrapper's: it carries the database's fields.
+      const e = source as Error & Record<string, unknown>;
 
       body.detail = e.message;
 
