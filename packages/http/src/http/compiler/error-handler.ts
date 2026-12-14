@@ -8,6 +8,40 @@ import { toResponse } from './response';
 // -------------------------------------------------------------------- errors
 
 /**
+ * Headers that describe the body the handler meant to send, or let it be cached: they would be
+ * wrong on the error response, so they never reach it.
+ */
+const BODY_HEADERS = new Set([
+  'content-type',
+  'content-encoding',
+  'content-length',
+  'content-range',
+  'content-disposition',
+  'etag',
+  'last-modified',
+  'cache-control',
+  'expires',
+]);
+
+/**
+ * Adds headers set with ctx.header() before the error (a guard's WWW-Authenticate, RateLimit-*,
+ * a trace id, cookies) to a default error response, which built `res` itself (mutable). The
+ * error response's own headers win; Set-Cookie is appended.
+ */
+function withContextHeaders(res: Response, extra: Headers): Response {
+  const headers = res.headers;
+
+  for (const cookie of extra.getSetCookie()) headers.append('set-cookie', cookie);
+
+  for (const [name, value] of extra) {
+    if (name !== 'set-cookie' && !BODY_HEADERS.has(name) && !headers.has(name))
+      headers.set(name, value);
+  }
+
+  return res;
+}
+
+/**
  * The error is the reason the request was aborted with (see Context.signal): the client's
  * disconnect, or a signal's own abort (`AbortSignal.timeout()`, `controller.abort()`). An
  * error of the app's own that aborted it (a resilience TimeoutError) is handled as any error.
@@ -38,7 +72,7 @@ export function createErrorHandler(
     return undefined;
   };
 
-  const fallback = (error: unknown, ctx: Context): Response => {
+  const answer = (error: unknown, ctx: Context): Response => {
     if (error instanceof HttpException) return error.toResponse();
 
     // The request's own abort, thrown at a checkpoint: expected, not a bug to log. A client
@@ -54,6 +88,13 @@ export function createErrorHandler(
     onUnhandled(error, ctx);
 
     return Response.json({ statusCode: 500, message: 'Internal Server Error' }, { status: 500 });
+  };
+
+  // Headers set with ctx.header() before the error apply, except the body's (BODY_HEADERS).
+  const fallback = (error: unknown, ctx: Context): Response => {
+    const res = answer(error, ctx);
+
+    return ctx._headers === undefined ? res : withContextHeaders(res, ctx._headers);
   };
 
   return (error, ctx) => {

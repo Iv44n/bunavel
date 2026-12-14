@@ -37,6 +37,22 @@ function unwrap(result: StandardSchemaV1.Result<unknown>, where: Where): unknown
 const then = (value: unknown, fn: (v: unknown) => unknown): unknown =>
   value instanceof Promise ? value.then(fn) : fn(value);
 
+/**
+ * No body to parse: a JSON (or untyped) request without bytes. An empty form is still `{}` and
+ * empty text `''`. Bun reports `content-length: 0` for an empty request it received; a Request
+ * built in-process (app.handle()) has no content-length, and its body is then null when it has
+ * none. `req.body` is read only then, so a received body keeps Bun's direct json()/text() reads.
+ */
+function hasNoBody(req: Request): boolean {
+  const type = req.headers.get('content-type');
+
+  if (type !== null && !type.includes('json')) return false;
+
+  const length = req.headers.get('content-length');
+
+  return length === '0' || (length === null && req.body === null);
+}
+
 const topKey = (issue: StandardSchemaV1.Issue): PropertyKey | undefined => {
   const key = issue.path?.[0];
 
@@ -134,11 +150,14 @@ export function withValidation(schemas: RouteSchemas, next: Step): Step {
     );
   } else if (body) {
     stages.push((ctx) =>
-      // readBody() already answers 400 for a malformed body and keeps 413/500 as they are.
-      ctx
-        .readBody()
-        .then((raw) => validate(body, raw, 'body'))
-        .then((v) => (ctx.body = v)),
+      // A JSON or untyped request without a body validates `undefined`: `.default()` applies.
+      hasNoBody(ctx.req)
+        ? then(validate(body, undefined, 'body'), (v) => (ctx.body = v))
+        : // readBody() already answers 400 for a malformed body and keeps 413/500 as they are.
+          ctx
+            .readBody()
+            .then((raw) => validate(body, raw, 'body'))
+            .then((v) => (ctx.body = v)),
     );
   }
 

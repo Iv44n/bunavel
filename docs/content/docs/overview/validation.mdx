@@ -79,7 +79,16 @@ dots, like `owner.address.city`), and the schema library's message.
 
 The body is read according to its `Content-Type`: JSON is parsed, form bodies (urlencoded or multipart)
 become an object, and anything else is passed to the schema as text. A body that isn't valid JSON is a
-`400` with `"Malformed request body"`.
+`400` with `"Malformed request body"`. A JSON request with no body at all, or one with no `Content-Type`,
+passes `undefined` to the schema, so `.default()` and `.optional()` apply. An empty form body is still
+`{}`, and an empty text body `''`:
+
+```ts title="src/cats/dto/search.dto.ts"
+import { z } from 'zod';
+
+// An empty POST searches with { limit: 20 }.
+export const SearchCats = z.object({ limit: z.number().int().default(20) }).default({ limit: 20 });
+```
 
 ## Params and query
 

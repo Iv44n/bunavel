@@ -59,6 +59,15 @@ try {
 
 The exception's `message` is the body when it is a string, or the body's `message` field.
 
+Headers set with `ctx.header()` before the error was thrown (a guard's `WWW-Authenticate`, the throttler's
+`RateLimit-*`, a request id) are sent with the default error responses too, the `500` for an unhandled
+error included. The error response's own headers win: its `Content-Type` and the exception's `headers`
+option. Headers that describe the body the handler meant to send, or let it be cached, are left out:
+`Content-Encoding`, `Content-Length`, `Content-Range`, `Content-Disposition`, `ETag`, `Last-Modified`,
+`Cache-Control` and `Expires`. A cookie set with `ctx.header('set-cookie', ...)` before the error is still
+sent, so set a cookie once the work it records has succeeded. A filter's response gets
+`ctx` headers as any handler's return value does.
+
 ## Built-in HTTP exceptions
 
 Each common status has a subclass. Its body defaults to the status's name, and it takes the same body
@@ -71,11 +80,13 @@ and options as `HttpException`:
 | `ForbiddenException`            | 403    |
 | `NotFoundException`             | 404    |
 | `ConflictException`             | 409    |
+| `GoneException`                 | 410    |
 | `PayloadTooLargeException`      | 413    |
 | `UnsupportedMediaTypeException` | 415    |
 | `UnprocessableEntityException`  | 422    |
 | `TooManyRequestsException`      | 429    |
 | `InternalServerErrorException`  | 500    |
+| `BadGatewayException`           | 502    |
 | `ServiceUnavailableException`   | 503    |
 | `GatewayTimeoutException`       | 504    |
 

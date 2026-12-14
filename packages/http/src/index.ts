@@ -94,11 +94,13 @@ export {
   ForbiddenException,
   NotFoundException,
   ConflictException,
+  GoneException,
   PayloadTooLargeException,
   UnsupportedMediaTypeException,
   UnprocessableEntityException,
   TooManyRequestsException,
   InternalServerErrorException,
+  BadGatewayException,
   ServiceUnavailableException,
   GatewayTimeoutException,
 } from './http/exceptions/http-exceptions';
