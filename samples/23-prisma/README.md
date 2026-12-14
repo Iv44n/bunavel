@@ -2,9 +2,12 @@
 
 A cats and owners CRUD API on Postgres with `bunavel/prisma`. The sample has its own
 `prisma/schema.prisma`, and its generated Prisma 7 client runs on `SqlModule`'s `Bun.sql` pool
-through the `PrismaBunSql` adapter (`sql: 'default'`). Repositories query through the transaction
-host's `host.tx`, and `CatsService.adopt()` is `@Transactional()`, so both repositories' writes
-share one interactive transaction and a failed adoption rolls both back.
+through the `PrismaBunSql` adapter (`sql: 'default'`). Repositories query through the client they
+inject with `@InjectPrisma()`, and `CatsService.adopt()` is `@Transactional()`: the injected client
+joins its interactive transaction, so both repositories' writes share it and a failed adoption rolls
+both back. `update()` and `delete()` on a missing row throw Prisma's `P2025`, which
+`src/common/prisma-errors.ts` answers with a 404 naming the model (`Cat not found`), the same answer
+a `GET` of a missing cat gets.
 
 Docs: [Prisma](/docs/data/prisma) (`docs/content/docs/data/prisma.mdx`) and [SQL](/docs/data/sql).
 
@@ -54,7 +57,7 @@ curl localhost:3000/owners/1
 
 # An unknown cat: the owner's count was bumped first, and rolled back
 curl -X POST localhost:3000/cats/42/adopt -H 'content-type: application/json' -d '{"ownerId":1}'
-# {"statusCode":404,"message":"Cat 42 not found"}
+# {"statusCode":404,"message":"Cat not found"}
 curl localhost:3000/owners/1
 # {"id":1,"name":"Ada","catCount":1}
 

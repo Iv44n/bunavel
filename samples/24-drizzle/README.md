@@ -1,9 +1,10 @@
 # 24-drizzle
 
 A cats and owners CRUD API on Postgres with `bunavel/drizzle`. Drizzle runs on `SqlModule`'s
-`Bun.sql` pool (`sql: 'default'`), and the repositories query through the transaction host's
-`host.tx`. `CatsService.adopt()` is `@Transactional()`, so both repositories' writes land in one
-transaction without passing a `tx` around, and a failed adoption rolls both back.
+`Bun.sql` pool (`sql: 'default'`), and the repositories query through the database they inject with
+`@InjectDrizzle()`. `CatsService.adopt()` is `@Transactional()`, and the injected database joins its
+transaction, so both repositories' writes land in it without passing a `tx` around, and a failed
+adoption rolls both back.
 
 Docs: [Drizzle](/docs/data/drizzle) (`docs/content/docs/data/drizzle.mdx`) and
 [SQL](/docs/data/sql).

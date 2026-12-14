@@ -1,25 +1,28 @@
 import { ConflictException, NotFoundException, inject } from 'bunavel';
 import { defineLoader } from 'bunavel/graphql';
-import { InjectTransactionHost, Transactional, type PrismaTransactionHost } from 'bunavel/prisma';
+import { InjectPrisma, Transactional } from 'bunavel/prisma';
 import type { PrismaClient } from '../generated/prisma/client';
 import { OwnersRepository } from '../owners/owners.repository';
 import type { CreateCat } from './dto/create-cat.input';
 
 export class CatsService {
-  @InjectTransactionHost() private readonly host!: PrismaTransactionHost<PrismaClient>;
+  // Inside @Transactional() the injected client runs in the transaction; elsewhere on the pool.
+  @InjectPrisma() private readonly prisma!: PrismaClient;
   private readonly owners = inject(OwnersRepository);
 
+  // async: a Prisma query is lazy and binds to the client it was read from when built, so each
+  // method runs its query at once and callers get a plain promise.
   async findAll() {
-    return this.host.tx.cat.findMany({ orderBy: { id: 'asc' } });
+    return this.prisma.cat.findMany({ orderBy: { id: 'asc' } });
   }
 
   async findOne(id: number) {
-    return this.host.tx.cat.findUnique({ where: { id } });
+    return this.prisma.cat.findUnique({ where: { id } });
   }
 
   /** Every owner's cats in one query, grouped by owner id. */
   readonly byOwner = defineLoader(async (ownerIds: number[]) => {
-    const cats = await this.host.tx.cat.findMany({
+    const cats = await this.prisma.cat.findMany({
       where: { ownerId: { in: ownerIds } },
       orderBy: { id: 'asc' },
     });
@@ -28,12 +31,12 @@ export class CatsService {
   });
 
   async create(input: CreateCat) {
-    return this.host.tx.cat.create({ data: input });
+    return this.prisma.cat.create({ data: input });
   }
 
   /**
-   * Moves a cat to a new owner and keeps both owners' `catCount` right. Every `host.tx` below
-   * runs in one Prisma transaction: if any step throws, all of them roll back.
+   * Moves a cat to a new owner and keeps both owners' `catCount` right. Every query below runs in
+   * one Prisma transaction, the owners repository's too: if any step throws, all of them roll back.
    */
   @Transactional()
   async adopt(catId: number, ownerId: number) {
@@ -43,7 +46,7 @@ export class CatsService {
 
     // Moves the cat only if it still has the owner read above. A concurrent adoption that got
     // there first changes nothing here, so no owner's count is decremented twice.
-    const moved = await this.host.tx.cat.updateMany({
+    const moved = await this.prisma.cat.updateMany({
       where: { id: catId, ownerId: cat.ownerId },
       data: { ownerId },
     });

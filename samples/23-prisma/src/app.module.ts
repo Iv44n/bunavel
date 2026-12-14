@@ -2,6 +2,7 @@ import { Module } from 'bunavel';
 import { PrismaModule } from 'bunavel/prisma';
 import { SqlModule } from 'bunavel/sql';
 import { CatsModule } from './cats/cats.module';
+import { PrismaErrors } from './common/prisma-errors';
 import { PrismaClient } from './generated/prisma/client';
 import { OwnersModule } from './owners/owners.module';
 
@@ -18,5 +19,6 @@ import { OwnersModule } from './owners/owners.module';
     OwnersModule,
     CatsModule,
   ],
+  providers: [PrismaErrors],
 })
 export class AppModule {}

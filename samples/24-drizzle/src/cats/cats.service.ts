@@ -40,8 +40,8 @@ export class CatsService {
 
   /**
    * Bumps the owner's cat count and gives them the cat in one transaction. Both repositories query
-   * through host.tx, so neither takes a `tx` argument, and an unknown cat rolls back the owner's
-   * new count too.
+   * through their injected database, which joins it, so neither takes a `tx` argument, and an
+   * unknown cat rolls back the owner's new count too.
    */
   @Transactional()
   async adopt(id: number, ownerId: number): Promise<Cat> {

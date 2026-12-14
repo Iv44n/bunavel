@@ -1,42 +1,38 @@
 import { Injectable } from 'bunavel';
-import { InjectTransactionHost, PrismaTransactionHost } from 'bunavel/prisma';
+import { InjectPrisma } from 'bunavel/prisma';
 import type { Cat, PrismaClient } from '../generated/prisma/client';
 import type { CreateCat, UpdateCat } from './dto/cat.dto';
 
 @Injectable()
 export class CatsRepository {
-  @InjectTransactionHost() private readonly host!: PrismaTransactionHost<PrismaClient>;
+  // Inside a @Transactional() call the injected client runs in its transaction; elsewhere it
+  // runs on the pool.
+  @InjectPrisma() private readonly prisma!: PrismaClient;
 
-  // async: Prisma's queries are lazy thenables (PrismaPromise), so return real promises here.
+  // async: a Prisma query is lazy and binds to the client it was read from when built, so each
+  // method runs its query at once and callers get a plain promise.
   async findAll(): Promise<Cat[]> {
-    return this.host.tx.cat.findMany({ orderBy: { id: 'asc' } });
+    return this.prisma.cat.findMany({ orderBy: { id: 'asc' } });
   }
 
   async findOne(id: number): Promise<Cat | null> {
-    return this.host.tx.cat.findUnique({ where: { id } });
+    return this.prisma.cat.findUnique({ where: { id } });
   }
 
   async create(input: CreateCat): Promise<Cat> {
-    return this.host.tx.cat.create({ data: input });
+    return this.prisma.cat.create({ data: input });
   }
 
-  // update()/delete() throw P2025 for a missing row; the *Many forms report a count instead, so
-  // "not found" stays a plain return value the service turns into a 404.
-  async update(id: number, input: UpdateCat): Promise<Cat | null> {
-    const { count } = await this.host.tx.cat.updateMany({ where: { id }, data: input });
-
-    return count > 0 ? this.findOne(id) : null;
+  // update() and delete() throw P2025 for a missing cat, which PrismaErrors answers with a 404.
+  async update(id: number, input: UpdateCat): Promise<Cat> {
+    return this.prisma.cat.update({ where: { id }, data: input });
   }
 
-  async remove(id: number): Promise<boolean> {
-    const { count } = await this.host.tx.cat.deleteMany({ where: { id } });
-
-    return count > 0;
+  async remove(id: number): Promise<void> {
+    await this.prisma.cat.delete({ where: { id } });
   }
 
-  async setOwner(id: number, ownerId: number): Promise<Cat | null> {
-    const { count } = await this.host.tx.cat.updateMany({ where: { id }, data: { ownerId } });
-
-    return count > 0 ? this.findOne(id) : null;
+  async setOwner(id: number, ownerId: number): Promise<Cat> {
+    return this.prisma.cat.update({ where: { id }, data: { ownerId } });
   }
 }

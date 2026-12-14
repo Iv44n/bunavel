@@ -17,7 +17,8 @@ export class CatsService {
   async findOne(id: number): Promise<Cat> {
     const cat = await this.cats.findOne(id);
 
-    if (!cat) throw new NotFoundException(`Cat ${id} not found`);
+    // The same answer as PrismaErrors gives update() and delete() on a missing cat.
+    if (!cat) throw new NotFoundException('Cat not found');
 
     return cat;
   }
@@ -26,30 +27,23 @@ export class CatsService {
     return this.cats.create(input);
   }
 
-  async update(id: number, input: UpdateCat): Promise<Cat> {
-    const cat = await this.cats.update(id, input);
-
-    if (!cat) throw new NotFoundException(`Cat ${id} not found`);
-
-    return cat;
+  update(id: number, input: UpdateCat): Promise<Cat> {
+    return this.cats.update(id, input);
   }
 
-  async remove(id: number): Promise<void> {
-    if (!(await this.cats.remove(id))) throw new NotFoundException(`Cat ${id} not found`);
+  remove(id: number): Promise<void> {
+    return this.cats.remove(id);
   }
 
   /**
    * Bumps the owner's cat count and gives them the cat in one transaction. Both repositories query
-   * through host.tx, so neither takes a `tx` argument, and an unknown cat rolls back the owner's
-   * new count too.
+   * through their injected client, which joins it, so neither takes a `tx` argument, and an
+   * unknown cat (P2025, a 404) rolls back the owner's new count too.
    */
   @Transactional()
   async adopt(id: number, ownerId: number): Promise<Cat> {
     await this.owners.addCat(ownerId);
-    const cat = await this.cats.setOwner(id, ownerId);
 
-    if (!cat) throw new NotFoundException(`Cat ${id} not found`);
-
-    return cat;
+    return this.cats.setOwner(id, ownerId);
   }
 }

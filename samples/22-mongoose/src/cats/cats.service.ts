@@ -10,7 +10,6 @@ export class CatsService {
   @InjectModel(Cat.name) private readonly cats!: Model<Cat>;
   private readonly owners = inject(OwnersService);
 
-  // exec() turns Mongoose's queries (thenables) into promises.
   findAll(): Promise<CatDocument[]> {
     return this.cats.find().sort({ _id: 1 }).exec();
   }

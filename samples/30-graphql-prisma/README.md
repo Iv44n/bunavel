@@ -1,7 +1,8 @@
 # 30 · GraphQL over Prisma
 
 A code-first GraphQL API backed by Postgres through `bunavel/prisma`. Resolvers read through repositories
-that query `host.tx`, both `Cat.owner` and `Owner.cats` are batched with loaders (one `in (...)` query per
+that query the client injected with `@InjectPrisma()`, which joins the transaction of a
+`@Transactional()` caller; both `Cat.owner` and `Owner.cats` are batched with loaders (one `in (...)` query per
 level), `adoptCat` runs its three writes in one `@Transactional()` transaction, and a small error mapper
 turns Prisma's `P2002`, `P2025` and `P2003` (a foreign key naming a missing row) into `CONFLICT`,
 `NOT_FOUND` and `UNPROCESSABLE_ENTITY`. A concurrent adoption of the same cat answers `CONFLICT`.

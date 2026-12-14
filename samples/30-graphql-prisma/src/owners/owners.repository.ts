@@ -1,35 +1,37 @@
 import { defineLoader } from 'bunavel/graphql';
-import { InjectTransactionHost, type PrismaTransactionHost } from 'bunavel/prisma';
+import { InjectPrisma } from 'bunavel/prisma';
 import type { PrismaClient } from '../generated/prisma/client';
 
 export class OwnersRepository {
-  // `host.tx` is the transaction client inside @Transactional(), the client everywhere else.
-  @InjectTransactionHost() private readonly host!: PrismaTransactionHost<PrismaClient>;
+  // The transaction client inside @Transactional(), the client everywhere else.
+  @InjectPrisma() private readonly prisma!: PrismaClient;
 
   /** One `where id in (...)` query per level of a GraphQL operation. */
   readonly byId = defineLoader(async (ids: number[]) => {
-    const owners = await this.host.tx.owner.findMany({ where: { id: { in: ids } } });
+    const owners = await this.prisma.owner.findMany({ where: { id: { in: ids } } });
 
     return new Map(owners.map((owner) => [owner.id, owner]));
   });
 
+  // async: a Prisma query is lazy and binds to the client it was read from when built, so each
+  // method runs its query at once and callers get a plain promise.
   async findAll() {
-    return this.host.tx.owner.findMany({ orderBy: { id: 'asc' } });
+    return this.prisma.owner.findMany({ orderBy: { id: 'asc' } });
   }
 
   async create(name: string) {
-    return this.host.tx.owner.create({ data: { name } });
+    return this.prisma.owner.create({ data: { name } });
   }
 
   async addCat(ownerId: number) {
-    return this.host.tx.owner.update({
+    return this.prisma.owner.update({
       where: { id: ownerId },
       data: { catCount: { increment: 1 } },
     });
   }
 
   async removeCat(ownerId: number) {
-    return this.host.tx.owner.update({
+    return this.prisma.owner.update({
       where: { id: ownerId },
       data: { catCount: { decrement: 1 } },
     });

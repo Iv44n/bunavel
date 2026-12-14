@@ -49,8 +49,13 @@ describe.skipIf(!PG_URL)('cats API on Prisma (TEST_PG_URL)', () => {
       age: 4,
     });
     await request(app).delete(`/cats/${tom.id}`).expect(204);
-    await request(app).get(`/cats/${tom.id}`).expect(404);
-    await request(app).delete(`/cats/${tom.id}`).expect(404);
+    await request(app)
+      .get(`/cats/${tom.id}`)
+      .expect(404, { statusCode: 404, message: 'Cat not found' });
+    await request(app)
+      .delete(`/cats/${tom.id}`)
+      .expect(404, { statusCode: 404, message: 'Cat not found' });
+    await request(app).patch(`/cats/${tom.id}`).send({ age: 5 }).expect(404);
   });
 
   test('rejects an invalid body', async () => {
@@ -77,7 +82,11 @@ describe.skipIf(!PG_URL)('cats API on Prisma (TEST_PG_URL)', () => {
   test('an unknown cat rolls back the owner update', async () => {
     const bob = await request(app).post('/owners').send({ name: 'Bob' }).expect(201).json<Owner>();
 
-    await request(app).post('/cats/999999/adopt').send({ ownerId: bob.id }).expect(404);
+    // update() on a missing cat is Prisma's P2025, answered by PrismaErrors.
+    await request(app)
+      .post('/cats/999999/adopt')
+      .send({ ownerId: bob.id })
+      .expect(404, { statusCode: 404, message: 'Cat not found' });
     await request(app).get(`/owners/${bob.id}`).expect(200, bob);
   });
 
@@ -88,7 +97,10 @@ describe.skipIf(!PG_URL)('cats API on Prisma (TEST_PG_URL)', () => {
       .expect(201)
       .json<Cat>();
 
-    await request(app).post(`/cats/${cat.id}/adopt`).send({ ownerId: 999_999 }).expect(404);
+    await request(app)
+      .post(`/cats/${cat.id}/adopt`)
+      .send({ ownerId: 999_999 })
+      .expect(404, { statusCode: 404, message: 'Owner not found' });
     await request(app).get(`/cats/${cat.id}`).expect(200, cat);
   });
 });

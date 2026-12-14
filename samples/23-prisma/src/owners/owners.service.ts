@@ -13,12 +13,12 @@ export class OwnersService {
   async findOne(id: number): Promise<Owner> {
     const owner = await this.owners.findOne(id);
 
-    if (!owner) throw new NotFoundException(`Owner ${id} not found`);
+    if (!owner) throw new NotFoundException('Owner not found');
 
     return owner;
   }
 
   async addCat(id: number): Promise<void> {
-    if (!(await this.owners.addCat(id))) throw new NotFoundException(`Owner ${id} not found`);
+    await this.owners.addCat(id);
   }
 }
