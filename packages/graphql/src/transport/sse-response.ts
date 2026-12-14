@@ -81,6 +81,15 @@ export function sseResponse(
 
             return { done: false, value: complete };
           } catch (error) {
+            // The client went away (graphql 17 rejects the aborted execution): nobody reads
+            // the stream any more, and nothing went wrong.
+            if (http.aborted) {
+              state = 'done';
+              finish();
+
+              return { done: true, value: undefined };
+            }
+
             // A failing source ends the operation like a field error would: a (masked,
             // reported) error result, then complete, so the client isn't left waiting.
             state = 'completing';
@@ -94,6 +103,10 @@ export function sseResponse(
 
           try {
             await it.return?.();
+          } catch (error) {
+            // The client went away mid-operation (graphql 17 rejects the aborted execution):
+            // nobody is waiting, and nothing went wrong.
+            if (!http.aborted) throw error;
           } finally {
             finish();
           }

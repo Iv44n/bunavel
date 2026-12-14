@@ -40,7 +40,7 @@ describe('SSE (e2e)', () => {
       ':\n\n' +
         'event: tick\nid: 2\ndata: {"n":2}\n\n' +
         'event: tick\nid: 1\ndata: {"n":1}\n\n' +
-        'event: done\ndata: liftoff\n\n',
+        'event: done\ndata:\n\n',
     );
   });
 

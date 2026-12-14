@@ -8,19 +8,21 @@ import type { SseOptions, SseSource } from './sse.interface';
 const DEFAULT_KEEP_ALIVE = 15_000;
 const MAX_TIMER = 2 ** 31 - 1;
 
-type SseContext = Pick<RequestContext, 'req' | 'server' | '_status' | '_headers'> & {
-  /** The request's signal (Context.signal): the stream also stops when the request aborts. */
-  readonly signal?: AbortSignal;
-};
+type SseContext = Pick<RequestContext, 'req' | 'server' | '_status' | '_headers'> &
+  Partial<Pick<RequestContext, '_call'>> & {
+    /** The request's signal (Context.signal): the stream also stops when the request aborts. */
+    readonly signal?: AbortSignal;
+  };
 
 /**
  * Streams `source` as Server-Sent Events from any route. `@Sse()` routes do this for you.
  *
  *   @Get('/events') events(ctx: Ctx<'/events'>) { return sse(ctx, this.feed(ctx.signal)); }
  *
- * Turns off Bun's idle timeout for this request, sends a comment straight away (Bun sends
- * the headers with the first bytes), keep-alive comments while quiet, and stops the source
- * when the client disconnects (its `finally` runs). Status and headers set on `ctx` apply.
+ * Turns off Bun's idle timeout for this request, sends a comment (or the `retry:` line) straight
+ * away (Bun sends the headers with the first bytes), keep-alive comments while quiet, and stops
+ * the source when the client disconnects (its `finally` runs; `ctx.signal` aborts). Status and
+ * headers set on `ctx` apply.
  */
 export function sse(
   ctx: SseContext,
@@ -57,11 +59,11 @@ export function sse(
   // Bun pulls the body outside the request's call: the source's steps run in it again.
   const call = currentCall();
   const signal = ctx.signal ?? ctx.req.signal;
+  // Read after ctx.signal, which builds it: a consumer leaving in-process aborts ctx.signal too.
+  const abort = ctx._call;
+  const stream = frames(source, signal, first, keepAlive, onError, call, abort);
 
-  return new Response(frames(source, signal, first, keepAlive, onError, call), {
-    status: ctx._status || 200,
-    headers,
-  });
+  return new Response(stream, { status: ctx._status || 200, headers });
 }
 
 /** Throws on invalid options (so @Sse() fails at boot); returns the keep-alive interval. */
@@ -79,6 +81,7 @@ export function checkSseOptions(options: SseOptions): number | false {
 
 const TICK = Symbol('tick');
 const ABORT = Symbol('abort');
+const KEEP_ALIVE = ': keep-alive\n\n';
 
 type Wake =
   | typeof TICK
@@ -98,24 +101,32 @@ function closeSource(source: SseSource, onError: (error: unknown) => void): void
   }
 }
 
-async function* frames(
+/**
+ * The body, as a direct stream: when the consumer leaves (Bun on disconnect, or a reader's
+ * `cancel()` in-process) its `cancel()` wakes the loop at once, wherever it is waiting.
+ */
+function frames(
   source: SseSource,
   signal: AbortSignal,
   first: string,
   keepAlive: number | false,
   onError: (error: unknown) => void,
   call: CallScope | undefined,
-): AsyncGenerator<string> {
-  // Nothing below runs until Bun starts reading the body, so a dropped response never
-  // starts the source.
-  const iterator = iteratorOf(source);
+  abortCall: { abort(reason: unknown): void } | undefined,
+): ReadableStream {
+  let iterator: AsyncIterator<unknown> | Iterator<unknown> | undefined;
   let finished = false;
   let aborted = false;
-  // One waiter at a time. The source, the abort listener and the keep-alive timer all wake it
-  // through this slot: nothing waits on a promise that lives as long as the connection, so
-  // per-event reactions (and the results they hold) don't pile up on it.
+  let closed = false;
+  let started = false;
+  /** The consumer left (cancel()): nothing to close. An abort alone still ends the stream. */
+  let cancelled = false;
+  // One waiter at a time. The source, the abort listener, the keep-alive timer and cancel()
+  // all wake it through this slot: nothing waits on a promise that lives as long as the
+  // connection, so per-event reactions (and the results they hold) don't pile up on it.
   let waiter: ((wake: Wake) => void) | undefined;
   let ready: Wake | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   const deliver = (wake: Wake) => {
     const resolve = waiter;
@@ -131,67 +142,124 @@ async function* frames(
     deliver(ABORT);
   };
 
-  if (signal.aborted) aborted = true;
-  else signal.addEventListener('abort', onAbort, { once: true });
-
-  // One timer for the whole stream, re-armed at every wait.
-  const timer = keepAlive === false ? undefined : setTimeout(() => deliver(TICK), keepAlive);
-
   const waitFor = (resolve: (wake: Wake) => void) => {
     waiter = resolve;
     timer?.refresh();
   };
 
-  try {
-    yield first;
+  // Runs once: when the stream ends, fails, or the consumer leaves.
+  const close = () => {
+    if (closed) return;
 
-    for (;;) {
-      if (aborted) return; // set by the abort listener
-
-      ready = undefined;
-      Promise.resolve(call ? runInCall(call, () => iterator.next()) : iterator.next()).then(
-        (result) => deliver({ result }),
-        (error: unknown) => deliver({ error }),
-      );
-      let result: IteratorResult<unknown> | undefined;
-
-      while (result === undefined) {
-        const wake = ready ?? (await new Promise<Wake>(waitFor));
-
-        ready = undefined;
-
-        if (wake === ABORT || aborted) return;
-
-        if (wake === TICK) yield ': keep-alive\n\n';
-        else if ('error' in wake) throw wake.error;
-        else result = wake.result;
-      }
-
-      if (result.done) {
-        finished = true;
-
-        return;
-      }
-
-      const frame = formatSse(result.value);
-
-      if (frame !== '') yield frame;
-    }
-  } catch (error) {
-    // The status line is long gone: report it (HttpExceptions too, nothing else would) and end
-    // the stream; an EventSource reconnects.
-    onError(error);
-  } finally {
+    closed = true;
     clearTimeout(timer);
-    waiter = undefined;
     signal.removeEventListener('abort', onAbort);
 
-    // On disconnect (Bun calls our return(), or the signal fired) stop the source so its
-    // finally runs. A source parked in an await stops once that settles: pass ctx.signal to it.
-    if (!finished) {
-      const stop = () => iterator.return?.();
+    // The consumer left before the first read: the source never started, close it as HEAD does.
+    // (Started without an iterator: asking the source for one threw, and was reported.)
+    if (iterator === undefined) return started ? undefined : closeSource(source, onError);
 
+    if (finished) return;
+
+    // Stop the source so its finally runs. A source parked in an await stops once that
+    // settles: pass ctx.signal to it.
+    const it = iterator;
+    const stop = () => it.return?.();
+
+    try {
       void Promise.resolve(call ? runInCall(call, stop) : stop()).catch(onError);
+    } catch (error) {
+      onError(error);
     }
-  }
+  };
+
+  // Bun calls this once it starts reading the body, so a dropped response never starts the source.
+  const run = async (controller: ReadableStreamDirectController) => {
+    // One loop per stream, whatever calls pull() again.
+    if (closed || started) return;
+
+    started = true;
+
+    if (signal.aborted) aborted = true;
+    else signal.addEventListener('abort', onAbort, { once: true });
+
+    // One timer for the whole stream, re-armed at every wait.
+    if (keepAlive !== false) timer = setTimeout(() => deliver(TICK), keepAlive);
+
+    try {
+      const it = (iterator = iteratorOf(source));
+      // write() returns a promise only while the destination is backed up: wait for it then.
+      let pending = controller.write(first);
+
+      if (typeof pending !== 'number') await pending;
+
+      for (;;) {
+        if (aborted) return; // set by the abort listener or cancel()
+
+        ready = undefined;
+        Promise.resolve(call ? runInCall(call, () => it.next()) : it.next()).then(
+          (result) => deliver({ result }),
+          (error: unknown) => deliver({ error }),
+        );
+        let result: IteratorResult<unknown> | undefined;
+
+        while (result === undefined) {
+          const wake = ready ?? (await new Promise<Wake>(waitFor));
+
+          ready = undefined;
+
+          if (wake === ABORT || aborted) return;
+
+          if (wake === TICK) {
+            pending = controller.write(KEEP_ALIVE);
+
+            if (typeof pending !== 'number') await pending;
+          } else if ('error' in wake) throw wake.error;
+          else result = wake.result;
+        }
+
+        if (result.done) {
+          finished = true;
+
+          return;
+        }
+
+        const frame = formatSse(result.value);
+
+        if (frame === '') continue;
+
+        pending = controller.write(frame);
+
+        if (typeof pending !== 'number') await pending;
+      }
+    } catch (error) {
+      // The status line is long gone: report it (HttpExceptions too, nothing else would) and end
+      // the stream; an EventSource reconnects.
+      onError(error);
+    } finally {
+      close();
+
+      // A reader (compression, app.handle()) gets its end, after an abort too.
+      if (!cancelled) {
+        try {
+          controller.close();
+        } catch {
+          // The destination went away first (a disconnect whose cancel() hasn't run yet).
+        }
+      }
+    }
+  };
+
+  return new ReadableStream({
+    type: 'direct',
+    pull: run,
+    cancel(reason) {
+      // A consumer leaving in-process aborts no request signal: abort ctx.signal (a source
+      // parked on it wakes, as on a real disconnect), wake the loop, and stop the source.
+      cancelled = true;
+      abortCall?.abort(reason ?? new DOMException('The connection was closed.', 'AbortError'));
+      onAbort();
+      close();
+    },
+  });
 }

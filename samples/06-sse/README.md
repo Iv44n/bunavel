@@ -36,7 +36,7 @@ id: 1
 data: {"n":1}
 
 event: done
-data: liftoff
+data:
 ```
 
 A live stream in one terminal:

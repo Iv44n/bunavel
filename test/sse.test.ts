@@ -472,7 +472,7 @@ describe.each(transports)('@Sse review fixes (%s)', (_, get) => {
 
   test('objects made only of message fields are messages', async () => {
     expect(await (await get('/sse/fields-only')).text()).toBe(
-      ':\n\nretry: 1000\n\n: hi\n\nevent: done\n\ndata: {"id":1,"name":"x"}\n\n',
+      ':\n\nretry: 1000\n\n: hi\n\nevent: done\ndata:\n\ndata: {"id":1,"name":"x"}\n\n',
     );
   });
 

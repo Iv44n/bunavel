@@ -25,6 +25,8 @@ export function formatSse(message: unknown): string {
   if (retry !== undefined) out += `retry: ${retryValue(retry)}\n`;
 
   if (data !== undefined) out += dataLines(typeof data === 'string' ? data : stringify(data));
+  // Browsers drop an event without a data line: a named event always gets one (empty data).
+  else if (name !== undefined) out += 'data:\n';
 
   return `${out}\n`;
 }

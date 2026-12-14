@@ -32,8 +32,8 @@ export class NotificationsController {
       await Bun.sleep(ctx.query.delay);
     }
 
-    // EventSource drops an event whose data is empty, so `done` carries some.
-    yield { event: 'done', data: 'liftoff' };
+    // No data needed: a named event gets an empty `data:` line, which EventSource delivers.
+    yield { event: 'done' };
   }
 
   /** sse() streams from an ordinary route: here plain strings, one `data:` line each. */

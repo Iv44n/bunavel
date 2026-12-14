@@ -22,6 +22,7 @@ import {
 } from 'bunavel/graphql';
 import { ResilienceModule, Timeout } from 'bunavel/resilience';
 import { gql } from './fixtures/graphql';
+import { listenLocal } from './fixtures/listen';
 
 const apps: Application[] = [];
 
@@ -127,10 +128,33 @@ class Ticks {
   }
 }
 
+@Resolver()
+class Pings {
+  @Subscription(() => Int)
+  async *pings(): AsyncGenerator<number> {
+    yield 1;
+    await new Promise(() => {});
+  }
+
+  // The second event's resolve is still running when the client leaves.
+  @Subscription(() => Int, {
+    resolve: async (n: number) => {
+      if (n > 1) await Bun.sleep(100);
+
+      return n;
+    },
+  })
+  async *slowPings(): AsyncGenerator<number> {
+    yield 1;
+    yield 2;
+    await new Promise(() => {});
+  }
+}
+
 async function create() {
   @Module({
     imports: [GraphQLModule.forRoot(), ResilienceModule.forRoot({ logger: false })],
-    providers: [Writes, Ticks, Store],
+    providers: [Writes, Ticks, Pings, Store],
   })
   class M {}
   const app = await Bunavel.create(M);
@@ -230,4 +254,39 @@ describe('resolvers', () => {
 
     expect(held.closed).toBe(true);
   });
+});
+
+describe('subscriptions over SSE', () => {
+  // graphql 17 rejects the aborted execution (its next(), or its return() while an event's
+  // resolve runs): nothing went wrong, nothing to report.
+  test.each([
+    ['pings', 'live'],
+    ['pings', 'app.handle'],
+    ['slowPings', 'live'],
+    ['slowPings', 'app.handle'],
+  ] as const)(
+    'a client that disconnects from %s is not reported as an error (%s)',
+    async (field, transport) => {
+      const { app, errors } = await create();
+      const init = {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify({ query: `subscription { ${field} }` }),
+      };
+      const res =
+        transport === 'live'
+          ? await fetch(`${(await listenLocal(app)).url.href}graphql`, init)
+          : await app.handle('/graphql', init);
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let text = '';
+
+      while (!text.includes(`"${field}":1`)) text += decoder.decode((await reader.read()).value);
+
+      await Bun.sleep(10);
+      await reader.cancel();
+      await Bun.sleep(150);
+      expect(errors).toEqual([]);
+    },
+  );
 });
