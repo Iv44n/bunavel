@@ -116,4 +116,4 @@ has the method, the results and the commands to reproduce them.
 
 ## License
 
-MIT
+[MIT](LICENSE)
