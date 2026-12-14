@@ -75,7 +75,16 @@ export class ${pascal}Service {
   }
 }
 `,
-    controller: `import { Controller, Delete, Get, NotFoundException, Patch, Post, inject, type Ctx } from 'bunavel';
+    controller: `import {
+  Controller,
+  Delete,
+  Get,
+  NotFoundException,
+  Patch,
+  Post,
+  inject,
+  type Ctx,
+} from 'bunavel';
 import { z } from 'zod';
 import { Create${S}Dto } from './dto/create-${s}.dto';
 import { Update${S}Dto } from './dto/update-${s}.dto';
@@ -129,10 +138,17 @@ import { ${pascal}Module } from './${kebab}.module';
 describe('${pascal}Controller', () => {
   test('CRUD', async () => {
     await using app = await Test.createTestingModule(${pascal}Module).compile();
-    const created = await request(app).post('/${kebab}').send({ name: 'First' }).expect(201).json<${S}>();
+    const created = await request(app)
+      .post('/${kebab}')
+      .send({ name: 'First' })
+      .expect(201)
+      .json<${S}>();
     expect(created).toEqual({ id: 1, name: 'First' });
     await request(app).get('/${kebab}').expect(200, [created]);
-    await request(app).patch('/${kebab}/1').send({ name: 'Renamed' }).expect(200, { id: 1, name: 'Renamed' });
+    await request(app)
+      .patch('/${kebab}/1')
+      .send({ name: 'Renamed' })
+      .expect(200, { id: 1, name: 'Renamed' });
     await request(app).post('/${kebab}').send({ name: '' }).expect(400);
     await request(app).get('/${kebab}/abc').expect(400);
     await request(app).delete('/${kebab}/1').expect(204);

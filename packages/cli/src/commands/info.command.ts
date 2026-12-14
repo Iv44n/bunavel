@@ -25,7 +25,10 @@ export const infoCommand: Command = {
     }
 
     const root = config ? dirname(config) : cwd;
-    const row = (label: string, value: string) => log.info(`  ${label.padEnd(22)}${value}`);
+    const packages = bunavelPackages(root);
+    // The label column fits the longest name (`@bunavel/microservices`), plus two spaces.
+    const width = Math.max('@bunavel/cli'.length, ...packages.map((p) => p.name.length)) + 2;
+    const row = (label: string, value: string) => log.info(`  ${label.padEnd(width)}${value}`);
 
     log.info(c.bold('System'));
     row('OS', `${platform()} ${release()} (${arch()})`);
@@ -34,7 +37,6 @@ export const infoCommand: Command = {
     row('@bunavel/cli', cliVersion());
     row('config', config ?? c.dim('none (defaults)'));
     log.info(c.bold('\nbunavel packages'));
-    const packages = bunavelPackages(root);
 
     if (packages.length === 0) row(c.dim('none installed'), c.dim(`in ${root}`));
 

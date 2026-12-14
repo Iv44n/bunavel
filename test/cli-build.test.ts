@@ -7,6 +7,7 @@ import type {
   LoadedConfig,
   ResolvedProject,
 } from '../packages/cli/src/interfaces/config.interface';
+import { formatBuildLog } from '../packages/cli/src/utils/build-log';
 import { buildPlan } from '../packages/cli/src/utils/build-plan';
 import { REPO, runCli, tempDir } from './fixtures/cli-harness';
 
@@ -210,6 +211,53 @@ describe('bunavel build: paths and assets', () => {
     expect([bad.code, bad.err]).toEqual([1, expect.stringContaining('bun-darwin-arm64')]);
     write(root, { 'bad.json': JSON.stringify({ entryFile: 'nope.ts' }) });
     expect((await runCli(['build', '-c', 'bad.json'], root)).err).toContain('Entry file not found');
+  });
+});
+
+describe('build errors', () => {
+  test('name the file, line and column, with the line and a caret', async () => {
+    const root = join(base, 'syntax');
+
+    write(root, { 'package.json': '{}', 'src/main.ts': "console.log('ok');\n\tconst a = ;\n" });
+    const r = await runCli(['build'], root);
+
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(
+      ['Unexpected ;', '  at src/main.ts:2:12', '  2 | \tconst a = ;', '    | \t          ^'].join(
+        '\n',
+      ),
+    );
+  });
+
+  test('the caret stops at the end of the line; a long line is cut around the column', () => {
+    const at = (lineText: string, column: number, length: number) =>
+      formatBuildLog(
+        { message: 'm', position: { file: '/x/a.ts', line: 1, column, lineText, length } },
+        base,
+      )
+        .split('\n')
+        .slice(2);
+
+    expect(at('let a = b;', 9, 50)).toEqual(['  1 | let a = b;', '    |         ^^']);
+    const long = `${'x'.repeat(300)}BAD${'y'.repeat(300)}`;
+    const [source, caret] = at(long, 301, 3);
+
+    expect(source!.length).toBeLessThan(140);
+    expect(source).toStartWith('  1 | …x');
+    expect(source).toEndWith('y…');
+    expect(source!.indexOf('BAD')).toBe(caret!.indexOf('^^^'));
+  });
+
+  test('a message without a position, or outside the project, stays readable', () => {
+    expect(formatBuildLog({ message: 'Bundle failed', position: null }, base)).toBe(
+      'Bundle failed',
+    );
+    expect(
+      formatBuildLog(
+        { message: 'x', position: { file: '/elsewhere/a.ts', line: 1, column: 1 } },
+        base,
+      ),
+    ).toBe('x\n  at /elsewhere/a.ts:1:1');
   });
 });
 

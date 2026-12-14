@@ -59,14 +59,58 @@ export function bunSupportsAot(bun: string = process.execPath): boolean {
   return ok;
 }
 
-/** Throws a `CliError` naming the Bun to install when this one can't compile ahead of time. */
-export function requireAot(flag: string, bun: string = process.execPath): void {
+/**
+ * The Bun that launched this CLI with `bun x` or `bun run`, when it isn't the one running it.
+ * The bin's shebang (`#!/usr/bin/env -S bun ...`) starts the `bun` on PATH, so `bun-canary x
+ * bunavel` runs the CLI on the stable Bun; the launcher still shows in its user agent
+ * (`npm_config_user_agent: bun/<version> ...`) and, from most shells, in `_` (its path), kept
+ * only when it names a Bun binary (`bun`, `bun.exe`, `bun-*`; not `bunx`).
+ */
+export function launcherBun(
+  env: Record<string, string | undefined> = process.env,
+): { version: string; path: string | undefined } | undefined {
+  const version = /^bun\/(\S+)/.exec(env['npm_config_user_agent'] ?? '')?.[1];
+
+  if (!version || version === Bun.version) return undefined;
+
+  const shell = env['_'];
+  const name = shell?.split(/[/\\]/).pop() ?? '';
+  const path = /^(bun|bun\.exe|bun-.+)$/.test(name) ? shell : undefined;
+
+  return { version, path };
+}
+
+/** `path` as a shell word: single-quoted unless it is plain. */
+const shellWord = (path: string) =>
+  /^[\w./:\\-]+$/.test(path) ? path : `'${path.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * Throws a `CliError` when this Bun can't compile ahead of time, naming it and the command that
+ * runs the CLI on a canary installed next to it (`x --bun`, or the shebang picks the PATH Bun).
+ */
+export function requireAot(
+  flag: string,
+  bun: string = process.execPath,
+  env: Record<string, string | undefined> = process.env,
+): void {
   if (bunSupportsAot(bun)) return;
 
+  const command = (b: string) =>
+    `${b} x --bun bunavel build ${flag === '--trim' ? '--compile --trim' : flag}`;
+  const launcher = launcherBun(env);
+  // The launcher's path is named only once it's checked to have the compiler.
+  const named = launcher?.path && bunSupportsAot(launcher.path) ? launcher.path : undefined;
+  const how = launcher
+    ? `You started bunavel with Bun ${launcher.version}, but the bin's shebang ` +
+      '(#!/usr/bin/env -S bun ...) ran the bun on your PATH. Add --bun so that Bun runs the ' +
+      `CLI: ${command(named ? shellWord(named) : '<that-bun>')}.`
+    : 'No need to upgrade: run a canary next to this Bun, with --bun so that it runs the CLI ' +
+      `too: ${command('<canary-bun>')}.`;
+
   throw new CliError(
-    `${flag} needs a Bun that compiles ahead of time, and this one (${Bun.version}) doesn't. ` +
-      `It's experimental and, for now, only in canary builds: Bun ${AOT_MIN_BUN} or later ` +
-      `(bun upgrade --canary). Without ${flag}, --compile builds a JIT executable.`,
+    `${flag} needs a Bun that compiles ahead of time, and this one (${Bun.version}, ${bun}) ` +
+      `doesn't. It's experimental and, for now, only in canary builds: Bun ${AOT_MIN_BUN} or ` +
+      `later. ${how} Without ${flag}, --compile builds a JIT executable.`,
   );
 }
 

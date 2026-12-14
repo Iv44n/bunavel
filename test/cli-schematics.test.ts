@@ -41,11 +41,12 @@ describe('new', () => {
       'tsconfig.json',
     ]);
     const pkg = JSON.parse(await read('package.json'));
-    // bunavel at the framework's own version; zod unpinned; no typescript (bun check needs none).
+    // bunavel at the framework's own version; zod and @types/bun at caret ranges; no typescript
+    // (bun check needs none).
     const framework = (await Bun.file(join(REPO, 'packages/bunavel/package.json')).json()).version;
 
-    expect(pkg.dependencies).toEqual({ bunavel: `^${framework}`, zod: 'latest' });
-    expect(pkg.devDependencies).toEqual({ '@types/bun': 'latest' });
+    expect(pkg.dependencies).toEqual({ bunavel: `^${framework}`, zod: '^4.6.7' });
+    expect(pkg.devDependencies).toEqual({ '@types/bun': '^1.4.5' });
     expect(pkg.scripts).toMatchObject({
       'start:dev': 'bunavel start --watch',
       build: 'bunavel build',

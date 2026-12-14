@@ -15,6 +15,7 @@ import {
   aotFailureHint,
   bunSupportsAot,
   hostTarget,
+  launcherBun,
   splitExplain,
   requireAot,
   type AotCompileOptions,
@@ -219,10 +220,50 @@ test('a macro, which Bun refuses under --aot, gets a line that says what to do',
 });
 
 describe('a Bun without the compiler', () => {
-  test('is detected, and the error names the version to install', () => {
-    expect(bunSupportsAot(join(root, 'no-such-bun'))).toBe(false);
-    expect(() => requireAot('--aot', join(root, 'no-such-bun'))).toThrow(
-      `this one (${Bun.version}) doesn't. It's experimental and, for now, only in canary builds: Bun ${AOT_MIN_BUN} or later`,
+  test('is detected, and the error names it, the version to install and a side-by-side canary', () => {
+    const bun = join(root, 'no-such-bun');
+
+    expect(bunSupportsAot(bun)).toBe(false);
+    expect(() => requireAot('--aot', bun, {})).toThrow(
+      `this one (${Bun.version}, ${bun}) doesn't. It's experimental and, for now, only in canary builds: Bun ${AOT_MIN_BUN} or later`,
+    );
+    expect(() => requireAot('--aot', bun, {})).toThrow('<canary-bun> x --bun bunavel build --aot');
+    expect(() => requireAot('--trim', bun, {})).toThrow(
+      '<canary-bun> x --bun bunavel build --compile --trim',
+    );
+    expect(() => requireAot('--aot', bun, {})).not.toThrow('bun upgrade');
+  });
+
+  test('started by another Bun with `bun x` (the shebang ran the PATH one): says to add --bun', () => {
+    const bun = join(root, 'no-such-bun');
+    // A stand-in canary, in a folder with a space: its `build --help` lists --aot.
+    const canary = join(root, 'my canary', 'bun');
+
+    mkdirSync(join(root, 'my canary'), { recursive: true });
+    writeFileSync(canary, "#!/bin/sh\necho '  --aot  compile ahead of time'\n", { mode: 0o755 });
+    const agent = 'bun/9.9.9 npm/? node/v24 darwin arm64';
+
+    expect(launcherBun({ npm_config_user_agent: agent, _: canary })).toEqual({
+      version: '9.9.9',
+      path: canary,
+    });
+    expect(launcherBun({ npm_config_user_agent: `bun/${Bun.version} npm/?` })).toBeUndefined();
+
+    for (const other of ['/usr/bin/env', '/usr/local/bin/bunx', '/x/bundle', '/x/bunavel'])
+      expect(launcherBun({ npm_config_user_agent: agent, _: other })?.path).toBeUndefined();
+
+    for (const ok of ['/x/bun', 'C:\\bun\\bun.exe', '/x/bun-canary'])
+      expect(launcherBun({ npm_config_user_agent: agent, _: ok })?.path).toBe(ok);
+
+    expect(() => requireAot('--aot', bun, { npm_config_user_agent: agent, _: canary })).toThrow(
+      "You started bunavel with Bun 9.9.9, but the bin's shebang (#!/usr/bin/env -S bun ...) ran " +
+        `the bun on your PATH. Add --bun so that Bun runs the CLI: '${canary}' x --bun bunavel build --aot.`,
+    );
+    // A launcher path without the compiler isn't named.
+    const missing = { npm_config_user_agent: agent, _: join(root, 'bun-missing') };
+
+    expect(() => requireAot('--aot', bun, missing)).toThrow(
+      'Add --bun so that Bun runs the CLI: <that-bun> x --bun bunavel build --aot.',
     );
   });
 

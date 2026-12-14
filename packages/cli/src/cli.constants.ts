@@ -38,10 +38,11 @@ export const UNDECLARED_LAZY_IMPORTS: Record<string, string[]> = {
 
 /**
  * Versions written into new projects next to `bunavel` (whose own version is the framework's).
- * No TypeScript: `bun check` type-checks without it.
+ * No TypeScript: `bun check` type-checks without it. Caret ranges of the versions the framework
+ * is tested with, so a new project installs the same majors (`latest` could jump one).
  */
-export const NEW_PROJECT_DEPENDENCIES = { zod: 'latest' } as const;
-export const NEW_PROJECT_DEV_DEPENDENCIES = { '@types/bun': 'latest' } as const;
+export const NEW_PROJECT_DEPENDENCIES = { zod: '^4.6.7' } as const;
+export const NEW_PROJECT_DEV_DEPENDENCIES = { '@types/bun': '^1.4.5' } as const;
 
 /** The compiler options every generated project shares (TC39 decorators: no experimentalDecorators). */
 export const COMPILER_OPTIONS = {

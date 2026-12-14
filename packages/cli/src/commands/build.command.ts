@@ -15,6 +15,7 @@ import {
   splitExplain,
 } from '../utils/aot';
 import { copyAssets } from '../utils/assets';
+import { formatBuildLog } from '../utils/build-log';
 import { buildPlan } from '../utils/build-plan';
 import { c, CliError, log, progressToStderr } from '../utils/logger';
 
@@ -69,7 +70,7 @@ async function buildOne(
   const explained = kind ? splitExplain(result.logs, kind) : undefined;
 
   for (const message of explained?.logs ?? result.logs) {
-    (message.level === 'error' ? log.error : log.warn)(String(message));
+    (message.level === 'error' ? log.error : log.warn)(formatBuildLog(message, loaded.root));
   }
 
   if (!result.success) {
@@ -89,7 +90,7 @@ async function buildOne(
   if (plan.externalized.size) {
     log.info(
       c.dim(
-        `  left external (optional peers not installed, loaded only if used): ${[...plan.externalized].join(', ')}`,
+        `  left external (optional peers not installed, or missing their own peers; loaded only if used): ${[...plan.externalized].join(', ')}`,
       ),
     );
   }
