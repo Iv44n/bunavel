@@ -1,0 +1,117 @@
+type Query {
+  """The signed-in user"""
+  me: User!
+
+  """Published posts, newest first"""
+  feed(first: Int! = 10, after: String): PostConnection!
+
+  """A published post, or your own draft"""
+  post(id: ID!): Post
+
+  """Your unpublished posts"""
+  myDrafts: [Post!]!
+}
+
+"""Someone who writes posts and comments"""
+type User {
+  id: ID!
+  name: String!
+}
+
+"""One page of published posts, newest first"""
+type PostConnection {
+  edges: [PostEdge!]!
+  pageInfo: PageInfo!
+}
+
+type PostEdge {
+  """Pass it as `after` to read the posts that follow this one"""
+  cursor: String!
+  node: Post!
+}
+
+"""A blog post: a draft until its author publishes it"""
+type Post {
+  id: ID!
+  title: String!
+  body: String!
+
+  """Null while the post is a draft"""
+  publishedAt: DateTime
+  createdAt: DateTime!
+  author: User!
+
+  """The first comments, oldest first"""
+  comments(first: Int! = 20): [Comment!]!
+}
+
+"""
+A date-time string in ISO 8601 format (UTC), like 2026-01-31T12:00:00.000Z.
+"""
+scalar DateTime
+
+type Comment {
+  id: ID!
+  postId: ID!
+  body: String!
+  createdAt: DateTime!
+  author: User!
+}
+
+type PageInfo {
+  hasNextPage: Boolean!
+  endCursor: String
+}
+
+type Mutation {
+  """Create an account and sign in"""
+  signUp(input: SignUpInput!): AuthPayload!
+
+  """Exchange an email and password for a token"""
+  signIn(input: SignInInput!): AuthPayload!
+
+  """Revoke the token this request was sent with"""
+  signOut: Boolean!
+
+  """Write a draft"""
+  createPost(input: CreatePostInput!): Post!
+
+  """Publish one of your drafts"""
+  publishPost(id: ID!): Post!
+
+  """Comment on a published post"""
+  addComment(input: AddCommentInput!): Comment!
+}
+
+"""A new session"""
+type AuthPayload {
+  """Send it as `Authorization: Bearer <token>`"""
+  token: String!
+  user: User!
+}
+
+input SignUpInput {
+  email: String!
+  name: String!
+  password: String!
+}
+
+input SignInInput {
+  email: String!
+  password: String!
+}
+
+input CreatePostInput {
+  title: String!
+  body: String!
+}
+
+input AddCommentInput {
+  postId: ID!
+  body: String!
+}
+
+type Subscription {
+  """New comments on one published post"""
+  commentAdded(postId: ID!): Comment!
+}

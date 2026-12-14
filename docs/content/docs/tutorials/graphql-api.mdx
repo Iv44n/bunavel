@@ -1,0 +1,1780 @@
+---
+title: GraphQL API
+description: Build a blog API on bunavel/graphql and PostgreSQL, with drafts, comments, cursor pagination, rate-limited sign-in mutations and live comment subscriptions.
+---
+
+In this tutorial you build the API behind a small blog. Writers sign up, write drafts that only they
+can see, publish them to a public feed, and readers comment. Clients page through the feed with
+cursors and watch a post's comments arrive live. Everything is served from one GraphQL endpoint,
+backed by PostgreSQL through Bun's own SQL client.
+
+The finished app is in the bunavel repository under `examples/graphql-api`. Code blocks show its files;
+a block marked as an earlier step shows a file as it is at that point, before later steps add to it.
+
+## What you'll build
+
+- `signUp`, `signIn` and `signOut` mutations that hand out and revoke bearer tokens, with passwords hashed
+  by `Bun.password` and sign-in attempts rate-limited per client.
+- `createPost` and `publishPost`: a post is a draft, visible to its author only, until it is published.
+- A `feed` query that pages through published posts with opaque cursors, as fast on page 500 as on page 1.
+- `addComment`, and a `commentAdded` subscription over WebSocket or Server-Sent Events.
+- Field resolvers that load authors and comments in batches, and complexity limits that bound what one
+  request may ask for.
+- End-to-end tests against a real database, and a production build.
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later.
+- A PostgreSQL server you can create a database on.
+- The [Overview](/docs/overview/first-steps) chapter, or a working knowledge of modules, providers and
+  guards. [GraphQL quick start](/docs/graphql/quick-start) introduces the decorators used here.
+
+## 1. Create the project
+
+<Steps>
+<Step>
+
+### Scaffold the app
+
+```sh
+bunx bunavel new graphql-api
+cd graphql-api
+```
+
+`bunavel new` writes a starter app with one controller and one service, installs `bunavel` and `zod`, and
+runs `git init`. This API has no REST routes, so delete the starter controller, its spec and the service:
+
+```sh
+rm src/app.controller.ts src/app.controller.spec.ts src/app.service.ts test/app.e2e.spec.ts
+```
+
+</Step>
+<Step>
+
+### Add graphql-js
+
+`bunavel/graphql` runs on your app's copy of graphql-js. The tests use the `graphql-ws` client too:
+
+```sh
+bun add graphql
+bun add -d graphql-ws
+```
+
+</Step>
+<Step>
+
+### Create a database
+
+```sh
+createdb graphql_api
+```
+
+Copy `.env.example` to `.env` and point `DATABASE_URL` at it. Bun loads `.env` on its own.
+
+```sh title=".env.example"
+# Copy to .env; Bun loads it on its own.
+PORT=3000
+# Required when NODE_ENV=production. Outside production it defaults to the URL below.
+DATABASE_URL=postgres://bunavel:bunavel@localhost:5432/graphql_api
+# signUp and signIn calls per client IP per minute.
+AUTH_RATE_LIMIT=10
+# The number of proxies in front of the app (1 behind a load balancer), so rate limits count
+# the client's IP from X-Forwarded-For. 0 when clients connect directly.
+TRUST_PROXY=0
+```
+
+</Step>
+</Steps>
+
+## 2. Configuration
+
+Read the environment once, at boot, and fail early when it's wrong. `defineConfig()` from
+`bunavel/config` turns a zod schema into an injectable class:
+
+```ts title="src/config/app.config.ts"
+import { defineConfig } from 'bunavel/config';
+import { z } from 'zod';
+
+const DEV_DATABASE_URL = 'postgres://bunavel:bunavel@localhost:5432/graphql_api';
+
+const EnvSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+    PORT: z.coerce.number().int().min(0).default(3000),
+    DATABASE_URL: z.url().optional(),
+    // Sign-up and sign-in attempts per client IP per minute.
+    AUTH_RATE_LIMIT: z.coerce.number().int().min(1).default(10),
+    // Proxies in front of the app (a load balancer: 1), so the client IP is read from
+    // X-Forwarded-For. 0 trusts no header: the socket address is the client.
+    TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  })
+  .transform((env, ctx) => {
+    if (env.DATABASE_URL) return { ...env, DATABASE_URL: env.DATABASE_URL };
+
+    // A local default is handy in development, but production must say where its data lives.
+    if (env.NODE_ENV === 'production') {
+      ctx.addIssue({ code: 'custom', path: ['DATABASE_URL'], message: 'Required in production' });
+
+      return z.NEVER;
+    }
+
+    return { ...env, DATABASE_URL: DEV_DATABASE_URL };
+  });
+
+export class AppConfig extends defineConfig(EnvSchema) {}
+```
+
+Outside production a missing `DATABASE_URL` falls back to a local database; in production the app refuses
+to start rather than guess (you'll see that in step 11). [Configuration](/docs/application/configuration)
+covers config classes in full.
+
+## 3. The database
+
+Four tables: users, sessions, posts and comments. The feed index covers only published posts, in the
+order the feed reads them.
+
+```ts title="src/database/schema.ts"
+/**
+ * The tables, created at boot when they don't exist. Kept in a TypeScript string rather than a
+ * .sql file so `bunavel build` bundles it. A larger app would run versioned migrations instead.
+ */
+export const SCHEMA = /* sql */ `
+  create table if not exists users (
+    id int generated always as identity primary key,
+    email text not null unique,
+    name text not null,
+    password_hash text not null,
+    created_at timestamptz not null default now()
+  );
+
+  create table if not exists sessions (
+    token_hash text primary key,
+    user_id int not null references users (id) on delete cascade,
+    expires_at timestamptz not null
+  );
+
+  create table if not exists posts (
+    id int generated always as identity primary key,
+    author_id int not null references users (id) on delete cascade,
+    title text not null,
+    body text not null,
+    published_at timestamptz,
+    created_at timestamptz not null default now()
+  );
+
+  create index if not exists posts_feed on posts (published_at desc, id desc)
+    where published_at is not null;
+
+  create table if not exists comments (
+    id int generated always as identity primary key,
+    post_id int not null references posts (id) on delete cascade,
+    author_id int not null references users (id) on delete cascade,
+    body text not null,
+    created_at timestamptz not null default now()
+  );
+
+  create index if not exists comments_by_post on comments (post_id, id);
+`;
+```
+
+A provider runs it when the app starts:
+
+```ts title="src/database/schema.service.ts"
+import { Injectable, inject, type OnModuleInit } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { SCHEMA } from './schema';
+
+/** Creates the tables at boot. */
+@Injectable()
+export class SchemaService implements OnModuleInit {
+  private readonly sql = inject(Sql);
+
+  async onModuleInit() {
+    // Without parameters, unsafe() may run several statements at once.
+    await this.sql.unsafe(SCHEMA);
+  }
+}
+```
+
+`Sql` is Bun's SQL client, injected by `SqlModule`. Values interpolated into a tagged template are sent as
+parameters, never spliced into the SQL ([SQL](/docs/data/sql)). The root module starts with the config, the
+connection and the schema:
+
+```ts title="src/app.module.ts (step 3)"
+import { Module } from 'bunavel';
+import { ConfigModule } from 'bunavel/config';
+import { SqlModule } from 'bunavel/sql';
+import { AppConfig } from './config/app.config';
+import { SchemaService } from './database/schema.service';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    SqlModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
+    }),
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+`onModuleInit` runs after `SqlModule` has connected. The entry file reads the port from the config:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+import { AppConfig } from './config/app.config';
+
+const app = await Bunavel.create(AppModule);
+
+app.enableShutdownHooks();
+
+const server = await app.listen(app.get(AppConfig).PORT);
+
+console.log(`GraphQL API on ${server.url}graphql`);
+```
+
+Run `bun run start:dev`: the app connects, creates the four tables and listens. The endpoint itself
+arrives in step 5.
+
+## 4. Users and sessions
+
+First, tell bunavel what a signed-in user looks like. Augmenting `Register` types `ctx.user` across the
+app:
+
+```ts title="src/users/interfaces/auth-user.interface.ts"
+/** The signed-in user, as the authenticator puts it on `ctx.user`. */
+export interface AuthUser {
+  id: number;
+  name: string;
+  email: string;
+}
+
+// Types `ctx.user` across the app.
+declare module 'bunavel' {
+  interface Register {
+    user: AuthUser;
+  }
+}
+```
+
+The GraphQL `User` type exposes only what other users may see:
+
+```ts title="src/users/models/user.model.ts"
+import { Field, ID, ObjectType } from 'bunavel/graphql';
+
+@ObjectType({ description: 'Someone who writes posts and comments' })
+export class User {
+  @Field(() => ID) id!: string;
+  @Field(String) name!: string;
+}
+```
+
+The repository is plain SQL. `on conflict do nothing` makes a taken email return no row instead of
+throwing, which also settles two sign-ups racing for the same address:
+
+```ts title="src/users/users.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { AuthUser } from './interfaces/auth-user.interface';
+
+type UserRow = AuthUser & { passwordHash: string };
+
+@Injectable()
+export class UsersRepository {
+  private readonly sql = inject(Sql);
+
+  /** Inserts the user, or returns undefined when the email is taken. */
+  async create(email: string, name: string, passwordHash: string): Promise<AuthUser | undefined> {
+    const [user] = await this.sql<AuthUser[]>`
+      insert into users (email, name, password_hash)
+      values (${email}, ${name}, ${passwordHash})
+      on conflict (email) do nothing
+      returning id, name, email`;
+
+    return user;
+  }
+
+  async findByEmail(email: string): Promise<UserRow | undefined> {
+    const [user] = await this.sql<UserRow[]>`
+      select id, name, email, password_hash as "passwordHash" from users where email = ${email}`;
+
+    return user;
+  }
+
+  findByIds(ids: readonly number[]): Promise<AuthUser[]> {
+    return this.sql<AuthUser[]>`
+      select id, name, email from users where id = any(${this.sql.array([...ids], 'INT')})`;
+  }
+}
+```
+
+`UsersService` hashes passwords with `Passwords` from `bunavel/auth` (argon2id, on Bun's worker threads; see
+[Encryption and hashing](/docs/security/encryption-and-hashing)). When the email is unknown it still
+verifies a password against a throwaway hash, so response times don't tell an attacker which emails have
+accounts. `byId` is a loader, used in step 8:
+
+```ts title="src/users/users.service.ts"
+import { ConflictException, Injectable, inject } from 'bunavel';
+import { Passwords } from 'bunavel/auth';
+import { defineLoader } from 'bunavel/graphql';
+import type { AuthUser } from './interfaces/auth-user.interface';
+import { User } from './models/user.model';
+import { UsersRepository } from './users.repository';
+
+@Injectable()
+export class UsersService {
+  private readonly users = inject(UsersRepository);
+  private readonly passwords = inject(Passwords);
+  // Checked when the email is unknown, so a miss takes as long as a wrong password.
+  private dummyHash?: Promise<string>;
+
+  /** Every `load(id)` made while resolving one level of a query, in one SQL query. */
+  readonly byId = defineLoader(async (ids: readonly string[]) => {
+    const rows = await this.users.findByIds(ids.map(Number));
+    const found = new Map(rows.map((row) => [String(row.id), toUser(row)]));
+
+    return ids.map((id) => found.get(id) ?? new Error(`User ${id} not found`));
+  });
+
+  async register(email: string, name: string, password: string): Promise<AuthUser> {
+    const user = await this.users.create(email, name, await this.passwords.hash(password));
+
+    if (!user) throw new ConflictException('That email is already registered');
+
+    return user;
+  }
+
+  /** The user with this email and password, or undefined. */
+  async verify(email: string, password: string): Promise<AuthUser | undefined> {
+    const row = await this.users.findByEmail(email);
+
+    if (!row) {
+      await this.passwords.verify(password, await this.dummy());
+
+      return undefined;
+    }
+
+    if (!(await this.passwords.verify(password, row.passwordHash))) return undefined;
+
+    return { id: row.id, name: row.name, email: row.email };
+  }
+
+  private dummy(): Promise<string> {
+    return (this.dummyHash ??= this.passwords.hash(crypto.randomUUID()));
+  }
+}
+
+export function toUser(user: AuthUser): User {
+  return { id: String(user.id), name: user.name };
+}
+```
+
+Sessions are opaque random tokens. The database keeps only each token's SHA-256, so a copy of the
+`sessions` table can't be replayed. Signing out deletes a row, and creating a session sweeps the user's
+expired ones:
+
+```ts title="src/users/sessions.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { AuthUser } from './interfaces/auth-user.interface';
+
+const SESSION_DAYS = 30;
+
+/**
+ * Opaque bearer tokens. The client keeps the token; the database keeps only its SHA-256, so a
+ * leaked table can't be replayed. Revoking a session is deleting its row.
+ */
+@Injectable()
+export class SessionsService {
+  private readonly sql = inject(Sql);
+
+  async create(userId: number): Promise<string> {
+    const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+
+    // Sweep this user's expired sessions while we're here, so the table doesn't only grow.
+    await this.sql`delete from sessions where user_id = ${userId} and expires_at <= now()`;
+    await this.sql`
+      insert into sessions (token_hash, user_id, expires_at)
+      values (${hash(token)}, ${userId}, now() + make_interval(days => ${SESSION_DAYS}))`;
+
+    return token;
+  }
+
+  /** The user behind a token, if the session exists and hasn't expired. */
+  async findUser(token: string): Promise<AuthUser | undefined> {
+    const [user] = await this.sql<AuthUser[]>`
+      select u.id, u.name, u.email
+      from sessions s join users u on u.id = s.user_id
+      where s.token_hash = ${hash(token)} and s.expires_at > now()`;
+
+    return user;
+  }
+
+  async revoke(token: string): Promise<void> {
+    await this.sql`delete from sessions where token_hash = ${hash(token)}`;
+  }
+}
+
+function hash(token: string): string {
+  return new Bun.CryptoHasher('sha256').update(token).digest('hex');
+}
+```
+
+Clients send the token as `Authorization: Bearer <token>`. A browser can't set headers on a WebSocket
+handshake, so GraphQL clients send it in the connection's `connectionParams` instead; this helper reads
+either:
+
+```ts title="src/users/utils/bearer-token.ts"
+import type { RequestContext } from 'bunavel';
+import { GqlExecutionContext } from 'bunavel/graphql';
+
+/**
+ * The bearer token of an operation. Over HTTP it is the Authorization header; over the GraphQL
+ * WebSocket, browsers can't set headers, so clients send it in the connection_init payload
+ * (`connectionParams: { authorization: 'Bearer ...' }`).
+ */
+export function bearerToken(ctx: Pick<RequestContext, 'headers'>): string | undefined {
+  const params = ctx instanceof GqlExecutionContext ? ctx.context.connectionParams : undefined;
+  const value =
+    typeof params?.authorization === 'string'
+      ? params.authorization
+      : ctx.headers.get('authorization');
+
+  return value?.startsWith('Bearer ') ? value.slice('Bearer '.length) : undefined;
+}
+```
+
+Now the guard that protects resolvers. It looks the session up on every operation and never keeps the user
+on the connection. A GraphQL WebSocket can stay open for hours; when its token is signed out or expires,
+the next operation on that socket is refused, not the next connection:
+
+```ts title="src/users/guards/session.guard.ts"
+import { Injectable, UnauthorizedException, inject, type CanActivate } from 'bunavel';
+import type { GqlExecutionContext } from 'bunavel/graphql';
+import { ALLOW_ANONYMOUS } from '../decorators/allow-anonymous.decorator';
+import { SessionsService } from '../sessions.service';
+import { bearerToken } from '../utils/bearer-token';
+
+/**
+ * Puts the token's user on `ctx.user`, or refuses with UNAUTHENTICATED.
+ *
+ * It looks the session up on every operation, never caching the user on the connection: a
+ * WebSocket can stay open for hours, and a token signed out (or expired) in the meantime must
+ * stop working on it at once, not when the socket closes.
+ */
+@Injectable()
+export class SessionGuard implements CanActivate<GqlExecutionContext> {
+  private readonly sessions = inject(SessionsService);
+
+  async canActivate(ctx: GqlExecutionContext): Promise<boolean> {
+    const token = bearerToken(ctx);
+    const user = token ? await this.sessions.findUser(token) : undefined;
+
+    ctx.user = user;
+
+    if (!user && ctx.route.metadata.get(ALLOW_ANONYMOUS) !== true) {
+      throw new UnauthorizedException();
+    }
+
+    return true;
+  }
+}
+```
+
+```ts title="src/users/decorators/allow-anonymous.decorator.ts"
+import { SetMetadata } from 'bunavel';
+
+export const ALLOW_ANONYMOUS = Symbol('allow-anonymous');
+
+/** Lets `SessionGuard` through without a user; the viewer is still resolved when there is one. */
+export const AllowAnonymous = () => SetMetadata(ALLOW_ANONYMOUS, true);
+```
+
+Resolvers read the user through a helper that fails loudly if a guard was forgotten:
+
+```ts title="src/users/utils/current-user.ts"
+import { UnauthorizedException } from 'bunavel';
+import type { GraphQLContext } from 'bunavel/graphql';
+import type { AuthUser } from '../interfaces/auth-user.interface';
+
+/** The operation's user, as `SessionGuard` set it. Throws if a resolver forgot the guard. */
+export function currentUser(context: GraphQLContext): AuthUser {
+  const user = context.http.user;
+
+  if (!user) throw new UnauthorizedException();
+
+  return user;
+}
+```
+
+```ts title="src/users/users.module.ts"
+import { Module } from 'bunavel';
+import { SessionsService } from './sessions.service';
+import { UsersRepository } from './users.repository';
+import { UsersService } from './users.service';
+
+@Module({
+  providers: [UsersRepository, UsersService, SessionsService],
+  exports: [UsersService, SessionsService],
+})
+export class UsersModule {}
+```
+
+## 5. Sign-up and sign-in, rate-limited
+
+Input types describe the arguments' GraphQL shape. A zod schema next to each adds what GraphQL's types
+can't say (a valid email, a minimum length) and normalizes values before the resolver runs:
+
+```ts title="src/accounts/dto/sign-up.input.ts"
+import { Field, InputType } from 'bunavel/graphql';
+import { z } from 'zod';
+
+@InputType()
+export class SignUpInput {
+  @Field(String) email!: string;
+  @Field(String) name!: string;
+  @Field(String) password!: string;
+}
+
+/** What GraphQL's types can't say, checked before the resolver runs. */
+export const SignUpSchema = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+  name: z.string().trim().min(1).max(80),
+  password: z.string().min(8).max(200),
+});
+
+export type SignUp = z.output<typeof SignUpSchema>;
+```
+
+```ts title="src/accounts/dto/sign-in.input.ts"
+import { Field, InputType } from 'bunavel/graphql';
+import { z } from 'zod';
+
+@InputType()
+export class SignInInput {
+  @Field(String) email!: string;
+  @Field(String) password!: string;
+}
+
+export const SignInSchema = z.object({
+  email: z.string().trim().toLowerCase(),
+  password: z.string().max(200),
+});
+
+export type SignIn = z.output<typeof SignInSchema>;
+```
+
+```ts title="src/accounts/models/auth-payload.model.ts"
+import { Field, ObjectType } from 'bunavel/graphql';
+import { User } from '../../users/models/user.model';
+
+@ObjectType({ description: 'A new session' })
+export class AuthPayload {
+  @Field(String, { description: 'Send it as `Authorization: Bearer <token>`' })
+  token!: string;
+
+  @Field(() => User) user!: User;
+}
+```
+
+A sign-in endpoint without a limit invites password guessing. `bunavel/throttler` counts calls per client
+in fixed windows ([Rate limiting](/docs/security/rate-limiting)). On a resolver, the guard reads the client
+address from the operation's HTTP request; this subclass says so, and keeps a shared bucket for requests
+without an address (tests calling `app.handle()`) rather than no limit:
+
+```ts title="src/accounts/guards/gql-throttler.guard.ts"
+import { Injectable, type Context } from 'bunavel';
+import { GqlExecutionContext } from 'bunavel/graphql';
+import { ThrottlerGuard, clientIp } from 'bunavel/throttler';
+
+/**
+ * ThrottlerGuard for resolvers: counts each call against the client's IP, read from the
+ * operation's HTTP request (with the module's `trustProxy`), and each field separately.
+ */
+@Injectable()
+export class GqlThrottlerGuard extends ThrottlerGuard {
+  protected override getTracker(ctx: Context): string {
+    const http = ctx instanceof GqlExecutionContext ? ctx.http : ctx;
+
+    // No address at all (a test calling app.handle()): one shared bucket rather than no limit.
+    return clientIp(http, this.options) ?? 'unknown';
+  }
+}
+```
+
+Guards on resolvers run per field, so `{ a: signIn(...) b: signIn(...) }` counts twice, and the window
+fills just as fast with aliases. Each credential field also has a `complexity` of 25: with `maxComplexity`
+at 150 (set in the root module below), one request can't even carry more than five of them.
+
+```ts title="src/accounts/accounts.resolver.ts"
+import { UnauthorizedException, UseGuards, inject } from 'bunavel';
+import {
+  Args,
+  Context,
+  Mutation,
+  Query,
+  Resolver,
+  type GqlExecutionContext,
+  type GraphQLContext,
+} from 'bunavel/graphql';
+import { GqlThrottlerGuard } from './guards/gql-throttler.guard';
+import { SessionGuard } from '../users/guards/session.guard';
+import { User } from '../users/models/user.model';
+import { SessionsService } from '../users/sessions.service';
+import { UsersService, toUser } from '../users/users.service';
+import { bearerToken } from '../users/utils/bearer-token';
+import { currentUser } from '../users/utils/current-user';
+import { SignInInput, SignInSchema, type SignIn } from './dto/sign-in.input';
+import { SignUpInput, SignUpSchema, type SignUp } from './dto/sign-up.input';
+import { AuthPayload } from './models/auth-payload.model';
+
+/**
+ * What one signUp or signIn field costs against `maxComplexity`: a request can't hide a
+ * password-guessing run in a hundred aliased `signIn` fields.
+ */
+const CREDENTIAL_COST = 25;
+
+@Resolver()
+export class AccountsResolver {
+  private readonly users = inject(UsersService);
+  private readonly sessions = inject(SessionsService);
+
+  // GqlThrottlerGuard counts every call per client IP, aliased fields of one request included.
+  @Mutation(() => AuthPayload, {
+    description: 'Create an account and sign in',
+    complexity: CREDENTIAL_COST,
+  })
+  @UseGuards(GqlThrottlerGuard)
+  @Args('input', () => SignUpInput, { schema: SignUpSchema })
+  async signUp(input: SignUp): Promise<AuthPayload> {
+    const user = await this.users.register(input.email, input.name, input.password);
+
+    return { token: await this.sessions.create(user.id), user: toUser(user) };
+  }
+
+  @Mutation(() => AuthPayload, {
+    description: 'Exchange an email and password for a token',
+    complexity: CREDENTIAL_COST,
+  })
+  @UseGuards(GqlThrottlerGuard)
+  @Args('input', () => SignInInput, { schema: SignInSchema })
+  async signIn(input: SignIn): Promise<AuthPayload> {
+    const user = await this.users.verify(input.email, input.password);
+
+    // One message for both cases, so the API doesn't reveal which emails have accounts.
+    if (!user) throw new UnauthorizedException('Wrong email or password');
+
+    return { token: await this.sessions.create(user.id), user: toUser(user) };
+  }
+
+  @Mutation(() => Boolean, { description: 'Revoke the token this request was sent with' })
+  @UseGuards(SessionGuard)
+  async signOut(ctx: GqlExecutionContext): Promise<boolean> {
+    await this.sessions.revoke(bearerToken(ctx)!);
+
+    return true;
+  }
+
+  @Query(() => User, { description: 'The signed-in user' })
+  @UseGuards(SessionGuard)
+  @Context()
+  me(context: GraphQLContext): User {
+    return toUser(currentUser(context));
+  }
+}
+```
+
+`@Args('input', () => SignUpInput, { schema: SignUpSchema })` validates with the schema, so `signUp`
+receives the parsed, lowercased email.
+
+```ts title="src/accounts/accounts.module.ts"
+import { Module } from 'bunavel';
+import { UsersModule } from '../users/users.module';
+import { AccountsResolver } from './accounts.resolver';
+
+@Module({
+  imports: [UsersModule],
+  providers: [AccountsResolver],
+})
+export class AccountsModule {}
+```
+
+The root module gains the password hasher, the throttler and GraphQL. `AUTH_RATE_LIMIT` (10 a minute by
+default) sets the window's size, and `TRUST_PROXY` tells the throttler how many proxies stand in front of
+the app, so behind a load balancer each client is counted by its own address instead of the balancer's.
+The GraphQL module writes the generated SDL to `schema.gql` in development only, and rejects operations
+deeper than 8 or costlier than 150 before any resolver runs:
+
+```ts title="src/app.module.ts (step 5)"
+import { join } from 'node:path';
+import { Module } from 'bunavel';
+import { PasswordsModule } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { GraphQLModule } from 'bunavel/graphql';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule, minutes } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { AppConfig } from './config/app.config';
+import { SchemaService } from './database/schema.service';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    SqlModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
+    }),
+    PasswordsModule.forRoot(),
+    // Counts in memory, per instance; see the tutorial's last step for several instances.
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        throttlers: [{ ttl: minutes(1), limit: config.AUTH_RATE_LIMIT }],
+        trustProxy: config.TRUST_PROXY || false,
+      }),
+    }),
+    GraphQLModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        // Writes the generated SDL next to package.json in development (only when it changed).
+        autoSchemaFile: config.NODE_ENV === 'development' && join(import.meta.dir, '../schema.gql'),
+        maxDepth: 8,
+        maxComplexity: 150,
+      }),
+    }),
+    AccountsModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### Checkpoint
+
+Start the app (`bun run start:dev`) and sign up:
+
+```sh
+curl -s localhost:3000/graphql -H 'content-type: application/json' -d '{"query":
+  "mutation { signUp(input: { email: \"ada@example.com\", name: \"Ada\", password: \"correct horse battery\" }) { token user { id name } } }"}'
+```
+
+```json
+{
+  "data": {
+    "signUp": {
+      "token": "_ahvTgoKOh_QPfySxG3mxzditQdsNSS_X38mtIZZ2zU",
+      "user": { "id": "1", "name": "Ada" }
+    }
+  }
+}
+```
+
+`{ me { id name } }` with `-H "authorization: Bearer $TOKEN"` answers `{"data":{"me":{"id":"1","name":"Ada"}}}`;
+without the token, `me` is an `UNAUTHENTICATED` error:
+
+```json
+{
+  "errors": [
+    {
+      "message": "Unauthorized",
+      "locations": [{ "line": 1, "column": 3 }],
+      "path": ["me"],
+      "extensions": { "code": "UNAUTHENTICATED", "status": 401 }
+    }
+  ],
+  "data": null
+}
+```
+
+Guess a password ten times and the tenth answer is still `Wrong email or password`; the eleventh within the
+minute is refused before the password is even checked:
+
+```json
+{
+  "errors": [
+    {
+      "message": "Too Many Requests",
+      "locations": [{ "line": 1, "column": 12 }],
+      "path": ["signIn"],
+      "extensions": { "code": "TOO_MANY_REQUESTS", "status": 429 }
+    }
+  ],
+  "data": null
+}
+```
+
+## 6. Posts and drafts
+
+A post's `publishedAt` is null while it is a draft. `authorId` has no `@Field()`, so it stays out of the
+schema; the `author` field resolver reads it:
+
+```ts title="src/posts/models/post.model.ts"
+import { Field, ID, ObjectType } from 'bunavel/graphql';
+
+@ObjectType({ description: 'A blog post: a draft until its author publishes it' })
+export class Post {
+  @Field(() => ID) id!: string;
+  @Field(String) title!: string;
+  @Field(String) body!: string;
+  @Field(() => Date, { nullable: true, description: 'Null while the post is a draft' })
+  publishedAt!: Date | null;
+
+  @Field(() => Date) createdAt!: Date;
+
+  // Not in the schema: the `author` field resolver loads the user from it.
+  authorId!: number;
+}
+```
+
+```ts title="src/posts/dto/create-post.input.ts"
+import { Field, InputType } from 'bunavel/graphql';
+import { z } from 'zod';
+
+@InputType()
+export class CreatePostInput {
+  @Field(String) title!: string;
+  @Field(String) body!: string;
+}
+
+export const CreatePostSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  body: z.string().trim().min(1).max(50_000),
+});
+
+export type CreatePost = z.output<typeof CreatePostSchema>;
+```
+
+GraphQL sends ids as strings. One shared schema checks them (at most nine digits, so no id overflows the
+column) and turns them into numbers:
+
+```ts title="src/common/id.schema.ts"
+import { z } from 'zod';
+
+/** A database id sent as a GraphQL `ID`: digits only, turned into a number. */
+export const IdSchema = z
+  .string()
+  .regex(/^\d{1,9}$/, 'Not a valid id')
+  .transform(Number);
+```
+
+The repository. `publish` only updates a row that is the caller's own and still a draft, in one statement:
+
+```ts title="src/posts/posts.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { CreatePost } from './dto/create-post.input';
+import type { Post } from './models/post.model';
+import type { FeedCursor } from './utils/cursor';
+
+@Injectable()
+export class PostsRepository {
+  private readonly sql = inject(Sql);
+
+  async create(authorId: number, input: CreatePost): Promise<Post> {
+    const [post] = await this.sql<Post[]>`
+      insert into posts (author_id, title, body) values (${authorId}, ${input.title}, ${input.body})
+      returning id::text, author_id as "authorId", title, body,
+        published_at as "publishedAt", created_at as "createdAt"`;
+
+    return post!;
+  }
+
+  async findById(id: number): Promise<Post | undefined> {
+    const [post] = await this.sql<Post[]>`
+      select id::text, author_id as "authorId", title, body,
+        published_at as "publishedAt", created_at as "createdAt"
+      from posts where id = ${id}`;
+
+    return post;
+  }
+
+  /**
+   * Publishes the author's draft. The time is cut to milliseconds, what a JavaScript Date and so
+   * a cursor can hold, so cursors compare exactly with the stored value.
+   */
+  async publish(id: number, authorId: number): Promise<Post | undefined> {
+    const [post] = await this.sql<Post[]>`
+      update posts set published_at = date_trunc('milliseconds', now())
+      where id = ${id} and author_id = ${authorId} and published_at is null
+      returning id::text, author_id as "authorId", title, body,
+        published_at as "publishedAt", created_at as "createdAt"`;
+
+    return post;
+  }
+
+  /** Published posts, newest first, after the cursor: a keyset page, as fast on page 500 as on 1. */
+  feed(limit: number, after?: FeedCursor): Promise<Post[]> {
+    const before = after
+      ? this.sql`and (published_at, id) < (${after.publishedAt}, ${after.id})`
+      : this.sql``;
+
+    return this.sql<Post[]>`
+      select id::text, author_id as "authorId", title, body,
+        published_at as "publishedAt", created_at as "createdAt"
+      from posts
+      where published_at is not null ${before}
+      order by published_at desc, id desc
+      limit ${limit}`;
+  }
+
+  drafts(authorId: number): Promise<Post[]> {
+    return this.sql<Post[]>`
+      select id::text, author_id as "authorId", title, body,
+        published_at as "publishedAt", created_at as "createdAt"
+      from posts where author_id = ${authorId} and published_at is null
+      order by id desc`;
+  }
+}
+```
+
+The service holds the visibility rules. Someone else's draft reads exactly like a post that doesn't exist,
+so ids can't be probed:
+
+```ts title="src/posts/posts.service.ts"
+import { Injectable, NotFoundException, inject } from 'bunavel';
+import type { AuthUser } from '../users/interfaces/auth-user.interface';
+import type { CreatePost } from './dto/create-post.input';
+import type { PostConnection } from './models/post-connection.model';
+import type { Post } from './models/post.model';
+import { PostsRepository } from './posts.repository';
+import { encodeCursor, type FeedCursor } from './utils/cursor';
+
+@Injectable()
+export class PostsService {
+  private readonly posts = inject(PostsRepository);
+
+  create(author: AuthUser, input: CreatePost): Promise<Post> {
+    return this.posts.create(author.id, input);
+  }
+
+  async publish(author: AuthUser, id: number): Promise<Post> {
+    const post = await this.posts.publish(id, author.id);
+
+    // Someone else's post, a missing one and one already published read the same.
+    if (!post) throw new NotFoundException(`No draft ${id} of yours to publish`);
+
+    return post;
+  }
+
+  /** A published post, or a draft when its author asks. Anyone else gets nothing. */
+  async findVisible(id: number, viewer: AuthUser | undefined): Promise<Post | undefined> {
+    const post = await this.posts.findById(id);
+
+    if (!post) return undefined;
+
+    if (post.publishedAt === null && post.authorId !== viewer?.id) return undefined;
+
+    return post;
+  }
+
+  async findPublished(id: number): Promise<Post> {
+    const post = await this.posts.findById(id);
+
+    if (!post || post.publishedAt === null) throw new NotFoundException(`Post ${id} not found`);
+
+    return post;
+  }
+
+  /** One page of the feed. It reads one row more than asked, to know whether a next page exists. */
+  async feed(first: number, after?: FeedCursor): Promise<PostConnection> {
+    const rows = await this.posts.feed(first + 1, after);
+    const page = rows.slice(0, first);
+    const edges = page.map((node) => ({
+      node,
+      cursor: encodeCursor({ publishedAt: node.publishedAt!, id: Number(node.id) }),
+    }));
+
+    return {
+      edges,
+      pageInfo: { hasNextPage: rows.length > first, endCursor: edges.at(-1)?.cursor ?? null },
+    };
+  }
+
+  drafts(author: AuthUser): Promise<Post[]> {
+    return this.posts.drafts(author.id);
+  }
+}
+```
+
+## 7. Cursor pagination
+
+An offset (`limit 10 offset 4990`) makes the database read and throw away every row before the page, and
+shifts when new posts arrive. The feed uses a keyset instead: each page starts after the last post of the
+previous one, compared on `(published_at, id)`, which the partial index serves directly. Clients get the
+position as an opaque cursor:
+
+```ts title="src/posts/utils/cursor.ts"
+import { z } from 'zod';
+
+/** Where a page ends: the last post's publish time and id, the feed's sort key. */
+export interface FeedCursor {
+  publishedAt: Date;
+  id: number;
+}
+
+/** An opaque string for clients: base64url of `<epoch ms>:<id>`. */
+export function encodeCursor(cursor: FeedCursor): string {
+  return Buffer.from(`${cursor.publishedAt.getTime()}:${cursor.id}`).toString('base64url');
+}
+
+export function decodeCursor(value: string): FeedCursor | undefined {
+  const match = /^(\d{1,15}):(\d{1,9})$/.exec(Buffer.from(value, 'base64url').toString());
+
+  if (!match) return undefined;
+
+  return { publishedAt: new Date(Number(match[1])), id: Number(match[2]) };
+}
+
+/** Validates the `after` argument: a cursor this API handed out, or nothing. */
+export const AfterSchema = z
+  .string()
+  .nullish()
+  .transform((value, ctx) => {
+    if (value == null) return undefined;
+
+    const cursor = decodeCursor(value);
+
+    if (!cursor) ctx.addIssue({ code: 'custom', message: 'Not a cursor from this API' });
+
+    return cursor;
+  });
+```
+
+`publish` cuts the timestamp to milliseconds, what a JavaScript `Date` can hold, so a cursor compares
+exactly with the stored value. The connection types follow the usual shape of edges and `pageInfo`:
+
+```ts title="src/posts/models/post-connection.model.ts"
+import { Field, ObjectType } from 'bunavel/graphql';
+import { Post } from './post.model';
+
+@ObjectType()
+export class PostEdge {
+  @Field(String, { description: 'Pass it as `after` to read the posts that follow this one' })
+  cursor!: string;
+
+  @Field(() => Post) node!: Post;
+}
+
+@ObjectType()
+export class PageInfo {
+  @Field(Boolean) hasNextPage!: boolean;
+  @Field(String, { nullable: true }) endCursor!: string | null;
+}
+
+@ObjectType({ description: 'One page of published posts, newest first' })
+export class PostConnection {
+  @Field(() => [PostEdge]) edges!: PostEdge[];
+  @Field(() => PageInfo) pageInfo!: PageInfo;
+}
+```
+
+The resolver. `post` combines `SessionGuard` with `@AllowAnonymous()`: readers without a token get in, and
+the viewer is still resolved when one is sent, so authors see their own drafts. `feed` costs 10 against
+`maxComplexity`, since a page is more work than a field:
+
+```ts title="src/posts/posts.resolver.ts"
+import { UseGuards, inject } from 'bunavel';
+import {
+  Args,
+  Context,
+  ID,
+  Int,
+  Mutation,
+  Parent,
+  Query,
+  ResolveField,
+  Resolver,
+  type GraphQLContext,
+} from 'bunavel/graphql';
+import { z } from 'zod';
+import { IdSchema } from '../common/id.schema';
+import { AllowAnonymous } from '../users/decorators/allow-anonymous.decorator';
+import { SessionGuard } from '../users/guards/session.guard';
+import { User } from '../users/models/user.model';
+import { UsersService } from '../users/users.service';
+import { currentUser } from '../users/utils/current-user';
+import { CreatePostInput, CreatePostSchema, type CreatePost } from './dto/create-post.input';
+import { PostConnection } from './models/post-connection.model';
+import { Post } from './models/post.model';
+import { PostsService } from './posts.service';
+import { AfterSchema, type FeedCursor } from './utils/cursor';
+
+const FirstSchema = z.number().int().min(1).max(50);
+
+@Resolver(() => Post)
+export class PostsResolver {
+  private readonly posts = inject(PostsService);
+  private readonly users = inject(UsersService);
+
+  // A page costs more than a field: maxComplexity in AppModule bounds what one request may ask.
+  @Query(() => PostConnection, { description: 'Published posts, newest first', complexity: 10 })
+  @Args('first', () => Int, { defaultValue: 10, schema: FirstSchema })
+  @Args('after', () => String, { nullable: true, schema: AfterSchema })
+  feed(first: number, after: FeedCursor | undefined): Promise<PostConnection> {
+    return this.posts.feed(first, after);
+  }
+
+  // @AllowAnonymous() lets readers without a token in; the viewer is resolved when there is one.
+  @Query(() => Post, { nullable: true, description: 'A published post, or your own draft' })
+  @UseGuards(SessionGuard)
+  @AllowAnonymous()
+  @Args('id', () => ID, { schema: IdSchema })
+  @Context()
+  post(id: number, context: GraphQLContext): Promise<Post | undefined> {
+    return this.posts.findVisible(id, context.http.user);
+  }
+
+  @Query(() => [Post], { description: 'Your unpublished posts' })
+  @UseGuards(SessionGuard)
+  @Context()
+  myDrafts(context: GraphQLContext): Promise<Post[]> {
+    return this.posts.drafts(currentUser(context));
+  }
+
+  @Mutation(() => Post, { description: 'Write a draft' })
+  @UseGuards(SessionGuard)
+  @Args('input', () => CreatePostInput, { schema: CreatePostSchema })
+  @Context()
+  createPost(input: CreatePost, context: GraphQLContext): Promise<Post> {
+    return this.posts.create(currentUser(context), input);
+  }
+
+  @Mutation(() => Post, { description: 'Publish one of your drafts' })
+  @UseGuards(SessionGuard)
+  @Args('id', () => ID, { schema: IdSchema })
+  @Context()
+  publishPost(id: number, context: GraphQLContext): Promise<Post> {
+    return this.posts.publish(currentUser(context), id);
+  }
+
+  // Runs once per post; the loader collects a level's author ids into one query.
+  @ResolveField(() => User)
+  @Parent()
+  @Context()
+  author(post: Post, context: GraphQLContext): Promise<User> {
+    return context.loader(this.users.byId).load(String(post.authorId));
+  }
+}
+```
+
+```ts title="src/posts/posts.module.ts"
+import { Module } from 'bunavel';
+import { UsersModule } from '../users/users.module';
+import { PostsRepository } from './posts.repository';
+import { PostsResolver } from './posts.resolver';
+import { PostsService } from './posts.service';
+
+@Module({
+  imports: [UsersModule],
+  providers: [PostsRepository, PostsService, PostsResolver],
+  exports: [PostsService],
+})
+export class PostsModule {}
+```
+
+```ts title="src/app.module.ts (step 7)"
+import { join } from 'node:path';
+import { Module } from 'bunavel';
+import { PasswordsModule } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { GraphQLModule } from 'bunavel/graphql';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule, minutes } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { AppConfig } from './config/app.config';
+import { SchemaService } from './database/schema.service';
+import { PostsModule } from './posts/posts.module';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    SqlModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
+    }),
+    PasswordsModule.forRoot(),
+    // Counts in memory, per instance; see the tutorial's last step for several instances.
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        throttlers: [{ ttl: minutes(1), limit: config.AUTH_RATE_LIMIT }],
+        trustProxy: config.TRUST_PROXY || false,
+      }),
+    }),
+    GraphQLModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        // Writes the generated SDL next to package.json in development (only when it changed).
+        autoSchemaFile: config.NODE_ENV === 'development' && join(import.meta.dir, '../schema.gql'),
+        maxDepth: 8,
+        maxComplexity: 150,
+      }),
+    }),
+    AccountsModule,
+    PostsModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### Checkpoint
+
+Write a draft and look at it, as its author and as nobody:
+
+```sh
+curl -s localhost:3000/graphql -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
+  -d '{"query":"mutation { createPost(input: { title: \"Hello\", body: \"My first post\" }) { id publishedAt } }"}'
+```
+
+```json
+{ "data": { "createPost": { "id": "1", "publishedAt": null } } }
+```
+
+`{ post(id: "1") { title } }` answers `{"data":{"post":null}}` without the token, and
+`{"data":{"post":{"title":"Hello","publishedAt":null}}}` with it. Publish it with
+`mutation { publishPost(id: "1") { id publishedAt } }`:
+
+```json
+{ "data": { "publishPost": { "id": "1", "publishedAt": "2026-12-14T15:14:14.897Z" } } }
+```
+
+With two more posts published, read the feed two at a time:
+
+```graphql
+{
+  feed(first: 2) {
+    edges {
+      cursor
+      node {
+        id
+        title
+      }
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "feed": {
+      "edges": [
+        { "cursor": "MTc5NzI2MTI1NDkyNToz", "node": { "id": "3", "title": "Third" } },
+        { "cursor": "MTc5NzI2MTI1NDkyNToy", "node": { "id": "2", "title": "Second" } }
+      ],
+      "pageInfo": { "hasNextPage": true, "endCursor": "MTc5NzI2MTI1NDkyNToy" }
+    }
+  }
+}
+```
+
+Pass `endCursor` as `after` for the next page:
+
+```json
+{
+  "data": {
+    "feed": {
+      "edges": [{ "node": { "id": "1", "title": "Hello" } }],
+      "pageInfo": { "hasNextPage": false, "endCursor": "MTc5NzI2MTI1NDg5Nzox" }
+    }
+  }
+}
+```
+
+Posts 2 and 3 were published in the same millisecond; the `id` in the sort key keeps their order stable.
+An input that fails a schema names the argument and the rule:
+
+```json
+{
+  "errors": [
+    {
+      "message": "Validation failed",
+      "locations": [{ "line": 1, "column": 12 }],
+      "path": ["createPost"],
+      "extensions": {
+        "issues": [
+          {
+            "in": "args",
+            "path": "input.title",
+            "message": "Too small: expected string to have >=1 characters"
+          }
+        ],
+        "code": "BAD_USER_INPUT",
+        "status": 400
+      }
+    }
+  ],
+  "data": null
+}
+```
+
+## 8. Comments, in batches
+
+```ts title="src/comments/models/comment.model.ts"
+import { Field, ID, ObjectType } from 'bunavel/graphql';
+
+@ObjectType()
+export class Comment {
+  @Field(() => ID) id!: string;
+  @Field(() => ID) postId!: string;
+  @Field(String) body!: string;
+  @Field(() => Date) createdAt!: Date;
+
+  authorId!: number;
+}
+```
+
+```ts title="src/comments/dto/add-comment.input.ts"
+import { Field, ID, InputType } from 'bunavel/graphql';
+import { z } from 'zod';
+import { IdSchema } from '../../common/id.schema';
+
+@InputType()
+export class AddCommentInput {
+  @Field(() => ID) postId!: string;
+  @Field(String) body!: string;
+}
+
+export const AddCommentSchema = z.object({
+  postId: IdSchema,
+  body: z.string().trim().min(1).max(5_000),
+});
+
+export type AddComment = z.output<typeof AddCommentSchema>;
+```
+
+A feed page of ten posts, each with an author and comments, would cost 21 queries if every field resolver
+queried on its own. A loader collects every `load(key)` made while resolving one level of the query and
+calls its batch function once, so the same page costs three. The repository reads the first comments of
+many posts in one query, numbering each post's comments with a window function:
+
+```ts title="src/comments/comments.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { Comment } from './models/comment.model';
+
+@Injectable()
+export class CommentsRepository {
+  private readonly sql = inject(Sql);
+
+  async create(postId: number, authorId: number, body: string): Promise<Comment> {
+    const [comment] = await this.sql<Comment[]>`
+      insert into comments (post_id, author_id, body) values (${postId}, ${authorId}, ${body})
+      returning id::text, post_id::text as "postId", author_id as "authorId", body,
+        created_at as "createdAt"`;
+
+    return comment!;
+  }
+
+  /** The first `limit` comments of each of several posts, oldest first, in one query. */
+  findFirstByPostIds(postIds: readonly number[], limit: number): Promise<Comment[]> {
+    return this.sql<Comment[]>`
+      select id::text, post_id::text as "postId", author_id as "authorId", body,
+        created_at as "createdAt"
+      from (
+        select *, row_number() over (partition by post_id order by id) as position
+        from comments where post_id = any(${this.sql.array([...postIds], 'INT')})
+      ) numbered
+      where position <= ${limit}
+      order by post_id, id`;
+  }
+}
+```
+
+The loader's keys carry the page size too, so posts asked for with different `first` values batch
+separately. The service also owns a `PubSub` that the subscription in step 9 reads:
+
+```ts title="src/comments/comments.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { PubSub, defineLoader } from 'bunavel/graphql';
+import { PostsService } from '../posts/posts.service';
+import type { AuthUser } from '../users/interfaces/auth-user.interface';
+import { CommentsRepository } from './comments.repository';
+import type { AddComment } from './dto/add-comment.input';
+import type { Comment } from './models/comment.model';
+
+export type CommentEvents = {
+  commentAdded: { commentAdded: Comment };
+};
+
+@Injectable()
+export class CommentsService {
+  private readonly comments = inject(CommentsRepository);
+  private readonly posts = inject(PostsService);
+  readonly pubSub = new PubSub<CommentEvents>();
+
+  /**
+   * The first comments of every post on one level of a query, in one SQL query per page size.
+   * A key is `postId:first`.
+   */
+  readonly firstByPost = defineLoader(async (keys: readonly string[]) => {
+    const byLimit = Map.groupBy(keys, (key) => Number(key.split(':')[1]));
+    const found = new Map<string, Comment[]>();
+
+    for (const [limit, group] of byLimit) {
+      const postIds = group.map((key) => Number(key.split(':')[0]));
+      const rows = await this.comments.findFirstByPostIds(postIds, limit);
+
+      for (const [postId, comments] of Map.groupBy(rows, (row) => row.postId)) {
+        found.set(`${postId}:${limit}`, comments);
+      }
+    }
+
+    return keys.map((key) => found.get(key) ?? []);
+  });
+
+  /** Comments go on published posts only; drafts stay private to their author. */
+  async add(author: AuthUser, input: AddComment): Promise<Comment> {
+    await this.posts.findPublished(input.postId);
+
+    const comment = await this.comments.create(input.postId, author.id, input.body);
+
+    this.pubSub.publish('commentAdded', { commentAdded: comment });
+
+    return comment;
+  }
+}
+```
+
+The `comments` field belongs to the `Post` type, but the comments module owns it. A second
+`@Resolver(() => Post)` class adds it there, capped at 50 per post:
+
+```ts title="src/comments/post-comments.resolver.ts"
+import { inject } from 'bunavel';
+import {
+  Args,
+  Context,
+  Int,
+  Parent,
+  ResolveField,
+  Resolver,
+  type GraphQLContext,
+} from 'bunavel/graphql';
+import { z } from 'zod';
+import { Post } from '../posts/models/post.model';
+import { CommentsService } from './comments.service';
+import { Comment } from './models/comment.model';
+
+const FirstSchema = z.number().int().min(1).max(50);
+
+/** Adds `comments` to the Post type, from the module that owns comments. */
+@Resolver(() => Post)
+export class PostCommentsResolver {
+  private readonly commentsService = inject(CommentsService);
+
+  // At most 50 per post, so a feed page can't pull in every comment ever written.
+  @ResolveField(() => [Comment], { description: 'The first comments, oldest first', complexity: 5 })
+  @Parent()
+  @Args('first', () => Int, { defaultValue: 20, schema: FirstSchema })
+  @Context()
+  comments(post: Post, first: number, context: GraphQLContext): Promise<Comment[]> {
+    return context.loader(this.commentsService.firstByPost).load(`${post.id}:${first}`);
+  }
+}
+```
+
+[Loaders](/docs/graphql/loaders) explains batching and caching per request.
+
+## 9. Live comments
+
+The comments resolver holds the mutation, the subscription and the `author` field of `Comment`:
+
+```ts title="src/comments/comments.resolver.ts"
+import { UseGuards, inject } from 'bunavel';
+import {
+  Args,
+  Context,
+  ID,
+  Mutation,
+  Parent,
+  ResolveField,
+  Resolver,
+  Subscription,
+  type GraphQLContext,
+} from 'bunavel/graphql';
+import { IdSchema } from '../common/id.schema';
+import { PostsService } from '../posts/posts.service';
+import { SessionGuard } from '../users/guards/session.guard';
+import { User } from '../users/models/user.model';
+import { UsersService } from '../users/users.service';
+import { currentUser } from '../users/utils/current-user';
+import { CommentsService, type CommentEvents } from './comments.service';
+import { AddCommentInput, AddCommentSchema, type AddComment } from './dto/add-comment.input';
+import { Comment } from './models/comment.model';
+
+@Resolver(() => Comment)
+export class CommentsResolver {
+  private readonly comments = inject(CommentsService);
+  private readonly posts = inject(PostsService);
+  private readonly users = inject(UsersService);
+
+  @Mutation(() => Comment, { description: 'Comment on a published post' })
+  @UseGuards(SessionGuard)
+  @Args('input', () => AddCommentInput, { schema: AddCommentSchema })
+  @Context()
+  addComment(input: AddComment, context: GraphQLContext): Promise<Comment> {
+    return this.comments.add(currentUser(context), input);
+  }
+
+  @Subscription(() => Comment, {
+    description: 'New comments on one published post',
+    filter: (payload: CommentEvents['commentAdded'], args: Record<string, unknown>) =>
+      Number(payload.commentAdded.postId) === Number(args.postId),
+  })
+  @Args('postId', () => ID, { schema: IdSchema })
+  async commentAdded(postId: number): Promise<AsyncIterable<CommentEvents['commentAdded']>> {
+    // Fails the subscription with NOT_FOUND for drafts and unknown posts.
+    await this.posts.findPublished(postId);
+
+    // The PubSub iterator itself, not a generator around it: unsubscribing then removes the
+    // subscriber at once, even while it waits for the next comment.
+    return this.comments.pubSub.subscribe('commentAdded');
+  }
+
+  @ResolveField(() => User)
+  @Parent()
+  @Context()
+  author(comment: Comment, context: GraphQLContext): Promise<User> {
+    return context.loader(this.users.byId).load(String(comment.authorId));
+  }
+}
+```
+
+`commentAdded` checks the post first, so subscribing to a draft or a missing post fails at once with
+`NOT_FOUND`. It then returns the `PubSub` iterator itself, not an async generator around it: when the
+client unsubscribes, graphql-js returns the iterator and the subscriber is removed at once, even while it
+waits for the next event. `filter` runs for each event and each subscriber, and drops the comments of other
+posts.
+
+```ts title="src/comments/comments.module.ts"
+import { Module } from 'bunavel';
+import { PostsModule } from '../posts/posts.module';
+import { UsersModule } from '../users/users.module';
+import { CommentsRepository } from './comments.repository';
+import { CommentsResolver } from './comments.resolver';
+import { CommentsService } from './comments.service';
+import { PostCommentsResolver } from './post-comments.resolver';
+
+@Module({
+  imports: [UsersModule, PostsModule],
+  providers: [CommentsRepository, CommentsService, CommentsResolver, PostCommentsResolver],
+})
+export class CommentsModule {}
+```
+
+The root module is now complete:
+
+```ts title="src/app.module.ts"
+import { join } from 'node:path';
+import { Module } from 'bunavel';
+import { PasswordsModule } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { GraphQLModule } from 'bunavel/graphql';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule, minutes } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { CommentsModule } from './comments/comments.module';
+import { AppConfig } from './config/app.config';
+import { SchemaService } from './database/schema.service';
+import { PostsModule } from './posts/posts.module';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    SqlModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
+    }),
+    PasswordsModule.forRoot(),
+    // Counts in memory, per instance; see the tutorial's last step for several instances.
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        throttlers: [{ ttl: minutes(1), limit: config.AUTH_RATE_LIMIT }],
+        trustProxy: config.TRUST_PROXY || false,
+      }),
+    }),
+    GraphQLModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        // Writes the generated SDL next to package.json in development (only when it changed).
+        autoSchemaFile: config.NODE_ENV === 'development' && join(import.meta.dir, '../schema.gql'),
+        maxDepth: 8,
+        maxComplexity: 150,
+      }),
+    }),
+    AccountsModule,
+    PostsModule,
+    CommentsModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### Checkpoint
+
+Subscribe over plain HTTP, as Server-Sent Events, in one terminal:
+
+```sh
+curl -N localhost:3000/graphql -H 'content-type: application/json' -H 'accept: text/event-stream' \
+  -d '{"query":"subscription { commentAdded(postId: \"1\") { body author { name } } }"}'
+```
+
+In another, comment with `mutation { addComment(input: { postId: "1", body: "First!" }) { id body author { name } } }`
+and the token:
+
+```json
+{ "data": { "addComment": { "id": "1", "body": "First!", "author": { "name": "Ada" } } } }
+```
+
+The first terminal prints:
+
+```text
+:
+
+event: next
+data: {"data":{"commentAdded":{"body":"First!","author":{"name":"Ada"}}}}
+```
+
+`{ post(id: "1") { title author { name } comments(first: 10) { body author { name } } } }` now answers
+`{"data":{"post":{"title":"Hello","author":{"name":"Ada"},"comments":[{"body":"First!","author":{"name":"Ada"}}]}}}`.
+And a request that asks for ten feed pages of 50 posts with 50 comments each is refused before it runs:
+
+```json
+{
+  "errors": [
+    {
+      "message": "Operation complexity exceeds the limit of 150",
+      "locations": [{ "line": 1, "column": 1 }],
+      "extensions": { "code": "QUERY_TOO_COMPLEX", "limit": 150 }
+    }
+  ]
+}
+```
+
+A browser client subscribes over WebSocket with the `graphql-ws` library, sending its token in
+`connectionParams`:
+
+```ts title="client.ts"
+import { createClient } from 'graphql-ws';
+
+const client = createClient({
+  url: 'ws://localhost:3000/graphql',
+  connectionParams: { authorization: `Bearer ${token}` },
+});
+
+for await (const result of client.iterate({
+  query: 'subscription { commentAdded(postId: "1") { body author { name } } }',
+})) {
+  console.log(result.data);
+}
+```
+
+After `signOut`, the next operation on that same socket that needs a user is `UNAUTHENTICATED`, because
+`SessionGuard` looks the session up each time. One limit to know: `commentAdded` is public, so a
+subscription already running keeps streaming after its token is signed out; it depends on no user.
+[Subscriptions](/docs/graphql/subscriptions) covers both transports and their options.
+
+## 10. Test it
+
+The tests run against a real PostgreSQL, on a database of their own that they create and drop. They read
+the server's URL from `TEST_PG_URL` and skip, with that reason in the test name, when it isn't set.
+`examples/graphql-api/test/support.ts` holds the helpers: `bootApp()` creates the database, sets the
+environment (and puts it back afterwards) and lets a test override providers; `gql()` posts an operation;
+`signUp()` makes an account.
+
+One test is worth reading here. It boots the app with `AUTH_RATE_LIMIT=3` and sends four aliased `signUp`
+fields in one request, proving that the throttler counts each field, not each request:
+
+```ts title="test/limits.e2e.test.ts (excerpt)"
+test('aliased fields in one request each count against the limit', async () => {
+  await boot(3);
+
+  const signUp = (n: number) =>
+    `u${n}: signUp(input: { email: "user${n}@example.com", name: "u", password: "correct horse" }) { token }`;
+  const res = await gql(app, `mutation { ${[1, 2, 3, 4].map(signUp).join(' ')} }`);
+
+  // Three accounts were made; the fourth field was refused.
+  expect(res.errors).toHaveLength(1);
+  expect(res.errors?.[0]).toMatchObject({
+    path: ['u4'],
+    extensions: { code: 'TOO_MANY_REQUESTS' },
+  });
+});
+```
+
+The rest, in `examples/graphql-api/test/`:
+
+- `limits.e2e.test.ts`: also the sign-in limit, and `maxComplexity` refusing aliased `signIn` fields and an
+  oversized query.
+- `blog.e2e.test.ts`: accounts, session expiry, drafts and who sees them, publishing, the feed's pages,
+  forged and tampered cursors, comments, and that the author loader runs one query per level (it
+  overrides `UsersRepository` with a counting subclass).
+- `subscriptions.e2e.test.ts`: subscriptions over a real WebSocket with `graphql-ws` and over Server-Sent
+  Events, refused subscriptions to drafts, and a token signed out while its socket stays open.
+- `cursor.test.ts`: the cursor functions, without a database, so it always runs.
+
+```sh
+TEST_PG_URL=postgres://postgres@localhost:5432/postgres bun test   # any server where you may create databases
+```
+
+```text
+ 26 pass
+ 0 fail
+ 56 expect() calls
+Ran 26 tests across 4 files. [2.07s]
+```
+
+[Testing](/docs/fundamentals/testing) covers the testing module, overrides and `request(app)`.
+
+## 11. Build and deploy
+
+```sh
+bun run build
+```
+
+```text
+  dist/main.js  1.0 MB
+Built graphql-api (bundle) in 51 ms → dist
+```
+
+The bundle holds the app, bunavel and graphql-js; the schema SQL is in it too, since it's a TypeScript
+string. In production, `DATABASE_URL` must be set:
+
+```text
+$ NODE_ENV=production bun dist/main.js
+ConfigValidationError: Invalid configuration for AppConfig:
+  DATABASE_URL: Required in production
+```
+
+```sh
+NODE_ENV=production DATABASE_URL=postgres://... TRUST_PROXY=1 PORT=8080 bun dist/main.js
+```
+
+With `NODE_ENV=production`, GraphiQL and introspection are off and no `schema.gql` is written. The app
+closes cleanly on `SIGTERM`: open subscriptions end and the connection pool drains. Two things live in one
+process, which matters once you run several instances:
+
+- The throttler counts in memory, so each instance has its own window. Pass `RedisThrottlerStorage` as
+  `storage` to share them ([Rate limiting](/docs/security/rate-limiting#several-instances)).
+- `PubSub` delivers within one process, so a comment added on instance A reaches subscribers on A only.
+  Publish the events through [Redis](/docs/application/redis) to fan them out.
+
+[Deployment](/docs/deployment) has a Dockerfile and the single-executable build.
+
+## Next steps
+
+- Map your own errors to codes: [Error handling](/docs/graphql/error-handling).
+- Tune the limits: [Complexity](/docs/graphql/complexity).
+- Replace the boot-time schema with migrations, for example through [Drizzle](/docs/data/drizzle).
+- Build the same kind of real-time feature over a plain WebSocket in the
+  [real-time chat tutorial](/docs/tutorials/realtime-chat).

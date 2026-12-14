@@ -1,0 +1,2028 @@
+---
+title: Project-management API
+description: Build a REST API for projects, invitations, tasks and comments on PostgreSQL, with rate limits, live updates over Server-Sent Events and due-date reminders from a scheduled job.
+---
+
+In this tutorial you build the API of a small project-management tool. People sign up, create projects,
+invite members, and track tasks with assignees, statuses and due dates. Everyone looking at a project
+sees changes as they happen, over Server-Sent Events, and a scheduled job reminds assignees when a task
+falls due, safely even when several instances of the app run the job at once.
+
+The finished app is in the bunavel repository under `examples/project-management`. Code blocks show its
+files; a block marked as an earlier step shows a file as it is at that point.
+
+## What you'll build
+
+- Sign-up, sign-in and bearer tokens, with attempts rate-limited and every other route behind `AuthGuard`.
+- Projects with an owner and members who join by accepting an invitation; outsiders can't tell a project
+  exists, and inviting can't be used to find out who has an account.
+- Tasks with validation, filters and pages; comments on tasks.
+- A live event stream per project, with `@Sse()`, that ends when its session signs out.
+- Due-date reminders: a `@Cron()` job claims due tasks in one SQL statement and writes notifications.
+- End-to-end tests against PostgreSQL, including the stream and two instances racing for the job.
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later, and a PostgreSQL server.
+- The [Overview](/docs/overview/first-steps) chapter. The
+  [GraphQL API tutorial](/docs/tutorials/graphql-api) explains the account pieces in more detail.
+
+## 1. Create the project
+
+<Steps>
+<Step>
+
+### Scaffold the app
+
+```sh
+bunx bunavel new project-management
+cd project-management
+rm src/app.controller.ts src/app.controller.spec.ts src/app.service.ts test/app.e2e.spec.ts
+createdb project_management
+```
+
+</Step>
+<Step>
+
+### Configure the environment
+
+```sh title=".env.example"
+# Copy to .env; Bun loads it on its own.
+PORT=3000
+# Required when NODE_ENV=production. Outside production it defaults to the URL below.
+DATABASE_URL=postgres://bunavel:bunavel@localhost:5432/project_management
+# How long before a task is due its assignee is reminded.
+REMINDER_LEAD_MINUTES=60
+# Sign-up and sign-in attempts per client IP per minute.
+AUTH_RATE_LIMIT=10
+# The number of proxies in front of the app (1 behind a load balancer), so rate limits count
+# the client's IP from X-Forwarded-For. 0 when clients connect directly.
+TRUST_PROXY=0
+```
+
+Copy it to `.env`. There is nothing to install: SQL, auth, rate limiting, scheduling and Server-Sent
+Events all come with `bunavel`.
+
+</Step>
+</Steps>
+
+## 2. Configuration and schema
+
+```ts title="src/config/app.config.ts"
+import { defineConfig } from 'bunavel/config';
+import { z } from 'zod';
+
+const DEV_DATABASE_URL = 'postgres://bunavel:bunavel@localhost:5432/project_management';
+
+const EnvSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+    PORT: z.coerce.number().int().min(0).default(3000),
+    DATABASE_URL: z.url().optional(),
+    // Sign-up and sign-in attempts per client IP per minute.
+    AUTH_RATE_LIMIT: z.coerce.number().int().min(1).default(10),
+    // Proxies in front of the app (a load balancer: 1), so the client IP is read from
+    // X-Forwarded-For. 0 trusts no header: the socket address is the client.
+    TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+    REMINDER_LEAD_MINUTES: z.coerce.number().int().min(1).max(10_080).default(60),
+  })
+  .transform((env, ctx) => {
+    if (env.DATABASE_URL) return { ...env, DATABASE_URL: env.DATABASE_URL };
+
+    // A local default is handy in development, but production must say where its data lives.
+    if (env.NODE_ENV === 'production') {
+      ctx.addIssue({ code: 'custom', path: ['DATABASE_URL'], message: 'Required in production' });
+
+      return z.NEVER;
+    }
+
+    return { ...env, DATABASE_URL: DEV_DATABASE_URL };
+  });
+
+export class AppConfig extends defineConfig(EnvSchema) {}
+```
+
+A missing `DATABASE_URL` falls back to a local database in development and stops the app in production
+(step 11 shows it). See [Configuration](/docs/application/configuration).
+
+The tables, created at boot. The partial index `tasks_due` holds only the tasks still waiting for a
+reminder, which is all the reminder job ever reads:
+
+```ts title="src/database/schema.ts"
+/**
+ * The tables, created at boot when they don't exist. Kept in a TypeScript string rather than a
+ * .sql file so `bunavel build` bundles it. A larger app would run versioned migrations instead.
+ */
+export const SCHEMA = /* sql */ `
+  create table if not exists users (
+    id int generated always as identity primary key,
+    email text not null unique,
+    name text not null,
+    password_hash text not null
+  );
+
+  create table if not exists sessions (
+    token_hash text primary key,
+    user_id int not null references users (id) on delete cascade,
+    expires_at timestamptz not null
+  );
+
+  create table if not exists projects (
+    id int generated always as identity primary key,
+    name text not null,
+    created_at timestamptz not null default now()
+  );
+
+  create table if not exists project_members (
+    project_id int not null references projects (id) on delete cascade,
+    user_id int not null references users (id) on delete cascade,
+    role text not null check (role in ('owner', 'member')),
+    primary key (project_id, user_id)
+  );
+
+  create table if not exists invitations (
+    id int generated always as identity primary key,
+    project_id int not null references projects (id) on delete cascade,
+    email text not null,
+    invited_by int not null references users (id) on delete cascade,
+    created_at timestamptz not null default now(),
+    unique (project_id, email)
+  );
+
+  create index if not exists invitations_by_email on invitations (email);
+
+  create table if not exists tasks (
+    id int generated always as identity primary key,
+    project_id int not null references projects (id) on delete cascade,
+    title text not null,
+    description text not null default '',
+    status text not null default 'todo' check (status in ('todo', 'doing', 'done')),
+    assignee_id int references users (id) on delete set null,
+    due_at timestamptz,
+    reminded_at timestamptz,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+
+  create index if not exists tasks_by_project on tasks (project_id, id);
+  create index if not exists tasks_due on tasks (due_at)
+    where reminded_at is null and status <> 'done' and assignee_id is not null;
+
+  create table if not exists comments (
+    id int generated always as identity primary key,
+    task_id int not null references tasks (id) on delete cascade,
+    author_id int not null references users (id) on delete cascade,
+    body text not null,
+    created_at timestamptz not null default now()
+  );
+
+  create table if not exists notifications (
+    id int generated always as identity primary key,
+    user_id int not null references users (id) on delete cascade,
+    task_id int not null references tasks (id) on delete cascade,
+    message text not null,
+    created_at timestamptz not null default now(),
+    read_at timestamptz
+  );
+`;
+```
+
+```ts title="src/database/schema.service.ts"
+import { Injectable, inject, type OnModuleInit } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { SCHEMA } from './schema';
+
+/** Creates the tables at boot. */
+@Injectable()
+export class SchemaService implements OnModuleInit {
+  private readonly sql = inject(Sql);
+
+  async onModuleInit() {
+    // Without parameters, unsafe() may run several statements at once.
+    await this.sql.unsafe(SCHEMA);
+  }
+}
+```
+
+Every id that arrives in a path, a query or a body goes through one schema. It caps ids at the largest
+`int`, so `/projects/99999999999` is a 400 rather than a database error, and defines the page parameters
+the lists use:
+
+```ts title="src/common/id.schema.ts"
+import { z } from 'zod';
+
+/** A database id from a path, a query or a body: a positive int4, so no id overflows the column. */
+export const Id = z.coerce.number().int().positive().max(2_147_483_647);
+
+export const IdParams = z.object({ id: Id });
+
+/** Keyset pagination: the rows after the id `after`, `limit` at a time. */
+export const PageQuery = z.object({
+  after: Id.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+export type Page = z.output<typeof PageQuery>;
+```
+
+## 3. Accounts, rate-limited
+
+Passwords are hashed with `Passwords`, and sessions are opaque tokens stored as their SHA-256, as in the
+[GraphQL tutorial](/docs/tutorials/graphql-api#4-users-and-sessions):
+
+```ts title="src/users/interfaces/auth-user.interface.ts"
+/** The signed-in user, as the authenticator puts it on `ctx.user`. */
+export interface AuthUser {
+  id: number;
+  name: string;
+  email: string;
+}
+
+// Types `ctx.user` across the app.
+declare module 'bunavel' {
+  interface Register {
+    user: AuthUser;
+  }
+}
+```
+
+```ts title="src/users/users.service.ts"
+import { ConflictException, Injectable, inject } from 'bunavel';
+import { Passwords } from 'bunavel/auth';
+import { Sql } from 'bunavel/sql';
+import type { AuthUser } from './interfaces/auth-user.interface';
+
+@Injectable()
+export class UsersService {
+  private readonly sql = inject(Sql);
+  private readonly passwords = inject(Passwords);
+  // Checked when the email is unknown, so a miss takes as long as a wrong password.
+  private dummyHash?: Promise<string>;
+
+  async register(email: string, name: string, password: string): Promise<AuthUser> {
+    const passwordHash = await this.passwords.hash(password);
+    const [user] = await this.sql<AuthUser[]>`
+      insert into users (email, name, password_hash) values (${email}, ${name}, ${passwordHash})
+      on conflict (email) do nothing
+      returning id, name, email`;
+
+    if (!user) throw new ConflictException('That email is already registered');
+
+    return user;
+  }
+
+  /** The user with this email and password, or undefined. */
+  async verify(email: string, password: string): Promise<AuthUser | undefined> {
+    const [row] = await this.sql<Array<AuthUser & { passwordHash: string }>>`
+      select id, name, email, password_hash as "passwordHash" from users where email = ${email}`;
+
+    if (!row) {
+      await this.passwords.verify(password, await this.dummy());
+
+      return undefined;
+    }
+
+    if (!(await this.passwords.verify(password, row.passwordHash))) return undefined;
+
+    return { id: row.id, name: row.name, email: row.email };
+  }
+
+  async findByEmail(email: string): Promise<AuthUser | undefined> {
+    const [user] = await this.sql<AuthUser[]>`
+      select id, name, email from users where email = ${email}`;
+
+    return user;
+  }
+
+  private dummy(): Promise<string> {
+    return (this.dummyHash ??= this.passwords.hash(crypto.randomUUID()));
+  }
+}
+```
+
+Signing out must also end the event streams the session opened (step 5). `SessionSignals` hands out a
+signal per stream and aborts the session's signals on sign-out:
+
+```ts title="src/users/session-signals.service.ts"
+import { Injectable } from 'bunavel';
+
+/**
+ * Lets long-lived work (an open event stream) end when the session that started it is signed
+ * out. Kept in this process: with several instances, a sign-out ends the streams on the
+ * instance that handled it, and the others' end at their next reconnect.
+ */
+@Injectable()
+export class SessionSignals {
+  private readonly bySession = new Map<string, Set<AbortController>>();
+
+  /** A signal that aborts when `signal` does, or when the session is signed out. */
+  watch(sessionHash: string, signal: AbortSignal): AbortSignal {
+    const controller = new AbortController();
+    const controllers = this.bySession.get(sessionHash) ?? new Set();
+
+    const forget = () => {
+      controllers.delete(controller);
+
+      if (controllers.size === 0) this.bySession.delete(sessionHash);
+    };
+
+    controllers.add(controller);
+    this.bySession.set(sessionHash, controllers);
+    signal.addEventListener('abort', () => controller.abort(), { once: true });
+    controller.signal.addEventListener('abort', forget, { once: true });
+
+    if (signal.aborted) controller.abort();
+
+    return controller.signal;
+  }
+
+  revoke(sessionHash: string): void {
+    for (const controller of this.bySession.get(sessionHash) ?? []) controller.abort();
+  }
+}
+```
+
+```ts title="src/users/sessions.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { AuthUser } from './interfaces/auth-user.interface';
+import { SessionSignals } from './session-signals.service';
+
+const SESSION_DAYS = 30;
+
+/**
+ * Opaque bearer tokens. The client keeps the token; the database keeps only its SHA-256, so a
+ * leaked table can't be replayed. Revoking a session is deleting its row.
+ */
+@Injectable()
+export class SessionsService {
+  private readonly sql = inject(Sql);
+  private readonly signals = inject(SessionSignals);
+
+  async create(userId: number): Promise<string> {
+    const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+
+    // Sweep this user's expired sessions while we're here, so the table doesn't only grow.
+    await this.sql`delete from sessions where user_id = ${userId} and expires_at <= now()`;
+    await this.sql`
+      insert into sessions (token_hash, user_id, expires_at)
+      values (${sessionHash(token)}, ${userId}, now() + make_interval(days => ${SESSION_DAYS}))`;
+
+    return token;
+  }
+
+  /** The user behind a token, if the session exists and hasn't expired. */
+  async findUser(token: string): Promise<AuthUser | undefined> {
+    const [user] = await this.sql<AuthUser[]>`
+      select u.id, u.name, u.email
+      from sessions s join users u on u.id = s.user_id
+      where s.token_hash = ${sessionHash(token)} and s.expires_at > now()`;
+
+    return user;
+  }
+
+  /** Deletes the session and ends the event streams it opened on this instance. */
+  async revoke(token: string): Promise<void> {
+    await this.sql`delete from sessions where token_hash = ${sessionHash(token)}`;
+    this.signals.revoke(sessionHash(token));
+  }
+}
+
+/** What identifies a session server-side: the SHA-256 of its token. */
+export function sessionHash(token: string): string {
+  return new Bun.CryptoHasher('sha256').update(token).digest('hex');
+}
+```
+
+```ts title="src/users/utils/bearer-token.ts"
+/** The token of an `Authorization: Bearer <token>` header. */
+export function bearerToken(headers: Headers): string | undefined {
+  const value = headers.get('authorization');
+
+  return value?.startsWith('Bearer ') ? value.slice('Bearer '.length) : undefined;
+}
+```
+
+```ts title="src/users/users.module.ts"
+import { Module } from 'bunavel';
+import { SessionSignals } from './session-signals.service';
+import { SessionsService } from './sessions.service';
+import { UsersService } from './users.service';
+
+@Module({
+  providers: [UsersService, SessionsService, SessionSignals],
+  exports: [UsersService, SessionsService, SessionSignals],
+})
+export class UsersModule {}
+```
+
+```ts title="src/accounts/dto/credentials.dto.ts"
+import { z } from 'zod';
+
+export const SignUpDto = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+  name: z.string().trim().min(1).max(80),
+  password: z.string().min(8).max(200),
+});
+
+export const SignInDto = z.object({
+  email: z.string().trim().toLowerCase(),
+  password: z.string().max(200),
+});
+```
+
+A sign-in route without a limit invites password guessing. `ThrottlerGuard` from `bunavel/throttler` counts
+calls per client in fixed windows, and answers a 429 with `Retry-After` past the limit
+([Rate limiting](/docs/security/rate-limiting)):
+
+```ts title="src/accounts/accounts.controller.ts"
+import { Controller, Post, UnauthorizedException, UseGuards, inject, type Ctx } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { ThrottlerGuard } from 'bunavel/throttler';
+import { SessionsService } from '../users/sessions.service';
+import { UsersService } from '../users/users.service';
+import { bearerToken } from '../users/utils/bearer-token';
+import { SignInDto, SignUpDto } from './dto/credentials.dto';
+
+@Controller('/auth')
+export class AccountsController {
+  private readonly users = inject(UsersService);
+  private readonly sessions = inject(SessionsService);
+
+  // ThrottlerGuard counts these per client IP: AUTH_RATE_LIMIT a minute, each route on its own.
+  @Post('/signup', { body: SignUpDto })
+  @UseGuards(ThrottlerGuard)
+  async signUp(ctx: Ctx<'/signup', { body: typeof SignUpDto }>) {
+    const user = await this.users.register(ctx.body.email, ctx.body.name, ctx.body.password);
+
+    ctx.status(201);
+
+    return { token: await this.sessions.create(user.id), user };
+  }
+
+  @Post('/signin', { body: SignInDto })
+  @UseGuards(ThrottlerGuard)
+  async signIn(ctx: Ctx<'/signin', { body: typeof SignInDto }>) {
+    const user = await this.users.verify(ctx.body.email, ctx.body.password);
+
+    // One answer for both cases, so the API doesn't reveal which emails have accounts.
+    if (!user) throw new UnauthorizedException('Wrong email or password');
+
+    return { token: await this.sessions.create(user.id), user };
+  }
+
+  /** Revokes the token, and ends the event streams it opened. */
+  @Post('/signout')
+  @UseGuards(AuthGuard)
+  async signOut(ctx: Ctx<'/signout'>) {
+    await this.sessions.revoke(bearerToken(ctx.headers)!);
+    ctx.status(204);
+  }
+}
+```
+
+```ts title="src/accounts/accounts.module.ts"
+import { Module } from 'bunavel';
+import { UsersModule } from '../users/users.module';
+import { AccountsController } from './accounts.controller';
+
+@Module({
+  imports: [UsersModule],
+  controllers: [AccountsController],
+})
+export class AccountsModule {}
+```
+
+The root module: `AuthModule` gets an `authenticate` function that looks the bearer token up, and
+`AuthGuard` calls it once per request ([Authentication](/docs/security/authentication)). The throttler
+allows `AUTH_RATE_LIMIT` calls a minute; `getTracker` counts signed-in callers by user and the rest by IP,
+and `TRUST_PROXY` makes the IP the client's rather than the load balancer's:
+
+```ts title="src/app.module.ts (step 3)"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule, minutes } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { AppConfig } from './config/app.config';
+import { SchemaService } from './database/schema.service';
+import { SessionsService } from './users/sessions.service';
+import { UsersModule } from './users/users.module';
+import { bearerToken } from './users/utils/bearer-token';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    SqlModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
+    }),
+    PasswordsModule.forRoot(),
+    // The session token in `Authorization: Bearer` becomes ctx.user, for AuthGuard.
+    AuthModule.forRootAsync({
+      imports: [UsersModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: (ctx) => {
+          const token = bearerToken(ctx.headers);
+
+          return token ? sessions.findUser(token) : undefined;
+        },
+      }),
+    }),
+    // Counts in memory, per instance. Signed-in callers count per user, the rest per IP.
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        throttlers: [{ ttl: minutes(1), limit: config.AUTH_RATE_LIMIT }],
+        getTracker: (ctx) => (ctx.user ? `user:${ctx.user.id}` : undefined),
+        trustProxy: config.TRUST_PROXY || false,
+      }),
+    }),
+    AccountsModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+import { AppConfig } from './config/app.config';
+
+const app = await Bunavel.create(AppModule);
+
+app.enableShutdownHooks();
+
+const server = await app.listen(app.get(AppConfig).PORT);
+
+console.log(`Project-management API on ${server.url}`);
+```
+
+### Checkpoint
+
+`bun run start:dev`, then sign up Ada and Grace:
+
+```sh
+curl -s -X POST localhost:3000/auth/signup -H 'content-type: application/json' \
+  -d '{"email":"ada@example.com","name":"ada","password":"correct horse battery"}'
+```
+
+```json
+{
+  "token": "9o3qimoVi7yhDpNrSs6nzBpXZQIF0YzJcDxI-FAza74",
+  "user": { "id": 1, "name": "ada", "email": "ada@example.com" }
+}
+```
+
+Keep the tokens in `$ADA` and `$GRACE`. Ten wrong passwords in a minute answer 401; the eleventh:
+
+```text
+HTTP/1.1 429 Too Many Requests
+retry-after: 59
+{"statusCode":429,"message":"Too Many Requests"}
+```
+
+## 4. Live events
+
+Services publish what changed; every open stream for that project receives it. This in-process
+publish/subscribe hands each subscriber an async generator, which is exactly what an `@Sse()` route
+streams. When its signal aborts (the client left, or its session signed out) the generator wakes up and
+its `finally` unsubscribes:
+
+```ts title="src/events/interfaces/project-event.interface.ts"
+export type ProjectEventType =
+  'task.created' | 'task.updated' | 'task.deleted' | 'comment.added' | 'task.reminder';
+
+/** Something that happened in a project, as its live stream sends it. */
+export interface ProjectEvent {
+  /** Increases by one per event in this process: the SSE `id`. */
+  id: number;
+  type: ProjectEventType;
+  projectId: number;
+  data: unknown;
+}
+```
+
+```ts title="src/events/project-events.service.ts"
+import { Injectable } from 'bunavel';
+import type { ProjectEvent, ProjectEventType } from './interfaces/project-event.interface';
+
+/** Events a slow subscriber may fall behind by before the oldest are dropped. */
+const MAX_QUEUED = 1000;
+
+type Listener = (event: ProjectEvent) => void;
+
+/**
+ * An in-process publish/subscribe per project. Services publish what changed; each open
+ * Server-Sent Events stream subscribes to its project.
+ */
+@Injectable()
+export class ProjectEvents {
+  private readonly listeners = new Map<number, Set<Listener>>();
+  private nextId = 1;
+
+  publish(projectId: number, type: ProjectEventType, data: unknown): ProjectEvent {
+    const event = { id: this.nextId++, type, projectId, data };
+
+    for (const listener of this.listeners.get(projectId) ?? []) listener(event);
+
+    return event;
+  }
+
+  /** The project's events from now on, until `signal` aborts (the client went away). */
+  async *subscribe(projectId: number, signal: AbortSignal): AsyncGenerator<ProjectEvent> {
+    const queue: ProjectEvent[] = [];
+    let wake: (() => void) | undefined;
+
+    const listener: Listener = (event) => {
+      if (queue.push(event) > MAX_QUEUED) queue.shift();
+
+      wake?.();
+    };
+
+    const onAbort = () => wake?.();
+    const set = this.listeners.get(projectId) ?? new Set();
+
+    set.add(listener);
+    this.listeners.set(projectId, set);
+    signal.addEventListener('abort', onAbort);
+
+    try {
+      while (!signal.aborted) {
+        if (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+
+        wake = undefined;
+
+        while (queue.length > 0 && !signal.aborted) yield queue.shift()!;
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      set.delete(listener);
+
+      if (set.size === 0) this.listeners.delete(projectId);
+    }
+  }
+
+  subscriberCount(projectId: number): number {
+    return this.listeners.get(projectId)?.size ?? 0;
+  }
+}
+```
+
+```ts title="src/events/events.module.ts"
+import { Module } from 'bunavel';
+import { ProjectEvents } from './project-events.service';
+
+/** Global, so every feature module can publish without importing it. */
+@Module({ global: true, providers: [ProjectEvents], exports: [ProjectEvents] })
+export class EventsModule {}
+```
+
+## 5. Projects
+
+```ts title="src/projects/interfaces/project.interface.ts"
+export type ProjectRole = 'owner' | 'member';
+
+export interface Project {
+  id: number;
+  name: string;
+  createdAt: Date;
+}
+
+/** A project as one of its members sees it in a list. */
+export interface MemberProject extends Project {
+  role: ProjectRole;
+}
+
+export interface ProjectMember {
+  id: number;
+  name: string;
+  role: ProjectRole;
+}
+```
+
+```ts title="src/projects/dto/project.dto.ts"
+import { z } from 'zod';
+
+export { IdParams as ProjectIdParams } from '../../common/id.schema';
+
+export const CreateProjectDto = z.object({ name: z.string().trim().min(1).max(120) });
+```
+
+Creating a project and its owner's membership is one transaction with Bun's `sql.begin()`:
+
+```ts title="src/projects/projects.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type {
+  MemberProject,
+  Project,
+  ProjectMember,
+  ProjectRole,
+} from './interfaces/project.interface';
+
+@Injectable()
+export class ProjectsRepository {
+  private readonly sql = inject(Sql);
+
+  /** Creates the project and makes its creator the owner, in one transaction. */
+  create(name: string, ownerId: number): Promise<MemberProject> {
+    return this.sql.begin(async (tx) => {
+      const [project] = await tx<Project[]>`
+        insert into projects (name) values (${name}) returning id, name, created_at as "createdAt"`;
+
+      await tx`
+        insert into project_members (project_id, user_id, role)
+        values (${project!.id}, ${ownerId}, 'owner')`;
+
+      return { ...project!, role: 'owner' as const };
+    });
+  }
+
+  listForUser(userId: number): Promise<MemberProject[]> {
+    return this.sql<MemberProject[]>`
+      select p.id, p.name, p.created_at as "createdAt", m.role
+      from projects p join project_members m on m.project_id = p.id
+      where m.user_id = ${userId}
+      order by p.id`;
+  }
+
+  async findById(id: number): Promise<Project | undefined> {
+    const [project] = await this.sql<Project[]>`
+      select id, name, created_at as "createdAt" from projects where id = ${id}`;
+
+    return project;
+  }
+
+  async role(projectId: number, userId: number): Promise<ProjectRole | undefined> {
+    const [row] = await this.sql<Array<{ role: ProjectRole }>>`
+      select role from project_members where project_id = ${projectId} and user_id = ${userId}`;
+
+    return row?.role;
+  }
+
+  members(projectId: number): Promise<ProjectMember[]> {
+    return this.sql<ProjectMember[]>`
+      select u.id, u.name, m.role
+      from project_members m join users u on u.id = m.user_id
+      where m.project_id = ${projectId}
+      order by m.role desc, u.id`;
+  }
+
+  /** `db` is the pool by default; pass a sql.begin() handle to run in its transaction. */
+  async addMember(projectId: number, userId: number, db: Sql = this.sql): Promise<void> {
+    await db`
+      insert into project_members (project_id, user_id, role) values (${projectId}, ${userId}, 'member')
+      on conflict do nothing`;
+  }
+}
+```
+
+`requireMember` is the authorization rule the whole API leans on. Someone outside a project gets a 404, the
+same as for a project that doesn't exist, so ids can't be probed:
+
+```ts title="src/projects/projects.service.ts"
+import { Injectable, NotFoundException, inject } from 'bunavel';
+import type { Sql } from 'bunavel/sql';
+import type { AuthUser } from '../users/interfaces/auth-user.interface';
+import type { ProjectRole } from './interfaces/project.interface';
+import { ProjectsRepository } from './projects.repository';
+
+@Injectable()
+export class ProjectsService {
+  private readonly projects = inject(ProjectsRepository);
+
+  create(owner: AuthUser, name: string) {
+    return this.projects.create(name, owner.id);
+  }
+
+  listFor(user: AuthUser) {
+    return this.projects.listForUser(user.id);
+  }
+
+  async get(projectId: number, user: AuthUser) {
+    const role = await this.requireMember(projectId, user.id);
+    const project = await this.projects.findById(projectId);
+
+    return { ...project!, role, members: await this.projects.members(projectId) };
+  }
+
+  /**
+   * The user's role in the project. Anyone else gets a 404, the same as for a project that
+   * doesn't exist, so ids can't be probed.
+   */
+  async requireMember(projectId: number, userId: number): Promise<ProjectRole> {
+    const role = await this.projects.role(projectId, userId);
+
+    if (!role) throw new NotFoundException(`Project ${projectId} not found`);
+
+    return role;
+  }
+
+  /** Whether the user belongs to the project: assignees must. */
+  async isMember(projectId: number, userId: number): Promise<boolean> {
+    return (await this.projects.role(projectId, userId)) !== undefined;
+  }
+
+  addMember(projectId: number, userId: number, tx?: Sql): Promise<void> {
+    return this.projects.addMember(projectId, userId, tx);
+  }
+}
+```
+
+The controller holds the project's event stream too. The handler is an `async` method, not a generator: it
+checks membership first and only then returns the stream, so an outsider gets an ordinary 404 instead of
+a stream that fails after it started. The stream's signal comes from `SessionSignals`, so it ends when the
+client leaves or when its session signs out. `keepAlive` sends a comment every 15 seconds of silence so
+proxies keep the connection, and `retry` tells `EventSource` to reconnect after 3 seconds:
+
+```ts title="src/projects/projects.controller.ts"
+import { Controller, Get, Post, Sse, UseGuards, inject, type Ctx } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { ProjectEvents } from '../events/project-events.service';
+import { SessionSignals } from '../users/session-signals.service';
+import { sessionHash } from '../users/sessions.service';
+import { bearerToken } from '../users/utils/bearer-token';
+import { CreateProjectDto, ProjectIdParams } from './dto/project.dto';
+import { ProjectsService } from './projects.service';
+
+@Controller('/projects')
+@UseGuards(AuthGuard)
+export class ProjectsController {
+  private readonly projects = inject(ProjectsService);
+  private readonly events = inject(ProjectEvents);
+  private readonly sessions = inject(SessionSignals);
+
+  @Post('/', { body: CreateProjectDto })
+  create(ctx: Ctx<'/', { body: typeof CreateProjectDto }>) {
+    ctx.status(201);
+
+    return this.projects.create(ctx.user!, ctx.body.name);
+  }
+
+  @Get('/')
+  list(ctx: Ctx<'/'>) {
+    return this.projects.listFor(ctx.user!);
+  }
+
+  @Get('/:id', { params: ProjectIdParams })
+  get(ctx: Ctx<'/:id', { params: typeof ProjectIdParams }>) {
+    return this.projects.get(ctx.params.id, ctx.user!);
+  }
+
+  /**
+   * The project's live updates as Server-Sent Events. Membership is checked before the stream
+   * starts, so an outsider gets an ordinary 404 instead of an empty stream. The stream ends when
+   * the client leaves or its session is signed out.
+   */
+  @Sse('/:id/events', { params: ProjectIdParams, keepAlive: 15_000, retry: 3000 })
+  async stream(ctx: Ctx<'/:id/events', { params: typeof ProjectIdParams }>) {
+    await this.projects.requireMember(ctx.params.id, ctx.user!.id);
+
+    const signal = this.sessions.watch(sessionHash(bearerToken(ctx.headers)!), ctx.signal);
+
+    return this.toMessages(ctx.params.id, signal);
+  }
+
+  private async *toMessages(projectId: number, signal: AbortSignal) {
+    for await (const event of this.events.subscribe(projectId, signal)) {
+      yield { event: event.type, id: event.id, data: event.data };
+    }
+  }
+}
+```
+
+```ts title="src/projects/projects.module.ts"
+import { Module } from 'bunavel';
+import { UsersModule } from '../users/users.module';
+import { ProjectsController } from './projects.controller';
+import { ProjectsRepository } from './projects.repository';
+import { ProjectsService } from './projects.service';
+
+@Module({
+  imports: [UsersModule],
+  controllers: [ProjectsController],
+  providers: [ProjectsRepository, ProjectsService],
+  exports: [ProjectsService],
+})
+export class ProjectsModule {}
+```
+
+See [Server-Sent Events](/docs/http/server-sent-events) for what each yielded value becomes.
+
+## 6. Invitations
+
+An owner who could add anyone by email would learn which emails have accounts, and could put people in
+projects they never asked to join. So members join by accepting an invitation. Inviting answers 202 with
+the email whether or not it has an account, is limited to 20 a minute per user, and the invitee sees the
+invitation once they sign in with that address. Accepting deletes the invitation and adds the membership
+in one transaction:
+
+```ts title="src/invitations/dto/invitation.dto.ts"
+import { z } from 'zod';
+
+export const InviteDto = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+});
+```
+
+```ts title="src/invitations/invitations.service.ts"
+import { ForbiddenException, Injectable, NotFoundException, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { ProjectsService } from '../projects/projects.service';
+import type { AuthUser } from '../users/interfaces/auth-user.interface';
+
+export interface Invitation {
+  id: number;
+  projectId: number;
+  projectName: string;
+  invitedBy: string;
+}
+
+/**
+ * Members join by accepting an invitation sent to their email. Inviting answers the same
+ * whether or not the email has an account, so the endpoint can't be used to find out who
+ * signed up.
+ */
+@Injectable()
+export class InvitationsService {
+  private readonly sql = inject(Sql);
+  private readonly projects = inject(ProjectsService);
+
+  async invite(projectId: number, owner: AuthUser, email: string): Promise<void> {
+    if ((await this.projects.requireMember(projectId, owner.id)) !== 'owner') {
+      throw new ForbiddenException('Only the owner can invite members');
+    }
+
+    await this.sql`
+      insert into invitations (project_id, email, invited_by)
+      values (${projectId}, ${email}, ${owner.id})
+      on conflict (project_id, email) do nothing`;
+  }
+
+  /** The invitations addressed to the user's email. */
+  forUser(user: AuthUser): Promise<Invitation[]> {
+    return this.sql<Invitation[]>`
+      select i.id, i.project_id as "projectId", p.name as "projectName", u.name as "invitedBy"
+      from invitations i
+        join projects p on p.id = i.project_id
+        join users u on u.id = i.invited_by
+      where i.email = ${user.email}
+      order by i.id`;
+  }
+
+  /**
+   * Joins the project: the invitation goes and the membership comes in one transaction, so a
+   * failure halfway leaves the invitation in place. Someone else's invitation reads as missing.
+   */
+  accept(id: number, user: AuthUser): Promise<{ projectId: number }> {
+    return this.sql.begin(async (tx) => {
+      const [invitation] = await tx<Array<{ projectId: number }>>`
+        delete from invitations where id = ${id} and email = ${user.email}
+        returning project_id as "projectId"`;
+
+      if (!invitation) throw new NotFoundException(`Invitation ${id} not found`);
+
+      await this.projects.addMember(invitation.projectId, user.id, tx);
+
+      return invitation;
+    });
+  }
+}
+```
+
+```ts title="src/invitations/invitations.controller.ts"
+import { Controller, Get, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { Throttle, ThrottlerGuard, minutes } from 'bunavel/throttler';
+import { IdParams } from '../common/id.schema';
+import { InviteDto } from './dto/invitation.dto';
+import { InvitationsService } from './invitations.service';
+
+@Controller()
+@UseGuards(AuthGuard)
+export class InvitationsController {
+  private readonly invitations = inject(InvitationsService);
+
+  /** Always a 202 with the email back, whether or not it has an account yet. */
+  @Post('/projects/:id/invitations', { params: IdParams, body: InviteDto })
+  @UseGuards(ThrottlerGuard) // after AuthGuard: counted per user
+  @Throttle({ default: { limit: 20, ttl: minutes(1) } })
+  async invite(
+    ctx: Ctx<'/projects/:id/invitations', { params: typeof IdParams; body: typeof InviteDto }>,
+  ) {
+    await this.invitations.invite(ctx.params.id, ctx.user!, ctx.body.email);
+    ctx.status(202);
+
+    return { email: ctx.body.email };
+  }
+
+  @Get('/invitations')
+  list(ctx: Ctx<'/invitations'>) {
+    return this.invitations.forUser(ctx.user!);
+  }
+
+  @Post('/invitations/:id/accept', { params: IdParams })
+  accept(ctx: Ctx<'/invitations/:id/accept', { params: typeof IdParams }>) {
+    return this.invitations.accept(ctx.params.id, ctx.user!);
+  }
+}
+```
+
+```ts title="src/invitations/invitations.module.ts"
+import { Module } from 'bunavel';
+import { ProjectsModule } from '../projects/projects.module';
+import { InvitationsController } from './invitations.controller';
+import { InvitationsService } from './invitations.service';
+
+@Module({
+  imports: [ProjectsModule],
+  controllers: [InvitationsController],
+  providers: [InvitationsService],
+})
+export class InvitationsModule {}
+```
+
+This app doesn't verify emails; a real one should before showing invitations, or anyone signing up with an
+address would see its invitations.
+
+```ts title="src/app.module.ts (step 6)"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule, minutes } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { AppConfig } from './config/app.config';
+import { SchemaService } from './database/schema.service';
+import { EventsModule } from './events/events.module';
+import { InvitationsModule } from './invitations/invitations.module';
+import { ProjectsModule } from './projects/projects.module';
+import { SessionsService } from './users/sessions.service';
+import { UsersModule } from './users/users.module';
+import { bearerToken } from './users/utils/bearer-token';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    SqlModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
+    }),
+    PasswordsModule.forRoot(),
+    // The session token in `Authorization: Bearer` becomes ctx.user, for AuthGuard.
+    AuthModule.forRootAsync({
+      imports: [UsersModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: (ctx) => {
+          const token = bearerToken(ctx.headers);
+
+          return token ? sessions.findUser(token) : undefined;
+        },
+      }),
+    }),
+    // Counts in memory, per instance. Signed-in callers count per user, the rest per IP.
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        throttlers: [{ ttl: minutes(1), limit: config.AUTH_RATE_LIMIT }],
+        getTracker: (ctx) => (ctx.user ? `user:${ctx.user.id}` : undefined),
+        trustProxy: config.TRUST_PROXY || false,
+      }),
+    }),
+    EventsModule,
+    AccountsModule,
+    ProjectsModule,
+    InvitationsModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### Checkpoint
+
+```sh
+curl -s -X POST localhost:3000/projects -H "authorization: Bearer $ADA" \
+  -H 'content-type: application/json' -d '{"name":"Launch"}'
+```
+
+```json
+{ "id": 1, "name": "Launch", "createdAt": "2026-12-14T15:19:45.227Z", "role": "owner" }
+```
+
+Inviting `grace@example.com` and inviting `nobody@example.com` answer alike:
+
+```text
+HTTP/1.1 202 Accepted
+{"email":"grace@example.com"}
+```
+
+```json
+{ "email": "nobody@example.com" }
+```
+
+Grace lists her invitations with `GET /invitations` and accepts with `POST /invitations/1/accept`:
+
+```json
+[{ "id": 1, "projectId": 1, "projectName": "Launch", "invitedBy": "ada" }]
+```
+
+```json
+{ "projectId": 1 }
+```
+
+`GET /projects/1` with her token now shows both members:
+
+```json
+{
+  "id": 1,
+  "name": "Launch",
+  "createdAt": "2026-12-14T15:19:45.227Z",
+  "role": "member",
+  "members": [
+    { "id": 1, "name": "ada", "role": "owner" },
+    { "id": 2, "name": "grace", "role": "member" }
+  ]
+}
+```
+
+Grace isn't the owner, so her own invitation is refused:
+`{"statusCode":403,"message":"Only the owner can invite members"}`.
+
+## 7. Tasks and comments
+
+`dueAt` must be an ISO 8601 date-time with a time zone, so `"tomorrow"` and an ambiguous local time are
+both refused. An update must change something:
+
+```ts title="src/tasks/interfaces/task.interface.ts"
+export type TaskStatus = 'todo' | 'doing' | 'done';
+
+export interface Task {
+  id: number;
+  projectId: number;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  assigneeId: number | null;
+  dueAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+```
+
+```ts title="src/tasks/dto/task.dto.ts"
+import { z } from 'zod';
+import { Id, PageQuery } from '../../common/id.schema';
+
+const Status = z.enum(['todo', 'doing', 'done']);
+// An ISO 8601 date-time with a time zone ("2026-12-15T09:00:00Z"), as a Date.
+const DueAt = z.iso
+  .datetime({ offset: true })
+  .transform((value) => new Date(value))
+  .nullable();
+
+export { IdParams as TaskIdParams } from '../../common/id.schema';
+
+export const CreateTaskDto = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(10_000).default(''),
+  assigneeId: Id.nullable().default(null),
+  dueAt: DueAt.default(null),
+});
+
+export type CreateTask = z.output<typeof CreateTaskDto>;
+
+export const UpdateTaskDto = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+    description: z.string().trim().max(10_000),
+    status: Status,
+    assigneeId: Id.nullable(),
+    dueAt: DueAt,
+  })
+  .partial()
+  .refine((patch) => Object.keys(patch).length > 0, 'Send at least one field to change');
+
+export type UpdateTask = z.output<typeof UpdateTaskDto>;
+
+export const ListTasksQuery = PageQuery.extend({
+  status: Status.optional(),
+  assigneeId: Id.optional(),
+});
+
+export type ListTasks = z.output<typeof ListTasksQuery>;
+```
+
+Lists come in pages ordered by id: `?after=<last id>&limit=50`. The update builds its `set` list from the
+fields present, and `this.sql(columns)` expands it. A new due date or a new assignee clears `reminded_at`,
+so the task is reminded again:
+
+```ts title="src/tasks/tasks.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { CreateTask, ListTasks, UpdateTask } from './dto/task.dto';
+import type { Task } from './interfaces/task.interface';
+
+@Injectable()
+export class TasksRepository {
+  private readonly sql = inject(Sql);
+
+  async create(projectId: number, input: CreateTask): Promise<Task> {
+    const [task] = await this.sql<Task[]>`
+      insert into tasks (project_id, title, description, assignee_id, due_at)
+      values (${projectId}, ${input.title}, ${input.description}, ${input.assigneeId}, ${input.dueAt})
+      returning id, project_id as "projectId", title, description, status,
+        assignee_id as "assigneeId", due_at as "dueAt",
+        created_at as "createdAt", updated_at as "updatedAt"`;
+
+    return task!;
+  }
+
+  async findById(id: number): Promise<Task | undefined> {
+    const [task] = await this.sql<Task[]>`
+      select id, project_id as "projectId", title, description, status,
+        assignee_id as "assigneeId", due_at as "dueAt",
+        created_at as "createdAt", updated_at as "updatedAt"
+      from tasks where id = ${id}`;
+
+    return task;
+  }
+
+  list(projectId: number, filter: ListTasks): Promise<Task[]> {
+    const status = filter.status ? this.sql`and status = ${filter.status}` : this.sql``;
+    const assignee = filter.assigneeId
+      ? this.sql`and assignee_id = ${filter.assigneeId}`
+      : this.sql``;
+    const after = filter.after ? this.sql`and id > ${filter.after}` : this.sql``;
+
+    return this.sql<Task[]>`
+      select id, project_id as "projectId", title, description, status,
+        assignee_id as "assigneeId", due_at as "dueAt",
+        created_at as "createdAt", updated_at as "updatedAt"
+      from tasks where project_id = ${projectId} ${status} ${assignee} ${after}
+      order by id
+      limit ${filter.limit}`;
+  }
+
+  /**
+   * Applies the fields present in the patch. A new due date or a new assignee makes the task due
+   * a reminder again.
+   */
+  async update(id: number, patch: UpdateTask): Promise<Task | undefined> {
+    const columns: Record<string, unknown> = { updated_at: new Date() };
+
+    if (patch.title !== undefined) columns.title = patch.title;
+
+    if (patch.description !== undefined) columns.description = patch.description;
+
+    if (patch.status !== undefined) columns.status = patch.status;
+
+    if (patch.assigneeId !== undefined) {
+      columns.assignee_id = patch.assigneeId;
+      columns.reminded_at = null;
+    }
+
+    if (patch.dueAt !== undefined) {
+      columns.due_at = patch.dueAt;
+      columns.reminded_at = null;
+    }
+
+    const [task] = await this.sql<Task[]>`
+      update tasks set ${this.sql(columns)} where id = ${id}
+      returning id, project_id as "projectId", title, description, status,
+        assignee_id as "assigneeId", due_at as "dueAt",
+        created_at as "createdAt", updated_at as "updatedAt"`;
+
+    return task;
+  }
+
+  async remove(id: number): Promise<void> {
+    await this.sql`delete from tasks where id = ${id}`;
+  }
+}
+```
+
+Every change is published to the project's stream after it is stored. Assignees must be members:
+
+```ts title="src/tasks/tasks.service.ts"
+import { Injectable, NotFoundException, UnprocessableEntityException, inject } from 'bunavel';
+import { ProjectEvents } from '../events/project-events.service';
+import { ProjectsService } from '../projects/projects.service';
+import type { AuthUser } from '../users/interfaces/auth-user.interface';
+import type { CreateTask, ListTasks, UpdateTask } from './dto/task.dto';
+import type { Task } from './interfaces/task.interface';
+import { TasksRepository } from './tasks.repository';
+
+@Injectable()
+export class TasksService {
+  private readonly tasks = inject(TasksRepository);
+  private readonly projects = inject(ProjectsService);
+  private readonly events = inject(ProjectEvents);
+
+  async create(projectId: number, user: AuthUser, input: CreateTask): Promise<Task> {
+    await this.projects.requireMember(projectId, user.id);
+    await this.checkAssignee(projectId, input.assigneeId);
+
+    const task = await this.tasks.create(projectId, input);
+
+    this.events.publish(projectId, 'task.created', task);
+
+    return task;
+  }
+
+  async list(projectId: number, user: AuthUser, filter: ListTasks): Promise<Task[]> {
+    await this.projects.requireMember(projectId, user.id);
+
+    return this.tasks.list(projectId, filter);
+  }
+
+  /** The task, if the user is a member of its project; a 404 otherwise. */
+  async get(id: number, user: AuthUser): Promise<Task> {
+    const task = await this.tasks.findById(id);
+
+    if (!task || !(await this.projects.isMember(task.projectId, user.id))) {
+      throw new NotFoundException(`Task ${id} not found`);
+    }
+
+    return task;
+  }
+
+  async update(id: number, user: AuthUser, patch: UpdateTask): Promise<Task> {
+    const task = await this.get(id, user);
+
+    if (patch.assigneeId !== undefined) await this.checkAssignee(task.projectId, patch.assigneeId);
+
+    const updated = (await this.tasks.update(id, patch))!;
+
+    this.events.publish(task.projectId, 'task.updated', updated);
+
+    return updated;
+  }
+
+  async remove(id: number, user: AuthUser): Promise<void> {
+    const task = await this.get(id, user);
+
+    await this.tasks.remove(id);
+    this.events.publish(task.projectId, 'task.deleted', { id });
+  }
+
+  private async checkAssignee(projectId: number, assigneeId: number | null): Promise<void> {
+    if (assigneeId !== null && !(await this.projects.isMember(projectId, assigneeId))) {
+      throw new UnprocessableEntityException('The assignee must be a member of the project');
+    }
+  }
+}
+```
+
+```ts title="src/tasks/tasks.controller.ts"
+import { Controller, Delete, Get, Patch, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { ProjectIdParams } from '../projects/dto/project.dto';
+import { CreateTaskDto, ListTasksQuery, TaskIdParams, UpdateTaskDto } from './dto/task.dto';
+import { TasksService } from './tasks.service';
+
+@Controller()
+@UseGuards(AuthGuard)
+export class TasksController {
+  private readonly tasks = inject(TasksService);
+
+  @Post('/projects/:id/tasks', { params: ProjectIdParams, body: CreateTaskDto })
+  create(
+    ctx: Ctx<'/projects/:id/tasks', { params: typeof ProjectIdParams; body: typeof CreateTaskDto }>,
+  ) {
+    ctx.status(201);
+
+    return this.tasks.create(ctx.params.id, ctx.user!, ctx.body);
+  }
+
+  @Get('/projects/:id/tasks', { params: ProjectIdParams, query: ListTasksQuery })
+  list(
+    ctx: Ctx<
+      '/projects/:id/tasks',
+      { params: typeof ProjectIdParams; query: typeof ListTasksQuery }
+    >,
+  ) {
+    return this.tasks.list(ctx.params.id, ctx.user!, ctx.query);
+  }
+
+  @Get('/tasks/:id', { params: TaskIdParams })
+  get(ctx: Ctx<'/tasks/:id', { params: typeof TaskIdParams }>) {
+    return this.tasks.get(ctx.params.id, ctx.user!);
+  }
+
+  @Patch('/tasks/:id', { params: TaskIdParams, body: UpdateTaskDto })
+  update(ctx: Ctx<'/tasks/:id', { params: typeof TaskIdParams; body: typeof UpdateTaskDto }>) {
+    return this.tasks.update(ctx.params.id, ctx.user!, ctx.body);
+  }
+
+  @Delete('/tasks/:id', { params: TaskIdParams })
+  remove(ctx: Ctx<'/tasks/:id', { params: typeof TaskIdParams }>) {
+    return this.tasks.remove(ctx.params.id, ctx.user!);
+  }
+}
+```
+
+```ts title="src/tasks/tasks.module.ts"
+import { Module } from 'bunavel';
+import { ProjectsModule } from '../projects/projects.module';
+import { TasksController } from './tasks.controller';
+import { TasksRepository } from './tasks.repository';
+import { TasksService } from './tasks.service';
+
+@Module({
+  imports: [ProjectsModule],
+  controllers: [TasksController],
+  providers: [TasksRepository, TasksService],
+  exports: [TasksService],
+})
+export class TasksModule {}
+```
+
+Comments go through `TasksService.get()`, so they follow the same membership rule:
+
+```ts title="src/comments/interfaces/comment.interface.ts"
+export interface Comment {
+  id: number;
+  taskId: number;
+  author: { id: number; name: string };
+  body: string;
+  createdAt: Date;
+}
+```
+
+```ts title="src/comments/dto/comment.dto.ts"
+import { z } from 'zod';
+
+export const AddCommentDto = z.object({ body: z.string().trim().min(1).max(5_000) });
+```
+
+```ts title="src/comments/comments.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { Page } from '../common/id.schema';
+import { ProjectEvents } from '../events/project-events.service';
+import { TasksService } from '../tasks/tasks.service';
+import type { AuthUser } from '../users/interfaces/auth-user.interface';
+import type { Comment } from './interfaces/comment.interface';
+
+@Injectable()
+export class CommentsService {
+  private readonly sql = inject(Sql);
+  private readonly tasks = inject(TasksService);
+  private readonly events = inject(ProjectEvents);
+
+  async add(taskId: number, author: AuthUser, body: string): Promise<Comment> {
+    const task = await this.tasks.get(taskId, author);
+    const [row] = await this.sql<Array<{ id: number; createdAt: Date }>>`
+      insert into comments (task_id, author_id, body) values (${taskId}, ${author.id}, ${body})
+      returning id, created_at as "createdAt"`;
+    const comment: Comment = {
+      id: row!.id,
+      taskId,
+      author: { id: author.id, name: author.name },
+      body,
+      createdAt: row!.createdAt,
+    };
+
+    this.events.publish(task.projectId, 'comment.added', comment);
+
+    return comment;
+  }
+
+  async list(taskId: number, user: AuthUser, page: Page): Promise<Comment[]> {
+    await this.tasks.get(taskId, user);
+
+    const rows = await this.sql<
+      Array<Omit<Comment, 'author'> & { authorName: string; authorId: number }>
+    >`
+      select c.id, c.task_id as "taskId", c.body, c.created_at as "createdAt",
+        u.id as "authorId", u.name as "authorName"
+      from comments c join users u on u.id = c.author_id
+      where c.task_id = ${taskId} and c.id > ${page.after ?? 0}
+      order by c.id
+      limit ${page.limit}`;
+
+    return rows.map(({ authorId, authorName, ...comment }) => ({
+      ...comment,
+      author: { id: authorId, name: authorName },
+    }));
+  }
+}
+```
+
+```ts title="src/comments/comments.controller.ts"
+import { Controller, Get, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { PageQuery } from '../common/id.schema';
+import { TaskIdParams } from '../tasks/dto/task.dto';
+import { CommentsService } from './comments.service';
+import { AddCommentDto } from './dto/comment.dto';
+
+@Controller('/tasks/:id/comments')
+@UseGuards(AuthGuard)
+export class CommentsController {
+  private readonly comments = inject(CommentsService);
+
+  @Post('/', { params: TaskIdParams, body: AddCommentDto })
+  add(ctx: Ctx<'/', { params: typeof TaskIdParams; body: typeof AddCommentDto }>) {
+    ctx.status(201);
+
+    return this.comments.add(ctx.params.id, ctx.user!, ctx.body.body);
+  }
+
+  @Get('/', { params: TaskIdParams, query: PageQuery })
+  list(ctx: Ctx<'/', { params: typeof TaskIdParams; query: typeof PageQuery }>) {
+    return this.comments.list(ctx.params.id, ctx.user!, ctx.query);
+  }
+}
+```
+
+```ts title="src/comments/comments.module.ts"
+import { Module } from 'bunavel';
+import { TasksModule } from '../tasks/tasks.module';
+import { CommentsController } from './comments.controller';
+import { CommentsService } from './comments.service';
+
+@Module({
+  imports: [TasksModule],
+  controllers: [CommentsController],
+  providers: [CommentsService],
+})
+export class CommentsModule {}
+```
+
+```ts title="src/app.module.ts (step 7)"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule, minutes } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { CommentsModule } from './comments/comments.module';
+import { AppConfig } from './config/app.config';
+import { SchemaService } from './database/schema.service';
+import { EventsModule } from './events/events.module';
+import { InvitationsModule } from './invitations/invitations.module';
+import { ProjectsModule } from './projects/projects.module';
+import { TasksModule } from './tasks/tasks.module';
+import { SessionsService } from './users/sessions.service';
+import { UsersModule } from './users/users.module';
+import { bearerToken } from './users/utils/bearer-token';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    SqlModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
+    }),
+    PasswordsModule.forRoot(),
+    // The session token in `Authorization: Bearer` becomes ctx.user, for AuthGuard.
+    AuthModule.forRootAsync({
+      imports: [UsersModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: (ctx) => {
+          const token = bearerToken(ctx.headers);
+
+          return token ? sessions.findUser(token) : undefined;
+        },
+      }),
+    }),
+    // Counts in memory, per instance. Signed-in callers count per user, the rest per IP.
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        throttlers: [{ ttl: minutes(1), limit: config.AUTH_RATE_LIMIT }],
+        getTracker: (ctx) => (ctx.user ? `user:${ctx.user.id}` : undefined),
+        trustProxy: config.TRUST_PROXY || false,
+      }),
+    }),
+    EventsModule,
+    AccountsModule,
+    ProjectsModule,
+    InvitationsModule,
+    TasksModule,
+    CommentsModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### Checkpoint
+
+Grace opens the project's stream in another terminal:
+
+```sh
+curl -N localhost:3000/projects/1/events -H "authorization: Bearer $GRACE"
+```
+
+Ada creates a task for Grace, due in half an hour; Grace starts it and comments:
+
+```sh
+curl -s -X POST localhost:3000/projects/1/tasks -H "authorization: Bearer $ADA" \
+  -H 'content-type: application/json' \
+  -d '{"title":"Write the announcement","assigneeId":2,"dueAt":"2026-12-14T15:50:00Z"}'
+curl -s -X PATCH localhost:3000/tasks/1 -H "authorization: Bearer $GRACE" \
+  -H 'content-type: application/json' -d '{"status":"doing"}'
+curl -s -X POST localhost:3000/tasks/1/comments -H "authorization: Bearer $GRACE" \
+  -H 'content-type: application/json' -d '{"body":"Draft is in the doc"}'
+```
+
+```json
+{"id":1,"projectId":1,"title":"Write the announcement","description":"","status":"todo","assigneeId":2,"dueAt":"2026-12-14T15:50:00.000Z","createdAt":"2026-12-14T15:20:03.543Z","updatedAt":"2026-12-14T15:20:03.543Z"}
+{"id":1,"projectId":1,"title":"Write the announcement","description":"","status":"doing","assigneeId":2,"dueAt":"2026-12-14T15:50:00.000Z","createdAt":"2026-12-14T15:20:03.543Z","updatedAt":"2026-12-14T15:20:03.565Z"}
+{"id":1,"taskId":1,"author":{"id":2,"name":"grace"},"body":"Draft is in the doc","createdAt":"2026-12-14T15:20:03.574Z"}
+```
+
+Assigning someone outside the project answers
+`{"statusCode":422,"message":"The assignee must be a member of the project"}`. Grace's stream showed each
+change as it happened, and ended the moment she signed out (`POST /auth/signout`, a 204):
+
+```text
+retry: 3000
+
+event: task.created
+id: 1
+data: {"id":1,"projectId":1,"title":"Write the announcement","description":"","status":"todo","assigneeId":2,"dueAt":"2026-12-14T15:50:00.000Z","createdAt":"2026-12-14T15:20:03.543Z","updatedAt":"2026-12-14T15:20:03.543Z"}
+
+event: task.updated
+id: 2
+data: {"id":1,"projectId":1,"title":"Write the announcement","description":"","status":"doing","assigneeId":2,"dueAt":"2026-12-14T15:50:00.000Z","createdAt":"2026-12-14T15:20:03.543Z","updatedAt":"2026-12-14T15:20:03.565Z"}
+
+event: comment.added
+id: 3
+data: {"id":1,"taskId":1,"author":{"id":2,"name":"grace"},"body":"Draft is in the doc","createdAt":"2026-12-14T15:20:03.574Z"}
+```
+
+In a browser, `EventSource` can't send an `Authorization` header. Read the stream with `fetch()` and a
+streaming reader instead (the test helper in step 10 does), or authenticate the stream with a cookie.
+
+## 8. Due-date reminders
+
+A reminder must go out once, even with three instances running the same job in the same minute. A lock
+would work; a single statement is simpler. `update ... set reminded_at = now() where reminded_at is null
+... returning` claims the due tasks, and PostgreSQL's row locks make sure each row is updated by one
+transaction only. Only assigned tasks are claimed: an unassigned one waits, and assigning it later makes it
+due a reminder. The notifications are inserted in the same transaction, so a crash can't claim a task
+without notifying anyone, and the live event goes out after the commit:
+
+```ts title="src/reminders/interfaces/notification.interface.ts"
+export interface Notification {
+  id: number;
+  taskId: number;
+  message: string;
+  createdAt: Date;
+  readAt: Date | null;
+}
+
+/** A task the reminder job claimed: due soon, open, assigned, not reminded yet. */
+export interface DueTask {
+  id: number;
+  projectId: number;
+  title: string;
+  dueAt: Date;
+  assigneeId: number;
+}
+```
+
+```ts title="src/reminders/reminders.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Cron } from 'bunavel/schedule';
+import { Sql } from 'bunavel/sql';
+import { AppConfig } from '../config/app.config';
+import { ProjectEvents } from '../events/project-events.service';
+import type { DueTask } from './interfaces/notification.interface';
+
+@Injectable()
+export class RemindersService {
+  private readonly sql = inject(Sql);
+  private readonly events = inject(ProjectEvents);
+  private readonly leadMinutes = inject(AppConfig).REMINDER_LEAD_MINUTES;
+
+  /**
+   * Every minute: claims the open, assigned tasks due within the lead time that haven't been
+   * reminded, notifies their assignees, and tells the projects' live streams. An unassigned task
+   * waits: assigning it later makes it due a reminder.
+   *
+   * The claim is one UPDATE ... RETURNING, so when several instances of the app run this job at
+   * the same minute, each task is claimed by exactly one of them. The notifications are written
+   * in the same transaction: a crash between the two can't lose a reminder.
+   */
+  @Cron('* * * * *', { name: 'task-reminders' })
+  async sendDueReminders(): Promise<DueTask[]> {
+    const due = await this.sql.begin(async (tx) => {
+      const tasks = await tx<DueTask[]>`
+        update tasks set reminded_at = now()
+        where reminded_at is null and status <> 'done' and assignee_id is not null
+          and due_at <= now() + make_interval(mins => ${this.leadMinutes})
+        returning id, project_id as "projectId", title, due_at as "dueAt",
+          assignee_id as "assigneeId"`;
+
+      for (const task of tasks) {
+        await tx`
+          insert into notifications (user_id, task_id, message)
+          values (${task.assigneeId}, ${task.id}, ${reminderText(task)})`;
+      }
+
+      return tasks;
+    });
+
+    // After the commit: only reminders that were stored are announced.
+    for (const task of due) this.events.publish(task.projectId, 'task.reminder', task);
+
+    return due;
+  }
+}
+
+function reminderText(task: DueTask): string {
+  return `"${task.title}" is due at ${task.dueAt.toISOString()}`;
+}
+```
+
+`@Cron('* * * * *')` runs the method every minute on `Bun.cron`; a run never overlaps the previous one,
+and an error is logged without stopping the schedule ([Task scheduling](/docs/application/task-scheduling)).
+For reminders exactly on time rather than within the minute, a delayed job per task in a
+[queue](/docs/application/queues) is the alternative, at the cost of running Redis.
+
+Assignees read their reminders here. Marking one read is scoped to the caller, so someone else's id reads
+as missing:
+
+```ts title="src/reminders/notifications.controller.ts"
+import { Controller, Get, NotFoundException, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { Sql } from 'bunavel/sql';
+import { IdParams } from '../common/id.schema';
+import type { Notification } from './interfaces/notification.interface';
+
+/** The signed-in user's reminders, kept until read. */
+@Controller('/notifications')
+@UseGuards(AuthGuard)
+export class NotificationsController {
+  private readonly sql = inject(Sql);
+
+  @Get('/')
+  list(ctx: Ctx<'/'>): Promise<Notification[]> {
+    return this.sql<Notification[]>`
+      select id, task_id as "taskId", message, created_at as "createdAt", read_at as "readAt"
+      from notifications where user_id = ${ctx.user!.id}
+      order by read_at is not null, id desc
+      limit 100`;
+  }
+
+  @Post('/:id/read', { params: IdParams })
+  async read(ctx: Ctx<'/:id/read', { params: typeof IdParams }>) {
+    // Scoped to the caller: someone else's notification id reads as missing.
+    const result = await this.sql`
+      update notifications set read_at = coalesce(read_at, now())
+      where id = ${ctx.params.id} and user_id = ${ctx.user!.id}`;
+
+    if (result.count === 0) throw new NotFoundException(`Notification ${ctx.params.id} not found`);
+
+    ctx.status(204);
+  }
+}
+```
+
+```ts title="src/reminders/reminders.module.ts"
+import { Module } from 'bunavel';
+import { NotificationsController } from './notifications.controller';
+import { RemindersService } from './reminders.service';
+
+@Module({
+  controllers: [NotificationsController],
+  providers: [RemindersService],
+})
+export class RemindersModule {}
+```
+
+The root module, complete:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { ScheduleModule } from 'bunavel/schedule';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule, minutes } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { CommentsModule } from './comments/comments.module';
+import { AppConfig } from './config/app.config';
+import { SchemaService } from './database/schema.service';
+import { EventsModule } from './events/events.module';
+import { InvitationsModule } from './invitations/invitations.module';
+import { ProjectsModule } from './projects/projects.module';
+import { RemindersModule } from './reminders/reminders.module';
+import { TasksModule } from './tasks/tasks.module';
+import { SessionsService } from './users/sessions.service';
+import { UsersModule } from './users/users.module';
+import { bearerToken } from './users/utils/bearer-token';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    SqlModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.DATABASE_URL }),
+    }),
+    ScheduleModule.forRoot(),
+    PasswordsModule.forRoot(),
+    // The session token in `Authorization: Bearer` becomes ctx.user, for AuthGuard.
+    AuthModule.forRootAsync({
+      imports: [UsersModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: (ctx) => {
+          const token = bearerToken(ctx.headers);
+
+          return token ? sessions.findUser(token) : undefined;
+        },
+      }),
+    }),
+    // Counts in memory, per instance. Signed-in callers count per user, the rest per IP.
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({
+        throttlers: [{ ttl: minutes(1), limit: config.AUTH_RATE_LIMIT }],
+        getTracker: (ctx) => (ctx.user ? `user:${ctx.user.id}` : undefined),
+        trustProxy: config.TRUST_PROXY || false,
+      }),
+    }),
+    EventsModule,
+    AccountsModule,
+    ProjectsModule,
+    InvitationsModule,
+    TasksModule,
+    CommentsModule,
+    RemindersModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### Checkpoint
+
+The task is due within the 60-minute lead, so at the next full minute the job reminds Grace. Signed in
+again, her stream received:
+
+```text
+event: task.reminder
+id: 1
+data: {"id":1,"projectId":1,"title":"Write the announcement","dueAt":"2026-12-14T15:50:00.000Z","assigneeId":2}
+```
+
+and `GET /notifications` with her token:
+
+```json
+[
+  {
+    "id": 1,
+    "taskId": 1,
+    "message": "\"Write the announcement\" is due at 2026-12-14T15:50:00.000Z",
+    "createdAt": "2026-12-14T15:21:00.011Z",
+    "readAt": null
+  }
+]
+```
+
+## 9. What a sign-out ends
+
+Requests check the session every time, so a signed-out token stops working on the next request. Event
+streams the session opened end at once on the instance that handled the sign-out. With several instances,
+a stream on another instance keeps running until it reconnects, when its token is refused; carry the
+sign-out over [Redis](/docs/application/redis) pub/sub if that window matters, as the
+[chat tutorial](/docs/tutorials/realtime-chat#7-signed-in-connections) does for WebSockets.
+
+## 10. Test it
+
+The e2e tests create a database of their own on the `TEST_PG_URL` server and drop it afterwards; without
+the variable they skip. `examples/project-management/test/support.ts` holds the helpers: `bootApp()` boots
+one or more app instances on that database (and puts the environment back afterwards), and `signUp()`,
+`as()`, `createProject()` and `addMember()` drive the API.
+
+The reminder test boots two instances and fires the job on both at once, the way two servers would at the
+same minute. The union of what they claimed is exactly the due, assigned tasks, and no task is claimed
+twice; the cron timers are stopped first, so a minute boundary can't race the test:
+
+```ts title="test/reminders.e2e.test.ts (excerpt)"
+test('reminds once for open tasks due within the lead time', async () => {
+  const soon = await task('Due soon', inMinutes(30));
+  const overdue = await task('Overdue', inMinutes(-10));
+
+  await task('Later', inMinutes(180));
+  await task('No date', null);
+
+  await task('Unassigned', inMinutes(5), { assigneeId: null });
+
+  const finished = await task('Finished', inMinutes(5));
+
+  await as(app, owner).patch(`/tasks/${finished.id}`).send({ status: 'done' }).expect(200);
+
+  const published: unknown[] = [];
+  const events = app.get(ProjectEvents);
+  const original = events.publish.bind(events);
+
+  events.publish = (id, type, data) => {
+    if (type === 'task.reminder') published.push(data);
+
+    return original(id, type, data);
+  };
+
+  try {
+    // Both instances run the job at the same moment; each task is claimed by one of them.
+    const [a, b] = await Promise.all(
+      ReachableRemindersService.instances.map((reminders) => reminders.sendDueReminders()),
+    );
+    const claimed = [...a!, ...b!].map((t) => t.id);
+
+    expect(claimed.sort()).toEqual([soon.id, overdue.id].sort());
+    expect(new Set(claimed).size).toBe(claimed.length);
+    // Claimed: running again finds nothing new.
+    expect(await ReachableRemindersService.instances[0]!.sendDueReminders()).toEqual([]);
+    expect(published.length).toBeLessThanOrEqual(2);
+  } finally {
+    events.publish = original;
+  }
+
+  const notifications = await as(app, owner)
+    .get('/notifications')
+    .expect(200)
+    .json<Array<{ id: number; taskId: number; message: string; readAt: string | null }>>();
+
+  expect(notifications.map((n) => n.taskId).sort()).toEqual([soon.id, overdue.id].sort());
+  expect(notifications.find((n) => n.taskId === soon.id)?.message).toStartWith(
+    '"Due soon" is due at ',
+  );
+
+  await as(app, owner).post(`/notifications/${notifications[0]!.id}/read`).expect(204);
+
+  const after = await as(app, owner).get('/notifications').json<Read[]>();
+
+  // Unread first: the one just read moved to the end.
+  expect(after.at(-1)?.readAt).toBeString();
+});
+```
+
+The rest, in `examples/project-management/test/`:
+
+- `reminders.e2e.test.ts`: also the schedule, re-arming on a new due date or assignee, and notifications.
+- `projects.e2e.test.ts`: accounts, the sign-in limit, outsiders, oversized ids, and invitations.
+- `tasks.e2e.test.ts`: tasks, filters, pages, validation, assignees, and outsiders on every route.
+- `live.e2e.test.ts` and `sse.ts`: the stream over a real connection, unsubscribing on disconnect, ending on
+  sign-out, and refusing outsiders.
+- `project-events.test.ts`: the publish/subscribe without a database, so it always runs.
+
+```sh
+TEST_PG_URL=postgres://postgres@localhost:5432/postgres bun test   # any server where you may create databases
+```
+
+```text
+ 21 pass
+ 0 fail
+ 38 expect() calls
+Ran 21 tests across 5 files. [2.17s]
+```
+
+## 11. Build and deploy
+
+```sh
+bun run build
+```
+
+```text
+  dist/main.js  582.4 KB
+Built project-management (bundle) in 27 ms → dist
+```
+
+In production, `DATABASE_URL` must be set:
+
+```text
+$ NODE_ENV=production bun dist/main.js
+ConfigValidationError: Invalid configuration for AppConfig:
+  DATABASE_URL: Required in production
+```
+
+```sh
+NODE_ENV=production DATABASE_URL=postgres://... TRUST_PROXY=1 bun dist/main.js
+```
+
+On `SIGTERM` the scheduler stops, a reminder run in progress finishes while the database is still open,
+and open streams end; `EventSource` clients reconnect to another instance. Reminders are safe with any
+number of instances. Two things are per instance: the throttler's counts (pass `RedisThrottlerStorage` as
+`storage` to share them; see [Rate limiting](/docs/security/rate-limiting#several-instances)), and
+`ProjectEvents`, so with several instances publish the events through Redis pub/sub and feed each
+instance's streams from it. [Deployment](/docs/deployment) has a Dockerfile.
+
+## Next steps
+
+- Let clients catch up after a reconnect: store events and replay those after `Last-Event-ID`.
+- Email reminders and invitations with [Mail](/docs/application/mail).
+- Express the membership rules as policies with [Authorization](/docs/security/authorization).
+- Document the API with [OpenAPI](/docs/openapi/introduction).

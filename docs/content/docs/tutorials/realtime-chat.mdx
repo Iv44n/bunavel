@@ -1,0 +1,1439 @@
+---
+title: Real-time chat backend
+description: Build a chat server on a WebSocket gateway, with authenticated connections, rate limits, rooms, message history and presence in Redis, typing indicators, and several instances behind a load balancer.
+---
+
+In this tutorial you build the backend of a chat app. Users sign up over HTTP, open a WebSocket with a
+one-time ticket, join rooms, and talk. Each room keeps its recent messages, shows who is online and
+passes typing indicators along. All state lives in Redis, so you can run as many instances of the server
+as you like: a message sent to one reaches room members connected to any other.
+
+The finished app is in the bunavel repository under `examples/realtime-chat`. Code blocks show its files;
+a block marked as an earlier step shows a file as it is at that point.
+
+## What you'll build
+
+- HTTP sign-up, sign-in and sign-out, with session tokens kept in Redis and attempts rate-limited.
+- Authenticated connections: a guard checks the WebSocket handshake, and a refused one never opens.
+  Signing out closes the sockets a session opened, on every instance.
+- Rooms with message history in Redis streams, paged by message id, and per-user limits on every event.
+- Presence that counts each connection and survives a crashed instance, and typing indicators.
+- Broadcasts relayed between instances through Redis, and a clean shutdown.
+- Tests with real WebSocket clients, including two instances talking through one Redis.
+
+Only one external service is needed: Redis 6.2 or later (or Valkey).
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later, and a Redis server.
+- The [Overview](/docs/overview/first-steps) chapter. [Gateways](/docs/websockets/gateways) introduces the
+  WebSocket API used here.
+
+## 1. Create the project
+
+<Steps>
+<Step>
+
+### Scaffold the app
+
+```sh
+bunx bunavel new realtime-chat
+cd realtime-chat
+rm src/app.controller.ts src/app.controller.spec.ts src/app.service.ts test/app.e2e.spec.ts
+```
+
+The starter controller and service go; everything else from `bunavel new` stays. Nothing else needs
+installing: the gateway, Bun's Redis client, the throttler and the scheduler all come with `bunavel`.
+
+</Step>
+<Step>
+
+### Configure the environment
+
+```sh title=".env.example"
+# Copy to .env; Bun loads it on its own.
+PORT=3000
+# Required when NODE_ENV=production. Outside production it defaults to the URL below.
+REDIS_URL=redis://localhost:6379
+# Every key and the pub/sub channels start with this, so several apps can share one Redis.
+REDIS_PREFIX=chat
+# Sign-up and sign-in attempts per client IP per minute.
+AUTH_RATE_LIMIT=10
+# The number of proxies in front of the app (1 behind a load balancer), so rate limits count
+# the client's IP from X-Forwarded-For. 0 when clients connect directly.
+TRUST_PROXY=0
+```
+
+Copy it to `.env`. Every Redis key starts with `REDIS_PREFIX`, so two apps, or a test run, can share one
+Redis without touching each other's data.
+
+</Step>
+</Steps>
+
+## 2. Configuration
+
+```ts title="src/config/app.config.ts"
+import { defineConfig } from 'bunavel/config';
+import { z } from 'zod';
+
+const DEV_REDIS_URL = 'redis://localhost:6379';
+
+const EnvSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+    PORT: z.coerce.number().int().min(0).default(3000),
+    REDIS_URL: z.url().optional(),
+    REDIS_PREFIX: z
+      .string()
+      .regex(/^[a-z0-9_-]+$/)
+      .default('chat'),
+    // Sign-up and sign-in attempts per client IP per minute.
+    AUTH_RATE_LIMIT: z.coerce.number().int().min(1).default(10),
+    // Proxies in front of the app (a load balancer: 1), so the client IP is read from
+    // X-Forwarded-For. 0 trusts no header: the socket address is the client.
+    TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  })
+  .transform((env, ctx) => {
+    if (env.REDIS_URL) return { ...env, REDIS_URL: env.REDIS_URL };
+
+    // A local default is handy in development; production must name its Redis.
+    if (env.NODE_ENV === 'production') {
+      ctx.addIssue({ code: 'custom', path: ['REDIS_URL'], message: 'Required in production' });
+
+      return z.NEVER;
+    }
+
+    return { ...env, REDIS_URL: DEV_REDIS_URL };
+  });
+
+export class AppConfig extends defineConfig(EnvSchema) {}
+```
+
+Outside production a missing `REDIS_URL` means the local default; in production the app refuses to start
+(step 11 shows it). See [Configuration](/docs/application/configuration).
+
+All key names are built in one provider, so the layout of the data is in one place:
+
+```ts title="src/redis/redis-keys.ts"
+import { Injectable, inject } from 'bunavel';
+import { AppConfig } from '../config/app.config';
+
+/** Builds every Redis key the app uses, under the configured prefix. */
+@Injectable()
+export class RedisKeys {
+  private readonly prefix = inject(AppConfig).REDIS_PREFIX;
+
+  user = (id: string) => `${this.prefix}:user:${id}`;
+  email = (email: string) => `${this.prefix}:email:${email}`;
+  session = (tokenHash: string) => `${this.prefix}:session:${tokenHash}`;
+  ticket = (ticket: string) => `${this.prefix}:ticket:${ticket}`;
+  messages = (room: string) => `${this.prefix}:room:${room}:messages`;
+  presence = (room: string) => `${this.prefix}:room:${room}:presence`;
+  throttler = () => `${this.prefix}:throttle:`;
+  /** The pub/sub channel that tells every instance a session was signed out. */
+  revocations = () => `${this.prefix}:revoked`;
+  /** The pub/sub channel that carries room broadcasts between instances. */
+  wsChannel = () => `${this.prefix}:ws`;
+}
+```
+
+```ts title="src/redis/redis-keys.module.ts"
+import { Module } from 'bunavel';
+import { RedisKeys } from './redis-keys';
+
+@Module({ global: true, providers: [RedisKeys], exports: [RedisKeys] })
+export class RedisKeysModule {}
+```
+
+## 3. Users and sessions
+
+```ts title="src/users/interfaces/chat-user.interface.ts"
+/** The signed-in user: on `ctx.user` for HTTP routes and `client.user` for a connection. */
+export interface ChatUser {
+  id: string;
+  name: string;
+}
+
+declare module 'bunavel' {
+  interface Register {
+    user: ChatUser;
+  }
+}
+```
+
+The `Register` augmentation types `ctx.user` on HTTP routes and `client.user` on connections.
+
+A user is a Redis hash, and an email key points at it. A Lua script claims the email with `SET NX` and
+writes the user in one atomic step, so of two sign-ups for the same email exactly one wins, and no
+half-written user is ever left behind. Passwords are hashed with `Passwords` from `bunavel/auth`
+([Encryption and hashing](/docs/security/encryption-and-hashing)), and an unknown email costs as much time
+as a wrong password:
+
+```ts title="src/users/users.service.ts"
+import { ConflictException, Injectable, inject } from 'bunavel';
+import { Passwords } from 'bunavel/auth';
+import { Redis } from 'bunavel/redis';
+import { RedisKeys } from '../redis/redis-keys';
+import type { ChatUser } from './interfaces/chat-user.interface';
+
+/**
+ * Claims the email and writes the user in one step, or does nothing when the email is taken:
+ * Redis runs a script atomically, so no half-created user is ever left behind.
+ */
+const CREATE_USER = `
+  if redis.call('SET', KEYS[1], ARGV[1], 'NX') then
+    redis.call('HSET', KEYS[2], 'id', ARGV[1], 'name', ARGV[2], 'passwordHash', ARGV[3])
+    return 1
+  end
+  return 0`;
+
+/** Users in Redis: a hash per user, and an email → id key that keeps emails unique. */
+@Injectable()
+export class UsersService {
+  private readonly redis = inject(Redis);
+  private readonly keys = inject(RedisKeys);
+  private readonly passwords = inject(Passwords);
+  // Checked when the email is unknown, so a miss takes as long as a wrong password.
+  private dummyHash?: Promise<string>;
+
+  async register(email: string, name: string, password: string): Promise<ChatUser> {
+    const id = crypto.randomUUID();
+    const passwordHash = await this.passwords.hash(password);
+    const created = await this.redis.send('EVAL', [
+      CREATE_USER,
+      '2',
+      this.keys.email(email),
+      this.keys.user(id),
+      id,
+      name,
+      passwordHash,
+    ]);
+
+    if (created !== 1) throw new ConflictException('That email is already registered');
+
+    return { id, name };
+  }
+
+  /** The user with this email and password, or undefined. */
+  async verify(email: string, password: string): Promise<ChatUser | undefined> {
+    const id = await this.redis.get(this.keys.email(email));
+    const user = id ? await this.redis.hgetall(this.keys.user(id)) : undefined;
+
+    if (!user?.passwordHash) {
+      await this.passwords.verify(password, await this.dummy());
+
+      return undefined;
+    }
+
+    if (!(await this.passwords.verify(password, user.passwordHash))) return undefined;
+
+    return { id: user.id!, name: user.name! };
+  }
+
+  async findById(id: string): Promise<ChatUser | undefined> {
+    const name = await this.redis.hget(this.keys.user(id), 'name');
+
+    return name ? { id, name } : undefined;
+  }
+
+  private dummy(): Promise<string> {
+    return (this.dummyHash ??= this.passwords.hash(crypto.randomUUID()));
+  }
+}
+```
+
+```ts title="src/users/utils/tokens.ts"
+/** 32 random bytes, URL-safe: for session tokens and connection tickets. */
+export function randomToken(): string {
+  return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+}
+
+/** What the server stores instead of the token itself. */
+export function sha256(value: string): string {
+  return new Bun.CryptoHasher('sha256').update(value).digest('hex');
+}
+
+/** The token of an `Authorization: Bearer <token>` header. */
+export function bearerToken(headers: Headers): string | undefined {
+  const value = headers.get('authorization');
+
+  return value?.startsWith('Bearer ') ? value.slice('Bearer '.length) : undefined;
+}
+```
+
+Two kinds of credentials, both random and stored as expiring keys under their SHA-256. A session token
+authenticates HTTP requests for 30 days. A ticket opens one WebSocket: browsers can't set headers on the
+handshake, so the credential has to go in the URL, and a URL ends up in logs. A ticket lives 30 seconds,
+`GETDEL` consumes it on first use, and it only works while its session is still signed in. Signing out
+deletes the session and publishes it on a Redis channel, which step 7 listens to:
+
+```ts title="src/users/sessions.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Redis, RedisPubSub } from 'bunavel/redis';
+import { RedisKeys } from '../redis/redis-keys';
+import type { ChatUser } from './interfaces/chat-user.interface';
+import { UsersService } from './users.service';
+import { randomToken, sha256 } from './utils/tokens';
+
+const SESSION_SECONDS = 30 * 24 * 60 * 60;
+const TICKET_SECONDS = 30;
+
+/** A live session: its user, and the SHA-256 of its token, which identifies it server-side. */
+export interface Session {
+  user: ChatUser;
+  hash: string;
+}
+
+/**
+ * Two kinds of credentials, both random and stored only as Redis keys that expire:
+ *
+ * - a session token, for HTTP (`Authorization: Bearer`), kept by its SHA-256 for 30 days;
+ * - a connection ticket, good for one WebSocket handshake within 30 seconds, and only while
+ *   the session it was taken from is live. Browsers can't set headers on a handshake, and a
+ *   ticket in the URL is harmless once it has been used.
+ */
+@Injectable()
+export class SessionsService {
+  private readonly redis = inject(Redis);
+  private readonly pubsub = inject(RedisPubSub);
+  private readonly keys = inject(RedisKeys);
+  private readonly users = inject(UsersService);
+
+  async create(userId: string): Promise<string> {
+    const token = randomToken();
+
+    await this.redis.set(this.keys.session(sha256(token)), userId, 'EX', SESSION_SECONDS);
+
+    return token;
+  }
+
+  findByToken(token: string): Promise<Session | undefined> {
+    return this.findByHash(sha256(token));
+  }
+
+  async findByHash(hash: string): Promise<Session | undefined> {
+    const userId = await this.redis.get(this.keys.session(hash));
+    const user = userId ? await this.users.findById(userId) : undefined;
+
+    return user ? { user, hash } : undefined;
+  }
+
+  async isLive(hash: string): Promise<boolean> {
+    return (await this.redis.exists(this.keys.session(hash))) === true;
+  }
+
+  /**
+   * Deletes the session and tells every instance, so they close the sockets it opened. Its
+   * unused tickets die with it: redeeming one checks the session.
+   */
+  async revoke(token: string): Promise<void> {
+    const hash = sha256(token);
+
+    await this.redis.del(this.keys.session(hash));
+    await this.pubsub.publish(this.keys.revocations(), hash);
+  }
+
+  async issueTicket(session: Session): Promise<string> {
+    const ticket = randomToken();
+
+    await this.redis.set(this.keys.ticket(sha256(ticket)), session.hash, 'EX', TICKET_SECONDS);
+
+    return ticket;
+  }
+
+  /** The ticket's session. GETDEL reads and deletes in one step, so a ticket works once. */
+  async redeemTicket(ticket: string): Promise<Session | undefined> {
+    const hash = await this.redis.getdel(this.keys.ticket(sha256(ticket)));
+
+    return hash ? this.findByHash(hash) : undefined;
+  }
+}
+```
+
+```ts title="src/users/users.module.ts"
+import { Module } from 'bunavel';
+import { SessionsService } from './sessions.service';
+import { UsersService } from './users.service';
+
+@Module({
+  providers: [UsersService, SessionsService],
+  exports: [UsersService, SessionsService],
+})
+export class UsersModule {}
+```
+
+## 4. Accounts, rate-limited
+
+```ts title="src/accounts/dto/credentials.dto.ts"
+import { z } from 'zod';
+
+export const SignUpDto = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email()),
+  name: z.string().trim().min(1).max(40),
+  password: z.string().min(8).max(200),
+});
+
+export const SignInDto = z.object({
+  email: z.string().trim().toLowerCase(),
+  password: z.string().max(200),
+});
+```
+
+`ThrottlerGuard` from `bunavel/throttler` caps how often each client may call a route
+([Rate limiting](/docs/security/rate-limiting)). On sign-up and sign-in it counts per client IP, so
+guessing passwords gets slow fast. On `/auth/ticket` it runs after `AuthGuard`, and counts per user:
+
+```ts title="src/accounts/accounts.controller.ts"
+import { Controller, Post, UnauthorizedException, UseGuards, inject, type Ctx } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { Throttle, ThrottlerGuard, minutes } from 'bunavel/throttler';
+import { SessionsService } from '../users/sessions.service';
+import { UsersService } from '../users/users.service';
+import { bearerToken } from '../users/utils/tokens';
+import { SignInDto, SignUpDto } from './dto/credentials.dto';
+
+@Controller('/auth')
+export class AccountsController {
+  private readonly users = inject(UsersService);
+  private readonly sessions = inject(SessionsService);
+
+  // ThrottlerGuard counts these per client IP: AUTH_RATE_LIMIT a minute.
+  @Post('/signup', { body: SignUpDto })
+  @UseGuards(ThrottlerGuard)
+  async signUp(ctx: Ctx<'/signup', { body: typeof SignUpDto }>) {
+    const user = await this.users.register(ctx.body.email, ctx.body.name, ctx.body.password);
+
+    ctx.status(201);
+
+    return { token: await this.sessions.create(user.id), user };
+  }
+
+  @Post('/signin', { body: SignInDto })
+  @UseGuards(ThrottlerGuard)
+  async signIn(ctx: Ctx<'/signin', { body: typeof SignInDto }>) {
+    const user = await this.users.verify(ctx.body.email, ctx.body.password);
+
+    // One answer for both cases, so the API doesn't reveal which emails have accounts.
+    if (!user) throw new UnauthorizedException('Wrong email or password');
+
+    return { token: await this.sessions.create(user.id), user };
+  }
+
+  /** Revokes the token, and closes the WebSockets it opened on every instance. */
+  @Post('/signout')
+  @UseGuards(AuthGuard)
+  async signOut(ctx: Ctx<'/signout'>) {
+    await this.sessions.revoke(bearerToken(ctx.headers)!);
+    ctx.status(204);
+  }
+
+  /** A one-time ticket for the WebSocket handshake: `ws://host/chat?ticket=...`. */
+  @Post('/ticket')
+  @UseGuards(AuthGuard, ThrottlerGuard) // after AuthGuard: counted per user, not per IP
+  @Throttle({ default: { limit: 30, ttl: minutes(1) } })
+  async ticket(ctx: Ctx<'/ticket'>) {
+    const session = await this.sessions.findByToken(bearerToken(ctx.headers)!);
+
+    if (!session) throw new UnauthorizedException();
+
+    return { ticket: await this.sessions.issueTicket(session), expiresIn: 30 };
+  }
+}
+```
+
+```ts title="src/accounts/accounts.module.ts"
+import { Module } from 'bunavel';
+import { UsersModule } from '../users/users.module';
+import { AccountsController } from './accounts.controller';
+
+@Module({
+  imports: [UsersModule],
+  controllers: [AccountsController],
+})
+export class AccountsModule {}
+```
+
+The root module wires it up. `AuthModule` gets an authenticator that looks the bearer token up. The
+throttler keeps its counts in Redis, so a client can't multiply its budget by reaching other instances;
+`getTracker` counts signed-in callers by user id and everyone else by IP, and `TRUST_PROXY` makes the IP
+the client's rather than the load balancer's:
+
+```ts title="src/app.module.ts (step 4)"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { Redis, RedisModule } from 'bunavel/redis';
+import { RedisThrottlerStorage, ThrottlerModule, minutes } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { AppConfig } from './config/app.config';
+import { RedisKeys } from './redis/redis-keys';
+import { RedisKeysModule } from './redis/redis-keys.module';
+import { SessionsService } from './users/sessions.service';
+import { UsersModule } from './users/users.module';
+import { bearerToken } from './users/utils/tokens';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    RedisModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.REDIS_URL }),
+    }),
+    RedisKeysModule,
+    PasswordsModule.forRoot(),
+    // HTTP routes: the session token in `Authorization: Bearer` becomes ctx.user.
+    AuthModule.forRootAsync({
+      imports: [UsersModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: async (ctx) => {
+          const token = bearerToken(ctx.headers);
+
+          return token ? (await sessions.findByToken(token))?.user : undefined;
+        },
+      }),
+    }),
+    // Counts in Redis, so the limits hold across every instance.
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfig, Redis, RedisKeys],
+      useFactory: (config: AppConfig, redis: Redis, keys: RedisKeys) => ({
+        throttlers: [{ ttl: minutes(1), limit: config.AUTH_RATE_LIMIT }],
+        storage: new RedisThrottlerStorage(redis, { prefix: keys.throttler() }),
+        // Signed-in callers (tickets, WebSocket messages) count per user, the rest per IP.
+        getTracker: (ctx) => ctx.user?.id,
+        trustProxy: config.TRUST_PROXY || false,
+      }),
+    }),
+    AccountsModule,
+  ],
+})
+export class AppModule {}
+```
+
+```ts title="src/main.ts (step 4)"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+import { AppConfig } from './config/app.config';
+
+const app = await Bunavel.create(AppModule);
+
+app.enableShutdownHooks();
+
+const server = await app.listen(app.get(AppConfig).PORT);
+
+console.log(`Chat on ${server.url} (WebSocket: ws://${server.hostname}:${server.port}/chat)`);
+```
+
+### Checkpoint
+
+`bun run start:dev`, then:
+
+```sh
+curl -s -X POST localhost:3000/auth/signup -H 'content-type: application/json' \
+  -d '{"email":"ada@example.com","name":"Ada","password":"correct horse battery"}'
+```
+
+```json
+{
+  "token": "-fJ8c9AZL-W4oIDkV6A_VNMxjRnECowTmrbv83-TuCo",
+  "user": { "id": "fdb9e7a2-6d5f-4725-8c46-3c565725d5ee", "name": "Ada" }
+}
+```
+
+```sh
+curl -s -X POST localhost:3000/auth/ticket -H "authorization: Bearer $TOKEN"
+```
+
+```json
+{ "ticket": "TkfcNQymRP4WiYTTHvOKxjwyXdMNqxkBjTg0d0cSmE8", "expiresIn": 30 }
+```
+
+Without the token, `/auth/ticket` is a 401. Ten wrong passwords answer
+`{"statusCode":401,"message":"Wrong email or password"}`; the eleventh within the minute:
+
+```text
+HTTP/1.1 429 Too Many Requests
+retry-after: 59
+{"statusCode":429,"message":"Too Many Requests"}
+```
+
+## 5. Messages
+
+Each room's messages live in a Redis stream. `XADD ... MAXLEN ~ 500` appends a message and trims the
+oldest in one atomic command, and gives the message an id (`<ms>-<seq>`) that only grows. History reads
+just the page it needs with `XREVRANGE`, starting before a given id. A room nobody writes in expires
+after 30 days:
+
+```ts title="src/chat/interfaces/chat-message.interface.ts"
+import type { ChatUser } from '../../users/interfaces/chat-user.interface';
+
+export interface ChatMessage {
+  /** The Redis stream id, `<ms>-<seq>`: increases within a room, and is what history pages by. */
+  id: string;
+  room: string;
+  from: ChatUser;
+  text: string;
+  at: string;
+}
+```
+
+```ts title="src/chat/messages.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { Redis } from 'bunavel/redis';
+import { RedisKeys } from '../redis/redis-keys';
+import type { ChatUser } from '../users/interfaces/chat-user.interface';
+import type { ChatMessage } from './interfaces/chat-message.interface';
+
+/** Roughly how many messages a room keeps; Redis trims older ones as it appends. */
+export const HISTORY_SIZE = 500;
+/** A room nobody wrote in for this long is deleted. */
+const ROOM_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+/**
+ * Each room's messages in a Redis stream. XADD appends and trims in one atomic command, and
+ * gives every message an id that increases (`<ms>-<seq>`), which history pages by.
+ */
+@Injectable()
+export class MessagesService {
+  private readonly redis = inject(Redis);
+  private readonly keys = inject(RedisKeys);
+
+  async record(room: string, from: ChatUser, text: string): Promise<ChatMessage> {
+    const key = this.keys.messages(room);
+    const at = new Date().toISOString();
+    const body = JSON.stringify({ from, text, at });
+    const id = await this.redis.xadd(key, 'MAXLEN', '~', HISTORY_SIZE, '*', 'm', body);
+
+    await this.redis.expire(key, ROOM_TTL_SECONDS);
+
+    return { id: id!, room, from, text, at };
+  }
+
+  /** Up to `limit` messages before the id `before` (or the latest ones), oldest first. */
+  async history(room: string, limit: number, before?: string): Promise<ChatMessage[]> {
+    // "(" makes the end of the range exclusive: the message `before` itself isn't repeated.
+    const end = before === undefined ? '+' : `(${before}`;
+    const entries = await this.redis.xrevrange(this.keys.messages(room), end, '-', 'COUNT', limit);
+
+    return entries.reverse().map(([id, fields]) => {
+      const { from, text, at } = JSON.parse(fields[1]!) as Omit<ChatMessage, 'id' | 'room'>;
+
+      return { id, room, from, text, at };
+    });
+  }
+}
+```
+
+## 6. Presence
+
+"Who is online" is harder than it looks once there are several instances and several tabs. Each room's
+presence is a sorted set with one member per connection (tagged with the instance, so connections on
+different instances never collide) and an expiry time as its score. Readers drop expired members and
+count each user once. A user comes online with their first connection and goes offline with their last,
+wherever those are.
+
+Every instance refreshes its own connections' entries every 20 seconds with an `@Interval()` job, so the
+connections of an instance that crashed fade out within a minute. On a normal shutdown the service
+doesn't wait for that: `beforeApplicationShutdown` runs while Redis is still open, waits for disconnects
+already under way, and removes this instance's connections at once.
+
+```ts title="src/chat/presence.service.ts"
+import { Injectable, inject, type BeforeApplicationShutdown } from 'bunavel';
+import { Redis } from 'bunavel/redis';
+import { Interval } from 'bunavel/schedule';
+import { RedisKeys } from '../redis/redis-keys';
+import type { ChatUser } from '../users/interfaces/chat-user.interface';
+
+/** How long a presence entry lives without a refresh. */
+export const PRESENCE_TTL_MS = 60_000;
+const REFRESH_MS = 20_000;
+
+interface Connection {
+  user: ChatUser;
+  rooms: Set<string>;
+}
+
+/**
+ * Who is online in each room, shared by every instance through Redis. Each room has a sorted
+ * set with one member per connection (a user with two tabs, or on two instances, has two) and
+ * expiry times as scores. This instance refreshes its own connections' entries every 20
+ * seconds, so the connections of an instance that crashed drop out within a minute.
+ */
+@Injectable()
+export class PresenceService implements BeforeApplicationShutdown {
+  private readonly redis = inject(Redis);
+  private readonly keys = inject(RedisKeys);
+  // Tells this instance's connections apart from other instances' in the shared sets.
+  private readonly instanceId = crypto.randomUUID();
+  private readonly connections = new Map<string, Connection>();
+  private readonly leaving = new Map<string, Promise<string[]>>();
+
+  /** Adds the connection; returns whether its user just came online in the room. */
+  async join(clientId: string, user: ChatUser, room: string): Promise<boolean> {
+    const wasOnline = await this.isOnline(room, user.id);
+    const connection = this.connections.get(clientId) ?? { user, rooms: new Set() };
+
+    connection.rooms.add(room);
+    this.connections.set(clientId, connection);
+    await this.mark(room, this.member(clientId, user), Date.now() + PRESENCE_TTL_MS);
+
+    return !wasOnline;
+  }
+
+  /** Removes the connection; returns whether its user has no connection left in the room. */
+  async leave(clientId: string, room: string): Promise<boolean> {
+    const connection = this.connections.get(clientId);
+
+    if (!connection?.rooms.delete(room)) return false;
+
+    await this.redis.zrem(this.keys.presence(room), this.member(clientId, connection.user));
+
+    return !(await this.isOnline(room, connection.user.id));
+  }
+
+  /** Leaves every room of a closed connection; returns the rooms its user went offline in. */
+  disconnect(clientId: string): Promise<string[]> {
+    // Kept until done, so shutdown can wait for it (see beforeApplicationShutdown).
+    let leaving = this.leaving.get(clientId);
+
+    if (!leaving) {
+      leaving = this.leaveAll(clientId).finally(() => this.leaving.delete(clientId));
+      this.leaving.set(clientId, leaving);
+    }
+
+    return leaving;
+  }
+
+  /** How many rooms the connection is in. */
+  roomCount(clientId: string): number {
+    return this.connections.get(clientId)?.rooms.size ?? 0;
+  }
+
+  /** Everyone online in the room, on any instance, once each. */
+  async online(room: string): Promise<ChatUser[]> {
+    const key = this.keys.presence(room);
+    const now = Date.now();
+
+    await this.redis.zremrangebyscore(key, '-inf', now);
+
+    const users = new Map<string, ChatUser>();
+
+    for (const value of await this.redis.zrangebyscore(key, now, '+inf')) {
+      const { id, name } = JSON.parse(value) as ChatUser;
+
+      users.set(id, { id, name });
+    }
+
+    return [...users.values()];
+  }
+
+  @Interval(REFRESH_MS)
+  async refresh(): Promise<void> {
+    const expires = Date.now() + PRESENCE_TTL_MS;
+
+    for (const [clientId, { user, rooms }] of this.connections) {
+      for (const room of rooms) await this.mark(room, this.member(clientId, user), expires);
+    }
+  }
+
+  /**
+   * Shutting down: takes this instance's connections out of presence while Redis is still
+   * open, including disconnects already under way. The server closes the sockets afterwards,
+   * and their `disconnect()` then finds nothing left to do.
+   */
+  async beforeApplicationShutdown(): Promise<void> {
+    await Promise.all([...this.connections.keys()].map((clientId) => this.disconnect(clientId)));
+  }
+
+  private async isOnline(room: string, userId: string): Promise<boolean> {
+    return (await this.online(room)).some((user) => user.id === userId);
+  }
+
+  private async mark(room: string, member: string, expires: number): Promise<void> {
+    const key = this.keys.presence(room);
+
+    await this.redis.zadd(key, expires, member);
+    // An abandoned room's set disappears on its own.
+    await this.redis.pexpire(key, PRESENCE_TTL_MS * 2);
+  }
+
+  private async leaveAll(clientId: string): Promise<string[]> {
+    const rooms = [...(this.connections.get(clientId)?.rooms ?? [])];
+    const offline: string[] = [];
+
+    for (const room of rooms) if (await this.leave(clientId, room)) offline.push(room);
+
+    this.connections.delete(clientId);
+
+    return offline;
+  }
+
+  /** One member per connection, built the same way every time. */
+  private member(clientId: string, user: ChatUser): string {
+    return JSON.stringify({ id: user.id, name: user.name, conn: `${this.instanceId}:${clientId}` });
+  }
+}
+```
+
+[Task scheduling](/docs/application/task-scheduling) covers `@Interval()`, and
+[Lifecycle events](/docs/fundamentals/lifecycle-events) the shutdown order.
+
+## 7. Signed-in connections
+
+Messages are validated with zod schemas, like route bodies:
+
+```ts title="src/chat/dto/room.dto.ts"
+import { z } from 'zod';
+
+export const RoomName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(32)
+  .regex(/^[a-z0-9-]+$/, 'Use lowercase letters, digits and dashes');
+
+export const RoomDto = z.object({ room: RoomName });
+
+export const SayDto = RoomDto.extend({ text: z.string().trim().min(1).max(2000) });
+
+export const TypingDto = RoomDto.extend({ typing: z.boolean() });
+
+export const HistoryDto = RoomDto.extend({
+  before: z
+    .string()
+    .regex(/^\d{1,15}-\d{1,10}$/, 'Not a message id')
+    .optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+});
+
+export const RoomParams = z.object({ room: RoomName });
+```
+
+The handshake is an ordinary HTTP request, and the gateway's class-level guards run on it. This one
+accepts a ticket, or a session token from clients that can set headers. When it throws, the client gets
+an HTTP 401 and no connection opens. What it sets on `ctx.user` and `ctx.state` stays on the connection,
+including which session opened it. It trusts nothing the client says about itself: the user comes only
+from a credential the server issued.
+
+```ts title="src/chat/chat.constants.ts"
+/** Where `ConnectionGuard` keeps the session a connection was opened with (`client.state`). */
+export const SESSION_HASH = Symbol('session-hash');
+
+/** Rooms one connection may be in at once. */
+export const MAX_ROOMS_PER_CONNECTION = 20;
+
+/** The close code for a connection whose session was signed out. */
+export const SIGNED_OUT_CLOSE_CODE = 4401;
+```
+
+```ts title="src/chat/guards/connection.guard.ts"
+import { UnauthorizedException, inject, type CanActivate, type Context } from 'bunavel';
+import { SessionsService } from '../../users/sessions.service';
+import { bearerToken } from '../../users/utils/tokens';
+import { SESSION_HASH } from '../chat.constants';
+
+/**
+ * Runs on the WebSocket upgrade, an ordinary HTTP request: refusing it answers the handshake
+ * with a 401 and no connection opens. Browsers pass a one-time `?ticket=`; other clients may
+ * send their session token as `Authorization: Bearer`.
+ */
+export class ConnectionGuard implements CanActivate {
+  private readonly sessions = inject(SessionsService);
+
+  async canActivate(ctx: Context) {
+    const ticket = new URL(ctx.req.url).searchParams.get('ticket');
+    const token = bearerToken(ctx.headers);
+    const session = ticket
+      ? await this.sessions.redeemTicket(ticket)
+      : token
+        ? await this.sessions.findByToken(token)
+        : undefined;
+
+    if (!session) throw new UnauthorizedException('A valid ticket or token is required');
+
+    // What the upgrade's guards set on ctx.user and ctx.state stays on the connection, as
+    // client.user and client.state.
+    ctx.user = session.user;
+    ctx.state.set(SESSION_HASH, session.hash);
+
+    return true;
+  }
+}
+```
+
+Signing out has to reach sockets that are already open, on whichever instance holds them. This service
+keeps this instance's connections by session, and closes them when the sign-out channel names their
+session:
+
+```ts title="src/chat/connections.service.ts"
+import { Injectable, inject, type OnModuleDestroy, type OnModuleInit } from 'bunavel';
+import { RedisPubSub } from 'bunavel/redis';
+import { Interval } from 'bunavel/schedule';
+import type { WsClient } from 'bunavel/ws';
+import { RedisKeys } from '../redis/redis-keys';
+import { SessionsService } from '../users/sessions.service';
+import { SIGNED_OUT_CLOSE_CODE } from './chat.constants';
+
+/**
+ * This instance's connections, by the session that opened them. When any instance signs a
+ * session out, it publishes the session on a Redis channel, and every instance closes the
+ * sockets that session opened. A sweep every 20 seconds closes those whose session ended
+ * another way (it expired, or this instance missed the message), so even a socket that only
+ * listens can't outlive its session.
+ */
+@Injectable()
+export class ConnectionsService implements OnModuleInit, OnModuleDestroy {
+  private readonly pubsub = inject(RedisPubSub);
+  private readonly keys = inject(RedisKeys);
+  private readonly sessions = inject(SessionsService);
+  private readonly bySession = new Map<string, Set<WsClient>>();
+  private unsubscribe?: () => Promise<void>;
+
+  async onModuleInit() {
+    this.unsubscribe = await this.pubsub.subscribe(this.keys.revocations(), (hash) =>
+      this.closeSession(hash),
+    );
+  }
+
+  async onModuleDestroy() {
+    await this.unsubscribe?.();
+  }
+
+  add(sessionHash: string, client: WsClient): void {
+    const clients = this.bySession.get(sessionHash) ?? new Set();
+
+    clients.add(client);
+    this.bySession.set(sessionHash, clients);
+  }
+
+  remove(sessionHash: string, client: WsClient): void {
+    const clients = this.bySession.get(sessionHash);
+
+    clients?.delete(client);
+
+    if (clients?.size === 0) this.bySession.delete(sessionHash);
+  }
+
+  @Interval(20_000)
+  async sweep(): Promise<void> {
+    for (const sessionHash of this.bySession.keys()) {
+      if (!(await this.sessions.isLive(sessionHash))) this.closeSession(sessionHash);
+    }
+  }
+
+  closeSession(sessionHash: string): void {
+    for (const client of this.bySession.get(sessionHash) ?? []) {
+      client.close(SIGNED_OUT_CLOSE_CODE, 'Signed out');
+    }
+  }
+}
+```
+
+Redis pub/sub delivers at most once, so an instance that was disconnected from Redis at that moment would
+miss the message, and a session can also simply expire. So the service sweeps its sessions every 20
+seconds and closes the sockets of any that ended, and a message guard checks the session on every
+message:
+
+```ts title="src/chat/guards/live-session.guard.ts"
+import { inject } from 'bunavel';
+import { WsException, type WsContext, type WsGuard } from 'bunavel/ws';
+import { SessionsService } from '../../users/sessions.service';
+import { SESSION_HASH, SIGNED_OUT_CLOSE_CODE } from '../chat.constants';
+
+/**
+ * Checks, on every message, that the session that opened the connection is still signed in.
+ * The sign-out broadcast closes sockets at once; this catches the case it can't, a broadcast
+ * an instance missed while it was disconnected from Redis.
+ */
+export class LiveSessionGuard implements WsGuard {
+  private readonly sessions = inject(SessionsService);
+
+  async canActivate(ctx: WsContext) {
+    const hash = ctx.client.state.get(SESSION_HASH);
+
+    if (typeof hash === 'string' && (await this.sessions.isLive(hash))) return true;
+
+    ctx.client.close(SIGNED_OUT_CLOSE_CODE, 'Signed out');
+
+    throw new WsException('Signed out');
+  }
+}
+```
+
+And one guard keeps people out of rooms they haven't joined:
+
+```ts title="src/chat/guards/in-room.guard.ts"
+import type { WsContext, WsGuard } from 'bunavel/ws';
+
+/**
+ * Lets a message through only when the sender has joined the room it names. Guards run before
+ * validation, so `ctx.data` is still the raw data here.
+ */
+export class InRoomGuard implements WsGuard {
+  canActivate(ctx: WsContext) {
+    const data = ctx.data;
+    const room =
+      typeof data === 'object' && data !== null && 'room' in data ? data.room : undefined;
+
+    return typeof room === 'string' && ctx.client.isIn(room.trim());
+  }
+}
+```
+
+```ts title="src/chat/utils/connected-user.ts"
+import { WsException } from 'bunavel/ws';
+import type { ChatUser } from '../../users/interfaces/chat-user.interface';
+
+/**
+ * The connection's user, as `ConnectionGuard` set it on the upgrade. Every connection has one,
+ * since the guard refuses the upgrade otherwise; this narrows the type and fails loudly if not.
+ */
+export function connectedUser(user: ChatUser | undefined): ChatUser {
+  if (!user) throw new WsException('Not signed in');
+
+  return user;
+}
+```
+
+## 8. The gateway
+
+A handler's return value is the reply to the message's `id`; `client.broadcast(room, ...)` sends to
+everyone in the room but the sender. Every event runs `LiveSessionGuard` and `ThrottlerGuard`, with a
+budget per event and per user (20 messages per 10 seconds for `say`, for instance), so one client can't
+flood a room, and a connection can be in at most 20 rooms. `handleConnection` checks the session once
+more, in case it was signed out between the handshake and the socket being registered. `heartbeat` pings every connection, so a phone that lost its network is noticed within 35
+seconds and its presence removed:
+
+```ts title="src/chat/chat.gateway.ts"
+import { SHUTDOWN_SIGNAL, UseGuards, inject } from 'bunavel';
+import { Throttle, ThrottlerGuard, seconds } from 'bunavel/throttler';
+import {
+  SubscribeMessage,
+  WebSocketGateway,
+  WsException,
+  type OnGatewayConnection,
+  type OnGatewayDisconnect,
+  type WsClient,
+  type WsCtx,
+} from 'bunavel/ws';
+import { SessionsService } from '../users/sessions.service';
+import { MAX_ROOMS_PER_CONNECTION, SESSION_HASH, SIGNED_OUT_CLOSE_CODE } from './chat.constants';
+import { ConnectionsService } from './connections.service';
+import { HistoryDto, RoomDto, SayDto, TypingDto } from './dto/room.dto';
+import { ConnectionGuard } from './guards/connection.guard';
+import { InRoomGuard } from './guards/in-room.guard';
+import { LiveSessionGuard } from './guards/live-session.guard';
+import { MessagesService } from './messages.service';
+import { PresenceService } from './presence.service';
+import { connectedUser } from './utils/connected-user';
+
+/** Per user, per event: a client sending faster gets an exception reply instead. */
+const tenSeconds = (limit: number) => Throttle({ default: { limit, ttl: seconds(10) } });
+
+@WebSocketGateway('/chat', { heartbeat: { interval: 25_000, timeout: 10_000 } })
+@UseGuards(ConnectionGuard) // class-level guards run on the upgrade: no ticket, no connection
+export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
+  private readonly messages = inject(MessagesService);
+  private readonly presence = inject(PresenceService);
+  private readonly connections = inject(ConnectionsService);
+  private readonly sessions = inject(SessionsService);
+  private readonly shutdown = inject(SHUTDOWN_SIGNAL);
+
+  async handleConnection(client: WsClient) {
+    const session = sessionOf(client);
+
+    this.connections.add(session, client);
+
+    // A sign-out between the handshake and this point would have found no socket to close.
+    if (!(await this.sessions.isLive(session))) {
+      client.close(SIGNED_OUT_CLOSE_CODE, 'Signed out');
+
+      return;
+    }
+
+    client.send('welcome', { user: client.user });
+  }
+
+  async handleDisconnect(client: WsClient) {
+    this.connections.remove(sessionOf(client), client);
+
+    const offline = await this.presence.disconnect(client.id);
+
+    // When the app is shutting down, Redis may already be closed: skip the announcements.
+    if (this.shutdown.aborted) return;
+
+    for (const room of offline) {
+      client.namespace.to(room).emit('presence', { room, user: client.user, online: false });
+    }
+  }
+
+  /** Joins a room: tells the others, and answers with who is online and the latest messages. */
+  @SubscribeMessage('join', RoomDto)
+  @UseGuards(LiveSessionGuard, ThrottlerGuard)
+  @tenSeconds(30)
+  async join(ctx: WsCtx<typeof RoomDto>) {
+    const { room } = ctx.data;
+    const user = connectedUser(ctx.user);
+
+    if (
+      !ctx.client.isIn(room) &&
+      this.presence.roomCount(ctx.client.id) >= MAX_ROOMS_PER_CONNECTION
+    ) {
+      throw new WsException({ message: 'Too many rooms', code: 'TOO_MANY_ROOMS' });
+    }
+
+    ctx.client.join(room);
+
+    if (await this.presence.join(ctx.client.id, user, room)) {
+      ctx.client.broadcast(room, 'presence', { room, user, online: true });
+    }
+
+    return {
+      room,
+      online: await this.presence.online(room),
+      messages: await this.messages.history(room, 50),
+    };
+  }
+
+  @SubscribeMessage('leave', RoomDto)
+  @UseGuards(LiveSessionGuard, ThrottlerGuard, InRoomGuard)
+  @tenSeconds(10)
+  async leave(ctx: WsCtx<typeof RoomDto>) {
+    const { room } = ctx.data;
+
+    ctx.client.leave(room);
+
+    if (await this.presence.leave(ctx.client.id, room)) {
+      ctx.client.broadcast(room, 'presence', { room, user: ctx.user, online: false });
+    }
+
+    return { room };
+  }
+
+  /** Stores the message, sends it to the rest of the room and answers the sender with it. */
+  @SubscribeMessage('say', SayDto)
+  @UseGuards(LiveSessionGuard, ThrottlerGuard, InRoomGuard)
+  @tenSeconds(20)
+  async say(ctx: WsCtx<typeof SayDto>) {
+    const { room, text } = ctx.data;
+    const message = await this.messages.record(room, connectedUser(ctx.user), text);
+
+    ctx.client.broadcast(room, 'message', message);
+
+    return message;
+  }
+
+  /** Typing indicators go to the others in the room and are never stored. */
+  @SubscribeMessage('typing', TypingDto)
+  @UseGuards(LiveSessionGuard, ThrottlerGuard, InRoomGuard)
+  @tenSeconds(30)
+  typing(ctx: WsCtx<typeof TypingDto>) {
+    const { room, typing } = ctx.data;
+
+    ctx.client.broadcast(room, 'typing', { room, user: ctx.user, typing });
+  }
+
+  /** Older messages, for scrolling back: pass the id of the oldest one you have as `before`. */
+  @SubscribeMessage('history', HistoryDto)
+  @UseGuards(LiveSessionGuard, ThrottlerGuard, InRoomGuard)
+  @tenSeconds(20)
+  history(ctx: WsCtx<typeof HistoryDto>) {
+    return this.messages.history(ctx.data.room, ctx.data.limit, ctx.data.before);
+  }
+}
+
+function sessionOf(client: WsClient): string {
+  return client.state.get(SESSION_HASH) as string;
+}
+```
+
+`SHUTDOWN_SIGNAL` aborts as soon as the app starts closing. The server closes the remaining sockets late
+in the shutdown, when Redis may already be gone, so `handleDisconnect` skips its announcements then;
+`PresenceService` has already cleaned up.
+
+A page that renders before its socket connects can read the room over HTTP:
+
+```ts title="src/chat/rooms.controller.ts"
+import { Controller, Get, UseGuards, inject, type Ctx } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { RoomParams } from './dto/room.dto';
+import { MessagesService } from './messages.service';
+import { PresenceService } from './presence.service';
+
+/** A room's state over plain HTTP, for a page that renders before its socket connects. */
+@Controller('/rooms')
+@UseGuards(AuthGuard)
+export class RoomsController {
+  private readonly messages = inject(MessagesService);
+  private readonly presence = inject(PresenceService);
+
+  @Get('/:room', { params: RoomParams })
+  async room(ctx: Ctx<'/:room', { params: typeof RoomParams }>) {
+    const { room } = ctx.params;
+
+    return {
+      room,
+      online: await this.presence.online(room),
+      messages: await this.messages.history(room, 50),
+    };
+  }
+}
+```
+
+```ts title="src/chat/chat.module.ts"
+import { Module } from 'bunavel';
+import { UsersModule } from '../users/users.module';
+import { ChatGateway } from './chat.gateway';
+import { ConnectionsService } from './connections.service';
+import { MessagesService } from './messages.service';
+import { PresenceService } from './presence.service';
+import { RoomsController } from './rooms.controller';
+
+@Module({
+  imports: [UsersModule],
+  controllers: [RoomsController],
+  providers: [ChatGateway, MessagesService, PresenceService, ConnectionsService],
+})
+export class ChatModule {}
+```
+
+The root module adds the scheduler (for the presence refresh) and the chat module:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { ConfigModule } from 'bunavel/config';
+import { Redis, RedisModule } from 'bunavel/redis';
+import { ScheduleModule } from 'bunavel/schedule';
+import { RedisThrottlerStorage, ThrottlerModule, minutes } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { ChatModule } from './chat/chat.module';
+import { AppConfig } from './config/app.config';
+import { RedisKeys } from './redis/redis-keys';
+import { RedisKeysModule } from './redis/redis-keys.module';
+import { SessionsService } from './users/sessions.service';
+import { UsersModule } from './users/users.module';
+import { bearerToken } from './users/utils/tokens';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({ load: [AppConfig] }),
+    RedisModule.forRootAsync({
+      inject: [AppConfig],
+      useFactory: (config: AppConfig) => ({ url: config.REDIS_URL }),
+    }),
+    RedisKeysModule,
+    ScheduleModule.forRoot(),
+    PasswordsModule.forRoot(),
+    // HTTP routes: the session token in `Authorization: Bearer` becomes ctx.user.
+    AuthModule.forRootAsync({
+      imports: [UsersModule],
+      inject: [SessionsService],
+      useFactory: (sessions: SessionsService) => ({
+        authenticate: async (ctx) => {
+          const token = bearerToken(ctx.headers);
+
+          return token ? (await sessions.findByToken(token))?.user : undefined;
+        },
+      }),
+    }),
+    // Counts in Redis, so the limits hold across every instance.
+    ThrottlerModule.forRootAsync({
+      inject: [AppConfig, Redis, RedisKeys],
+      useFactory: (config: AppConfig, redis: Redis, keys: RedisKeys) => ({
+        throttlers: [{ ttl: minutes(1), limit: config.AUTH_RATE_LIMIT }],
+        storage: new RedisThrottlerStorage(redis, { prefix: keys.throttler() }),
+        // Signed-in callers (tickets, WebSocket messages) count per user, the rest per IP.
+        getTracker: (ctx) => ctx.user?.id,
+        trustProxy: config.TRUST_PROXY || false,
+      }),
+    }),
+    AccountsModule,
+    ChatModule,
+  ],
+})
+export class AppModule {}
+```
+
+## 9. Several instances
+
+Rooms are Bun pub/sub topics, inside one process. `RedisWsAdapter` relays every broadcast through a Redis
+channel, so `client.broadcast()` reaches members connected to other instances too. Set it before
+`listen()`:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { Redis, RedisWsAdapter } from 'bunavel/redis';
+import { AppModule } from './app.module';
+import { AppConfig } from './config/app.config';
+import { RedisKeys } from './redis/redis-keys';
+
+const app = await Bunavel.create(AppModule);
+
+// Relays room broadcasts through Redis, so members connected to other instances get them too.
+app.useWebSocketAdapter(
+  new RedisWsAdapter(app.get(Redis), { channel: app.get(RedisKeys).wsChannel() }),
+);
+app.enableShutdownHooks();
+
+const server = await app.listen(app.get(AppConfig).PORT);
+
+console.log(`Chat on ${server.url} (WebSocket: ws://${server.hostname}:${server.port}/chat)`);
+```
+
+History, presence, rate limits and sign-outs are in Redis already, so nothing else changes. See
+[Adapters](/docs/websockets/adapters).
+
+### Checkpoint
+
+Start the app and connect two clients. A browser does it like this:
+
+```ts title="client.ts"
+const { ticket } = await (
+  await fetch('/auth/ticket', { method: 'POST', headers: { authorization: `Bearer ${token}` } })
+).json();
+const ws = new WebSocket(`ws://${location.host}/chat?ticket=${ticket}`);
+
+ws.onmessage = (e) => console.log(JSON.parse(e.data));
+ws.onopen = () => ws.send(JSON.stringify({ event: 'join', data: { room: 'lobby' }, id: 1 }));
+```
+
+This is a real session between Ada and Grace (`→` sent, `←` received; user ids shortened to `…`):
+
+```text
+ada ← {"event":"welcome","data":{"user":{"id":"fdb9…","name":"Ada"}}}
+ada → {"event":"join","data":{"room":"lobby"},"id":1}
+ada ← {"event":"join","data":{"room":"lobby","online":[{"id":"fdb9…","name":"Ada"}],"messages":[]},"id":1}
+grace ← {"event":"welcome","data":{"user":{"id":"f3c0…","name":"Grace"}}}
+grace → {"event":"join","data":{"room":"lobby"},"id":1}
+ada ← {"event":"presence","data":{"room":"lobby","user":{"id":"f3c0…","name":"Grace"},"online":true}}
+grace ← {"event":"join","data":{"room":"lobby","online":[{"id":"fdb9…","name":"Ada"},{"id":"f3c0…","name":"Grace"}],"messages":[]},"id":1}
+grace → {"event":"typing","data":{"room":"lobby","typing":true}}
+ada ← {"event":"typing","data":{"room":"lobby","user":{"id":"f3c0…","name":"Grace"},"typing":true}}
+grace → {"event":"say","data":{"room":"lobby","text":"Hi Ada!"},"id":2}
+grace ← {"event":"say","data":{"id":"1797261424982-0","room":"lobby","from":{"id":"f3c0…","name":"Grace"},"text":"Hi Ada!","at":"2026-12-14T15:17:04.982Z"},"id":2}
+ada ← {"event":"message","data":{"id":"1797261424982-0","room":"lobby","from":{"id":"f3c0…","name":"Grace"},"text":"Hi Ada!","at":"2026-12-14T15:17:04.982Z"}}
+ada → {"event":"say","data":{"room":"kitchen","text":"hello?"},"id":2}
+ada ← {"event":"exception","data":{"status":"error","message":"Forbidden resource"},"id":2}
+ada → {"event":"history","data":{"room":"lobby","limit":10},"id":3}
+ada ← {"event":"history","data":[{"id":"1797261424982-0","room":"lobby","from":{"id":"f3c0…","name":"Grace"},"text":"Hi Ada!","at":"2026-12-14T15:17:04.982Z"}],"id":3}
+ada ← {"event":"presence","data":{"room":"lobby","user":{"id":"f3c0…","name":"Grace"},"online":false}}
+```
+
+The last line came when Grace closed her socket. Then Ada signs out with `POST /auth/signout` while her
+socket is open, holding a second, unused ticket:
+
+```text
+signout: 204
+ada closed: 4401 Signed out
+unused ticket after sign-out: 401
+```
+
+Clients should clear a typing indicator on their own after a few seconds without a new one, since a
+`typing: false` can be lost with the connection.
+
+## 10. Test it
+
+The e2e tests use the test Redis from `TEST_REDIS_URL` under a prefix of their own, delete their keys
+afterwards and restore the environment, and skip when the variable isn't set.
+`examples/realtime-chat/test/support.ts` holds the helpers: `useTestRedis()`, `startInstance()` (an app on
+a free port with the Redis adapter, whose `PresenceService` and `ConnectionsService` the test can reach
+through subclass overrides), and `connectAs()`, which signs up, takes a ticket and connects.
+
+The most telling test runs two instances on one Redis, as behind a load balancer. Carol connects to both;
+her first connection announces her, her second doesn't, and she goes offline only when the last one
+closes:
+
+```ts title="test/instances.e2e.test.ts (excerpt)"
+test('a user connected twice goes offline only when the last connection leaves', async () => {
+  const carol = await connectAs(a.app, a.base, 'carol');
+  const watcher = await connectAs(a.app, a.base, 'watcher');
+  const second = await connect(b.app, b.base, carol.token);
+
+  await watcher.ws.request('join', { room: 'twice' });
+  await carol.ws.request('join', { room: 'twice' });
+  expect((await watcher.ws.next('presence')).data).toMatchObject({ online: true });
+
+  // Her second connection, on the other instance: already online, so no new announcement.
+  const joined = (await second.request('join', { room: 'twice' })) as { online: unknown[] };
+
+  expect(joined.online).toEqual([watcher.user, carol.user]);
+
+  await carol.ws.close();
+  // Still online through the other instance: no offline announcement yet.
+  expect((await a.presence.online('twice')).map((user) => user.name).sort()).toEqual([
+    'carol',
+    'watcher',
+  ]);
+
+  await second.close();
+  expect((await watcher.ws.next('presence')).data).toEqual({
+    room: 'twice',
+    user: carol.user,
+    online: false,
+  });
+  // Exactly one online and one offline announcement for carol.
+  expect(watcher.ws.messages.filter((m) => m.event === 'presence')).toHaveLength(2);
+});
+```
+
+The rest, in `examples/realtime-chat/test/`:
+
+- `instances.e2e.test.ts`: also messages and presence crossing instances, and a shut-down instance taking
+  its users out of presence.
+- `accounts.e2e.test.ts`: sign-in, refused handshakes, two handshakes racing for one ticket, ticket expiry,
+  sign-out closing an open socket and voiding unused tickets, and the sweep closing a listen-only socket
+  whose session expired.
+- `chat.e2e.test.ts`: joining and leaving, messages, history pages, typing, the room guard on every event,
+  validation, the room cap, `/rooms/:room` without a token, and presence expiry.
+- `limits.e2e.test.ts`: the sign-in limit, and the per-user limit on `say`.
+- `in-room.guard.test.ts`: the room guard and the history schema without Redis, so it always runs.
+
+```sh
+TEST_REDIS_URL=redis://localhost:6379 bun test
+```
+
+```text
+ 22 pass
+ 0 fail
+ 58 expect() calls
+Ran 22 tests across 5 files. [2.83s]
+```
+
+[Testing](/docs/fundamentals/testing) and the gateway's [testing section](/docs/websockets/gateways#testing)
+describe `connectWs()`.
+
+## 11. Build and deploy
+
+```sh
+bun run build
+```
+
+```text
+  dist/main.js  596.1 KB
+Built realtime-chat (bundle) in 19 ms → dist
+```
+
+In production, `REDIS_URL` must be set:
+
+```text
+$ NODE_ENV=production bun dist/main.js
+ConfigValidationError: Invalid configuration for AppConfig:
+  REDIS_URL: Required in production
+```
+
+```sh
+NODE_ENV=production REDIS_URL=redis://redis:6379 TRUST_PROXY=1 bun dist/main.js
+```
+
+Behind a load balancer, nothing needs sticky sessions: any instance can take any connection, because
+messages, presence, limits, sign-outs and broadcasts all go through Redis. Deploy instances one at a time;
+each removes its connections from presence on `SIGTERM` and clients reconnect to the others. Keep the
+proxy's idle timeout above the 25-second heartbeat. [Deployment](/docs/deployment) has a Dockerfile.
+
+## Next steps
+
+- Keep history for good in a database: [SQL](/docs/data/sql) with Bun's own client.
+- Handle errors per message with [exception filters](/docs/websockets/exception-filters).
+- Push project updates over Server-Sent Events instead: the
+  [project-management tutorial](/docs/tutorials/project-management).
