@@ -1,0 +1,15 @@
+{
+  "name": "sample-19-microservices-kafka",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "start:service": "bun src/service.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@platformatic/kafka": "^2.20.0",
+    "bunavel": "^0.0.1",
+    "zod": "^4.6.7"
+  }
+}

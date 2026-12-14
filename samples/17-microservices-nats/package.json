@@ -1,0 +1,15 @@
+{
+  "name": "sample-17-microservices-nats",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "start:service": "bun src/service.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@nats-io/transport-node": "^3.5.0",
+    "bunavel": "^0.0.1",
+    "zod": "^4.6.7"
+  }
+}

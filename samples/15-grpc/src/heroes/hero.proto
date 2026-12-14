@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package hero;
+
+service HeroService {
+  // Unary: one request, one response.
+  rpc FindOne (HeroById) returns (Hero);
+  // Server streaming: one request, a stream of responses.
+  rpc List (ListHeroesRequest) returns (stream Hero);
+  // Bidirectional: a stream of requests, a stream of responses.
+  rpc Shout (stream Line) returns (stream Line);
+}
+
+message HeroById {
+  int32 id = 1;
+}
+
+message ListHeroesRequest {
+  // 0 lists every hero.
+  int32 limit = 1;
+}
+
+message Hero {
+  int32 id = 1;
+  string name = 2;
+  string power = 3;
+}
+
+message Line {
+  string text = 1;
+}
