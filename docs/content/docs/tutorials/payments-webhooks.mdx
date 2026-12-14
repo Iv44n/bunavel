@@ -1,0 +1,1191 @@
+---
+title: Payments with webhooks
+description: Take payments in the e-commerce backend and confirm them through signed provider webhooks, processed exactly once and safe against replays.
+---
+
+Card payments happen on the payment provider's side. Your app asks the provider to create a
+payment, sends the customer to the provider's checkout page, and learns the outcome later, when the
+provider calls a **webhook** on your app. That call is where the money is decided, so it must be
+trustworthy:
+
+- **Authentic.** Anyone can POST to your webhook URL. Only requests signed with the shared secret
+  may mark an order paid.
+- **Fresh.** A captured request replayed an hour later must be refused.
+- **Exactly once.** Providers retry, sometimes several copies at once. Each event must take effect
+  once, never zero times and never twice.
+
+`@VerifyWebhook()` from `bunavel/webhooks` checks all three before your handler runs. In this
+tutorial you add payments to the app from [E-commerce backend](/docs/tutorials/ecommerce): orders
+wait for payment, a webhook marks them paid (or cancels them when the payment fails), unpaid orders
+expire, and only paid orders ship. The provider is a fake you control, so everything runs locally
+and in tests.
+
+The finished app is in the bunavel repository under `examples/payments-webhooks`.
+
+## Prerequisites
+
+- The finished [E-commerce backend](/docs/tutorials/ecommerce). This page shows only the code
+  that is new or changes.
+- [Receiving webhooks](/docs/http/webhooks-receiving) explains the decorator in depth; you don't
+  need to read it first.
+
+## Step 1: Start from the e-commerce app
+
+Copy the app into a new folder:
+
+```sh
+cp -R ecommerce payments-webhooks
+cd payments-webhooks
+```
+
+The new code goes into one feature folder, plus a job in `orders/` and a script:
+
+```text
+src/payments/
+├── payments.module.ts
+├── payments.config.ts          the secret and the provider API; the fake needs an opt-in
+├── gateway/                    the provider's API: an interface, a fake, an HTTP version
+├── payments.repository.ts
+├── payments.service.ts         starting a payment, applying an event
+├── payments.controller.ts      POST /orders/:id/payment
+├── payment-webhooks.controller.ts   POST /webhooks/payments
+├── dto/payment-event.dto.ts
+└── interfaces/payment.interface.ts
+src/orders/order-expiry.task.ts cancels orders that weren't paid in time
+scripts/simulate-payment.ts     plays the provider by hand
+```
+
+## Step 2: Orders wait for payment
+
+An order now goes `awaiting_payment` → `paid` → `shipped`, or ends `cancelled`. Change the status
+check and add `paid_at` in the schema:
+
+{/* prettier-ignore */}
+```sql title="src/database/schema.sql"
+create table if not exists orders (
+  id serial primary key,
+  user_id int not null references users (id),
+  status text not null check (status in ('awaiting_payment', 'paid', 'shipped', 'cancelled')),
+  subtotal_cents int not null,
+  shipping_cents int not null,
+  total_cents int not null,
+  currency text not null,
+  shipping_address jsonb not null,
+  carrier text,
+  tracking_number text,
+  created_at timestamptz not null default now(),
+  paid_at timestamptz,
+  shipped_at timestamptz,
+  cancelled_at timestamptz
+);
+```
+
+Then add the two payment tables at the end. `payments.order_id` and
+`payments.provider_payment_id` are unique: the database itself guarantees one payment per order.
+`refund_due` marks money taken for an order that was cancelled meanwhile. `payment_events` is an
+audit log of the webhooks the app acted on:
+
+{/* prettier-ignore */}
+```sql title="src/database/schema.sql"
+-- One payment per order, created with the provider when the customer starts paying.
+create table if not exists payments (
+  id serial primary key,
+  order_id int not null unique references orders (id),
+  provider_payment_id text not null unique,
+  amount_cents int not null,
+  currency text not null,
+  status text not null default 'pending'
+    check (status in ('pending', 'succeeded', 'failed', 'mismatch', 'refund_due')),
+  checkout_url text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Every webhook that was processed, written in the same transaction as its effect.
+create table if not exists payment_events (
+  id serial primary key,
+  webhook_id text not null,
+  type text not null,
+  provider_payment_id text,
+  received_at timestamptz not null default now()
+);
+```
+
+In the orders feature:
+
+- `src/orders/dto/order.dto.ts`: `OrderStatus` becomes
+  `z.enum(['awaiting_payment', 'paid', 'shipped', 'cancelled'])`.
+- `src/orders/interfaces/order.interface.ts` and the repository's `select`: add `paidAt`
+  (`o.paid_at as "paidAt"`).
+- `OrdersRepository` gets `markPaid()`, next to `markCancelled()`:
+
+{/* prettier-ignore */}
+```ts title="src/orders/orders.repository.ts"
+  async markPaid(db: Sql, id: number): Promise<void> {
+    await db`update orders set status = 'paid', paid_at = now() where id = ${id}`;
+  }
+```
+
+In `OrdersService`, `checkout()` inserts the order as `'awaiting_payment'` instead of `'placed'`,
+`cancel()` accepts only `'awaiting_payment'`, and shipping needs a paid order:
+
+{/* prettier-ignore */}
+```ts title="src/orders/orders.service.ts"
+  async ship(id: number, carrier: string, trackingNumber: string): Promise<Order> {
+    await this.sql.begin(async (tx) => {
+      const order = await this.orders.lock(tx, id);
+
+      if (!order) throw new NotFoundException(`Order ${id} not found`);
+
+      if (order.status === 'awaiting_payment') throw new ConflictException('Order is not paid yet');
+
+      if (order.status !== 'paid') throw new ConflictException(`Order is already ${order.status}`);
+
+      await this.orders.markShipped(tx, id, carrier, trackingNumber);
+    });
+
+    return (await this.orders.findOne(id))!;
+  }
+```
+
+One new method applies a payment's outcome. It runs inside the webhook's transaction and locks
+the order, so a customer cancelling at the same moment can't interleave with it:
+
+{/* prettier-ignore */}
+```ts title="src/orders/orders.service.ts"
+  /**
+   * Applies a payment's outcome to its order, inside the webhook's transaction. Only an order
+   * still awaiting payment changes: it becomes paid, or is cancelled with its stock put back.
+   * Resolves the order's status before the change.
+   */
+  async settle(tx: Sql, id: number, paid: boolean): Promise<OrderStatus | undefined> {
+    const order = await this.orders.lock(tx, id);
+
+    if (order?.status !== 'awaiting_payment') return order?.status;
+
+    if (paid) {
+      await this.orders.markPaid(tx, id);
+    } else {
+      await this.orders.restock(tx, id);
+      await this.orders.markCancelled(tx, id);
+    }
+
+    return order.status;
+  }
+```
+
+`OrdersModule` now exports `OrdersService`, so `PaymentsModule` can use it:
+
+```ts title="src/orders/orders.module.ts"
+import { Module } from 'bunavel';
+import { OrdersController } from './orders.controller';
+import { OrdersRepository } from './orders.repository';
+import { OrdersService } from './orders.service';
+
+@Module({
+  controllers: [OrdersController],
+  providers: [OrdersRepository, OrdersService],
+  exports: [OrdersService],
+})
+export class OrdersModule {}
+```
+
+## Step 3: Configuration
+
+The app needs the webhook signing secret and the provider's API URL and key. For development
+there is a fake provider with a built-in secret. Because that secret is in the source code, the
+fake needs an explicit opt-in (`PAYMENTS_FAKE=1`, or `NODE_ENV` set to `development` or `test`),
+is refused in production, and without it the app won't start until the real values are set:
+
+```ts title="src/payments/payments.config.ts"
+/**
+ * Signs the fake provider's webhooks. It is public (it is in this file), so it is only used
+ * when the fake provider is switched on, and never in production.
+ */
+export const DEV_WEBHOOK_SECRET = 'whsec_ZGV2LW9ubHktcGF5bWVudHMtd2ViaG9vay1zZWNyZXQ=';
+
+export interface PaymentsConfig {
+  /** The provider's webhook signing secret (`whsec_...`). */
+  webhookSecret: string;
+  /** The provider's API, or undefined to use the fake gateway. */
+  api?: { url: string; key: string };
+}
+
+/** `whsec_` and at least 24 bytes of standard base64: a placeholder like `whsec_REPLACE_ME` fails. */
+const SECRET = /^whsec_(?:[A-Za-z0-9+/]{4}){8,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * Reads the payments settings. The fake provider and its public secret need an explicit
+ * opt-in: PAYMENTS_FAKE=1, or NODE_ENV=development or test (`bun test` sets test). Without
+ * it, the real settings are required, and production never runs the fake.
+ */
+export function paymentsConfig(
+  env: Record<string, string | undefined> = process.env,
+): PaymentsConfig {
+  const production = env.NODE_ENV === 'production';
+  const fake =
+    !production &&
+    (env.PAYMENTS_FAKE === '1' || env.NODE_ENV === 'development' || env.NODE_ENV === 'test');
+  // Empty values count as unset.
+  const secret = env.PAYMENTS_WEBHOOK_SECRET || undefined;
+  const url = env.PAYMENTS_API_URL || undefined;
+  const key = env.PAYMENTS_API_KEY || undefined;
+
+  if (production && env.PAYMENTS_FAKE === '1') {
+    throw new Error('PAYMENTS_FAKE=1 is refused in production');
+  }
+
+  if (!fake && !(secret && url && key)) {
+    throw new Error(
+      'Set PAYMENTS_WEBHOOK_SECRET, PAYMENTS_API_URL and PAYMENTS_API_KEY, ' +
+        'or PAYMENTS_FAKE=1 to use the fake provider outside production',
+    );
+  }
+
+  const webhookSecret = secret ?? DEV_WEBHOOK_SECRET;
+
+  if (!SECRET.test(webhookSecret)) {
+    throw new Error('PAYMENTS_WEBHOOK_SECRET must be whsec_ followed by base64 (24+ bytes)');
+  }
+
+  if (!fake && webhookSecret === DEV_WEBHOOK_SECRET) {
+    throw new Error('PAYMENTS_WEBHOOK_SECRET is the public development secret');
+  }
+
+  if (url && (!URL.canParse(url) || (production && new URL(url).protocol !== 'https:'))) {
+    throw new Error('PAYMENTS_API_URL must be a URL, https:// in production');
+  }
+
+  return { webhookSecret, api: url && key ? { url, key } : undefined };
+}
+```
+
+In `.env`, switch the fake on, and leave the real settings commented out until you have them:
+
+{/* prettier-ignore */}
+```sh title=".env.example"
+# Development: use the fake payment provider and its public webhook secret.
+# Refused in production; remove it once the real settings below are filled in.
+PAYMENTS_FAKE=1
+
+# The real provider. All three are required in production (the URL must be https://).
+# PAYMENTS_WEBHOOK_SECRET=whsec_...
+# PAYMENTS_API_URL=https://api.your-provider.example
+# PAYMENTS_API_KEY=
+```
+
+## Step 4: The provider's API
+
+The app depends on an abstract `PaymentGateway`, which is also the injection token:
+
+```ts title="src/payments/gateway/payment-gateway.ts"
+export interface CreatePayment {
+  orderId: number;
+  amountCents: number;
+  currency: string;
+  /** The provider returns the same payment for the same key, so a retry never charges twice. */
+  idempotencyKey: string;
+}
+
+export interface CreatedPayment {
+  providerPaymentId: string;
+  /** Where the customer enters their card details, on the provider's site. */
+  checkoutUrl: string;
+}
+
+/** The payment provider's API, as the app needs it. Also the injection token. */
+export abstract class PaymentGateway {
+  abstract createPayment(input: CreatePayment): Promise<CreatedPayment>;
+}
+```
+
+The fake keeps payments in memory and returns the same payment for the same idempotency key, as a
+real provider does:
+
+```ts title="src/payments/gateway/fake-payment-gateway.ts"
+import { PaymentGateway, type CreatePayment, type CreatedPayment } from './payment-gateway';
+
+/**
+ * Stands in for the provider in development and tests. It keeps payments in memory, keyed
+ * by idempotency key like a real provider. Webhooks for them are sent by
+ * scripts/simulate-payment.ts (by hand) or signed in the tests.
+ */
+export class FakePaymentGateway extends PaymentGateway {
+  private readonly payments = new Map<string, CreatedPayment>();
+
+  async createPayment(input: CreatePayment): Promise<CreatedPayment> {
+    let payment = this.payments.get(input.idempotencyKey);
+
+    if (!payment) {
+      const providerPaymentId = `pay_${Bun.randomUUIDv7().replaceAll('-', '')}`;
+
+      payment = { providerPaymentId, checkoutUrl: `https://pay.example.test/${providerPaymentId}` };
+      this.payments.set(input.idempotencyKey, payment);
+    }
+
+    return payment;
+  }
+}
+```
+
+The HTTP version calls a provider API in the common shape. It refuses redirects (they could carry
+the API key elsewhere), and turns an unreachable provider into a `503` and an error answer into a
+`502`, so the client knows it may retry:
+
+```ts title="src/payments/gateway/http-payment-gateway.ts"
+import { HttpException, ServiceUnavailableException } from 'bunavel';
+import { z } from 'zod';
+import { PaymentGateway, type CreatePayment, type CreatedPayment } from './payment-gateway';
+
+const CreatedPaymentResponse = z.object({ id: z.string().min(1), checkout_url: z.url() });
+
+/**
+ * A provider API in the common shape: `POST <base>/v1/payments` with a bearer key and an
+ * `Idempotency-Key` header. Adapt the request and response to your provider's.
+ */
+export class HttpPaymentGateway extends PaymentGateway {
+  private readonly endpoint: URL;
+
+  constructor(
+    baseUrl: string,
+    private readonly apiKey: string,
+  ) {
+    super();
+    // Relative to the base with a trailing slash, so a path prefix in the base is kept.
+    this.endpoint = new URL('v1/payments', baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`);
+  }
+
+  async createPayment(input: CreatePayment): Promise<CreatedPayment> {
+    let res: Response;
+
+    try {
+      res = await fetch(this.endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${this.apiKey}`,
+          'content-type': 'application/json',
+          'idempotency-key': input.idempotencyKey,
+        },
+        body: JSON.stringify({
+          amount: input.amountCents,
+          currency: input.currency,
+          reference: String(input.orderId),
+        }),
+        // A redirect could send the API key elsewhere: treat it as a failure.
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (error) {
+      // Unreachable, timed out or redirected: the client may retry (same idempotency key).
+      throw new ServiceUnavailableException('The payment provider is not available', {
+        cause: error,
+      });
+    }
+
+    const body = res.ok
+      ? CreatedPaymentResponse.safeParse(await res.json().catch(() => null))
+      : null;
+
+    if (!body?.success) {
+      throw new HttpException(502, `The payment provider answered ${res.status}`);
+    }
+
+    return { providerPaymentId: body.data.id, checkoutUrl: body.data.checkout_url };
+  }
+}
+```
+
+## Step 5: Start a payment
+
+`POST /orders/:id/payment` creates the provider payment for an order and answers the checkout URL
+to send the customer to:
+
+{/* prettier-ignore */}
+```ts title="src/payments/payments.service.ts"
+  /**
+   * Creates the order's payment with the provider, or returns the one it already has. The
+   * provider call happens outside any transaction, so no row stays locked while it runs, and
+   * its idempotency key makes a concurrent or repeated call get the same payment back.
+   */
+  async start(user: User, orderId: number): Promise<Payment> {
+    const order = await this.orders.findOne(user, orderId); // 404 unless it's theirs
+
+    if (order.status !== 'awaiting_payment') {
+      throw new ConflictException(`Order is already ${order.status}`);
+    }
+
+    const existing = await this.payments.findByOrder(order.id);
+
+    if (existing) return existing;
+
+    const created = await this.gateway.createPayment({
+      orderId: order.id,
+      amountCents: order.totalCents,
+      currency: order.currency,
+      idempotencyKey: `order-${order.id}`,
+    });
+
+    await this.payments.insert({
+      orderId: order.id,
+      amountCents: order.totalCents,
+      currency: order.currency,
+      ...created,
+    });
+
+    return (await this.payments.findByOrder(order.id))!;
+  }
+```
+
+The provider call is outside any transaction, so no database row stays locked while a remote API
+answers. Two requests at once both reach the provider with the key `order-<id>` and get the same
+payment back; the insert ignores the second copy through the unique `order_id`. The repository:
+
+```ts title="src/payments/payments.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { Payment, PaymentStatus } from './interfaces/payment.interface';
+
+@Injectable()
+export class PaymentsRepository {
+  private readonly sql = inject(Sql);
+
+  async findByOrder(orderId: number): Promise<Payment | undefined> {
+    const [payment] = await this.sql<Payment[]>`
+      select order_id as "orderId", provider_payment_id as "providerPaymentId",
+             amount_cents as "amountCents", currency, status, checkout_url as "checkoutUrl"
+      from payments where order_id = ${orderId}`;
+
+    return payment;
+  }
+
+  /** Stores the provider's payment, unless a concurrent request stored it first. */
+  async insert(payment: Omit<Payment, 'status'>): Promise<void> {
+    await this.sql`
+      insert into payments (order_id, provider_payment_id, amount_cents, currency, checkout_url)
+      values (${payment.orderId}, ${payment.providerPaymentId}, ${payment.amountCents},
+              ${payment.currency}, ${payment.checkoutUrl})
+      on conflict (order_id) do nothing`;
+  }
+
+  /** Reads a payment and locks its row until the webhook's transaction ends. */
+  async lockByProviderId(db: Sql, providerPaymentId: string): Promise<Payment | undefined> {
+    const [payment] = await db<Payment[]>`
+      select order_id as "orderId", provider_payment_id as "providerPaymentId",
+             amount_cents as "amountCents", currency, status, checkout_url as "checkoutUrl"
+      from payments where provider_payment_id = ${providerPaymentId}
+      for update`;
+
+    return payment;
+  }
+
+  async setStatus(db: Sql, providerPaymentId: string, status: PaymentStatus): Promise<void> {
+    await db`
+      update payments set status = ${status}, updated_at = now()
+      where provider_payment_id = ${providerPaymentId}`;
+  }
+
+  async recordEvent(db: Sql, webhookId: string, type: string, paymentId?: string): Promise<void> {
+    await db`
+      insert into payment_events (webhook_id, type, provider_payment_id)
+      values (${webhookId}, ${type}, ${paymentId ?? null})`;
+  }
+}
+```
+
+The controller's params schema lives in the payments DTO file; the event schemas in it are used
+in step 6:
+
+```ts title="src/payments/dto/payment-event.dto.ts"
+import { z } from 'zod';
+
+/** The data of the payment events the app acts on. */
+export const PaymentEventData = z.object({
+  paymentId: z.string().min(1),
+  amount: z.number().int().min(0),
+  currency: z.string().length(3),
+});
+
+/**
+ * A webhook body from the provider. Providers send many event types; the ones listed here
+ * change something, and any other type is acknowledged and ignored.
+ */
+export const PaymentEvent = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('payment.succeeded'), data: PaymentEventData }),
+  z.object({ type: z.literal('payment.failed'), data: PaymentEventData }),
+]);
+
+export const StartPaymentParams = z.object({ id: z.coerce.number().int().positive() });
+
+export type PaymentEvent = z.output<typeof PaymentEvent>;
+```
+
+```ts title="src/payments/payments.controller.ts"
+import { Controller, Post, inject, type Ctx } from 'bunavel';
+import { currentUser } from '../accounts/current-user';
+import { StartPaymentParams } from './dto/payment-event.dto';
+import { PaymentsService } from './payments.service';
+
+@Controller('/orders')
+export class PaymentsController {
+  private readonly payments = inject(PaymentsService);
+
+  /** Starts paying for an order: answers the provider's checkout URL to send the customer to. */
+  @Post('/:id/payment', { params: StartPaymentParams })
+  start(ctx: Ctx<'/:id/payment', { params: typeof StartPaymentParams }>) {
+    return this.payments.start(currentUser(ctx), ctx.params.id);
+  }
+}
+```
+
+Copy `src/payments/interfaces/payment.interface.ts`. The module picks the gateway at boot:
+
+```ts title="src/payments/payments.module.ts"
+import { Module } from 'bunavel';
+import { OrdersModule } from '../orders/orders.module';
+import { FakePaymentGateway } from './gateway/fake-payment-gateway';
+import { HttpPaymentGateway } from './gateway/http-payment-gateway';
+import { PaymentGateway } from './gateway/payment-gateway';
+import { PaymentsController } from './payments.controller';
+import { paymentsConfig } from './payments.config';
+import { PaymentsRepository } from './payments.repository';
+import { PaymentsService } from './payments.service';
+
+@Module({
+  imports: [OrdersModule],
+  controllers: [PaymentsController],
+  providers: [
+    {
+      provide: PaymentGateway,
+      // The real provider when PAYMENTS_API_URL and PAYMENTS_API_KEY are set; else the fake.
+      useFactory: () => {
+        const { api } = paymentsConfig();
+
+        return api ? new HttpPaymentGateway(api.url, api.key) : new FakePaymentGateway();
+      },
+    },
+    PaymentsRepository,
+    PaymentsService,
+  ],
+})
+export class PaymentsModule {}
+```
+
+Add `PaymentsModule` to the root module:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { HealthModule, sqlCheck } from 'bunavel/health';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { AccountsService } from './accounts/accounts.service';
+import { authRateLimit } from './accounts/auth-rate-limit';
+import { CartModule } from './cart/cart.module';
+import { databaseUrl } from './database/database-url';
+import { SchemaService } from './database/schema.service';
+import { OrdersModule } from './orders/orders.module';
+import { PaymentsModule } from './payments/payments.module';
+import { ProductsModule } from './products/products.module';
+
+@Module({
+  imports: [
+    // The factory runs at boot, so DATABASE_URL is read when the app starts.
+    SqlModule.forRootAsync({
+      useFactory: () => ({ url: databaseUrl() }),
+    }),
+    PasswordsModule.forRoot(),
+    AuthModule.forRootAsync({
+      imports: [AccountsModule],
+      inject: [AccountsService],
+      useFactory: (accounts: AccountsService) => ({
+        authenticate: (ctx) => accounts.authenticate(ctx.headers.get('authorization')),
+      }),
+    }),
+    ThrottlerModule.forRootAsync({ useFactory: () => authRateLimit() }),
+    HealthModule.forRoot({ checks: [sqlCheck({ name: 'database' })] }),
+    AccountsModule,
+    ProductsModule,
+    CartModule,
+    OrdersModule,
+    PaymentsModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### Checkpoint
+
+Run the app with `PAYMENTS_FAKE=1` (from `.env`) and check out a cart as in the e-commerce
+tutorial. The order waits for payment, and staff can't ship it yet:
+
+```sh
+curl -X POST localhost:3000/orders/1/ship -H "authorization: Bearer $STAFF" \
+  -H 'content-type: application/json' -d '{"carrier":"UPS","trackingNumber":"1Z999AA10123456784"}'
+```
+
+```json
+{ "statusCode": 409, "message": "Order is not paid yet" }
+```
+
+```sh
+curl -X POST localhost:3000/orders/1/payment -H "authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "orderId": 1,
+  "providerPaymentId": "pay_01a27534b0e07251b651fe682024d0eb",
+  "amountCents": 2999,
+  "currency": "USD",
+  "status": "pending",
+  "checkoutUrl": "https://pay.example.test/pay_01a27534b0e07251b651fe682024d0eb"
+}
+```
+
+Calling it again returns the same payment. Nothing marks the order paid yet: that is the webhook's
+job.
+
+## Step 6: Receive the webhook
+
+### Register the receiver
+
+`WebhooksModule` gets one named receiver per sender. The fake provider signs like
+[Standard Webhooks](https://www.standardwebhooks.com) (`webhook-id`, `webhook-timestamp`,
+`webhook-signature` headers), the `'standard'` scheme. Deduplication stores processed ids in the
+outbox's inbox table, so `OutboxModule` is registered too. Add both to the root module, with
+`ScheduleModule` for step 7 and the imports they need:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { HealthModule, sqlCheck } from 'bunavel/health';
+import { OutboxModule } from 'bunavel/outbox';
+import { ScheduleModule } from 'bunavel/schedule';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule } from 'bunavel/throttler';
+import { WebhooksModule } from 'bunavel/webhooks';
+import { AccountsModule } from './accounts/accounts.module';
+import { AccountsService } from './accounts/accounts.service';
+import { authRateLimit } from './accounts/auth-rate-limit';
+import { CartModule } from './cart/cart.module';
+import { databaseUrl } from './database/database-url';
+import { SchemaService } from './database/schema.service';
+import { OrdersModule } from './orders/orders.module';
+import { PaymentsModule } from './payments/payments.module';
+import { paymentsConfig } from './payments/payments.config';
+import { ProductsModule } from './products/products.module';
+
+@Module({
+  imports: [
+    // The factory runs at boot, so DATABASE_URL is read when the app starts.
+    SqlModule.forRootAsync({
+      useFactory: () => ({ url: databaseUrl() }),
+    }),
+    PasswordsModule.forRoot(),
+    AuthModule.forRootAsync({
+      imports: [AccountsModule],
+      inject: [AccountsService],
+      useFactory: (accounts: AccountsService) => ({
+        authenticate: (ctx) => accounts.authenticate(ctx.headers.get('authorization')),
+      }),
+    }),
+    // Webhook ids are deduplicated in the outbox's inbox table. The app publishes no outbox
+    // messages, so the relay stays off; the tables are created at boot, like ours.
+    OutboxModule.forRoot({ relay: { enabled: false }, ensureSchema: true }),
+    WebhooksModule.forRootAsync({
+      outgoing: false, // this app only receives webhooks
+      useFactory: () => ({
+        receivers: { payments: { scheme: 'standard', secret: paymentsConfig().webhookSecret } },
+      }),
+    }),
+    ThrottlerModule.forRootAsync({ useFactory: () => authRateLimit() }),
+    ScheduleModule.forRoot(), // runs OrderExpiryTask
+    HealthModule.forRoot({ checks: [sqlCheck({ name: 'database' })] }),
+    AccountsModule,
+    ProductsModule,
+    CartModule,
+    OrdersModule,
+    PaymentsModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### The route
+
+```ts title="src/payments/payment-webhooks.controller.ts"
+import { BadRequestException, Controller, Post, inject, type Ctx } from 'bunavel';
+import { Public } from 'bunavel/auth';
+import { Sql } from 'bunavel/sql';
+import { VerifyWebhook, incomingWebhook } from 'bunavel/webhooks';
+import { PaymentEvent } from './dto/payment-event.dto';
+import { PaymentsService } from './payments.service';
+
+@Controller('/webhooks')
+export class PaymentWebhooksController {
+  private readonly sql = inject(Sql);
+  private readonly payments = inject(PaymentsService);
+
+  /**
+   * The provider calls this; there is no user. @Public() lets it past AuthGuard, and
+   * @VerifyWebhook() checks the signature, the timestamp and the id before the handler runs.
+   */
+  @Post('/payments')
+  @Public()
+  @VerifyWebhook('payments')
+  async receive(ctx: Ctx<'/payments'>) {
+    const webhook = incomingWebhook(ctx);
+    const type = (webhook.payload as { type?: unknown }).type;
+
+    // Event types the app doesn't act on are acknowledged, so the provider stops sending them.
+    if (type !== 'payment.succeeded' && type !== 'payment.failed') return null;
+
+    const event = PaymentEvent.safeParse(webhook.payload);
+
+    if (!event.success) throw new BadRequestException('Malformed payment event');
+
+    // Records the webhook id and applies the event in one transaction: exactly once.
+    await this.sql.begin((tx) =>
+      webhook.processInTransaction(tx, (db) => this.payments.apply(db, webhook.id, event.data)),
+    );
+
+    return null;
+  }
+}
+```
+
+Before `receive()` runs, `@VerifyWebhook('payments')`:
+
+1. checks the signature over the raw body, in constant time, and answers a bare `401` when it
+   doesn't match;
+2. checks that the signed timestamp is within 5 minutes of now, so a replayed request is refused;
+3. claims the `webhook-id`: an id already processed gets an empty `200` without running the
+   handler, and a copy arriving while the first is still running gets a `409`, which the provider
+   retries later.
+
+`@Public()` is needed because the global `AuthGuard` runs first and the provider has no user
+token. The signature is the authentication here.
+
+`processInTransaction(tx, work)` records the id and runs `work` in the **same** transaction. Either
+both commit (the event took effect and is marked done) or neither does (the provider's retry runs
+it again). That is what makes it exactly once rather than at least once.
+
+Add it to the payments module's controllers:
+
+```ts title="src/payments/payments.module.ts"
+import { Module } from 'bunavel';
+import { OrdersModule } from '../orders/orders.module';
+import { FakePaymentGateway } from './gateway/fake-payment-gateway';
+import { HttpPaymentGateway } from './gateway/http-payment-gateway';
+import { PaymentGateway } from './gateway/payment-gateway';
+import { PaymentWebhooksController } from './payment-webhooks.controller';
+import { PaymentsController } from './payments.controller';
+import { paymentsConfig } from './payments.config';
+import { PaymentsRepository } from './payments.repository';
+import { PaymentsService } from './payments.service';
+
+@Module({
+  imports: [OrdersModule],
+  controllers: [PaymentsController, PaymentWebhooksController],
+  providers: [
+    {
+      provide: PaymentGateway,
+      // The real provider when PAYMENTS_API_URL and PAYMENTS_API_KEY are set; else the fake.
+      useFactory: () => {
+        const { api } = paymentsConfig();
+
+        return api ? new HttpPaymentGateway(api.url, api.key) : new FakePaymentGateway();
+      },
+    },
+    PaymentsRepository,
+    PaymentsService,
+  ],
+})
+export class PaymentsModule {}
+```
+
+### Applying the event
+
+The body is validated after the signature check, with `PaymentEvent` from the DTO file of step 5.
+
+{/* prettier-ignore */}
+```ts title="src/payments/payments.service.ts"
+  /**
+   * Applies one verified webhook, inside the transaction that also records its id. Throwing
+   * rolls both back and answers an error status, so the provider sends it again later.
+   */
+  async apply(tx: Sql, webhookId: string, event: PaymentEvent): Promise<void> {
+    const { paymentId, amount, currency } = event.data;
+
+    await this.payments.recordEvent(tx, webhookId, event.type, paymentId);
+    const payment = await this.payments.lockByProviderId(tx, paymentId);
+
+    // The provider can be faster than our insert after createPayment(): a 404 makes it retry.
+    if (!payment) throw new NotFoundException(`Unknown payment ${paymentId}`);
+
+    if (event.type === 'payment.failed') {
+      // A failure only counts for a pending payment; a late one changes nothing.
+      if (payment.status !== 'pending') return;
+
+      await this.payments.setStatus(tx, paymentId, 'failed');
+      await this.orders.settle(tx, payment.orderId, false);
+
+      return;
+    }
+
+    // A success that was already applied (or flagged) changes nothing.
+    if (payment.status !== 'pending' && payment.status !== 'failed') return;
+
+    if (amount !== payment.amountCents || currency !== payment.currency) {
+      this.log.error('payment amount does not match the order', { paymentId, amount, currency });
+      await this.payments.setStatus(tx, paymentId, 'mismatch');
+
+      return;
+    }
+
+    // Money was taken. If the order is gone (the payment failed first, or the customer
+    // cancelled while paying), its stock is already back: the customer must be refunded.
+    const before =
+      payment.status === 'failed'
+        ? 'cancelled'
+        : await this.orders.settle(tx, payment.orderId, true);
+
+    if (before !== 'awaiting_payment') {
+      this.log.error('payment succeeded for an order that is no longer open: refund it', {
+        paymentId,
+        orderId: payment.orderId,
+      });
+      await this.payments.setStatus(tx, paymentId, 'refund_due');
+
+      return;
+    }
+
+    await this.payments.setStatus(tx, paymentId, 'succeeded');
+  }
+```
+
+Each branch answers a real-world case:
+
+- **Unknown payment.** The provider can call before your insert after `createPayment()` committed.
+  The `404` rolls back, nothing is recorded, and the provider's retry succeeds later.
+- **Late failure.** A `payment.failed` after the payment settled changes nothing.
+- **Wrong amount.** The order is only paid when the provider charged exactly its total, in integer
+  cents and the same currency. Anything else is flagged `mismatch` for a person to look at.
+- **Money for a closed order.** The payment failed first and then succeeded, the customer
+  cancelled while on the checkout page, or the order expired (step 7). The stock is already back,
+  so the order stays cancelled, the payment is flagged `refund_due`, and an error is logged. Never
+  drop a success silently: the customer was charged.
+
+## Step 7: Expire unpaid orders
+
+An order holds its stock while it waits for payment. A customer who never pays would hold it
+forever, so a job cancels orders that weren't paid in 30 minutes and puts their stock back. Each
+order is cancelled in its own transaction, which locks the order and then its products in id
+order, the same order a cancel uses, so it can't deadlock with a checkout or a webhook. `skip
+locked` passes over orders another instance or a webhook is working on, so several instances can
+run the job at once:
+
+{/* prettier-ignore */}
+```ts title="src/orders/orders.repository.ts"
+  /**
+   * Locks up to `limit` orders that have waited for payment longer than `minutes`.
+   * `skip locked` passes over orders another instance, a webhook or a cancel is working on.
+   */
+  async lockUnpaid(db: Sql, minutes: number, limit: number): Promise<number[]> {
+    const rows = await db<{ id: number }[]>`
+      select id from orders
+      where status = 'awaiting_payment' and created_at < now() - make_interval(mins => ${minutes})
+      order by id
+      limit ${limit}
+      for update skip locked`;
+
+    return rows.map((r) => r.id);
+  }
+```
+
+{/* prettier-ignore */}
+```ts title="src/orders/orders.service.ts"
+  /**
+   * Cancels orders unpaid after `minutes` and puts their stock back, one order per
+   * transaction: each takes its order row, then its products in id order, like a cancel, so
+   * it can't deadlock with a checkout or a webhook. Resolves how many it cancelled.
+   */
+  async expireUnpaid(minutes: number, max = 100): Promise<number> {
+    let count = 0;
+
+    while (count < max) {
+      const expired = await this.sql.begin(async (tx) => {
+        const [id] = await this.orders.lockUnpaid(tx, minutes, 1);
+
+        if (id === undefined) return false;
+
+        await this.orders.restock(tx, id);
+        await this.orders.markCancelled(tx, id);
+
+        return true;
+      });
+
+      if (!expired) break;
+
+      count++;
+    }
+
+    return count;
+  }
+```
+
+```ts title="src/orders/order-expiry.task.ts"
+import { Injectable, inject } from 'bunavel';
+import { InjectLogger, type Logger } from 'bunavel/logger';
+import { Cron } from 'bunavel/schedule';
+import { OrdersService } from './orders.service';
+
+/** How long an order holds its stock while the customer pays. */
+export const PAYMENT_WINDOW_MINUTES = 30;
+
+@Injectable()
+export class OrderExpiryTask {
+  @InjectLogger() private readonly log!: Logger;
+  private readonly orders = inject(OrdersService);
+
+  /**
+   * Every minute, cancels orders that weren't paid in time, so their stock is for sale again.
+   * A payment that succeeds after that is flagged `refund_due` by the webhook.
+   */
+  @Cron('* * * * *')
+  async expire() {
+    const count = await this.orders.expireUnpaid(PAYMENT_WINDOW_MINUTES);
+
+    if (count > 0) this.log.info('cancelled unpaid orders', { count });
+  }
+}
+```
+
+Register it in `OrdersModule`. `ScheduleModule.forRoot()` (step 6) runs its `@Cron()`; see
+[Task scheduling](/docs/application/task-scheduling).
+
+```ts title="src/orders/orders.module.ts"
+import { Module } from 'bunavel';
+import { OrderExpiryTask } from './order-expiry.task';
+import { OrdersController } from './orders.controller';
+import { OrdersRepository } from './orders.repository';
+import { OrdersService } from './orders.service';
+
+@Module({
+  controllers: [OrdersController],
+  providers: [OrdersRepository, OrdersService, OrderExpiryTask],
+  exports: [OrdersService],
+})
+export class OrdersModule {}
+```
+
+## Step 8: Play the provider
+
+`scripts/simulate-payment.ts` signs an event with the webhook secret and posts it, the way the
+provider would:
+
+```ts title="scripts/simulate-payment.ts"
+// Plays the payment provider in development: signs a payment webhook with the webhook secret
+// and posts it to the running app.
+//
+//   bun scripts/simulate-payment.ts <paymentId> <amountCents> [succeeded|failed]
+import { secretKey, standardHeaders } from 'bunavel/webhooks';
+import { DEV_WEBHOOK_SECRET } from '../src/payments/payments.config';
+
+const [paymentId, amount, outcome = 'succeeded'] = process.argv.slice(2);
+
+if (!paymentId || !amount || !['succeeded', 'failed'].includes(outcome)) {
+  console.error(
+    'usage: bun scripts/simulate-payment.ts <paymentId> <amountCents> [succeeded|failed]',
+  );
+  process.exit(2);
+}
+
+// Empty counts as unset, as in the app.
+const secret = process.env.PAYMENTS_WEBHOOK_SECRET || DEV_WEBHOOK_SECRET;
+const url = new URL('/webhooks/payments', process.env.APP_URL ?? 'http://localhost:3000');
+const body = JSON.stringify({
+  type: `payment.${outcome}`,
+  data: { paymentId, amount: Number(amount), currency: 'USD' },
+});
+// A new id per event: the app processes each id once.
+const id = `msg_${Bun.randomUUIDv7().replaceAll('-', '')}`;
+const timestamp = Math.floor(Date.now() / 1000);
+const res = await fetch(url, {
+  method: 'POST',
+  headers: {
+    'content-type': 'application/json',
+    ...standardHeaders([secretKey(secret)], id, timestamp, body),
+  },
+  body,
+});
+
+console.log(`${id} -> ${res.status} ${await res.text()}`);
+```
+
+Add `"scripts"` to the `include` array of `tsconfig.json` so it is type-checked.
+
+### Checkpoint
+
+Restart the app. The order and the payment from step 5 are still waiting in the database. An
+unsigned webhook is refused, and the reason goes only to the server log:
+
+```sh
+curl -i -X POST localhost:3000/webhooks/payments -H 'content-type: application/json' \
+  -d '{"type":"payment.succeeded","data":{"paymentId":"pay_01a27534b0e07251b651fe682024d0eb","amount":2999,"currency":"USD"}}'
+```
+
+```text
+HTTP/1.1 401 Unauthorized
+{"statusCode":401,"message":"Webhook signature verification failed"}
+```
+
+```text
+[bunavel:webhooks] incoming webhook for "payments" refused (missing-header): a webhook-id, -timestamp or -signature header is missing
+```
+
+A signed one goes through:
+
+```sh
+bun scripts/simulate-payment.ts pay_01a27534b0e07251b651fe682024d0eb 2999
+```
+
+```text
+msg_01a27534bb727222bc6a0132c023a785 -> 204 
+```
+
+```json
+{
+  "id": 1,
+  "userId": 2,
+  "status": "paid",
+  "subtotalCents": 2500,
+  "shippingCents": 499,
+  "totalCents": 2999,
+  "currency": "USD",
+  "shippingAddress": {
+    "city": "London",
+    "name": "Ada Lovelace",
+    "line1": "12 St James Square",
+    "country": "GB",
+    "postalCode": "SW1Y 4JH"
+  },
+  "carrier": null,
+  "trackingNumber": null,
+  "createdAt": "2026-12-14T15:38:37.127Z",
+  "paidAt": "2026-12-14T15:38:39.864Z",
+  "shippedAt": null,
+  "cancelledAt": null,
+  "items": [
+    {
+      "productId": 1,
+      "name": "Mug",
+      "unitPriceCents": 1250,
+      "quantity": 2
+    }
+  ]
+}
+```
+
+The order is paid, and staff can ship it now.
+
+## Step 9: Tests
+
+The copied e-commerce tests need three changes:
+
+- `test/support/app.ts` names the databases `example_payments_<file>_<pid>`, sets
+  `PAYMENTS_WEBHOOK_SECRET` (restored in `afterAll` like the rest), and gets two helpers,
+  `sendPaymentEvent()` and `payOrder()`;
+- `checkout.e2e.test.ts` expects new orders to be `'awaiting_payment'`;
+- `orders.e2e.test.ts` pays an order with `payOrder()` before shipping it, and checks that an
+  unpaid order can't ship and a paid one can't be cancelled.
+
+`bun test` sets `NODE_ENV=test`, which switches the fake provider on. The tests sign webhooks
+locally with `signWebhook()` from `bunavel/webhooks/testing`:
+
+{/* prettier-ignore */}
+```ts title="test/support/app.ts"
+/** Signs a payment event the way the provider does and posts it to the webhook route. */
+export function sendPaymentEvent(
+  app: TestingModule,
+  type: string,
+  data: { paymentId: string; amount: number; currency: string },
+  options: { id?: string; timestamp?: Date; secret?: string } = {},
+) {
+  const { headers, body } = signWebhook({
+    scheme: 'standard',
+    secret: options.secret ?? WEBHOOK_SECRET,
+    payload: { type, data },
+    id: options.id,
+    timestamp: options.timestamp,
+  });
+
+  return request(app).post('/webhooks/payments').set(headers).send(body);
+}
+```
+
+This test proves a redelivered webhook takes effect once. With deduplication off it fails,
+because the second request runs the handler again and logs a second event:
+
+{/* prettier-ignore */}
+```ts title="test/payment-webhooks.e2e.test.ts"
+  test('a redelivered webhook is acknowledged but processed once', async () => {
+    const { data } = await orderWithPayment();
+    const id = 'msg_redelivered_1';
+
+    await sendPaymentEvent(t.app, 'payment.succeeded', data, { id }).expect(204);
+    // Already processed: an empty 200, without running the handler.
+    await sendPaymentEvent(t.app, 'payment.succeeded', data, { id }).expect(200);
+    expect(await eventsFor(data.paymentId)).toBe(1);
+  });
+```
+
+`payment-webhooks.e2e.test.ts` also covers copies arriving at the same moment, an old timestamp, a
+wrong secret, a tampered body, failed payments, late events, a wrong amount, an unknown payment,
+success after failure, success after cancellation and expired orders.
+`payments.config.test.ts` checks the opt-in, the placeholder and the production rules, and
+`http-payment-gateway.test.ts` runs the HTTP gateway against a local `Bun.serve()` provider. See
+[Testing webhooks](/docs/http/webhooks-testing).
+
+```sh
+TEST_PG_URL=postgres://bunavel:bunavel@localhost:5432/bunavel bun test
+```
+
+```text
+
+ 49 pass
+ 0 fail
+ 92 expect() calls
+Ran 49 tests across 9 files. [7.83s]
+```
+
+## Step 10: Deploy
+
+Build and run it as in the e-commerce tutorial. Leave `PAYMENTS_FAKE` out: production refuses it,
+and so does any run without an opt-in. Without the real settings the app refuses to start:
+
+```sh
+NODE_ENV=production DATABASE_URL=postgres://... bun dist/main.js
+```
+
+```text
+error: Set PAYMENTS_WEBHOOK_SECRET, PAYMENTS_API_URL and PAYMENTS_API_KEY, or PAYMENTS_FAKE=1 to use the fake provider outside production
+```
+
+Set `PAYMENTS_WEBHOOK_SECRET` to the secret your provider shows for the endpoint, and
+`PAYMENTS_API_URL` (https) and `PAYMENTS_API_KEY` for its API. Register
+`https://<your-host>/webhooks/payments` as the webhook URL with the provider. Keep the hosts' clocks
+in sync (NTP), since the replay window compares the signed timestamp with your clock. Watch the
+logs (or query `payments` for `refund_due` and `mismatch`) for payments a person must handle.
+
+## Next steps
+
+- Refund `refund_due` payments through your provider's refund API, from a job or an admin route.
+- Use your provider's own scheme: `'stripe'` and `'github'` are built in, and any other is a
+  `WebhookSignatureScheme` subclass ([Receiving webhooks](/docs/http/webhooks-receiving#signature-schemes)).
+- Rotate the secret without downtime: `secret` takes a list during the overlap.
+- Email the receipt after commit with the [transactional outbox](/docs/reliability/transactional-outbox).
+- Send webhooks of your own to partners with [outgoing webhooks](/docs/http/webhooks).

@@ -1,0 +1,1828 @@
+---
+title: E-commerce backend
+description: Build a shop API on Postgres with staff and customer roles, a catalog, carts, a race-free checkout, cancellations and shipping.
+---
+
+In this tutorial you build the backend of a small online shop, one feature at a time, and run it
+after every step. By the end you have:
+
+- **Accounts** with two roles: customers sign up themselves, staff accounts are created at boot.
+  Sign-up and sign-in are rate-limited.
+- **A catalog** that only staff can change, with prices in integer cents.
+- **Carts** and a **checkout** that can't oversell: two customers buying the last mug at the same
+  moment get one order and one `409`, and one customer pressing "buy" three times gets one order.
+- **Cancellations** that put the stock back, and **shipping** by staff.
+- Tests against a real Postgres, and a production build.
+
+The finished app is in the bunavel repository under `examples/ecommerce`. Each step shows the
+files that carry the idea and lists the small ones (DTO types, interfaces, module classes) to copy
+from there. The [Payments with webhooks](/docs/tutorials/payments-webhooks) tutorial continues from
+this app.
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later.
+- A Postgres server you can create a database on.
+- The [Overview](/docs/overview/first-steps) chapter: controllers, providers, modules, guards and
+  validation are used here without being introduced again.
+
+## Step 1: Create the project
+
+<Steps>
+<Step>
+
+Scaffold the app with the CLI:
+
+```sh
+bunx bunavel new ecommerce
+cd ecommerce
+```
+
+</Step>
+<Step>
+
+Delete the starter controller, service and their specs. Every file in this app belongs to a
+feature folder:
+
+```sh
+rm src/app.controller.ts src/app.controller.spec.ts src/app.service.ts test/app.e2e.spec.ts
+```
+
+</Step>
+<Step>
+
+Create `.env` from this example; Bun loads it on its own. `STAFF_PASSWORD=change-me` is too short
+on purpose: the app refuses to boot with it (step 4), so a copied file can't run with a known
+password. Pick a real one of 12 characters or more:
+
+```sh title=".env.example"
+# Postgres connection. Required in production; elsewhere it defaults to
+# postgres://bunavel:bunavel@localhost:5432/bunavel.
+DATABASE_URL=postgres://bunavel:bunavel@localhost:5432/bunavel
+
+# The first staff account, created at boot when both are set and the email is new.
+# The placeholder is too short on purpose: the app won't boot until you choose a password.
+STAFF_EMAIL=staff@example.com
+STAFF_PASSWORD=change-me
+
+# Sign-in and sign-up attempts per client IP and minute, and the proxies in front of the app.
+# AUTH_RATE_LIMIT=10
+# TRUST_PROXY=1
+
+# PORT=3000
+```
+
+</Step>
+</Steps>
+
+The finished app is laid out like this:
+
+```text
+src/
+├── main.ts, app.module.ts, app.setup.ts
+├── database/   schema.sql, the service that runs it, the connection URL
+├── common/     money helpers
+├── accounts/   sign-up, sign-in, sessions, the staff account, rate limiting
+├── products/   the catalog
+├── cart/       the signed-in customer's cart
+└── orders/     checkout, cancellations, shipping
+```
+
+## Step 2: Connect to Postgres
+
+The app talks to Postgres through Bun's own SQL client, `Bun.sql`. `SqlModule` from `bunavel/sql`
+opens the pool at boot and lets any provider inject it as `Sql` (see [SQL](/docs/data/sql)).
+
+Start the root module with the connection and a readiness check:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { HealthModule, sqlCheck } from 'bunavel/health';
+import { SqlModule } from 'bunavel/sql';
+import { databaseUrl } from './database/database-url';
+import { SchemaService } from './database/schema.service';
+
+@Module({
+  imports: [
+    // The factory runs at boot, so DATABASE_URL is read when the app starts.
+    SqlModule.forRootAsync({
+      useFactory: () => ({ url: databaseUrl() }),
+    }),
+    HealthModule.forRoot({ checks: [sqlCheck({ name: 'database' })] }),
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+`forRootAsync()` reads the URL when the app boots rather than when the file is imported, so the
+tests can point the app at a database of their own. In production a missing `DATABASE_URL` stops
+the boot instead of quietly connecting to a local default:
+
+```ts title="src/database/database-url.ts"
+/** The Postgres URL: DATABASE_URL, required in production, else a local default. */
+export function databaseUrl(env: Record<string, string | undefined> = process.env): string {
+  if (env.DATABASE_URL) return env.DATABASE_URL;
+
+  if (env.NODE_ENV === 'production') throw new Error('DATABASE_URL must be set in production');
+
+  return 'postgres://bunavel:bunavel@localhost:5432/bunavel';
+}
+```
+
+The schema is plain SQL. Money is stored as **integer cents** (`price_cents int`): a float can't
+hold `0.1` exactly, and sums of floats drift. Check constraints keep stock from going negative even
+if a bug slips through:
+
+```sql title="src/database/schema.sql"
+-- Money is stored as integer minor units (cents): never as floating point.
+
+create table if not exists users (
+  id serial primary key,
+  email text not null unique,
+  password_hash text not null,
+  role text not null default 'customer' check (role in ('customer', 'staff')),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists sessions (
+  token_hash text primary key,
+  user_id int not null references users (id) on delete cascade,
+  expires_at timestamptz not null
+);
+
+create index if not exists sessions_expires_at_idx on sessions (expires_at);
+
+create table if not exists products (
+  id serial primary key,
+  sku text not null unique,
+  name text not null,
+  description text not null default '',
+  price_cents int not null check (price_cents >= 0),
+  stock int not null default 0 check (stock >= 0),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists cart_items (
+  user_id int not null references users (id) on delete cascade,
+  product_id int not null references products (id),
+  quantity int not null check (quantity > 0),
+  primary key (user_id, product_id)
+);
+
+create table if not exists orders (
+  id serial primary key,
+  user_id int not null references users (id),
+  status text not null check (status in ('placed', 'shipped', 'cancelled')),
+  subtotal_cents int not null,
+  shipping_cents int not null,
+  total_cents int not null,
+  currency text not null,
+  shipping_address jsonb not null,
+  carrier text,
+  tracking_number text,
+  created_at timestamptz not null default now(),
+  shipped_at timestamptz,
+  cancelled_at timestamptz
+);
+
+create index if not exists orders_user_id_idx on orders (user_id);
+
+create table if not exists order_items (
+  order_id int not null references orders (id) on delete cascade,
+  product_id int not null references products (id),
+  name text not null,
+  unit_price_cents int not null,
+  quantity int not null check (quantity > 0),
+  primary key (order_id, product_id)
+);
+```
+
+`SchemaService` runs it at boot. Importing the file as text means `bunavel build` puts it inside
+the bundle, so the production build has no extra file to ship:
+
+```ts title="src/database/schema.service.ts"
+import { Injectable, inject, type OnModuleInit } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+// Imported as text, so `bunavel build` bundles the schema into dist/main.js.
+import schema from './schema.sql' with { type: 'text' };
+
+/** Creates the tables at boot (`create table if not exists`). */
+@Injectable()
+export class SchemaService implements OnModuleInit {
+  private readonly sql = inject(Sql);
+
+  async onModuleInit() {
+    // Without parameters, one call may hold several statements.
+    await this.sql.unsafe(schema);
+  }
+}
+```
+
+```ts title="src/database/sql-files.d.ts"
+// `import schema from './schema.sql' with { type: 'text' }` gives the file's contents.
+declare module '*.sql' {
+  const text: string;
+
+  export default text;
+}
+```
+
+<Callout title="Migrations">
+  `create table if not exists` is enough to start. Once the app is in production and the schema
+  changes, move to a migration tool, and keep `schema.sql` as the first migration.
+</Callout>
+
+`src/main.ts` stays as the CLI wrote it for now.
+
+### Checkpoint
+
+```sh
+bun run start:dev
+curl localhost:3000/health/ready
+```
+
+```json
+{
+  "status": "ok",
+  "info": { "database": { "status": "up" } },
+  "error": {},
+  "details": { "database": { "status": "up" } }
+}
+```
+
+`/health/ready` answers 503 when the database is down; see
+[Health checks](/docs/reliability/health-checks).
+
+## Step 3: Accounts, roles and a rate limit
+
+Every request carries a bearer token. The app turns it into a user, and the guards decide what
+that user may do. [Authentication](/docs/security/authentication) explains the pieces.
+
+### The user type
+
+Register the user type and the role names once. From then on `ctx.user` is typed everywhere, and
+`@Roles()` only accepts `'customer'` or `'staff'`:
+
+```ts title="src/accounts/interfaces/user.interface.ts"
+export type Role = 'customer' | 'staff';
+
+export interface User {
+  id: number;
+  email: string;
+  role: Role;
+}
+
+// Types `ctx.user` and the names `@Roles()` accepts, app-wide.
+declare module 'bunavel' {
+  interface Register {
+    user: User;
+    roles: Role;
+  }
+}
+```
+
+### Users and sessions
+
+The request bodies are zod schemas. Emails are lowercased, so `Ada@Example.com` and
+`ada@example.com` are one account:
+
+```ts title="src/accounts/dto/accounts.dto.ts"
+import { z } from 'zod';
+
+const email = z.email().transform((value) => value.toLowerCase());
+
+export const RegisterDto = z.object({
+  email,
+  password: z.string().min(12).max(200),
+});
+
+export const LoginDto = z.object({
+  email,
+  password: z.string().min(1).max(200),
+});
+
+export type Credentials = z.output<typeof LoginDto>;
+```
+
+The repositories are tagged-template queries. Values in `${...}` are sent as parameters, never
+spliced into the SQL:
+
+```ts title="src/accounts/users.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { Role, User } from './interfaces/user.interface';
+
+export interface UserRecord extends User {
+  passwordHash: string;
+}
+
+@Injectable()
+export class UsersRepository {
+  private readonly sql = inject(Sql);
+
+  async create(email: string, passwordHash: string, role: Role): Promise<User> {
+    const [user] = await this.sql<User[]>`
+      insert into users (email, password_hash, role)
+      values (${email}, ${passwordHash}, ${role})
+      returning id, email, role`;
+
+    return user!;
+  }
+
+  /** Creates the user unless the email is taken; resolves whether it did. */
+  async createIfMissing(email: string, passwordHash: string, role: Role): Promise<boolean> {
+    const result = await this.sql`
+      insert into users (email, password_hash, role)
+      values (${email}, ${passwordHash}, ${role})
+      on conflict (email) do nothing`;
+
+    return result.count > 0;
+  }
+
+  async findByEmail(email: string): Promise<UserRecord | undefined> {
+    const [user] = await this.sql<UserRecord[]>`
+      select id, email, role, password_hash as "passwordHash" from users where email = ${email}`;
+
+    return user;
+  }
+
+  async updatePasswordHash(id: number, passwordHash: string): Promise<void> {
+    await this.sql`update users set password_hash = ${passwordHash} where id = ${id}`;
+  }
+}
+```
+
+Sessions are stored by the SHA-256 of their token, so a leaked table holds no usable token. Each
+new session also deletes the expired ones:
+
+```ts title="src/accounts/sessions.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { User } from './interfaces/user.interface';
+
+/** Sessions are stored by the SHA-256 of their token, so a leaked table holds no usable token. */
+@Injectable()
+export class SessionsRepository {
+  private readonly sql = inject(Sql);
+
+  /** Stores a new session, and deletes the expired ones so the table doesn't grow forever. */
+  async create(tokenHash: string, userId: number, expiresAt: Date): Promise<void> {
+    await this.sql`delete from sessions where expires_at <= now()`;
+    await this.sql`
+      insert into sessions (token_hash, user_id, expires_at)
+      values (${tokenHash}, ${userId}, ${expiresAt})`;
+  }
+
+  async findUser(tokenHash: string): Promise<User | undefined> {
+    const [user] = await this.sql<User[]>`
+      select u.id, u.email, u.role
+      from sessions s join users u on u.id = s.user_id
+      where s.token_hash = ${tokenHash} and s.expires_at > now()`;
+
+    return user;
+  }
+
+  async delete(tokenHash: string): Promise<void> {
+    await this.sql`delete from sessions where token_hash = ${tokenHash}`;
+  }
+}
+```
+
+`AccountsService` hashes passwords with `Passwords` (argon2id through `Bun.password`, see
+[Encryption and hashing](/docs/security/encryption-and-hashing)) and creates a random token at
+sign-in:
+
+```ts title="src/accounts/accounts.service.ts"
+import { Injectable, UnauthorizedException, inject } from 'bunavel';
+import { Passwords } from 'bunavel/auth';
+import type { Credentials } from './dto/accounts.dto';
+import type { User } from './interfaces/user.interface';
+import { SessionsRepository } from './sessions.repository';
+import { UsersRepository } from './users.repository';
+
+const SESSION_DAYS = 30;
+
+@Injectable()
+export class AccountsService {
+  private readonly passwords = inject(Passwords);
+  private readonly users = inject(UsersRepository);
+  private readonly sessions = inject(SessionsRepository);
+  // Verified when the email is unknown, so a login takes as long either way.
+  private readonly dummyHash = this.passwords.hash('not-a-real-password');
+
+  /** Sign-up always creates a customer: the role is never taken from the request. */
+  async register(input: Credentials): Promise<User> {
+    return this.users.create(input.email, await this.passwords.hash(input.password), 'customer');
+  }
+
+  /** Creates a staff account at boot (see StaffSeeder); resolves whether it was new. */
+  async createStaff(input: Credentials): Promise<boolean> {
+    const hash = await this.passwords.hash(input.password);
+
+    return this.users.createIfMissing(input.email, hash, 'staff');
+  }
+
+  async login(input: Credentials): Promise<{ token: string; user: User }> {
+    const record = await this.users.findByEmail(input.email);
+    const { valid, rehash } = await this.passwords.verifyAndRehash(
+      input.password,
+      record?.passwordHash ?? (await this.dummyHash),
+    );
+
+    if (!record || !valid) throw new UnauthorizedException('Invalid email or password');
+
+    if (rehash) await this.users.updatePasswordHash(record.id, rehash);
+
+    const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+    const expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000);
+
+    await this.sessions.create(hashToken(token), record.id, expiresAt);
+
+    return { token, user: { id: record.id, email: record.email, role: record.role } };
+  }
+
+  logout(token: string): Promise<void> {
+    return this.sessions.delete(hashToken(token));
+  }
+
+  /** The authenticator behind `ctx.user`: a valid bearer token's user, or null. */
+  async authenticate(authorization: string | null): Promise<User | null> {
+    const token = bearerToken(authorization);
+
+    return token ? ((await this.sessions.findUser(hashToken(token))) ?? null) : null;
+  }
+}
+
+export function bearerToken(authorization: string | null): string | undefined {
+  return authorization?.match(/^Bearer ([\w-]{20,100})$/)?.[1];
+}
+
+function hashToken(token: string): string {
+  return new Bun.CryptoHasher('sha256').update(token).digest('hex');
+}
+```
+
+Two details matter for security:
+
+- `register()` always creates a **customer**. The role is never read from the request, so nobody
+  can sign up as staff by adding `"role": "staff"` to the body.
+- When the email is unknown, `login()` still verifies a password against a dummy hash, so the
+  response time doesn't tell an attacker which emails have accounts.
+
+### The controller and the rate limit
+
+Without a limit, anyone can try thousands of passwords a minute. `ThrottlerGuard` from
+`bunavel/throttler` counts requests per client IP on the two routes that take a password, and
+answers `429` past the limit (see [Rate limiting](/docs/security/rate-limiting)):
+
+```ts title="src/accounts/accounts.controller.ts"
+import { Controller, Get, Post, UseGuards, inject, type Ctx } from 'bunavel';
+import { Public } from 'bunavel/auth';
+import { ThrottlerGuard } from 'bunavel/throttler';
+import { AccountsService, bearerToken } from './accounts.service';
+import { currentUser } from './current-user';
+import { LoginDto, RegisterDto } from './dto/accounts.dto';
+
+@Controller('/auth')
+export class AccountsController {
+  private readonly accounts = inject(AccountsService);
+
+  @Post('/register', { body: RegisterDto })
+  @Public()
+  @UseGuards(ThrottlerGuard) // rate-limited per client IP: see auth-rate-limit.ts
+  register(ctx: Ctx<'/register', { body: typeof RegisterDto }>) {
+    ctx.status(201);
+
+    return this.accounts.register(ctx.body);
+  }
+
+  @Post('/login', { body: LoginDto })
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  login(ctx: Ctx<'/login', { body: typeof LoginDto }>) {
+    return this.accounts.login(ctx.body);
+  }
+
+  @Post('/logout')
+  async logout(ctx: Ctx<'/logout'>) {
+    await this.accounts.logout(bearerToken(ctx.headers.get('authorization'))!);
+  }
+
+  @Get('/me')
+  me(ctx: Ctx<'/me'>) {
+    return currentUser(ctx);
+  }
+}
+```
+
+The limit comes from the environment:
+
+```ts title="src/accounts/auth-rate-limit.ts"
+import { minutes, type ThrottlerModuleOptions } from 'bunavel/throttler';
+
+/**
+ * The limit on sign-up and sign-in, per client IP: AUTH_RATE_LIMIT requests a minute
+ * (default 10), so passwords can't be guessed at speed. Behind a load balancer, set
+ * TRUST_PROXY to the number of proxies in front of the app, or every client shares one count.
+ */
+export function authRateLimit(
+  env: Record<string, string | undefined> = process.env,
+): ThrottlerModuleOptions {
+  const limit = Number(env.AUTH_RATE_LIMIT ?? 10);
+  const proxies = Number(env.TRUST_PROXY ?? 0);
+
+  if (!Number.isInteger(limit) || limit < 1) throw new Error('AUTH_RATE_LIMIT must be a count');
+
+  if (!Number.isInteger(proxies) || proxies < 0) throw new Error('TRUST_PROXY must be a count');
+
+  return {
+    throttlers: [{ ttl: minutes(1), limit }],
+    ...(proxies > 0 && { trustProxy: proxies }),
+  };
+}
+```
+
+<Callout type="warn">
+  Behind a load balancer every request comes from the proxy's address, so all clients would share
+  one count. Set `TRUST_PROXY` to the number of proxies in front of the app.
+</Callout>
+
+`currentUser(ctx)` returns `ctx.user` with its type narrowed. `AuthGuard` already turned anonymous
+requests away, so it only throws if the guard is missing:
+
+```ts title="src/accounts/current-user.ts"
+import { UnauthorizedException } from 'bunavel';
+import type { User } from './interfaces/user.interface';
+
+/** The signed-in user. AuthGuard already refused anonymous requests; this narrows the type. */
+export function currentUser(ctx: { user?: User | undefined }): User {
+  if (!ctx.user) throw new UnauthorizedException();
+
+  return ctx.user;
+}
+```
+
+The module puts them together:
+
+```ts title="src/accounts/accounts.module.ts"
+import { Module } from 'bunavel';
+import { AccountsController } from './accounts.controller';
+import { AccountsService } from './accounts.service';
+import { SessionsRepository } from './sessions.repository';
+import { UsersRepository } from './users.repository';
+
+@Module({
+  controllers: [AccountsController],
+  providers: [UsersRepository, SessionsRepository, AccountsService],
+  exports: [AccountsService],
+})
+export class AccountsModule {}
+```
+
+### Wiring it up
+
+`AuthModule` resolves the user with `AccountsService.authenticate`, `PasswordsModule` provides the
+hashing service, and `ThrottlerModule` holds the limit:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { HealthModule, sqlCheck } from 'bunavel/health';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { AccountsService } from './accounts/accounts.service';
+import { authRateLimit } from './accounts/auth-rate-limit';
+import { databaseUrl } from './database/database-url';
+import { SchemaService } from './database/schema.service';
+
+@Module({
+  imports: [
+    // The factory runs at boot, so DATABASE_URL is read when the app starts.
+    SqlModule.forRootAsync({
+      useFactory: () => ({ url: databaseUrl() }),
+    }),
+    PasswordsModule.forRoot(),
+    AuthModule.forRootAsync({
+      imports: [AccountsModule],
+      inject: [AccountsService],
+      useFactory: (accounts: AccountsService) => ({
+        authenticate: (ctx) => accounts.authenticate(ctx.headers.get('authorization')),
+      }),
+    }),
+    ThrottlerModule.forRootAsync({ useFactory: () => authRateLimit() }),
+    HealthModule.forRoot({ checks: [sqlCheck({ name: 'database' })] }),
+    AccountsModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+Then protect every route by default with a global `AuthGuard`. The setup lives in its own function
+so `main.ts` and the e2e tests run the same app:
+
+```ts title="src/app.setup.ts"
+import type { Application } from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+
+/** App-wide settings, shared by main.ts and the e2e tests so both run the same app. */
+export function setupApp(app: Application): Application {
+  // Every route needs a signed-in user unless it is marked @Public().
+  app.useGlobalGuards(AuthGuard);
+
+  return app;
+}
+```
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+import { setupApp } from './app.setup';
+
+const app = setupApp(await Bunavel.create(AppModule));
+
+app.enableShutdownHooks();
+// Port: $BUN_PORT, $PORT or $NODE_PORT, else 3000.
+const server = await app.listen();
+
+console.log(`Application is running on ${server.url}`);
+```
+
+Routes marked `@Public()` let anonymous requests through.
+
+### Checkpoint
+
+```sh
+curl -X POST localhost:3000/auth/register -H 'content-type: application/json' \
+  -d '{"email":"ada@example.com","password":"correct-horse-battery"}'
+```
+
+```json
+{ "id": 2, "email": "ada@example.com", "role": "customer" }
+```
+
+```sh
+curl -X POST localhost:3000/auth/login -H 'content-type: application/json' \
+  -d '{"email":"ada@example.com","password":"correct-horse-battery"}'
+```
+
+```json
+{
+  "token": "fcd9wj8ABkdem3g15r7LpikJnzuLUSjpbw7OcxYskuE",
+  "user": { "id": 2, "email": "ada@example.com", "role": "customer" }
+}
+```
+
+```sh
+curl localhost:3000/auth/me -H "authorization: Bearer $TOKEN"
+```
+
+```json
+{ "id": 2, "email": "ada@example.com", "role": "customer" }
+```
+
+Without the header, the global guard answers:
+
+```json
+{ "statusCode": 401, "message": "Unauthorized" }
+```
+
+After ten wrong passwords within a minute:
+
+```text
+HTTP/1.1 429 Too Many Requests
+retry-after: 59
+{"statusCode":429,"message":"Too Many Requests"}
+```
+
+## Step 4: The staff account and the catalog
+
+Staff can't sign up through the API. The first staff account comes from `STAFF_EMAIL` and
+`STAFF_PASSWORD` at boot, checked with the same rules as sign-up. An existing customer with that
+email is never promoted silently:
+
+```ts title="src/accounts/staff-seeder.service.ts"
+import { Injectable, inject, type OnApplicationBootstrap } from 'bunavel';
+import { InjectLogger, type Logger } from 'bunavel/logger';
+import { AccountsService } from './accounts.service';
+import { RegisterDto } from './dto/accounts.dto';
+import { UsersRepository } from './users.repository';
+
+/**
+ * Staff accounts can't sign up through the API. The first one comes from STAFF_EMAIL and
+ * STAFF_PASSWORD at boot; an existing account with that email is left as it is.
+ */
+@Injectable()
+export class StaffSeeder implements OnApplicationBootstrap {
+  @InjectLogger() private readonly log!: Logger;
+  private readonly accounts = inject(AccountsService);
+  private readonly users = inject(UsersRepository);
+
+  async onApplicationBootstrap() {
+    const { STAFF_EMAIL: email, STAFF_PASSWORD: password } = process.env;
+
+    if (!email || !password) return;
+
+    // The same rules as sign-up: a weak staff password fails the boot.
+    const input = RegisterDto.parse({ email, password });
+
+    if (await this.accounts.createStaff(input)) return;
+
+    const existing = await this.users.findByEmail(input.email);
+
+    // Never promoted silently: someone may have signed up with that email first.
+    if (existing?.role !== 'staff') {
+      this.log.warn('STAFF_EMAIL belongs to a customer account; no staff account was created', {
+        email: input.email,
+      });
+    }
+  }
+}
+```
+
+Add it to the accounts module's providers:
+
+```ts title="src/accounts/accounts.module.ts"
+import { Module } from 'bunavel';
+import { AccountsController } from './accounts.controller';
+import { AccountsService } from './accounts.service';
+import { SessionsRepository } from './sessions.repository';
+import { StaffSeeder } from './staff-seeder.service';
+import { UsersRepository } from './users.repository';
+
+@Module({
+  controllers: [AccountsController],
+  providers: [UsersRepository, SessionsRepository, AccountsService, StaffSeeder],
+  exports: [AccountsService],
+})
+export class AccountsModule {}
+```
+
+The product DTOs make prices integer cents at the edge of the API:
+
+```ts title="src/products/dto/product.dto.ts"
+import { z } from 'zod';
+
+/** Prices are integer cents: 1999 is $19.99. A float can't sneak in through the API. */
+const priceCents = z.number().int().min(0).max(1_000_000);
+
+export const CreateProductDto = z.object({
+  sku: z.string().regex(/^[A-Z0-9-]{3,32}$/),
+  name: z.string().min(1).max(200),
+  description: z.string().max(2000).default(''),
+  priceCents,
+  stock: z.number().int().min(0).max(1_000_000).default(0),
+});
+
+export const UpdateProductDto = z
+  .object({
+    name: z.string().min(1).max(200),
+    description: z.string().max(2000),
+    priceCents,
+    active: z.boolean(),
+  })
+  .partial();
+
+/** A stock change: positive when goods arrive, negative for a write-off. */
+export const AdjustStockDto = z.object({ delta: z.number().int().min(-1_000_000).max(1_000_000) });
+
+export const ProductIdParams = z.object({ id: z.coerce.number().int().positive() });
+
+export type CreateProduct = z.output<typeof CreateProductDto>;
+export type UpdateProduct = z.output<typeof UpdateProductDto>;
+```
+
+The repository. Stock adjustments are one atomic statement: two adjustments sent at once both
+apply, and one that would take the stock below zero matches no row:
+
+```ts title="src/products/products.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { CreateProduct, UpdateProduct } from './dto/product.dto';
+import type { Product } from './interfaces/product.interface';
+
+@Injectable()
+export class ProductsRepository {
+  private readonly sql = inject(Sql);
+
+  findAll(includeInactive: boolean): Promise<Product[]> {
+    return this.sql<Product[]>`
+      select id, sku, name, description, price_cents as "priceCents", stock, active
+      from products
+      where active or ${includeInactive}
+      order by id`;
+  }
+
+  async findOne(id: number): Promise<Product | undefined> {
+    const [product] = await this.sql<Product[]>`
+      select id, sku, name, description, price_cents as "priceCents", stock, active
+      from products where id = ${id}`;
+
+    return product;
+  }
+
+  async create(input: CreateProduct): Promise<Product> {
+    const [product] = await this.sql<Product[]>`
+      insert into products (sku, name, description, price_cents, stock)
+      values (${input.sku}, ${input.name}, ${input.description}, ${input.priceCents}, ${input.stock})
+      returning id, sku, name, description, price_cents as "priceCents", stock, active`;
+
+    return product!;
+  }
+
+  async update(id: number, input: UpdateProduct): Promise<Product | undefined> {
+    const [product] = await this.sql<Product[]>`
+      update products set
+        name = coalesce(${input.name ?? null}, name),
+        description = coalesce(${input.description ?? null}, description),
+        price_cents = coalesce(${input.priceCents ?? null}, price_cents),
+        active = coalesce(${input.active ?? null}, active)
+      where id = ${id}
+      returning id, sku, name, description, price_cents as "priceCents", stock, active`;
+
+    return product;
+  }
+
+  /**
+   * One atomic statement: two adjustments at once both apply, and the `where` refuses one
+   * that would take the stock below zero (no row comes back).
+   */
+  async adjustStock(id: number, delta: number): Promise<Product | undefined> {
+    const [product] = await this.sql<Product[]>`
+      update products set stock = stock + ${delta}
+      where id = ${id} and stock + ${delta} >= 0
+      returning id, sku, name, description, price_cents as "priceCents", stock, active`;
+
+    return product;
+  }
+}
+```
+
+```ts title="src/products/products.service.ts"
+import { ConflictException, Injectable, NotFoundException, inject } from 'bunavel';
+import type { CreateProduct, UpdateProduct } from './dto/product.dto';
+import type { Product } from './interfaces/product.interface';
+import { ProductsRepository } from './products.repository';
+
+@Injectable()
+export class ProductsService {
+  private readonly products = inject(ProductsRepository);
+
+  /** Customers see active products only; staff see the whole catalog. */
+  findAll(isStaff: boolean): Promise<Product[]> {
+    return this.products.findAll(isStaff);
+  }
+
+  async findOne(id: number, isStaff: boolean): Promise<Product> {
+    const product = await this.products.findOne(id);
+
+    if (!product || (!product.active && !isStaff)) {
+      throw new NotFoundException(`Product ${id} not found`);
+    }
+
+    return product;
+  }
+
+  create(input: CreateProduct): Promise<Product> {
+    return this.products.create(input);
+  }
+
+  async update(id: number, input: UpdateProduct): Promise<Product> {
+    const product = await this.products.update(id, input);
+
+    if (!product) throw new NotFoundException(`Product ${id} not found`);
+
+    return product;
+  }
+
+  async adjustStock(id: number, delta: number): Promise<Product> {
+    const product = await this.products.adjustStock(id, delta);
+
+    if (product) return product;
+
+    if (!(await this.products.findOne(id))) throw new NotFoundException(`Product ${id} not found`);
+
+    throw new ConflictException('Stock cannot go below zero');
+  }
+}
+```
+
+Reading the catalog is public; changing it needs the `staff` role. Public routes still resolve the
+user, so staff see inactive products too:
+
+```ts title="src/products/products.controller.ts"
+import { Controller, Get, Patch, Post, inject, type Ctx } from 'bunavel';
+import { Public, Roles } from 'bunavel/auth';
+import {
+  AdjustStockDto,
+  CreateProductDto,
+  ProductIdParams,
+  UpdateProductDto,
+} from './dto/product.dto';
+import { ProductsService } from './products.service';
+
+@Controller('/products')
+export class ProductsController {
+  private readonly products = inject(ProductsService);
+
+  // Public, but the user is still resolved: staff get inactive products too.
+  @Get('/')
+  @Public()
+  findAll(ctx: Ctx<'/'>) {
+    return this.products.findAll(ctx.user?.role === 'staff');
+  }
+
+  @Get('/:id', { params: ProductIdParams })
+  @Public()
+  findOne(ctx: Ctx<'/:id', { params: typeof ProductIdParams }>) {
+    return this.products.findOne(ctx.params.id, ctx.user?.role === 'staff');
+  }
+
+  @Post('/', { body: CreateProductDto })
+  @Roles('staff')
+  create(ctx: Ctx<'/', { body: typeof CreateProductDto }>) {
+    ctx.status(201);
+
+    return this.products.create(ctx.body);
+  }
+
+  @Patch('/:id', { params: ProductIdParams, body: UpdateProductDto })
+  @Roles('staff')
+  update(ctx: Ctx<'/:id', { params: typeof ProductIdParams; body: typeof UpdateProductDto }>) {
+    return this.products.update(ctx.params.id, ctx.body);
+  }
+
+  @Post('/:id/stock', { params: ProductIdParams, body: AdjustStockDto })
+  @Roles('staff')
+  adjustStock(
+    ctx: Ctx<'/:id/stock', { params: typeof ProductIdParams; body: typeof AdjustStockDto }>,
+  ) {
+    return this.products.adjustStock(ctx.params.id, ctx.body.delta);
+  }
+}
+```
+
+Copy `src/products/interfaces/product.interface.ts` and `src/products/products.module.ts` (it
+exports `ProductsService`), and add `ProductsModule` to the root module's `imports`.
+
+### Checkpoint
+
+Restart with `STAFF_EMAIL` and `STAFF_PASSWORD` set, sign in as staff, and create a product:
+
+```sh
+curl -X POST localhost:3000/products -H "authorization: Bearer $STAFF" \
+  -H 'content-type: application/json' \
+  -d '{"sku":"MUG-01","name":"Mug","description":"Stoneware, 350 ml","priceCents":1250,"stock":10}'
+```
+
+```json
+{
+  "id": 1,
+  "sku": "MUG-01",
+  "name": "Mug",
+  "description": "Stoneware, 350 ml",
+  "priceCents": 1250,
+  "stock": 10,
+  "active": true
+}
+```
+
+Create a second one the same way (`TEA-01`, "Green tea", 899 cents, 3 in stock). A customer's token
+gets a `403`, and a price with a fraction is refused:
+
+```json
+{ "statusCode": 403, "message": "Missing role" }
+```
+
+```json
+{
+  "statusCode": 400,
+  "message": "Validation failed",
+  "issues": [
+    {
+      "in": "body",
+      "path": "priceCents",
+      "message": "Invalid input: expected int, received number"
+    }
+  ]
+}
+```
+
+## Step 5: Carts
+
+Each customer has one cart: the rows of `cart_items` with their user id. There is no cart id in
+the URL to guess. Money helpers sum integer cents and refuse anything else:
+
+```ts title="src/common/money.ts"
+/** The store's one currency. Amounts are integer minor units of it (cents). */
+export const CURRENCY = 'USD';
+
+/** Orders under this subtotal pay the flat shipping fee. */
+export const FREE_SHIPPING_FROM_CENTS = 5000;
+export const SHIPPING_FEE_CENTS = 499;
+
+export function shippingFor(subtotalCents: number): number {
+  return subtotalCents >= FREE_SHIPPING_FROM_CENTS ? 0 : SHIPPING_FEE_CENTS;
+}
+
+/** Sums integer amounts, refusing anything that isn't a safe integer. */
+export function sumCents(amounts: number[]): number {
+  let total = 0;
+
+  for (const amount of amounts) {
+    if (!Number.isSafeInteger(amount)) throw new TypeError(`Not an amount in cents: ${amount}`);
+
+    total += amount;
+  }
+
+  return total;
+}
+```
+
+A cart holds at most 50 products. Counting the lines and then inserting is a race: two requests
+could both see 49 lines and both add one. `lockCart()` locks the user's row first, so changes to
+one cart run one at a time. The checkout in step 6 takes the same lock:
+
+```ts title="src/cart/cart.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { CartLine } from './interfaces/cart.interface';
+
+@Injectable()
+export class CartRepository {
+  private readonly sql = inject(Sql);
+
+  lines(userId: number): Promise<CartLine[]> {
+    return this.sql<CartLine[]>`
+      select p.id as "productId", p.name, p.price_cents as "unitPriceCents", c.quantity,
+             p.price_cents * c.quantity as "lineTotalCents"
+      from cart_items c join products p on p.id = c.product_id
+      where c.user_id = ${userId}
+      order by p.id`;
+  }
+
+  /**
+   * Locks the user's row until the transaction ends, so changes to one cart happen one at a
+   * time: two requests can't both see 49 lines and both add a 50th, and a change waits for a
+   * checkout of the same cart to finish. `for no key update` doesn't block inserts that only
+   * reference the user (sessions, orders).
+   */
+  async lockCart(db: Sql, userId: number): Promise<number[]> {
+    await db`select id from users where id = ${userId} for no key update`;
+    const rows = await db<{ productId: number }[]>`
+      select product_id as "productId" from cart_items where user_id = ${userId}`;
+
+    return rows.map((r) => r.productId);
+  }
+
+  async set(db: Sql, userId: number, productId: number, quantity: number): Promise<void> {
+    await db`
+      insert into cart_items (user_id, product_id, quantity)
+      values (${userId}, ${productId}, ${quantity})
+      on conflict (user_id, product_id) do update set quantity = excluded.quantity`;
+  }
+
+  async remove(userId: number, productId: number): Promise<void> {
+    await this.sql`delete from cart_items where user_id = ${userId} and product_id = ${productId}`;
+  }
+}
+```
+
+```ts title="src/cart/cart.service.ts"
+import { Injectable, UnprocessableEntityException, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import { CURRENCY, sumCents } from '../common/money';
+import { ProductsService } from '../products/products.service';
+import { CartRepository } from './cart.repository';
+import type { Cart } from './interfaces/cart.interface';
+
+const MAX_LINES = 50;
+
+@Injectable()
+export class CartService {
+  private readonly sql = inject(Sql);
+  private readonly cart = inject(CartRepository);
+  private readonly products = inject(ProductsService);
+
+  /** Prices here are today's; checkout charges the price at the moment it runs. */
+  async get(userId: number): Promise<Cart> {
+    const items = await this.cart.lines(userId);
+
+    return {
+      items,
+      subtotalCents: sumCents(items.map((line) => line.lineTotalCents)),
+      currency: CURRENCY,
+    };
+  }
+
+  async setQuantity(userId: number, productId: number, quantity: number): Promise<Cart> {
+    // Only active products can go in a cart (404 otherwise). Stock is checked at checkout.
+    await this.products.findOne(productId, false);
+    await this.sql.begin(async (tx) => {
+      const inCart = await this.cart.lockCart(tx, userId);
+
+      if (!inCart.includes(productId) && inCart.length >= MAX_LINES) {
+        throw new UnprocessableEntityException(`A cart holds at most ${MAX_LINES} products`);
+      }
+
+      await this.cart.set(tx, userId, productId, quantity);
+    });
+
+    return this.get(userId);
+  }
+
+  async remove(userId: number, productId: number): Promise<Cart> {
+    await this.cart.remove(userId, productId);
+
+    return this.get(userId);
+  }
+}
+```
+
+```ts title="src/cart/cart.controller.ts"
+import { Controller, Delete, Get, Put, inject, type Ctx } from 'bunavel';
+import { currentUser } from '../accounts/current-user';
+import { CartService } from './cart.service';
+import { CartItemParams, SetQuantityDto } from './dto/cart.dto';
+
+/** The signed-in user's own cart: there is no cart id to guess. */
+@Controller('/cart')
+export class CartController {
+  private readonly cart = inject(CartService);
+
+  @Get('/')
+  get(ctx: Ctx<'/'>) {
+    return this.cart.get(currentUser(ctx).id);
+  }
+
+  @Put('/items/:productId', { params: CartItemParams, body: SetQuantityDto })
+  set(
+    ctx: Ctx<'/items/:productId', { params: typeof CartItemParams; body: typeof SetQuantityDto }>,
+  ) {
+    return this.cart.setQuantity(currentUser(ctx).id, ctx.params.productId, ctx.body.quantity);
+  }
+
+  @Delete('/items/:productId', { params: CartItemParams })
+  remove(ctx: Ctx<'/items/:productId', { params: typeof CartItemParams }>) {
+    return this.cart.remove(currentUser(ctx).id, ctx.params.productId);
+  }
+}
+```
+
+Copy `src/cart/dto/cart.dto.ts`, `src/cart/interfaces/cart.interface.ts` and
+`src/cart/cart.module.ts` (it imports `ProductsModule`), and add `CartModule` to the root module.
+
+### Checkpoint
+
+```sh
+curl -X PUT localhost:3000/cart/items/1 -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"quantity":2}'
+curl -X PUT localhost:3000/cart/items/2 -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"quantity":1}'
+```
+
+```json
+{
+  "items": [
+    {
+      "productId": 1,
+      "name": "Mug",
+      "unitPriceCents": 1250,
+      "quantity": 2,
+      "lineTotalCents": 2500
+    },
+    {
+      "productId": 2,
+      "name": "Green tea",
+      "unitPriceCents": 899,
+      "quantity": 1,
+      "lineTotalCents": 899
+    }
+  ],
+  "subtotalCents": 3399,
+  "currency": "USD"
+}
+```
+
+## Step 6: Checkout without overselling
+
+Checkout is where concurrency bites, in two ways:
+
+- **Two customers, one mug.** If both read "1 left" and both decrement, you sell a mug you don't
+  have.
+- **One customer, two clicks.** If the same cart is checked out twice at once, both requests read
+  it before either empties it, and the customer is charged twice.
+
+The fix for both is one transaction with two locks. The repository:
+
+```ts title="src/orders/orders.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { OrderStatus, ShippingAddress } from './dto/order.dto';
+import type { LockedLine, Order, OrderItem } from './interfaces/order.interface';
+
+type OrderRow = Omit<Order, 'items'>;
+
+export interface NewOrder {
+  userId: number;
+  subtotalCents: number;
+  shippingCents: number;
+  totalCents: number;
+  currency: string;
+  shippingAddress: ShippingAddress;
+}
+
+/** Every method takes the connection or a transaction (`db`), so the service decides. */
+@Injectable()
+export class OrdersRepository {
+  private readonly sql = inject(Sql);
+
+  /**
+   * Locks the customer's row, the same lock cart changes take: one checkout per customer at a
+   * time, and no cart change in the middle of it.
+   */
+  async lockCustomer(db: Sql, userId: number): Promise<void> {
+    await db`select id from users where id = ${userId} for no key update`;
+  }
+
+  /**
+   * The cart joined with its products, with the product rows locked (`for update of p`)
+   * until the transaction ends: a concurrent checkout of the same product waits here. Rows
+   * are locked in product id order, so two checkouts never wait on each other in a cycle.
+   */
+  lockCart(db: Sql, userId: number): Promise<LockedLine[]> {
+    return db<LockedLine[]>`
+      select p.id as "productId", p.name, p.price_cents as "priceCents", p.stock, p.active,
+             c.quantity
+      from cart_items c join products p on p.id = c.product_id
+      where c.user_id = ${userId}
+      order by p.id
+      for update of p`;
+  }
+
+  async takeStock(db: Sql, productId: number, quantity: number): Promise<void> {
+    await db`update products set stock = stock - ${quantity} where id = ${productId}`;
+  }
+
+  /** Puts an order's items back in stock, locking the products in id order first. */
+  async restock(db: Sql, orderId: number): Promise<void> {
+    await db`
+      select p.id from products p join order_items i on i.product_id = p.id
+      where i.order_id = ${orderId} order by p.id for update of p`;
+    await db`
+      update products p set stock = p.stock + i.quantity
+      from order_items i where i.order_id = ${orderId} and p.id = i.product_id`;
+  }
+
+  async insert(db: Sql, order: NewOrder, status: OrderStatus, items: OrderItem[]): Promise<number> {
+    const [row] = await db<{ id: number }[]>`
+      insert into orders (user_id, status, subtotal_cents, shipping_cents, total_cents, currency,
+                          shipping_address)
+      values (${order.userId}, ${status}, ${order.subtotalCents}, ${order.shippingCents},
+              ${order.totalCents}, ${order.currency}, ${order.shippingAddress})
+      returning id`;
+    const rows = items.map((item) => ({
+      order_id: row!.id,
+      product_id: item.productId,
+      name: item.name,
+      unit_price_cents: item.unitPriceCents,
+      quantity: item.quantity,
+    }));
+
+    await db`insert into order_items ${db(rows)}`;
+
+    return row!.id;
+  }
+
+  async clearCart(db: Sql, userId: number): Promise<void> {
+    await db`delete from cart_items where user_id = ${userId}`;
+  }
+
+  /** Locks one order row until the transaction ends, so status changes happen one at a time. */
+  async lock(db: Sql, id: number): Promise<Pick<Order, 'id' | 'userId' | 'status'> | undefined> {
+    const [row] = await db<Pick<Order, 'id' | 'userId' | 'status'>[]>`
+      select id, user_id as "userId", status from orders where id = ${id} for update`;
+
+    return row;
+  }
+
+  async markShipped(db: Sql, id: number, carrier: string, trackingNumber: string): Promise<void> {
+    await db`
+      update orders set status = 'shipped', carrier = ${carrier},
+        tracking_number = ${trackingNumber}, shipped_at = now()
+      where id = ${id}`;
+  }
+
+  async markCancelled(db: Sql, id: number): Promise<void> {
+    await db`update orders set status = 'cancelled', cancelled_at = now() where id = ${id}`;
+  }
+
+  async findOne(id: number, db: Sql = this.sql): Promise<Order | undefined> {
+    const [row] = await db<OrderRow[]>`${this.selectOrders(db)} where o.id = ${id}`;
+
+    return row && (await this.withItems(db, [row]))[0];
+  }
+
+  /** Orders, newest first: one user's, or everyone's when `userId` is null. */
+  async findMany(userId: number | null, status: OrderStatus | undefined): Promise<Order[]> {
+    const rows = await this.sql<OrderRow[]>`
+      ${this.selectOrders(this.sql)}
+      where (${userId}::int is null or o.user_id = ${userId})
+        and (${status ?? null}::text is null or o.status = ${status ?? null})
+      order by o.id desc
+      limit 100`;
+
+    return this.withItems(this.sql, rows);
+  }
+
+  private selectOrders(db: Sql) {
+    return db`
+      select o.id, o.user_id as "userId", o.status, o.subtotal_cents as "subtotalCents",
+             o.shipping_cents as "shippingCents", o.total_cents as "totalCents", o.currency,
+             o.shipping_address as "shippingAddress", o.carrier,
+             o.tracking_number as "trackingNumber", o.created_at as "createdAt",
+             o.shipped_at as "shippedAt", o.cancelled_at as "cancelledAt"
+      from orders o`;
+  }
+
+  private async withItems(db: Sql, rows: OrderRow[]): Promise<Order[]> {
+    if (rows.length === 0) return [];
+
+    const items = await db<(OrderItem & { orderId: number })[]>`
+      select order_id as "orderId", product_id as "productId", name,
+             unit_price_cents as "unitPriceCents", quantity
+      from order_items where order_id in ${db(rows.map((r) => r.id))}
+      order by product_id`;
+
+    return rows.map((row) => ({
+      ...row,
+      items: items
+        .filter((item) => item.orderId === row.id)
+        .map(({ productId, name, unitPriceCents, quantity }) => ({
+          productId,
+          name,
+          unitPriceCents,
+          quantity,
+        })),
+    }));
+  }
+}
+```
+
+1. `lockCustomer()` locks the customer's row (`for no key update`, the lock cart changes take). A
+   second checkout of the same cart waits here. When it gets the lock, the first has committed and
+   emptied the cart, so it reads an empty cart and answers `422`. A cart change sent during a
+   checkout waits too, so it lands either in the order or in the cart afterwards, never in between.
+2. `lockCart()` runs as the **next** statement, so it reads the cart as it is once the lock is
+   held. It locks the product rows (`for update of p`) until the commit: another customer's
+   checkout of the same product waits, then sees the new stock. Rows are locked in product id
+   order, so two carts that share products can't deadlock.
+
+The service checks each line, takes the stock, writes the order with the prices read under the
+lock, and empties the cart, all in one `sql.begin()`:
+
+{/* prettier-ignore */}
+```ts title="src/orders/orders.service.ts"
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+  inject,
+} from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { User } from '../accounts/interfaces/user.interface';
+import { CURRENCY, shippingFor, sumCents } from '../common/money';
+import type { OrderStatus, ShippingAddress } from './dto/order.dto';
+import type { Order, OrderItem } from './interfaces/order.interface';
+import { OrdersRepository } from './orders.repository';
+
+@Injectable()
+export class OrdersService {
+  private readonly sql = inject(Sql);
+  private readonly orders = inject(OrdersRepository);
+
+  /**
+   * Turns the cart into an order in one transaction. The customer's row is locked first, so a
+   * second checkout of the same cart waits and then finds it empty. The product rows stay
+   * locked from the stock check to the commit, so two customers can't both buy the last unit:
+   * the second checkout waits for the first, then sees the new stock.
+   */
+  async checkout(user: User, shippingAddress: ShippingAddress): Promise<Order> {
+    const id = await this.sql.begin(async (tx) => {
+      await this.orders.lockCustomer(tx, user.id);
+      // A new statement, so it reads the cart as it is once the lock is held.
+      const lines = await this.orders.lockCart(tx, user.id);
+
+      if (lines.length === 0) throw new UnprocessableEntityException('Your cart is empty');
+
+      for (const line of lines) {
+        if (!line.active) throw new ConflictException(`${line.name} is no longer available`);
+
+        if (line.stock < line.quantity) {
+          throw new ConflictException(`Only ${line.stock} of ${line.name} left in stock`);
+        }
+
+        await this.orders.takeStock(tx, line.productId, line.quantity);
+      }
+
+      // Prices are read under the lock: the order charges what the catalog says right now.
+      const items: OrderItem[] = lines.map((line) => ({
+        productId: line.productId,
+        name: line.name,
+        unitPriceCents: line.priceCents,
+        quantity: line.quantity,
+      }));
+      const subtotalCents = sumCents(items.map((i) => i.unitPriceCents * i.quantity));
+      const shippingCents = shippingFor(subtotalCents);
+      const orderId = await this.orders.insert(
+        tx,
+        {
+          userId: user.id,
+          subtotalCents,
+          shippingCents,
+          totalCents: subtotalCents + shippingCents,
+          currency: CURRENCY,
+          shippingAddress,
+        },
+        'placed',
+        items,
+      );
+
+      await this.orders.clearCart(tx, user.id);
+
+      return orderId;
+    });
+
+    return (await this.orders.findOne(id))!;
+  }
+```
+
+The shipping address is a `jsonb` column; `Bun.sql` sends a plain object as JSON. The order keeps
+each item's name and unit price, so changing the catalog later doesn't change past orders.
+
+Copy `src/orders/dto/order.dto.ts`, `src/orders/interfaces/order.interface.ts` and
+`src/orders/orders.module.ts`, and the controller from step 7, then add `OrdersModule`. The
+finished root module:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { HealthModule, sqlCheck } from 'bunavel/health';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { AccountsService } from './accounts/accounts.service';
+import { authRateLimit } from './accounts/auth-rate-limit';
+import { CartModule } from './cart/cart.module';
+import { databaseUrl } from './database/database-url';
+import { SchemaService } from './database/schema.service';
+import { OrdersModule } from './orders/orders.module';
+import { ProductsModule } from './products/products.module';
+
+@Module({
+  imports: [
+    // The factory runs at boot, so DATABASE_URL is read when the app starts.
+    SqlModule.forRootAsync({
+      useFactory: () => ({ url: databaseUrl() }),
+    }),
+    PasswordsModule.forRoot(),
+    AuthModule.forRootAsync({
+      imports: [AccountsModule],
+      inject: [AccountsService],
+      useFactory: (accounts: AccountsService) => ({
+        authenticate: (ctx) => accounts.authenticate(ctx.headers.get('authorization')),
+      }),
+    }),
+    ThrottlerModule.forRootAsync({ useFactory: () => authRateLimit() }),
+    HealthModule.forRoot({ checks: [sqlCheck({ name: 'database' })] }),
+    AccountsModule,
+    ProductsModule,
+    CartModule,
+    OrdersModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### Checkpoint
+
+```sh
+curl -X POST localhost:3000/orders/checkout -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"shippingAddress":{"name":"Ada Lovelace","line1":"12 St James Square","city":"London","postalCode":"SW1Y 4JH","country":"GB"}}'
+```
+
+```json
+{
+  "id": 1,
+  "userId": 2,
+  "status": "placed",
+  "subtotalCents": 3399,
+  "shippingCents": 499,
+  "totalCents": 3898,
+  "currency": "USD",
+  "shippingAddress": {
+    "city": "London",
+    "name": "Ada Lovelace",
+    "line1": "12 St James Square",
+    "country": "GB",
+    "postalCode": "SW1Y 4JH"
+  },
+  "carrier": null,
+  "trackingNumber": null,
+  "createdAt": "2026-12-14T15:21:21.495Z",
+  "shippedAt": null,
+  "cancelledAt": null,
+  "items": [
+    {
+      "productId": 1,
+      "name": "Mug",
+      "unitPriceCents": 1250,
+      "quantity": 2
+    },
+    {
+      "productId": 2,
+      "name": "Green tea",
+      "unitPriceCents": 899,
+      "quantity": 1
+    }
+  ]
+}
+```
+
+The subtotal is under 5000 cents, so the 499 cent shipping fee applies. Asking for more tea than
+is left:
+
+```json
+{ "statusCode": 409, "message": "Only 2 of Green tea left in stock" }
+```
+
+## Step 7: Cancellations and shipping
+
+A customer cancels their own order, and staff any order, until it ships. Both lock the order row,
+so two cancels at once can't both put the stock back, and a cancel can't slip in while staff ship:
+
+{/* prettier-ignore */}
+```ts title="src/orders/orders.service.ts"
+  /** A customer cancels their own order, staff any order, until it ships. Stock goes back. */
+  async cancel(user: User, id: number): Promise<Order> {
+    await this.sql.begin(async (tx) => {
+      const order = await this.orders.lock(tx, id);
+
+      if (!order || (user.role !== 'staff' && order.userId !== user.id)) {
+        throw new NotFoundException(`Order ${id} not found`);
+      }
+
+      if (order.status !== 'placed')
+        throw new ConflictException(`Order is already ${order.status}`);
+
+      await this.orders.restock(tx, id);
+      await this.orders.markCancelled(tx, id);
+    });
+
+    return (await this.orders.findOne(id))!;
+  }
+
+  async ship(id: number, carrier: string, trackingNumber: string): Promise<Order> {
+    await this.sql.begin(async (tx) => {
+      const order = await this.orders.lock(tx, id);
+
+      if (!order) throw new NotFoundException(`Order ${id} not found`);
+
+      if (order.status !== 'placed')
+        throw new ConflictException(`Order is already ${order.status}`);
+
+      await this.orders.markShipped(tx, id, carrier, trackingNumber);
+    });
+
+    return (await this.orders.findOne(id))!;
+  }
+```
+
+Someone else's order answers `404`, not `403`, so order ids can't be probed. Shipping is
+staff-only:
+
+```ts title="src/orders/orders.controller.ts"
+import { Controller, Get, Post, inject, type Ctx } from 'bunavel';
+import { Roles } from 'bunavel/auth';
+import { currentUser } from '../accounts/current-user';
+import { CheckoutDto, ListOrdersQuery, OrderIdParams, ShipOrderDto } from './dto/order.dto';
+import { OrdersService } from './orders.service';
+
+@Controller('/orders')
+export class OrdersController {
+  private readonly orders = inject(OrdersService);
+
+  @Post('/checkout', { body: CheckoutDto })
+  checkout(ctx: Ctx<'/checkout', { body: typeof CheckoutDto }>) {
+    ctx.status(201);
+
+    return this.orders.checkout(currentUser(ctx), ctx.body.shippingAddress);
+  }
+
+  @Get('/', { query: ListOrdersQuery })
+  findAll(ctx: Ctx<'/', { query: typeof ListOrdersQuery }>) {
+    return this.orders.findAll(currentUser(ctx), ctx.query.status);
+  }
+
+  @Get('/:id', { params: OrderIdParams })
+  findOne(ctx: Ctx<'/:id', { params: typeof OrderIdParams }>) {
+    return this.orders.findOne(currentUser(ctx), ctx.params.id);
+  }
+
+  @Post('/:id/cancel', { params: OrderIdParams })
+  cancel(ctx: Ctx<'/:id/cancel', { params: typeof OrderIdParams }>) {
+    return this.orders.cancel(currentUser(ctx), ctx.params.id);
+  }
+
+  @Post('/:id/ship', { params: OrderIdParams, body: ShipOrderDto })
+  @Roles('staff')
+  ship(ctx: Ctx<'/:id/ship', { params: typeof OrderIdParams; body: typeof ShipOrderDto }>) {
+    return this.orders.ship(ctx.params.id, ctx.body.carrier, ctx.body.trackingNumber);
+  }
+}
+```
+
+### Checkpoint
+
+```sh
+curl -X POST localhost:3000/orders/1/cancel -H "authorization: Bearer $TOKEN"
+curl localhost:3000/products/2
+```
+
+```json
+{
+  "id": 2,
+  "sku": "TEA-01",
+  "name": "Green tea",
+  "description": "",
+  "priceCents": 899,
+  "stock": 3,
+  "active": true
+}
+```
+
+The tea is back to 3. Check out four mugs as a second order; staff ship it, a customer can't, and
+a shipped order can't be cancelled:
+
+```sh
+curl -X POST localhost:3000/orders/2/ship -H "authorization: Bearer $STAFF" \
+  -H 'content-type: application/json' -d '{"carrier":"UPS","trackingNumber":"1Z999AA10123456784"}'
+```
+
+```json
+{
+  "id": 2,
+  "userId": 2,
+  "status": "shipped",
+  "subtotalCents": 5000,
+  "shippingCents": 0,
+  "totalCents": 5000,
+  "currency": "USD",
+  "shippingAddress": {
+    "city": "London",
+    "name": "Ada Lovelace",
+    "line1": "12 St James Square",
+    "country": "GB",
+    "postalCode": "SW1Y 4JH"
+  },
+  "carrier": "UPS",
+  "trackingNumber": "1Z999AA10123456784",
+  "createdAt": "2026-12-14T15:21:21.589Z",
+  "shippedAt": "2026-12-14T15:21:21.611Z",
+  "cancelledAt": null,
+  "items": [
+    {
+      "productId": 1,
+      "name": "Mug",
+      "unitPriceCents": 1250,
+      "quantity": 4
+    }
+  ]
+}
+```
+
+```json
+{ "statusCode": 409, "message": "Order is already shipped" }
+```
+
+## Step 8: Tests
+
+The e2e tests run the real app, with `setupApp()`, against a Postgres database created for each
+test file and dropped afterwards. `test/support/app.ts` creates it on the `TEST_PG_URL` server,
+named `example_ecommerce_<file>_<pid>`, and puts every environment variable it changes back in
+`afterAll`. Without `TEST_PG_URL` those suites are skipped and only the unit tests run.
+
+This one proves a customer can't check out the same cart twice. Without `lockCustomer()` it
+fails, because the three checkouts all read the cart before any of them empties it:
+
+{/* prettier-ignore */}
+```ts title="test/checkout.e2e.test.ts"
+  test('one customer checking out three times at once gets one order', async () => {
+    const customer = await newCustomer(t.app);
+    const kettle = await newProduct(t.app, staff, { priceCents: 3000, stock: 5 });
+
+    await addToCart(customer, kettle.id, 1).expect(200);
+
+    const statuses = await Promise.all(
+      [1, 2, 3].map(() => checkout(customer).then((r) => r.status)),
+    );
+
+    // The first takes the cart; the others wait for it, then find the cart empty.
+    expect(statuses.sort()).toEqual([201, 422, 422]);
+    expect(await request(t.app).get('/orders').set('authorization', customer).json()).toHaveLength(
+      1,
+    );
+    expect((await request(t.app).get(`/products/${kettle.id}`).json<ProductBody>()).stock).toBe(4);
+  });
+```
+
+The other tests in `examples/ecommerce/test`:
+
+- `checkout.e2e.test.ts`: totals and shipping, prices kept on the order, empty carts and missing
+  stock, five customers racing for the last unit, a cart change during a checkout, the cart limit
+  under concurrency;
+- `accounts.e2e.test.ts`: sign-up and sign-in, a role in the body ignored, the staff account,
+  expired sessions, and the `429` on both rate-limited routes;
+- `products.e2e.test.ts`: staff-only changes, integer prices, inactive products, concurrent stock
+  adjustments;
+- `orders.e2e.test.ts`: cancellations (also concurrent), visibility, shipping;
+- `money.test.ts` and `config.test.ts`: no database needed.
+
+See [Testing](/docs/fundamentals/testing) for `Test.createTestingModule()` and `request(app)`.
+
+```sh
+TEST_PG_URL=postgres://bunavel:bunavel@localhost:5432/bunavel bun test
+```
+
+```text
+
+ 30 pass
+ 0 fail
+ 48 expect() calls
+Ran 30 tests across 6 files. [5.45s]
+```
+
+## Step 9: Build and deploy
+
+`bun run build` bundles the app, its dependencies and the schema into `dist/main.js`:
+
+```sh
+bun run build
+NODE_ENV=production DATABASE_URL=postgres://... bun dist/main.js
+```
+
+```text
+  dist/main.js  662.7 KB
+  left external (optional peers not installed, loaded only if used): drizzle-orm/bun-sql/mysql, drizzle-orm/bun-sql/sqlite
+Built ecommerce (bundle) in 188 ms → dist
+```
+
+The image builds the bundle and runs it on the slim Bun image. It needs the project's `bun.lock`
+(created by `bun install`) for `--frozen-lockfile`:
+
+```dockerfile title="Dockerfile"
+FROM oven/bun:1 AS build
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY . .
+ENV NODE_ENV=production
+RUN bun run build
+
+FROM oven/bun:1-slim
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/dist ./dist
+USER bun
+EXPOSE 3000
+CMD ["bun", "dist/main.js"]
+```
+
+```text title=".dockerignore"
+node_modules
+dist
+.env
+.env.*
+!.env.example
+.git
+```
+
+In production, set `DATABASE_URL` (required), `STAFF_EMAIL` and `STAFF_PASSWORD` (or create staff
+another way and leave them unset), and `TRUST_PROXY` behind a load balancer. Point your
+orchestrator's readiness probe at `/health/ready`. [Deployment](/docs/deployment) covers
+executables and shutdown.
+
+## Next steps
+
+- Take payments: [Payments with webhooks](/docs/tutorials/payments-webhooks) builds on this app.
+- Count the rate limit across instances with `RedisThrottlerStorage`
+  ([Rate limiting](/docs/security/rate-limiting#several-instances)).
+- Send an order confirmation after commit with the
+  [transactional outbox](/docs/reliability/transactional-outbox) and [Mail](/docs/application/mail).
+- Describe the API with [OpenAPI](/docs/openapi/introduction).

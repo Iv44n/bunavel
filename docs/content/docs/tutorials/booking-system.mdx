@@ -1,0 +1,1084 @@
+---
+title: Booking system
+description: Build a booking API on Postgres with bookable resources, daily slots in each resource's time zone, and no double booking under concurrency.
+---
+
+In this tutorial you build the backend of a booking service, such as tennis courts or meeting
+rooms. Staff set up **resources** with opening hours, customers see each day's **free slots** and
+**book** them, and bookings can be **cancelled** until they start. Two problems make bookings
+harder than they look, and the app solves both:
+
+- **Double booking.** Two customers who press "book" for the same slot at the same moment must not
+  both get it. A row lock serializes bookings per resource, and a Postgres exclusion constraint
+  makes overlapping bookings impossible even if a bug slips past the code.
+- **Time zones.** "09:00 at the Berlin court" is 08:00 UTC in winter and 07:00 UTC in summer. Each
+  resource has an IANA time zone, instants are stored in UTC, the API accepts only times with an
+  offset, and every response shows both.
+
+The finished app is in the bunavel repository under `examples/booking-system`.
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later.
+- Postgres, with a role allowed to `create extension btree_gist` (managed Postgres services allow
+  it).
+- The [E-commerce backend](/docs/tutorials/ecommerce) tutorial, steps 1 to 3 and the staff account
+  of step 4. This app reuses that project setup, its accounts (sign-up, sign-in, sessions, roles,
+  the staff account) and its rate-limited sign-in unchanged, so this page doesn't repeat them.
+
+## Step 1: Create the project
+
+<Steps>
+<Step>
+
+```sh
+bunx bunavel new booking-system
+cd booking-system
+rm src/app.controller.ts src/app.controller.spec.ts src/app.service.ts test/app.e2e.spec.ts
+```
+
+</Step>
+<Step>
+
+Copy these from the e-commerce app (or follow its steps 2 and 3): `src/accounts/`,
+`src/database/schema.service.ts`, `src/database/sql-files.d.ts`, `src/database/database-url.ts`,
+`src/app.setup.ts` and `src/main.ts`.
+
+</Step>
+<Step>
+
+Create `.env` from `examples/booking-system/.env.example`, with your `DATABASE_URL` and a real
+`STAFF_PASSWORD`: the `change-me` placeholder is too short on purpose, so the app won't boot with it.
+
+</Step>
+</Steps>
+
+The new code goes into two feature folders:
+
+```text
+src/
+├── common/       time zone helpers, booking rules
+├── resources/    what can be booked, and its free slots
+└── bookings/     booking and cancelling
+```
+
+## Step 2: The schema
+
+Opening hours are `time` columns, wall-clock times in the resource's `time_zone`. Booking times are
+`timestamptz`, instants that Postgres stores in UTC. The exclusion constraint at the end refuses a
+confirmed booking whose time range overlaps another confirmed booking of the same resource:
+
+{/* prettier-ignore */}
+```sql title="src/database/schema.sql"
+-- Instants are timestamptz (stored as UTC). Opening hours are wall-clock times in the
+-- resource's own IANA time zone.
+
+-- For the exclusion constraint below: lets a GiST index compare resource_id with =.
+create extension if not exists btree_gist;
+
+create table if not exists resources (
+  id serial primary key,
+  name text not null,
+  time_zone text not null,
+  opens_at time not null,
+  closes_at time not null,
+  slot_minutes int not null check (slot_minutes between 5 and 480),
+  active boolean not null default true,
+  check (closes_at > opens_at)
+);
+
+create table if not exists bookings (
+  id serial primary key,
+  resource_id int not null references resources (id),
+  user_id int not null references users (id),
+  starts_at timestamptz not null,
+  ends_at timestamptz not null,
+  status text not null default 'confirmed' check (status in ('confirmed', 'cancelled')),
+  created_at timestamptz not null default now(),
+  cancelled_at timestamptz,
+  check (ends_at > starts_at),
+  -- The last line of defence: two confirmed bookings of one resource can never overlap.
+  constraint bookings_no_overlap exclude using gist (
+    resource_id with =,
+    tstzrange(starts_at, ends_at, '[)') with &&
+  ) where (status = 'confirmed')
+);
+```
+
+`btree_gist` lets one GiST index compare `resource_id` with `=` and the range with `&&` (overlaps).
+`'[)'` makes ranges half-open, so a booking ending at 10:00 and one starting at 10:00 don't
+overlap. Cancelled bookings fall outside the `where`, so their slot can be booked again.
+`closes_at > opens_at` means opening hours can't cross midnight; a resource open from 22:00 to
+02:00 needs two days' hours, which this app doesn't model. The `users` and `sessions` tables (and
+the index on `sessions.expires_at`) are the same as in the e-commerce app.
+
+## Step 3: Time zones
+
+Two small helpers do all the conversion the app needs. `isTimeZone()` accepts `UTC` and IANA
+`Area/Location` names, and refuses fixed offsets (`+02:00`, `Etc/GMT-2`) and abbreviations (`CET`,
+`EST`), which don't follow a place's daylight saving rules. `localIso()` shows an instant as
+wall-clock time in a zone, with that date's offset:
+
+```ts title="src/common/time.ts"
+/**
+ * True for `UTC` or an IANA `Area/Location` name this runtime knows, such as `Europe/Berlin`.
+ * Fixed offsets (`+02:00`, `Etc/GMT-2`) and abbreviations (`CET`, `EST`) are refused: they
+ * don't follow a place's daylight saving rules.
+ */
+export function isTimeZone(name: string): boolean {
+  if (name !== 'UTC' && (!name.includes('/') || name.startsWith('Etc/'))) return false;
+
+  try {
+    // Throws a RangeError for a name it doesn't know.
+    return new Intl.DateTimeFormat('en-US', { timeZone: name }).resolvedOptions().timeZone !== '';
+  } catch {
+    return false;
+  }
+}
+
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+function formatFor(timeZone: string): Intl.DateTimeFormat {
+  let format = formats.get(timeZone);
+
+  if (!format) {
+    format = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZoneName: 'longOffset',
+    });
+    formats.set(timeZone, format);
+  }
+
+  return format;
+}
+
+/**
+ * An instant as wall-clock time in `timeZone`, with its UTC offset on that date:
+ * `localIso(new Date('2027-03-28T07:00:00Z'), 'Europe/Berlin')` is `2027-03-28T09:00:00+02:00`.
+ */
+export function localIso(instant: Date, timeZone: string): string {
+  const parts = Object.fromEntries(
+    formatFor(timeZone)
+      .formatToParts(instant)
+      .map((p) => [p.type, p.value]),
+  );
+  // 'GMT+02:00', or plain 'GMT' at offset zero.
+  const offset = parts.timeZoneName === 'GMT' ? '+00:00' : parts.timeZoneName!.slice(3);
+
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${offset}`;
+}
+
+/** The calendar date (`YYYY-MM-DD`) of an instant in `timeZone`. */
+export function localDate(instant: Date, timeZone: string): string {
+  return localIso(instant, timeZone).slice(0, 10);
+}
+```
+
+## Step 4: Resources
+
+The DTOs validate the time zone and the opening hours:
+
+```ts title="src/resources/dto/resource.dto.ts"
+import { z } from 'zod';
+import { isTimeZone } from '../../common/time';
+
+/** A wall-clock time, `HH:MM`, in the resource's time zone. */
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'A time as HH:MM');
+
+const fields = {
+  name: z.string().min(1).max(200),
+  // Always an IANA name ("Europe/Berlin"), never a fixed offset: offsets change with DST.
+  timeZone: z.string().refine(isTimeZone, 'An IANA time zone, such as Europe/Berlin'),
+  opensAt: clock,
+  closesAt: clock,
+  slotMinutes: z.number().int().min(5).max(480),
+};
+
+// Zero-padded HH:MM strings compare correctly as text.
+const hoursInOrder = (r: { opensAt?: string; closesAt?: string }) =>
+  !r.opensAt || !r.closesAt || r.closesAt > r.opensAt;
+
+export const CreateResourceDto = z
+  .object(fields)
+  .refine(hoursInOrder, { message: 'closesAt must be after opensAt', path: ['closesAt'] });
+
+export const UpdateResourceDto = z
+  .object({ ...fields, active: z.boolean() })
+  .partial()
+  .refine(hoursInOrder, { message: 'closesAt must be after opensAt', path: ['closesAt'] });
+
+export const ResourceIdParams = z.object({ id: z.coerce.number().int().positive() });
+
+/** A calendar date in the resource's time zone. */
+export const SlotsQuery = z.object({ date: z.iso.date() });
+
+export type CreateResource = z.output<typeof CreateResourceDto>;
+export type UpdateResource = z.output<typeof UpdateResourceDto>;
+```
+
+The repository. Read `slots()` now; it is explained in step 5:
+
+```ts title="src/resources/resources.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { CreateResource, UpdateResource } from './dto/resource.dto';
+import type { Resource, SlotRow } from './interfaces/resource.interface';
+
+@Injectable()
+export class ResourcesRepository {
+  private readonly sql = inject(Sql);
+
+  findAll(includeInactive: boolean): Promise<Resource[]> {
+    return this.sql<Resource[]>`
+      ${this.select(this.sql)} where active or ${includeInactive} order by id`;
+  }
+
+  async findOne(id: number, db: Sql = this.sql): Promise<Resource | undefined> {
+    const [resource] = await db<Resource[]>`${this.select(db)} where id = ${id}`;
+
+    return resource;
+  }
+
+  /**
+   * Reads a resource and locks its row until the transaction ends. Every booking of the
+   * resource takes this lock first, so bookings of one resource happen one at a time.
+   */
+  async lock(db: Sql, id: number): Promise<Resource | undefined> {
+    const [resource] = await db<Resource[]>`${this.select(db)} where id = ${id} for update`;
+
+    return resource;
+  }
+
+  async create(input: CreateResource): Promise<Resource> {
+    const [row] = await this.sql<{ id: number }[]>`
+      insert into resources (name, time_zone, opens_at, closes_at, slot_minutes)
+      values (${input.name}, ${input.timeZone}, ${input.opensAt}, ${input.closesAt},
+              ${input.slotMinutes})
+      returning id`;
+
+    return (await this.findOne(row!.id))!;
+  }
+
+  async update(id: number, input: UpdateResource): Promise<Resource | undefined> {
+    const result = await this.sql`
+      update resources set
+        name = coalesce(${input.name ?? null}, name),
+        time_zone = coalesce(${input.timeZone ?? null}, time_zone),
+        opens_at = coalesce(${input.opensAt ?? null}::time, opens_at),
+        closes_at = coalesce(${input.closesAt ?? null}::time, closes_at),
+        slot_minutes = coalesce(${input.slotMinutes ?? null}::int, slot_minutes),
+        active = coalesce(${input.active ?? null}::boolean, active)
+      where id = ${id}`;
+
+    return result.count > 0 ? this.findOne(id) : undefined;
+  }
+
+  /** Whether Postgres, which computes the slots, knows the time zone too. */
+  async knowsTimeZone(name: string): Promise<boolean> {
+    const [row] = await this.sql`select 1 from pg_timezone_names where name = ${name}`;
+
+    return row !== undefined;
+  }
+
+  /**
+   * The slots of one local calendar day that haven't started yet and start within the next
+   * `horizonDays`, and whether each is free.
+   * `date + opens_at` is a wall-clock time; `at time zone` turns it into an instant using the
+   * zone's rules for that date, so 09:00 in Berlin is 08:00Z in winter and 07:00Z in summer.
+   */
+  slots(id: number, date: string, horizonDays: number, db: Sql = this.sql): Promise<SlotRow[]> {
+    return db<SlotRow[]>`
+      select s as "startsAt", s + make_interval(mins => r.slot_minutes) as "endsAt",
+             not exists (
+               select 1 from bookings b
+               where b.resource_id = r.id and b.status = 'confirmed'
+                 and tstzrange(b.starts_at, b.ends_at, '[)')
+                     && tstzrange(s, s + make_interval(mins => r.slot_minutes), '[)')
+             ) as free
+      from resources r,
+           generate_series(
+             (${date}::date + r.opens_at) at time zone r.time_zone,
+             (${date}::date + r.closes_at) at time zone r.time_zone
+               - make_interval(mins => r.slot_minutes),
+             make_interval(mins => r.slot_minutes)
+           ) s
+      where r.id = ${id} and s > now() and s <= now() + make_interval(days => ${horizonDays})
+      order by s`;
+  }
+
+  private select(db: Sql) {
+    return db`
+      select id, name, time_zone as "timeZone", to_char(opens_at, 'HH24:MI') as "opensAt",
+             to_char(closes_at, 'HH24:MI') as "closesAt", slot_minutes as "slotMinutes", active
+      from resources`;
+  }
+}
+```
+
+The service also asks Postgres whether it knows the zone (`pg_timezone_names`), since Postgres is
+what computes the slots:
+
+```ts title="src/resources/resources.service.ts"
+import { Injectable, NotFoundException, UnprocessableEntityException, inject } from 'bunavel';
+import { bookingRules } from '../common/booking-rules';
+import { localIso } from '../common/time';
+import type { CreateResource, UpdateResource } from './dto/resource.dto';
+import type { Resource, Slot, SlotRow } from './interfaces/resource.interface';
+import { ResourcesRepository } from './resources.repository';
+
+@Injectable()
+export class ResourcesService {
+  private readonly resources = inject(ResourcesRepository);
+  private readonly rules = bookingRules();
+
+  findAll(isStaff: boolean): Promise<Resource[]> {
+    return this.resources.findAll(isStaff);
+  }
+
+  async findOne(id: number, isStaff: boolean): Promise<Resource> {
+    const resource = await this.resources.findOne(id);
+
+    if (!resource || (!resource.active && !isStaff)) {
+      throw new NotFoundException(`Resource ${id} not found`);
+    }
+
+    return resource;
+  }
+
+  async create(input: CreateResource): Promise<Resource> {
+    await this.checkTimeZone(input.timeZone);
+
+    return this.resources.create(input);
+  }
+
+  async update(id: number, input: UpdateResource): Promise<Resource> {
+    if (input.timeZone) await this.checkTimeZone(input.timeZone);
+
+    const current = await this.resources.findOne(id);
+
+    if (!current) throw new NotFoundException(`Resource ${id} not found`);
+
+    // The DTO checks the order when both times are sent; this covers one of them alone.
+    if ((input.closesAt ?? current.closesAt) <= (input.opensAt ?? current.opensAt)) {
+      throw new UnprocessableEntityException('closesAt must be after opensAt');
+    }
+
+    return (await this.resources.update(id, input))!;
+  }
+
+  /** The free slots of a calendar day in the resource's time zone. */
+  async freeSlots(id: number, date: string) {
+    const resource = await this.findOne(id, false);
+    const rows = await this.resources.slots(id, date, this.rules.horizonDays);
+
+    return {
+      resourceId: id,
+      date,
+      timeZone: resource.timeZone,
+      slots: rows.filter((r) => r.free).map((r) => toSlot(r, resource.timeZone)),
+    };
+  }
+
+  private async checkTimeZone(name: string): Promise<void> {
+    if (!(await this.resources.knowsTimeZone(name))) {
+      throw new UnprocessableEntityException(`Unknown time zone ${name}`);
+    }
+  }
+}
+
+export function toSlot(row: SlotRow, timeZone: string): Slot {
+  return {
+    startsAt: row.startsAt.toISOString(),
+    endsAt: row.endsAt.toISOString(),
+    localStartsAt: localIso(row.startsAt, timeZone),
+    localEndsAt: localIso(row.endsAt, timeZone),
+  };
+}
+```
+
+`bookingRules()` reads how far ahead slots are shown and how many upcoming bookings a customer may
+hold (staff aren't limited). Both are commented out in `.env.example` with their defaults:
+
+```ts title="src/common/booking-rules.ts"
+export interface BookingRules {
+  /** How far ahead slots are shown and can be booked. */
+  horizonDays: number;
+  /** Upcoming confirmed bookings one customer may hold at once (staff aren't limited). */
+  maxUpcomingPerCustomer: number;
+}
+
+function count(value: string | undefined, fallback: number, name: string): number {
+  const n = Number(value ?? fallback);
+
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${name} must be a positive whole number`);
+
+  return n;
+}
+
+/** BOOKING_HORIZON_DAYS (default 180) and BOOKING_LIMIT (default 5) from the environment. */
+export function bookingRules(env: Record<string, string | undefined> = process.env): BookingRules {
+  return {
+    horizonDays: count(env.BOOKING_HORIZON_DAYS, 180, 'BOOKING_HORIZON_DAYS'),
+    maxUpcomingPerCustomer: count(env.BOOKING_LIMIT, 5, 'BOOKING_LIMIT'),
+  };
+}
+```
+
+The controller follows the pattern of the e-commerce catalog: reading is `@Public()`, writing needs
+`@Roles('staff')`:
+
+```ts title="src/resources/resources.controller.ts"
+import { Controller, Get, Patch, Post, inject, type Ctx } from 'bunavel';
+import { Public, Roles } from 'bunavel/auth';
+import {
+  CreateResourceDto,
+  ResourceIdParams,
+  SlotsQuery,
+  UpdateResourceDto,
+} from './dto/resource.dto';
+import { ResourcesService } from './resources.service';
+
+@Controller('/resources')
+export class ResourcesController {
+  private readonly resources = inject(ResourcesService);
+
+  @Get('/')
+  @Public()
+  findAll(ctx: Ctx<'/'>) {
+    return this.resources.findAll(ctx.user?.role === 'staff');
+  }
+
+  @Get('/:id', { params: ResourceIdParams })
+  @Public()
+  findOne(ctx: Ctx<'/:id', { params: typeof ResourceIdParams }>) {
+    return this.resources.findOne(ctx.params.id, ctx.user?.role === 'staff');
+  }
+
+  /** `?date=2027-03-28` is a day in the resource's own time zone, not the caller's. */
+  @Get('/:id/slots', { params: ResourceIdParams, query: SlotsQuery })
+  @Public()
+  slots(ctx: Ctx<'/:id/slots', { params: typeof ResourceIdParams; query: typeof SlotsQuery }>) {
+    return this.resources.freeSlots(ctx.params.id, ctx.query.date);
+  }
+
+  @Post('/', { body: CreateResourceDto })
+  @Roles('staff')
+  create(ctx: Ctx<'/', { body: typeof CreateResourceDto }>) {
+    ctx.status(201);
+
+    return this.resources.create(ctx.body);
+  }
+
+  @Patch('/:id', { params: ResourceIdParams, body: UpdateResourceDto })
+  @Roles('staff')
+  update(ctx: Ctx<'/:id', { params: typeof ResourceIdParams; body: typeof UpdateResourceDto }>) {
+    return this.resources.update(ctx.params.id, ctx.body);
+  }
+}
+```
+
+Copy `src/resources/interfaces/resource.interface.ts` and `src/resources/resources.module.ts` (it
+exports `ResourcesRepository`). The root module so far:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { HealthModule, sqlCheck } from 'bunavel/health';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { AccountsService } from './accounts/accounts.service';
+import { authRateLimit } from './accounts/auth-rate-limit';
+import { databaseUrl } from './database/database-url';
+import { SchemaService } from './database/schema.service';
+import { ResourcesModule } from './resources/resources.module';
+
+@Module({
+  imports: [
+    // The factory runs at boot, so DATABASE_URL is read when the app starts.
+    SqlModule.forRootAsync({
+      useFactory: () => ({ url: databaseUrl() }),
+    }),
+    PasswordsModule.forRoot(),
+    AuthModule.forRootAsync({
+      imports: [AccountsModule],
+      inject: [AccountsService],
+      useFactory: (accounts: AccountsService) => ({
+        authenticate: (ctx) => accounts.authenticate(ctx.headers.get('authorization')),
+      }),
+    }),
+    ThrottlerModule.forRootAsync({ useFactory: () => authRateLimit() }),
+    HealthModule.forRoot({ checks: [sqlCheck({ name: 'database' })] }),
+    AccountsModule,
+    ResourcesModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### Checkpoint
+
+```sh
+bun run start:dev
+curl -X POST localhost:3000/resources -H "authorization: Bearer $STAFF" \
+  -H 'content-type: application/json' \
+  -d '{"name":"Tennis court 1","timeZone":"Europe/Berlin","opensAt":"09:00","closesAt":"12:00","slotMinutes":60}'
+```
+
+```json
+{
+  "id": 1,
+  "name": "Tennis court 1",
+  "timeZone": "Europe/Berlin",
+  "opensAt": "09:00",
+  "closesAt": "12:00",
+  "slotMinutes": 60,
+  "active": true
+}
+```
+
+A fixed offset is refused:
+
+```json
+{
+  "statusCode": 400,
+  "message": "Validation failed",
+  "issues": [
+    { "in": "body", "path": "timeZone", "message": "An IANA time zone, such as Europe/Berlin" }
+  ]
+}
+```
+
+## Step 5: Free slots
+
+A day's slots are computed in SQL, in `slots()` above. `date + opens_at` is a wall-clock time
+without a zone, and `at time zone r.time_zone` turns it into an instant using that zone's rules
+**for that date**. `generate_series` then steps through the opening hours in real time, and `not
+exists` marks the slots a confirmed booking overlaps. Slots that have started, or that start past
+the booking horizon (`BOOKING_HORIZON_DAYS`, 180 days by default), are left out.
+
+The `date` query parameter is a day **in the resource's time zone**, not the caller's and not UTC.
+
+On the two days a year the clocks change, Postgres decides:
+
+- **Clocks go back.** The repeated hour is counted twice: 01:00 to 04:00 is four real hours, so a
+  resource with those hours has four hourly slots, `02:00+02:00` and `02:00+01:00` among them.
+- **Clocks go forward.** A wall-clock time that doesn't exist that day, such as 02:30, is read as
+  the time after the jump (03:30 summer time). Avoid opening hours inside that hour.
+
+### Checkpoint
+
+A winter day and the day the clocks go forward show the same local hours at different UTC
+instants:
+
+```sh
+curl 'localhost:3000/resources/1/slots?date=2026-12-21'
+```
+
+```json
+{
+  "resourceId": 1,
+  "date": "2026-12-21",
+  "timeZone": "Europe/Berlin",
+  "slots": [
+    {
+      "startsAt": "2026-12-21T08:00:00.000Z",
+      "endsAt": "2026-12-21T09:00:00.000Z",
+      "localStartsAt": "2026-12-21T09:00:00+01:00",
+      "localEndsAt": "2026-12-21T10:00:00+01:00"
+    },
+    {
+      "startsAt": "2026-12-21T09:00:00.000Z",
+      "endsAt": "2026-12-21T10:00:00.000Z",
+      "localStartsAt": "2026-12-21T10:00:00+01:00",
+      "localEndsAt": "2026-12-21T11:00:00+01:00"
+    },
+    {
+      "startsAt": "2026-12-21T10:00:00.000Z",
+      "endsAt": "2026-12-21T11:00:00.000Z",
+      "localStartsAt": "2026-12-21T11:00:00+01:00",
+      "localEndsAt": "2026-12-21T12:00:00+01:00"
+    }
+  ]
+}
+```
+
+```sh
+curl 'localhost:3000/resources/1/slots?date=2027-03-28'
+```
+
+```json
+{
+  "resourceId": 1,
+  "date": "2027-03-28",
+  "timeZone": "Europe/Berlin",
+  "slots": [
+    {
+      "startsAt": "2027-03-28T07:00:00.000Z",
+      "endsAt": "2027-03-28T08:00:00.000Z",
+      "localStartsAt": "2027-03-28T09:00:00+02:00",
+      "localEndsAt": "2027-03-28T10:00:00+02:00"
+    },
+    {
+      "startsAt": "2027-03-28T08:00:00.000Z",
+      "endsAt": "2027-03-28T09:00:00.000Z",
+      "localStartsAt": "2027-03-28T10:00:00+02:00",
+      "localEndsAt": "2027-03-28T11:00:00+02:00"
+    },
+    {
+      "startsAt": "2027-03-28T09:00:00.000Z",
+      "endsAt": "2027-03-28T10:00:00.000Z",
+      "localStartsAt": "2027-03-28T11:00:00+02:00",
+      "localEndsAt": "2027-03-28T12:00:00+02:00"
+    }
+  ]
+}
+```
+
+## Step 6: Booking without double booking
+
+A booking request names the resource and the slot's start, **with an offset**. A bare local time
+such as `2026-12-21T10:00:00` is refused, because the server would have to guess its zone:
+
+```ts title="src/bookings/dto/booking.dto.ts"
+import { z } from 'zod';
+
+export const CreateBookingDto = z.object({
+  resourceId: z.number().int().positive(),
+  // An instant with its offset ("2027-03-28T09:00:00+02:00" or "...07:00:00Z"). A bare local
+  // time is refused: the server would have to guess which time zone it meant.
+  startsAt: z.iso.datetime({ offset: true }),
+});
+
+export const ListBookingsQuery = z.object({
+  resourceId: z.coerce.number().int().positive().optional(),
+});
+
+export const BookingIdParams = z.object({ id: z.coerce.number().int().positive() });
+```
+
+The repository takes the locks and runs the counts:
+
+```ts title="src/bookings/bookings.repository.ts"
+import { Injectable, inject } from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { BookingRow } from './interfaces/booking.interface';
+
+@Injectable()
+export class BookingsRepository {
+  private readonly sql = inject(Sql);
+
+  /**
+   * Locks the customer's row until the transaction ends, so one customer's bookings happen one
+   * at a time and the limit below can't be passed by booking several slots at once.
+   */
+  async lockCustomer(db: Sql, userId: number): Promise<void> {
+    await db`select id from users where id = ${userId} for no key update`;
+  }
+
+  /** The customer's confirmed bookings that haven't started yet. */
+  async countUpcoming(db: Sql, userId: number): Promise<number> {
+    const [row] = await db<{ n: number }[]>`
+      select count(*)::int as n from bookings
+      where user_id = ${userId} and status = 'confirmed' and starts_at > now()`;
+
+    return row!.n;
+  }
+
+  async insert(
+    db: Sql,
+    booking: { resourceId: number; userId: number; startsAt: Date; endsAt: Date },
+  ): Promise<number> {
+    const [row] = await db<{ id: number }[]>`
+      insert into bookings (resource_id, user_id, starts_at, ends_at)
+      values (${booking.resourceId}, ${booking.userId}, ${booking.startsAt}, ${booking.endsAt})
+      returning id`;
+
+    return row!.id;
+  }
+
+  /** Reads a booking and locks its row until the transaction ends. */
+  async lock(db: Sql, id: number): Promise<BookingRow | undefined> {
+    const [row] = await db<BookingRow[]>`${this.select(db)} where b.id = ${id} for update of b`;
+
+    return row;
+  }
+
+  async markCancelled(db: Sql, id: number): Promise<void> {
+    await db`update bookings set status = 'cancelled', cancelled_at = now() where id = ${id}`;
+  }
+
+  async findOne(id: number): Promise<BookingRow | undefined> {
+    const [row] = await this.sql<BookingRow[]>`${this.select(this.sql)} where b.id = ${id}`;
+
+    return row;
+  }
+
+  /** Bookings by start time: one user's, or everyone's when `userId` is null. */
+  findMany(userId: number | null, resourceId: number | undefined): Promise<BookingRow[]> {
+    return this.sql<BookingRow[]>`
+      ${this.select(this.sql)}
+      where (${userId}::int is null or b.user_id = ${userId})
+        and (${resourceId ?? null}::int is null or b.resource_id = ${resourceId ?? null})
+      order by b.starts_at
+      limit 100`;
+  }
+
+  private select(db: Sql) {
+    return db`
+      select b.id, b.resource_id as "resourceId", r.name as "resourceName",
+             r.time_zone as "timeZone", b.user_id as "userId", b.status,
+             b.starts_at as "startsAt", b.ends_at as "endsAt", b.created_at as "createdAt",
+             b.cancelled_at as "cancelledAt"
+      from bookings b join resources r on r.id = b.resource_id`;
+  }
+}
+```
+
+The service:
+
+```ts title="src/bookings/bookings.service.ts"
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+  inject,
+} from 'bunavel';
+import { Sql } from 'bunavel/sql';
+import type { User } from '../accounts/interfaces/user.interface';
+import { bookingRules } from '../common/booking-rules';
+import { localDate, localIso } from '../common/time';
+import { ResourcesRepository } from '../resources/resources.repository';
+import { BookingsRepository } from './bookings.repository';
+import type { Booking, BookingRow } from './interfaces/booking.interface';
+
+@Injectable()
+export class BookingsService {
+  private readonly sql = inject(Sql);
+  private readonly bookings = inject(BookingsRepository);
+  private readonly resources = inject(ResourcesRepository);
+  private readonly rules = bookingRules();
+
+  /**
+   * Books the slot that starts at `startsAt`. The customer's row is locked first, then the
+   * resource's, so two requests for the same resource run one after the other: the second one
+   * sees the first one's booking and gets a 409. The exclusion constraint backs this up.
+   */
+  async book(user: User, resourceId: number, startsAt: string): Promise<Booking> {
+    const at = new Date(startsAt);
+
+    const { horizonDays, maxUpcomingPerCustomer } = this.rules;
+
+    if (at.getTime() > Date.now() + horizonDays * 24 * 60 * 60 * 1000) {
+      throw new UnprocessableEntityException(`Bookings open ${horizonDays} days ahead`);
+    }
+
+    const id = await this.sql.begin(async (tx) => {
+      await this.bookings.lockCustomer(tx, user.id);
+
+      // Staff (booking for someone at the desk, say) aren't limited.
+      if (
+        user.role !== 'staff' &&
+        (await this.bookings.countUpcoming(tx, user.id)) >= maxUpcomingPerCustomer
+      ) {
+        throw new UnprocessableEntityException(
+          `You can hold at most ${maxUpcomingPerCustomer} upcoming bookings`,
+        );
+      }
+
+      const resource = await this.resources.lock(tx, resourceId);
+
+      if (!resource?.active) throw new NotFoundException(`Resource ${resourceId} not found`);
+
+      // The slots of the day `at` falls on, in the resource's own time zone.
+      const day = localDate(at, resource.timeZone);
+      const slot = (await this.resources.slots(resourceId, day, horizonDays, tx)).find(
+        (s) => s.startsAt.getTime() === at.getTime(),
+      );
+
+      if (!slot) {
+        throw new UnprocessableEntityException(
+          `${localIso(at, resource.timeZone)} is not the start of a future slot`,
+        );
+      }
+
+      if (!slot.free) throw new ConflictException('That slot is already booked');
+
+      return this.bookings.insert(tx, {
+        resourceId,
+        userId: user.id,
+        startsAt: slot.startsAt,
+        endsAt: slot.endsAt,
+      });
+    });
+
+    return toBooking((await this.bookings.findOne(id))!);
+  }
+
+  /** Staff see every booking; customers only their own. */
+  async findAll(user: User, resourceId: number | undefined): Promise<Booking[]> {
+    const rows = await this.bookings.findMany(user.role === 'staff' ? null : user.id, resourceId);
+
+    return rows.map(toBooking);
+  }
+
+  async findOne(user: User, id: number): Promise<Booking> {
+    const row = await this.bookings.findOne(id);
+
+    if (!row || (user.role !== 'staff' && row.userId !== user.id)) {
+      throw new NotFoundException(`Booking ${id} not found`);
+    }
+
+    return toBooking(row);
+  }
+
+  /** The customer, or staff, cancels a booking that hasn't started. Its slot is free again. */
+  async cancel(user: User, id: number): Promise<Booking> {
+    await this.sql.begin(async (tx) => {
+      const row = await this.bookings.lock(tx, id);
+
+      if (!row || (user.role !== 'staff' && row.userId !== user.id)) {
+        throw new NotFoundException(`Booking ${id} not found`);
+      }
+
+      if (row.status === 'cancelled') throw new ConflictException('Booking is already cancelled');
+
+      if (row.startsAt.getTime() <= Date.now()) {
+        throw new ConflictException('Booking has already started');
+      }
+
+      await this.bookings.markCancelled(tx, id);
+    });
+
+    return toBooking((await this.bookings.findOne(id))!);
+  }
+}
+
+function toBooking(row: BookingRow): Booking {
+  return {
+    ...row,
+    startsAt: row.startsAt.toISOString(),
+    endsAt: row.endsAt.toISOString(),
+    localStartsAt: localIso(row.startsAt, row.timeZone),
+    localEndsAt: localIso(row.endsAt, row.timeZone),
+  };
+}
+```
+
+`book()` runs in one transaction:
+
+1. **Lock the customer's row** and count their upcoming bookings. A customer may hold
+   `BOOKING_LIMIT` (5) at once; staff, who may book for others, aren't limited. Counting and then inserting would be a race, so a customer's
+   bookings run one at a time; booking six slots in parallel gives five bookings and one `422`.
+2. **Lock the resource row.** A second booking of the same resource waits here until the first
+   commits, then sees its booking. Bookings of different resources don't wait for each other.
+3. **Find the slot.** The instant is turned into the resource's local date, and must be exactly
+   the start of one of that day's slots. `10:00+01:00` and `09:00Z` are the same instant, so they
+   are the same slot.
+4. **Insert.** If the code above ever had a bug, the exclusion constraint would still refuse the
+   overlap, and bunavel's [error mapping](/docs/http/error-mapping) turns that into a `409`.
+
+The locks are always taken in the same order (customer, then resource), so two bookings can't
+deadlock. Cancelling locks the booking row, so two cancels at once can't both succeed, and refuses a
+booking that has already started.
+
+Copy `src/bookings/interfaces/booking.interface.ts`, `src/bookings/bookings.controller.ts` (`POST
+/bookings`, `GET /bookings`, `GET /bookings/:id`, `POST /bookings/:id/cancel`, all for the
+signed-in user) and `src/bookings/bookings.module.ts` (it imports `ResourcesModule`). The finished
+root module adds `BookingsModule`:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { HealthModule, sqlCheck } from 'bunavel/health';
+import { SqlModule } from 'bunavel/sql';
+import { ThrottlerModule } from 'bunavel/throttler';
+import { AccountsModule } from './accounts/accounts.module';
+import { AccountsService } from './accounts/accounts.service';
+import { authRateLimit } from './accounts/auth-rate-limit';
+import { BookingsModule } from './bookings/bookings.module';
+import { databaseUrl } from './database/database-url';
+import { SchemaService } from './database/schema.service';
+import { ResourcesModule } from './resources/resources.module';
+
+@Module({
+  imports: [
+    // The factory runs at boot, so DATABASE_URL is read when the app starts.
+    SqlModule.forRootAsync({
+      useFactory: () => ({ url: databaseUrl() }),
+    }),
+    PasswordsModule.forRoot(),
+    AuthModule.forRootAsync({
+      imports: [AccountsModule],
+      inject: [AccountsService],
+      useFactory: (accounts: AccountsService) => ({
+        authenticate: (ctx) => accounts.authenticate(ctx.headers.get('authorization')),
+      }),
+    }),
+    ThrottlerModule.forRootAsync({ useFactory: () => authRateLimit() }),
+    HealthModule.forRoot({ checks: [sqlCheck({ name: 'database' })] }),
+    AccountsModule,
+    ResourcesModule,
+    BookingsModule,
+  ],
+  providers: [SchemaService],
+})
+export class AppModule {}
+```
+
+### Checkpoint
+
+```sh
+curl -X POST localhost:3000/bookings -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"resourceId":1,"startsAt":"2026-12-21T09:00:00+01:00"}'
+```
+
+```json
+{
+  "id": 1,
+  "resourceId": 1,
+  "resourceName": "Tennis court 1",
+  "timeZone": "Europe/Berlin",
+  "userId": 2,
+  "status": "confirmed",
+  "startsAt": "2026-12-21T08:00:00.000Z",
+  "endsAt": "2026-12-21T09:00:00.000Z",
+  "createdAt": "2026-12-14T15:24:19.961Z",
+  "cancelledAt": null,
+  "localStartsAt": "2026-12-21T09:00:00+01:00",
+  "localEndsAt": "2026-12-21T10:00:00+01:00"
+}
+```
+
+Another customer asking for the same instant written in UTC, a time in the middle of a slot, and
+a time without an offset:
+
+```json
+{ "statusCode": 409, "message": "That slot is already booked" }
+```
+
+```json
+{ "statusCode": 422, "message": "2026-12-21T09:30:00+01:00 is not the start of a future slot" }
+```
+
+```json
+{
+  "statusCode": 400,
+  "message": "Validation failed",
+  "issues": [{ "in": "body", "path": "startsAt", "message": "Invalid ISO datetime" }]
+}
+```
+
+Six requests for the 10:00 slot sent at once get one booking:
+
+```sh
+for i in 1 2 3 4 5 6; do
+  curl -s -o /dev/null -w "%{http_code}\n" -X POST localhost:3000/bookings \
+    -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+    -d '{"resourceId":1,"startsAt":"2026-12-21T10:00:00+01:00"}' &
+done; wait
+```
+
+```text
+201
+409
+409
+409
+409
+409
+```
+
+## Step 7: Tests
+
+Racing requests in a test are only a smoke test: the pool may happen to run them one after the
+other, and the test would pass without any lock. This test makes the race certain. It holds the
+resource lock itself, sends a booking, checks that the request is waiting, books the slot inside
+its own transaction and commits. With the lock in place the request then answers `409`; remove
+`for update` from `lock()` and it fails:
+
+{/* prettier-ignore */}
+```ts title="test/bookings.e2e.test.ts"
+  test('a booking waits for another booking of the same resource to commit', async () => {
+    const { resource, slots } = await resourceWithSlots();
+    const customer = await newCustomer(t.app);
+    const sql = t.app.get(Sql);
+    let resolved = false;
+    let pending: Promise<number> | undefined;
+
+    // Play a booking in flight: hold the resource lock, book the slot, then commit.
+    await sql.begin(async (tx) => {
+      await tx`select id from resources where id = ${resource.id} for update`;
+      pending = book(customer, resource.id, slots[0]!.startsAt).then((res) => {
+        resolved = true;
+
+        return res.status;
+      });
+      await Bun.sleep(200);
+      expect(resolved).toBe(false); // the request is waiting for the lock
+      await tx`
+        insert into bookings (resource_id, user_id, starts_at, ends_at)
+        values (${resource.id}, 1, ${slots[0]!.startsAt}, ${slots[1]!.startsAt})`;
+    });
+
+    // Once the lock is released, the request sees the booking and refuses the slot.
+    expect(await pending).toBe(409);
+  });
+```
+
+The rest of `examples/booking-system/test`:
+
+- `bookings.e2e.test.ts`: the slot leaving the free list, the same instant in another offset,
+  refused times, the per-customer limit under concurrency, the exclusion constraint on a direct
+  insert, cancellations and listing;
+- `resources.e2e.test.ts`: staff-only changes, refused zones and hours, slots across both clock
+  changes, the horizon, Pacific/Auckland (where 09:00 is still the previous day in UTC), inactive
+  resources;
+- `accounts.e2e.test.ts`: the same account tests as the e-commerce app;
+- `time.test.ts` and `config.test.ts`: no database needed.
+
+The clock-change tests use the next spring-forward and fall-back days, whatever today's date, and
+set `BOOKING_HORIZON_DAYS=400` so both are inside the horizon.
+
+```sh
+TEST_PG_URL=postgres://bunavel:bunavel@localhost:5432/bunavel bun test
+```
+
+```text
+
+ 31 pass
+ 0 fail
+ 51 expect() calls
+Ran 31 tests across 5 files. [5.57s]
+```
+
+## Step 8: Deploy
+
+The build, the Dockerfile and the environment are the same as in the
+[e-commerce tutorial](/docs/tutorials/ecommerce#step-9-build-and-deploy). Three things are specific
+to this app:
+
+- The database role needs to be able to create `btree_gist` once, or create it yourself before the
+  first boot.
+- `BOOKING_HORIZON_DAYS` and `BOOKING_LIMIT` set the rules; the defaults are 180 days and 5 bookings.
+- The system time zone of the hosts and the database doesn't matter: the app never uses it. Time
+  zone rules come from Postgres and from Bun's ICU data, so keep both updated when governments
+  change their clocks.
+
+## Next steps
+
+- Hold a slot while the customer pays: add a `held` status that expires, and confirm it from a
+  payment webhook as in [Payments with webhooks](/docs/tutorials/payments-webhooks).
+- Send reminders the day before with [task scheduling](/docs/application/task-scheduling) or a
+  [durable workflow](/docs/reliability/durable-workflows) that sleeps until then.
+- Lock across services instead of in one database with
+  [distributed locks](/docs/reliability/distributed-locks).
