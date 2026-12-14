@@ -151,6 +151,8 @@ export class SessionHandle<T extends object = SessionData> {
       createdAt: now,
       lastSeen: now,
     };
+    // Later reads and writes in this request go to the new record, not the replaced one.
+    this.#loading = Promise.resolve(this.#record);
     this.#id = newSessionId();
     this.#stored = false;
     this.#destroyed = false;

@@ -13,12 +13,9 @@ export class AuthController {
 
     if (!user) throw new UnauthorizedException('Wrong email or password');
 
-    // Flashed before login(): login() calls regenerate(), which replaces the session record,
-    // and a flash already queued is carried into the new one.
-    await session(ctx).flash('info', `Welcome back, ${user.name}`);
-    // A new session id (against session fixation), keeping the data and flash messages, so
-    // the cart survives.
+    // A new session id (against session fixation), keeping the data, so the cart survives.
     await login(ctx, user.id);
+    await session(ctx).flash('info', `Welcome back, ${user.name}`);
 
     return { signedIn: true };
   }

@@ -155,6 +155,25 @@ class Pages {
 
     return 'ok';
   }
+  @Post('/login-flash')
+  async loginFlash(ctx: Ctx<'/login-flash'>) {
+    await login(ctx, 'u1');
+    await session(ctx).flash('info', 'Welcome back');
+
+    return 'in';
+  }
+  @Post('/regenerate-then')
+  async regenerateThen(ctx: Ctx<'/regenerate-then'>) {
+    const s = session<Record<string, unknown>>(ctx);
+    const { keepData, op } = (await ctx.readBody()) as { keepData: boolean; op: string };
+
+    await s.regenerate({ keepData });
+
+    if (op === 'set') await s.set('b', 2);
+    else await s.clear();
+
+    return 'ok';
+  }
   @Post('/save-early')
   async saveEarly(ctx: Ctx<'/save-early'>) {
     await session<{ a: number }>(ctx).set('a', 1);

@@ -200,6 +200,30 @@ describe('session lifecycle: expiry, touches, concurrent requests', () => {
     expect(await browser.json('/s/get')).toEqual({});
   });
 
+  test('flash() after login() in the same request reaches the next request', async () => {
+    const { browser } = await make();
+
+    await post(browser, '/s/login-flash');
+    expect(await browser.json('/s/flashes')).toEqual(['Welcome back']);
+    expect(await browser.json('/s/get')).toEqual({ userId: 'u1' });
+  });
+
+  test('writes after regenerate() land in the new session', async () => {
+    const { browser } = await make();
+
+    const run = async (keepData: boolean, op: string) => {
+      await post(browser, '/s/set', { a: 1 });
+      await post(browser, '/s/regenerate-then', { keepData, op });
+
+      return browser.json('/s/get');
+    };
+
+    expect(await run(false, 'set')).toEqual({ b: 2 });
+    expect(await run(true, 'set')).toEqual({ a: 1, b: 2 });
+    expect(await run(true, 'clear')).toEqual({});
+    expect(await run(false, 'clear')).toEqual({});
+  });
+
   test('the cookie is cleared with the attributes it was set with', async () => {
     const { browser } = await make({
       cookie: { name: '__Host-sid', secure: true, sameSite: 'none', partitioned: true },
