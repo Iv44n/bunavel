@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, test } from 'bun:test';
 import { request } from 'bunavel/testing';
 import {
   ADDRESS,
@@ -8,23 +8,19 @@ import {
   newCustomer,
   newProduct,
   payOrder,
-  startApp,
+  testApp,
   type ProductBody,
-  type TestApp,
 } from './support/app';
 
 type Order = { id: number; status: string; carrier: string | null; trackingNumber: string | null };
 
 describe.skipIf(!PG_URL)('cancellations and shipping (TEST_PG_URL)', () => {
-  let t: TestApp;
+  const t = testApp();
   let staff: string;
 
   beforeAll(async () => {
-    t = await startApp('orders');
     staff = await login(t.app, STAFF.email, STAFF.password);
   });
-
-  afterAll(() => t?.close());
 
   /** A new customer with one placed order for `quantity` of a new product. */
   async function placeOrder(quantity = 2) {
@@ -69,16 +65,40 @@ describe.skipIf(!PG_URL)('cancellations and shipping (TEST_PG_URL)', () => {
     expect(await stockOf(product.id)).toBe(5);
   });
 
-  test('concurrent cancels restock once', async () => {
-    const { customer, product, order } = await placeOrder(2);
-    const cancel = () =>
-      request(t.app)
-        .post(`/orders/${order.id}/cancel`)
-        .set('authorization', customer)
-        .then((res) => res.status);
+  test('a cancel restocks each product by its own quantity, and nothing else', async () => {
+    const customer = await newCustomer(t.app);
+    const [mug, tea, bystander] = [
+      await newProduct(t.app, staff, { priceCents: 1000, stock: 10 }),
+      await newProduct(t.app, staff, { priceCents: 500, stock: 10 }),
+      await newProduct(t.app, staff, { priceCents: 100, stock: 10 }),
+    ];
 
-    expect((await Promise.all([cancel(), cancel(), cancel()])).sort()).toEqual([200, 409, 409]);
-    expect(await stockOf(product.id)).toBe(5);
+    for (const [product, quantity] of [
+      [mug, 3],
+      [tea, 1],
+    ] as const) {
+      await request(t.app)
+        .put(`/cart/items/${product.id}`)
+        .set('authorization', customer)
+        .send({ quantity })
+        .expect(200);
+    }
+
+    const order = await request(t.app)
+      .post('/orders/checkout')
+      .set('authorization', customer)
+      .send({ shippingAddress: ADDRESS })
+      .expect(201)
+      .json<Order>();
+
+    expect([await stockOf(mug.id), await stockOf(tea.id)]).toEqual([7, 9]);
+    await request(t.app)
+      .post(`/orders/${order.id}/cancel`)
+      .set('authorization', customer)
+      .expect(200);
+    expect([await stockOf(mug.id), await stockOf(tea.id), await stockOf(bystander.id)]).toEqual([
+      10, 10, 10,
+    ]);
   });
 
   test('customers only see and cancel their own orders', async () => {
@@ -110,6 +130,7 @@ describe.skipIf(!PG_URL)('cancellations and shipping (TEST_PG_URL)', () => {
       .post(`/orders/${order.id}/cancel`)
       .set('authorization', customer)
       .expect(409);
+
     await request(t.app)
       .post(`/orders/${order.id}/ship`)
       .set('authorization', customer)

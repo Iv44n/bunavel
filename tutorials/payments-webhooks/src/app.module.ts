@@ -1,5 +1,6 @@
 import { Module } from 'bunavel';
 import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { DrizzleModule } from 'bunavel/drizzle';
 import { HealthModule, sqlCheck } from 'bunavel/health';
 import { OutboxModule } from 'bunavel/outbox';
 import { ScheduleModule } from 'bunavel/schedule';
@@ -11,7 +12,7 @@ import { AccountsService } from './accounts/accounts.service';
 import { authRateLimit } from './accounts/auth-rate-limit';
 import { CartModule } from './cart/cart.module';
 import { databaseUrl } from './database/database-url';
-import { SchemaService } from './database/schema.service';
+import { dbSchema } from './database/db';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { paymentsConfig } from './payments/payments.config';
@@ -23,6 +24,8 @@ import { ProductsModule } from './products/products.module';
     SqlModule.forRootAsync({
       useFactory: () => ({ url: databaseUrl() }),
     }),
+    // Drizzle runs on SqlModule's pool: one set of connections for both.
+    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
     PasswordsModule.forRoot(),
     AuthModule.forRootAsync({
       imports: [AccountsModule],
@@ -31,9 +34,10 @@ import { ProductsModule } from './products/products.module';
         authenticate: (ctx) => accounts.authenticate(ctx.headers.get('authorization')),
       }),
     }),
-    // Webhook ids are deduplicated in the outbox's inbox table. The app publishes no outbox
-    // messages, so the relay stays off; the tables are created at boot, like ours.
-    OutboxModule.forRoot({ relay: { enabled: false }, ensureSchema: true }),
+    // Webhook ids are deduplicated in the outbox's inbox table, on SqlModule's pool too. The
+    // app publishes no outbox messages, so the relay stays off. Its tables come from the
+    // migrations (drizzle/0002_outbox.sql), so boot only checks that they exist.
+    OutboxModule.forRoot({ relay: { enabled: false }, ensureSchema: false }),
     WebhooksModule.forRootAsync({
       outgoing: false, // this app only receives webhooks
       useFactory: () => ({
@@ -49,6 +53,5 @@ import { ProductsModule } from './products/products.module';
     OrdersModule,
     PaymentsModule,
   ],
-  providers: [SchemaService],
 })
 export class AppModule {}

@@ -1,13 +1,11 @@
 import { BadRequestException, Controller, Post, inject, type Ctx } from 'bunavel';
 import { Public } from 'bunavel/auth';
-import { Sql } from 'bunavel/sql';
 import { VerifyWebhook, incomingWebhook } from 'bunavel/webhooks';
 import { PaymentEvent } from './dto/payment-event.dto';
 import { PaymentsService } from './payments.service';
 
 @Controller('/webhooks')
 export class PaymentWebhooksController {
-  private readonly sql = inject(Sql);
   private readonly payments = inject(PaymentsService);
 
   /**
@@ -29,9 +27,7 @@ export class PaymentWebhooksController {
     if (!event.success) throw new BadRequestException('Malformed payment event');
 
     // Records the webhook id and applies the event in one transaction: exactly once.
-    await this.sql.begin((tx) =>
-      webhook.processInTransaction(tx, (db) => this.payments.apply(db, webhook.id, event.data)),
-    );
+    await this.payments.receive(webhook, event.data);
 
     return null;
   }

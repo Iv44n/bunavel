@@ -38,7 +38,7 @@ cp -R ecommerce payments-webhooks
 cd payments-webhooks
 ```
 
-The new code goes into one feature folder, plus a job in `orders/` and a script:
+The new code goes into one feature folder, plus a job in `orders/`, a script, and two migrations:
 
 ```text
 src/payments/
@@ -53,76 +53,150 @@ src/payments/
 └── interfaces/payment.interface.ts
 src/orders/order-expiry.task.ts cancels orders that weren't paid in time
 scripts/simulate-payment.ts     plays the provider by hand
+drizzle/0001_payments.sql       generated from the schema changes
+drizzle/0002_outbox.sql         a custom migration with the outbox's tables
 ```
 
 ## Step 2: Orders wait for payment
 
-An order now goes `awaiting_payment` → `paid` → `shipped`, or ends `cancelled`. Change the status
-check and add `paid_at` in the schema:
+An order now goes `awaiting_payment` → `paid` → `shipped`, or ends `cancelled`. In
+`src/database/schema.ts`, change the statuses (the order DTO's `OrderStatus` enum reuses them, so it
+follows), add `paid_at`, and update the check constraint:
 
 {/* prettier-ignore */}
-```sql title="src/database/schema.sql"
-create table if not exists orders (
-  id serial primary key,
-  user_id int not null references users (id),
-  status text not null check (status in ('awaiting_payment', 'paid', 'shipped', 'cancelled')),
-  subtotal_cents int not null,
-  shipping_cents int not null,
-  total_cents int not null,
-  currency text not null,
-  shipping_address jsonb not null,
-  carrier text,
-  tracking_number text,
-  created_at timestamptz not null default now(),
-  paid_at timestamptz,
-  shipped_at timestamptz,
-  cancelled_at timestamptz
+```ts title="src/database/schema.ts"
+export const orderStatuses = ['awaiting_payment', 'paid', 'shipped', 'cancelled'] as const;
+
+export const orders = pgTable(
+  'orders',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    status: text('status', { enum: orderStatuses }).notNull(),
+    subtotalCents: integer('subtotal_cents').notNull(),
+    shippingCents: integer('shipping_cents').notNull(),
+    totalCents: integer('total_cents').notNull(),
+    currency: text('currency').notNull(),
+    shippingAddress: jsonb('shipping_address').$type<ShippingAddress>().notNull(),
+    carrier: text('carrier'),
+    trackingNumber: text('tracking_number'),
+    createdAt: timestamptz('created_at').notNull().defaultNow(),
+    paidAt: timestamptz('paid_at'),
+    shippedAt: timestamptz('shipped_at'),
+    cancelledAt: timestamptz('cancelled_at'),
+  },
+  (t) => [
+    check('orders_status_check', oneOf(t.status, orderStatuses)),
+    index('orders_user_id_idx').on(t.userId),
+  ],
 );
 ```
 
-Then add the two payment tables at the end. `payments.order_id` and
+Then add the two payment tables after `orders`. `payments.order_id` and
 `payments.provider_payment_id` are unique: the database itself guarantees one payment per order.
 `refund_due` marks money taken for an order that was cancelled meanwhile. `payment_events` is an
 audit log of the webhooks the app acted on:
 
 {/* prettier-ignore */}
-```sql title="src/database/schema.sql"
--- One payment per order, created with the provider when the customer starts paying.
-create table if not exists payments (
-  id serial primary key,
-  order_id int not null unique references orders (id),
-  provider_payment_id text not null unique,
-  amount_cents int not null,
-  currency text not null,
-  status text not null default 'pending'
-    check (status in ('pending', 'succeeded', 'failed', 'mismatch', 'refund_due')),
-  checkout_url text not null,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+```ts title="src/database/schema.ts"
+export const paymentStatuses = [
+  'pending',
+  'succeeded',
+  'failed',
+  'mismatch',
+  'refund_due',
+] as const;
+
+/** One payment per order, created with the provider when the customer starts paying. */
+export const payments = pgTable(
+  'payments',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id')
+      .notNull()
+      .unique()
+      .references(() => orders.id),
+    providerPaymentId: text('provider_payment_id').notNull().unique(),
+    amountCents: integer('amount_cents').notNull(),
+    currency: text('currency').notNull(),
+    status: text('status', { enum: paymentStatuses }).notNull().default('pending'),
+    checkoutUrl: text('checkout_url').notNull(),
+    createdAt: timestamptz('created_at').notNull().defaultNow(),
+    updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+  },
+  (t) => [check('payments_status_check', oneOf(t.status, paymentStatuses))],
 );
 
--- Every webhook that was processed, written in the same transaction as its effect.
-create table if not exists payment_events (
-  id serial primary key,
-  webhook_id text not null,
-  type text not null,
-  provider_payment_id text,
-  received_at timestamptz not null default now()
-);
+/** Every webhook that was processed, written in the same transaction as its effect. */
+export const paymentEvents = pgTable('payment_events', {
+  id: serial('id').primaryKey(),
+  webhookId: text('webhook_id').notNull(),
+  type: text('type').notNull(),
+  providerPaymentId: text('provider_payment_id'),
+  receivedAt: timestamptz('received_at').notNull().defaultNow(),
+});
 ```
 
-In the orders feature:
+### The migration
 
-- `src/orders/dto/order.dto.ts`: `OrderStatus` becomes
-  `z.enum(['awaiting_payment', 'paid', 'shipped', 'cancelled'])`.
-- `src/orders/interfaces/order.interface.ts` and the repository's `select`: add `paidAt`
-  (`o.paid_at as "paidAt"`).
-- `OrdersRepository` gets `markPaid()`, next to `markCancelled()`:
+Generate the next migration. drizzle-kit compares the schema with the snapshot of `0000_init`, so
+the new file holds only the difference:
+
+```sh
+bunx drizzle-kit generate --name payments
+```
+
+```text
+8 tables
+cart_items 3 columns 0 indexes 2 fks
+order_items 5 columns 0 indexes 2 fks
+orders 14 columns 1 indexes 1 fks
+payment_events 5 columns 0 indexes 0 fks
+payments 9 columns 0 indexes 1 fks
+products 8 columns 0 indexes 0 fks
+sessions 3 columns 1 indexes 1 fks
+users 5 columns 0 indexes 0 fks
+
+[✓] Your SQL migration file ➜ drizzle/0001_payments.sql 🚀
+```
+
+Always read a generated migration. This one drops the old status check and adds the new one, but a
+database that already has orders holds `placed` rows, which the new check refuses. Until now
+`placed` meant "accepted, ready to ship", the job of `paid` now, so add one statement by hand
+between the two (drizzle-kit only reads the snapshots, so editing the SQL is safe):
+
+{/* prettier-ignore */}
+```sql title="drizzle/0001_payments.sql"
+ALTER TABLE "orders" DROP CONSTRAINT "orders_status_check";--> statement-breakpoint
+ALTER TABLE "orders" ADD COLUMN "paid_at" timestamp with time zone;--> statement-breakpoint
+-- Added by hand: orders placed before payments existed were ready to ship, which is 'paid' now.
+UPDATE "orders" SET "status" = 'paid', "paid_at" = "created_at" WHERE "status" = 'placed';--> statement-breakpoint
+ALTER TABLE "payments" ADD CONSTRAINT "payments_order_id_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "orders" ADD CONSTRAINT "orders_status_check" CHECK ("orders"."status" in ('awaiting_payment', 'paid', 'shipped', 'cancelled'));
+```
+
+<Callout type="warn" title="Deploy order">
+  This migration doesn't suit the version that is running: once it applies, that version's checkouts
+  insert `placed`, which the new check refuses. Release it with a short stop (stop the old version,
+  migrate, start the new one), or in two releases: first a check that accepts both `placed` and the
+  new statuses, then, once no old instance runs, the strict one.
+</Callout>
+
+### The orders feature
+
+`Order` gets `paidAt: Date | null` in `src/orders/interfaces/order.interface.ts`; the relational
+queries load every column, so `findOne()` and `findMany()` return it without change.
+`OrdersRepository` gets `markPaid()`, next to `markCancelled()`:
 
 {/* prettier-ignore */}
 ```ts title="src/orders/orders.repository.ts"
-  async markPaid(db: Sql, id: number): Promise<void> {
-    await db`update orders set status = 'paid', paid_at = now() where id = ${id}`;
+  async markPaid(id: number): Promise<void> {
+    await this.db
+      .update(orders)
+      .set({ status: 'paid', paidAt: sql`now()` })
+      .where(eq(orders.id, id));
   }
 ```
 
@@ -132,42 +206,41 @@ In `OrdersService`, `checkout()` inserts the order as `'awaiting_payment'` inste
 {/* prettier-ignore */}
 ```ts title="src/orders/orders.service.ts"
   async ship(id: number, carrier: string, trackingNumber: string): Promise<Order> {
-    await this.sql.begin(async (tx) => {
-      const order = await this.orders.lock(tx, id);
+    const order = await this.orders.lock(id);
 
-      if (!order) throw new NotFoundException(`Order ${id} not found`);
+    if (!order) throw new NotFoundException(`Order ${id} not found`);
 
-      if (order.status === 'awaiting_payment') throw new ConflictException('Order is not paid yet');
+    if (order.status === 'awaiting_payment') throw new ConflictException('Order is not paid yet');
 
-      if (order.status !== 'paid') throw new ConflictException(`Order is already ${order.status}`);
+    if (order.status !== 'paid') throw new ConflictException(`Order is already ${order.status}`);
 
-      await this.orders.markShipped(tx, id, carrier, trackingNumber);
-    });
+    await this.orders.markShipped(id, carrier, trackingNumber);
 
     return (await this.orders.findOne(id))!;
   }
 ```
 
-One new method applies a payment's outcome. It runs inside the webhook's transaction and locks
-the order, so a customer cancelling at the same moment can't interleave with it:
+One new method applies a payment's outcome. It locks the order, so a customer cancelling at the
+same moment can't interleave with it. It is `@Transactional()` like the others; called from the
+webhook's transaction (step 6), it joins that one instead of starting its own:
 
 {/* prettier-ignore */}
 ```ts title="src/orders/orders.service.ts"
-  /**
-   * Applies a payment's outcome to its order, inside the webhook's transaction. Only an order
-   * still awaiting payment changes: it becomes paid, or is cancelled with its stock put back.
-   * Resolves the order's status before the change.
+   * Applies a payment's outcome to its order, inside the webhook's transaction (it joins the
+   * caller's). Only an order still awaiting payment changes: it becomes paid, or is cancelled
+   * with its stock put back. Resolves the order's status before the change.
    */
-  async settle(tx: Sql, id: number, paid: boolean): Promise<OrderStatus | undefined> {
-    const order = await this.orders.lock(tx, id);
+  @Transactional()
+  async settle(id: number, paid: boolean): Promise<OrderStatus | undefined> {
+    const order = await this.orders.lock(id);
 
     if (order?.status !== 'awaiting_payment') return order?.status;
 
     if (paid) {
-      await this.orders.markPaid(tx, id);
+      await this.orders.markPaid(id);
     } else {
-      await this.orders.restock(tx, id);
-      await this.orders.markCancelled(tx, id);
+      await this.orders.restock(id);
+      await this.orders.markCancelled(id);
     }
 
     return order.status;
@@ -402,7 +475,6 @@ to send the customer to:
 
 {/* prettier-ignore */}
 ```ts title="src/payments/payments.service.ts"
-  /**
    * Creates the order's payment with the provider, or returns the one it already has. The
    * provider call happens outside any transaction, so no row stays locked while it runs, and
    * its idempotency key makes a concurrent or repeated call get the same payment back.
@@ -432,62 +504,81 @@ to send the customer to:
       ...created,
     });
 
-    return (await this.payments.findByOrder(order.id))!;
+    // Ours, or the one a concurrent request stored first.
+    const payment = await this.payments.findByOrder(order.id);
+
+    if (!payment) throw new Error(`The payment of order ${order.id} was not stored`);
+
+    return payment;
   }
 ```
 
 The provider call is outside any transaction, so no database row stays locked while a remote API
 answers. Two requests at once both reach the provider with the key `order-<id>` and get the same
-payment back; the insert ignores the second copy through the unique `order_id`. The repository:
+payment back, and both try to insert it. The second copy collides on `order_id` **and** on
+`provider_payment_id`; Postgres may report either, so `insert()` uses `onConflictDoNothing()`
+without a target, which skips the copy whichever constraint catches it. The repository:
 
 ```ts title="src/payments/payments.repository.ts"
-import { Injectable, inject } from 'bunavel';
-import { Sql } from 'bunavel/sql';
+import { Injectable } from 'bunavel';
+import { InjectDrizzle } from 'bunavel/drizzle';
+import { eq, sql } from 'drizzle-orm';
+import type { Db } from '../database/db';
+import { paymentEvents, payments } from '../database/schema';
 import type { Payment, PaymentStatus } from './interfaces/payment.interface';
+
+/** The columns a `Payment` is made of. */
+const payment = {
+  orderId: payments.orderId,
+  providerPaymentId: payments.providerPaymentId,
+  amountCents: payments.amountCents,
+  currency: payments.currency,
+  status: payments.status,
+  checkoutUrl: payments.checkoutUrl,
+};
 
 @Injectable()
 export class PaymentsRepository {
-  private readonly sql = inject(Sql);
+  @InjectDrizzle() private readonly db!: Db;
 
   async findByOrder(orderId: number): Promise<Payment | undefined> {
-    const [payment] = await this.sql<Payment[]>`
-      select order_id as "orderId", provider_payment_id as "providerPaymentId",
-             amount_cents as "amountCents", currency, status, checkout_url as "checkoutUrl"
-      from payments where order_id = ${orderId}`;
+    const [found] = await this.db
+      .select(payment)
+      .from(payments)
+      .where(eq(payments.orderId, orderId));
 
-    return payment;
+    return found;
   }
 
-  /** Stores the provider's payment, unless a concurrent request stored it first. */
-  async insert(payment: Omit<Payment, 'status'>): Promise<void> {
-    await this.sql`
-      insert into payments (order_id, provider_payment_id, amount_cents, currency, checkout_url)
-      values (${payment.orderId}, ${payment.providerPaymentId}, ${payment.amountCents},
-              ${payment.currency}, ${payment.checkoutUrl})
-      on conflict (order_id) do nothing`;
+  /**
+   * Stores the provider's payment, unless a concurrent request stored it first. No conflict
+   * target: the copy collides on both `order_id` and `provider_payment_id`, and either may be
+   * the one Postgres reports.
+   */
+  async insert(input: Omit<Payment, 'status'>): Promise<void> {
+    await this.db.insert(payments).values(input).onConflictDoNothing();
   }
 
   /** Reads a payment and locks its row until the webhook's transaction ends. */
-  async lockByProviderId(db: Sql, providerPaymentId: string): Promise<Payment | undefined> {
-    const [payment] = await db<Payment[]>`
-      select order_id as "orderId", provider_payment_id as "providerPaymentId",
-             amount_cents as "amountCents", currency, status, checkout_url as "checkoutUrl"
-      from payments where provider_payment_id = ${providerPaymentId}
-      for update`;
+  async lockByProviderId(providerPaymentId: string): Promise<Payment | undefined> {
+    const [found] = await this.db
+      .select(payment)
+      .from(payments)
+      .where(eq(payments.providerPaymentId, providerPaymentId))
+      .for('update');
 
-    return payment;
+    return found;
   }
 
-  async setStatus(db: Sql, providerPaymentId: string, status: PaymentStatus): Promise<void> {
-    await db`
-      update payments set status = ${status}, updated_at = now()
-      where provider_payment_id = ${providerPaymentId}`;
+  async setStatus(providerPaymentId: string, status: PaymentStatus): Promise<void> {
+    await this.db
+      .update(payments)
+      .set({ status, updatedAt: sql`now()` })
+      .where(eq(payments.providerPaymentId, providerPaymentId));
   }
 
-  async recordEvent(db: Sql, webhookId: string, type: string, paymentId?: string): Promise<void> {
-    await db`
-      insert into payment_events (webhook_id, type, provider_payment_id)
-      values (${webhookId}, ${type}, ${paymentId ?? null})`;
+  async recordEvent(webhookId: string, type: string, providerPaymentId?: string): Promise<void> {
+    await this.db.insert(paymentEvents).values({ webhookId, type, providerPaymentId });
   }
 }
 ```
@@ -575,6 +666,7 @@ Add `PaymentsModule` to the root module:
 ```ts title="src/app.module.ts"
 import { Module } from 'bunavel';
 import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { DrizzleModule } from 'bunavel/drizzle';
 import { HealthModule, sqlCheck } from 'bunavel/health';
 import { SqlModule } from 'bunavel/sql';
 import { ThrottlerModule } from 'bunavel/throttler';
@@ -583,7 +675,7 @@ import { AccountsService } from './accounts/accounts.service';
 import { authRateLimit } from './accounts/auth-rate-limit';
 import { CartModule } from './cart/cart.module';
 import { databaseUrl } from './database/database-url';
-import { SchemaService } from './database/schema.service';
+import { dbSchema } from './database/db';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { ProductsModule } from './products/products.module';
@@ -594,6 +686,8 @@ import { ProductsModule } from './products/products.module';
     SqlModule.forRootAsync({
       useFactory: () => ({ url: databaseUrl() }),
     }),
+    // Drizzle runs on SqlModule's pool: one set of connections for both.
+    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
     PasswordsModule.forRoot(),
     AuthModule.forRootAsync({
       imports: [AccountsModule],
@@ -610,15 +704,21 @@ import { ProductsModule } from './products/products.module';
     OrdersModule,
     PaymentsModule,
   ],
-  providers: [SchemaService],
 })
 export class AppModule {}
 ```
 
 ### Checkpoint
 
-Run the app with `PAYMENTS_FAKE=1` (from `.env`) and check out a cart as in the e-commerce
-tutorial. The order waits for payment, and staff can't ship it yet:
+Apply the migration, run the app with `PAYMENTS_FAKE=1` (from `.env`) and check out a cart as in
+the e-commerce tutorial:
+
+```sh
+bun run migrate
+bun run start:dev
+```
+
+The order waits for payment, and staff can't ship it yet:
 
 ```sh
 curl -X POST localhost:3000/orders/1/ship -H "authorization: Bearer $STAFF" \
@@ -636,11 +736,11 @@ curl -X POST localhost:3000/orders/1/payment -H "authorization: Bearer $TOKEN"
 ```json
 {
   "orderId": 1,
-  "providerPaymentId": "pay_01a27534b0e07251b651fe682024d0eb",
+  "providerPaymentId": "pay_01a275b5dbd0774cac5fbb6a21c5b75d",
   "amountCents": 2999,
   "currency": "USD",
   "status": "pending",
-  "checkoutUrl": "https://pay.example.test/pay_01a27534b0e07251b651fe682024d0eb"
+  "checkoutUrl": "https://pay.example.test/pay_01a275b5dbd0774cac5fbb6a21c5b75d"
 }
 ```
 
@@ -654,12 +754,116 @@ job.
 `WebhooksModule` gets one named receiver per sender. The fake provider signs like
 [Standard Webhooks](https://www.standardwebhooks.com) (`webhook-id`, `webhook-timestamp`,
 `webhook-signature` headers), the `'standard'` scheme. Deduplication stores processed ids in the
-outbox's inbox table, so `OutboxModule` is registered too. Add both to the root module, with
-`ScheduleModule` for step 7 and the imports they need:
+outbox's inbox table, so `OutboxModule` is registered too.
+
+Its tables belong in a migration like the others. drizzle-kit doesn't know them (they aren't in
+the schema), so they go in a **custom** migration, an empty file drizzle-kit numbers and records
+for you:
+
+```sh
+bunx drizzle-kit generate --custom --name outbox
+```
+
+```text
+Prepared empty file for your custom SQL migration!
+[✓] Your SQL migration file ➜ drizzle/0002_outbox.sql 🚀
+```
+
+Fill it with the DDL that `outboxSchemaSql('postgres')` from `bunavel/outbox` returns, one
+statement per `--> statement-breakpoint`:
+
+```sh
+bun -e "import { outboxSchemaSql } from 'bunavel/outbox'; console.log(outboxSchemaSql('postgres'))"
+```
+
+```sql title="drizzle/0002_outbox.sql"
+-- Custom migration (drizzle-kit generate --custom): the outbox's tables, from
+-- outboxSchemaSql('postgres') in bunavel/outbox. The webhook route records each webhook id
+-- in outbox_inbox, in the same transaction as the order change.
+create table if not exists "outbox_messages" (
+  seq bigint generated always as identity primary key,
+  id varchar(64) not null unique,
+  topic varchar(191) not null,
+  message_key varchar(191),
+  payload text not null,
+  headers text,
+  status varchar(16) not null default 'pending',
+  attempts integer not null default 0,
+  available_at bigint not null,
+  locked_until bigint,
+  locked_by varchar(64),
+  last_error text,
+  dead_reason varchar(16),
+  created_at bigint not null,
+  published_at bigint,
+  failed_at bigint
+);
+--> statement-breakpoint
+create index if not exists "outbox_messages_due_idx" on "outbox_messages" (available_at, seq) where status = 'pending';
+--> statement-breakpoint
+create index if not exists "outbox_messages_key_idx" on "outbox_messages" (message_key, seq) where status = 'pending' and message_key is not null;
+--> statement-breakpoint
+create index if not exists "outbox_messages_published_idx" on "outbox_messages" (published_at) where status = 'published';
+--> statement-breakpoint
+create index if not exists "outbox_messages_dead_idx" on "outbox_messages" (failed_at) where status = 'dead';
+--> statement-breakpoint
+create table if not exists "outbox_inbox" (
+  consumer varchar(191) not null,
+  message_id varchar(64) not null,
+  processed_at bigint not null,
+  primary key (consumer, message_id)
+);
+--> statement-breakpoint
+create index if not exists "outbox_inbox_processed_idx" on "outbox_inbox" (processed_at);
+```
+
+This file is a copy of the DDL as it was when you wrote the migration, and databases record
+that they ran it, so never edit it. When a bunavel upgrade changes the outbox's tables, compare
+`outboxSchemaSql('postgres')` with this file and put the difference in a new custom migration.
+`test/outbox-migration.test.ts` checks that the two still match, so an upgrade that changes them
+fails a test instead of a boot:
+
+```ts title="test/outbox-migration.test.ts"
+import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
+import { outboxSchemaSql } from 'bunavel/outbox';
+
+/** The SQL statements of a migration or DDL text, without comments and whitespace. */
+const statements = (sql: string) =>
+  sql
+    .split('\n')
+    .filter((line) => !line.startsWith('--'))
+    .join('\n')
+    .split(';')
+    .map((statement) => statement.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+describe('the outbox migration', () => {
+  test("drizzle/0002_outbox.sql holds the outbox's current tables", async () => {
+    const migration = await Bun.file(join(import.meta.dir, '../drizzle/0002_outbox.sql')).text();
+
+    // A tripwire for bunavel upgrades that change the tables. When it fails, write a new custom
+    // migration with the difference (never edit 0002: databases have already run it), then
+    // compare against 0002 plus that migration here.
+    expect(statements(migration)).toEqual(statements(outboxSchemaSql('postgres')));
+  });
+});
+```
+
+Use a custom migration the same way for anything the schema can't express. Then apply both:
+
+```sh
+bun run migrate
+```
+
+Add the modules to the root module, with `ScheduleModule` for step 7 and the imports they need.
+`ensureSchema: false` tells the outbox not to create its tables at boot; it only checks that the
+migration did:
 
 ```ts title="src/app.module.ts"
 import { Module } from 'bunavel';
 import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { DrizzleModule } from 'bunavel/drizzle';
 import { HealthModule, sqlCheck } from 'bunavel/health';
 import { OutboxModule } from 'bunavel/outbox';
 import { ScheduleModule } from 'bunavel/schedule';
@@ -671,7 +875,7 @@ import { AccountsService } from './accounts/accounts.service';
 import { authRateLimit } from './accounts/auth-rate-limit';
 import { CartModule } from './cart/cart.module';
 import { databaseUrl } from './database/database-url';
-import { SchemaService } from './database/schema.service';
+import { dbSchema } from './database/db';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { paymentsConfig } from './payments/payments.config';
@@ -683,6 +887,8 @@ import { ProductsModule } from './products/products.module';
     SqlModule.forRootAsync({
       useFactory: () => ({ url: databaseUrl() }),
     }),
+    // Drizzle runs on SqlModule's pool: one set of connections for both.
+    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
     PasswordsModule.forRoot(),
     AuthModule.forRootAsync({
       imports: [AccountsModule],
@@ -691,9 +897,10 @@ import { ProductsModule } from './products/products.module';
         authenticate: (ctx) => accounts.authenticate(ctx.headers.get('authorization')),
       }),
     }),
-    // Webhook ids are deduplicated in the outbox's inbox table. The app publishes no outbox
-    // messages, so the relay stays off; the tables are created at boot, like ours.
-    OutboxModule.forRoot({ relay: { enabled: false }, ensureSchema: true }),
+    // Webhook ids are deduplicated in the outbox's inbox table, on SqlModule's pool too. The
+    // app publishes no outbox messages, so the relay stays off. Its tables come from the
+    // migrations (drizzle/0002_outbox.sql), so boot only checks that they exist.
+    OutboxModule.forRoot({ relay: { enabled: false }, ensureSchema: false }),
     WebhooksModule.forRootAsync({
       outgoing: false, // this app only receives webhooks
       useFactory: () => ({
@@ -709,7 +916,6 @@ import { ProductsModule } from './products/products.module';
     OrdersModule,
     PaymentsModule,
   ],
-  providers: [SchemaService],
 })
 export class AppModule {}
 ```
@@ -719,14 +925,12 @@ export class AppModule {}
 ```ts title="src/payments/payment-webhooks.controller.ts"
 import { BadRequestException, Controller, Post, inject, type Ctx } from 'bunavel';
 import { Public } from 'bunavel/auth';
-import { Sql } from 'bunavel/sql';
 import { VerifyWebhook, incomingWebhook } from 'bunavel/webhooks';
 import { PaymentEvent } from './dto/payment-event.dto';
 import { PaymentsService } from './payments.service';
 
 @Controller('/webhooks')
 export class PaymentWebhooksController {
-  private readonly sql = inject(Sql);
   private readonly payments = inject(PaymentsService);
 
   /**
@@ -748,9 +952,7 @@ export class PaymentWebhooksController {
     if (!event.success) throw new BadRequestException('Malformed payment event');
 
     // Records the webhook id and applies the event in one transaction: exactly once.
-    await this.sql.begin((tx) =>
-      webhook.processInTransaction(tx, (db) => this.payments.apply(db, webhook.id, event.data)),
-    );
+    await this.payments.receive(webhook, event.data);
 
     return null;
   }
@@ -768,10 +970,6 @@ Before `receive()` runs, `@VerifyWebhook('payments')`:
 
 `@Public()` is needed because the global `AuthGuard` runs first and the provider has no user
 token. The signature is the authentication here.
-
-`processInTransaction(tx, work)` records the id and runs `work` in the **same** transaction. Either
-both commit (the event took effect and is marked done) or neither does (the provider's retry runs
-it again). That is what makes it exactly once rather than at least once.
 
 Add it to the payments module's controllers:
 
@@ -810,18 +1008,32 @@ export class PaymentsModule {}
 ### Applying the event
 
 The body is validated after the signature check, with `PaymentEvent` from the DTO file of step 5.
+`receive()` is `@Transactional()`, and it hands the injected database to
+`processInTransaction()`. Inside the transaction that database **is** the transaction, so the
+webhook id is recorded in it, and everything `apply()` reaches (the payments repository,
+`OrdersService.settle()`) joins it too:
 
 {/* prettier-ignore */}
 ```ts title="src/payments/payments.service.ts"
-  /**
-   * Applies one verified webhook, inside the transaction that also records its id. Throwing
-   * rolls both back and answers an error status, so the provider sends it again later.
+   * Records the webhook's id and applies it, in one transaction: exactly once. Inside the
+   * transaction the injected database is that transaction, so `processInTransaction()` writes
+   * the id with it, and the repositories' writes join it. A redelivery finds the id and does
+   * nothing; a failure rolls both back, so the provider's retry runs it again.
    */
-  async apply(tx: Sql, webhookId: string, event: PaymentEvent): Promise<void> {
+  @Transactional()
+  async receive(webhook: IncomingWebhook, event: PaymentEvent): Promise<void> {
+    await webhook.processInTransaction(this.db, () => this.apply(webhook.id, event));
+  }
+
+  /**
+   * Applies one verified webhook. Throwing rolls everything back and answers an error status,
+   * so the provider sends it again later.
+   */
+  private async apply(webhookId: string, event: PaymentEvent): Promise<void> {
     const { paymentId, amount, currency } = event.data;
 
-    await this.payments.recordEvent(tx, webhookId, event.type, paymentId);
-    const payment = await this.payments.lockByProviderId(tx, paymentId);
+    await this.payments.recordEvent(webhookId, event.type, paymentId);
+    const payment = await this.payments.lockByProviderId(paymentId);
 
     // The provider can be faster than our insert after createPayment(): a 404 makes it retry.
     if (!payment) throw new NotFoundException(`Unknown payment ${paymentId}`);
@@ -830,8 +1042,8 @@ The body is validated after the signature check, with `PaymentEvent` from the DT
       // A failure only counts for a pending payment; a late one changes nothing.
       if (payment.status !== 'pending') return;
 
-      await this.payments.setStatus(tx, paymentId, 'failed');
-      await this.orders.settle(tx, payment.orderId, false);
+      await this.payments.setStatus(paymentId, 'failed');
+      await this.orders.settle(payment.orderId, false);
 
       return;
     }
@@ -841,7 +1053,7 @@ The body is validated after the signature check, with `PaymentEvent` from the DT
 
     if (amount !== payment.amountCents || currency !== payment.currency) {
       this.log.error('payment amount does not match the order', { paymentId, amount, currency });
-      await this.payments.setStatus(tx, paymentId, 'mismatch');
+      await this.payments.setStatus(paymentId, 'mismatch');
 
       return;
     }
@@ -849,23 +1061,27 @@ The body is validated after the signature check, with `PaymentEvent` from the DT
     // Money was taken. If the order is gone (the payment failed first, or the customer
     // cancelled while paying), its stock is already back: the customer must be refunded.
     const before =
-      payment.status === 'failed'
-        ? 'cancelled'
-        : await this.orders.settle(tx, payment.orderId, true);
+      payment.status === 'failed' ? 'cancelled' : await this.orders.settle(payment.orderId, true);
 
     if (before !== 'awaiting_payment') {
       this.log.error('payment succeeded for an order that is no longer open: refund it', {
         paymentId,
         orderId: payment.orderId,
       });
-      await this.payments.setStatus(tx, paymentId, 'refund_due');
+      await this.payments.setStatus(paymentId, 'refund_due');
 
       return;
     }
 
-    await this.payments.setStatus(tx, paymentId, 'succeeded');
+    await this.payments.setStatus(paymentId, 'succeeded');
   }
 ```
+
+`processInTransaction(db, work)` records the id and runs `work` in the **same** transaction. Either
+both commit (the event took effect and is marked done) or neither does (the provider's retry runs
+it again). That is what makes it exactly once rather than at least once. Outside a transaction it
+refuses the database with `OutboxTransactionRequiredError`, so a missing `@Transactional()` fails
+loudly instead of losing the guarantee.
 
 Each branch answers a real-world case:
 
@@ -884,31 +1100,41 @@ Each branch answers a real-world case:
 An order holds its stock while it waits for payment. A customer who never pays would hold it
 forever, so a job cancels orders that weren't paid in 30 minutes and puts their stock back. Each
 order is cancelled in its own transaction, which locks the order and then its products in id
-order, the same order a cancel uses, so it can't deadlock with a checkout or a webhook. `skip
-locked` passes over orders another instance or a webhook is working on, so several instances can
-run the job at once:
+order, the same order a cancel uses, so it can't deadlock with a checkout or a webhook.
+`.for('update', { skipLocked: true })` passes over orders another instance or a webhook is
+working on, so several instances can run the job at once:
 
 {/* prettier-ignore */}
 ```ts title="src/orders/orders.repository.ts"
-  /**
    * Locks up to `limit` orders that have waited for payment longer than `minutes`.
    * `skip locked` passes over orders another instance, a webhook or a cancel is working on.
    */
-  async lockUnpaid(db: Sql, minutes: number, limit: number): Promise<number[]> {
-    const rows = await db<{ id: number }[]>`
-      select id from orders
-      where status = 'awaiting_payment' and created_at < now() - make_interval(mins => ${minutes})
-      order by id
-      limit ${limit}
-      for update skip locked`;
+  async lockUnpaid(minutes: number, limit: number): Promise<number[]> {
+    const rows = await this.db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.status, 'awaiting_payment'),
+          lt(orders.createdAt, sql`now() - make_interval(mins => ${minutes})`),
+        ),
+      )
+      .orderBy(orders.id)
+      .limit(limit)
+      .for('update', { skipLocked: true });
 
     return rows.map((r) => r.id);
   }
 ```
 
+`expireUnpaid()` loops, and each turn calls `expireOne()`, a `@Transactional()` method: one order,
+one transaction, committed before the next is locked. Never hold all of them in one transaction:
+it would keep every expired order (and its products) locked until the last one is done.
+`propagation: 'requiresNew'` keeps it that way even if `expireUnpaid()` is ever called inside
+another transaction, which `'required'` would join.
+
 {/* prettier-ignore */}
 ```ts title="src/orders/orders.service.ts"
-  /**
    * Cancels orders unpaid after `minutes` and puts their stock back, one order per
    * transaction: each takes its order row, then its products in id order, like a cancel, so
    * it can't deadlock with a checkout or a webhook. Resolves how many it cancelled.
@@ -916,26 +1142,29 @@ run the job at once:
   async expireUnpaid(minutes: number, max = 100): Promise<number> {
     let count = 0;
 
-    while (count < max) {
-      const expired = await this.sql.begin(async (tx) => {
-        const [id] = await this.orders.lockUnpaid(tx, minutes, 1);
-
-        if (id === undefined) return false;
-
-        await this.orders.restock(tx, id);
-        await this.orders.markCancelled(tx, id);
-
-        return true;
-      });
-
-      if (!expired) break;
-
-      count++;
-    }
+    while (count < max && (await this.expireOne(minutes))) count++;
 
     return count;
   }
+
+  /**
+   * One transaction: locks the oldest expired order nobody else holds, and cancels it.
+   * `requiresNew`: even when called inside another transaction, each order commits on its own.
+   */
+  @Transactional({ propagation: 'requiresNew' })
+  private async expireOne(minutes: number): Promise<boolean> {
+    const [id] = await this.orders.lockUnpaid(minutes, 1);
+
+    if (id === undefined) return false;
+
+    await this.orders.restock(id);
+    await this.orders.markCancelled(id);
+
+    return true;
+  }
 ```
+
+The job has a name, so the tests can find it and stop it:
 
 ```ts title="src/orders/order-expiry.task.ts"
 import { Injectable, inject } from 'bunavel';
@@ -955,7 +1184,7 @@ export class OrderExpiryTask {
    * Every minute, cancels orders that weren't paid in time, so their stock is for sale again.
    * A payment that succeeds after that is flagged `refund_due` by the webhook.
    */
-  @Cron('* * * * *')
+  @Cron('* * * * *', { name: 'order-expiry' })
   async expire() {
     const count = await this.orders.expireUnpaid(PAYMENT_WINDOW_MINUTES);
 
@@ -1035,7 +1264,7 @@ unsigned webhook is refused, and the reason goes only to the server log:
 
 ```sh
 curl -i -X POST localhost:3000/webhooks/payments -H 'content-type: application/json' \
-  -d '{"type":"payment.succeeded","data":{"paymentId":"pay_01a27534b0e07251b651fe682024d0eb","amount":2999,"currency":"USD"}}'
+  -d '{"type":"payment.succeeded","data":{"paymentId":"pay_01a275b5dbd0774cac5fbb6a21c5b75d","amount":2999,"currency":"USD"}}'
 ```
 
 ```text
@@ -1050,11 +1279,11 @@ HTTP/1.1 401 Unauthorized
 A signed one goes through:
 
 ```sh
-bun scripts/simulate-payment.ts pay_01a27534b0e07251b651fe682024d0eb 2999
+bun scripts/simulate-payment.ts pay_01a275b5dbd0774cac5fbb6a21c5b75d 2999
 ```
 
 ```text
-msg_01a27534bb727222bc6a0132c023a785 -> 204 
+msg_01a275b5dc1c76f884f2326a65cee61e -> 204
 ```
 
 ```json
@@ -1075,8 +1304,8 @@ msg_01a27534bb727222bc6a0132c023a785 -> 204
   },
   "carrier": null,
   "trackingNumber": null,
-  "createdAt": "2026-12-14T15:38:37.127Z",
-  "paidAt": "2026-12-14T15:38:39.864Z",
+  "createdAt": "2026-12-14T17:59:42.253Z",
+  "paidAt": "2026-12-14T17:59:42.368Z",
   "shippedAt": null,
   "cancelledAt": null,
   "items": [
@@ -1094,11 +1323,24 @@ The order is paid, and staff can ship it now.
 
 ## Step 9: Tests
 
-The copied e-commerce tests need three changes:
+The copied e-commerce tests keep their two kinds: ordinary tests each run in a transaction that
+rolls back, and race tests commit for real (see
+[the e-commerce tests](/docs/tutorials/ecommerce#step-8-tests)). They need these changes:
 
-- `test/support/app.ts` names the databases `example_payments_<file>_<pid>`, sets
-  `PAYMENTS_WEBHOOK_SECRET` (restored in `afterAll` like the rest), and gets two helpers,
-  `sendPaymentEvent()` and `payOrder()`;
+- `test/support/database.ts` names the database `example_payments_test_<pid>`; the migrations it
+  applies now include the payments and outbox tables;
+- `test/support/app.ts` sets `PAYMENTS_WEBHOOK_SECRET` (restored after the file like the rest),
+  stops the every-minute expiry job after `init()` (the tests call `expireUnpaid()` themselves, and
+  the job would race them), empties the payment and inbox tables after a file of committed tests,
+  and gets two helpers, `sendPaymentEvent()` and `payOrder()`:
+
+{/* prettier-ignore */}
+```ts title="test/support/app.ts"
+    await app.init();
+    // The tests run the expiry themselves; the every-minute job would race them.
+    app.get(SchedulerRegistry).get('order-expiry').stop();
+```
+
 - `checkout.e2e.test.ts` expects new orders to be `'awaiting_payment'`;
 - `orders.e2e.test.ts` pays an order with `payOrder()` before shipping it, and checks that an
   unpaid order can't ship and a paid one can't be cancelled.
@@ -1127,25 +1369,52 @@ export function sendPaymentEvent(
 }
 ```
 
-This test proves a redelivered webhook takes effect once. With deduplication off it fails,
-because the second request runs the handler again and logs a second event:
+`payment-webhooks.e2e.test.ts` runs in rolled-back transactions: a payment that succeeds, an old
+timestamp, a wrong secret, a tampered body, failed payments, late events, a wrong amount, an
+unknown payment (not recorded, so the retry runs again), success after failure, success after
+cancellation and expired orders. One makes the last write of `apply()` fail after the order was
+marked paid: the order goes back to `awaiting_payment`, no event is logged, and the same webhook
+id is processed when it comes again, so the id and the effects commit or roll back together.
+
+`payment-races.e2e.test.ts` commits for real. A webhook's claim is taken on its own connection
+before the handler's transaction starts, and the expiry's `skip locked` is about locks held by
+_other_ transactions, so neither can be tested inside one test transaction. It covers three
+payment starts at once, a redelivered webhook, five copies at the same moment, and the expiry
+running beside checkouts and a webhook on the same products. This one proves `skip locked`:
+another connection holds one expired order, and the expiry cancels the other without waiting.
+Without `skipLocked` it waits for that lock, and the test times out:
 
 {/* prettier-ignore */}
-```ts title="test/payment-webhooks.e2e.test.ts"
-  test('a redelivered webhook is acknowledged but processed once', async () => {
-    const { data } = await orderWithPayment();
-    const id = 'msg_redelivered_1';
+```ts title="test/payment-races.e2e.test.ts"
+  test('the expiry skips an order someone else holds, without waiting for it', async () => {
+    const product = await newProduct(t.app, staff, { priceCents: 1000, stock: 5 });
+    const held = await placeOrder(product.id);
+    const free = await placeOrder(product.id);
 
-    await sendPaymentEvent(t.app, 'payment.succeeded', data, { id }).expect(204);
-    // Already processed: an empty 200, without running the handler.
-    await sendPaymentEvent(t.app, 'payment.succeeded', data, { id }).expect(200);
-    expect(await eventsFor(data.paymentId)).toBe(1);
+    await backdate([held.order.id, free.order.id]);
+
+    // Another connection locks one order, as a webhook in progress would.
+    const other = new SQL(await testDatabaseUrl(), { max: 1 });
+
+    try {
+      await other.begin(async (tx) => {
+        await tx`select id from orders where id = ${held.order.id} for update`;
+        // Done while the lock is held: `skip locked` passed over it.
+        expect(await t.app.get(OrdersService).expireUnpaid(PAYMENT_WINDOW_MINUTES)).toBe(1);
+      });
+    } finally {
+      await other.close();
+    }
+
+    expect(await statusOf(free.order.id)).toBe('cancelled');
+    expect(await statusOf(held.order.id)).toBe('awaiting_payment');
+    // The next run takes it.
+    expect(await t.app.get(OrdersService).expireUnpaid(PAYMENT_WINDOW_MINUTES)).toBe(1);
+    expect(await stockOf(product.id)).toBe(5);
   });
 ```
 
-`payment-webhooks.e2e.test.ts` also covers copies arriving at the same moment, an old timestamp, a
-wrong secret, a tampered body, failed payments, late events, a wrong amount, an unknown payment,
-success after failure, success after cancellation and expired orders.
+`outbox-migration.test.ts` compares `0002_outbox.sql` with `outboxSchemaSql('postgres')`.
 `payments.config.test.ts` checks the opt-in, the placeholder and the production rules, and
 `http-payment-gateway.test.ts` runs the HTTP gateway against a local `Bun.serve()` provider. See
 [Testing webhooks](/docs/http/webhooks-testing).
@@ -1155,17 +1424,18 @@ TEST_PG_URL=postgres://bunavel:bunavel@localhost:5432/bunavel bun test
 ```
 
 ```text
-
- 49 pass
+ 61 pass
  0 fail
- 92 expect() calls
-Ran 49 tests across 9 files. [7.83s]
+ 116 expect() calls
+Ran 61 tests across 12 files. [9.97s]
 ```
 
 ## Step 10: Deploy
 
-Build and run it as in the e-commerce tutorial. Leave `PAYMENTS_FAKE` out: production refuses it,
-and so does any run without an opt-in. Without the real settings the app refuses to start:
+Build and release it as in the e-commerce tutorial: `bun dist/migrate.js` first (it applies
+`0001_payments` and `0002_outbox` once), then the new version. Leave `PAYMENTS_FAKE` out:
+production refuses it, and so does any run without an opt-in. Without the real settings the app
+refuses to start:
 
 ```sh
 NODE_ENV=production DATABASE_URL=postgres://... bun dist/main.js

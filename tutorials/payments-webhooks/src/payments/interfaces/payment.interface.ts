@@ -1,5 +1,7 @@
+import type { paymentStatuses } from '../../database/schema';
+
 /** `refund_due`: the provider took the money for an order that was cancelled meanwhile. */
-export type PaymentStatus = 'pending' | 'succeeded' | 'failed' | 'mismatch' | 'refund_due';
+export type PaymentStatus = (typeof paymentStatuses)[number];
 
 export interface Payment {
   orderId: number;

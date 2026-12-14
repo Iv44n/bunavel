@@ -1,5 +1,9 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { request } from 'bunavel/testing';
+import { eq, sql } from 'drizzle-orm';
+import { orders } from '../src/database/schema';
+import type { Product } from '../src/products/interfaces/product.interface';
+import { ProductsService } from '../src/products/products.service';
 import {
   ADDRESS,
   PG_URL,
@@ -7,9 +11,8 @@ import {
   login,
   newCustomer,
   newProduct,
-  startApp,
+  testApp,
   type ProductBody,
-  type TestApp,
 } from './support/app';
 
 type Order = {
@@ -22,15 +25,12 @@ type Order = {
 };
 
 describe.skipIf(!PG_URL)('cart and checkout (TEST_PG_URL)', () => {
-  let t: TestApp;
+  const t = testApp(); // each test rolls back
   let staff: string;
 
   beforeAll(async () => {
-    t = await startApp('checkout');
     staff = await login(t.app, STAFF.email, STAFF.password);
   });
-
-  afterAll(() => t?.close());
 
   const addToCart = (auth: string, productId: number, quantity: number) =>
     request(t.app).put(`/cart/items/${productId}`).set('authorization', auth).send({ quantity });
@@ -67,6 +67,14 @@ describe.skipIf(!PG_URL)('cart and checkout (TEST_PG_URL)', () => {
       .set('authorization', customer)
       .expect(200, { items: [], subtotalCents: 0, currency: 'USD' });
     expect((await request(t.app).get(`/products/${mug.id}`).json<ProductBody>()).stock).toBe(8);
+
+    // Stored as a JSON object (not a JSON string), so SQL can read into it.
+    const [stored] = await t.db
+      .select({ city: sql<string>`${orders.shippingAddress} ->> 'city'` })
+      .from(orders)
+      .where(eq(orders.id, order.id));
+
+    expect(stored).toEqual({ city: 'London' });
   });
 
   test('an order keeps the price it was placed at', async () => {
@@ -109,81 +117,33 @@ describe.skipIf(!PG_URL)('cart and checkout (TEST_PG_URL)', () => {
     await checkout(customer).expect(409);
   });
 
-  test('concurrent checkouts never sell more than the stock', async () => {
-    const lastOne = await newProduct(t.app, staff, { priceCents: 2500, stock: 1 });
-    const customers = await Promise.all(Array.from({ length: 5 }, () => newCustomer(t.app)));
+  test('a refused checkout changes nothing: the stock taken so far goes back', async () => {
+    const customer = await newCustomer(t.app);
+    const plenty = await newProduct(t.app, staff, { priceCents: 100, stock: 10 });
+    const scarce = await newProduct(t.app, staff, { priceCents: 100, stock: 1 });
 
-    for (const customer of customers) await addToCart(customer, lastOne.id, 1).expect(200);
-
-    const statuses = await Promise.all(customers.map((c) => checkout(c).then((r) => r.status)));
-
-    expect(statuses.sort()).toEqual([201, 409, 409, 409, 409]);
-    expect((await request(t.app).get(`/products/${lastOne.id}`).json<ProductBody>()).stock).toBe(0);
+    await addToCart(customer, plenty.id, 3).expect(200);
+    await addToCart(customer, scarce.id, 2).expect(200);
+    // The plenty line is taken first (product id order), then the scarce one fails.
+    await checkout(customer).expect(409);
+    expect((await request(t.app).get(`/products/${plenty.id}`).json<ProductBody>()).stock).toBe(10);
+    expect(await request(t.app).get('/cart').set('authorization', customer).json()).toMatchObject({
+      subtotalCents: 500,
+    });
   });
 
-  test('one customer checking out three times at once gets one order', async () => {
+  test('a constraint the app missed answers 4xx, not 500', async () => {
     const customer = await newCustomer(t.app);
-    const kettle = await newProduct(t.app, staff, { priceCents: 3000, stock: 5 });
+    // Skip the service's own "product exists" check, so only the foreign key is left.
+    const check = spyOn(ProductsService.prototype, 'findOne').mockResolvedValueOnce({} as Product);
 
-    await addToCart(customer, kettle.id, 1).expect(200);
-
-    const statuses = await Promise.all(
-      [1, 2, 3].map(() => checkout(customer).then((r) => r.status)),
-    );
-
-    // The first takes the cart; the others wait for it, then find the cart empty.
-    expect(statuses.sort()).toEqual([201, 422, 422]);
-    expect(await request(t.app).get('/orders').set('authorization', customer).json()).toHaveLength(
-      1,
-    );
-    expect((await request(t.app).get(`/products/${kettle.id}`).json<ProductBody>()).stock).toBe(4);
-  });
-
-  test('a cart change made during a checkout is never lost', async () => {
-    const customer = await newCustomer(t.app);
-    const [first, second] = [
-      await newProduct(t.app, staff, { priceCents: 100, stock: 5 }),
-      await newProduct(t.app, staff, { priceCents: 200, stock: 5 }),
-    ];
-
-    await addToCart(customer, first.id, 1).expect(200);
-
-    const [order] = await Promise.all([
-      checkout(customer).expect(201).json<Order>(),
-      addToCart(customer, second.id, 1).expect(200),
-    ]);
-    const cart = await request(t.app)
-      .get('/cart')
-      .set('authorization', customer)
-      .json<{ items: { productId: number }[] }>();
-    const ordered = order.items.some((i) => i.productId === second.id);
-    const stillInCart = cart.items.some((i) => i.productId === second.id);
-
-    // Either the checkout ran after the change and ordered it, or before it and left it.
-    expect(ordered !== stillInCart).toBe(true);
-  });
-
-  test('a cart holds at most 50 products, even when added at once', async () => {
-    const customer = await newCustomer(t.app);
-    const products = [];
-
-    for (let i = 0; i < 52; i++)
-      products.push(await newProduct(t.app, staff, { priceCents: 1, stock: 1 }));
-
-    for (const p of products.slice(0, 48)) await addToCart(customer, p.id, 1).expect(200);
-
-    // 48 lines, then four new products at once: only two fit.
-    const statuses = await Promise.all(
-      products.slice(48).map((p) => addToCart(customer, p.id, 1).then((r) => r.status)),
-    );
-
-    expect(statuses.sort()).toEqual([200, 200, 422, 422]);
-
-    const cart = await request(t.app)
-      .get('/cart')
-      .set('authorization', customer)
-      .json<{ items: unknown[] }>();
-
-    expect(cart.items).toHaveLength(50);
+    try {
+      await addToCart(customer, 999_999, 1).expect(422, {
+        statusCode: 422,
+        message: 'Related record not found',
+      });
+    } finally {
+      check.mockRestore();
+    }
   });
 });

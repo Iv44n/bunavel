@@ -1,16 +1,11 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { Sql } from 'bunavel/sql';
+import { describe, expect, test } from 'bun:test';
 import { request } from 'bunavel/testing';
-import { PG_URL, STAFF, login, startApp, type TestApp } from './support/app';
+import { count, lte, sql } from 'drizzle-orm';
+import { sessions } from '../src/database/schema';
+import { PG_URL, STAFF, login, testApp } from './support/app';
 
 describe.skipIf(!PG_URL)('accounts (TEST_PG_URL)', () => {
-  let t: TestApp;
-
-  beforeAll(async () => {
-    t = await startApp('accounts');
-  });
-
-  afterAll(() => t?.close());
+  const t = testApp();
 
   test('registers a customer, signs in, reads /auth/me and signs out', async () => {
     const user = await request(t.app)
@@ -66,14 +61,14 @@ describe.skipIf(!PG_URL)('accounts (TEST_PG_URL)', () => {
 
   test('an expired session is refused, and removed at the next sign-in', async () => {
     const auth = await login(t.app, STAFF.email, STAFF.password);
-    const sql = t.app.get(Sql);
+    const expired = lte(sessions.expiresAt, sql`now()`);
 
-    await sql`update sessions set expires_at = now() - interval '1 second'`;
+    // t.db is the test's transaction: this change rolls back with it.
+    await t.db.update(sessions).set({ expiresAt: sql`now() - interval '1 second'` });
     await request(t.app).get('/auth/me').set('authorization', auth).expect(401);
     await login(t.app, STAFF.email, STAFF.password);
 
-    const [row] = await sql<{ n: number }[]>`
-      select count(*)::int as n from sessions where expires_at <= now()`;
+    const [row] = await t.db.select({ n: count() }).from(sessions).where(expired);
 
     expect(row!.n).toBe(0);
   });
@@ -88,13 +83,7 @@ describe.skipIf(!PG_URL)('accounts (TEST_PG_URL)', () => {
 });
 
 describe.skipIf(!PG_URL)('sign-in rate limit (TEST_PG_URL)', () => {
-  let t: TestApp;
-
-  beforeAll(async () => {
-    t = await startApp('ratelimit', { AUTH_RATE_LIMIT: '3' });
-  });
-
-  afterAll(() => t?.close());
+  const t = testApp({ env: { AUTH_RATE_LIMIT: '3' } });
 
   test('a fourth sign-in attempt within a minute gets a 429', async () => {
     const guess = { email: STAFF.email, password: 'wrong-password' };

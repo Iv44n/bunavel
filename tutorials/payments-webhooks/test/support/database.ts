@@ -1,30 +1,61 @@
 import { SQL } from 'bun';
+import { join } from 'node:path';
+import { runMigrations } from '../../src/database/migrate';
 
-/** A throwaway database on the TEST_PG_URL server. */
-export async function createDatabase(serverUrl: string, name: string): Promise<string> {
-  const admin = new SQL(serverUrl);
+export const PG_URL = process.env.TEST_PG_URL;
 
-  try {
-    await admin.unsafe(`drop database if exists ${name} with (force)`);
-    await admin.unsafe(`create database ${name}`);
-  } finally {
-    await admin.close();
-  }
+// The process id keeps two runs at once apart.
+const NAME = `example_payments_test_${process.pid}`;
+let database: Promise<string> | undefined;
+let keepForRun = false;
 
-  const url = new URL(serverUrl);
+/**
+ * The test database on the TEST_PG_URL server: created and migrated on first use, then shared
+ * by every test file of the run.
+ */
+export function testDatabaseUrl(): Promise<string> {
+  database ??= create();
 
-  url.pathname = `/${name}`;
+  return database;
+}
+
+/** Called by test/setup.ts: keep the database until `dropTestDatabase()` at the end. */
+export function keepTestDatabaseForRun(): void {
+  keepForRun = true;
+}
+
+/** A test file is done with the database: drops it, unless the run keeps it. */
+export async function releaseTestDatabase(): Promise<void> {
+  if (!keepForRun) await dropTestDatabase();
+}
+
+export async function dropTestDatabase(): Promise<void> {
+  if (!database) return;
+
+  database = undefined;
+  await admin(`drop database if exists ${NAME} with (force)`);
+}
+
+async function create(): Promise<string> {
+  await admin(`drop database if exists ${NAME} with (force)`);
+  await admin(`create database ${NAME}`);
+
+  const url = new URL(PG_URL!);
+
+  url.pathname = `/${NAME}`;
+  // The same migrations production runs, so the tests see the real schema.
+  await runMigrations(url.href, join(import.meta.dir, '../../drizzle'));
 
   return url.href;
 }
 
-export async function dropDatabase(serverUrl: string, name: string): Promise<void> {
-  const admin = new SQL(serverUrl);
+async function admin(statement: string): Promise<void> {
+  const sql = new SQL(PG_URL!, { max: 1 });
 
   try {
-    await admin.unsafe(`drop database if exists ${name} with (force)`);
+    await sql.unsafe(statement);
   } finally {
-    await admin.close();
+    await sql.close();
   }
 }
 

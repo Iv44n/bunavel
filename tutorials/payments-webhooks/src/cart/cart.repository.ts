@@ -1,18 +1,28 @@
-import { Injectable, inject } from 'bunavel';
-import { Sql } from 'bunavel/sql';
+import { Injectable } from 'bunavel';
+import { InjectDrizzle } from 'bunavel/drizzle';
+import { and, eq, sql } from 'drizzle-orm';
+import type { Db } from '../database/db';
+import { cartItems, products, users } from '../database/schema';
 import type { CartLine } from './interfaces/cart.interface';
 
 @Injectable()
 export class CartRepository {
-  private readonly sql = inject(Sql);
+  // Inside a @Transactional() method, this is the transaction in progress.
+  @InjectDrizzle() private readonly db!: Db;
 
-  lines(userId: number): Promise<CartLine[]> {
-    return this.sql<CartLine[]>`
-      select p.id as "productId", p.name, p.price_cents as "unitPriceCents", c.quantity,
-             p.price_cents * c.quantity as "lineTotalCents"
-      from cart_items c join products p on p.id = c.product_id
-      where c.user_id = ${userId}
-      order by p.id`;
+  async lines(userId: number): Promise<CartLine[]> {
+    return this.db
+      .select({
+        productId: products.id,
+        name: products.name,
+        unitPriceCents: products.priceCents,
+        quantity: cartItems.quantity,
+        lineTotalCents: sql<number>`${products.priceCents} * ${cartItems.quantity}`,
+      })
+      .from(cartItems)
+      .innerJoin(products, eq(products.id, cartItems.productId))
+      .where(eq(cartItems.userId, userId))
+      .orderBy(products.id);
   }
 
   /**
@@ -21,22 +31,33 @@ export class CartRepository {
    * checkout of the same cart to finish. `for no key update` doesn't block inserts that only
    * reference the user (sessions, orders).
    */
-  async lockCart(db: Sql, userId: number): Promise<number[]> {
-    await db`select id from users where id = ${userId} for no key update`;
-    const rows = await db<{ productId: number }[]>`
-      select product_id as "productId" from cart_items where user_id = ${userId}`;
+  async lockCart(userId: number): Promise<number[]> {
+    await this.db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, userId))
+      .for('no key update');
+    const rows = await this.db
+      .select({ productId: cartItems.productId })
+      .from(cartItems)
+      .where(eq(cartItems.userId, userId));
 
     return rows.map((r) => r.productId);
   }
 
-  async set(db: Sql, userId: number, productId: number, quantity: number): Promise<void> {
-    await db`
-      insert into cart_items (user_id, product_id, quantity)
-      values (${userId}, ${productId}, ${quantity})
-      on conflict (user_id, product_id) do update set quantity = excluded.quantity`;
+  async set(userId: number, productId: number, quantity: number): Promise<void> {
+    await this.db
+      .insert(cartItems)
+      .values({ userId, productId, quantity })
+      .onConflictDoUpdate({
+        target: [cartItems.userId, cartItems.productId],
+        set: { quantity: sql`excluded.quantity` },
+      });
   }
 
   async remove(userId: number, productId: number): Promise<void> {
-    await this.sql`delete from cart_items where user_id = ${userId} and product_id = ${productId}`;
+    await this.db
+      .delete(cartItems)
+      .where(and(eq(cartItems.userId, userId), eq(cartItems.productId, productId)));
   }
 }

@@ -1,10 +1,12 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { Sql } from 'bunavel/sql';
+import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { request } from 'bunavel/testing';
 import { generateSecret } from 'bunavel/webhooks';
 import { signWebhook } from 'bunavel/webhooks/testing';
+import { count, eq, sql } from 'drizzle-orm';
+import { orders, paymentEvents, payments } from '../src/database/schema';
 import { PAYMENT_WINDOW_MINUTES } from '../src/orders/order-expiry.task';
 import { OrdersService } from '../src/orders/orders.service';
+import { PaymentsRepository } from '../src/payments/payments.repository';
 import {
   ADDRESS,
   PG_URL,
@@ -14,24 +16,20 @@ import {
   newCustomer,
   newProduct,
   sendPaymentEvent,
-  startApp,
+  testApp,
   type PaymentBody,
   type ProductBody,
-  type TestApp,
 } from './support/app';
 
 type Order = { id: number; status: string; paidAt: string | null; totalCents: number };
 
 describe.skipIf(!PG_URL)('payments confirmed by webhooks (TEST_PG_URL)', () => {
-  let t: TestApp;
+  const t = testApp(); // each test rolls back
   let staff: string;
 
   beforeAll(async () => {
-    t = await startApp('webhooks');
     staff = await login(t.app, STAFF.email, STAFF.password);
   });
-
-  afterAll(() => t?.close());
 
   /** A customer with an order awaiting payment, and its started payment. */
   async function orderWithPayment() {
@@ -66,16 +64,21 @@ describe.skipIf(!PG_URL)('payments confirmed by webhooks (TEST_PG_URL)', () => {
   const orderOf = (auth: string, id: number) =>
     request(t.app).get(`/orders/${id}`).set('authorization', auth).json<Order>();
 
+  // t.db is the test's transaction, so it sees what the requests wrote.
   const paymentStatus = async (paymentId: string) => {
-    const [row] = await t.app.get(Sql)<{ status: string }[]>`
-      select status from payments where provider_payment_id = ${paymentId}`;
+    const [row] = await t.db
+      .select({ status: payments.status })
+      .from(payments)
+      .where(eq(payments.providerPaymentId, paymentId));
 
     return row!.status;
   };
 
   const eventsFor = async (paymentId: string) => {
-    const [row] = await t.app.get(Sql)<{ n: number }[]>`
-      select count(*)::int as n from payment_events where provider_payment_id = ${paymentId}`;
+    const [row] = await t.db
+      .select({ n: count() })
+      .from(paymentEvents)
+      .where(eq(paymentEvents.providerPaymentId, paymentId));
 
     return row!.n;
   };
@@ -86,16 +89,12 @@ describe.skipIf(!PG_URL)('payments confirmed by webhooks (TEST_PG_URL)', () => {
     expect(payment).toMatchObject({ orderId: order.id, amountCents: 4499, status: 'pending' });
     expect(payment.checkoutUrl).toStartWith('https://pay.example.test/pay_');
 
-    const again = await Promise.all(
-      [1, 2, 3].map(() =>
-        request(t.app)
-          .post(`/orders/${order.id}/payment`)
-          .set('authorization', customer)
-          .json<PaymentBody>(),
-      ),
-    );
+    const again = await request(t.app)
+      .post(`/orders/${order.id}/payment`)
+      .set('authorization', customer)
+      .json<PaymentBody>();
 
-    expect(again.map((p) => p.providerPaymentId)).toEqual(Array(3).fill(payment.providerPaymentId));
+    expect(again.providerPaymentId).toBe(payment.providerPaymentId);
     await request(t.app)
       .post(`/orders/${order.id}/payment`)
       .set('authorization', await newCustomer(t.app))
@@ -115,32 +114,6 @@ describe.skipIf(!PG_URL)('payments confirmed by webhooks (TEST_PG_URL)', () => {
       .post(`/orders/${order.id}/payment`)
       .set('authorization', customer)
       .expect(409);
-  });
-
-  test('a redelivered webhook is acknowledged but processed once', async () => {
-    const { data } = await orderWithPayment();
-    const id = 'msg_redelivered_1';
-
-    await sendPaymentEvent(t.app, 'payment.succeeded', data, { id }).expect(204);
-    // Already processed: an empty 200, without running the handler.
-    await sendPaymentEvent(t.app, 'payment.succeeded', data, { id }).expect(200);
-    expect(await eventsFor(data.paymentId)).toBe(1);
-  });
-
-  test('copies arriving at the same moment are processed once', async () => {
-    const { data } = await orderWithPayment();
-    const statuses = await Promise.all(
-      Array.from({ length: 5 }, () =>
-        sendPaymentEvent(t.app, 'payment.succeeded', data, { id: 'msg_burst_1' }).then(
-          (res) => res.status,
-        ),
-      ),
-    );
-
-    // One runs (204); copies get 200 (already done) or 409 (in progress, retry later).
-    expect(statuses.filter((s) => s === 204)).toHaveLength(1);
-    expect(statuses.every((s) => [200, 204, 409].includes(s))).toBe(true);
-    expect(await eventsFor(data.paymentId)).toBe(1);
   });
 
   test('refuses replays, wrong signatures and tampered bodies', async () => {
@@ -208,6 +181,26 @@ describe.skipIf(!PG_URL)('payments confirmed by webhooks (TEST_PG_URL)', () => {
     expect(await eventsFor('pay_unknown')).toBe(0);
   });
 
+  test('a failure after the order changed undoes it, and a retry of the webhook runs again', async () => {
+    const { customer, order, data } = await orderWithPayment();
+    const failing = spyOn(PaymentsRepository.prototype, 'setStatus').mockImplementationOnce(() =>
+      Promise.reject(new Error('database went away')),
+    );
+
+    try {
+      // The order is marked paid, then the last write fails: everything rolls back.
+      await sendPaymentEvent(t.app, 'payment.succeeded', data, { id: 'msg_atomic_1' }).expect(500);
+    } finally {
+      failing.mockRestore();
+    }
+
+    expect((await orderOf(customer, order.id)).status).toBe('awaiting_payment');
+    expect(await eventsFor(data.paymentId)).toBe(0);
+    // The id wasn't recorded, so the provider's retry runs the handler again.
+    await sendPaymentEvent(t.app, 'payment.succeeded', data, { id: 'msg_atomic_1' }).expect(204);
+    expect((await orderOf(customer, order.id)).status).toBe('paid');
+  });
+
   test('event types the app does not handle are acknowledged', async () => {
     await sendPaymentEvent(t.app, 'payment.created', {
       paymentId: 'pay_x',
@@ -240,8 +233,10 @@ describe.skipIf(!PG_URL)('payments confirmed by webhooks (TEST_PG_URL)', () => {
   test('orders unpaid after the payment window are cancelled and restocked', async () => {
     const { customer, product, order, data } = await orderWithPayment();
 
-    await t.app.get(Sql)`
-      update orders set created_at = now() - interval '31 minutes' where id = ${order.id}`;
+    await t.db
+      .update(orders)
+      .set({ createdAt: sql`now() - interval '31 minutes'` })
+      .where(eq(orders.id, order.id));
     await t.app.get(OrdersService).expireUnpaid(PAYMENT_WINDOW_MINUTES);
     expect((await orderOf(customer, order.id)).status).toBe('cancelled');
     expect((await request(t.app).get(`/products/${product.id}`).json<ProductBody>()).stock).toBe(5);

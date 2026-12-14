@@ -1,5 +1,5 @@
 import { Injectable, UnprocessableEntityException, inject } from 'bunavel';
-import { Sql } from 'bunavel/sql';
+import { Transactional } from 'bunavel/drizzle';
 import { CURRENCY, sumCents } from '../common/money';
 import { ProductsService } from '../products/products.service';
 import { CartRepository } from './cart.repository';
@@ -9,7 +9,6 @@ const MAX_LINES = 50;
 
 @Injectable()
 export class CartService {
-  private readonly sql = inject(Sql);
   private readonly cart = inject(CartRepository);
   private readonly products = inject(ProductsService);
 
@@ -24,18 +23,18 @@ export class CartService {
     };
   }
 
+  /** One transaction: every query below runs in it, and the cart stays locked until it ends. */
+  @Transactional()
   async setQuantity(userId: number, productId: number, quantity: number): Promise<Cart> {
     // Only active products can go in a cart (404 otherwise). Stock is checked at checkout.
     await this.products.findOne(productId, false);
-    await this.sql.begin(async (tx) => {
-      const inCart = await this.cart.lockCart(tx, userId);
+    const inCart = await this.cart.lockCart(userId);
 
-      if (!inCart.includes(productId) && inCart.length >= MAX_LINES) {
-        throw new UnprocessableEntityException(`A cart holds at most ${MAX_LINES} products`);
-      }
+    if (!inCart.includes(productId) && inCart.length >= MAX_LINES) {
+      throw new UnprocessableEntityException(`A cart holds at most ${MAX_LINES} products`);
+    }
 
-      await this.cart.set(tx, userId, productId, quantity);
-    });
+    await this.cart.set(userId, productId, quantity);
 
     return this.get(userId);
   }
