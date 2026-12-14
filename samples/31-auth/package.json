@@ -1,0 +1,15 @@
+{
+  "name": "sample-31-auth",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "make-admin": "bun src/auth/make-admin.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "better-auth": "^1.7.29",
+    "bunavel": "^0.0.1",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,40 @@
+type Query {
+  owners: [Owner!]!
+  cats: [Cat!]!
+  cat(id: Int!): Cat
+}
+
+"""
+A person who looks after cats
+"""
+type Owner {
+  id: Int!
+  name: String!
+
+  """
+  Kept up to date when a cat is adopted
+  """
+  catCount: Int!
+  cats: [Cat!]!
+}
+
+"""
+A cat
+"""
+type Cat {
+  id: Int!
+  name: String!
+  age: Int!
+  owner: Owner
+}
+
+type Mutation {
+  createOwner(name: String!): Owner!
+  createCat(input: CreateCatInput!): Cat!
+  adoptCat(catId: Int!, ownerId: Int!): Cat!
+}
+
+input CreateCatInput {
+  name: String!
+  age: Int!
+}

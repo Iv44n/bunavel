@@ -1,0 +1,20 @@
+{
+  "name": "sample-30-graphql-prisma",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prisma:generate": "prisma generate --schema prisma/schema.prisma",
+    "db:setup": "bun src/database/setup.ts",
+    "start": "bun src/main.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@prisma/client": "7.10.1",
+    "bunavel": "^0.0.1",
+    "graphql": "^17.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "prisma": "7.10.1"
+  }
+}

@@ -1,0 +1,29 @@
+// Generated into ../src/generated/prisma (gitignored) by `bun run prisma:generate`.
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+  runtime  = "bun"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Owner {
+  id       Int    @id @default(autoincrement())
+  name     String @unique
+  catCount Int    @default(0)
+  cats     Cat[]
+
+  @@map("owners")
+}
+
+model Cat {
+  id      Int    @id @default(autoincrement())
+  name    String
+  age     Int
+  ownerId Int?
+  owner   Owner? @relation(fields: [ownerId], references: [id])
+
+  @@map("cats")
+}

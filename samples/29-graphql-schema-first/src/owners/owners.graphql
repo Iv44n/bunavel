@@ -1,0 +1,10 @@
+"A person who looks after cats"
+type Owner implements Node {
+  id: ID!
+  name: String!
+}
+
+extend type Query {
+  "Every owner"
+  owners: [Owner!]!
+}

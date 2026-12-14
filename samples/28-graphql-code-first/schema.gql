@@ -1,0 +1,58 @@
+type Query {
+  """
+  Every owner
+  """
+  owners: [Owner!]!
+
+  """
+  Every cat
+  """
+  cats: [Cat!]!
+  cat(id: ID!): Cat
+}
+
+"""
+A person who looks after cats
+"""
+type Owner {
+  id: ID!
+  name: String!
+}
+
+"""
+A cat
+"""
+type Cat {
+  """
+  Age in human years
+  """
+  humanAge: Int!
+  id: ID!
+  name: String!
+  age: Int!
+
+  """
+  What the family calls it
+  """
+  nickname: String
+  owner: Owner!
+}
+
+type Mutation {
+  createCat(input: CreateCatInput!): Cat!
+  removeCat(id: ID!): Boolean!
+}
+
+input CreateCatInput {
+  name: String!
+  age: Int!
+  nickname: String
+  ownerId: ID!
+}
+
+type Subscription {
+  """
+  Cats as they are added, optionally for one owner
+  """
+  catAdded(ownerId: ID): Cat!
+}

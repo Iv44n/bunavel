@@ -1,0 +1,14 @@
+{
+  "name": "sample-29-graphql-schema-first",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "bunavel": "^0.0.1",
+    "graphql": "^17.1.0",
+    "zod": "^4.6.7"
+  }
+}

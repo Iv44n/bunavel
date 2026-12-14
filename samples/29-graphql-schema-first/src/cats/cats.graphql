@@ -1,0 +1,40 @@
+interface Node {
+  id: ID!
+}
+
+"A cat"
+type Cat implements Node {
+  id: ID!
+  name: String!
+  age: Int!
+  "What the family calls it"
+  nickname: String
+  "Age in human years"
+  humanAge: Int!
+  owner: Owner!
+}
+
+input CreateCatInput {
+  name: String!
+  age: Int!
+  nickname: String
+  ownerId: ID!
+}
+
+type Query {
+  "Every cat"
+  cats: [Cat!]!
+  cat(id: ID!): Cat
+  "Cats and owners whose name contains the term"
+  search(term: String!): [Node!]!
+}
+
+type Mutation {
+  createCat(input: CreateCatInput!): Cat!
+  removeCat(id: ID!): Boolean!
+}
+
+type Subscription {
+  "Cats as they are added, optionally for one owner"
+  catAdded(ownerId: ID): Cat!
+}
