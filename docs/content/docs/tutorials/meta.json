@@ -1,0 +1,21 @@
+{
+  "title": "Tutorials",
+  "pages": [
+    "overview",
+    "rest-api-jwt",
+    "google-login",
+    "crud-mongodb",
+    "graphql-api",
+    "ecommerce",
+    "payments-webhooks",
+    "multi-tenant-saas",
+    "project-management",
+    "realtime-chat",
+    "booking-system",
+    "emails-and-jobs",
+    "file-uploads",
+    "ai-chat",
+    "mcp-server",
+    "microservices-rabbitmq"
+  ]
+}

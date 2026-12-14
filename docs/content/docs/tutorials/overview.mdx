@@ -1,0 +1,70 @@
+---
+title: Overview
+description: Step-by-step tutorials that each build one complete application, from an empty project to code you could deploy.
+---
+
+Each tutorial builds one complete application, step by step. Most start from `bunx bunavel new`;
+Google login and Payments with webhooks continue from the app of the tutorial before them. Every
+step ends in something you can run, and every output on the pages comes from running the app. The
+tutorials link to the chapters of these docs where a feature is covered in full.
+
+The finished apps are in the repository under `tutorials/<slug>`, each with its tests and a README.
+Apps that need Postgres, Redis, MongoDB, S3 or RabbitMQ read its address from the environment, and
+their tests skip without it.
+
+<Cards>
+  <Card title="REST API with JWT authentication" href="/docs/tutorials/rest-api-jwt">
+    A notes API on PostgreSQL with sign-up, JWT access tokens, rotating refresh tokens with reuse
+    detection, rate limiting, OpenAPI docs, health checks and tests.
+  </Card>
+  <Card title="Google login" href="/docs/tutorials/google-login">
+    Google sign-in for the notes API, exchanging Google ID tokens for the API's own tokens, with
+    connected accounts.
+  </Card>
+  <Card title="CRUD REST API with MongoDB" href="/docs/tutorials/crud-mongodb">
+    A product catalog on MongoDB with create, paged and filtered lists, get, update and delete.
+  </Card>
+  <Card title="GraphQL API" href="/docs/tutorials/graphql-api">
+    A blog API with drafts, comments, cursor pagination, sign-in mutations and live comment
+    subscriptions, on PostgreSQL.
+  </Card>
+  <Card title="E-commerce backend" href="/docs/tutorials/ecommerce">
+    A staff-managed catalog, carts, a race-free checkout, cancellations and shipping.
+  </Card>
+  <Card title="Payments with webhooks" href="/docs/tutorials/payments-webhooks">
+    Payments for the e-commerce backend, confirmed through signed provider webhooks, processed
+    exactly once.
+  </Card>
+  <Card title="Multi-tenant SaaS backend" href="/docs/tutorials/multi-tenant-saas">
+    Organizations, roles, email invitations, tenant-owned projects and an audit log.
+  </Card>
+  <Card title="Project-management API" href="/docs/tutorials/project-management">
+    Projects, invitations, tasks and comments, with live updates over Server-Sent Events and
+    due-date reminders.
+  </Card>
+  <Card title="Real-time chat backend" href="/docs/tutorials/realtime-chat">
+    A WebSocket gateway with rooms, message history, presence and typing indicators, across several
+    instances.
+  </Card>
+  <Card title="Booking system" href="/docs/tutorials/booking-system">
+    Bookable resources, daily slots in each resource's time zone, bookings and cancellations, with
+    no double booking.
+  </Card>
+  <Card title="Emails and background jobs" href="/docs/tutorials/emails-and-jobs">
+    A welcome email and a daily digest, sent from a BullMQ queue.
+  </Card>
+  <Card title="File upload service" href="/docs/tutorials/file-uploads">
+    Uploads, downloads, expiring links and per-user quotas, stored on disk or in S3.
+  </Card>
+  <Card title="AI chat backend" href="/docs/tutorials/ai-chat">
+    A chatbot over each user's notes, with tools and streamed answers. It uses a scripted model, so
+    no API key is needed.
+  </Card>
+  <Card title="MCP server" href="/docs/tutorials/mcp-server">
+    A helpdesk server for AI assistants with tools, ticket resources and a reply prompt, over stdio
+    and Streamable HTTP.
+  </Card>
+  <Card title="Microservices with RabbitMQ" href="/docs/tutorials/microservices-rabbitmq">
+    An orders API and a fulfillment worker in one monorepo, talking over RabbitMQ.
+  </Card>
+</Cards>

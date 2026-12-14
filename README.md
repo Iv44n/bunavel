@@ -67,6 +67,8 @@ The documentation lives in [`docs/`](docs/content/docs/index.mdx), a site you ca
   dynamic modules, scopes, lifecycle events, cancellation and testing.
 - [CLI](docs/content/docs/cli/overview.mdx): `new`, `generate`, `start`, `build` and `info`, and
   monorepos.
+- [Tutorials](docs/content/docs/tutorials/overview.mdx): fifteen complete applications built step by
+  step, from a REST API with JWT to microservices over RabbitMQ. The finished apps are in [`tutorials/`](tutorials/).
 - [Samples](samples/): small runnable apps, one feature each.
 
 ## Packages
