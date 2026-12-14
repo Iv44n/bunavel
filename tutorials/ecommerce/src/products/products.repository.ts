@@ -1,48 +1,62 @@
-import { Injectable, inject } from 'bunavel';
-import { Sql } from 'bunavel/sql';
+import { Injectable } from 'bunavel';
+import { InjectDrizzle } from 'bunavel/drizzle';
+import { and, eq, gte, sql } from 'drizzle-orm';
+import type { Db } from '../database/db';
+import { products } from '../database/schema';
 import type { CreateProduct, UpdateProduct } from './dto/product.dto';
 import type { Product } from './interfaces/product.interface';
 
+/** The columns a `Product` is made of (everything but `created_at`). */
+const product = {
+  id: products.id,
+  sku: products.sku,
+  name: products.name,
+  description: products.description,
+  priceCents: products.priceCents,
+  stock: products.stock,
+  active: products.active,
+};
+
 @Injectable()
 export class ProductsRepository {
-  private readonly sql = inject(Sql);
+  @InjectDrizzle() private readonly db!: Db;
 
-  findAll(includeInactive: boolean): Promise<Product[]> {
-    return this.sql<Product[]>`
-      select id, sku, name, description, price_cents as "priceCents", stock, active
-      from products
-      where active or ${includeInactive}
-      order by id`;
+  async findAll(includeInactive: boolean): Promise<Product[]> {
+    return this.db
+      .select(product)
+      .from(products)
+      .where(includeInactive ? undefined : eq(products.active, true))
+      .orderBy(products.id);
   }
 
   async findOne(id: number): Promise<Product | undefined> {
-    const [product] = await this.sql<Product[]>`
-      select id, sku, name, description, price_cents as "priceCents", stock, active
-      from products where id = ${id}`;
+    const [found] = await this.db.select(product).from(products).where(eq(products.id, id));
 
-    return product;
+    return found;
   }
 
-  async create(input: CreateProduct): Promise<Product> {
-    const [product] = await this.sql<Product[]>`
-      insert into products (sku, name, description, price_cents, stock)
-      values (${input.sku}, ${input.name}, ${input.description}, ${input.priceCents}, ${input.stock})
-      returning id, sku, name, description, price_cents as "priceCents", stock, active`;
+  /** Creates the product; resolves undefined when the SKU is taken. */
+  async create(input: CreateProduct): Promise<Product | undefined> {
+    const [created] = await this.db
+      .insert(products)
+      .values(input)
+      .onConflictDoNothing({ target: products.sku })
+      .returning(product);
 
-    return product!;
+    return created;
   }
 
+  /** Changes the fields given (Drizzle leaves out the undefined ones). */
   async update(id: number, input: UpdateProduct): Promise<Product | undefined> {
-    const [product] = await this.sql<Product[]>`
-      update products set
-        name = coalesce(${input.name ?? null}, name),
-        description = coalesce(${input.description ?? null}, description),
-        price_cents = coalesce(${input.priceCents ?? null}, price_cents),
-        active = coalesce(${input.active ?? null}, active)
-      where id = ${id}
-      returning id, sku, name, description, price_cents as "priceCents", stock, active`;
+    if (Object.values(input).every((value) => value === undefined)) return this.findOne(id);
 
-    return product;
+    const [updated] = await this.db
+      .update(products)
+      .set(input)
+      .where(eq(products.id, id))
+      .returning(product);
+
+    return updated;
   }
 
   /**
@@ -50,11 +64,12 @@ export class ProductsRepository {
    * that would take the stock below zero (no row comes back).
    */
   async adjustStock(id: number, delta: number): Promise<Product | undefined> {
-    const [product] = await this.sql<Product[]>`
-      update products set stock = stock + ${delta}
-      where id = ${id} and stock + ${delta} >= 0
-      returning id, sku, name, description, price_cents as "priceCents", stock, active`;
+    const [updated] = await this.db
+      .update(products)
+      .set({ stock: sql`${products.stock} + ${delta}` })
+      .where(and(eq(products.id, id), gte(sql`${products.stock} + ${delta}`, 0)))
+      .returning(product);
 
-    return product;
+    return updated;
   }
 }

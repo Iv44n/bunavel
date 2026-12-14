@@ -10,6 +10,8 @@ FROM oven/bun:1-slim
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/dist ./dist
+# The migrations, for `bun dist/migrate.js` (run it before starting a new version).
+COPY --from=build /app/drizzle ./drizzle
 USER bun
 EXPOSE 3000
 CMD ["bun", "dist/main.js"]

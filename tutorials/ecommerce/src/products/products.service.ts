@@ -22,8 +22,12 @@ export class ProductsService {
     return product;
   }
 
-  create(input: CreateProduct): Promise<Product> {
-    return this.products.create(input);
+  async create(input: CreateProduct): Promise<Product> {
+    const product = await this.products.create(input);
+
+    if (!product) throw new ConflictException(`SKU ${input.sku} is already in the catalog`);
+
+    return product;
   }
 
   async update(id: number, input: UpdateProduct): Promise<Product> {

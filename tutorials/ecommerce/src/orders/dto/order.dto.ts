@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { orderStatuses } from '../../database/schema';
 
 export const ShippingAddressDto = z.object({
   name: z.string().min(1).max(200),
@@ -16,7 +17,7 @@ export const ShipOrderDto = z.object({
   trackingNumber: z.string().min(1).max(100),
 });
 
-export const OrderStatus = z.enum(['placed', 'shipped', 'cancelled']);
+export const OrderStatus = z.enum(orderStatuses);
 
 export const ListOrdersQuery = z.object({ status: OrderStatus.optional() });
 

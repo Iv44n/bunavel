@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException, inject } from 'bunavel';
+import { ConflictException, Injectable, UnauthorizedException, inject } from 'bunavel';
 import { Passwords } from 'bunavel/auth';
 import type { Credentials } from './dto/accounts.dto';
 import type { User } from './interfaces/user.interface';
@@ -17,14 +17,19 @@ export class AccountsService {
 
   /** Sign-up always creates a customer: the role is never taken from the request. */
   async register(input: Credentials): Promise<User> {
-    return this.users.create(input.email, await this.passwords.hash(input.password), 'customer');
+    const hash = await this.passwords.hash(input.password);
+    const user = await this.users.create(input.email, hash, 'customer');
+
+    if (!user) throw new ConflictException('This email is already registered');
+
+    return user;
   }
 
   /** Creates a staff account at boot (see StaffSeeder); resolves whether it was new. */
   async createStaff(input: Credentials): Promise<boolean> {
     const hash = await this.passwords.hash(input.password);
 
-    return this.users.createIfMissing(input.email, hash, 'staff');
+    return (await this.users.create(input.email, hash, 'staff')) !== undefined;
   }
 
   async login(input: Credentials): Promise<{ token: string; user: User }> {

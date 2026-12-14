@@ -1,4 +1,6 @@
-export type Role = 'customer' | 'staff';
+import type { roles } from '../../database/schema';
+
+export type Role = (typeof roles)[number];
 
 export interface User {
   id: number;

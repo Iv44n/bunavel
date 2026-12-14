@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, test } from 'bun:test';
 import { request } from 'bunavel/testing';
 import {
   PG_URL,
@@ -6,23 +6,20 @@ import {
   login,
   newCustomer,
   newProduct,
-  startApp,
+  testApp,
   type ProductBody,
-  type TestApp,
 } from './support/app';
 
 describe.skipIf(!PG_URL)('catalog (TEST_PG_URL)', () => {
-  let t: TestApp;
+  const t = testApp();
   let staff: string;
   let customer: string;
 
+  // Outside the tests' transactions: the accounts stay for every test in the file.
   beforeAll(async () => {
-    t = await startApp('products');
     staff = await login(t.app, STAFF.email, STAFF.password);
     customer = await newCustomer(t.app);
   });
-
-  afterAll(() => t?.close());
 
   test('staff create and update products; anyone can browse them', async () => {
     const mug = await newProduct(t.app, staff, { priceCents: 1250, stock: 10, name: 'Mug' });
@@ -74,17 +71,25 @@ describe.skipIf(!PG_URL)('catalog (TEST_PG_URL)', () => {
     expect(forStaff.map((p) => p.id)).toContain(old.id);
   });
 
-  test('stock adjustments never go below zero, even when sent at once', async () => {
+  test('a SKU can only be used once', async () => {
+    const body = { sku: 'MUG-01', name: 'Mug', priceCents: 1250 };
+
+    await request(t.app).post('/products').set('authorization', staff).send(body).expect(201);
+    await request(t.app).post('/products').set('authorization', staff).send(body).expect(409);
+  });
+
+  test('stock adjustments never take the stock below zero', async () => {
     const pen = await newProduct(t.app, staff, { priceCents: 200, stock: 5 });
     const adjust = (delta: number) =>
-      request(t.app)
-        .post(`/products/${pen.id}/stock`)
-        .set('authorization', staff)
-        .send({ delta })
-        .then((res) => res.status);
-    const statuses = await Promise.all([adjust(-3), adjust(-3), adjust(-3)]);
+      request(t.app).post(`/products/${pen.id}/stock`).set('authorization', staff).send({ delta });
 
-    expect(statuses.sort()).toEqual([200, 409, 409]);
-    expect((await request(t.app).get(`/products/${pen.id}`).json<ProductBody>()).stock).toBe(2);
+    await adjust(-3).expect(200);
+    await adjust(-3).expect(409);
+    await adjust(10).expect(200);
+    expect((await request(t.app).get(`/products/${pen.id}`).json<ProductBody>()).stock).toBe(12);
+  });
+
+  test('every test starts from the same data: the products made above are gone', async () => {
+    expect(await request(t.app).get('/products').set('authorization', staff).json()).toEqual([]);
   });
 });

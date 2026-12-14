@@ -1,5 +1,6 @@
 import { Module } from 'bunavel';
 import { AuthModule, PasswordsModule } from 'bunavel/auth';
+import { DrizzleModule } from 'bunavel/drizzle';
 import { HealthModule, sqlCheck } from 'bunavel/health';
 import { SqlModule } from 'bunavel/sql';
 import { ThrottlerModule } from 'bunavel/throttler';
@@ -8,7 +9,7 @@ import { AccountsService } from './accounts/accounts.service';
 import { authRateLimit } from './accounts/auth-rate-limit';
 import { CartModule } from './cart/cart.module';
 import { databaseUrl } from './database/database-url';
-import { SchemaService } from './database/schema.service';
+import { dbSchema } from './database/db';
 import { OrdersModule } from './orders/orders.module';
 import { ProductsModule } from './products/products.module';
 
@@ -18,6 +19,8 @@ import { ProductsModule } from './products/products.module';
     SqlModule.forRootAsync({
       useFactory: () => ({ url: databaseUrl() }),
     }),
+    // Drizzle runs on SqlModule's pool: one set of connections for both.
+    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
     PasswordsModule.forRoot(),
     AuthModule.forRootAsync({
       imports: [AccountsModule],
@@ -33,6 +36,5 @@ import { ProductsModule } from './products/products.module';
     CartModule,
     OrdersModule,
   ],
-  providers: [SchemaService],
 })
 export class AppModule {}
