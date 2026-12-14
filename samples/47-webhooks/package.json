@@ -1,0 +1,15 @@
+{
+  "name": "sample-47-webhooks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "partner": "bun scripts/partner-receiver.ts",
+    "send-payment": "bun scripts/send-payment.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "bunavel": "^0.0.1",
+    "zod": "^4.6.7"
+  }
+}

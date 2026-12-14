@@ -4,23 +4,17 @@ type Query {
   cat(id: Int!): Cat
 }
 
-"""
-A person who looks after cats
-"""
+"""A person who looks after cats"""
 type Owner {
   id: Int!
   name: String!
 
-  """
-  Kept up to date when a cat is adopted
-  """
+  """Kept up to date when a cat is adopted"""
   catCount: Int!
   cats: [Cat!]!
 }
 
-"""
-A cat
-"""
+"""A cat"""
 type Cat {
   id: Int!
   name: String!

@@ -1,39 +1,27 @@
 type Query {
-  """
-  Every owner
-  """
+  """Every owner"""
   owners: [Owner!]!
 
-  """
-  Every cat
-  """
+  """Every cat"""
   cats: [Cat!]!
   cat(id: ID!): Cat
 }
 
-"""
-A person who looks after cats
-"""
+"""A person who looks after cats"""
 type Owner {
   id: ID!
   name: String!
 }
 
-"""
-A cat
-"""
+"""A cat"""
 type Cat {
-  """
-  Age in human years
-  """
+  """Age in human years"""
   humanAge: Int!
   id: ID!
   name: String!
   age: Int!
 
-  """
-  What the family calls it
-  """
+  """What the family calls it"""
   nickname: String
   owner: Owner!
 }
@@ -51,8 +39,6 @@ input CreateCatInput {
 }
 
 type Subscription {
-  """
-  Cats as they are added, optionally for one owner
-  """
+  """Cats as they are added, optionally for one owner"""
   catAdded(ownerId: ID): Cat!
 }
