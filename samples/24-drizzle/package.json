@@ -1,0 +1,14 @@
+{
+  "name": "sample-24-drizzle",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "bunavel": "^0.0.1",
+    "drizzle-orm": "^0.45.4",
+    "zod": "^4.6.7"
+  }
+}

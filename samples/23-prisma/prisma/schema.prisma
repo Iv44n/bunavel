@@ -1,0 +1,30 @@
+// `bunx prisma generate` writes the client to src/generated/prisma (gitignored).
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+  runtime  = "bun"
+}
+
+// The URL comes from prisma.config.ts.
+datasource db {
+  provider = "postgresql"
+}
+
+model Owner {
+  id       Int    @id @default(autoincrement())
+  name     String
+  catCount Int    @default(0) @map("cat_count")
+  cats     Cat[]
+
+  @@map("owners")
+}
+
+model Cat {
+  id      Int    @id @default(autoincrement())
+  name    String
+  age     Int
+  ownerId Int?   @map("owner_id")
+  owner   Owner? @relation(fields: [ownerId], references: [id])
+
+  @@map("cats")
+}
