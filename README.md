@@ -3360,7 +3360,7 @@ bun report.ts results-features.json                    # a results file as a Mar
 
 ## Benchmarks
 
-`bench/all.ts` waits for an idle machine before each phase (1-minute load under 2), checks that other processes use less than one core before every server process, and measures again when the machine slept during a run. Within each group of scenarios it measures every server in turn, each in a fresh process, and each pass starts with a different server, so a slowdown partway through a run lands on all of them about equally rather than on whichever ran last. The original seven routes form one group: a server runs all seven before the next server starts. Results go to `bench/results*.json` and logs to `bench/logs/`.
+`bench/all.ts`, like `bench/run.ts` on its own, waits for an idle machine before each phase (1-minute load under 2), checks that other processes use less than one core before every server process, and measures again when the machine slept during a run. Within each group of scenarios it measures every server in turn, each in a fresh process, and each pass starts with a different server, so a slowdown partway through a run lands on all of them about equally rather than on whichever ran last. The original seven routes form one group: a server runs all seven before the next server starts. Results go to `bench/results*.json` and logs to `bench/logs/`.
 
 The bench uses `oha` if it's on PATH, and falls back to a built-in Bun client otherwise. Each server is a single process (Bun, or Node for the `@node` rows), which is single-threaded. At around 100k req/s the server's core is saturated and `oha` is not. Runs vary by about ±10%, so read small differences as ties.
 
@@ -3371,46 +3371,34 @@ Every server must give the same response (status, body, and the scenario's heade
 - **`/limited`**: request ids plus a rate limit of 10⁹ per minute, so no request gets a 429. bunavel uses `requestId()` and `ThrottlerGuard`, Nest uses `@nestjs/throttler` with a hand-written id middleware, Hono uses `hono/request-id` and `hono-rate-limiter`, and Elysia uses `elysia-rate-limit` with an `onRequest` id.
 - **`/scoped`**: a controller injecting a `Scope.REQUEST` provider that reads a header. This one runs on bunavel and Nest only, since the others have no DI container.
 
-Thousands of req/s on an Apple M2 Max (12 cores, 32 GB), macOS 26.5, Bun 1.4.5, Node 24.22, oha 1.17, run with `bench/all.ts` on 11 December 2026 (`@nestjs/core` 12.6, Fastify 5.12, Express 5.3, Hono 4.13, Elysia 1.4). Settings were the defaults: 5 s per scenario after a 1 s warm-up (`SECONDS=5`), with 128 connections (`CLIENTS=4` × `CONNS=32`). `RUNS=n` repeats the whole matrix, writes the median req/s per row, and lists cells whose runs differ by more than 10%. Each table is the median of three full runs (`RUNS=3`). In this one, 30 of 117 cells had runs more than 10% apart. Almost all of them are on the first seven routes: raw `Bun.serve` and bunavel were slower in the first pass than in the other two, and Elysia was faster in the third. The median is the middle run, so a single outlying pass doesn't move it.
+Thousands of req/s on an Apple M2 Max (12 cores, 32 GB), macOS 26.5, Bun 1.4.5, Node 24.22, oha 1.17 (`@nestjs/core` 12.6, Fastify 5.12, Express 5.3, Hono 4.13, Elysia 1.4). This table was run with `bench/run.ts` on 14 December 2026; the other tables below come from `bench/all.ts` on 11 December 2026, with the same machine and versions. Settings were the defaults: 5 s per scenario after a 1 s warm-up (`SECONDS=5`), with 128 connections (`CLIENTS=4` × `CONNS=32`). `RUNS=n` repeats the whole matrix, writes the median req/s per row, and lists cells whose runs differ by more than 10%. Each table is the median of three full runs (`RUNS=3`). In this one, 114 of 117 cells had runs more than 10% apart, but the servers moved together: on the first seven routes every server was fastest in the first pass, and on the other five in the third. On every route but the static files and `/scoped`, every pass had raw first, bunavel second and Hono third, except in two cells: Hono was 0.3k ahead of bunavel on `/orders` in the second pass, and bunavel ahead of raw on `/boom` in the third.
 
 | Scenario                       | raw | bunavel | elysia | hono | nest node @bun | nest node @node | nest fastify @bun | nest fastify @node | nest express @bun | nest express @node |
 | ------------------------------ | --: | ------: | -----: | ---: | -------------: | --------------: | ----------------: | -----------------: | ----------------: | -----------------: |
-| GET /health (text)             | 120 |     117 |    120 |  116 |             75 |              72 |                70 |                 68 |                61 |                 48 |
-| GET /users/:id (json)          | 114 |     110 |    112 |  114 |             73 |              67 |                67 |                 63 |                57 |                 42 |
-| POST /users (zod)              |  85 |      80 |     80 |   93 |             59 |              53 |                55 |                 51 |                45 |                 35 |
-| GET /me (guard+intercept)      | 100 |      93 |     92 |  101 |             60 |              56 |                57 |                 55 |                48 |                 38 |
-| GET /projects/:id (policy)     |  99 |      91 |     89 |   97 |             63 |              55 |                56 |                 54 |                48 |                 37 |
-| POST /orders (full stack)      |  74 |      68 |     68 |   79 |             52 |              43 |                47 |                 44 |                38 |                 30 |
-| GET /boom (filter → 422)       | 105 |      99 |    100 |  107 |             68 |              51 |                62 |                 51 |                48 |                 36 |
-| GET /mw (2 middleware)         | 110 |     104 |    102 |   91 |             71 |              62 |                63 |                 58 |                53 |                 41 |
-| GET static 1 KB                |  31 |      39 |     31 |   19 |             31 |              27 |                27 |                 21 |                31 |                 24 |
-| GET static 100 KB              |  23 |      25 |     23 |   15 |             15 |              15 |                13 |                 13 |                15 |                 15 |
-| GET /limited (req-id+throttle) |  86 |      79 |     75 |   73 |           5.0¹ |            6.2¹ |              5.0¹ |               6.3¹ |              5.0¹ |               6.1¹ |
-| GET /scoped (Scope.REQUEST)    |   – |      96 |      – |    – |             46 |              37 |                44 |                 37 |                39 |                 28 |
+| GET /health (text)             | 111 |     108 |    107 |  102 |             66 |              63 |                62 |                 60 |                54 |                 43 |
+| GET /users/:id (json)          | 105 |     102 |    100 |   90 |             63 |              60 |                59 |                 56 |                50 |                 38 |
+| POST /users (zod)              |  76 |      72 |     71 |   71 |             52 |              48 |                49 |                 44 |                39 |                 31 |
+| GET /me (guard+intercept)      |  90 |      84 |     83 |   76 |             54 |              50 |                51 |                 49 |                43 |                 34 |
+| GET /projects/:id (policy)     |  89 |      82 |     80 |   73 |             52 |              49 |                50 |                 49 |                42 |                 32 |
+| POST /orders (full stack)      |  66 |      63 |     59 |   61 |             44 |              39 |                42 |                 38 |                33 |                 28 |
+| GET /boom (filter → 422)       |  95 |     101 |     89 |   84 |             55 |              46 |                52 |                 45 |                43 |                 32 |
+| GET /mw (2 middleware)         |  99 |      94 |     91 |   82 |             62 |              55 |                55 |                 51 |                47 |                 36 |
+| GET static 1 KB                |  28 |      36 |     29 |   17 |             32 |              24 |                25 |                 19 |                31 |                 22 |
+| GET static 100 KB              |  21 |      23 |     22 |   13 |             14 |              14 |                12 |                 12 |                14 |                 13 |
+| GET /limited (req-id+throttle) |  76 |      71 |     66 |   64 |           4.6¹ |            5.8¹ |              4.6¹ |               5.9¹ |              4.6¹ |               5.7¹ |
+| GET /scoped (Scope.REQUEST)    |   – |      86 |      – |    – |             39 |              32 |                37 |                 32 |                34 |                 24 |
 
 ¹ `@nestjs/throttler` 6.8 keeps one timestamp per hit and filters the whole list on every request. Within the 60 s window no hit expires, so each request costs more than the last: in consecutive 2 s slices it fell from 9.2k to 4.5k, 3.5k and 3.0k req/s. These cells are averages over the 5 s run that follows a 1 s warm-up (which already fills the list), so with a longer `SECONDS` they come out lower, and the gap to the other servers depends on it. Every request comes from one IP into one key, which is this store's worst case, not the typical cost of a rate limit in Nest.
 
-On routing, guards, validation and middleware, bunavel is within 9% of hand-written `Bun.serve` (0.92× to 0.97×) and level with Elysia (0.97× to 1.03×). Against Hono, bunavel is level on `/health` (1.01×) and ahead on `/mw` (1.14×); on the other six routes this run is not conclusive (see below). Against Nest, bunavel is 1.3 to 2.7 times faster, depending on the adapter and route, and 1.56 to 1.93 times faster than Nest on Fastify under Node. Middleware compiled into the route costs nothing measurable. The `Scope.REQUEST` route, which builds its instances on every request, runs at 96k req/s. That is level with bunavel's own singleton routes (110k on `/users/:id`, 93k on `/me`) and 2.1 to 3.5 times Nest's request scope.
+On routing, guards, validation and middleware, bunavel is within 8% of hand-written `Bun.serve` (0.92× to 0.97×). Its `/boom` median comes out above raw (1.05×): its runs were 101k, 89k and 101k against raw's 108k, 95k and 95k, and bunavel's median is its third-pass figure, the one pass where it was ahead. Read that as noise, since bunavel runs on `Bun.serve` and can't do less work than the hand-written server. bunavel is level with or ahead of Elysia (1.01× to 1.07×, 1.13× on `/boom`) and level with or ahead of Hono on every route (1.02× to 1.14×, 1.20× on `/boom`). Leaving out `/boom`, bunavel is 1.4 to 2.7 times faster than Nest, depending on the adapter and route, and 1.63 to 1.83 times faster than Nest on Fastify under Node. Middleware compiled into the route costs nothing measurable. The `Scope.REQUEST` route, which builds its instances on every request, runs at 86k req/s. That is between bunavel's own singleton routes (84k on `/me`, 102k on `/users/:id`) and 2.2 to 3.6 times Nest's request scope.
 
-In this run Hono came out ahead of bunavel on most of the first seven routes: bunavel served 0.86× Hono's rate on `POST /users`, 0.87× on `/orders`, 0.92× to 0.94× on `/me`, `/projects/:id` and `/boom`, and 0.96× on `/users/:id`. Hono was also ahead of the raw server on `POST /users` and `/orders` (93k against 85k, 79k against 74k), which is not expected of a framework that runs on `Bun.serve`. A second run later the same day, with `run.ts` filtered to raw, bunavel and Hono (same harness and settings, the same seven routes, three passes with a rotated order, other desktop apps running), gave the opposite:
+An earlier full run, on 11 December, put Hono ahead of bunavel on six of the first seven routes, and ahead of raw `Bun.serve` on some, most clearly on `POST /users` and `/orders`. That isn't expected of a framework that runs on `Bun.serve`, and it didn't come back in two re-runs: one filtered to raw, bunavel and Hono later that day, and the full run in the table above. Neither put Hono ahead of bunavel or raw on any route; the closest was a tie with bunavel on `/orders` in the filtered run.
 
-| Scenario                   | raw | bunavel | hono |
-| -------------------------- | --: | ------: | ---: |
-| GET /health (text)         | 109 |     107 |  103 |
-| GET /users/:id (json)      | 104 |     102 |   91 |
-| POST /users (zod)          |  76 |      72 |   71 |
-| GET /me (guard+intercept)  |  89 |      85 |   77 |
-| GET /projects/:id (policy) |  89 |      82 |   72 |
-| POST /orders (full stack)  |  66 |      61 |   61 |
-| GET /boom (filter → 422)   |  95 |      90 |   84 |
-
-There, bunavel served 1.00× to 1.14× Hono's rate on every route, and raw was ahead of both. One cell (bunavel on `/health`) had runs more than 10% apart. The machine wasn't idle, and all three servers were slower than in the first run, Hono most of all. Until a full run on an idle machine settles it, treat the order of bunavel and Hono on these routes as undecided.
-
-Static files are served by Bun itself (`useStaticAssets()`'s default `native: true`): 39k req/s for 1 KB and 25k for 100 KB. That is ahead of raw `Bun.file()` and Elysia (31k and 23k each) and Hono (19k and 15k). An app with global middleware gets the same speed by opting a directory out of middleware with `{ middleware: false }`. A root directory next to module middleware on `/api/*` (a single-page app with API auth) is served natively without any option. In interleaved runs both came within 3% of the plain native numbers.
+Static files are served by Bun itself (`useStaticAssets()`'s default `native: true`): 36k req/s for 1 KB and 23k for 100 KB. That is ahead of raw `Bun.file()` (28k and 21k), Elysia (29k and 22k) and Hono (17k and 13k). An app with global middleware gets the same speed by opting a directory out of middleware with `{ middleware: false }`. A root directory next to module middleware on `/api/*` (a single-page app with API auth) is served natively without any option. In interleaved runs both came within 3% of the plain native numbers.
 
 Otherwise, and with `native: false`, files come from the JavaScript handler, which checks each cached file with a `stat()` so that a deleted file is a 404. It runs about 5% behind Elysia (25.9k and 18.7k against 27.1k and 19.6k in an interleaved run), because Elysia caches each file's stat for good and doesn't see changes on disk. That `stat()` stays: skipping it while the watcher is quiet would bring back 500s for files deleted during a deploy, before the event arrives. Native serving and `{ middleware: false }` are the fast paths, and the JavaScript handler stays exact.
 
-On `/limited`, bunavel's request id and in-memory throttler run at 79k req/s, against 86k for raw, 75k for Elysia and 73k for Hono.
+On `/limited`, bunavel's request id and in-memory throttler run at 71k req/s, against 76k for raw, 66k for Elysia and 64k for Hono.
 
 ### HTTP features
 
@@ -3419,7 +3407,7 @@ On `/limited`, bunavel's request id and in-memory throttler run at 79k req/s, ag
 - Elysia has no official compression plugin, and `elysia-compress` caches each compressed body, so a fixed body would never be compressed again.
 - Hono's `hono/compress` has gzip and deflate only, and `hono/csrf` checks the origin, not a token.
 
-The `@bun` Nest rows have no tracing cells, because OpenTelemetry's auto-instrumentation makes no spans under Bun. Same machine, date and settings as above. 3 of 147 cells had runs more than 10% apart.
+The `@bun` Nest rows have no tracing cells, because OpenTelemetry's auto-instrumentation makes no spans under Bun. Same machine and settings as above, from the 11 December run. 3 of 147 cells had runs more than 10% apart.
 
 | Scenario                           | bunavel | elysia | hono | nest node @bun | nest node @node | nest fastify @bun | nest fastify @node | nest express @bun | nest express @node |
 | ---------------------------------- | ------: | -----: | ---: | -------------: | --------------: | ----------------: | -----------------: | ----------------: | -----------------: |
@@ -3469,7 +3457,7 @@ With every request traced (`alwaysOn` sampler, an in-process exporter), bunavel 
 - Hono and Elysia ran GraphQL Yoga 6.2. Elysia mounts Yoga directly, because the official `@elysiajs/graphql-yoga` plugin pins Yoga 3.
 - Nest ran `@nestjs/graphql` 14.2 code-first, with Apollo Server 5.5 or Mercurius 16.14.
 
-Every server other than bunavel was on graphql-js 16.15. The results file records the versions each server loaded (`serverVersions`). Same machine, date and settings as above. No cell's runs differed by more than 10%.
+Every server other than bunavel was on graphql-js 16.15. The results file records the versions each server loaded (`serverVersions`). Same machine and settings as above, from the 11 December run. No cell's runs differed by more than 10%.
 
 | Scenario                      | bunavel | elysia (yoga) | hono (yoga) | nest apollo-express @bun | nest apollo-express @node | nest apollo-fastify @bun | nest apollo-fastify @node | nest mercurius @bun | nest mercurius @node |
 | ----------------------------- | ------: | ------------: | ----------: | -----------------------: | ------------------------: | -----------------------: | ------------------------: | ------------------: | -------------------: |
@@ -3480,7 +3468,7 @@ bunavel serves 63k and 54k req/s. That is 1.17 to 1.23 times Mercurius on Bun (5
 
 ### WebSockets
 
-`bun ws.ts` runs an echo: each connection sends a message, waits for its reply, then sends the next. The table counts round trips a second, in thousands, with 4 client processes of 16 connections each, then with a single connection. bunavel, Elysia and Hono all sit on Bun's own WebSocket server. Nest uses its `ws` and socket.io adapters. Same machine, date and settings as above. No cell's runs differed by more than 10%.
+`bun ws.ts` runs an echo: each connection sends a message, waits for its reply, then sends the next. The table counts round trips a second, in thousands, with 4 client processes of 16 connections each, then with a single connection. bunavel, Elysia and Hono all sit on Bun's own WebSocket server. Nest uses its `ws` and socket.io adapters. Same machine and settings as above, from the 11 December run. No cell's runs differed by more than 10%.
 
 | Scenario             | bunavel | elysia | hono | nest ws @bun | nest ws @node | nest socket.io @bun | nest socket.io @node |
 | -------------------- | ------: | -----: | ---: | -----------: | ------------: | ------------------: | -------------------: |
