@@ -18,7 +18,9 @@ export interface AuditEntry {
   data?: Record<string, unknown>;
 }
 
-export interface AuditEvent extends Omit<AuditEntry, 'orgId'> {
+export interface AuditEvent extends Omit<AuditEntry, 'orgId' | 'actorId'> {
   id: string;
+  /** Null once the actor's account is deleted: the entry stays. */
+  actorId: string | null;
   createdAt: Date;
 }

@@ -1,46 +1,52 @@
 import { Injectable, inject } from 'bunavel';
-import { Sql } from 'bunavel/sql';
+import { InjectDrizzle, Transactional } from 'bunavel/drizzle';
+import { asc, eq } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
+import type { Db } from '../database/db';
+import { memberships, organizations } from '../database/schema';
 import type { OrgRole } from '../tenancy/interfaces/membership.interface';
 import type { Organization } from './interfaces/organization.interface';
 
 @Injectable()
 export class OrganizationsService {
-  private readonly sql = inject(Sql);
+  @InjectDrizzle() private readonly db!: Db;
   private readonly audit = inject(AuditService);
 
   /** Creates the organization with its creator as the owner, in one transaction. */
-  create(userId: string, name: string): Promise<Organization> {
-    return this.sql.begin(async (tx) => {
-      const [org] = await tx<{ id: string }[]>`
-        insert into organizations (name) values (${name}) returning id`;
+  @Transactional()
+  async create(userId: string, name: string): Promise<Organization> {
+    const [org] = await this.db
+      .insert(organizations)
+      .values({ name })
+      .returning({ id: organizations.id });
 
-      await tx`
-        insert into memberships (org_id, user_id, role) values (${org!.id}, ${userId}, 'owner')`;
-      await this.audit.record(tx, {
-        orgId: org!.id,
-        actorId: userId,
-        action: 'org.created',
-        target: `org:${org!.id}`,
-        data: { name },
-      });
-
-      return { id: org!.id, name, role: 'owner' as const };
+    await this.db.insert(memberships).values({ orgId: org!.id, userId, role: 'owner' });
+    await this.audit.record({
+      orgId: org!.id,
+      actorId: userId,
+      action: 'org.created',
+      target: `org:${org!.id}`,
+      data: { name },
     });
+
+    return { id: org!.id, name, role: 'owner' };
   }
 
   /** The organizations the user belongs to, with their role in each. */
-  listFor(userId: string): Promise<Organization[]> {
-    return this.sql<Organization[]>`
-      select o.id, o.name, m.role
-      from memberships m join organizations o on o.id = m.org_id
-      where m.user_id = ${userId}
-      order by o.created_at`;
+  async listFor(userId: string): Promise<Organization[]> {
+    return this.db
+      .select({ id: organizations.id, name: organizations.name, role: memberships.role })
+      .from(memberships)
+      .innerJoin(organizations, eq(organizations.id, memberships.orgId))
+      .where(eq(memberships.userId, userId))
+      .orderBy(asc(organizations.createdAt));
   }
 
   async get(orgId: string, role: OrgRole): Promise<Organization> {
-    const [org] = await this.sql<{ id: string; name: string }[]>`
-      select id, name from organizations where id = ${orgId}`;
+    const [org] = await this.db
+      .select({ id: organizations.id, name: organizations.name })
+      .from(organizations)
+      .where(eq(organizations.id, orgId));
 
     return { ...org!, role };
   }

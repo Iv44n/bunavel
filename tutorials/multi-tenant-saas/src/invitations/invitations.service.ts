@@ -6,33 +6,38 @@ import {
   inject,
 } from 'bunavel';
 import { safeEqual } from 'bunavel/auth';
-import { Sql } from 'bunavel/sql';
+import { InjectDrizzle, Transactional } from 'bunavel/drizzle';
+import { and, asc, eq, isNull, lte, or, sql } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service';
 import { hashToken, randomToken } from '../common/tokens';
+import type { Db } from '../database/db';
+import { invitations, memberships, organizations, users } from '../database/schema';
 import type { AuthUser } from '../sessions/interfaces/auth-user.interface';
 import type { Membership } from '../tenancy/interfaces/membership.interface';
 import { outranks } from '../tenancy/roles';
 import { InvitationMailer } from './invitation.mailer';
+import { inviterQualifies, isOpen } from './invitation.conditions';
 import type { Invitation } from './interfaces/invitation.interface';
 
 const INVITATION_DAYS = 7;
 const GONE = 'Invitation not found, already used or expired';
 
+const columns = {
+  id: invitations.id,
+  email: invitations.email,
+  role: invitations.role,
+  expiresAt: invitations.expiresAt,
+};
+
 @Injectable()
 export class InvitationsService {
-  private readonly sql = inject(Sql);
+  @InjectDrizzle() private readonly db!: Db;
   private readonly audit = inject(AuditService);
   private readonly mailer = inject(InvitationMailer);
-  // For a query over `invitations i`: the inviter is still a member who outranks the invited role.
-  private readonly inviterQualifies = this.sql`exists (
-    select 1 from memberships m
-    where m.org_id = i.org_id and m.user_id = i.invited_by
-      and (m.role = 'owner' or (m.role = 'admin' and i.role = 'member')))`;
 
   /**
-   * Stores the invitation (only the hash of its secret) and emails the link. Inviting the same
-   * email again replaces the open invitation in one statement, so the old link stops working.
-   * Members invite no one, admins invite members, the owner invites admins and members.
+   * Stores the invitation (only the hash of its secret) and emails the link once it is
+   * committed. Members invite no one, admins invite members, the owner invites admins and members.
    */
   async invite(actor: Membership, inviter: AuthUser, email: string, role: Invitation['role']) {
     if (!outranks(actor.role, role)) {
@@ -40,40 +45,11 @@ export class InvitationsService {
     }
 
     const secret = randomToken();
-    const invitation = await this.sql.begin(async (tx) => {
-      const [member] = await tx`
-        select 1 from memberships m join users u on u.id = m.user_id
-        where m.org_id = ${actor.orgId} and u.email = ${email}`;
-
-      if (member) throw new ConflictException(`${email} is already a member`);
-
-      const [row] = await tx<Invitation[]>`
-        insert into invitations (org_id, email, role, token_hash, invited_by, expires_at)
-        values (${actor.orgId}, ${email}, ${role}, ${hashToken(secret)}, ${actor.userId},
-                now() + make_interval(days => ${INVITATION_DAYS}))
-        on conflict (org_id, email) where accepted_at is null do update
-          set role = excluded.role, token_hash = excluded.token_hash,
-              invited_by = excluded.invited_by, expires_at = excluded.expires_at
-          -- An admin can't replace (and so downgrade) the owner's open admin invitation,
-          -- unless it has expired.
-          where invitations.role = 'member' or ${actor.role} = 'owner'
-             or invitations.expires_at <= now()
-        returning id, email, role, expires_at as "expiresAt"`;
-
-      if (!row) throw new ForbiddenException('Only the owner can replace this invitation');
-
-      await this.audit.record(tx, {
-        orgId: actor.orgId,
-        actorId: actor.userId,
-        action: 'member.invited',
-        target: `invitation:${row.id}`,
-        data: { email, role },
-      });
-
-      return row;
-    });
-    const [org] = await this.sql<{ name: string }[]>`
-      select name from organizations where id = ${actor.orgId}`;
+    const invitation = await this.store(actor, email, role, hashToken(secret));
+    const [org] = await this.db
+      .select({ name: organizations.name })
+      .from(organizations)
+      .where(eq(organizations.id, actor.orgId));
 
     await this.mailer.send({
       to: email,
@@ -86,53 +62,113 @@ export class InvitationsService {
     return invitation;
   }
 
+  /**
+   * Inviting the same email again replaces the open invitation in one statement (the partial
+   * unique index allows one open invitation per email and organization), so the old link
+   * stops working.
+   */
+  @Transactional()
+  private async store(actor: Membership, email: string, role: Invitation['role'], hash: string) {
+    const [member] = await this.db
+      .select({ userId: memberships.userId })
+      .from(memberships)
+      .innerJoin(users, eq(users.id, memberships.userId))
+      .where(and(eq(memberships.orgId, actor.orgId), eq(users.email, email)));
+
+    if (member) throw new ConflictException(`${email} is already a member`);
+
+    const [row] = await this.db
+      .insert(invitations)
+      .values({
+        orgId: actor.orgId,
+        email,
+        role,
+        tokenHash: hash,
+        invitedBy: actor.userId,
+        expiresAt: sql`now() + make_interval(days => ${INVITATION_DAYS})`,
+      })
+      .onConflictDoUpdate({
+        target: [invitations.orgId, invitations.email],
+        targetWhere: isNull(invitations.acceptedAt),
+        set: {
+          role: sql`excluded.role`,
+          tokenHash: sql`excluded.token_hash`,
+          invitedBy: sql`excluded.invited_by`,
+          expiresAt: sql`excluded.expires_at`,
+        },
+        // An admin can't replace (and so downgrade) the owner's open admin invitation, unless
+        // it has expired. No row comes back when this doesn't match.
+        setWhere:
+          actor.role === 'owner'
+            ? undefined
+            : or(eq(invitations.role, 'member'), lte(invitations.expiresAt, sql`now()`)),
+      })
+      .returning(columns);
+
+    if (!row) throw new ForbiddenException('Only the owner can replace this invitation');
+
+    await this.audit.record({
+      orgId: actor.orgId,
+      actorId: actor.userId,
+      action: 'member.invited',
+      target: `invitation:${row.id}`,
+      data: { email, role },
+    });
+
+    return row;
+  }
+
   /** Invitations that can still be accepted: open, unexpired, and the inviter still outranks them. */
-  listOpen(orgId: string): Promise<Invitation[]> {
-    return this.sql<Invitation[]>`
-      select i.id, i.email, i.role, i.expires_at as "expiresAt" from invitations i
-      where i.org_id = ${orgId} and i.accepted_at is null and i.expires_at > now()
-        and ${this.inviterQualifies}
-      order by i.created_at`;
+  async listOpen(orgId: string): Promise<Invitation[]> {
+    return this.db
+      .select(columns)
+      .from(invitations)
+      .where(and(eq(invitations.orgId, orgId), isOpen(), inviterQualifies(this.db)))
+      .orderBy(asc(invitations.createdAt));
   }
 
   /** Deletes an open invitation, so its link stops working. Needs a role above the invited one. */
-  revoke(actor: Membership, id: string): Promise<void> {
-    return this.sql.begin(async (tx) => {
-      const [invitation] = await tx<Pick<Invitation, 'email' | 'role'>[]>`
-        select email, role from invitations
-        where id = ${id} and org_id = ${actor.orgId} and accepted_at is null
-        for update`;
+  @Transactional()
+  async revoke(actor: Membership, id: string): Promise<void> {
+    const where = and(
+      eq(invitations.id, id),
+      eq(invitations.orgId, actor.orgId),
+      isNull(invitations.acceptedAt),
+    );
+    const [invitation] = await this.db
+      .select({ email: invitations.email, role: invitations.role })
+      .from(invitations)
+      .where(where)
+      .for('update');
 
-      if (!invitation) throw new NotFoundException('Invitation not found');
+    if (!invitation) throw new NotFoundException('Invitation not found');
 
-      if (!outranks(actor.role, invitation.role)) {
-        throw new ForbiddenException(`Your role (${actor.role}) can't revoke this invitation`);
-      }
+    if (!outranks(actor.role, invitation.role)) {
+      throw new ForbiddenException(`Your role (${actor.role}) can't revoke this invitation`);
+    }
 
-      await tx`delete from invitations where id = ${id} and org_id = ${actor.orgId}`;
-      await this.audit.record(tx, {
-        orgId: actor.orgId,
-        actorId: actor.userId,
-        action: 'invitation.revoked',
-        target: `invitation:${id}`,
-        data: invitation,
-      });
+    await this.db.delete(invitations).where(where);
+    await this.audit.record({
+      orgId: actor.orgId,
+      actorId: actor.userId,
+      action: 'invitation.revoked',
+      target: `invitation:${id}`,
+      data: invitation,
     });
   }
 
   /**
-   * Accepts an invitation for the signed-in user, whose email must be the invited one. The secret
-   * is compared in constant time, and the update that consumes the invitation only matches an
-   * open one, so two concurrent accepts can't both succeed. It also checks that the inviter
-   * still outranks the invited role: an admin removed or demoted since can't bring anyone in.
+   * Accepts an invitation for the signed-in user, whose email must be the invited one. The
+   * secret is compared in constant time before anything changes.
    */
   async accept(user: AuthUser, token: string) {
     const [id = '', secret = ''] = token.split('.');
-    const [found] = await this.sql<{ email: string; token_hash: string }[]>`
-      select email, token_hash from invitations
-      where id = ${id} and accepted_at is null and expires_at > now()`;
+    const [found] = await this.db
+      .select({ email: invitations.email, tokenHash: invitations.tokenHash })
+      .from(invitations)
+      .where(and(eq(invitations.id, id), isOpen()));
 
-    if (!found || !safeEqual(hashToken(secret), found.token_hash)) {
+    if (!found || !safeEqual(hashToken(secret), found.tokenHash)) {
       throw new NotFoundException(GONE);
     }
 
@@ -140,32 +176,48 @@ export class InvitationsService {
       throw new ForbiddenException('This invitation was sent to another email address');
     }
 
-    return this.sql.begin(async (tx) => {
-      const [consumed] = await tx<{ orgId: string; role: Invitation['role'] }[]>`
-        update invitations i set accepted_at = now()
-        where i.id = ${id} and i.token_hash = ${found.token_hash}
-          and i.accepted_at is null and i.expires_at > now()
-          and ${this.inviterQualifies}
-        returning i.org_id as "orgId", i.role`;
+    return this.consume(user, id, found.tokenHash);
+  }
 
-      if (!consumed) throw new NotFoundException(GONE);
+  /**
+   * One update consumes the invitation, and it only matches an open one, so two concurrent
+   * accepts can't both succeed: the second waits for the first's row lock, then matches
+   * nothing. The same update checks that the inviter still outranks the invited role: an
+   * admin removed or demoted since can't bring anyone in.
+   */
+  @Transactional()
+  private async consume(user: AuthUser, id: string, tokenHash: string) {
+    const [consumed] = await this.db
+      .update(invitations)
+      .set({ acceptedAt: sql`now()` })
+      .where(
+        and(
+          eq(invitations.id, id),
+          eq(invitations.tokenHash, tokenHash),
+          isOpen(),
+          inviterQualifies(this.db),
+        ),
+      )
+      .returning({ orgId: invitations.orgId, role: invitations.role });
 
-      const joined = await tx`
-        insert into memberships (org_id, user_id, role)
-        values (${consumed.orgId}, ${user.id}, ${consumed.role})
-        on conflict do nothing`;
+    if (!consumed) throw new NotFoundException(GONE);
 
-      if (joined.count === 0) throw new ConflictException('You are already a member');
+    const joined = await this.db
+      .insert(memberships)
+      .values({ orgId: consumed.orgId, userId: user.id, role: consumed.role })
+      .onConflictDoNothing()
+      .returning({ userId: memberships.userId });
 
-      await this.audit.record(tx, {
-        orgId: consumed.orgId,
-        actorId: user.id,
-        action: 'member.joined',
-        target: `user:${user.id}`,
-        data: { role: consumed.role, invitationId: id },
-      });
+    if (joined.length === 0) throw new ConflictException('You are already a member');
 
-      return { orgId: consumed.orgId, role: consumed.role };
+    await this.audit.record({
+      orgId: consumed.orgId,
+      actorId: user.id,
+      action: 'member.joined',
+      target: `user:${user.id}`,
+      data: { role: consumed.role, invitationId: id },
     });
+
+    return { orgId: consumed.orgId, role: consumed.role };
   }
 }

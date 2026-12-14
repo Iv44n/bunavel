@@ -3,7 +3,8 @@
 The finished app of the [Multi-tenant SaaS backend](/docs/tutorials/multi-tenant-saas) tutorial: a
 Postgres API where users sign up, create organizations, invite teammates by email with a role, and
 share projects that belong to one organization. Every change is recorded in an audit log, in the
-same transaction as the change.
+same transaction as the change. The data layer is Drizzle ORM (`bunavel/drizzle`) with drizzle-kit
+migrations in `drizzle/`.
 
 - Accounts with opaque bearer tokens (only their SHA-256 is stored) and `Passwords` (argon2id),
   wired into `AuthModule` from `bunavel/auth`.
@@ -19,12 +20,23 @@ same transaction as the change.
 
 ```sh
 cp .env.example .env               # then point DATABASE_URL at your Postgres
-bun run start:dev                  # http://localhost:3000, creates its tables at boot
+bun run migrate                    # applies the migrations in drizzle/
+bun run start:dev                  # http://localhost:3000
 TEST_PG_URL=postgres://bunavel:bunavel@localhost:5432/bunavel bun test
 ```
 
-Without `TEST_PG_URL` the database tests are skipped; the config and `TenantGuard` tests always run.
-Each test file creates its own database (`example_saas_<suite>_<pid>`) and drops it afterwards.
+After a change to `src/database/schema.ts`, `bun run db:generate` writes the next migration.
+
+Each test file boots the app on a database of its own (`tutorial_multi_tenant_<pid>_<n>`),
+migrated with the files in `drizzle/` and dropped when the file ends, so `bun test` works from this
+folder and from the repository root. Most tests run inside a transaction that rolls back, with lock
+and statement timeouts so a stuck test can't hang the rest; the concurrency and audit-rollback tests
+commit. Without `TEST_PG_URL` the database tests are skipped; the config and `TenantGuard` tests
+always run.
+
+The role in `TEST_PG_URL` must be allowed to create databases (`CREATEDB`), on Postgres 13 or
+later. A killed run can't drop its databases; remove leftovers with
+`psql "$TEST_PG_URL" -Atc "select format('drop database %I with (force);', datname) from pg_database where datname like 'tutorial\_multi\_tenant\_%'" | psql "$TEST_PG_URL"`.
 
 | Variable          | Default outside production                          |
 | ----------------- | --------------------------------------------------- |
@@ -59,5 +71,5 @@ The tutorial walks through every route with real output.
 
 - [Tutorial: Multi-tenant SaaS backend](/docs/tutorials/multi-tenant-saas)
 - [Authentication](/docs/security/authentication) and [Authorization](/docs/security/authorization)
-- [SQL](/docs/data/sql), [Mail](/docs/application/mail), [Rate limiting](/docs/security/rate-limiting)
+- [Drizzle](/docs/data/drizzle), [Mail](/docs/application/mail), [Rate limiting](/docs/security/rate-limiting)
 - [Guards](/docs/overview/guards) and [Deployment](/docs/deployment)

@@ -1,71 +1,66 @@
-import { SQL } from 'bun';
+import { getDrizzleToken } from 'bunavel/drizzle';
 import { MAIL_OPTIONS, type TestTransport } from 'bunavel/mail';
 import { Test, request, type TestingModule, type TestingModuleBuilder } from 'bunavel/testing';
-import { AppModule, configureApp } from '../src/app.module';
+import { AppModule, configureApp } from '../../src/app.module';
+import type { Db } from '../../src/database/db';
+import { PG_URL, createTestDatabase, type TestDatabase } from './database';
 
-export const PG_URL = process.env.TEST_PG_URL;
+export { PG_URL, inRollback } from './database';
 
 if (!PG_URL) console.warn('Skipping the multi-tenant-saas e2e tests: TEST_PG_URL is not set');
 
-/** The environment variables a suite changes, put back exactly in afterAll. */
+/** The environment variables a suite changes, put back exactly when it closes the app. */
 const SAVED = ['DATABASE_URL', 'AUTH_RATE_LIMIT'].map((name) => [name, process.env[name]] as const);
 
-export function restoreEnv(): void {
+// Each app's own database, dropped when the app closes.
+const databases = new WeakMap<TestingModule, TestDatabase>();
+
+function restoreEnv(): void {
   for (const [name, value] of SAVED) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
 }
 
-/** A throwaway database on the TEST_PG_URL server, e.g. example_saas_projects_<pid>. */
-export async function createDatabase(suite: string): Promise<{ url: string; name: string }> {
-  const name = `example_saas_${suite}_${process.pid}`;
-  const admin = new SQL(PG_URL!);
-
-  try {
-    await admin.unsafe(`drop database if exists ${name} with (force)`);
-    await admin.unsafe(`create database ${name}`);
-  } finally {
-    await admin.close();
-  }
-
-  const url = new URL(PG_URL!);
-
-  url.pathname = `/${name}`;
-
-  return { url: url.href, name };
-}
-
-export async function dropDatabase(name: string): Promise<void> {
-  const admin = new SQL(PG_URL!);
-
-  try {
-    await admin.unsafe(`drop database if exists ${name} with (force)`);
-  } finally {
-    await admin.close();
-  }
-}
+/** The app's injected database: inside `inRollback()` it is the test's transaction. */
+export const dbOf = (app: TestingModule) => app.get(getDrizzleToken<Db>());
 
 /**
- * The app as main.ts builds it, on `databaseUrl`, with emails kept in `outbox`. `override` can
- * replace more providers.
+ * The app as main.ts builds it, on a migrated database of its own (see createTestDatabase()),
+ * with emails kept in `outbox`. `override` can replace more providers. Tests run from any
+ * folder: nothing depends on a preload or the working directory.
  */
 export async function bootApp(
-  databaseUrl: string,
   outbox: TestTransport,
   override: (builder: TestingModuleBuilder) => TestingModuleBuilder = (builder) => builder,
 ): Promise<TestingModule> {
-  process.env.DATABASE_URL = databaseUrl;
+  const database = await createTestDatabase();
+
+  process.env.DATABASE_URL = database.url;
 
   const builder = Test.createTestingModule(AppModule)
     .overrideProvider(MAIL_OPTIONS)
     .useValue({ from: 'Acme <team@acme.dev>', transport: outbox });
   const app = await override(builder).compile();
 
+  databases.set(app, database);
   configureApp(app);
   await app.init();
 
   return app;
+}
+
+/**
+ * A file's afterAll: closes the app and drops its database, with everything the file's
+ * `beforeAll` and committed tests wrote, then puts the env back.
+ */
+export async function closeApp(app: TestingModule | undefined): Promise<void> {
+  if (app) {
+    await app.close();
+    await databases.get(app)?.drop();
+  }
+
+  restoreEnv();
 }
 
 export interface Session {

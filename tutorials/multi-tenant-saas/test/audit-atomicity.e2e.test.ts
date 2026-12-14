@@ -1,50 +1,53 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { testTransport } from 'bunavel/mail';
-import { Sql } from 'bunavel/sql';
 import { request, type TestingModule } from 'bunavel/testing';
-import type { SQL } from 'bun';
 import { AuditService } from '../src/audit/audit.service';
 import type { AuditEntry } from '../src/audit/interfaces/audit-event.interface';
+import { memberships, organizations, projects } from '../src/database/schema';
 import {
   PG_URL,
   bootApp,
-  createDatabase,
+  closeApp,
   createOrg,
-  dropDatabase,
-  restoreEnv,
+  dbOf,
   signUp,
   tokenFrom,
   type Session,
-} from './support';
+} from './support/app';
 
-/** The real audit log, which can be told to fail its next writes. */
+/**
+ * The real audit log, which can be told to fail its next writes: by throwing before it writes,
+ * or by writing a row Postgres refuses (an actor that doesn't exist breaks the foreign key).
+ */
 class FailingAuditService extends AuditService {
   failing = false;
+  refused = false;
 
-  override async record(db: SQL, entry: AuditEntry): Promise<void> {
+  override async record(entry: AuditEntry): Promise<void> {
     if (this.failing) throw new Error('the audit log is down');
 
-    await super.record(db, entry);
+    await super.record(this.refused ? { ...entry, actorId: crypto.randomUUID() } : entry);
   }
 }
 
+/*
+ * Committed tests, not inRollback(): each checks that a service's own transaction rolls back
+ * when its audit entry fails. Inside a test transaction the service would join it instead, and
+ * nothing would roll back until the test ends. closeApp() deletes what they committed.
+ */
 describe.skipIf(!PG_URL)('a change commits only with its audit entry (TEST_PG_URL)', () => {
   const outbox = testTransport();
   let app: TestingModule;
   let audit: FailingAuditService;
-  let dbName: string;
   let ada: Session;
   let acme: string;
 
-  const count = async (table: 'organizations' | 'projects' | 'memberships') =>
-    Number((await app.get(Sql)`select count(*) from ${app.get(Sql)(table)}`)[0].count);
+  const tables = { organizations, projects, memberships };
+  const count = (table: keyof typeof tables) => dbOf(app).$count(tables[table]);
 
   beforeAll(async () => {
-    const db = await createDatabase('atomic');
-
-    dbName = db.name;
     process.env.AUTH_RATE_LIMIT = '1000';
-    app = await bootApp(db.url, outbox, (builder) =>
+    app = await bootApp(outbox, (builder) =>
       builder.overrideProvider(AuditService).useClass(FailingAuditService),
     );
     audit = app.get(AuditService) as FailingAuditService;
@@ -54,48 +57,54 @@ describe.skipIf(!PG_URL)('a change commits only with its audit entry (TEST_PG_UR
 
   afterEach(() => {
     audit.failing = false;
+    audit.refused = false;
   });
 
-  afterAll(async () => {
-    await app?.close();
-    await dropDatabase(dbName);
-    restoreEnv();
-  });
+  afterAll(() => closeApp(app));
 
   test('creating an organization rolls back when its audit entry fails', async () => {
-    const [orgs, memberships] = [await count('organizations'), await count('memberships')];
+    const [orgs, members] = [await count('organizations'), await count('memberships')];
 
     audit.failing = true;
     await request(app).post('/orgs').set(ada.auth).send({ name: 'Ghost' }).expect(500);
     expect(await count('organizations')).toBe(orgs);
-    expect(await count('memberships')).toBe(memberships);
+    expect(await count('memberships')).toBe(members);
+  });
+
+  test('an audit row the database refuses rolls the change back too, and answers 422', async () => {
+    const orgs = await count('organizations');
+
+    audit.refused = true;
+    // The foreign key violation comes from a Drizzle query; bunavel's SQL error mapping answers
+    // 422, as for any reference to a row that doesn't exist.
+    await request(app).post('/orgs').set(ada.auth).send({ name: 'Ghost' }).expect(422, {
+      statusCode: 422,
+      message: 'Related record not found',
+    });
+    expect(await count('organizations')).toBe(orgs);
   });
 
   test('creating and updating a project roll back too', async () => {
-    const projects = `/orgs/${acme}/projects`;
+    const path = `/orgs/${acme}/projects`;
 
     audit.failing = true;
-    await request(app).post(projects).set(ada.auth).send({ name: 'Ghost' }).expect(500);
+    await request(app).post(path).set(ada.auth).send({ name: 'Ghost' }).expect(500);
     expect(await count('projects')).toBe(0);
 
     audit.failing = false;
 
     const { id } = await request(app)
-      .post(projects)
+      .post(path)
       .set(ada.auth)
       .send({ name: 'Real' })
       .expect(201)
       .json<{ id: string }>();
 
     audit.failing = true;
-    await request(app)
-      .patch(`${projects}/${id}`)
-      .set(ada.auth)
-      .send({ name: 'Renamed' })
-      .expect(500);
+    await request(app).patch(`${path}/${id}`).set(ada.auth).send({ name: 'Renamed' }).expect(500);
     audit.failing = false;
     expect(
-      await request(app).get(`${projects}/${id}`).set(ada.auth).json<{ name: string }>(),
+      await request(app).get(`${path}/${id}`).set(ada.auth).json<{ name: string }>(),
     ).toMatchObject({ name: 'Real' });
   });
 
