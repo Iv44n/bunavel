@@ -1,0 +1,5 @@
+{
+  "greeting": "Welcome",
+  "audience": "customer",
+  "cacheTtl": 300
+}

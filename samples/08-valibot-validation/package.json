@@ -1,0 +1,13 @@
+{
+  "name": "sample-08-valibot-validation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "bunavel": "^0.0.1",
+    "valibot": "^1.6.0"
+  }
+}

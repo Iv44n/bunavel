@@ -1,0 +1,12 @@
+{
+  "name": "sample-04-serve-static",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "bunavel": "^0.0.1"
+  }
+}

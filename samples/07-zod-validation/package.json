@@ -1,0 +1,13 @@
+{
+  "name": "sample-07-zod-validation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "bunavel": "^0.0.1",
+    "zod": "^4.6.7"
+  }
+}

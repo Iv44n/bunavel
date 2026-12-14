@@ -1,0 +1,2 @@
+tuna 3.50
+salmon 4.20
