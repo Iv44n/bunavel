@@ -1,0 +1,1244 @@
+---
+title: Microservices with RabbitMQ
+description: Build an orders API and a fulfillment worker in one monorepo that talk over RabbitMQ, with acknowledgements, retries, dead letters and request expiry.
+---
+
+In this tutorial you split a small shop into two services that talk over
+[RabbitMQ](https://www.rabbitmq.com): an **orders API** that customers call over HTTP, and a
+**fulfillment worker** that packs and ships orders. Both live in one repository, in the CLI's
+[monorepo mode](/docs/cli/workspaces), and share their message contracts through a library.
+
+Along the way you meet the questions every queue-based system has to answer: what happens when the
+worker is down, when it crashes halfway, when a message can never succeed, when the broker refuses
+the worker's report, and when nobody answers a request in time.
+
+## What you'll build
+
+- `POST /orders`: asks fulfillment for a shipping quote (request/reply), records the order, and hands
+  it over as a persistent event. `GET /orders` and `GET /orders/:id` show the caller's own orders.
+- A worker that acknowledges each message once it is done with it, retries a transient failure once,
+  ships each order at most once, and moves an order it gives up on to a **dead-letter queue**.
+- Status events from the worker back to the orders API, which consumes them as a hybrid app.
+- Quote requests that **expire** in the queue when the API stops waiting for them.
+
+The finished code, with its tests, is in `examples/microservices-rabbitmq` in the bunavel repository.
+
+## Prerequisites
+
+- [Bun](https://bun.com) 1.3 or later.
+- A RabbitMQ broker. With Docker:
+  `docker run -d --name rabbitmq -p 5672:5672 rabbitmq:4`.
+- The [first steps](/docs/overview/first-steps), and the
+  [microservices overview](/docs/microservices/overview) for patterns, handlers and clients.
+
+## Step 1: Create the monorepo
+
+<Steps>
+<Step>
+
+Scaffold the project. The package is named `orders`, after its first app, and goes in a folder of
+its own:
+
+```sh
+bunx bunavel new orders --directory microservices-rabbitmq
+cd microservices-rabbitmq
+```
+
+</Step>
+<Step>
+
+Add the second app. The first `generate app` converts the project to monorepo mode and moves the
+existing app to `apps/orders`:
+
+```sh
+bunx bunavel g app fulfillment
+```
+
+```text
+MOVE   src → apps/orders/src
+MOVE   test → apps/orders/test
+CREATE apps/fulfillment/src/app.controller.spec.ts (590 bytes)
+CREATE apps/fulfillment/src/app.controller.ts (264 bytes)
+CREATE apps/fulfillment/src/app.module.ts (227 bytes)
+CREATE apps/fulfillment/src/app.service.ts (135 bytes)
+CREATE apps/fulfillment/src/main.ts (293 bytes)
+CREATE apps/fulfillment/test/app.e2e.spec.ts (356 bytes)
+CREATE apps/fulfillment/tsconfig.app.json (81 bytes)
+CREATE apps/orders/tsconfig.app.json (81 bytes)
+UPDATE bunavel.config.ts (417 bytes)
+UPDATE package.json (554 bytes)
+UPDATE tsconfig.json (382 bytes)
+Converted to monorepo mode: the existing app moved to apps/orders and stays the default project.
+Run it with: bunavel start fulfillment --watch   (set PORT to run several apps at once)
+```
+
+</Step>
+<Step>
+
+Add a library for what both apps share, and link it:
+
+```sh
+bunx bunavel g library contracts
+bun install
+bun add amqplib amqp-connection-manager
+```
+
+</Step>
+<Step>
+
+Delete the generated starters you won't use: every `app.controller.ts`, `app.service.ts` and spec
+under `apps/`, `apps/fulfillment/src/app.module.ts`, and `contracts.module.ts`,
+`contracts.service.ts` and its spec under `libs/contracts/src`.
+
+</Step>
+<Step>
+
+Give each app its scripts in `package.json`. `start` runs the default project (the orders API), and
+`build` builds both:
+
+```json title="package.json"
+    "start": "bunavel start",
+    "start:dev": "bunavel start --watch",
+    "start:fulfillment": "bunavel start fulfillment",
+    "build": "bunavel build --all",
+    "start:prod": "bun dist/apps/orders/main.js",
+    "start:prod:fulfillment": "bun dist/apps/fulfillment/main.js",
+```
+
+</Step>
+</Steps>
+
+`bunavel.config.ts` now lists the three projects:
+
+```ts title="bunavel.config.ts"
+import { defineConfig } from 'bunavel/cli';
+
+export default defineConfig({
+  monorepo: true,
+  defaultProject: 'orders',
+  projects: {
+    orders: {
+      type: 'app',
+      root: 'apps/orders',
+      sourceRoot: 'apps/orders/src',
+      entryFile: 'main',
+    },
+    fulfillment: {
+      type: 'app',
+      root: 'apps/fulfillment',
+      sourceRoot: 'apps/fulfillment/src',
+      entryFile: 'main',
+    },
+    contracts: {
+      type: 'library',
+      root: 'libs/contracts',
+      sourceRoot: 'libs/contracts/src',
+    },
+  },
+});
+```
+
+and `tsconfig.json` maps `@app/contracts` to the library, so both apps import it by name:
+
+```json title="tsconfig.json"
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "lib": ["ESNext", "esnext.decorators"],
+    "module": "Preserve",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["bun"],
+    "paths": {
+      "@app/contracts": ["./libs/contracts/src/index.ts"],
+      "@app/contracts/*": ["./libs/contracts/src/*"]
+    }
+  },
+  "include": ["apps", "libs", "test"]
+}
+```
+
+## Step 2: Write the contracts
+
+Two services that talk over a broker must agree on three things: the patterns, the shape of each
+message, and the queues. Put all three in the library, so neither app can drift from the other.
+
+```ts title="libs/contracts/src/patterns.ts"
+/** The message patterns the two apps exchange. Both import them from here, so they can't drift. */
+export const Patterns = {
+  /** orders → fulfillment, request/reply: what shipping costs and how long it takes. */
+  quote: 'fulfillment.quote',
+  /** orders → fulfillment, event: an order to pack and ship. */
+  orderPlaced: 'order.placed',
+  /** fulfillment → orders, events: how it went. */
+  orderShipped: 'order.shipped',
+  orderFailed: 'order.failed',
+} as const;
+```
+
+Both sides validate with the same schemas: the API validates the HTTP body, and the worker's
+handlers validate what arrives from the queue.
+
+```ts title="libs/contracts/src/schemas.ts"
+import { z } from 'zod';
+
+export const OrderItem = z.object({
+  sku: z.string().trim().min(1).max(64),
+  quantity: z.int().min(1).max(100),
+});
+
+export const PlaceOrder = z.object({
+  customerEmail: z.email(),
+  items: z.array(OrderItem).min(1).max(50),
+});
+
+export const QuoteRequest = z.object({ items: z.array(OrderItem).min(1) });
+
+export const Quote = z.object({ shippingCents: z.int(), etaDays: z.int() });
+
+export const OrderPlaced = z.object({
+  orderId: z.uuid(),
+  customerEmail: z.email(),
+  items: z.array(OrderItem).min(1),
+});
+
+export const OrderShipped = z.object({ orderId: z.uuid(), trackingNumber: z.string() });
+
+export const OrderFailed = z.object({ orderId: z.uuid(), reason: z.string() });
+
+export type OrderItem = z.output<typeof OrderItem>;
+export type PlaceOrder = z.output<typeof PlaceOrder>;
+export type QuoteRequest = z.output<typeof QuoteRequest>;
+export type Quote = z.output<typeof Quote>;
+export type OrderPlaced = z.output<typeof OrderPlaced>;
+export type OrderShipped = z.output<typeof OrderShipped>;
+export type OrderFailed = z.output<typeof OrderFailed>;
+```
+
+The queues need the most thought.
+
+- **Quote requests** go to `fulfillment.quotes`. A request is only worth answering while its caller
+  waits, so it carries an expiration and nothing keeps it after that.
+- **Orders to ship** go to `fulfillment.orders`, a durable queue with a **dead-letter exchange**:
+  a message the worker rejects is moved, through the default exchange (`''`), to
+  `fulfillment.dead`, where it waits for a person instead of being lost. The two kinds of message
+  are kept apart because an expired message is dead-lettered too: on one queue, every quote nobody
+  answered would end up next to the orders that failed.
+- **Status events** go back to the orders API on `orders.events`.
+
+Every server consumes with `noAck: false`: a message stays on the broker until its handler
+acknowledges it. Clients publish with `persistent: true`, so messages in durable queues survive a
+broker restart. Settings are read when the functions are called, which lets tests point both apps
+at queues of their own with `RMQ_QUEUE_PREFIX`. Numeric settings must be positive integers, checked
+by a small helper the library also exports:
+
+```ts title="libs/contracts/src/env.ts"
+/** A positive integer from the environment, or `fallback` when unset; anything else throws. */
+export function positiveInt(name: string, value: string | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+
+  const n = Number(value);
+
+  if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`${name} must be a positive integer`);
+
+  return n;
+}
+```
+
+```ts title="libs/contracts/src/rmq.ts"
+import {
+  Transport,
+  type RmqClientOptions,
+  type RmqMicroserviceOptions,
+  type RmqQueueOptions,
+} from 'bunavel/microservices';
+// Registers Transport.RMQ for both apps.
+import 'bunavel/microservices/rmq';
+import { positiveInt } from './env';
+
+/**
+ * Queue names and connection settings, read when called (not at import), so a test can point
+ * both apps at its own broker and its own queues.
+ */
+export function rmqConfig(env: Record<string, string | undefined> = process.env) {
+  const prefix = env.RMQ_QUEUE_PREFIX ?? '';
+
+  return {
+    urls: [env.RMQ_URL ?? 'amqp://localhost:5672'],
+    /** Quote requests. Unanswered ones expire; nothing here is worth keeping. */
+    quotesQueue: `${prefix}fulfillment.quotes`,
+    /** Orders to ship. Ones the worker gives up on move to the dead-letter queue. */
+    ordersQueue: `${prefix}fulfillment.orders`,
+    deadLetterQueue: `${prefix}fulfillment.dead`,
+    /** Status events back to the orders API. */
+    ordersEventsQueue: `${prefix}orders.events`,
+    /** ms the orders API waits for a quote; the request expires in the queue after as long. */
+    requestTimeout: positiveInt('FULFILLMENT_TIMEOUT_MS', env.FULFILLMENT_TIMEOUT_MS, 5000),
+  };
+}
+
+/**
+ * The orders queue's arguments. Every side that declares a queue must pass the same ones, or
+ * the broker refuses the second declaration. A message a handler rejects goes through the
+ * default exchange (`''`) to the queue named by the routing key: the dead-letter queue.
+ */
+function ordersQueueOptions() {
+  return {
+    durable: true,
+    deadLetterExchange: '',
+    deadLetterRoutingKey: rmqConfig().deadLetterQueue,
+  };
+}
+
+/** Options for a server consuming `queue`; it acknowledges each message itself. */
+function server(queue: string, queueOptions: RmqQueueOptions): RmqMicroserviceOptions {
+  return {
+    transport: Transport.RMQ,
+    options: { urls: rmqConfig().urls, queue, queueOptions, noAck: false, prefetchCount: 10 },
+  };
+}
+
+/** Options for a client publishing to `queue`, with messages that survive a broker restart. */
+function client(queue: string, queueOptions: RmqQueueOptions): RmqClientOptions {
+  const { urls, requestTimeout } = rmqConfig();
+
+  return {
+    transport: Transport.RMQ,
+    options: { urls, queue, queueOptions, persistent: true },
+    timeout: requestTimeout,
+  };
+}
+
+export const quotesServerOptions = () => server(rmqConfig().quotesQueue, { durable: true });
+export const quotesClientOptions = () => client(rmqConfig().quotesQueue, { durable: true });
+
+export const ordersServerOptions = () => server(rmqConfig().ordersQueue, ordersQueueOptions());
+export const ordersClientOptions = () => client(rmqConfig().ordersQueue, ordersQueueOptions());
+
+export const orderEventsServerOptions = () =>
+  server(rmqConfig().ordersEventsQueue, { durable: true });
+export const orderEventsClientOptions = () =>
+  client(rmqConfig().ordersEventsQueue, { durable: true });
+```
+
+Importing `bunavel/microservices/rmq` registers the RabbitMQ transport, so every file that builds
+these options has it.
+
+```ts title="libs/contracts/src/index.ts"
+export * from './env';
+export * from './patterns';
+export * from './rmq';
+export * from './schemas';
+```
+
+## Step 3: The fulfillment worker
+
+The warehouse is simulated. Two kinds of SKU stand in for the failures a real warehouse API has:
+`flaky-*` items time out on the first attempt, and `broken-*` items always fail. Delivery over a
+broker is at least once, so the same order can arrive twice; shipping is idempotent by order id,
+the way you would pass the order id to a real warehouse API as its idempotency key.
+
+```ts title="apps/fulfillment/src/fulfillment/errors/transient-warehouse.error.ts"
+/** A failure worth trying again: a timeout, a dropped connection. Anything else is permanent. */
+export class TransientWarehouseError extends Error {}
+```
+
+```ts title="apps/fulfillment/src/fulfillment/warehouse.service.ts"
+import { Injectable } from 'bunavel';
+import type { OrderItem, OrderPlaced, Quote } from '@app/contracts';
+import { TransientWarehouseError } from './errors/transient-warehouse.error';
+
+/**
+ * A simulated warehouse. Two kinds of SKU stand in for the failures a real warehouse API has:
+ * `flaky-*` items time out on the first attempt and then work, and `broken-*` items always fail.
+ *
+ * Shipping is idempotent by order id, as a real warehouse API should be given the order id as
+ * its idempotency key: delivery is at least once, so the same order can arrive twice.
+ */
+@Injectable()
+export class WarehouseService {
+  private readonly attempts = new Map<string, number>();
+  private readonly shipped = new Map<string, string>();
+
+  quote(items: OrderItem[]): Quote {
+    const units = items.reduce((sum, item) => sum + item.quantity, 0);
+
+    return { shippingCents: 499 + 150 * (units - 1), etaDays: units > 10 ? 5 : 2 };
+  }
+
+  /** Packs and ships an order, once; returns its tracking number. */
+  ship(order: OrderPlaced): string {
+    const done = this.shipped.get(order.orderId);
+
+    if (done) return done;
+
+    const attempt = (this.attempts.get(order.orderId) ?? 0) + 1;
+
+    this.attempts.set(order.orderId, attempt);
+
+    const sku = (prefix: string) => order.items.find((item) => item.sku.startsWith(prefix))?.sku;
+    const flaky = sku('flaky-');
+    const broken = sku('broken-');
+
+    if (flaky && attempt === 1)
+      throw new TransientWarehouseError(`Warehouse timed out on ${flaky}`);
+
+    if (broken) throw new Error(`No such product: ${broken}`);
+
+    const trackingNumber = `TRK-${order.orderId.slice(0, 8).toUpperCase()}`;
+
+    this.shipped.set(order.orderId, trackingNumber);
+
+    return trackingNumber;
+  }
+
+  attemptsFor(orderId: string): number {
+    return this.attempts.get(orderId) ?? 0;
+  }
+}
+```
+
+The controller is where acknowledgements happen. Each handler settles its message through
+`RmqContext`:
+
+- `ctx.ack()` once the work is done and its outcome reported, and only then. If the worker crashes
+  before, the broker delivers the message again.
+- `ctx.nack({ requeue: true })` puts the message back for another try. The broker delivers it again
+  at once, so the worker waits `RETRY_DELAY_MS` first rather than retry in a tight loop.
+- `ctx.nack()` rejects it, which on the orders queue moves it to the dead-letter queue.
+
+A transient failure is retried only on the message's first delivery; otherwise a message that always
+fails would loop forever. The broker's `redelivered` flag says the message was delivered before,
+after a requeue or to a worker that died before acking, so it is a cautious test: an order whose
+first attempt died with its worker gets no retry. To count attempts exactly, keep a count with the
+message, in a header, or use a retry queue (see the next steps).
+
+Reporting the outcome can fail too, when the broker can't be reached. Then the order goes back to
+the queue instead of being acked or dead-lettered, so its outcome isn't lost: when it comes back,
+the warehouse returns the same tracking number without shipping again, and the report is sent.
+
+A message the schema refuses is rejected for you, before the handler runs, so it is dead-lettered
+without an `order.failed` event; the dead-letter queue is where those turn up.
+
+```ts title="apps/fulfillment/src/fulfillment/fulfillment.controller.ts"
+import { Controller, inject } from 'bunavel';
+import { EventPattern, MessagePattern, injectClient, type RmqContext } from 'bunavel/microservices';
+import { OrderPlaced, Patterns, QuoteRequest } from '@app/contracts';
+import { TransientWarehouseError } from './errors/transient-warehouse.error';
+import { ORDER_EVENTS, retryDelayMs } from './fulfillment.constants';
+import { WarehouseService } from './warehouse.service';
+
+/**
+ * The fulfillment worker. Its queues are consumed with `noAck: false`, so every handler settles
+ * its message: `ack()` when done, `nack({ requeue: true })` to try again, `nack()` to reject it
+ * (on the orders queue, that moves it to the dead-letter queue). A message refused by its schema
+ * is rejected for you.
+ */
+@Controller()
+export class FulfillmentController {
+  private readonly warehouse = inject(WarehouseService);
+  private readonly orderEvents = injectClient(ORDER_EVENTS);
+
+  @MessagePattern(Patterns.quote, { schema: QuoteRequest })
+  quote({ items }: QuoteRequest, ctx: RmqContext) {
+    try {
+      return this.warehouse.quote(items);
+    } finally {
+      ctx.ack();
+    }
+  }
+
+  @EventPattern(Patterns.orderPlaced, { schema: OrderPlaced })
+  async orderPlaced(order: OrderPlaced, ctx: RmqContext) {
+    let trackingNumber: string;
+
+    try {
+      // Idempotent by order id: a redelivered order that shipped already isn't shipped again.
+      trackingNumber = this.warehouse.ship(order);
+    } catch (error) {
+      // `redelivered` means the broker delivered this message before: after our requeue, or to
+      // a worker that died before acking. Either way, this is not the first attempt.
+      const firstDelivery = !ctx.getMessage().fields.redelivered;
+
+      if (error instanceof TransientWarehouseError && firstDelivery) {
+        await this.retryLater(ctx);
+
+        return;
+      }
+
+      // Give up: tell the orders API, then dead-letter the message for someone to look at.
+      const reason = error instanceof Error ? error.message : String(error);
+
+      if (await this.report(Patterns.orderFailed, { orderId: order.orderId, reason }, ctx)) {
+        ctx.nack();
+      }
+
+      return;
+    }
+
+    // Ack only once the outcome is on its way.
+    if (await this.report(Patterns.orderShipped, { orderId: order.orderId, trackingNumber }, ctx)) {
+      ctx.ack();
+    }
+  }
+
+  /**
+   * Tells the orders API how an order went. When the event can't be published (the broker is
+   * unreachable, say), the order goes back to the queue to be handled again later: its outcome
+   * must not be lost. Returns whether the event went out.
+   */
+  private async report(pattern: string, event: object, ctx: RmqContext): Promise<boolean> {
+    try {
+      await this.orderEvents.emit(pattern, event);
+
+      return true;
+    } catch (error) {
+      console.error(`Could not publish ${pattern}; the order will be handled again`, error);
+      await this.retryLater(ctx);
+
+      return false;
+    }
+  }
+
+  /** Requeues after a pause, so a failure that lasts a moment isn't retried in a tight loop. */
+  private async retryLater(ctx: RmqContext): Promise<void> {
+    await Bun.sleep(retryDelayMs());
+    ctx.nack({ requeue: true });
+  }
+}
+```
+
+```ts title="apps/fulfillment/src/fulfillment/fulfillment.constants.ts"
+import { positiveInt } from '@app/contracts';
+
+/** The client for the orders API's event queue is registered and injected under this name. */
+export const ORDER_EVENTS = 'ORDER_EVENTS';
+
+/**
+ * ms to wait before putting a message back for another try (`RETRY_DELAY_MS`, read when
+ * needed). The message holds a prefetch slot meanwhile; for long delays, use a retry queue
+ * with a message TTL instead.
+ */
+export const retryDelayMs = () => positiveInt('RETRY_DELAY_MS', process.env.RETRY_DELAY_MS, 1000);
+```
+
+The dead-letter queue must exist before the first rejection, or the broker drops the message. A
+provider declares it when the module starts, with amqplib, and bounds it so a flood of failures
+can't fill the broker. Past either bound, RabbitMQ drops the oldest messages without telling anyone,
+so watch the queue's length. Arguments are fixed when a queue is created: declaring an existing
+queue with other arguments fails with `PRECONDITION_FAILED`, so delete the queue (or pick another
+name) when you change them:
+
+```ts title="apps/fulfillment/src/fulfillment/dead-letter.setup.ts"
+import { Injectable, type OnModuleInit } from 'bunavel';
+import { connect } from 'amqplib';
+import { rmqConfig } from '@app/contracts';
+
+/**
+ * Declares the dead-letter queue before the worker starts consuming. The broker drops a
+ * dead-lettered message when no queue is bound to its routing key, so it must exist first.
+ */
+@Injectable()
+export class DeadLetterSetup implements OnModuleInit {
+  async onModuleInit() {
+    const { urls, deadLetterQueue } = rmqConfig();
+    const connection = await connect(urls[0]!);
+
+    try {
+      const channel = await connection.createChannel();
+
+      // Bounded, so a flood of failures can't fill the broker: a week, 10,000 messages at most.
+      await channel.assertQueue(deadLetterQueue, {
+        durable: true,
+        messageTtl: 7 * 24 * 60 * 60 * 1000,
+        maxLength: 10_000,
+      });
+    } finally {
+      await connection.close();
+    }
+  }
+}
+```
+
+```ts title="apps/fulfillment/src/fulfillment/fulfillment.module.ts"
+import { Module } from 'bunavel';
+import { ClientsModule } from 'bunavel/microservices';
+import { orderEventsClientOptions } from '@app/contracts';
+import { DeadLetterSetup } from './dead-letter.setup';
+import { ORDER_EVENTS } from './fulfillment.constants';
+import { FulfillmentController } from './fulfillment.controller';
+import { WarehouseService } from './warehouse.service';
+
+@Module({
+  imports: [
+    ClientsModule.registerAsync([{ name: ORDER_EVENTS, useFactory: orderEventsClientOptions }]),
+  ],
+  controllers: [FulfillmentController],
+  providers: [WarehouseService, DeadLetterSetup],
+})
+export class FulfillmentModule {}
+```
+
+The worker serves no HTTP. It creates the app and connects one microservice per queue:
+
+```ts title="apps/fulfillment/src/main.ts"
+import { Bunavel } from 'bunavel';
+import { ordersServerOptions, quotesServerOptions, rmqConfig } from '@app/contracts';
+import { FulfillmentModule } from './fulfillment/fulfillment.module';
+
+// The worker serves no HTTP: it consumes two queues, quote requests and orders to ship.
+const worker = await Bunavel.create(FulfillmentModule);
+
+worker.connectMicroservice(quotesServerOptions());
+worker.connectMicroservice(ordersServerOptions());
+worker.enableShutdownHooks();
+await worker.startAllMicroservices();
+
+const { quotesQueue, ordersQueue } = rmqConfig();
+
+console.log(`Fulfillment worker consuming ${quotesQueue} and ${ordersQueue}`);
+```
+
+Start it in a terminal of its own:
+
+```sh
+bun run start:fulfillment
+```
+
+```text
+Fulfillment worker consuming fulfillment.quotes and fulfillment.orders
+```
+
+## Step 4: The orders API
+
+The API authenticates customers with bearer tokens. `API_TOKENS` maps each token (24 characters or
+more) to a customer id. Without it, development falls back to two built-in tokens and warns, but
+only on a loopback address; production refuses to start. Tokens are looked up by their SHA-256, so
+no comparison runs on the secret itself:
+
+```ts title="apps/orders/src/auth/auth.config.ts"
+import type { Context } from 'bunavel';
+import type { User } from './interfaces/user.interface';
+
+/** Tokens for local development only; production refuses to start without API_TOKENS. */
+const DEV_TOKENS = 'dev-token-ada:ada,dev-token-grace:grace';
+
+/** Addresses only this machine can reach: the development tokens are allowed there alone. */
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);
+
+/** Real tokens must be long enough that guessing one is hopeless. */
+const MIN_TOKEN_LENGTH = 24;
+
+/** Tokens are looked up by their SHA-256, so no comparison runs on the secret itself. */
+const digest = (token: string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
+
+/**
+ * Reads `API_TOKENS` (`token:userId,token:userId`) into a map from token digest to user.
+ * Outside production, on a loopback address, a missing value falls back to two development
+ * users, with a warning.
+ */
+export function loadUsers(env: Record<string, string | undefined> = process.env) {
+  if (!env.API_TOKENS && env.NODE_ENV === 'production') {
+    throw new Error('API_TOKENS must be set in production');
+  }
+
+  if (!env.API_TOKENS && env.HOST && !LOOPBACK.has(env.HOST)) {
+    throw new Error(`API_TOKENS must be set to listen on ${env.HOST}`);
+  }
+
+  if (!env.API_TOKENS) {
+    console.warn('API_TOKENS is not set: using the development tokens. Never expose this server.');
+  }
+
+  const users = new Map<string, User>();
+
+  for (const entry of (env.API_TOKENS ?? DEV_TOKENS).split(',')) {
+    const [token, id] = entry.trim().split(':');
+
+    if (!token || !id) throw new Error(`API_TOKENS: expected token:userId, got "${entry}"`);
+
+    if (env.API_TOKENS && token.length < MIN_TOKEN_LENGTH) {
+      throw new Error(`API_TOKENS: the token of ${id} is shorter than ${MIN_TOKEN_LENGTH}`);
+    }
+
+    users.set(digest(token), { id });
+  }
+
+  return users;
+}
+
+/** The AuthModule authenticator: a `Bearer` token in, the user it belongs to (or null) out. */
+export function bearerAuthenticator(users: Map<string, User>) {
+  return (ctx: Context): User | null => {
+    const header = ctx.headers.get('authorization') ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+
+    return token ? (users.get(digest(token)) ?? null) : null;
+  };
+}
+```
+
+```ts title="apps/orders/src/auth/interfaces/user.interface.ts"
+export interface User {
+  id: string;
+}
+```
+
+Declaring the user's type on `Register` types `ctx.user` in every controller:
+
+```ts title="apps/orders/src/types.d.ts"
+import type { User } from './auth/interfaces/user.interface';
+
+// Types ctx.user app-wide: the authenticator returns this shape.
+declare module 'bunavel' {
+  interface Register {
+    user: User;
+  }
+}
+```
+
+Each order belongs to the customer who placed it:
+
+```ts title="apps/orders/src/orders/interfaces/order.interface.ts"
+import type { OrderItem, Quote } from '@app/contracts';
+
+export type OrderStatus = 'placed' | 'shipped' | 'failed';
+
+export interface Order {
+  id: string;
+  /** The signed-in user who placed it. */
+  customerId: string;
+  customerEmail: string;
+  items: OrderItem[];
+  quote: Quote;
+  status: OrderStatus;
+  trackingNumber: string | null;
+  failureReason: string | null;
+  createdAt: string;
+}
+```
+
+The API has a client for each of fulfillment's queues:
+
+```ts title="apps/orders/src/orders/orders.constants.ts"
+/** The clients for fulfillment's two queues are registered and injected under these names. */
+export const QUOTES = 'QUOTES';
+export const SHIPMENTS = 'SHIPMENTS';
+```
+
+Placing an order uses both. The quote is a request: `send()` waits for the reply. Its record sets an
+AMQP `expiration` equal to the client's timeout, so a request nobody takes in time leaves the queue
+when the API gives up, instead of being answered later to no one. The order itself is an event:
+`emit()` resolves once the broker has confirmed it, and the event waits in the queue if the worker
+is down.
+
+```ts title="apps/orders/src/orders/orders.service.ts"
+import { Injectable } from 'bunavel';
+import { RmqRecordBuilder, injectClient } from 'bunavel/microservices';
+import {
+  Patterns,
+  rmqConfig,
+  type OrderFailed,
+  type OrderShipped,
+  type PlaceOrder,
+  type Quote,
+} from '@app/contracts';
+import type { Order } from './interfaces/order.interface';
+import { QUOTES, SHIPMENTS } from './orders.constants';
+
+@Injectable()
+export class OrdersService {
+  private readonly quotes = injectClient(QUOTES);
+  private readonly shipments = injectClient(SHIPMENTS);
+  private readonly orders = new Map<string, Order>();
+
+  /**
+   * Asks fulfillment for a quote (request/reply), records the order, then hands it over as an
+   * event. The event is persistent: it waits in the queue if the worker is down.
+   */
+  async place(customerId: string, input: PlaceOrder): Promise<Order> {
+    const quote = await this.quote(input);
+    const order: Order = {
+      id: crypto.randomUUID(),
+      customerId,
+      ...input,
+      quote,
+      status: 'placed',
+      trackingNumber: null,
+      failureReason: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.orders.set(order.id, order);
+
+    try {
+      await this.shipments.emit(Patterns.orderPlaced, {
+        orderId: order.id,
+        customerEmail: order.customerEmail,
+        items: order.items,
+      });
+    } catch (error) {
+      this.orders.delete(order.id); // the broker never got it: don't keep an order nobody ships
+
+      throw error;
+    }
+
+    return order;
+  }
+
+  /** The customer's own orders: one customer never sees another's. */
+  findAll(customerId: string): Order[] {
+    return [...this.orders.values()].filter((order) => order.customerId === customerId);
+  }
+
+  findOne(customerId: string, id: string): Order | undefined {
+    const order = this.orders.get(id);
+
+    return order?.customerId === customerId ? order : undefined;
+  }
+
+  /** Status events can arrive twice (delivery is at least once): applying one again is a no-op. */
+  markShipped({ orderId, trackingNumber }: OrderShipped): void {
+    const order = this.orders.get(orderId);
+
+    if (order?.status === 'placed') Object.assign(order, { status: 'shipped', trackingNumber });
+  }
+
+  markFailed({ orderId, reason }: OrderFailed): void {
+    const order = this.orders.get(orderId);
+
+    if (order?.status === 'placed')
+      Object.assign(order, { status: 'failed', failureReason: reason });
+  }
+
+  /**
+   * The request carries an AMQP `expiration` equal to the client's timeout, so if no worker
+   * takes it in time, the broker drops it instead of a returning worker answering no one.
+   */
+  private async quote({ items }: PlaceOrder): Promise<Quote> {
+    const record = new RmqRecordBuilder({ items })
+      .setOptions({ expiration: String(rmqConfig().requestTimeout) })
+      .build();
+
+    return await this.quotes.send<Quote>(Patterns.quote, record);
+  }
+}
+```
+
+`markShipped()` and `markFailed()` only change an order that is still `placed`, so a status event
+delivered twice, or an older one arriving after a newer one, does nothing.
+
+<Callout type="warn" title="Orders live in memory">
+  The orders are kept in a `Map`, which is fine for the tutorial and wrong anywhere else: a restart
+  loses orders whose status events are still on their way, and two instances of the API would each
+  see half the orders. Put them in a database before you run more than one instance or restart with
+  orders in flight. See [Data](/docs/data/overview).
+</Callout>
+
+The status events arrive on the API's own queue. Their handlers are ordinary event handlers, in a
+controller of the same module:
+
+```ts title="apps/orders/src/orders/order-events.controller.ts"
+import { Controller, inject } from 'bunavel';
+import { EventPattern, type RmqContext } from 'bunavel/microservices';
+import { OrderFailed, OrderShipped, Patterns } from '@app/contracts';
+import { OrdersService } from './orders.service';
+
+/** Status events from fulfillment, consumed by the microservice connected in `main.ts`. */
+@Controller()
+export class OrderEventsController {
+  private readonly orders = inject(OrdersService);
+
+  @EventPattern(Patterns.orderShipped, { schema: OrderShipped })
+  shipped(event: OrderShipped, ctx: RmqContext) {
+    this.orders.markShipped(event);
+    ctx.ack();
+  }
+
+  @EventPattern(Patterns.orderFailed, { schema: OrderFailed })
+  failed(event: OrderFailed, ctx: RmqContext) {
+    this.orders.markFailed(event);
+    ctx.ack();
+  }
+}
+```
+
+When fulfillment doesn't answer, the client rejects with an `RpcTimeoutError`, or an
+`RpcConnectionError` when the broker can't be reached. An [exception filter](/docs/overview/exception-filters)
+turns those into HTTP statuses:
+
+```ts title="apps/orders/src/orders/filters/rpc-error.filter.ts"
+import { Catch, type Context, type ExceptionFilter } from 'bunavel';
+import { RpcConnectionError, RpcException, RpcTimeoutError } from 'bunavel/microservices';
+
+/**
+ * Turns what a call to fulfillment rejects with into an HTTP answer: 504 when it doesn't
+ * answer in time, 503 when the broker can't be reached, 502 when the worker answered an error.
+ */
+@Catch(RpcException, RpcConnectionError, RpcTimeoutError)
+export class RpcErrorFilter implements ExceptionFilter<Error> {
+  catch(error: Error, ctx: Context) {
+    const [statusCode, message] =
+      error instanceof RpcTimeoutError
+        ? [504, 'Fulfillment did not answer in time']
+        : error instanceof RpcConnectionError
+          ? [503, 'Fulfillment is unavailable']
+          : [502, 'Fulfillment failed'];
+
+    ctx.status(statusCode);
+
+    return { statusCode, message };
+  }
+}
+```
+
+The controller requires a token, rate-limits per customer (each order costs a broker round trip),
+and only ever reads the caller's own orders:
+
+```ts title="apps/orders/src/orders/orders.controller.ts"
+import {
+  Controller,
+  Get,
+  NotFoundException,
+  Post,
+  UseFilters,
+  UseGuards,
+  inject,
+  type Ctx,
+} from 'bunavel';
+import { AuthGuard } from 'bunavel/auth';
+import { Throttle, ThrottlerGuard } from 'bunavel/throttler';
+import { z } from 'zod';
+import { PlaceOrder } from '@app/contracts';
+import { RpcErrorFilter } from './filters/rpc-error.filter';
+import { OrdersService } from './orders.service';
+
+const OrderParams = z.object({ id: z.uuid() });
+
+// AuthGuard first: the throttler counts per signed-in customer.
+@Controller('/orders')
+@UseGuards(AuthGuard, ThrottlerGuard)
+@UseFilters(RpcErrorFilter)
+export class OrdersController {
+  private readonly orders = inject(OrdersService);
+
+  @Post('/', { body: PlaceOrder })
+  @Throttle({ default: { limit: 10 } }) // every order is a broker round trip: 10 a minute
+  async place(ctx: Ctx<'/', { body: typeof PlaceOrder }>) {
+    ctx.status(201);
+
+    return await this.orders.place(ctx.user!.id, ctx.body);
+  }
+
+  @Get('/')
+  findAll(ctx: Ctx<'/'>) {
+    return this.orders.findAll(ctx.user!.id);
+  }
+
+  @Get('/:id', { params: OrderParams })
+  findOne(ctx: Ctx<'/:id', { params: typeof OrderParams }>) {
+    const order = this.orders.findOne(ctx.user!.id, ctx.params.id);
+
+    if (!order) throw new NotFoundException('Order not found');
+
+    return order;
+  }
+}
+```
+
+```ts title="apps/orders/src/orders/orders.module.ts"
+import { Module } from 'bunavel';
+import { ClientsModule } from 'bunavel/microservices';
+import { ordersClientOptions, quotesClientOptions } from '@app/contracts';
+import { OrderEventsController } from './order-events.controller';
+import { QUOTES, SHIPMENTS } from './orders.constants';
+import { OrdersController } from './orders.controller';
+import { OrdersService } from './orders.service';
+
+@Module({
+  imports: [
+    ClientsModule.registerAsync([
+      { name: QUOTES, useFactory: quotesClientOptions },
+      { name: SHIPMENTS, useFactory: ordersClientOptions },
+    ]),
+  ],
+  controllers: [OrdersController, OrderEventsController],
+  providers: [OrdersService],
+})
+export class OrdersModule {}
+```
+
+```ts title="apps/orders/src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule } from 'bunavel/auth';
+import { ThrottlerModule, minutes } from 'bunavel/throttler';
+import { bearerAuthenticator, loadUsers } from './auth/auth.config';
+import { OrdersModule } from './orders/orders.module';
+
+@Module({
+  imports: [
+    // Read when the app starts, so tests can set API_TOKENS first.
+    AuthModule.forRootAsync({
+      useFactory: () => ({ authenticate: bearerAuthenticator(loadUsers()) }),
+    }),
+    // 120 requests a minute per signed-in customer; placing orders lowers it.
+    ThrottlerModule.forRoot({
+      throttlers: [{ ttl: minutes(1), limit: 120 }],
+      getTracker: (ctx) => ctx.user?.id,
+    }),
+    OrdersModule,
+  ],
+})
+export class AppModule {}
+```
+
+The API is a hybrid app: it serves HTTP and consumes `orders.events`. `startAllMicroservices()`
+starts the consumer before `listen()` opens the port, which listens on loopback unless `HOST` says
+otherwise:
+
+```ts title="apps/orders/src/main.ts"
+import { Bunavel } from 'bunavel';
+import { orderEventsServerOptions } from '@app/contracts';
+import { AppModule } from './app.module';
+
+const app = await Bunavel.create(AppModule);
+
+// A hybrid app: HTTP for clients, plus a consumer for fulfillment's status events.
+app.connectMicroservice(orderEventsServerOptions());
+app.enableShutdownHooks();
+await app.startAllMicroservices();
+
+const server = await app.listen({
+  port: Number(process.env.PORT ?? 3000),
+  // Loopback only unless told otherwise; set HOST=0.0.0.0 in a container.
+  hostname: process.env.HOST ?? '127.0.0.1',
+});
+
+console.log(`Orders API running on ${server.url}`);
+```
+
+## Step 5: Try it
+
+Start the API next to the worker. Without `API_TOKENS` it warns and accepts the development tokens:
+
+```sh
+bun run start
+```
+
+```text
+API_TOKENS is not set: using the development tokens. Never expose this server.
+```
+
+Place an order and read it back. The quote came from the worker before the response; the shipping
+happens after. Another customer can't see it:
+
+```sh
+curl -X POST 127.0.0.1:3000/orders -H 'authorization: Bearer dev-token-ada' \
+  -H 'content-type: application/json' \
+  -d '{"customerEmail":"ada@example.com","items":[{"sku":"mug","quantity":2}]}'
+curl 127.0.0.1:3000/orders/fdc4f30c-e47a-4fcc-a24e-1979e4924958 -H 'authorization: Bearer dev-token-ada'
+curl 127.0.0.1:3000/orders/fdc4f30c-e47a-4fcc-a24e-1979e4924958 -H 'authorization: Bearer dev-token-grace'
+```
+
+```text
+{"id":"fdc4f30c-e47a-4fcc-a24e-1979e4924958","customerId":"ada","customerEmail":"ada@example.com","items":[{"sku":"mug","quantity":2}],"quote":{"shippingCents":649,"etaDays":2},"status":"placed","trackingNumber":null,"failureReason":null,"createdAt":"2026-12-14T15:45:09.095Z"}
+{"id":"fdc4f30c-e47a-4fcc-a24e-1979e4924958","customerId":"ada","customerEmail":"ada@example.com","items":[{"sku":"mug","quantity":2}],"quote":{"shippingCents":649,"etaDays":2},"status":"shipped","trackingNumber":"TRK-FDC4F30C","failureReason":null,"createdAt":"2026-12-14T15:45:09.095Z"}
+{"statusCode":404,"message":"Order not found"}
+```
+
+### Retries and dead letters
+
+Order a `flaky-lamp` and a `broken-chair` the same way, then read them back. The lamp shipped on the
+second delivery; the chair failed, and the API heard about it:
+
+```text
+{"id":"f46bb9bd-bc73-42ea-94a8-44c630fdf8ad","customerId":"ada","customerEmail":"ada@example.com","items":[{"sku":"flaky-lamp","quantity":1}],"quote":{"shippingCents":499,"etaDays":2},"status":"shipped","trackingNumber":"TRK-F46BB9BD","failureReason":null,"createdAt":"2026-12-14T15:45:09.566Z"}
+{"id":"853ca876-d71f-431c-bb9b-cf1c419f655f","customerId":"ada","customerEmail":"ada@example.com","items":[{"sku":"broken-chair","quantity":1}],"quote":{"shippingCents":499,"etaDays":2},"status":"failed","trackingNumber":null,"failureReason":"No such product: broken-chair","createdAt":"2026-12-14T15:45:09.578Z"}
+```
+
+The chair's order is now in the dead-letter queue. A small script lists what is there without
+removing it:
+
+```ts title="apps/fulfillment/src/inspect-dead-letters.ts"
+import { connect, type GetMessage } from 'amqplib';
+import { rmqConfig } from '@app/contracts';
+
+// Lists the messages in the dead-letter queue without removing them: each is taken, printed,
+// and put back. Run it with `bun run dead-letters`.
+const { urls, deadLetterQueue } = rmqConfig();
+const connection = await connect(urls[0]!);
+const channel = await connection.createChannel();
+const taken: GetMessage[] = [];
+let message = await channel.get(deadLetterQueue);
+
+while (message) {
+  const { pattern, data } = JSON.parse(message.content.toString());
+  const reason = message.properties.headers?.['x-first-death-reason'];
+
+  console.log(`${pattern} (${reason}): ${JSON.stringify(data)}`);
+  taken.push(message);
+  message = await channel.get(deadLetterQueue);
+}
+
+// Put them back: the broker returns each to its place in the queue.
+for (const dead of taken) channel.nack(dead, false, true);
+
+console.log(`${taken.length} message(s) in ${deadLetterQueue}`);
+await connection.close();
+```
+
+Add it to `package.json` as `"dead-letters": "bun apps/fulfillment/src/inspect-dead-letters.ts"` and
+run it:
+
+```sh
+bun run dead-letters
+```
+
+```text
+order.placed (rejected): {"orderId":"853ca876-d71f-431c-bb9b-cf1c419f655f","customerEmail":"ada@example.com","items":[{"sku":"broken-chair","quantity":1}]}
+1 message(s) in fulfillment.dead
+```
+
+From there, an operator fixes the cause and moves the message back to `fulfillment.orders`, or
+drops it.
+
+### Request expiry
+
+Stop the worker (Ctrl+C in its terminal) and place another order. The API waits for the quote until
+its timeout, five seconds by default, and answers `504`:
+
+```sh
+curl -X POST 127.0.0.1:3000/orders -H 'authorization: Bearer dev-token-ada' \
+  -H 'content-type: application/json' \
+  -d '{"customerEmail":"ada@example.com","items":[{"sku":"mug","quantity":1}]}'
+```
+
+```text
+{"statusCode":504,"message":"Fulfillment did not answer in time"}
+```
+
+The request expired in `fulfillment.quotes` at the same moment, so when the worker comes back it
+doesn't quote an order nobody is waiting for. `bun run dead-letters` still shows one message: an
+expired quote isn't dead-lettered, since its queue has no dead-letter exchange.
+
+## Step 6: Test it
+
+The handlers' decisions are tested without a broker: the events client is a fake whose `emit()` the
+test controls, and a fake `RmqContext` records how each message was settled. This test is the
+broker-down case from step 3 (an excerpt of the file):
+
+```ts title="apps/fulfillment/test/fulfillment.controller.test.ts"
+test('when the outcome cannot be published, requeues instead of acking', async () => {
+  const quiet = spyOn(console, 'error').mockImplementation(() => {});
+  const placed = order('mug');
+  const first = fakeContext();
+
+  emit.mockImplementation(async () => {
+    throw new Error('broker unreachable');
+  });
+  await controller.orderPlaced(placed, first.rmq);
+
+  expect(first.ctx.ack).not.toHaveBeenCalled();
+  expect(first.ctx.nack).toHaveBeenCalledWith({ requeue: true });
+
+  // Delivered again once the broker is back: same tracking number, shipped only once.
+  emit.mockImplementation(async () => {});
+
+  const second = fakeContext(true);
+
+  await controller.orderPlaced(placed, second.rmq);
+  expect(second.ctx.ack).toHaveBeenCalledTimes(1);
+  expect(app.get(WarehouseService).attemptsFor(placed.orderId)).toBe(1);
+  quiet.mockRestore();
+});
+```
+
+The rest of that file covers shipping, the failure report and the single retry;
+`apps/orders/test/orders.service.test.ts` duplicate and out-of-order status events and per-customer
+reads; `apps/orders/test/orders.validation.test.ts` the token, validation and the `429` past ten
+orders a minute; `libs/contracts/test/rmq.config.test.ts` the queue names and settings. The end-to-end tests
+in `test/orders-fulfillment.e2e.test.ts` boot both apps against a real broker, each suite on queues
+of its own (`test/broker.ts` gives every run a unique `RMQ_QUEUE_PREFIX` and deletes the queues
+afterwards), and check shipping, the retry, dead letters, that every message is acknowledged and
+request expiry. They skip, with a message, when `TEST_RMQ_URL` isn't set.
+
+```sh
+TEST_RMQ_URL=amqp://guest:guest@localhost:5672 bun test
+```
+
+```text
+ 22 pass
+ 0 fail
+ 41 expect() calls
+Ran 22 tests across 6 files. [1.54s]
+```
+
+## Step 7: Build and deploy
+
+Each app builds into its own bundle:
+
+```sh
+bun run build
+```
+
+```text
+  dist/apps/orders/main.js  963.3 KB
+Built orders (bundle) in 25 ms → dist/apps/orders
+  dist/apps/fulfillment/main.js  917.1 KB
+Built fulfillment (bundle) in 16 ms → dist/apps/fulfillment
+```
+
+amqplib and amqp-connection-manager are optional peers of bunavel, which the transport loads when it
+first connects. Since they are installed, the build bundles them, so each bundle runs on its own; see
+[Deployment](/docs/deployment#optional-peers).
+
+Run each app as its own process, with the same broker settings. The `API_TOKENS` placeholder is
+refused on purpose, and production requires real tokens:
+
+```sh title=".env.example"
+# The broker both apps connect to. Put credentials for production in your secret store, not here.
+RMQ_URL=amqp://localhost:5672
+
+# Prepended to every queue name, to run several copies on one broker (empty: none).
+RMQ_QUEUE_PREFIX=
+
+# ms the orders API waits for a quote; unanswered quote requests expire in the queue after as long.
+FULFILLMENT_TIMEOUT_MS=5000
+
+# ms the worker waits before putting a message back for another try.
+RETRY_DELAY_MS=1000
+
+# Orders API: bearer tokens and the customer each belongs to (token:userId,...), each at least 24
+# characters. Required when NODE_ENV=production; the placeholder below is rejected on purpose.
+API_TOKENS=change-me
+
+# The orders API listens on loopback by default; use 0.0.0.0 in a container.
+HOST=127.0.0.1
+PORT=3000
+```
+
+```sh
+bun run start:prod:fulfillment
+bun run start:prod
+```
+
+Scale the worker separately. More workers on the same queues share the work: the broker gives each
+message to one of them, and `prefetchCount` bounds how many unacknowledged messages each holds.
+Both apps call `enableShutdownHooks()`, so on `SIGTERM` a worker stops taking messages, finishes and
+acknowledges the ones in flight, and exits; whatever it hadn't acknowledged goes to another worker.
+Scale the orders API only once its orders are in a database.
+
+## Next steps
+
+- Make placing an order and publishing its event one transaction with the
+  [transactional outbox](/docs/reliability/transactional-outbox).
+- Retry with a longer delay, and count attempts exactly: a retry queue with a message TTL whose
+  dead-letter exchange points back at `fulfillment.orders`, and the `x-death` header's count. See
+  [RabbitMQ](/docs/microservices/rabbitmq) for the transport's options.
+- Guard handlers and validate messages the way HTTP routes are:
+  [guards](/docs/microservices/guards) and [validation](/docs/microservices/validation).
+- Watch both services with [health checks](/docs/reliability/health-checks) and
+  [tracing](/docs/observability/tracing).

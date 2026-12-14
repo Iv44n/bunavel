@@ -1,0 +1,23 @@
+{
+  "name": "mcp-server",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bunavel start",
+    "start:dev": "bunavel start --watch",
+    "build": "bunavel build",
+    "start:prod": "bun dist/main.js",
+    "start:stdio": "bun src/stdio.ts",
+    "build:stdio": "bun build --compile src/stdio.ts --outfile dist/helpdesk-mcp",
+    "test": "bun test",
+    "typecheck": "bun check"
+  },
+  "dependencies": {
+    "bunavel": "^0.0.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  }
+}
