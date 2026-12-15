@@ -4,8 +4,8 @@ description: Move logic into injectable providers and ask for them with inject()
 ---
 
 Providers are the classes that do the work: services, repositories, factories, helpers. A controller
-should handle the request and hand the rest to a provider. bunavel creates providers for you, one
-instance per module by default, and gives them to whoever asks with `inject()`.
+handles the request and hands the rest to a provider. bunavel creates providers and gives them to
+whoever asks with `inject()`.
 
 ## Services
 
@@ -43,15 +43,17 @@ import type { CreateCatDto } from '../dto/create-cat.dto';
 export type Cat = CreateCatDto & { id: number };
 ```
 
+<Callout title="Hint">
 Generate one with the CLI, which also adds it to the nearest module's `providers`:
 
 ```sh
 bunavel generate service cats
 ```
 
-`@Injectable()` is optional. Any class can be a provider, because its dependencies come from
-`inject()` calls rather than from constructor metadata. The decorator marks the class as one and is
-where you set a different lifetime (see [Scopes](#scopes) below).
+</Callout>
+
+`@Injectable()` is optional, since dependencies come from `inject()` calls, not constructor metadata.
+The decorator marks the class as a provider and is where you set a different [scope](#scopes).
 
 ## Dependency injection
 
@@ -72,8 +74,8 @@ export class CatsController {
 }
 ```
 
-`inject(token)` returns the instance the current module has for that token. It works while bunavel is
-constructing a class: in a field initializer, as above, or in the constructor:
+`inject(token)` returns the current module's instance for that token. It works while bunavel constructs
+a class, in a field initializer or in the constructor:
 
 ```ts title="src/cats/cats.controller.ts"
 @Controller('cats')
@@ -86,16 +88,17 @@ export class CatsController {
 }
 ```
 
-Called anywhere else (in a route handler, a timer, a module-level function), it throws:
-`inject(CatsService) was called outside an injection context`. Controllers, providers, guards,
-interceptors, filters, middleware classes and module classes all get an injection context.
+Called anywhere else, such as in a route handler or a timer, it throws
+`inject(CatsService) was called outside an injection context`. Every class bunavel builds gets an
+injection context: controllers, providers, guards, interceptors, filters, middleware and modules.
 
-Call `inject()` before any side effect in the constructor, such as starting a timer or subscribing to
-something. When the token is an async factory that isn't ready yet, bunavel builds the class again once
-it is, and anything done before the `inject()` call would happen twice.
+The type comes from the token: `inject(CatsService)` is a `CatsService`.
 
-The types come from the token: `inject(CatsService)` is a `CatsService`. Since nothing is read from
-parameter types, there is no `reflect-metadata` and no `emitDecoratorMetadata`.
+<Callout title="Hint">
+  Call `inject()` before any side effect in the constructor, such as starting a timer. When the
+  token is an async factory that isn't ready yet, bunavel builds the class again once it is, so
+  earlier side effects would happen twice.
+</Callout>
 
 ## Registering providers
 
@@ -119,8 +122,8 @@ Asking for a token the module can't see fails the boot with a message that says 
 Cannot resolve CatsService in module AppModule. Is it listed in providers, or exported by an imported module?
 ```
 
-A module sees its own providers, the exports of the modules it imports, and the exports of global
-modules. [Modules](/docs/overview/modules) covers imports and exports.
+A module sees its own providers and the exports of imported and global modules; see
+[Modules](/docs/overview/modules).
 
 ## Optional providers
 
@@ -160,15 +163,15 @@ export const STARTED_AT = new InjectionToken<Date>('STARTED_AT');
 export class AppModule {}
 ```
 
-A token is a class or an `InjectionToken`; strings and symbols aren't tokens. An `InjectionToken<T>`
-carries its type, so `inject(CATS_CONFIG)` is a `CatsConfig`. Factories can
-be `async` and are awaited while the app boots. [Custom providers](/docs/fundamentals/custom-providers)
-and [Async providers](/docs/fundamentals/async-providers) cover each shape.
+A token is a class or an `InjectionToken`, not a string or symbol. An `InjectionToken<T>` carries its
+type, so `inject(CATS_CONFIG)` is a `CatsConfig`. Factories can be `async` and are awaited at boot.
+[Custom providers](/docs/fundamentals/custom-providers) and
+[Async providers](/docs/fundamentals/async-providers) cover each shape.
 
 ## Scopes
 
-By default a provider is a singleton within its module: it is created once, when the app boots, and
-every class that injects it gets the same instance. `@Injectable({ scope })` changes that:
+By default a provider is a singleton within its module: created once at boot and shared by every class
+that injects it. `@Injectable({ scope })` changes that:
 
 - `Scope.REQUEST`: one instance per request.
 - `Scope.TRANSIENT`: a new instance for each class that injects it.
@@ -196,13 +199,12 @@ export class CatsService implements OnModuleInit {
 
 ## Getting a provider from the app
 
-Outside the injection context, for example in `main.ts` or a script, ask the application for an
-instance:
+Outside an injection context, such as in `main.ts`, ask the application for an instance:
 
 ```ts title="src/main.ts"
 const app = await Bunavel.create(AppModule);
 const cats = app.get(CatsService);
 ```
 
-For scripts and workers that don't need a server, `Bunavel.createApplicationContext()` boots the
-modules without one; see [Standalone applications](/docs/standalone-applications).
+`Bunavel.createApplicationContext()` boots the modules without a server, for scripts and workers; see
+[Standalone applications](/docs/standalone-applications).

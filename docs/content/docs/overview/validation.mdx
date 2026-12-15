@@ -3,17 +3,16 @@ title: Validation
 description: Validate and transform a route's body, query, params and headers with any Standard Schema library.
 ---
 
-Every request carries input you shouldn't trust: a body, a query string, path parameters, headers.
-bunavel validates it against schemas you declare on the route, before the handler runs. A request that
-fails is answered with a `400` listing what was wrong, and the handler sees only valid, typed values.
+bunavel validates a request's body, query, path parameters and headers against schemas you declare on
+the route. A request that fails is answered with a `400` listing what was wrong. The handler sees only
+valid, typed values.
 
-Schemas are [Standard Schema](https://standardschema.dev) objects, so zod, valibot, arktype and any other
-library that implements the spec work without an adapter. The examples here use zod, which `bunavel new`
-installs.
+Schemas are [Standard Schema](https://standardschema.dev) objects, so zod, valibot, arktype and other
+compliant libraries work without an adapter. The examples use zod, which `bunavel new` installs.
 
 ## Validating a body
 
-Declare the body's schema in the route's options, and use the same schema in the `Ctx` type:
+Declare the body's schema in the route's options and in the `Ctx` type:
 
 ```ts title="src/cats/dto/create-cat.dto.ts"
 import { z } from 'zod';
@@ -35,12 +34,13 @@ create(ctx: Ctx<'/', { body: typeof CreateCatDto }>) {
 }
 ```
 
-`ctx.body` is the schema's output type, here `{ name: string; age: number; breed: string }`. Exporting
-the schema and its type under one name (`CreateCatDto`) lets you use it as a value in the decorator and
-as a type in services.
+`ctx.body` is the schema's output type, here `{ name: string; age: number; breed: string }`. If the
+`Ctx` type names a different schema, or none, the decorator is a compile error.
 
-The type and the decorator are tied together: if the `Ctx` type names a different schema, or none, the
-decorator is a compile error.
+<Callout title="Hint">
+  Export the schema and its type under one name, as `CreateCatDto` does. You can then use it as a
+  value in the decorator and as a type in services.
+</Callout>
 
 Send an invalid body:
 
@@ -74,14 +74,17 @@ And the response is a `400`:
 }
 ```
 
-Each issue says where the value came from (`in`), its path inside that part (nested keys joined with
-dots, like `owner.address.city`), and the schema library's message.
+Each issue says where the value came from (`in`), its dotted path inside that part, and the schema
+library's message.
 
-The body is read according to its `Content-Type`: JSON is parsed, form bodies (urlencoded or multipart)
-become an object, and anything else is passed to the schema as text. A body that isn't valid JSON is a
-`400` with `"Malformed request body"`. A JSON request with no body at all, or one with no `Content-Type`,
-passes `undefined` to the schema, so `.default()` and `.optional()` apply. An empty form body is still
-`{}`, and an empty text body `''`:
+The body is read according to its `Content-Type`:
+
+- JSON is parsed. Invalid JSON is a `400` with `"Malformed request body"`.
+- Form bodies, urlencoded or multipart, become an object.
+- Anything else is passed to the schema as text.
+
+A JSON request with no body, or a bodiless request with no `Content-Type`, passes `undefined` to the
+schema, so `.default()` and `.optional()` apply:
 
 ```ts title="src/cats/dto/search.dto.ts"
 import { z } from 'zod';
@@ -90,10 +93,12 @@ import { z } from 'zod';
 export const SearchCats = z.object({ limit: z.number().int().default(20) }).default({ limit: 20 });
 ```
 
+Empty form and text bodies are under [Details](#details).
+
 ## Params and query
 
-Path parameters and query values arrive as strings. A schema can check them and transform them in the
-same step. Here `id` becomes a positive integer, and `limit` a number with a default:
+Path parameters and query values arrive as strings. A schema can check and transform them in one step.
+Here `id` becomes a positive integer, and `limit` a number with a default:
 
 ```ts title="src/common/id-params.ts"
 import { z } from 'zod';
@@ -126,7 +131,7 @@ export class CatsController {
 }
 ```
 
-`ctx.params` and `ctx.query` are replaced by the schemas' output, so `ctx.params.id` is a `number` and
+`ctx.params` and `ctx.query` become the schemas' output, so `ctx.params.id` is a `number`.
 `GET /cats/abc` never reaches the handler:
 
 ```json
@@ -152,13 +157,12 @@ mine(ctx: Ctx<'/mine', { headers: typeof ClientHeaders }>) {
 }
 ```
 
-Header validation only checks: `ctx.headers` stays the request's `Headers` object.
+Header validation only checks; `ctx.headers` stays a `Headers` object.
 
 ## Reusable schemas
 
-There are no pipe classes in bunavel. A route's schema already validates and transforms its input, so a
-reusable "pipe" is just a schema you import wherever you need it, like `IdParams` above. The CLI writes
-one for you:
+There are no pipe classes in bunavel. A reusable "pipe" is just a schema you import wherever you need
+it, like `IdParams` above. The CLI writes one for you:
 
 ```sh
 bunavel generate pipe parse-id
@@ -178,21 +182,18 @@ export const ParseIdPipe = z.object({
 export type ParseIdPipe = z.output<typeof ParseIdPipe>;
 ```
 
-`bunavel generate resource` follows the same convention for its DTOs: `CreateXDto` is a zod schema and
-its `z.output` type, used as `@Post('/', { body: CreateXDto })`.
+`bunavel generate resource` writes its DTOs the same way: a zod schema and its `z.output` type.
 
 ## Using other libraries
 
-Since validation goes through the Standard Schema interface, any compliant schema works in the same
-places, and the `Ctx` type infers its output the same way. With valibot, for example, you would pass
-`v.object({ ... })` as the `body`. Schemas can be asynchronous; bunavel awaits them.
+Any Standard Schema works in the same places, and the `Ctx` type infers its output the same way. With
+valibot, for example, you would pass `v.object({ ... })` as the `body`. Async schemas are awaited.
 
 ## Customizing messages
 
-Messages come from the schema library. To rewrite them, translate them for example, install a formatter
-with `setValidationMessageFormatter()`. It receives each issue as the library reported it (a zod issue
-keeps its `code`, `minimum` and so on) and where the value came from, and returns the message to use, or
-`undefined` to keep the library's:
+Messages come from the schema library. To rewrite or translate them, install a formatter with
+`setValidationMessageFormatter()`. It receives each issue as the library reported it, and where the
+value came from. It returns the message to use, or `undefined` to keep the library's:
 
 ```ts title="src/main.ts"
 import { setValidationMessageFormatter } from 'bunavel';
@@ -202,15 +203,15 @@ const remove = setValidationMessageFormatter((issue, source) =>
 );
 ```
 
-The formatter applies to every schema validation in the process: HTTP routes, WebSocket and microservice
-messages, and GraphQL arguments. The newest one installed answers, and the function returned removes it.
-An app's own formatter, such as the one `I18nModule.forRoot({ validation: true })` installs, wins over a
-process-wide one; see [Internationalization](/docs/application/internationalization).
+The formatter applies to every schema validation in the process, on every transport. The newest one
+installed answers, and the function returned removes it. An app's own formatter, such as the one
+`I18nModule.forRoot({ validation: true })` installs, wins over a process-wide one; see
+[Internationalization](/docs/application/internationalization).
 
 ## Changing the error response
 
-A validation failure throws a `ValidationException`, a `BadRequestException` whose `issues` property holds
-the list. Catch it in an [exception filter](/docs/overview/exception-filters) to answer in another shape:
+A validation failure throws a `ValidationException`, whose `issues` property holds the list. Catch it in
+an [exception filter](/docs/overview/exception-filters) to answer in another shape:
 
 ```ts title="src/common/validation.filter.ts"
 import { Catch, ValidationException, type Context, type ExceptionFilter } from 'bunavel';
@@ -232,13 +233,18 @@ export class ValidationFilter implements ExceptionFilter<ValidationException> {
 ## Details
 
 - **Order.** Validation runs after guards and interceptors, just before the handler. Parts are validated
-  in this order: params, query, headers, files, body; the first part that fails ends the request. Guards
-  therefore see the raw values: `ctx.params` holds strings, and `ctx.body` isn't set yet (call
-  `ctx.readBody()` if a guard needs the body; the result is cached for the validator).
+  in the order params, query, headers, files, body, and the first failure ends the request.
+- **Guards see raw values.** `ctx.params` holds strings and `ctx.body` isn't set yet. A guard that needs
+  the body can call `ctx.readBody()`, and the result is cached for the validator.
+- **Empty bodies.** An empty form body is still `{}`, and an empty text body `''`.
+- **Formatter scope.** It covers HTTP routes, WebSocket and microservice messages, and GraphQL
+  arguments.
+- **Formatter input.** The issue is passed as the library reported it; a zod issue keeps its `code`,
+  `minimum` and so on.
 - **Only what's declared.** A route without schemas has no validation stage at all.
-- **Body size.** `maxBodySize` limits the body a route reads, in bytes or as `'10mb'`; past it the answer
-  is `413`. It can only lower the server's `maxRequestBodySize` (Bun's default is 128 MB).
-- **File uploads.** The `files` option validates multipart file fields, and the `body` schema then
-  validates the text fields; see [File upload](/docs/http/file-upload).
+- **Body size.** `maxBodySize` limits the body a route reads, in bytes or as `'10mb'`. Past it the answer
+  is `413`. It can only lower the server's `maxRequestBodySize`, which defaults to 128 MB.
+- **File uploads.** The `files` option validates multipart file fields, and `body` the text fields; see
+  [File upload](/docs/http/file-upload).
 - **Other transports.** WebSocket messages and microservice handlers take schemas too; see
   [WebSockets](/docs/websockets/validation) and [Microservices](/docs/microservices/validation).

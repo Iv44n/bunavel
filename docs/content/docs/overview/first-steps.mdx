@@ -3,21 +3,18 @@ title: First steps
 description: Scaffold a bunavel project, look at the files it generates, and run it.
 ---
 
-In this set of pages you build a small application, a service that manages cats, and meet bunavel's
-core concepts along the way: controllers, providers, modules, middleware, exception filters,
-validation, guards, interceptors and custom decorators. Each page picks up where the previous one left
-off.
+In these pages you build a small service that manages cats, and meet bunavel's core concepts along the
+way. Each page picks up where the previous one left off.
 
 ## Language
 
-bunavel is written in TypeScript and uses TC39 standard decorators, the ones TypeScript supports
-without any flag. There is no `experimentalDecorators` and no `reflect-metadata`: dependencies are
-requested with an `inject()` function instead of being read from constructor parameter types.
+bunavel is written in TypeScript and uses TC39 standard decorators, which need no compiler flag. There
+is no `experimentalDecorators` and no `reflect-metadata`: dependencies are requested with `inject()`.
 
 ## Prerequisites
 
-You need [Bun](https://bun.com) installed. Bun runs your TypeScript directly, installs your packages,
-runs your tests and bundles your app, so there is nothing else to set up.
+You need [Bun](https://bun.com) installed. It runs, tests and bundles your TypeScript, so there is
+nothing else to set up.
 
 ## Setup
 
@@ -27,11 +24,8 @@ Create a project with the CLI:
 bunx bunavel new project-name
 ```
 
-This creates a `project-name` folder, writes the starter files into it, runs `git init` (skipped inside
-an existing git repository) and installs the dependencies with Bun. A few options change that:
-`--skip-install` (`-s`), `--skip-git` (`-g`), `--skip-tests` (`-t`), `--package-manager` (`-p`, default
-`bun`), `--directory` and `--dry-run` (`-d`). `bunavel new @acme/shop` names the package `@acme/shop` and
-writes it to `./shop`. The [CLI overview](/docs/cli/overview) covers every command.
+This creates a `project-name` folder, writes the starter files into it, runs `git init` and installs
+the dependencies with Bun. The options are listed under [Details](#details).
 
 The generated project looks like this:
 
@@ -63,11 +57,12 @@ project-name/
 The dependencies are `bunavel`, `zod` and `@types/bun`. There is no `typescript` dependency: Bun runs
 TypeScript as is, and `bun check` type-checks without it.
 
-bunavel's packages ship their TypeScript sources, so your compiler settings apply to them too. Keep
-`"moduleResolution": "bundler"` and `"module": "Preserve"` from the generated `tsconfig.json`: under
-`nodenext` resolution, the sources' extensionless relative imports don't resolve. `exactOptionalPropertyTypes`
-and `noPropertyAccessFromIndexSignature` aren't supported yet (see
-[Packages](/docs/discover/packages#dependencies-between-packages)).
+<Callout title="Hint">
+  Keep `"moduleResolution": "bundler"` and `"module": "Preserve"` from the generated
+  `tsconfig.json`. bunavel's packages ship their TypeScript sources, and their extensionless imports
+  don't resolve under `nodenext`. Compiler flags that aren't supported yet are listed under
+  [Details](#details).
+</Callout>
 
 ## The entry file
 
@@ -85,18 +80,15 @@ console.log(`Application is running on ${server.url}`);
 ```
 
 `Bunavel.create()` takes the root module, builds every module and provider it reaches and returns an
-`Application`. Nothing is compiled yet at that point, so this is where you configure the app: global
-guards, middleware, a global prefix and so on, each covered on its own page.
+`Application`. Nothing is compiled yet, so this is where you configure the app: global guards,
+middleware, a global prefix and so on.
 
-`app.listen()` compiles every route, runs the `onApplicationBootstrap` hooks (`onModuleInit` already
-ran in `Bunavel.create()`, and runs here for the guards, interceptors and filters the routes brought in) and
-then starts `Bun.serve()`, so the server accepts no request before the app is fully ready. It resolves
-to Bun's `Server`. Pass a port (`app.listen(8080)`) or an options object (`port`, `hostname`, `tls`,
-`idleTimeout`, `maxRequestBodySize` and more; see [HTTP server](/docs/http/http-server)).
+`app.listen()` compiles every route, runs the bootstrap hooks and then starts `Bun.serve()`. The server
+accepts no request before the app is ready. It resolves to Bun's `Server`. Pass a port
+(`app.listen(8080)`) or an options object; see [HTTP server](/docs/http/http-server).
 
-`enableShutdownHooks()` closes the app cleanly on `SIGTERM` and `SIGINT`: the server stops taking
-requests, in-flight ones finish, and the shutdown hooks run. See
-[Lifecycle events](/docs/fundamentals/lifecycle-events).
+`enableShutdownHooks()` closes the app cleanly on `SIGTERM` and `SIGINT`: in-flight requests finish,
+then the shutdown hooks run. See [Lifecycle events](/docs/fundamentals/lifecycle-events).
 
 ## The root module
 
@@ -145,7 +137,7 @@ export class AppService {
 ```
 
 `inject(AppService)` asks the module for its `AppService` instance while the controller is being
-built. Controllers and providers are covered in detail on the next pages.
+built.
 
 ## Running the application
 
@@ -153,8 +145,8 @@ built. Controllers and providers are covered in detail on the next pages.
 bun run start:dev
 ```
 
-`start:dev` runs `bunavel start --watch`, which starts `src/main.ts` with `bun --watch` and restarts it
-when a file changes. Open `http://localhost:3000/` and you see `Hello World!`.
+`start:dev` runs `src/main.ts` with `bun --watch`, restarting on file changes. Open
+`http://localhost:3000/` and you see `Hello World!`.
 
 The generated `package.json` has these scripts:
 
@@ -169,16 +161,19 @@ The generated `package.json` has these scripts:
 | `test`          | `bun test`                                                          |
 | `typecheck`     | `bun check`                                                         |
 
+<Callout title="Hint">
 To see what the app serves, print its route table after `listen()`:
 
 ```ts title="src/main.ts"
 console.table(app.routeList());
 ```
 
+</Callout>
+
 ## Testing
 
 The generated specs use `bunavel/testing`. `Test.createTestingModule()` builds a module for the test,
-and `request(app)` sends requests to it in-process, without opening a port:
+and `request(app)` sends requests to it without opening a port:
 
 ```ts title="test/app.e2e.spec.ts"
 import { describe, test } from 'bun:test';
@@ -198,5 +193,16 @@ helper.
 
 ## Next
 
-With the project running, the next page adds the first piece of the cats application: a
-[controller](/docs/overview/controllers).
+The next page adds the first piece of the cats application: a [controller](/docs/overview/controllers).
+
+## Details
+
+- **`bunavel new` options.** `--skip-install` (`-s`), `--skip-git` (`-g`), `--skip-tests` (`-t`),
+  `--package-manager` (`-p`, default `bun`), `--directory` and `--dry-run` (`-d`). `git init` is skipped
+  inside an existing git repository. `bunavel new @acme/shop` names the package `@acme/shop` and writes
+  it to `./shop`. The [CLI overview](/docs/cli/overview) covers every command.
+- **Unsupported compiler flags.** `exactOptionalPropertyTypes` and `noPropertyAccessFromIndexSignature`
+  aren't supported yet; see [Packages](/docs/discover/packages#dependencies-between-packages).
+- **Hook order.** `onModuleInit` runs in `Bunavel.create()` for modules, providers and controllers, and
+  in `listen()` for the guards, interceptors and filters the routes brought in. `onApplicationBootstrap` runs in `listen()`. See
+  [Lifecycle events](/docs/fundamentals/lifecycle-events).

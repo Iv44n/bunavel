@@ -3,10 +3,9 @@ title: Guards
 description: Decide whether a request may reach its handler with guards, route metadata and roles.
 ---
 
-A guard decides whether a request is allowed to reach its handler. It runs after middleware and before
-interceptors, validation and the handler, and it is attached to the handler itself, so it knows exactly
-which route it protects, along with any metadata on that route. That makes guards the place for
-authentication and authorization.
+A guard decides whether a request may reach its handler. It runs after middleware and before
+interceptors, validation and the handler. It is attached to the handler itself, so it knows which route
+it protects and that route's metadata. That makes guards the place for authentication and authorization.
 
 ## Writing a guard
 
@@ -23,7 +22,9 @@ export class AuthGuard implements CanActivate {
 }
 ```
 
-`canActivate()` can also be `async` and return a promise. `bunavel generate guard auth` writes the class.
+`canActivate()` can also be `async` and return a promise.
+
+<Callout title="Hint">`bunavel generate guard auth` writes the class.</Callout>
 
 A guard that returns `false` produces a `403`:
 
@@ -31,8 +32,7 @@ A guard that returns `false` produces a `403`:
 { "statusCode": 403, "message": "Forbidden" }
 ```
 
-To answer with something else, throw an exception instead. An unauthenticated request is better
-answered with a `401`:
+To answer with something else, such as a `401` for an unauthenticated request, throw an exception:
 
 ```ts title="src/common/auth.guard.ts"
 import { UnauthorizedException, type CanActivate, type Context } from 'bunavel';
@@ -63,8 +63,8 @@ import { AuthGuard } from '../common/auth.guard';
 export class CatsController {}
 ```
 
-Pass the class, and bunavel creates it in the controller's module with DI, so the guard can `inject()`
-what that module sees. You can also pass an instance, which is used as is, or an object written inline:
+A class is created in the controller's module, so the guard can `inject()` what that module sees. You
+can also pass an instance, or an object written inline:
 
 ```ts title="src/cats/cats.controller.ts"
 @Get('/secret')
@@ -74,7 +74,7 @@ secret() {
 }
 ```
 
-With several guards they run in order, and the first that refuses ends the request: the rest don't run.
+Several guards run in order, and the first that refuses ends the request.
 
 ## Global guards
 
@@ -86,8 +86,10 @@ app.useGlobalGuards(AuthGuard);
 await app.listen();
 ```
 
-A global guard class is created with DI in the module of each controller it guards, so what it injects
-has to be visible from those modules. Providers from a global module, such as configuration, always are.
+<Callout title="Hint">
+  A global guard class is created in the module of each controller it guards, so what it injects
+  must be visible from those modules. Providers from a global module always are.
+</Callout>
 
 ## The authenticated user
 
@@ -124,8 +126,8 @@ values that aren't the user, guards can pass data along with `ctx.state`, a per-
 
 ## Role-based access with metadata
 
-Some routes are for admins only. The guard needs to know, per route, which roles are allowed. Attach that
-to the route as metadata with `SetMetadata()`, and read it in the guard.
+Some routes are for admins only. Attach the allowed roles to the route as metadata with
+`SetMetadata()`, and read them in the guard.
 
 First a decorator that stores the roles:
 
@@ -175,9 +177,8 @@ export class CatsController {}
 A logged-in user without the `admin` role now gets a `403` from `POST /cats`, while the other routes stay
 open to any authenticated user.
 
-`ctx.route.metadata` holds the metadata of the controller and of the route, merged: a key set on the route
-replaces the same key set on the controller. Use a `Symbol` as the key so it can't clash with anyone
-else's. `bunavel generate decorator roles` writes a decorator like `Roles` above.
+`ctx.route.metadata` merges the controller's and the route's metadata, and the route's key wins. Use a
+`Symbol` as the key so it can't clash with anyone else's.
 
 The same pattern works for a `@Public()` marker that a global guard checks to skip authentication:
 

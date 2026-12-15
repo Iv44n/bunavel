@@ -3,8 +3,7 @@ title: Exception filters
 description: Answer errors with HTTP exceptions, and shape error responses with exception filters.
 ---
 
-When something throws during a request, in a middleware, a guard, an interceptor, validation or the
-handler, bunavel turns the error into a response. Out of the box:
+When anything in a request throws, bunavel turns the error into a response. Out of the box:
 
 - An `HttpException` becomes a JSON response with its status.
 - Any other error is logged and answered with a `500`:
@@ -13,7 +12,7 @@ handler, bunavel turns the error into a response. Out of the box:
 { "statusCode": 500, "message": "Internal Server Error" }
 ```
 
-Exception filters let you take over that step for the errors you choose.
+Exception filters take over that step for the errors you choose.
 
 ## Throwing standard exceptions
 
@@ -57,21 +56,18 @@ try {
 }
 ```
 
-The exception's `message` is the body when it is a string, or the body's `message` field.
+Headers set with `ctx.header()` before the error, such as a guard's `WWW-Authenticate`, are sent with
+error responses too. [Details](#details) lists which headers are dropped.
 
-Headers set with `ctx.header()` before the error was thrown (a guard's `WWW-Authenticate`, the throttler's
-`RateLimit-*`, a request id) are sent with the default error responses too, the `500` for an unhandled
-error included. The error response's own headers win: its `Content-Type` and the exception's `headers`
-option. Headers that describe the body the handler meant to send, or let it be cached, are left out:
-`Content-Encoding`, `Content-Length`, `Content-Range`, `Content-Disposition`, `ETag`, `Last-Modified`,
-`Cache-Control` and `Expires`. A cookie set with `ctx.header('set-cookie', ...)` before the error is still
-sent, so set a cookie once the work it records has succeeded. A filter's response gets
-`ctx` headers as any handler's return value does.
+<Callout type="warn">
+  A cookie set with `ctx.header('set-cookie', ...)` is still sent when a later stage throws. Set a
+  cookie once the work it records has succeeded.
+</Callout>
 
 ## Built-in HTTP exceptions
 
-Each common status has a subclass. Its body defaults to the status's name, and it takes the same body
-and options as `HttpException`:
+Each common status has a subclass that takes the same body and options. Its body defaults to the
+status's name:
 
 | Exception                       | Status |
 | ------------------------------- | ------ |
@@ -95,8 +91,8 @@ throw new NotFoundException(`Cat ${ctx.params.id} not found`);
 // → 404 { "statusCode": 404, "message": "Cat 7 not found" }
 ```
 
-`ValidationException`, a `BadRequestException` with the list of issues, is what failed validation
-throws; see [Validation](/docs/overview/validation).
+Failed validation throws a `ValidationException`, a `BadRequestException` with the list of issues; see
+[Validation](/docs/overview/validation).
 
 ## Custom exceptions
 
@@ -112,13 +108,12 @@ export class CatAsleepException extends HttpException {
 }
 ```
 
-Since it is an `HttpException`, it is answered with its status and body without any filter.
+It is answered with its status and body without any filter.
 
 ## Exception filters
 
 An exception filter is a class with a `catch(error, ctx)` method and a `@Catch()` decorator listing the
-error types it handles. Say every HTTP error from the cats API should carry the request path and a
-timestamp:
+error types it handles. This one adds the request path and a timestamp to every HTTP error:
 
 ```ts title="src/common/http-exception.filter.ts"
 import { Catch, HttpException, type Context, type ExceptionFilter } from 'bunavel';
@@ -137,19 +132,19 @@ export class HttpExceptionFilter implements ExceptionFilter<HttpException> {
 }
 ```
 
-`bunavel generate filter http-exception` writes a filter like this one.
+<Callout title="Hint">
+  `bunavel generate filter http-exception` writes a filter like this one.
+</Callout>
 
-`catch()` gets the error and the request context. What it returns becomes the response, exactly like a
-handler's return value: an object is sent as JSON, a `Response` as is, and `ctx.status()` and
-`ctx.header()` set the status and headers. It can be `async`.
+`catch()` gets the error and the request context. It can be `async`. What it returns becomes the
+response, exactly like a handler's return value, and `ctx.status()` and `ctx.header()` work the same way.
 
-If a filter throws, its error is answered the default way: an `HttpException` with its own response,
-anything else logged with a `500`.
+If a filter throws, its error gets the default handling.
 
 ## Binding filters
 
-`@UseFilters()` binds filters to one route or to a whole controller. Pass the class and bunavel creates
-it with DI, so the filter can `inject()` what its module sees:
+`@UseFilters()` binds filters to one route or to a whole controller. A class is created in the
+controller's module, so the filter can `inject()` what that module sees:
 
 ```ts title="src/cats/cats.controller.ts"
 @Get('/:id')
@@ -167,7 +162,7 @@ findOne(ctx: Ctx<'/:id'>) {
 export class CatsController {}
 ```
 
-You can also pass an instance, `@UseFilters(new HttpExceptionFilter())`, which is used as is.
+You can also pass an instance: `@UseFilters(new HttpExceptionFilter())`.
 
 ## Global filters
 
@@ -197,33 +192,39 @@ export class CatchEverythingFilter implements ExceptionFilter {
 }
 ```
 
-`error.toResponse()` builds the default response for an `HttpException`, which is handy when a filter
-only wants to change some errors. Errors a catch-everything filter answers are not logged as unhandled,
-so log them yourself if you need to.
+`error.toResponse()` builds the default response for an `HttpException`. Errors a catch-everything
+filter answers are not logged as unhandled, so log them yourself if you need to.
 
 ## Which filter runs
 
 Filters are tried from the most specific to the least: the route's, then the controller's, then the
 global ones. The first whose `@Catch()` matches the error (by `instanceof`) handles it, and no other
-filter runs. Within one `@UseFilters()`, the order you list them in is the order they are tried. The
-choice is cached per error class, so the `instanceof` checks run once per type of error, not once per
-request.
+filter runs. Within one `@UseFilters()`, they are tried in the order listed.
 
 An error no filter matches gets the default handling.
 
 ## Details
 
-- **Unhandled errors** (those answered with the default `500`) go to
-  `app.onUnhandledError(error, ctx)`. By default it logs through the app's `LoggerModule` when there is one (the line carries the
-  request id), else to the console. Assign your own function to change that.
-- **Aborted requests.** An error that is the request's own abort reason isn't a bug: a client that went
-  away gets a `499` nobody reads, and any other abort (an interceptor's timeout signal) a `503`. See
+- **Headers on error responses.** Earlier `ctx.header()` headers, such as `RateLimit-*` or a request id,
+  are sent with default error responses, the `500` included. The error's own `Content-Type` and the
+  exception's `headers` option win. Headers about the intended body or its caching are dropped:
+  - `Content-Encoding`, `Content-Length`, `Content-Range`, `Content-Disposition`
+  - `ETag`, `Last-Modified`, `Cache-Control`, `Expires`
+
+  A filter's response gets `ctx` headers as any handler's return value does.
+
+- **Filter lookup** is cached per error class, so the `instanceof` checks run once per type of error.
+- **Unhandled errors**, those answered with the default `500`, go to `app.onUnhandledError(error, ctx)`. It logs through the app's
+  `LoggerModule`, with the request id, or else to the console. Assign your own function to change that.
+- **`error.message`** is the body when it is a string, or the body's `message` field.
+- **Aborted requests.** The request's own abort reason isn't treated as a bug. A client that went away
+  gets a `499` nobody reads. Any other abort, such as an interceptor's timeout, gets a `503`. See
   [Cancellation](/docs/fundamentals/cancellation).
 - **Errors in middleware** go through the same filters as the route's other stages, and the outer
   middleware still receive a response from `next()`.
-- **Mapping non-HTTP errors.** `app.mapErrors()` turns errors such as database constraint violations into
-  HTTP exceptions before filters see them. Filters that handle `HttpException` then see the mapped
-  exception, while a filter whose `@Catch()` names the original type still receives the original.
+- **Mapping non-HTTP errors.** `app.mapErrors()` turns errors such as constraint violations into HTTP
+  exceptions before filters see them. A filter whose `@Catch()` names the original type still receives
+  the original.
   See [Error mapping](/docs/http/error-mapping).
 - **Other transports.** WebSocket gateways and microservices use the same `@Catch()` and `@UseFilters()`
   with their own context; see [WebSockets](/docs/websockets/exception-filters) and

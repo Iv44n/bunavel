@@ -3,9 +3,9 @@ title: Middleware
 description: Run code before and after route handlers with middleware applied through MiddlewareConsumer or app.use().
 ---
 
-Middleware runs before the guards, interceptors and handler of a route. A middleware gets the request
-context and a `next()` function that runs the rest of the chain and returns the final `Response`. It can
-answer early, change the request's state on the way in, or change the response on the way out.
+Middleware runs before a route's guards, interceptors and handler. It gets the request context and a
+`next()` function that runs the rest of the chain. It can answer early, change the request's state on
+the way in, or change the response on the way out.
 
 ## Class middleware
 
@@ -25,17 +25,17 @@ export class LoggerMiddleware implements Middleware {
 }
 ```
 
-`next()` returns the `Response` the rest of the chain produced, error responses from guards and
-exception filters included, so a middleware always gets a response back to inspect or change. Here the
-middleware logs the status on the way out.
+`next()` returns the `Response` the rest of the chain produced, including error responses from guards
+and exception filters. A middleware always gets a response back to inspect or change.
 
-`bunavel generate middleware logger` writes a class like this. Middleware isn't added to a module's
-`providers`: it is applied through the `MiddlewareConsumer`, below.
+Middleware isn't added to a module's `providers`. It is applied through the `MiddlewareConsumer`, below.
+
+<Callout title="Hint">`bunavel generate middleware logger` writes a class like this one.</Callout>
 
 ## Dependency injection
 
-Middleware classes are resolved through DI in the module that applies them, so they can `inject()`
-whatever that module sees:
+Middleware classes are resolved in the module that applies them, so they can `inject()` whatever that
+module sees:
 
 ```ts title="src/common/logger.middleware.ts"
 @Injectable()
@@ -70,7 +70,7 @@ export class AppModule implements ConfiguresMiddleware {
 ```
 
 `apply()` takes one or more middleware, which run in the order given. `forRoutes()` says which routes
-they apply to and returns the consumer, so you can chain another `apply()`.
+they apply to, and returns the consumer for another `apply()`.
 
 ## Route targets
 
@@ -78,10 +78,8 @@ they apply to and returns the consumer, so you can chain another `apply()`.
 
 - **A path pattern.** `'/cats'`, `'/cats/:id'` (a `:name` segment matches any one segment), `'/admin/*'`
   (the path itself and everything under it) or `'*'` (every route).
-- **A controller class.** Every route of the controller: `forRoutes(CatsController)`. `@Mount()` classes
-  work the same way.
-- **An object.** `{ path, method, version }` limits a pattern to one HTTP method and/or one API version:
-  `{ path: '/cats', method: 'POST' }`.
+- **A controller class.** Every route of the controller, or every path of a `@Mount()` class.
+- **An object.** `{ path, method, version }` limits a pattern to one HTTP method, one API version, or both.
 
 ```ts title="src/app.module.ts"
 consumer
@@ -89,14 +87,8 @@ consumer
   .forRoutes(CatsController, '/admin/*', { path: '/health', method: 'GET' });
 ```
 
-Patterns describe request paths. A pattern that covers a whole route is decided once, at boot. One that
-covers only some of a route's paths (`'/files/private/*'` on a `'/files/:bucket/:key'` route, or
-anything under a mount) is checked per request. A `GET` target also covers `HEAD`, since Bun serves
-`HEAD` with the `GET` route.
-
-Other spellings are refused at boot with a message: a wildcard that isn't the last segment, `'/admin*'`,
-`'/a/**'`, and parameters with modifiers or regular expressions (`':id?'`, `':id+'`, `':id(\\d+)'`). A
-target that matches no route logs a warning that names the pattern as you wrote it.
+A `GET` target also covers `HEAD`. Patterns that can't match fail at boot (see [Details](#details)), and
+a target that matches no route logs a warning.
 
 ## Excluding routes
 
@@ -111,7 +103,7 @@ consumer
 
 ## Functional middleware
 
-When a middleware needs no dependencies, a function is enough. It has the same contract as `use()`:
+A middleware with no dependencies can be a function with the same contract as `use()`:
 
 ```ts title="src/common/api-key.middleware.ts"
 import type { Context, Next } from 'bunavel';
@@ -134,18 +126,16 @@ consumer
 
 ## Answering early
 
-A middleware ends the request by returning a `Response`, or by throwing an `HttpException` (which goes
-through the route's exception filters). Otherwise it calls `next()`.
-
-What a middleware returns is the response:
+A middleware ends the request by returning a value without calling `next()`, or by throwing an
+`HttpException`, which goes through the route's exception filters. What a middleware returns is the
+response:
 
 - A `Response` is sent as is.
-- Returning nothing after calling `next()` uses `next()`'s response, so `next(); return;` works too.
+- Returning nothing after calling `next()` uses `next()`'s response.
 - Any other value is serialized the way a handler's return value is.
-- Returning nothing without calling `next()` is an error, answered through the filters.
+- Returning nothing without calling `next()` is an error.
 
-`next()` can be called once. Calling it a second time throws, and calling it after the middleware has
-already finished (from a timer, say) is reported and answered with a `500`; the handler doesn't run.
+`next()` can be called once; [Details](#details) covers misuse.
 
 ## Global middleware
 
@@ -161,12 +151,16 @@ app.use(cors());
 await app.listen();
 ```
 
-Classes passed to `app.use()` are resolved through DI in the root module. Call it before `listen()`.
-WebSocket upgrades run no middleware; protect gateways with guards.
+Classes passed to `app.use()` are resolved in the root module. Call it before `listen()`. WebSocket
+upgrades run no middleware, so protect gateways with guards.
 
-bunavel ships several middleware of its own, each with its own page: [CORS](/docs/security/cors),
-[compression](/docs/http/compression), [request IDs](/docs/http/request-ids),
-[security headers](/docs/security/security-headers) and [CSRF](/docs/security/csrf).
+bunavel ships its own middleware, each with its own page:
+
+- [CORS](/docs/security/cors)
+- [Compression](/docs/http/compression)
+- [Request IDs](/docs/http/request-ids)
+- [Security headers](/docs/security/security-headers)
+- [CSRF](/docs/security/csrf)
 
 ## Order
 
@@ -177,36 +171,39 @@ Middleware runs in this order:
    Within one module, in `configure()` order.
 3. Then the route's guards, interceptors and handler.
 
-A `404` runs the `app.use()` middleware and the module middleware whose path targets match the request,
-such as `'*'`, or `{ path: '*', method: 'OPTIONS' }` for CORS preflights.
+A `404` runs the `app.use()` middleware and the module middleware whose path targets match, such as
+`'*'` or `{ path: '*', method: 'OPTIONS' }` for CORS preflights.
 
 ## Middleware and authorization
 
-Path middleware is not an authorization boundary. An encoded slash stays inside one segment for
-excludes and for decisions made at boot: `forRoutes('/files/private/:name')` doesn't cover
-`/files/private%2Fsecret` on a `'/files/:key'` route, even though Bun hands the handler
-`key = 'private/secret'`. Only includes checked per request also try the decoded path. Matching can't be
-dodged with `..` segments, backslashes or other percent-encoded characters.
+<Callout type="warn">
+  Path middleware is not an authorization boundary: an encoded slash can put a request outside a
+  pattern. Use [guards](/docs/overview/guards), which attach to the handler itself.
+</Callout>
 
-For authorization, use [guards](/docs/overview/guards). They attach to the handler itself, not to a
-path pattern.
-
-Mounted apps (`@Mount()`, `app.mount()`) have no bunavel handler for a guard to attach to, so path
-middleware is the only bunavel layer in front of them. Give a mounted app its own authentication.
+Mounted apps (`@Mount()`, `app.mount()`) have no handler for a guard, so give them their own
+authentication.
 
 ## Details
 
+- **Refused patterns.** A wildcard that isn't the last segment, `'/admin*'`, `'/a/**'`, and parameters
+  with modifiers or regular expressions (`':id?'`, `':id+'`, `':id(\\d+)'`) fail at boot.
+- **`next()` misuse.** A second call throws. A call after the middleware finished, from a timer say, is
+  answered with a `500` and the handler doesn't run.
+- **When a target is decided.** A pattern covering a whole route is decided at boot. One covering only
+  some of a route's paths, such as `'/files/private/*'` on `'/files/:bucket/:key'`, is checked per
+  request.
+- **Encoded slashes.** For excludes and boot-time decisions, an encoded slash stays inside one segment.
+  `forRoutes('/files/private/:name')` doesn't cover `/files/private%2Fsecret` on a `'/files/:key'` route,
+  though the handler gets `key = 'private/secret'`. Per-request includes also try the decoded path.
+  `..` segments, backslashes and other encodings can't dodge matching.
 - **Mounts and request bodies.** On mounts, a body read with `ctx.readBody()` is still there for the
   mounted handler. Reading `ctx.req` directly consumes it.
-- **Dynamic modules** run `configure()` once per registration, so `Key.forRoot('a')` and
-  `Key.forRoot('b')` each apply their own middleware, with their own providers.
-- **Global prefix and versions.** Patterns match with and without the global prefix and the URI
-  version segment: `forRoutes('cats')` covers `/api/cats`, `/api/v2/cats` and an unprefixed `/cats`.
+- **Dynamic modules** run `configure()` once per registration, with that registration's providers.
+- **Global prefix and versions.** Patterns match with and without the global prefix and the URI version
+  segment: `forRoutes('cats')` covers `/api/cats`, `/api/v2/cats` and `/cats`.
   `{ path, version: '2' }` limits a target to one version, under any versioning type. In a module listed
-  in `RouterModule.register()`, the module's own patterns also cover its tree path. See
+  in `RouterModule.register()`, its patterns also cover its tree path. See
   [Routing](/docs/http/routing) and [Versioning](/docs/http/versioning).
-- **Cost.** Middleware is compiled into each route at boot, and synchronous middleware adds no promises
-  (about 50 ns each). Apps whose targets are only classes or `'*'` pay nothing else. Once any target is
-  a specific path, routes with a `:param` or a wildcard (and mounts) also check per request that the
-  path Bun routed on is the one middleware is matched against (a few hundred ns), and answer ambiguous
-  paths (a leftover `..`, backslashes, a leading `//`) with a `404`.
+- **Ambiguous paths.** Once any target is a specific path, routes with a `:param` or wildcard, and
+  mounts, answer ambiguous paths with a `404`. Those are a leftover `..`, backslashes or a leading `//`.
