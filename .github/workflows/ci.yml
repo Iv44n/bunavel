@@ -170,6 +170,7 @@ jobs:
       TEST_KAFKA_BROKERS: localhost:9092
       # Restarts the broker for the Kafka reconnect case.
       TEST_KAFKA_RESTART: docker restart $(docker ps -q --filter ancestor=apache/kafka:4.3.1)
+      TEST_INNGEST_DEV_URL: http://localhost:8288
       TEST_MQTT_URL: mqtt://localhost:1883
       TEST_MONGO_URL: mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true
       TEST_MONGO_STANDALONE_URL: mongodb://127.0.0.1:27018/
@@ -210,6 +211,13 @@ jobs:
           docker run -d --name mosquitto -p 1883:1883 eclipse-mosquitto:2 mosquitto -c /mosquitto-no-auth.conf
           for i in $(seq 1 30); do nc -z localhost 1883 && exit 0; sleep 1; done
           docker logs mosquitto; exit 1
+      # test/inngest-dev.test.ts. Host network: the dev server calls back the test apps, which
+      # listen on loopback only.
+      - name: Start the Inngest dev server
+        run: |
+          docker run -d --name inngest --network host inngest/inngest:v1.53.0 inngest dev --no-discovery
+          for i in $(seq 1 60); do curl -sf http://localhost:8288 >/dev/null && nc -z localhost 8289 && exit 0; sleep 1; done
+          docker logs inngest; exit 1
       - name: Create the S3 test bucket
         run: aws --endpoint-url "$TEST_S3_ENDPOINT" s3api create-bucket --bucket "$TEST_S3_BUCKET"
         env:
@@ -221,6 +229,9 @@ jobs:
         run: |
           # Report disk use every 10 s, and stop the tests below 2 GB free: a full disk kills the
           # runner and loses the log.
+          # No core dumps: a crashed Bun writes gigabytes.
+          ulimit -c 0
+          cat /proc/sys/kernel/core_pattern
           bun test --retry=2 &
           tests=$!
           (
@@ -240,6 +251,7 @@ jobs:
           wait "$tests" || status=$?
           kill "$monitor" 2>/dev/null || true
           df -h /
+          sudo ls -la /var/lib/systemd/coredump /var/crash /var/lib/apport/coredump 2>/dev/null || true
           exit "$status"
 
   interop:
