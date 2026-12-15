@@ -1,0 +1,7 @@
+# Build context is the repository root; send only the framework packages and the app.
+*
+!packages/
+!bench/chirper/
+**/node_modules
+**/test
+**/*.md

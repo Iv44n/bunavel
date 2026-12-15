@@ -1,0 +1,13 @@
+{
+  "name": "bunavel-chirper-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "serve": "bun src/main.ts serve",
+    "migrate": "bun src/main.ts migrate --force",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "bunavel": "workspace:*"
+  }
+}

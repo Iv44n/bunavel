@@ -1,2 +1,4 @@
 samples/*/schema.gql
 tutorials/*/schema.gql
+# Served byte for byte; the chirper conformance fixtures compare it exactly.
+bench/chirper/src/http/error-page.css

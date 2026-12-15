@@ -1,0 +1,109 @@
+diff --git a/.gitignore b/.gitignore
+index 478bcda..4f62f57 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,2 +1,4 @@
+ node_modules/
+ bench-local/results/
++# A bunavel checkout for the bunavel service (see bench-local/README.md).
++/bunavel/
+diff --git a/bench-local/README.md b/bench-local/README.md
+index 688a287..42c18fe 100644
+--- a/bench-local/README.md
++++ b/bench-local/README.md
+@@ -10,6 +10,8 @@ node bench-local/summarize.ts
+ 
+ Omit SMOKE_DURATION for the upstream 5-minute steady hold at 50 RPS or the 20-minute ramp from 1 to 2,000 RPS. The wrapper imports the upstream operations, setup, arrival rates, VU limits and stages. A smoke override changes only the stage duration. The optional Compose profile `ts` contains lts-node, lts-bun and lts-deno and their databases. The wrapper activates it when selecting services. These builds expect the integrated laravel-ts npm workspace and lockfile.
+ 
++The Compose profile `bunavel` holds the `bunavel` service (the chirper app on the bunavel framework) and its database, with the same placement, environment and edge as lts-bun. It builds `bench/chirper/Dockerfile` from a bunavel checkout: put one at `./bunavel` in this repository's root, or point `BUNAVEL_DIR` at one with an absolute path (a relative one resolves against `bench-local/`). `SMOKE_DURATION=30s bench-local/run.sh bunavel steady` runs it, and `MULTICORE=1` gives it `WEB_CONCURRENCY=4` like lts-bun.
++
+ The script serializes runs, builds the selected app, runs its seed-bearing migrations, waits for HTTP readiness and verifies both table counts before starting k6. It stops the selected stack on exit. Each MySQL service retains its own data between runs. No host ports are required. Results include the k6 text summary and compressed newline-delimited JSON samples under `results/<app>/<UTC timestamp>/`. A completion marker excludes interrupted runs from reports.
+ 
+ Use Node 24, Bun or `deno run --allow-read bench-local/summarize.ts` for the report. RPS and interpolated latencies use the earliest best full 10-second window by successful request count. Ramp windows must have zero HTTP errors. The 10-second windows are anchored at the earliest k6 sample timestamp (millisecond precision). The `start` file is the wrapper's launch time and is only a fallback when a run has no sample timestamps, so older results still load. HTTP error percentage, drops and failed response checks cover the whole run, with drops and checks also shown for the selected window. HTTP and check metrics use phase=load. Smoke results validate the harness and should be reported separately from full runs.
+diff --git a/bench-local/compose.multicore.yaml b/bench-local/compose.multicore.yaml
+index 11db91f..9ddfec9 100644
+--- a/bench-local/compose.multicore.yaml
++++ b/bench-local/compose.multicore.yaml
+@@ -19,6 +19,11 @@ services:
+   lts-deno:
+     cpus: 4
+     cpuset: "0-3"
++  bunavel:
++    cpus: 4
++    cpuset: "0-3"
++    environment:
++      WEB_CONCURRENCY: "4"
+   laravel-rust-db:
+     cpuset: "4-5"
+   laravel-php-db:
+@@ -29,6 +34,8 @@ services:
+     cpuset: "4-5"
+   lts-deno-db:
+     cpuset: "4-5"
++  bunavel-db:
++    cpuset: "4-5"
+   edge:
+     cpuset: "6"
+   k6:
+diff --git a/bench-local/compose.yaml b/bench-local/compose.yaml
+index d16eafb..317f39b 100644
+--- a/bench-local/compose.yaml
++++ b/bench-local/compose.yaml
+@@ -150,3 +150,21 @@ services:
+       <<: *env
+       DB_HOST: lts-deno-db
+       DATABASE_URL: mysql://chirper:localbench@lts-deno-db:3306/chirper
++  bunavel-db:
++    <<: *db
++    profiles: [bunavel]
++  bunavel:
++    <<: *app
++    profiles: [bunavel]
++    image: ltsbench-bunavel
++    # Built from a bunavel checkout: BUNAVEL_DIR, default ./bunavel at the repository root.
++    build:
++      context: ${BUNAVEL_DIR:-../bunavel}
++      dockerfile: bench/chirper/Dockerfile
++    depends_on:
++      bunavel-db:
++        condition: service_healthy
++    environment:
++      <<: *env
++      DB_HOST: bunavel-db
++      DATABASE_URL: mysql://chirper:localbench@bunavel-db:3306/chirper
+diff --git a/bench-local/run.sh b/bench-local/run.sh
+index d29cea0..31ce68f 100755
+--- a/bench-local/run.sh
++++ b/bench-local/run.sh
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env bash
+ set -euo pipefail
+ cd "$(dirname "$0")"
+-case ${1:-} in laravel-rust|laravel-php|lts-node|lts-bun|lts-deno) export TARGET=$1;; *) echo 'Expected an app service name' >&2; exit 2;; esac
++case ${1:-} in laravel-rust|laravel-php|lts-node|lts-bun|lts-deno|bunavel) export TARGET=$1;; *) echo 'Expected an app service name' >&2; exit 2;; esac
+ case ${2:-} in ramp|steady) profile=$2;; *) echo 'Expected ramp or steady' >&2; exit 2;; esac
+ exec 9>.run.lock
+ flock -n 9 || { echo 'Another benchmark is running' >&2; exit 1; }
+@@ -11,14 +11,20 @@ files=(-f compose.yaml)
+ # MULTICORE=1 pins the app to CPUs 0-3 and moves MySQL, nginx and k6 off those cores.
+ # Unset, the 1-vCPU placement in compose.yaml is unchanged.
+ if [[ "${MULTICORE:-}" == "1" ]]; then files+=(-f compose.multicore.yaml); fi
+-dc=(env "TARGET=$TARGET" docker compose "${files[@]}" --profile ts)
++dc=(env "TARGET=$TARGET" docker compose "${files[@]}" --profile ts --profile bunavel)
+ if (( ${#docker[@]} > 1 )); then dc=(sudo -n "${dc[@]}"); fi
+ db=$TARGET-db
+ cleanup() { "${dc[@]}" stop edge "$TARGET" "$db" >/dev/null; }
+ trap cleanup EXIT
+ "${dc[@]}" up -d --wait "$db"
+ runtime=${TARGET#*-}
+-"${docker[@]}" build -f "$runtime.Dockerfile" -t "ltsbench-$runtime" ..
++if [[ $TARGET == bunavel ]]; then
++  # bunavel builds from its own checkout (BUNAVEL_DIR, default ./bunavel at the repository root).
++  bunavel_dir=${BUNAVEL_DIR:-../bunavel}
++  "${docker[@]}" build -f "$bunavel_dir/bench/chirper/Dockerfile" -t ltsbench-bunavel "$bunavel_dir"
++else
++  "${docker[@]}" build -f "$runtime.Dockerfile" -t "ltsbench-$runtime" ..
++fi
+ "${dc[@]}" run --rm --no-deps "$TARGET" migrate --force
+ # The app has to exist in Docker DNS before nginx loads a static upstream.
+ "${dc[@]}" up -d "$TARGET"
