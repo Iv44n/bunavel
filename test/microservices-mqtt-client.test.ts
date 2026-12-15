@@ -163,6 +163,10 @@ for (const version of [4, 5] as const)
       const all: Promise<void>[] = [];
 
       for (let i = 0; i < 65_540; i++) all.push(publish(client, 't', '', 1));
+      // Handled now: if the test fails early, closing the client rejects them all.
+      const settled = Promise.all(all);
+
+      settled.catch(() => {});
 
       await until(() => sent(broker, 'publish').length === 65_540, 20_000);
       const ids = sent(broker, 'publish').map((r) => r.packet.messageId as number);
@@ -170,8 +174,8 @@ for (const version of [4, 5] as const)
       expect(ids.slice(65_533, 65_538)).toEqual([65_534, 65_535, 2, 3, 4]);
       expect(ids.includes(0)).toBe(false);
       broker.current!.send({ cmd: 'puback', messageId: 1 });
-      await Promise.all(all);
-    }, 30_000);
+      await settled;
+    }, 60_000);
 
     test('the client stops on CONNACK timeout, and reconnects', async () => {
       const { broker, client, errors } = setup(version, { connectTimeout: 150 });

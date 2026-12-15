@@ -133,10 +133,12 @@ describe.skipIf(!Bun.which('bash'))('bash completion function', () => {
 
   test('file names are listed escaped by the script, folders with a slash', () => {
     const files = ['env.local', 'envs/'];
+    // Listed in directory order, which differs between file systems.
+    const listed = (line: string) => tab(line, { cwd: proj }).sort();
 
-    expect(tab('bunavel start --env-file env', { cwd: proj })).toEqual(files);
-    expect(tab('bunavel start --env-file=env', { cwd: proj })).toEqual(files);
-    expect(tab('bunavel start -- e', { cwd: proj })).toEqual(files);
+    expect(listed('bunavel start --env-file env')).toEqual(files);
+    expect(listed('bunavel start --env-file=env')).toEqual(files);
+    expect(listed('bunavel start -- e')).toEqual(files);
     expect(tab('bunavel start --env-file $', { cwd: proj })).toEqual([
       '\\$\\(touch\\ pwned\\).env',
     ]);

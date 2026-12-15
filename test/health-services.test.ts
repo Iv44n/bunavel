@@ -46,6 +46,14 @@ const s3Options = {
 const quiet = { warn() {}, log() {} };
 const SECRET = 'hunter2-secret';
 
+/** Some emulators (ministack in CI) accept any secret: check bad credentials only where refused. */
+const checksSignatures = S3_ENDPOINT
+  ? await new S3Client({ ...s3Options, secretAccessKey: SECRET }).list({ maxKeys: 1 }).then(
+      () => false,
+      (error: { code?: string }) => error?.code === 'SignatureDoesNotMatch',
+    )
+  : false;
+
 /** A local port with nothing listening on it. */
 function closedPort(): number {
   // Free on 127.0.0.1 itself, where the URLs below point: a default bind is '*' and could be
@@ -256,12 +264,17 @@ describe.skipIf(!S3_ENDPOINT)('s3Check against S3', () => {
     const { status, body } = await ready(app);
 
     expect(status).toBe(503);
-    expect(body.info).toEqual({ s3: { status: 'up' } });
+    expect(body.info).toEqual(
+      checksSignatures
+        ? { s3: { status: 'up' } }
+        : { s3: { status: 'up' }, 's3:badkey': { status: 'up' } },
+    );
     expect(body.error['s3:missing']).toMatchObject({ status: 'down', code: 'NoSuchBucket' });
-    expect(body.error['s3:badkey']).toMatchObject({
-      status: 'down',
-      code: 'SignatureDoesNotMatch',
-    });
+    if (checksSignatures)
+      expect(body.error['s3:badkey']).toMatchObject({
+        status: 'down',
+        code: 'SignatureDoesNotMatch',
+      });
     expect(JSON.stringify(body)).not.toContain(SECRET);
   });
 

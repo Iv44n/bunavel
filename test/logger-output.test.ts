@@ -140,7 +140,10 @@ describe('process exit', () => {
   });
 
   test('fatal() flushes synchronously before a crash', async () => {
-    const lines = await run(`logger.info('before'); logger.fatal('dying'); process.abort();`);
+    // SIGKILL gives no chance to flush later, and unlike abort() writes no core dump.
+    const lines = await run(
+      `logger.info('before'); logger.fatal('dying'); process.kill(process.pid, 'SIGKILL');`,
+    );
 
     expect(lines.map((l) => JSON.parse(l).msg)).toEqual(['before', 'dying']);
   });
