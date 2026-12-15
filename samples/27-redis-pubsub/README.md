@@ -6,7 +6,7 @@ listens with `@OnRedisMessage(channel, { json: true })`, keeping a feed of what 
 instance of the app on the same Redis hears every other instance's events, and so does anything
 else that publishes on the channels.
 
-Docs: [Redis](/docs/application/redis) (`docs/content/docs/application/redis.mdx`), section
+Docs: [Redis](/docs/data/redis) (`docs/content/docs/data/redis.mdx`), section
 "Publish and subscribe".
 
 ## Run

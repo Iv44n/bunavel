@@ -5,7 +5,7 @@ import { WEBHOOK_SECRET } from './webhooks.config';
 /**
  * A payment provider posts here from its servers, with no cookies and no CSRF token: the route
  * skips CSRF and checks the provider's HMAC signature instead. This shows only the signature;
- * `bunavel/webhooks` also rejects replays and old timestamps (see /docs/http/webhooks-receiving).
+ * `bunavel/webhooks` also rejects replays and old timestamps (see /docs/http/webhooks/receiving).
  */
 @Controller('/webhooks')
 export class WebhooksController {

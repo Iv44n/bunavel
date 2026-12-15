@@ -48,7 +48,7 @@ Past `@Workflow({ timeout })`, the instance fails with `WorkflowTimeoutError` an
 
 | Method                                                               | What it does                                                                                                                                 |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `signal(target, signal, payload, { id?, transaction? })`             | Sends a signal to an instance id or `{ key }`. See [Signals](/docs/reliability/workflow-waits#signals).                                      |
+| `signal(target, signal, payload, { id?, transaction? })`             | Sends a signal to an instance id or `{ key }`. See [Signals](/docs/reliability/workflows/waits#signals).                                     |
 | `cancel(id, reason?)`                                                | Runs compensations and ends it `cancelled`. A pending instance is cancelled at once. Resolves `{ accepted }`, false if it had already ended. |
 | `terminate(id, reason?)`                                             | Stops it now, without compensations (it ends `cancelled`).                                                                                   |
 | `retry(id, { timeout? })`                                            | Runs a `failed` or `cancelled` instance again from the start, or resumes the compensations of a `compensation_failed` one. One transaction.  |
@@ -239,15 +239,15 @@ test('fulfils an approved order', async () => {
 
 `@Workflow(name, options)`:
 
-| Option        | Default | Meaning                                                                          |
-| ------------- | ------- | -------------------------------------------------------------------------------- |
-| `version`     | `1`     | See [Versioning](/docs/reliability/workflow-compensation#versioning-a-workflow). |
-| `timeout`     |         | Run deadline from the start (`WorkflowTimeoutError`).                            |
-| `concurrency` |         | `{ limit, key? }`                                                                |
-| `rateLimit`   |         | `{ max, duration, key? }`                                                        |
-| `retry`       |         | Default step retries for this workflow.                                          |
-| `priority`    |         | Default priority of its instances.                                               |
-| `schedules`   |         | See [Workflow schedules](/docs/reliability/workflow-schedules).                  |
+| Option        | Default | Meaning                                                                           |
+| ------------- | ------- | --------------------------------------------------------------------------------- |
+| `version`     | `1`     | See [Versioning](/docs/reliability/workflows/compensation#versioning-a-workflow). |
+| `timeout`     |         | Run deadline from the start (`WorkflowTimeoutError`).                             |
+| `concurrency` |         | `{ limit, key? }`                                                                 |
+| `rateLimit`   |         | `{ max, duration, key? }`                                                         |
+| `retry`       |         | Default step retries for this workflow.                                           |
+| `priority`    |         | Default priority of its instances.                                                |
+| `schedules`   |         | See [Workflow schedules](/docs/reliability/workflows/schedules).                  |
 
 Step options (`ctx.step(name, fn, options)`): `retry` (options with `attempts`, `backoff` and `retryIf`, a number of attempts, or `false`), `compensate`, `timeout` and `heartbeatTimeout`. `backoff` takes `{ delay, factor, maxDelay, jitter }` (defaults `'1s'`, 2, `'5m'`, `'equal'`; `jitter` may also be `'full'` or `'none'`) or a function `(attempt, error) => duration`.
 

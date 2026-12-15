@@ -109,6 +109,6 @@ body; the tests show both, along with a rolled-back dispatch that is never sent 
 - `test/shop-suite.ts`: a `FakeWebhookReceiver` on a local port as the partner, and `signWebhook()`
   as the payment provider.
 
-Docs: [Webhooks](/docs/http/webhooks), [Deliveries](/docs/http/webhooks-deliveries),
-[Receiving](/docs/http/webhooks-receiving), [Security](/docs/http/webhooks-security),
-[Testing](/docs/http/webhooks-testing), [Transactional outbox](/docs/reliability/transactional-outbox).
+Docs: [Webhooks](/docs/http/webhooks), [Deliveries](/docs/http/webhooks/deliveries),
+[Receiving](/docs/http/webhooks/receiving), [Security](/docs/http/webhooks/security),
+[Testing](/docs/http/webhooks/testing), [Transactional outbox](/docs/reliability/transactional-outbox).

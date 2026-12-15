@@ -105,7 +105,7 @@ bunavel's packages log through `LoggerModule` once it is imported (each under it
 
 - [Resilience](/docs/reliability/resilience): retries, timeouts and circuit breaker transitions, through `ResilienceService.onEvent()` and, with `EventsModule`, as `resilience.<type>` events.
 - [Idempotency keys](/docs/reliability/idempotency-keys), the [transactional outbox](/docs/reliability/transactional-outbox) and [webhooks](/docs/http/webhooks): an `onEvent` option and `node:diagnostics_channel` channels named `bunavel:<package>:<type>`.
-- [Durable workflows](/docs/reliability/durable-workflows): `onEvent`, `WorkflowEvents`, and an `instrumentation` hook that wraps executions and steps, for spans of your own.
+- [Durable workflows](/docs/reliability/workflows): `onEvent`, `WorkflowEvents`, and an `instrumentation` hook that wraps executions and steps, for spans of your own.
 
 ## What it costs
 

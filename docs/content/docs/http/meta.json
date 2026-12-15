@@ -12,10 +12,6 @@
     "request-ids",
     "error-mapping",
     "http-server",
-    "webhooks",
-    "webhooks-deliveries",
-    "webhooks-security",
-    "webhooks-receiving",
-    "webhooks-testing"
+    "webhooks"
   ]
 }

@@ -1755,7 +1755,7 @@ process, which matters once you run several instances:
 - The throttler counts in memory, so each instance has its own window. Pass `RedisThrottlerStorage` as
   `storage` to share them ([Rate limiting](/docs/security/rate-limiting#several-instances)).
 - `PubSub` delivers within one process, so a comment added on instance A reaches subscribers on A only.
-  Publish the events through [Redis](/docs/application/redis) to fan them out.
+  Publish the events through [Redis](/docs/data/redis) to fan them out.
 
 [Deployment](/docs/deployment) has a Dockerfile and the single-executable build.
 

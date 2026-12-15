@@ -106,7 +106,8 @@ const internal = Bun.serve({ port: 9000, hostname: '127.0.0.1', fetch: (req) => 
 
 Requests served this way skip what only the main server provides: WebSocket upgrades answer 426, `useHtml()`
 pages answer 501, `ctx.ip()` returns `undefined`, and `ctx.server` isn't a real server (so
-`ctx.server.timeout()` does nothing). Use it for internal endpoints, not as a second public listener.
+`ctx.server.timeout()` does nothing). Next to `listen()`, use it for internal endpoints rather than a
+second public listener.
 
 **Separate apps.** Two applications from `Bunavel.create()`, each with its own `listen()`, are fully
 independent, with separate containers and separate singletons. That suits two distinct services in one

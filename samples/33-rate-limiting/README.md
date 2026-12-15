@@ -92,4 +92,4 @@ forwarded address rather than all sharing the proxy's.
 ## Docs
 
 - [Rate limiting](/docs/security/rate-limiting)
-- [Redis](/docs/application/redis)
+- [Redis](/docs/data/redis)

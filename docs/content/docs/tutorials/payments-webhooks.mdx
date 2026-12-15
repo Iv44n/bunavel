@@ -26,7 +26,7 @@ The finished app is in the bunavel repository under `tutorials/payments-webhooks
 
 - The finished [E-commerce backend](/docs/tutorials/ecommerce). This page shows only the code
   that is new or changes.
-- [Receiving webhooks](/docs/http/webhooks-receiving) explains the decorator in depth; you don't
+- [Receiving webhooks](/docs/http/webhooks/receiving) explains the decorator in depth; you don't
   need to read it first.
 
 ## Step 1: Start from the e-commerce app
@@ -1417,7 +1417,7 @@ Without `skipLocked` it waits for that lock, and the test times out:
 `outbox-migration.test.ts` compares `0002_outbox.sql` with `outboxSchemaSql('postgres')`.
 `payments.config.test.ts` checks the opt-in, the placeholder and the production rules, and
 `http-payment-gateway.test.ts` runs the HTTP gateway against a local `Bun.serve()` provider. See
-[Testing webhooks](/docs/http/webhooks-testing).
+[Testing webhooks](/docs/http/webhooks/testing).
 
 ```sh
 TEST_PG_URL=postgres://bunavel:bunavel@localhost:5432/bunavel bun test
@@ -1455,7 +1455,7 @@ logs (or query `payments` for `refund_due` and `mismatch`) for payments a person
 
 - Refund `refund_due` payments through your provider's refund API, from a job or an admin route.
 - Use your provider's own scheme: `'stripe'` and `'github'` are built in, and any other is a
-  `WebhookSignatureScheme` subclass ([Receiving webhooks](/docs/http/webhooks-receiving#signature-schemes)).
+  `WebhookSignatureScheme` subclass ([Receiving webhooks](/docs/http/webhooks/receiving#signature-schemes)).
 - Rotate the secret without downtime: `secret` takes a list during the overlap.
 - Email the receipt after commit with the [transactional outbox](/docs/reliability/transactional-outbox).
 - Send webhooks of your own to partners with [outgoing webhooks](/docs/http/webhooks).

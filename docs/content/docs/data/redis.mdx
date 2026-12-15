@@ -6,7 +6,7 @@ description: Inject Bun's native Redis client, run several connections, check th
 `bunavel/redis` connects your app to Redis or Valkey through Bun's native `RedisClient`, with no client
 library to install. `RedisModule` makes the client injectable, checks the connection at boot, closes it
 on shutdown, and adds publish/subscribe with decorated listeners. The same connection backs the
-[cache](/docs/application/caching), and [queues](/docs/application/queues),
+[cache](/docs/data/caching), and [queues](/docs/application/queues),
 [microservices](/docs/microservices/redis) and [WebSockets](/docs/websockets/gateways) can use Redis too.
 
 ## Getting started
@@ -45,7 +45,7 @@ commands, and the rest.
 
 The options are Bun's Redis client options (`connectionTimeout`, `idleTimeout`, `autoReconnect`,
 `maxRetries`, `enableOfflineQueue`, `tls` and others) plus a few of bunavel's, listed under
-[Options](/docs/application/redis#options).
+[Options](/docs/data/redis#options).
 
 ## Connection check and shutdown
 

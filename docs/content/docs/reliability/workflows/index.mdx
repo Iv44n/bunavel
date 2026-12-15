@@ -63,7 +63,7 @@ import { WorkflowsModule } from 'bunavel/workflows';
 export class AppModule {}
 ```
 
-`WorkflowsModule` is global: `@Workflow` classes in any module's providers are found at boot, and `inject(WorkflowClient)` works anywhere. `store: {}` uses SqlModule's connection; `{ connection: 'name' }` picks a named one and `{ sql }` takes a client. The tables are created at boot outside production (see [Storage](/docs/reliability/workflow-operations#storage)).
+`WorkflowsModule` is global: `@Workflow` classes in any module's providers are found at boot, and `inject(WorkflowClient)` works anywhere. `store: {}` uses SqlModule's connection; `{ connection: 'name' }` picks a named one and `{ sql }` takes a client. The tables are created at boot outside production (see [Storage](/docs/reliability/workflows/operations#storage)).
 
 ## Starting an instance
 
@@ -87,7 +87,7 @@ export class OrdersService {
 
 `start()` resolves `{ id, created, result() }`. Input and output are typed from the class. The `id` defaults to a UUIDv7; giving your own makes starting idempotent: the same id with the same input returns the existing instance (`created: false`), and the same id with a different input throws `WorkflowIdConflictError`.
 
-`handle.result()` waits for the output. The worker in this process (or any other process with a worker) runs the instance in the background. [Workflow operations](/docs/reliability/workflow-operations) covers the rest of the client, including starting inside your own database transaction.
+`handle.result()` waits for the output. The worker in this process (or any other process with a worker) runs the instance in the background. [Workflow operations](/docs/reliability/workflows/operations) covers the rest of the client, including starting inside your own database transaction.
 
 ## Steps
 
@@ -156,7 +156,7 @@ const imported = await ctx.step<number>(
 
 ### When a step gives up
 
-A step that runs out of attempts rejects in `run()` with `StepFailedError`; its `cause` is the last error. You may catch it and carry on. Uncaught, the instance fails, and the [compensations](/docs/reliability/workflow-compensation) of completed steps run.
+A step that runs out of attempts rejects in `run()` with `StepFailedError`; its `cause` is the last error. You may catch it and carry on. Uncaught, the instance fails, and the [compensations](/docs/reliability/workflows/compensation) of completed steps run.
 
 ```ts
 try {
@@ -176,13 +176,13 @@ Because `run()` replays, it must make the same calls in the same way each time. 
 - Keep no per-run state on `this`: the class is a singleton shared by every instance.
 - Never call `ctx` from inside a step function; that throws `WorkflowDefinitionError`.
 
-[Compensation and determinism](/docs/reliability/workflow-compensation#determinism) explains these rules and how to change a workflow safely.
+[Compensation and determinism](/docs/reliability/workflows/compensation#determinism) explains these rules and how to change a workflow safely.
 
 ## Next steps
 
 <Cards>
-  <Card title="Waits, signals and children" href="/docs/reliability/workflow-waits" />
-  <Card title="Compensation and determinism" href="/docs/reliability/workflow-compensation" />
-  <Card title="Schedules" href="/docs/reliability/workflow-schedules" />
-  <Card title="Operations" href="/docs/reliability/workflow-operations" />
+  <Card title="Waits, signals and children" href="/docs/reliability/workflows/waits" />
+  <Card title="Compensation and determinism" href="/docs/reliability/workflows/compensation" />
+  <Card title="Schedules" href="/docs/reliability/workflows/schedules" />
+  <Card title="Operations" href="/docs/reliability/workflows/operations" />
 </Cards>

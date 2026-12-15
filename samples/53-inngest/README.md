@@ -52,5 +52,5 @@ wait that the activation event resumed, and the tips step.
   `result`.
 
 Docs: [Inngest](/docs/application/inngest),
-[Testing Inngest functions](/docs/application/inngest-testing),
-[Inngest Connect](/docs/application/inngest-connect).
+[Testing Inngest functions](/docs/application/inngest/testing),
+[Inngest Connect](/docs/application/inngest/connect).

@@ -6,9 +6,9 @@ description: Send signed webhooks to your customers' endpoints from inside a dat
 A webhook is an HTTP request your application sends to someone else's server when something happens: an order ships, a payment fails. `bunavel/webhooks` handles both directions:
 
 - **Outgoing.** You call `Webhooks.dispatch(tx, ...)` inside your transaction. After commit, the message is fanned out to every endpoint subscribed to it, signed with the [Standard Webhooks](https://www.standardwebhooks.com/) scheme, and delivered with retries, backoff and a delivery log.
-- **Incoming.** `@VerifyWebhook(name)` checks a sender's signature against the raw body, enforces a replay window and skips ids it has already processed. See [Receiving webhooks](/docs/http/webhooks-receiving).
+- **Incoming.** `@VerifyWebhook(name)` checks a sender's signature against the raw body, enforces a replay window and skips ids it has already processed. See [Receiving webhooks](/docs/http/webhooks/receiving).
 
-This page sets the module up, sends a first webhook and manages the endpoints that receive it. The following pages cover [deliveries and retries](/docs/http/webhooks-deliveries), [security](/docs/http/webhooks-security), [receiving](/docs/http/webhooks-receiving) and [testing](/docs/http/webhooks-testing).
+This page sets the module up, sends a first webhook and manages the endpoints that receive it. The following pages cover [deliveries and retries](/docs/http/webhooks/deliveries), [security](/docs/http/webhooks/security), [receiving](/docs/http/webhooks/receiving) and [testing](/docs/http/webhooks/testing).
 
 ## Setup
 
@@ -36,7 +36,7 @@ export class AppModule {}
 
 `eventTypes` lists the message types your application sends. `dispatch()` and endpoint subscriptions refuse any other type. Type names are letters, digits and `_ . : -`, up to 191 characters.
 
-`encryption.keys` seals endpoint secrets at rest; see [Secrets at rest](/docs/http/webhooks-security#secrets-at-rest).
+`encryption.keys` seals endpoint secrets at rest; see [Secrets at rest](/docs/http/webhooks/security#secrets-at-rest).
 
 The module is global. `Webhooks`, `WebhookEndpoints`, `WebhookDeliveries`, `WebhookWorker`, `WebhookVerifier`, `WebhooksEvents` and `WebhooksStorage` can be injected anywhere.
 
@@ -94,7 +94,7 @@ A body larger than `delivery.maxPayloadSize` (256 KiB by default), an unknown ty
 
 ### What happens after commit
 
-Once the transaction commits, the outbox relay hands the message to the fan-out. The fan-out creates one **delivery** per enabled endpoint of that tenant that subscribes to the type, and the [worker](/docs/http/webhooks-deliveries#the-worker) sends each delivery.
+Once the transaction commits, the outbox relay hands the message to the fan-out. The fan-out creates one **delivery** per enabled endpoint of that tenant that subscribes to the type, and the [worker](/docs/http/webhooks/deliveries#the-worker) sends each delivery.
 
 A delivery is unique per message and endpoint, so a message the outbox redelivers creates nothing new.
 
@@ -161,7 +161,7 @@ await endpoints.delete(scope, id);
 - `update()` changes `url`, `eventTypes`, `description` (`null` clears it), `metadata` and `enabled`. `enabled: true` re-enables a disabled endpoint and restarts its failure clock; `enabled: false` disables it (reason `manual`).
 - `delete()` removes the endpoint; its pending deliveries fail with reason `endpoint-deleted`.
 
-Another tenant's endpoint is "not found": `WebhookEndpointNotFoundError`, with `status` 404. URLs and types are checked when saved, and anything refused throws `InvalidWebhookEndpointError` (400): a scheme other than https (unless `allowHttp`), credentials or a fragment in the URL, localhost or a cloud metadata host, a blocked IP literal, or a type outside `eventTypes`. The full rules are on [Webhook security](/docs/http/webhooks-security).
+Another tenant's endpoint is "not found": `WebhookEndpointNotFoundError`, with `status` 404. URLs and types are checked when saved, and anything refused throws `InvalidWebhookEndpointError` (400): a scheme other than https (unless `allowHttp`), credentials or a fragment in the URL, localhost or a cloud metadata host, a blocked IP literal, or a type outside `eventTypes`. The full rules are on [Webhook security](/docs/http/webhooks/security).
 
 ### Rotating a secret
 
@@ -219,15 +219,15 @@ WebhooksModule.forRootAsync({
 | `allowInMemoryStorage`  | `false`                       | Allow the memory store in production.                                                                 |
 | `outbox.topic`          | `'bunavel.webhooks.dispatch'` | The outbox topic `dispatch()` writes.                                                                 |
 | `outgoing`              | `true`                        | `false` for a receive-only service.                                                                   |
-| `retry`                 | 13 attempts                   | Attempts, backoff and `retryIf`. See [Retries](/docs/http/webhooks-deliveries#retries).               |
+| `retry`                 | 13 attempts                   | Attempts, backoff and `retryIf`. See [Retries](/docs/http/webhooks/deliveries#retries).               |
 | `disableEndpointAfter`  | `'5d'`                        | Disable an endpoint whose every attempt failed for this long; `false` never.                          |
 | `secretRotationOverlap` | `'24h'`                       | How long the old secret keeps signing after `rotateSecret()`.                                         |
 | `encryption.keys`       | none                          | 32-byte keys, base64 or hex. The first encrypts, all decrypt.                                         |
-| `delivery`              |                               | Timeout, destination policy and limits. See [Security](/docs/http/webhooks-security#options).         |
-| `worker`                |                               | The delivery worker. See [The worker](/docs/http/webhooks-deliveries#the-worker).                     |
-| `transport`             | `HttpWebhookTransport`        | Replaces the HTTP transport, e.g. with `FakeWebhookReceiver` in [tests](/docs/http/webhooks-testing). |
-| `receivers`             | `{}`                          | Incoming senders by name, for `@VerifyWebhook(name)`. See [Receiving](/docs/http/webhooks-receiving). |
-| `onEvent`               |                               | Called with every [webhook event](/docs/http/webhooks-deliveries#events).                             |
+| `delivery`              |                               | Timeout, destination policy and limits. See [Security](/docs/http/webhooks/security#options).         |
+| `worker`                |                               | The delivery worker. See [The worker](/docs/http/webhooks/deliveries#the-worker).                     |
+| `transport`             | `HttpWebhookTransport`        | Replaces the HTTP transport, e.g. with `FakeWebhookReceiver` in [tests](/docs/http/webhooks/testing). |
+| `receivers`             | `{}`                          | Incoming senders by name, for `@VerifyWebhook(name)`. See [Receiving](/docs/http/webhooks/receiving). |
+| `onEvent`               |                               | Called with every [webhook event](/docs/http/webhooks/deliveries#events).                             |
 | `logger`                | the console                   | An object with `debug`, `info`, `warn` and `error`. Lines are prefixed `[bunavel:webhooks]`.          |
 
 Durations are milliseconds or strings such as `'500ms'`, `'30s'`, `'5m'`, `'1h'` and `'2d'`. Bad options throw `WebhooksConfigError` where `forRoot()` runs.

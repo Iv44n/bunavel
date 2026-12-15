@@ -218,7 +218,7 @@ least recently used go first. Use it for development and single-instance apps.
 ### Redis
 
 `redisStore({ client?, connection?, prefix? })` uses Bun's `RedisClient`: the client you pass, else
-the [RedisModule](/docs/application/redis) connection, else `REDIS_URL`. Each session is a hash
+the [RedisModule](/docs/data/redis) connection, else `REDIS_URL`. Each session is a hash
 holding the record and, apart, `lastSeen`. A load is one `HMGET`, saves and touches are Lua scripts,
 and expiry runs on the Redis server's clock. Keys start with `prefix` (default
 `'bunavel:session:'`).

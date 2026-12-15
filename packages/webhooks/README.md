@@ -51,8 +51,8 @@ export class OrdersService {
 
 ## Documentation
 
-- [/docs/http/webhooks](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/http/webhooks.mdx)
-- [/docs/http/webhooks-receiving](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/http/webhooks-receiving.mdx)
+- [/docs/http/webhooks](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/http/webhooks/index.mdx)
+- [/docs/http/webhooks/receiving](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/http/webhooks/receiving.mdx)
 
 ## License
 

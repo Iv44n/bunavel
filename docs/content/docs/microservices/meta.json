@@ -2,8 +2,7 @@
   "title": "Microservices",
   "pages": [
     "overview",
-    "streaming",
-    "wire-format",
+    "---Transports---",
     "tcp",
     "redis",
     "mqtt",
@@ -12,11 +11,15 @@
     "kafka",
     "grpc",
     "in-process",
+    "---Request pipeline---",
     "exception-filters",
     "validation",
     "pre-request-hooks",
     "guards",
     "interceptors",
+    "---Advanced---",
+    "streaming",
+    "wire-format",
     "custom-transports",
     "nest-interop"
   ]

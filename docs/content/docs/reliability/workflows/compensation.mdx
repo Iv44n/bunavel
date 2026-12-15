@@ -59,7 +59,7 @@ A compensation that runs out of attempts ends the instance `compensation_failed`
 - **Never call `ctx` inside a step function.**
 - **Give steps, waits and children unique names.**
 - **Keep no per-run state on `this`.** Concurrent instances share the class.
-- **In concurrent branches, await only `ctx` operations.** See [Running branches concurrently](/docs/reliability/workflow-waits#running-branches-concurrently).
+- **In concurrent branches, await only `ctx` operations.** See [Running branches concurrently](/docs/reliability/workflows/waits#running-branches-concurrently).
 - **Use `waitForAny`, not `Promise.race` or `Promise.any`**, over durable operations.
 
 ### Unnamed operations

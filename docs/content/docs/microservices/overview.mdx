@@ -31,7 +31,7 @@ The microservices package ships with `bunavel`. Import anything from `bunavel/mi
 `app.connectMicroservice()` throw an error naming that import.
 
 The main entry has TCP and in-process. Every other transport has an entry of its own, which
-registers it when imported:
+registers it when imported ([why](/docs/faq/transport-entries)):
 
 ```ts title="src/main.ts"
 import { Transport } from 'bunavel/microservices';
@@ -388,11 +388,6 @@ A handler decorated with such a pattern throws.
 `Transport`, the decorators (`@GrpcMethod` too), the transport contexts, the record builders,
 `KafkaRetriableException`, `ClientsModule` and every options type. `ClientGrpc` is also exported there,
 as a type.
-
-### Why each transport has its own entry
-
-A compiled app (`bun build --compile`) bundles only the client library of the transport it imports.
-See [Benchmarks](/docs/discover/benchmarks#microservices-bundle-size) for the sizes.
 
 ### `drainTimeout` and aborted handlers
 

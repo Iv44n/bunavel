@@ -114,7 +114,7 @@ A disabled endpoint's pending deliveries fail with reason `endpoint-disabled`. R
 | `rejected`            | A 410, `retryIf` returned `false`, or the transport threw `NonRetryableWebhookError`.       |
 | `endpoint-disabled`   | The endpoint was disabled while the delivery was pending.                                   |
 | `endpoint-deleted`    | The endpoint was deleted while the delivery was pending.                                    |
-| `destination-blocked` | The endpoint resolved to an address the [SSRF policy](/docs/http/webhooks-security) blocks. |
+| `destination-blocked` | The endpoint resolved to an address the [SSRF policy](/docs/http/webhooks/security) blocks. |
 
 ## The worker
 

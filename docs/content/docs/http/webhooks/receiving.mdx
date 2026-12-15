@@ -73,7 +73,7 @@ Decorators can't mark parameters, so the verified webhook comes from `incomingWe
 3. Checks the signed timestamp against the receiver's `tolerance` (5 minutes), so an old request can't be replayed.
 4. Checks that the body is JSON.
 
-A failure answers a generic 401, a 400 for a body that isn't JSON, or a 413 for a body over `maxBodySize` (1 MiB). The response never says why; the reason goes only to the `verification-failed` [event](/docs/http/webhooks-deliveries#events) and the logger:
+A failure answers a generic 401, a 400 for a body that isn't JSON, or a 413 for a body over `maxBodySize` (1 MiB). The response never says why; the reason goes only to the `verification-failed` [event](/docs/http/webhooks/deliveries#events) and the logger:
 
 | Reason                       | Meaning                                                   |
 | ---------------------------- | --------------------------------------------------------- |

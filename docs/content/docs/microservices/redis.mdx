@@ -54,7 +54,7 @@ replies may have been missed. Requests made while Redis was down are sent after 
 
 ## Reusing a RedisModule connection
 
-`connection` reuses a connection of [`RedisModule`](/docs/application/redis) instead of opening one:
+`connection` reuses a connection of [`RedisModule`](/docs/data/redis) instead of opening one:
 
 ```ts title="src/main.ts"
 const app = await Bunavel.createMicroservice(AppModule, {

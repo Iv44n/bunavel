@@ -2247,7 +2247,7 @@ data: {"id":2,"projectId":1,"title":"Book the venue","dueAt":"2026-12-14T17:54:0
 Requests check the session every time, so a signed-out token stops working on the next request. Event
 streams the session opened end at once on the instance that handled the sign-out. With several instances,
 a stream on another instance keeps running until it reconnects, when its token is refused; carry the
-sign-out over [Redis](/docs/application/redis) pub/sub if that window matters, as the
+sign-out over [Redis](/docs/data/redis) pub/sub if that window matters, as the
 [chat tutorial](/docs/tutorials/realtime-chat#7-signed-in-connections) does for WebSockets.
 
 ## 10. Test it

@@ -1,4 +1,13 @@
 {
   "title": "FAQ",
-  "pages": ["global-prefix", "request-lifecycle", "raw-body", "multiple-servers", "common-errors"]
+  "pages": [
+    "global-prefix",
+    "request-lifecycle",
+    "raw-body",
+    "multiple-servers",
+    "graceful-shutdown",
+    "serverless",
+    "transport-entries",
+    "common-errors"
+  ]
 }

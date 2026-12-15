@@ -6,8 +6,8 @@ the cache; updates and deletes invalidate the key with `cache.del()`. The cache 
 memory by default and in Redis when `REDIS_URL` is set: `AppModule.forRoot()` picks the store, and
 the service doesn't change.
 
-Docs: [Caching](/docs/application/caching) (`docs/content/docs/application/caching.mdx`) and
-[Redis](/docs/application/redis).
+Docs: [Caching](/docs/data/caching) (`docs/content/docs/data/caching.mdx`) and
+[Redis](/docs/data/redis).
 
 ## Run
 

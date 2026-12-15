@@ -1,0 +1,18 @@
+---
+title: Why does each transport have its own import?
+description: Why Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC each register through their own bunavel/microservices entry.
+---
+
+The main `bunavel/microservices` entry has TCP and in-process. Every other transport registers when you
+import its entry, such as `bunavel/microservices/kafka`:
+
+```ts title="src/main.ts"
+import { Transport } from 'bunavel/microservices';
+import 'bunavel/microservices/kafka';
+```
+
+The reason is size. A bundled or compiled app (`bun build --compile`) includes only the client library of
+the transport it imports, not every optional peer. [Benchmarks](/docs/discover/benchmarks#microservices-bundle-size)
+gives the sizes.
+
+The entries are listed under [Installation](/docs/microservices/overview#installation).

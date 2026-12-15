@@ -23,7 +23,7 @@ Before every attempt, every address the host resolves to must be public. See [De
 
 `delivery.allowPrivateNetworks` and `delivery.allowedAddresses` (CIDRs such as `'10.1.2.0/24'`) open private ranges. Cloud metadata stays blocked either way.
 
-A blocked send fails at once, without retrying, with reason and [event](/docs/http/webhooks-deliveries#events) `destination-blocked`.
+A blocked send fails at once, without retrying, with reason and [event](/docs/http/webhooks/deliveries#events) `destination-blocked`.
 
 The transport connects to the IP it checked, which defeats DNS rebinding. Redirects are never followed, so a 3xx is a failed attempt.
 

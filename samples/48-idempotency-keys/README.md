@@ -107,4 +107,4 @@ can't exceed the payment either.
 - `src/app.module.ts`: `IdempotencyModule.forRoot()` with `memoryStore()` or `redisStore()`.
 - `test/payments.suite.ts`: replay, mismatch, in-flight duplicates, run against both stores.
 
-Docs: [Idempotency keys](/docs/reliability/idempotency-keys), [Redis](/docs/application/redis).
+Docs: [Idempotency keys](/docs/reliability/idempotency-keys), [Redis](/docs/data/redis).

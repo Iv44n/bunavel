@@ -7,12 +7,8 @@
     "task-scheduling",
     "queues",
     "inngest",
-    "inngest-connect",
-    "inngest-testing",
     "internationalization",
     "mail",
-    "file-storage",
-    "redis",
-    "caching"
+    "file-storage"
   ]
 }

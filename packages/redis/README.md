@@ -33,8 +33,8 @@ export class CatsCounter {
 
 ## Documentation
 
-- [/docs/application/redis](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/redis.mdx)
-- [/docs/application/caching](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/caching.mdx)
+- [/docs/data/redis](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/data/redis.mdx)
+- [/docs/data/caching](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/data/caching.mdx)
 
 ## License
 

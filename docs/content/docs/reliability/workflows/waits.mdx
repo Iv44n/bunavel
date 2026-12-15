@@ -5,7 +5,7 @@ description: Suspend a workflow on durable timers, signals from outside, or chil
 
 Every wait on this page **suspends** the instance in the database: an hour's timer, a reviewer's decision, another workflow's result. It takes no memory, survives restarts, and resumes by replaying `run()`.
 
-This page builds on the `FulfilOrder` workflow from [Durable workflows](/docs/reliability/durable-workflows).
+This page builds on the `FulfilOrder` workflow from [Durable workflows](/docs/reliability/workflows).
 
 ## Sleeping
 
@@ -59,7 +59,7 @@ approve(orderId: string) {
 - **Taken once.** Each signal goes to one wait; waiting again takes the next one.
 - **Deduplicated.** Resending an `id` to the same target resolves `created: false`. Use one stable id per approval or webhook delivery.
 - **Strings work too**, without a payload type: `ctx.waitForSignal('approval')`.
-- **Transactional.** `signal()` takes `{ transaction }` to commit with your own writes. See [Transactions](/docs/reliability/workflow-operations#transactions).
+- **Transactional.** `signal()` takes `{ transaction }` to commit with your own writes. See [Transactions](/docs/reliability/workflows/operations#transactions).
 
 ### Signals by key
 
@@ -161,7 +161,7 @@ In concurrent branches, await only `ctx` operations. The engine can't see a plai
 | `ctx.uuid()`                                                             | A replay-stable UUID (v7 layout, timestamped with the instance's creation).                                   |
 | `ctx.setStatus(value)`                                                   | Stores a custom JSON status (up to 16 KiB) with the instance's next write; `getStatus()` returns it.          |
 | `ctx.id`, `ctx.workflow`, `ctx.version`, `ctx.parentId`, `ctx.execution` | The instance id, workflow name, version, parent id and how many executions have run so far.                   |
-| `ctx.schedule`                                                           | `{ scheduleId, id, at }` for an instance a [schedule](/docs/reliability/workflow-schedules) started.          |
+| `ctx.schedule`                                                           | `{ scheduleId, id, at }` for an instance a [schedule](/docs/reliability/workflows/schedules) started.         |
 
 ## Details
 

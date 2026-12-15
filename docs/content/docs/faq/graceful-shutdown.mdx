@@ -1,0 +1,37 @@
+---
+title: Graceful shutdown and keep-alive
+description: How to drain an app on SIGTERM, what happens to keep-alive connections, and where each answer is covered in full.
+---
+
+Shutdown has one owning page, [Lifecycle events](/docs/fundamentals/lifecycle-events#shutdown). This page
+answers the questions that come up most and links to the full rules.
+
+## How do I drain the app on SIGTERM?
+
+Call `app.enableShutdownHooks()` before `listen()`. It calls `app.close()` on `SIGTERM` and `SIGINT`, and
+exits when the shutdown finishes. The generated `main.ts` already does this. See
+[Shutdown](/docs/fundamentals/lifecycle-events#shutdown).
+
+## What happens to requests in flight?
+
+`close()` stops accepting connections, then waits up to `app.shutdownTimeout` for in-flight requests.
+Streamed responses and static files count as in flight. Open WebSockets are closed with code 1001. See
+[Stopping the server](/docs/fundamentals/lifecycle-events#stopping-the-server).
+
+## Do idle keep-alive connections hold shutdown open?
+
+No. Once nothing is in flight, `close()` closes the remaining connections, idle keep-alive ones included.
+While the app runs, `idleTimeout` sets how many seconds an idle connection stays open; see
+[Idle timeout](/docs/http/http-server#idle-timeout).
+
+## How do I stop a load balancer sending traffic before the server stops?
+
+Hold shutdown back in a `beforeShutdown` hook, or set `shutdownDelay` on `HealthModule`, which fails
+readiness first and then keeps serving for that long. See
+[`beforeShutdown`](/docs/fundamentals/lifecycle-events#beforeshutdown) and
+[Health checks](/docs/reliability/health-checks#shutdown).
+
+## Why doesn't my container receive SIGTERM?
+
+The app must be the process that receives the signal. Run `bun dist/main.js` or the executable in exec
+form, not behind a shell. See [Shutdown signals](/docs/deployment#shutdown-signals).

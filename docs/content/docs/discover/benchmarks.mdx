@@ -218,6 +218,27 @@ At 64 in flight, against Nest under Node:
   broker rows compare the frameworks on one machine, not the brokers' own limits.
 </Callout>
 
+## MQTT clients
+
+`bun bench/mqtt-clients.ts` runs the MQTT transport on bunavel's own client and on mqtt.js (`client: 'mqtt.js'`), with a 180-byte payload. On an Apple M2 Max with Bun 1.4.5, medians of three rounds, in thousands of requests a second:
+
+| Broker      | Wire     | Protocol | bunavel, 1 in flight | mqtt.js, 1 | bunavel, 64 in flight | mqtt.js, 64 |
+| ----------- | -------- | -------- | -------------------: | ---------: | --------------------: | ----------: |
+| Mosquitto 2 | native   | 5        |                 14.7 |       15.8 |                   133 |        59.7 |
+|             | native   | 3.1.1    |                 21.1 |       14.0 |                   152 |        65.0 |
+|             | `'nest'` | 5        |                 20.4 |       15.4 |                   147 |        60.7 |
+|             | `'nest'` | 3.1.1    |                 18.1 |       12.8 |                   149 |        70.5 |
+| EMQX 6.3    | native   | 5        |                 10.3 |        9.2 |                  91.4 |        70.8 |
+|             | native   | 3.1.1    |                  9.8 |       10.6 |                  98.6 |        74.7 |
+|             | `'nest'` | 5        |                 13.5 |       10.9 |                  94.7 |        73.9 |
+|             | `'nest'` | 3.1.1    |                 12.9 |       11.3 |                  87.4 |        68.5 |
+
+- **At 64 in flight**, bunavel's client serves 2.1 to 2.4 times mqtt.js on Mosquitto, and about 1.3 times on EMQX.
+- **With one request in flight**, the two are closer: from under 8% behind to 1.5 times ahead.
+- **MQTT 5 and 3.1.1** fall within each other's spread, so the native wire defaults to MQTT 5.
+
+See [MQTT](/docs/microservices/mqtt).
+
 ## Compression
 
 `bun bench/compression.ts` compresses a 10 KB and a 100 KB JSON body with each encoding, on an Apple M-series laptop with Bun 1.4.5:
@@ -330,7 +351,7 @@ A command that doesn't need the feature starts 6.6 times faster. One that does t
 | Postgres 17                           |          32 |    4,350 |       1,510 |   4,540 |
 | MySQL 8.4                             |          32 |    4,700 |         776 |   2,330 |
 
-Each step is one fenced journal write, and writes made together share a statement. At concurrency 32, a 3-step workflow costs about 5.2 statements on Postgres and 5.4 on MySQL, claim included. See [Workflow operations](/docs/reliability/workflow-operations).
+Each step is one fenced journal write, and writes made together share a statement. At concurrency 32, a 3-step workflow costs about 5.2 statements on Postgres and 5.4 on MySQL, claim included. See [Workflow operations](/docs/reliability/workflows/operations).
 
 ## Idempotency keys
 

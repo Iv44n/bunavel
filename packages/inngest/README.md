@@ -38,9 +38,9 @@ export class OrdersWorkflow {
 
 ## Documentation
 
-- [/docs/application/inngest](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/inngest.mdx)
-- [/docs/application/inngest-connect](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/inngest-connect.mdx)
-- [/docs/application/inngest-testing](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/inngest-testing.mdx)
+- [/docs/application/inngest](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/inngest/index.mdx)
+- [/docs/application/inngest/connect](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/inngest/connect.mdx)
+- [/docs/application/inngest/testing](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/inngest/testing.mdx)
 
 ## License
 

@@ -4,11 +4,7 @@
     "resilience",
     "idempotency-keys",
     "transactional-outbox",
-    "durable-workflows",
-    "workflow-waits",
-    "workflow-compensation",
-    "workflow-schedules",
-    "workflow-operations",
+    "workflows",
     "distributed-locks",
     "health-checks"
   ]

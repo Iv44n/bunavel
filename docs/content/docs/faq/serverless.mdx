@@ -1,0 +1,39 @@
+---
+title: Serverless and Inngest Connect
+description: What works on a serverless host, what needs a long-running process, and when to pick Inngest Connect.
+---
+
+A bunavel app is built around a long-running Bun server started by `app.listen()`. This page covers the
+questions about hosts that run code per request, and about Inngest's two modes.
+
+## Can I run an app without opening a port?
+
+`app.handle(request)` runs a `Request` through the app's compiled handlers and returns the `Response`, with
+no port opened. The first call runs `init()`, so a fetch-style entry is one line:
+
+```ts title="src/main.ts"
+const app = await Bunavel.create(AppModule);
+
+export default { fetch: (req: Request) => app.handle(req) };
+```
+
+Requests served this way skip what only the main server provides, such as WebSocket upgrades. See
+[More than one listener](/docs/faq/multiple-servers#more-than-one-listener) for the full list.
+
+`ctx.ip()` is `undefined` there, so rate limiting puts every client in one bucket unless you set
+`trustProxy`. See [Who is counted](/docs/security/rate-limiting#who-is-counted).
+
+## How do I keep cold starts short?
+
+Every module the root module imports is built at boot. Load the modules a single run rarely needs with
+`LazyModuleLoader`, so they are imported the first time they're used. See
+[Lazy-loading modules](/docs/fundamentals/lazy-loading-modules).
+
+## Should I serve Inngest functions or use Inngest Connect?
+
+By default Inngest calls your app at `/api/inngest` to run each step, so any host that can receive that
+request works. See [The route](/docs/application/inngest#the-route).
+
+Inngest Connect reverses the direction: the app opens an outbound WebSocket to Inngest. Use it for
+long-running workers without a public URL or ingress. It needs a long-running process, not a serverless
+one. See [Inngest Connect](/docs/application/inngest/connect).

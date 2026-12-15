@@ -100,11 +100,11 @@ Open `http://localhost:3000/` in a browser for the server-rendered form: its inl
 it carries the response's CSP nonce, and the form posts its hidden `_csrf` field.
 
 The webhook here checks only the signature. For replay protection and timestamps, use
-`bunavel/webhooks` (see [Receiving webhooks](/docs/http/webhooks-receiving)).
+`bunavel/webhooks` (see [Receiving webhooks](/docs/http/webhooks/receiving)).
 
 ## Docs
 
 - [Security headers](/docs/security/security-headers)
 - [CORS](/docs/security/cors)
 - [CSRF protection](/docs/security/csrf)
-- [Receiving webhooks](/docs/http/webhooks-receiving)
+- [Receiving webhooks](/docs/http/webhooks/receiving)

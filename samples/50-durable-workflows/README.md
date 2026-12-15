@@ -79,7 +79,7 @@ from where it was: finished steps aren't run again.
 - `test/orders.e2e.test.ts`: the real `AppModule` on Postgres, with the database and workflow modules
   swapped by `overrideModule()`.
 
-Docs: [Durable workflows](/docs/reliability/durable-workflows),
-[Waits, signals and children](/docs/reliability/workflow-waits),
-[Compensation and determinism](/docs/reliability/workflow-compensation),
-[Running workflows](/docs/reliability/workflow-operations).
+Docs: [Durable workflows](/docs/reliability/workflows),
+[Waits, signals and children](/docs/reliability/workflows/waits),
+[Compensation and determinism](/docs/reliability/workflows/compensation),
+[Running workflows](/docs/reliability/workflows/operations).

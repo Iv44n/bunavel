@@ -1,4 +1,4 @@
 {
   "title": "Data",
-  "pages": ["overview", "sql", "typeorm", "drizzle", "mongodb", "prisma"]
+  "pages": ["overview", "sql", "typeorm", "drizzle", "mongodb", "prisma", "redis", "caching"]
 }

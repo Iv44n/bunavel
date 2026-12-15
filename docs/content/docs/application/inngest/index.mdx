@@ -229,7 +229,7 @@ InngestModule.forRoot({
 
 That also gets the scheme right behind a proxy that terminates TLS. Add `servePath` if the proxy changes the path.
 
-To run functions over an outbound WebSocket instead of an HTTP route, see [Inngest Connect](/docs/application/inngest-connect). To test functions without Inngest, see [Testing Inngest functions](/docs/application/inngest-testing).
+To run functions over an outbound WebSocket instead of an HTTP route, see [Inngest Connect](/docs/application/inngest/connect). To test functions without Inngest, see [Testing Inngest functions](/docs/application/inngest/testing).
 
 ## Forwarding in-process events
 
@@ -271,7 +271,7 @@ When an event must not be lost, write it to an outbox table in the same transact
 | `path`        | `'/api/inngest'` (`null` with `mode: 'connect'`) | Where the serve handler is mounted; `null` mounts nothing.                                                         |
 | `serve`       |                                                  | The SDK's `serve()` options: `serveOrigin`, `servePath`, `enableUnauthedSync` (default `false`)...                 |
 | `idleTimeout` | `10`                                             | The app's `listen({ idleTimeout })` in seconds, restored on the socket after a run.                                |
-| `mode`        | `'serve'`                                        | `'serve'`: Inngest calls the app over HTTP. `'connect'`: see [Inngest Connect](/docs/application/inngest-connect). |
+| `mode`        | `'serve'`                                        | `'serve'`: Inngest calls the app over HTTP. `'connect'`: see [Inngest Connect](/docs/application/inngest/connect). |
 | `connect`     |                                                  | Options for `mode: 'connect'`. Setting it without that mode fails boot.                                            |
 
 `INNGEST_OPTIONS` is the injection token of these options.

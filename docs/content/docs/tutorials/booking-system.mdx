@@ -1961,7 +1961,7 @@ starts. Also:
 - Hold a slot while the customer pays: add a `held` status that expires, and confirm it from a
   payment webhook as in [Payments with webhooks](/docs/tutorials/payments-webhooks).
 - Send reminders the day before with [task scheduling](/docs/application/task-scheduling) or a
-  [durable workflow](/docs/reliability/durable-workflows) that sleeps until then.
+  [durable workflow](/docs/reliability/workflows) that sleeps until then.
 - Lock across services instead of in one database with
   [distributed locks](/docs/reliability/distributed-locks).
 - Read more about transactions, propagation and `afterCommit()` in [Drizzle](/docs/data/drizzle).
