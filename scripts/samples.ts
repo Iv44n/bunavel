@@ -29,8 +29,13 @@ const command = (file: string) =>
     ? ['bunx', 'prisma', 'generate', '--schema', file]
     : ['bunx', 'tsc', '--noEmit', '-p', file];
 
-const results = await Promise.all(
-  files.sort().map(async (file) => {
+// A few at a time: each tsc holds a whole program in memory, and CI runners have little of it.
+const limit = Math.max(1, Math.min(navigator.hardwareConcurrency, 4));
+const queue = files.sort();
+const results: Array<{ file: string; code: number; output: string }> = [];
+
+async function worker(): Promise<void> {
+  for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
     const proc = Bun.spawn(command(file), { stdout: 'pipe', stderr: 'pipe' });
     const [out, err, code] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -38,9 +43,11 @@ const results = await Promise.all(
       proc.exited,
     ]);
 
-    return { file, code, output: out + err };
-  }),
-);
+    results.push({ file, code, output: out + err });
+  }
+}
+
+await Promise.all(Array.from({ length: limit }, worker));
 
 const failed = results.filter((r) => r.code !== 0);
 
