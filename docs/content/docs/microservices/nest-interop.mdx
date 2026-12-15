@@ -32,27 +32,20 @@ ClientsModule.register([
 ]);
 ```
 
-That wire is byte for byte the one `@nestjs/microservices` speaks. Patterns match across the wire:
-an object pattern's route string is the one `@nestjs/microservices` builds, its keys sorted. Error
-replies have the same texts, such as "There is no matching message handler defined in the remote
-service." (exported as `NO_MESSAGE_HANDLER`).
-
-`test/microservices-interop.test.ts` and `test/microservices-interop-grpc.test.ts` check both directions
-against a reference implementation on every transport.
+That wire is byte for byte the one `@nestjs/microservices` speaks. Object patterns build the same
+route strings, and error replies have the same texts, such as `NO_MESSAGE_HANDLER`'s "There is no
+matching message handler defined in the remote service."
 
 ## Which side needs it
 
-On TCP, NATS, RabbitMQ, Kafka and MQTT, a native bunavel server answers clients of both wires, each in
-its own format. So:
-
-- **NestJS clients calling a bunavel server** work against a native server on those transports, so
-  you can leave the server on the default. A server on `wire: 'nest'` speaks only that wire.
+- **NestJS clients calling a bunavel server** work against a native server on TCP, NATS, RabbitMQ,
+  Kafka and MQTT, which answers both wires. A server on `wire: 'nest'` speaks only that wire.
 - **bunavel clients calling a NestJS server** need `wire: 'nest'`. Without it, a native client gets an
-  error naming `wire: 'nest'` (TCP: no answer to its hello; MQTT: when no reply came) or, with JSON,
-  simply works (NATS, RabbitMQ).
-- **Redis** can't tell the wires apart on pub/sub: both sides must use the same wire.
+  error naming the option, except with JSON on NATS and RabbitMQ, where it works.
+- **Redis** can't tell the wires apart on pub/sub, so both sides must use the same wire.
 
-To move a mixed system onto the native wire, upgrade servers first, then clients.
+To move a mixed system onto the native wire, upgrade servers first, then clients. See
+[Wire format](/docs/microservices/wire-format#native-servers-answer-both-wires).
 
 ## What changes per transport
 
@@ -70,9 +63,6 @@ See [Wire format](/docs/microservices/wire-format) for what the native wire adds
 
 ## Limits
 
-- A `codec` with `wire: 'nest'` is refused when the server or client is built (`WireOptionsError`): the
-  'nest' wire is JSON.
-- Streamed replies on the 'nest' wire are paced where the server is bunavel and the transport carries
-  control messages (TCP, NATS, RabbitMQ, Redis). A NestJS server doesn't pace, and a bunavel client
-  reads its stream as it comes.
+- A `codec` with `wire: 'nest'` throws a `WireOptionsError`, since the 'nest' wire is JSON.
+- Streamed replies are paced only where the server is bunavel, over TCP, NATS, RabbitMQ or Redis.
 - In-process and custom transports have no wire to choose.

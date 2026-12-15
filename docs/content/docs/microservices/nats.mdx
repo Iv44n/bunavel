@@ -3,14 +3,12 @@ title: NATS
 description: Serve and call message handlers over NATS subjects, with queue groups, headers and wildcard subjects.
 ---
 
-The NATS transport maps each pattern to a NATS subject. A request is published on the pattern's
-subject with a reply subject of its own, and every reply comes back there (several, for a stream). An
-event is a plain publish.
+The NATS transport maps each pattern to a NATS subject. A request is published with a reply subject of
+its own, and its replies come back there. An event is a plain publish.
 
 ## Installation
 
-Install the official client (v3; it runs on Bun over `node:net` / `node:tls`) and import the
-transport's entry once:
+Install the official client, an optional peer, and import the transport's entry once:
 
 ```sh
 bun add @nats-io/transport-node
@@ -19,9 +17,6 @@ bun add @nats-io/transport-node
 ```ts title="src/main.ts"
 import 'bunavel/microservices/nats';
 ```
-
-The client is an optional peer, loaded only when the transport starts. A missing install is an error
-saying so.
 
 ## Server
 
@@ -38,12 +33,8 @@ const app = await Bunavel.createMicroservice(CatsModule, {
 await app.listen();
 ```
 
-`servers` defaults to `NATS_URL`, else `nats://localhost:4222`. The other options are nats.js'
-`connect()` options, passed through (`user` / `pass`, `token`, `authenticator`, `tls`,
-`maxReconnectAttempts`...), plus the transport's own: `queue`, `headers`, `inboxPrefix`, `maxHeld`,
-`holdTimeout` and `confirm`.
-
-Each pattern is a subject, so wildcards work. Handlers get a `NatsContext`:
+Options other than the transport's own are nats.js `connect()` options, passed through. Each pattern
+is a subject, so wildcards work. Handlers get a `NatsContext`:
 
 ```ts title="src/cats/cats.controller.ts"
 import { MessagePattern, NatsContext, NatsRecordBuilder } from 'bunavel/microservices';
@@ -69,13 +60,10 @@ export class CatsController {
 ### Queue groups
 
 `queue: 'workers'` puts every subscription of a server in that queue group, so the servers sharing it
-split the messages, each delivered to one of them. Without a queue group every server subscribed to a
-subject gets each message.
+split the messages. Without a queue group every server subscribed to a subject gets each message.
 
 NATS delivers a message to every subscription it matches, so overlapping wildcards (`t.*` and `t.>`)
-both handle it. Without a queue group, a request on a subject with a message handler of its own is
-answered by that handler alone, and a request on a subject with only an `@EventPattern` runs that
-event while the matching wildcard message handler answers.
+both handle it. See [Details](#details) for how requests are answered then.
 
 ## Client
 
@@ -89,17 +77,16 @@ ClientsModule.register([
 ]);
 ```
 
-A request no server subscribes to fails at once with `RpcConnectionError` (the server's "no
-responders" answer, with the text "Empty response") rather than timing out.
+A request no server subscribes to fails at once with `RpcConnectionError` ("Empty response") rather
+than timing out.
 
-Reply subjects are `<inboxPrefix>.<random>.<id>` under one wildcard subscription per client, so a
-client needs permission to subscribe to `<inboxPrefix>.>` (`<inboxPrefix>.*` isn't enough). If that
-subscription is refused, requests fail with `RpcConnectionError` and the next use connects again.
+A client needs permission to subscribe to `<inboxPrefix>.>`, where its replies come. If that
+subscription is refused, requests fail with `RpcConnectionError`.
 
 ### Headers
 
 `headers` sets headers on every message a client sends. For headers on one message, send a
-`NatsRecord` as the data; its headers win:
+`NatsRecord` as the data. Its headers win:
 
 ```ts title="src/adoption/adoption.service.ts"
 await this.cats.send(
@@ -112,45 +99,29 @@ A handler can return a `NatsRecord` to put headers on its reply, as in the serve
 
 ### Events and confirm
 
-By default `emit()` doesn't wait for the server: it resolves once the event is handed to the
-connection, so an event can be lost unnoticed if the connection or the server fails before it
-arrives. A flush still comes every 1 MiB or so, so a flood can't outgrow memory.
+By default `emit()` resolves once the event is handed to the connection. An event can then be lost
+unnoticed if the connection or the server fails before it arrives.
 
-`confirm: true` on a client makes `emit()` wait for the server's acknowledgement of a flush, shared by
-the events published together. Core NATS keeps no copy, so even then a subscriber isn't guaranteed to
-get it. Requests are unaffected: they have replies.
+`confirm: true` on a client makes `emit()` wait for the server to acknowledge a flush. Core NATS keeps
+no copy, so even then a subscriber isn't guaranteed to get it.
 
 ## Reconnects
 
-nats.js reconnects by itself and resubscribes, but drops what is published while it's disconnected.
-The client holds requests and events made during an outage in one queue, in order, and publishes them
-after the reconnect. It holds at most `maxHeld` (10 000); more fail with `RpcConnectionError`, and so
-does an event still held after `holdTimeout` (30 s). A request waits for its own timeout. Requests
-published before the drop fail with `RpcConnectionError`. During an outage `connected` is false and
-`connect()` and `microserviceCheck()` fail.
+nats.js reconnects by itself and resubscribes. The client holds requests and events made during an
+outage, in order, and publishes them after the reconnect.
 
-A server reconnects forever unless you set `maxReconnectAttempts` (one that gave up would stay up but
-receive nothing). Replies a server sends while it is disconnected are lost, and their callers time
-out.
+- Past `maxHeld`, new ones fail with `RpcConnectionError`.
+- An event still held after `holdTimeout` fails the same way. A request waits for its own timeout.
+- Requests published before the drop fail with `RpcConnectionError`.
+- During an outage `connected` is false, and `connect()` and `microserviceCheck()` fail.
+
+A server reconnects up to `maxReconnectAttempts`. Replies it sends while disconnected are lost.
 
 ## Draining
 
-On shutdown a server drains its subscriptions. Requests NATS already routed to it are handled, not
-dropped, so a queue group member can leave without losing any. Requests after that get no responder.
-It waits for handlers in flight, then `drain()`s the connection. There are no separate graceful
-shutdown options: every transport drains for up to `drainTimeout`.
-
-## Details
-
-- A message another system published (no `pattern` or `data`) reaches the subject's handler as an
-  event with the whole message as its data.
-- nats.js buffers publishes without limit, so once about 1 MiB of replies went out since the last
-  flush, the next reply waits for a flush: a streamed reply goes at the pace of the connection.
-- A reply over the server's `max_payload` is logged and answered with Internal server error.
-- `serializer` / `deserializer` and per-handler queue groups aren't supported.
-- On the native wire, messages are marked with `bv: 1` (and with another codec, a `bv-wire` header and
-  the codec's content type); native servers answer both wires. See
-  [Wire format](/docs/microservices/wire-format).
+Draining follows the [shared shutdown steps](/docs/microservices/overview#shutdown). A server drains its
+subscriptions first, so requests NATS already routed to it are handled. A queue group member can leave
+without losing any.
 
 ## Options
 
@@ -167,5 +138,22 @@ shutdown options: every transport drains for up to `drainTimeout`.
 | `name`, `user`, `pass`, `token`, `tls`, `authenticator`, `timeout`, `reconnect`, `reconnectTimeWait`, `waitOnFirstConnect`, `pingInterval`, `maxPingOut`, `noEcho`, `noRandomize`, `ignoreClusterUpdates`, `debug` | both   | nats.js'                            | nats.js connection options, passed through. Any other `connect()` option is passed on too. |
 
 The main entry exports `NatsContext`, `NatsRecord`, `NatsRecordBuilder` and the `NatsConnection`,
-`NatsHeaders` and `NatsMsg` types; `bunavel/microservices/nats` exports `NatsServerTransport` and
+`NatsHeaders` and `NatsMsg` types. `bunavel/microservices/nats` exports `NatsServerTransport` and
 `NatsClientTransport`.
+
+## Details
+
+- Without a queue group, a request on a subject with a message handler of its own is answered by that
+  handler alone. On a subject with only an `@EventPattern`, the event runs and the matching wildcard
+  message handler answers.
+- Reply subjects are `<inboxPrefix>.<random>.<id>` under one wildcard subscription per client, so
+  `<inboxPrefix>.*` permission isn't enough. After a refused subscription the next use connects again.
+- A server that gave up reconnecting stays up but receives nothing.
+- Publishes are flushed every 1 MiB or so, so a flood of events can't outgrow memory and a streamed
+  reply goes at the pace of the connection.
+- A message another system published reaches the subject's handler as an event carrying the whole
+  message.
+- A reply over the server's `max_payload` is logged and answered with Internal server error.
+- `serializer` / `deserializer` and per-handler queue groups aren't supported.
+- Native servers answer both wires. See [Wire format](/docs/microservices/wire-format) for how
+  messages are marked.

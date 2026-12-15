@@ -19,52 +19,30 @@ const app = await Bunavel.createMicroservice(CatsModule, {
 - `wire: 'nest'` is the format of `@nestjs/microservices`, byte for byte, to call services built with
   it and be called by them. See [NestJS interop](/docs/microservices/nest-interop).
 
-Both ends of a connection must agree, with the exceptions below where native servers answer both.
+Both ends of a connection must agree, except where native servers answer both wires.
 
 ## The native wire
 
 The native wire marks what it sends, so a peer on another wire or codec is told apart instead of
-misread:
-
-- **TCP** opens each connection with a preamble (`\0BNV` and a version) and a hello, then sends
-  frames headed by their kind and their length in bytes (`maxBufferSize` counts bytes too).
-- **NATS and RabbitMQ** put `bv: 1` in the envelope with JSON. With another codec they add a
-  `bv-wire` header and the codec's content type. Replies in JSON go unmarked, so a client of either
-  wire reads them.
-- **Kafka** adds the same headers, and record values are the codec's encoding, so `42`, `true` and
-  `"[1]"` come back exactly. A Buffer or Uint8Array value goes as its own bytes, marked `bv-wire` and
-  `bv-bytes: 1` instead of the codec's content type, and comes back as a Buffer, its `content-type`
-  header the sender's own (`application/octet-stream` if it set none; a `bv-bytes` header forwarded
-  with a codec value is dropped). A native peer from before bytes records refuses one with a content
-  type other than its codec's, logged and committed (a request gets the reason as its error reply).
-- **MQTT** puts `bv` in the envelope, holding a request's reply topic (`bv: 'b/r/<id>'`) or else `1`.
-  The native wire connects with MQTT 5 unless told otherwise, whatever the codec. With a codec other
-  than JSON a request's reply topic also goes in its Response Topic (the marker keeps it for a server
-  subscribed over 3.1.1, whose broker drops the property), and every message adds Correlation Data,
-  its content type and a `bv-wire` user property. JSON messages carry no MQTT 5 property, on 3.1.1 or
-  5: the Response Topic measured slower than the envelope on every broker and client tried. Each
-  client gets its replies on a topic of its own, `<replyPrefix>/r/<id>` (`replyPrefix`, default
-  `'b'`; `<id>`, 8 random characters), which servers publish under only. Replies go unmarked, so a
-  native request and its reply take about as many bytes as the 'nest' wire's, whose reply topic
-  repeats the pattern.
-- **Redis** can't mark pub/sub messages: both sides must agree on the wire.
+misread. Redis can't mark pub/sub messages, so both sides must agree on the wire. See
+[Details](#native-markers) for each transport's markers.
 
 ## Native servers answer both wires
 
-On TCP (by the connection's first byte), NATS, RabbitMQ, Kafka and MQTT, a native server answers
-clients of both wires, each in its own format. Kafka reads unmarked records, a topic's history
-included, as before. So when you move a system to the native wire, upgrade servers first, then
-clients.
+On TCP, NATS, RabbitMQ, Kafka and MQTT, a native server answers clients of both wires, each in its own
+format. Kafka also reads unmarked records, a topic's history included.
 
-A native client calling a server of the other wire gets an error naming `wire: 'nest'` (TCP: no answer
-to its hello; MQTT: when no reply came) or, with JSON, simply works (NATS, RabbitMQ). Redis can't tell
-the wires apart on pub/sub.
+<Callout title="Hint">
+  To move a system to the native wire, upgrade servers first, then clients.
+</Callout>
+
+A native client calling a server of the other wire gets an error naming `wire: 'nest'`, except with
+JSON on NATS and RabbitMQ, where it works.
 
 ## Codecs
 
-`codec` (native wire only) encodes the messages: `jsonCodec` by default, or your own. A codec encodes
-whole envelopes (a request's id, pattern and data, a reply's id, response, error and end flag), not
-just the payloads in them. On Kafka, where the rest travels in headers, it encodes a record's value.
+`codec` (native wire only) encodes whole envelopes, not just their payloads. On Kafka, where the rest
+travels in headers, it encodes a record's value.
 
 ```ts title="src/wire/json-text.codec.ts"
 import type { TextCodec } from 'bunavel/microservices';
@@ -80,26 +58,62 @@ export const textJson: TextCodec = {
 
 A codec has a `name`, a `contentType`, a `binary` flag, and `encode()` / `decode()`:
 
-- A **text codec** (`binary: false`, `TextCodec`) encodes to a string and decodes the string its peer
-  encoded.
-- A **binary codec** (`binary: true`, `BinaryCodec`) does the same with bytes. `encode()` may return
-  a view of a buffer it reuses: the transports copy bytes they keep.
+- A **text codec** (`binary: false`, `TextCodec`) encodes to a string.
+- A **binary codec** (`binary: true`, `BinaryCodec`) encodes to bytes. `encode()` may return a view of
+  a buffer it reuses.
 
-Plain objects and classes with static members both work. Pass the same codec to the server and its
+A codec may be a plain object or a class with static members. Pass the same one to the server and its
 clients:
 
 ```ts title="src/main.ts"
 const client = createClient({ transport: Transport.NATS, codec: textJson });
 ```
 
-NATS, RabbitMQ and Kafka send the codec's `contentType` with each message, and TCP in the hello that
-opens a connection, so a peer with another codec reports a mismatch instead of misreading it. On Redis
-and MQTT a peer can't read the messages of another codec and drops them. Redis carries text and
-refuses a binary codec.
+A peer with another codec reports a mismatch, except on Redis and MQTT, where it drops what it can't
+read. Redis carries text and refuses a binary codec.
 
 ## Refused options
 
-A codec with `wire: 'nest'` is refused when the server or client is built, and so are unknown values
-of `wire`, a codec that lacks one of its members, and a binary codec on Redis. The error is a
-`WireOptionsError`; `ClientsModule` adds the client's name to it. `null` counts as left out. gRPC,
-in-process and custom transports refuse `wire` and `codec` (their types are `never`).
+These fail with a `WireOptionsError` when the server or client is built:
+
+- a codec with `wire: 'nest'`
+- an unknown value of `wire`
+- a codec that lacks one of its members
+- a binary codec on Redis
+
+`ClientsModule` adds the client's name to the error, and `null` counts as left out. On gRPC,
+in-process and custom transports, `wire` and `codec` are typed `never`.
+
+## Details
+
+### Native markers
+
+- **TCP** opens each connection with a preamble (`\0BNV` and a version) and a hello carrying the
+  codec's content type. Frames are headed by their kind and byte length.
+- **NATS and RabbitMQ** put `bv: 1` in the envelope with JSON. With another codec they add a `bv-wire`
+  header and the codec's content type. Replies in JSON go unmarked.
+- **Kafka** adds the same headers. Record values are the codec's encoding, so `42`, `true` and `"[1]"`
+  come back exactly.
+- **MQTT** puts `bv` in the envelope, holding a request's reply topic (`bv: 'b/r/<id>'`) or else `1`.
+  Replies go unmarked.
+
+### Kafka byte values
+
+A Buffer or Uint8Array value goes as its own bytes and comes back as a Buffer. It is marked `bv-wire`
+and `bv-bytes: 1`, and its `content-type` is the sender's own (`application/octet-stream` by default).
+A peer whose version has no bytes records refuses one. It is logged and committed, and a request gets
+the reason as its error reply.
+
+### MQTT properties
+
+- The native wire connects with MQTT 5 unless told otherwise.
+- With a codec other than JSON, every message adds Correlation Data, its content type and a `bv-wire`
+  user property. A request's reply topic also goes in its Response Topic.
+- JSON messages carry no MQTT 5 property, because the envelope is faster.
+
+### Wires and codecs
+
+- A TCP server tells wires apart by the connection's first byte.
+- A native TCP client gets the `wire: 'nest'` error when its hello gets no answer. An MQTT client gets
+  it when no reply came.
+- A codec encodes a request's id, pattern and data, and a reply's id, response, error and end flag.

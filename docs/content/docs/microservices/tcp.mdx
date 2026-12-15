@@ -3,9 +3,8 @@ title: TCP
 description: Serve and call message handlers over plain TCP sockets on Bun.listen and Bun.connect, with no broker and nothing to install.
 ---
 
-The TCP transport connects clients straight to a server, with no broker in between. It runs on
-`Bun.listen` and `Bun.connect` and is in the main `bunavel/microservices` entry, so there is nothing
-to install or import besides it.
+The TCP transport connects clients straight to a server, with no broker in between. It is in the main
+`bunavel/microservices` entry, so there is nothing to install or import.
 
 ## Server
 
@@ -21,10 +20,7 @@ const app = await Bunavel.createMicroservice(CatsModule, {
 await app.listen();
 ```
 
-`host` defaults to `'localhost'` and `port` to 3000. `port: 0` picks a free port: read it from
-`app.port`.
-
-Handlers get a `TcpContext` as their transport context:
+With `port: 0` the server picks a free port. Read it from `app.port`. Handlers get a `TcpContext`:
 
 ```ts title="src/cats/cats.controller.ts"
 @MessagePattern({ cmd: 'sum' })
@@ -48,16 +44,13 @@ ClientsModule.register([
 ]);
 ```
 
-The client connects on first use (or on `connect()` at boot), keeps one connection, and matches
-replies by id. When the connection drops it fails every request in flight with `RpcConnectionError`
-and reconnects on the next request. `connectTimeout` (10 s) bounds a connect, and `emit()` rejects
-with `RpcConnectionError` if the connection drops before the event was sent. `close()` waits at most
-a second for queued writes.
+The client keeps one connection to the server. When it drops, requests in flight and events not yet
+sent fail with `RpcConnectionError`, and the next request reconnects.
 
 ## TLS
 
-`tls` takes Bun's TLS options. A server needs `{ key, cert }`; `tls: true` is refused on a server. A
-client may pass `true` for the system CAs, or `{ ca }`:
+`tls` takes Bun's TLS options. A server needs `{ key, cert }`. A client may pass `true` for the system
+CAs, or `{ ca }`:
 
 ```ts title="src/main.ts"
 const app = await Bunavel.createMicroservice(CatsModule, {
@@ -71,24 +64,14 @@ const app = await Bunavel.createMicroservice(CatsModule, {
 
 ## Backpressure and limits
 
-Small writes are batched per tick, and a frame of 16 KiB or more written while nothing else waits
-goes out at once. What the socket doesn't take is queued until it drains.
+When a peer reads slowly, the server stops reading its requests and holds streamed replies until it
+catches up. A slow reader that keeps taking some bytes is never dropped. A peer is dropped when:
 
-Once more than 256 KiB is queued for a peer, the server stops reading that connection and
-dispatching its requests, and streamed replies wait until the peer catches up. A peer whose queue
-passes `maxSendBuffer` (128 MiB) is dropped, and so is one that takes no bytes at all from a
-backlogged queue for `writeStallTimeout` (30 s). A slow reader that keeps taking some is never
-dropped.
+- its queued replies pass `maxSendBuffer`.
+- it takes no bytes at all from a backlog for `writeStallTimeout`.
 
-A frame over `maxBufferSize` (16 MiB), a bad length header or invalid JSON closes that connection
-only, and is logged. So does a frame left incomplete for `incompleteMessageTimeout` (30 s) or still
-arriving after `messageReceiveTimeout` (5 min). `maxConnections` caps open connections; connections
-past it are closed on arrival. A reply JSON can't encode (a BigInt, a cycle) is logged and answered
-with Internal server error.
-
-On the native wire frame lengths count bytes. On the 'nest' wire they count UTF-16 code units, as
-`@nestjs/microservices` counts them, so multi-byte text interoperates. See
-[Wire format](/docs/microservices/wire-format).
+A malformed or stalled frame closes that connection only, and is logged. That covers a frame over
+`maxBufferSize`, a bad length header, invalid JSON, and the two receive timeouts in the table.
 
 ## Options
 
@@ -107,3 +90,15 @@ On the native wire frame lengths count bytes. On the 'nest' wire they count UTF-
 
 The main entry also exports `TcpServerTransport`, `TcpClientTransport`, and `encodeFrame`,
 `FrameDecoder` and `FrameError` for the framing.
+
+## Details
+
+- Small writes are batched per tick. A frame of 16 KiB or more written while nothing else waits goes
+  out at once.
+- The server stops reading a peer once more than 256 KiB is queued for it.
+- A reply JSON can't encode, such as a BigInt or a cycle, is logged and answered with Internal server
+  error.
+- `tls: true` is refused on a server.
+- `close()` on a client waits at most a second for queued writes.
+- On the 'nest' wire, frame lengths count UTF-16 code units instead of bytes, as
+  `@nestjs/microservices` counts them.

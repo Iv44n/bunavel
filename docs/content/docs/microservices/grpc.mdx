@@ -4,13 +4,11 @@ description: Serve and call gRPC services defined in .proto files, with unary, s
 ---
 
 The gRPC transport serves the services of `.proto` files from your controllers, and calls them through
-a typed client. It runs on `@grpc/grpc-js` and `@grpc/proto-loader`, which work on Bun through its
-`node:http2`.
+a typed client. It runs on `@grpc/grpc-js` and `@grpc/proto-loader`.
 
 ## Installation
 
-Install both optional peers, loaded the first time a server listens or a client is used, and import
-the transport's entry once:
+Install both optional peers and import the transport's entry once:
 
 ```sh
 bun add @grpc/grpc-js @grpc/proto-loader
@@ -19,8 +17,6 @@ bun add @grpc/grpc-js @grpc/proto-loader
 ```ts title="src/main.ts"
 import 'bunavel/microservices/grpc';
 ```
-
-A clear error says so if one is missing.
 
 ## The proto file
 
@@ -61,7 +57,7 @@ const app = await Bunavel.createMicroservice(HeroesModule, {
 await app.listen();
 ```
 
-`url` defaults to `localhost:5000`. A server's port 0 picks a free one: read it from `app.port`.
+With port 0 the server picks a free port. Read it from `app.port`.
 
 ### Handlers
 
@@ -94,26 +90,21 @@ export class HeroesController {
 }
 ```
 
-A handler is called with `(request, ctx: GrpcContext)`; the metadata is `ctx.getMetadata()` and the
-call is `ctx.getCall()`.
+A handler is called with `(request, ctx: GrpcContext)`. The service name defaults to the class's name,
+and the method name to the handler's name, capitalized.
 
-- `@GrpcMethod(service?, method?)` serves a unary or server-streaming method. The service defaults
-  to the class's name and the method to the method's name, capitalized.
-- `@GrpcStreamMethod(service?, method?)` serves a client-streaming or bidirectional method. Its
-  handler gets the requests as an async iterable and returns the response (client streaming) or an
-  async iterable of responses (bidirectional).
-- `@GrpcStreamCall(service?, method?)` hands over grpc-js' call itself, to read and write as a Node
-  stream. For a client-streaming method it answers with what it returns, or through
-  `ctx.getCallback()`; for a bidirectional one it writes and ends the call. A `(call, callback)`
-  handler ported from elsewhere takes `(call, ctx)` here and calls `ctx.getCallback()`.
+| Decorator                              | Serves                                     | Handler                                                                                          |
+| -------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `@GrpcMethod(service?, method?)`       | unary and server-streaming methods         | Returns the response, or an async iterable of responses.                                         |
+| `@GrpcStreamMethod(service?, method?)` | client-streaming and bidirectional methods | Gets the requests as an async iterable. Returns the response, or an async iterable of responses. |
+| `@GrpcStreamCall(service?, method?)`   | client-streaming and bidirectional methods | Gets grpc-js' call to read and write as a Node stream. See [Details](#grpcstreamcall).           |
 
-A handler returns the response, or an async iterable for a streamed one, which is written as the client
-reads it (backpressure). Observables aren't supported: return an async iterable (or a Promise) instead.
-Handlers run through the same guards, interceptors, filters and schemas as on other transports.
+A streamed response is written as the client reads it. Observables aren't supported. Guards,
+interceptors, filters and schemas apply as on other transports.
 
 Services are matched by their name below the package (`HeroService`) or their full name
-(`hero.HeroService`). A method of the proto with no handler answers UNIMPLEMENTED, and a handler whose
-proto method doesn't exist gets a warning at startup.
+(`hero.HeroService`). A proto method with no handler answers UNIMPLEMENTED. A handler whose proto
+method doesn't exist gets a warning at startup.
 
 ### GrpcContext
 
@@ -128,19 +119,20 @@ proto method doesn't exist gets a warning at startup.
 | `cancelled`        | Whether the client cancelled.                                            |
 | `signal`           | An `AbortSignal` aborted when the client cancels or its deadline passes. |
 
-Pass `signal` to what the handler awaits. On a cancel the server stops reading the handler's stream and
-no longer waits for it when it drains, but code still running in the handler runs to its end unless it
-watches `signal`. The requests of a stream ending is no proof that the client half-closed: a cancel ends
-them too, and grpc-js says it was a cancel only a moment later, so `ctx.cancelled` (and `ctx.signal`) can
-still say nothing when the iteration ends. Under load that's the rule rather than the exception.
+Pass `signal` to what the handler awaits. On a cancel the server stops reading the handler's stream,
+but code in the handler runs to its end unless it watches `signal`.
+
+<Callout type="warn">
+  A request stream that ends may be a cancel, not a half-close. grpc-js reports the cancel a moment
+  later, so `ctx.cancelled` can still be false then.
+</Callout>
 
 ### Status codes
 
 - `throw new RpcException({ code: status.NOT_FOUND, message: 'no hero' })` answers with that status
-  code and message. Pass `details` to set the status message instead, and `metadata` (a `Metadata`) to
-  send trailers.
-- `new RpcException('nope')` answers UNKNOWN with `nope`, and any other error answers UNKNOWN with
-  `Internal server error`, as on other transports.
+  code and message. `details` sets the status message instead, and `metadata` sends trailers.
+- `new RpcException('nope')` answers UNKNOWN with `nope`. Any other error answers UNKNOWN with
+  `Internal server error`.
 - A response of `undefined` or `null`, or a unary handler whose stream ends empty, answers INTERNAL.
 
 ## Client
@@ -199,24 +191,18 @@ export class HeroGateway {
 Each method takes `(request or requests, metadata?, callOptions?)` and returns a `ReplyStream`.
 
 - A request left out (`method(undefined, metadata)`) is the empty message.
-- Breaking out of an iteration cancels the call. A streamed reply holds at most 64 responses the
-  reader hasn't taken, then pauses the call until it catches up.
-- The client's `timeout`, when set, is each call's deadline unless the call passes its own `deadline`.
-  Without one, or with 0, there is no deadline.
-- A call rejects with an `RpcException` whose `getError()` is `{ code, message }`, with the trailers as
+- Breaking out of an iteration cancels the call.
+- The client's `timeout` is each call's deadline, unless the call passes its own `deadline`.
+- A call rejects with an `RpcException` whose `getError()` is `{ code, message }`. The trailers are
   its non-enumerable `metadata`.
-- `getClientByServiceName(name)` returns grpc-js' own client of the service, for what the wrapper
-  doesn't cover (response metadata, `call.getPeer()`).
-- `connect()` waits for a channel to be ready, up to the client's `timeout` (10 s without one).
-  `connected` says whether one is ready now. After `close()`, calls reject with `RpcConnectionError`
-  until `connect()` opens the client again.
+- `getClientByServiceName(name)` returns grpc-js' own client of the service.
+- `connect()` waits for a channel to be ready, and `connected` says whether one is ready now.
 - `send()` and `emit()` aren't supported and reject with an error saying so.
 
 ## Draining
 
-On draining, the server refuses new calls with UNAVAILABLE and lets calls in flight finish. Once
-`drainTimeout` passes, `close()` waits up to a second for what was already answered to go out, then
-cancels what's left.
+Draining follows the [shared shutdown steps](/docs/microservices/overview#shutdown). New calls get
+UNAVAILABLE, and calls in flight finish until `drainTimeout`.
 
 ## Options
 
@@ -235,10 +221,30 @@ cancels what's left.
 | `keepalive`               | both   | none             | Mapped onto grpc-js' `grpc.keepalive_*` and `grpc.http2.*` channel options.                          |
 | `onLoadPackageDefinition` | server | none             | `(definition, server)`, called before services are added: add reflection or health services.         |
 
-gRPC has no `wire` or `codec` option. It interoperates with other grpc-js services as it is; see
+gRPC has no `wire` or `codec` option. It interoperates with other grpc-js services as it is. See
 [NestJS interop](/docs/microservices/nest-interop).
 
-Bun.serve's own HTTP/2 can't send the response trailers gRPC needs, which is why the transport runs on
-grpc-js. The main entry exports the decorators, `GrpcContext`, `GrpcMethodStreamingType` and the
-`ClientGrpc`, `GrpcMetadata` and options types; `bunavel/microservices/grpc` exports
-`GrpcServerTransport`, `GrpcClientTransport` and `ClientGrpc`.
+## Details
+
+### @GrpcStreamCall
+
+For a client-streaming method, the handler answers with what it returns, or through
+`ctx.getCallback()`. For a bidirectional one it writes and ends the call. A `(call, callback)` handler
+from another codebase takes `(call, ctx)` here and calls `ctx.getCallback()`.
+
+### Calls
+
+- On a cancel, the server no longer waits for the handler when it drains.
+- A streamed reply holds at most 64 responses the reader hasn't taken, then pauses the call until it
+  catches up.
+- Without a client `timeout`, or with 0, calls have no deadline. `connect()` then waits up to 10 s.
+- After `close()`, calls reject with `RpcConnectionError` until `connect()` opens the client again.
+- After `drainTimeout`, `close()` waits up to a second for answers to go out, then cancels the rest.
+- Bun.serve's own HTTP/2 can't send the response trailers gRPC needs, which is why the transport runs
+  on grpc-js, over Bun's `node:http2`.
+
+### Exports
+
+The main entry exports the decorators, `GrpcContext`, `GrpcMethodStreamingType` and the `ClientGrpc`,
+`GrpcMetadata` and options types. `bunavel/microservices/grpc` exports `GrpcServerTransport`,
+`GrpcClientTransport` and `ClientGrpc`.
