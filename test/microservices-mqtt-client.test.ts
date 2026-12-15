@@ -160,22 +160,26 @@ for (const version of [4, 5] as const)
       };
 
       await connectedTo(broker, client);
-      const all: Promise<void>[] = [];
+      const all = [publish(client, 't', '', 1)];
 
-      for (let i = 0; i < 65_540; i++) all.push(publish(client, 't', '', 1));
+      await until(() => sent(broker, 'publish').length === 1);
+      // Jump near the wrap rather than send 65,535 messages.
+      (client as unknown as { session: { lastId: number } }).session.lastId = 65_532;
+
+      for (let i = 0; i < 6; i++) all.push(publish(client, 't', '', 1));
+
       // Handled now: if the test fails early, closing the client rejects them all.
       const settled = Promise.all(all);
 
       settled.catch(() => {});
-
-      await until(() => sent(broker, 'publish').length === 65_540, 20_000);
+      await until(() => sent(broker, 'publish').length === 7);
       const ids = sent(broker, 'publish').map((r) => r.packet.messageId as number);
 
-      expect(ids.slice(65_533, 65_538)).toEqual([65_534, 65_535, 2, 3, 4]);
-      expect(ids.includes(0)).toBe(false);
+      // Id 1 is still in flight, so the wrap goes on to 2.
+      expect(ids).toEqual([1, 65_533, 65_534, 65_535, 2, 3, 4]);
       broker.current!.send({ cmd: 'puback', messageId: 1 });
       await settled;
-    }, 60_000);
+    });
 
     test('the client stops on CONNACK timeout, and reconnects', async () => {
       const { broker, client, errors } = setup(version, { connectTimeout: 150 });

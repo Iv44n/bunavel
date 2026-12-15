@@ -1,7 +1,7 @@
 // Pre-request hooks on microservices: their order (options, then registered, before guards),
 // short-circuits and refusals, and the context they set (AsyncLocalStorage, headers), on TCP
 // and in-process.
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { Bunavel, Catch, Controller, Module, UseFilters, type ExceptionFilter } from 'bunavel';
 import { MessagePattern, RpcException, Transport, type RpcContext } from 'bunavel/microservices';
 import {
@@ -14,6 +14,8 @@ import {
 } from './fixtures/microservices-helpers';
 
 afterEach(closeAll);
+// Shared with other files in the same run: start each test empty.
+beforeEach(() => void (log.length = 0));
 afterEach(() => void (log.length = 0));
 
 import { HandlersModule, log, step, tenant } from './fixtures/pre-request-hooks';

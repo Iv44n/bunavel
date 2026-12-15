@@ -270,11 +270,13 @@ describe.skipIf(!S3_ENDPOINT)('s3Check against S3', () => {
         : { s3: { status: 'up' }, 's3:badkey': { status: 'up' } },
     );
     expect(body.error['s3:missing']).toMatchObject({ status: 'down', code: 'NoSuchBucket' });
+
     if (checksSignatures)
       expect(body.error['s3:badkey']).toMatchObject({
         status: 'down',
         code: 'SignatureDoesNotMatch',
       });
+
     expect(JSON.stringify(body)).not.toContain(SECRET);
   });
 
