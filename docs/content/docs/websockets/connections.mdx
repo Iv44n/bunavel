@@ -1,0 +1,187 @@
+---
+title: Connections
+description: Control which origins may connect, handle slow clients, detect dead peers, cancel messages and keep state per connection.
+---
+
+A WebSocket connection lives for minutes or hours, so a gateway has to decide who may open one, what to do
+with clients that read slowly, and when to give up on a silent peer. This page covers those settings. Start
+with [Gateways](/docs/websockets/gateways) if you haven't written one yet.
+
+## Origins
+
+Browsers don't apply the same-origin policy to WebSocket handshakes. With cookie authentication, another
+site could open a socket as the signed-in user. The `origin` option decides which pages may connect:
+
+| `origin`                      | Allows                                                                                                                        |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `'same-host'`                 | Pages whose `Origin` host and port equal the request's `Host` header. Works behind a TLS-terminating proxy that keeps `Host`. |
+| `'same-origin'`               | Pages whose scheme, host and port match the request URL. Only when the scheme reaches bunavel unchanged.                      |
+| `['https://app.example.com']` | The listed origins. Each must be an exact http(s) origin.                                                                     |
+| `(origin, req) => boolean`    | Your function; only `true` allows. Use it for wildcards or other schemes.                                                     |
+| `'*'`                         | Any origin.                                                                                                                   |
+
+```ts title="src/chat/chat.gateway.ts"
+@WebSocketGateway('/chat', { origin: ['https://app.example.com'] })
+export class ChatGateway {}
+```
+
+A refused origin gets a 403 before the upgrade. Requests without an `Origin` header (non-browser clients)
+are always allowed.
+
+<Callout type="warn">
+  `origin` is not authentication: any non-browser client can connect. Guard the upgrade as well, as
+  shown in [Authentication](/docs/websockets/gateways#authentication).
+</Callout>
+
+## Backpressure
+
+`client.send()`, `client.broadcast()` and broadcasts return Bun's send status:
+
+| Status            | Meaning                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------- |
+| a positive number | The bytes sent.                                                                             |
+| `-1`              | Queued, because the client reads slower than you send.                                      |
+| `0`               | Dropped, because the connection closed or it already buffers more than `backpressureLimit`. |
+
+After a `-1`, wait before sending more. Use `await client.drained()`, or the `handleDrain(client)` hook:
+
+```ts title="src/feed/feed.gateway.ts"
+@SubscribeMessage('replay')
+async replay(ctx: WsCtx) {
+  for (const item of await this.feed.all()) {
+    if (ctx.client.send('item', item) === -1) await ctx.client.drained();
+  }
+}
+```
+
+`client.pause()` stops reading a client that sends faster than you handle, and `client.resume()` starts
+again. The client then sees TCP backpressure.
+
+`backpressureLimit`, `closeOnBackpressureLimit` and `perMessageDeflate` apply to the whole server.
+Gateways that set them must agree, or boot fails.
+
+## Heartbeat and idle connections
+
+A peer that vanished (a phone that lost its network) sends no close frame, so its socket can stay open for
+minutes. Two options notice it:
+
+```ts title="src/chat/chat.gateway.ts"
+@WebSocketGateway('/chat', {
+  heartbeat: { interval: 25_000, timeout: 10_000 },
+  idleTimeout: 300_000,
+})
+export class ChatGateway {}
+```
+
+- `heartbeat` pings every connection each `interval` ms. A connection that answers with neither a pong
+  nor a message within `timeout` ms is terminated, and `handleDisconnect` runs with code 1006.
+- `idleTimeout` closes a connection that sent no message for that many ms, with code 4408
+  (`IDLE_CLOSE_CODE`) and reason `Idle timeout`. Pongs don't count as messages.
+
+Browsers and Bun's `WebSocket` answer pings by themselves. Without either option, Bun's own idle timeout
+pings a quiet connection shortly before 120 seconds and closes one that doesn't answer.
+
+## Cancellation
+
+Every message runs as its own call; [Cancellation](/docs/fundamentals/cancellation) explains calls and
+signals. `ctx.signal` aborts:
+
+- when the connection closes, shutdown included;
+- when an interceptor's `next({ signal })` signal aborts, for the code that `next()` runs;
+- when a [resilience](/docs/reliability/resilience) `@Timeout` on the handler gives up.
+
+Services reach the same signal through `callSignal()`. A reply that arrives after the connection closed is
+dropped.
+
+A message sent just before the client went away is still handled by default. Set `@CancelOnDisconnect()`
+(or `app.cancelOnDisconnect()`) to stop it as soon as the socket closes. See [Details](#details).
+
+## Request-scoped gateways
+
+A gateway is a singleton by default. Mark it request-scoped to get one instance per connection, kept until
+the socket closes:
+
+```ts title="src/game/game.gateway.ts"
+import { Injectable, Scope } from 'bunavel';
+
+@Injectable({ scope: Scope.REQUEST })
+@WebSocketGateway('/game')
+export class GameGateway {
+  private readonly moves: string[] = []; // per connection
+}
+```
+
+The instance is built in the upgrade request's scope, so it shares instances with the upgrade's guards.
+Messages share their connection's scope too: `REQUEST` is the upgrade request. See
+[Injection scopes](/docs/fundamentals/injection-scopes).
+
+## Options
+
+Connection options of `@WebSocketGateway(path, options)`. "Server-wide" options must be the same on every
+gateway that sets them, because Bun takes one WebSocket handler per server.
+
+| Option                     | Default       | Description                                                                                                               |
+| -------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `origin`                   | `'same-host'` | Which browser origins may connect. See [Origins](#origins).                                                               |
+| `heartbeat`                | off           | `{ interval, timeout }` in ms, or `false`.                                                                                |
+| `idleTimeout`              | off           | Close connections silent for this many ms (code 4408).                                                                    |
+| `maxPayloadLength`         | 16 MB         | Largest message in bytes; a larger one closes the socket with 1009.                                                       |
+| `backpressureLimit`        | 16 MB         | Bytes Bun buffers per slow connection before sends drop (`0`: no limit). Server-wide.                                     |
+| `closeOnBackpressureLimit` | `false`       | Close a connection (1006) at the limit instead of dropping. Server-wide.                                                  |
+| `perMessageDeflate`        | `false`       | `true`, or `{ compress?, decompress? }`. A message is compressed only when its send passes `compress: true`. Server-wide. |
+
+The other options are on [Gateways](/docs/websockets/gateways#options).
+
+## Details
+
+### Origins
+
+- `'same-host'` ignores the scheme.
+- `'same-origin'` works with plain HTTP or `listen({ tls })`. Behind a TLS-terminating or Host-rewriting
+  proxy it never matches.
+- Listed origins are compared with case and default ports normalized.
+- Under the default policy, the first refusal logs a warning naming the option to set.
+
+### Backpressure
+
+- For a broadcast, `0` means nothing was sent here: the server isn't listening, the room is empty, or the
+  message was dropped for at least one member. `subscriberCount(room)` tells an empty room apart.
+- `client.drained()` resolves at once when nothing is queued.
+- After `client.pause()`, messages already read are still delivered.
+
+### Heartbeat and idle timeout
+
+- `heartbeat` uses Bun's `ws.ping()`, with one timer per gateway.
+- `timeout` counts from a connection's oldest unanswered ping, so a `timeout` longer than `interval` works.
+- Paused clients are skipped by the heartbeat, since their pongs aren't read. `idleTimeout` is suspended
+  while a client is paused.
+- `idleTimeout` closes a connection within 1.25 times its value.
+
+### `maxPayloadLength`
+
+Bun takes the largest gateway's limit for the server, and smaller ones are checked per gateway.
+
+### `perMessageDeflate`
+
+`compress` and `decompress` each take `true`, `false`, `'shared'`, `'dedicated'`, `'disable'` or a size
+from `'3KB'` to `'256KB'`.
+
+### Cancellation
+
+- A retrying interceptor's `next()` starts afresh with a new signal.
+- A resilience `@Timeout` aborts the handler's invocation, not the whole message.
+- Without `@CancelOnDisconnect()`, the checkpoints between a message's stages (guards, validation,
+  interceptors, the handler) ignore the connection closing.
+- With it, those checkpoints stop the message, and the outermost interceptor's `next()` rejects as soon
+  as the socket closes.
+- An abort by an interceptor's signal answers `{ status: 'error', message: 'The call was aborted' }`,
+  without a log line.
+- The connection's scope stays open past its close until its messages' work settles. That covers work an
+  abort left running and scoped messages still running when it closed. It is capped by `shutdownTimeout`
+  as request scopes are (see [Lifecycle events](/docs/fundamentals/lifecycle-events)), and `app.close()`
+  waits for it.
+
+### Request scope
+
+A request-scoped guard, interceptor or filter on a message gets the instances the upgrade built. They live
+until the socket closes.

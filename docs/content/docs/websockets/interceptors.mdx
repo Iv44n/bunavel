@@ -75,7 +75,7 @@ export const deadline: Interceptor<WsContext> = {
 
 The sender gets an `exception`, `The call was aborted`, without a log line. What was running inside that
 `next()` finishes in the background: `finally` blocks run and its value is dropped. A retrying interceptor
-that calls `next()` again starts afresh. See [Gateways](/docs/websockets/gateways#cancellation) for every way
+that calls `next()` again starts afresh. See [Connections](/docs/websockets/connections#cancellation) for every way
 a message is cancelled.
 
 ## Where interceptors apply

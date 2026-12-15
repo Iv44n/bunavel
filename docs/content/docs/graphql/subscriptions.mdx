@@ -219,7 +219,7 @@ export class NoGuestsGuard implements CanActivate<GqlExecutionContext> {
 Browsers don't apply the same-origin policy to WebSocket handshakes, so with cookie authentication another
 site could open a socket as the signed-in user. `subscriptions.origin` decides which pages may connect, with
 the same choices as a gateway's `origin` and the same default, `'same-host'`; see
-[Gateways](/docs/websockets/gateways#origins). A foreign origin is refused before the upgrade. Requests
+[Connections](/docs/websockets/connections#origins). A foreign origin is refused before the upgrade. Requests
 without an `Origin` header (non-browser clients) are always allowed.
 
 ### Limits and closing

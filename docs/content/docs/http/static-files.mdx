@@ -16,20 +16,18 @@ app.useStaticAssets('./public', { prefix: '/static' });
 `./public/logo.png` is now served at `/static/logo.png`, for `GET` and `HEAD`, with:
 
 - `Content-Type` from the file's extension;
-- a weak `ETag` (`W/"<size>-<mtime>"`) and `Last-Modified`, with 304 responses to conditional
-  requests;
+- a weak `ETag` and `Last-Modified`, with 304 responses to conditional requests;
 - range requests;
 - `index.html` for directories;
 - `Cache-Control: public, max-age=0`, so browsers revalidate and see a deploy at once.
 
 Non-canonical paths (`..`, `%2F`), dotfiles (`.env`, `.git`) and symlinks leading out of the
-directory are refused. File names must match exactly, including case and Unicode normalization: a
-name stored decomposed, as some macOS tools write it, must be requested that way.
+directory are refused. File names must match exactly, including case.
 
 ### Precedence
 
-Routes and controllers take precedence over files. Without a `prefix` (the default is `'/'`), files
-are served for GET requests no route claims, and everything else still gets the app's 404.
+Routes and controllers take precedence over files. Without a `prefix`, files are served for GET
+requests no route claims, and everything else still gets the app's 404.
 
 - Several root directories may be registered; they are tried in order. A miss under a prefix falls
   back to them, not to a shorter prefix.
@@ -44,68 +42,30 @@ not run on files.
 
 ### Paths in bundles and executables
 
-Resolve the directory from your bundle, not the working directory, once you build the app:
-`join(import.meta.dir, 'public')` in a bundle. In a single-file executable built with
-`--asset ./public`, `app.useStaticAssets(join(import.meta.dir, 'public'))` serves the embedded
-files. Embedded files have no modification time, so they are revalidated by a content-hash `ETag`,
-without `Last-Modified`, and are always served from JavaScript. See
+Once you build the app, resolve the directory from your bundle, not the working directory:
+
+```ts title="src/main.ts"
+import { join } from 'node:path';
+
+app.useStaticAssets(join(import.meta.dir, 'public'));
+```
+
+In a single-file executable built with `--asset ./public`, this serves the embedded files. See
 [Deployment](/docs/deployment).
 
 ## Served by Bun
 
-By default (`native: true`), `listen()` registers each file under the directory as a native
-`Bun.serve` route, so Bun answers it with `sendfile` and no JavaScript per request. Native responses
-carry the same headers as the JavaScript path: `ETag`, `Last-Modified`, `Content-Type`,
-`Cache-Control`, and for `application/octet-stream` the `Content-Disposition: filename="..."` that
-Bun adds to file responses.
+By default (`native: true`), `listen()` registers each file as a native `Bun.serve` route. Bun then
+answers it with `sendfile`, with no JavaScript per request and the same headers.
 
-Conditional requests behave as Bun implements them, and the JavaScript path matches them exactly:
+A file stays native only when no middleware would run on it. `app.use()` middleware keeps every file
+in JavaScript, except built-ins that only add fixed headers, such as `useSecurityHeaders()` and
+`enableCors()` with a fixed origin. Middleware aimed at other paths, such as `forRoutes('/api/*')`,
+doesn't count. [Details](#which-files-are-served-natively) has the full rules.
 
-- `If-None-Match` (a list or `*`, compared weakly) gives a 304; when it is present,
-  `If-Modified-Since` is ignored.
-- `If-Match` passes only for `*` or a strong match, so with the weak `ETag` it answers 412. Without
-  `If-Match`, `If-Unmodified-Since` answers 412 when the file changed after that date.
-- `If-Range` with the weak `ETag` serves the whole file.
-- `HEAD` with a `Range` header gets the 206 or 416 headers.
-
-Limits of the scan:
-
-- Up to 1024 files per directory are registered, found breadth first, and 2048 across all
-  directories. At most 1000 directories are read per scan. A boot warning names the directories a
-  limit cut short.
-- Dotfiles, symlinks, names containing `*` or `\`, and octet-stream files whose names are not plain
-  ASCII are not registered. Symlinks inside the directory are served by the JavaScript handler.
-- A directory holding `index.html` also answers at `dir/`.
-- The scan runs at `listen()`, so apps that only use `app.handle()` never pay for it.
-
-### When a file is served natively
-
-The decision is made per file, from its URL: a file is served natively when no middleware would run
-on a GET (or HEAD) for it.
-
-- `app.use()` middleware keeps every file in JavaScript, except the built-ins that only add fixed
-  headers to a file's response, or nothing: `useSecurityHeaders()`, `enableCors()` with a fixed
-  origin, `useCsrf()`, `useSignedCookies()` and `useCompression({ static: false })`. The native
-  routes carry their headers instead.
-- Module middleware aimed at other paths does not count. A single-page app at the root with auth on
-  `forRoutes('/api/*')` is served natively as it is.
-- A file that middleware covers (`forRoutes('/static/private/*')`, honouring `exclude()`) goes
-  through it, from JavaScript.
-- A file is never registered over a route that would answer its URL first: an exact or `:param`
-  route, a longer wildcard, another directory's prefix, or a HEAD-only route (for HEAD). Root files
-  only get URLs no route matches.
-- Several root directories keep their order: a later one's file goes native only where every
-  earlier one is served natively and holds nothing at that path.
-- The check runs at every rebuild, so a file added later under a guarded path gets the middleware
-  too.
-- `app.handle()` always uses the JavaScript handler, which sends the same headers.
-
-`{ middleware: false }` opts a directory out of catch-all middleware: `app.use()` and modules'
-`forRoutes('*')` (CORS headers, request ids, logging). Its files can then be served natively anyway.
-Middleware aimed at specific paths still applies: a file it covers is served as without the option,
-with all its middleware, so the option never drops a guard on part of the files. For a root
-directory, its files are tried before the 404's middleware, but only if no default root directory
-comes before it.
+`{ middleware: false }` opts a directory out of catch-all middleware (`app.use()` and
+`forRoutes('*')`), so its files can be native anyway. Middleware aimed at specific paths still
+applies to the files it covers.
 
 ```ts title="src/main.ts"
 app.use(requestId());
@@ -114,59 +74,16 @@ app.useStaticAssets('./public', { middleware: false }); // native despite app.us
 
 ### Changes on disk
 
-Bun reads each file's metadata on every request, so a changed body is served at once. The routes
-themselves follow the directory's watcher:
-
-- The first change the watcher reports arms a 50 ms timer, and later changes are absorbed until it
-  fires, so a stream of changes (a log written every millisecond) cannot put the rebuild off. Then
-  the directory is rescanned and the server reloads its routes (`server.reload()`).
-- Rebuilds start at most once per ten times the last one's duration (never sooner than 50 ms apart,
-  and never more than 2 seconds), so a large directory under constant churn does not spend its time
-  rescanning. A change during a rebuild gets one more after it.
-- So routes catch up about 50 ms plus the watcher's latency after a change when the directory is
-  quiet, and within the larger of 50 ms and ten rebuilds' time (at most 2 seconds) under churn.
-- As a backstop for lost events, every 30 seconds the registered files are checked against the disk
-  (size, modification time and where they resolve), 256 files per event-loop turn. Any difference
-  triggers a rebuild.
-- Every second, each native file and its directories are checked for having become a symlink or
-  something other than a regular file. One that has loses its native route at once, without waiting
-  for a rebuild.
-
-New files become native, deleted ones are removed, a changed file gets its new `ETag`, and a file or
-folder replaced by a symlink drops out of the native routes so the JavaScript handler checks it.
-Until the rebuild, a deleted file falls through to the JavaScript handler, which answers 404, and new
-files are served by it.
-
-If the directory path itself is re-pointed (an atomic deploy with `ln -sfn release-2 public`) or
-deleted and recreated, the watch follows the new directory.
-
-A directory is served natively only while its watcher works. If the watch cannot start (on Linux,
-out of inotify watches, common in containers) or breaks later, the directory is served from
-JavaScript and one warning names it and the reason. The watch is retried at most every 5 seconds,
-and the directory becomes native again once it starts.
+Edits to a file are served at once. New and deleted files are served correctly at once too, from
+JavaScript. The native routes catch up within about 50 ms, or up to 2 seconds when the directory
+changes constantly. If the directory can't be watched (on Linux, usually
+the inotify limit in containers), it is served from JavaScript and a warning says why.
 
 <Callout type="warn">
   For a directory that untrusted parties can write to, use `native: false`. Native serving checks
-  the disk in the background, not per request: until the next check (up to a second), Bun follows
-  the old route's path, which a swapped-in symlink could redirect. The JavaScript handler checks
-  every request.
+  the disk in the background, so for up to a second Bun can follow a swapped-in symlink. The
+  JavaScript handler checks every request.
 </Callout>
-
-### The JavaScript handler
-
-The JavaScript handler serves what is not native: files added since the last rebuild, symlinks,
-files past the limits, other spellings of a path (`%40` for `@`, lowercase hex), directories under
-middleware, embedded files, and `native: false`.
-
-- It caches each lookup with the file's size and modification time, misses included. Paths longer
-  than 256 characters are not cached, and the cache holds at most 10,000 files and 1,000 misses.
-- A cached file costs one `stat()` per request. If the file has changed or gone, the path is looked
-  up again.
-- The directory's recursive `fs.watch()` clears the cache on any change, and entries expire after
-  2 s in case an event is lost. If the watcher cannot start, nothing is cached.
-- Each uncached lookup resolves the directory again, so a re-pointed directory restarts the watch.
-- A path is checked segment by segment against the real names, then with `realpath()` against the
-  directory.
 
 ### Compression
 
@@ -195,34 +112,25 @@ claims, so the client-side router can take over.
 - Pages answer `GET` and `HEAD` only, so other methods still get the JSON 404.
 - Controllers, mounts, gateways and static prefixes beat a wildcard page, and so do the page's own
   asset URLs.
-- Under a wildcard page, GETs below an `exclude` prefix (default `['/api']`) or below any
-  controller's prefix (`/cats/7/edit` for `@Controller('cats')`) do not get the page. They go to
-  whatever route would have answered without it (a `GET '/:username'` still gets `/api`), and
-  otherwise get the JSON 404.
+- Under a wildcard page, GETs below an `exclude` prefix or below any controller's prefix don't get
+  the page. They go to whatever route would have answered without it, or get the JSON 404.
 - A page at `'/app/*'` also answers `/app`.
 
 ```ts title="src/main.ts"
 app.useHtml('/*', index, { exclude: ['/api', '/rpc'] });
 ```
 
-With a [global prefix](/docs/faq/global-prefix), a wildcard page keeps the JSON 404 under the prefix
-and under every URI version a route is served at. A miss on a [versioned](/docs/http/versioning)
-route never falls through to a page.
-
-These are errors at boot:
-
-- a page on a path that a GET route, mount, static prefix or gateway already serves;
-- a wildcard page over a root `useStaticAssets()` whose files it would hide: `'/*'`, or `'/app/*'`
-  when the directory has an `app/` folder (give the files a prefix);
-- a wildcard page whose base is a controller prefix (`'/cats/*'`);
-- a wildcard page inside an excluded prefix.
+A page that would shadow a route, a static directory or a controller prefix is an error at boot.
+[Details](#html-pages) lists the cases.
 
 ### Middleware does not run on pages
 
-Bun serves the HTML and its assets natively, without calling bunavel, and a handler cannot return a
-bundle. So middleware, guards and filters do not run on pages. Keep the HTML shell public, and
-protect the data it fetches from your API routes. `app.use()` middleware still runs on API routes and
-on the 404s under excluded prefixes.
+Bun serves the HTML and its assets natively, without calling bunavel. So middleware, guards and
+filters do not run on pages.
+
+<Callout title="Hint">
+  Keep the HTML shell public, and protect the data it fetches from your API routes.
+</Callout>
 
 ### Development
 
@@ -239,27 +147,24 @@ and others) go in `bunfig.toml` under `[serve.static]`.
 
 ### Production
 
-Bundle the server entry ahead of time:
+Bundle the server entry ahead of time, then start it from inside the output directory:
 
 ```sh
 bun build --target=bun --production --public-path=/ --outdir=dist ./src/main.ts
+cd dist && bun main.js
 ```
 
-The pages' JS and CSS go to `dist/` with content hashes, and the bundle carries a manifest that
-`Bun.serve` serves them from.
-
+- The pages' JS and CSS go to `dist/` with content hashes, served from a manifest in the bundle.
 - Without `--public-path=/`, asset URLs come out relative (`./index-abc.js`), and deep links under a
   wildcard page break.
-- Bun looks up the emitted files relative to the working directory, so start the server from inside
-  the output directory: `cd dist && bun main.js`.
+- Bun looks up the emitted files relative to the working directory, hence the `cd dist`.
 - Build with `NODE_ENV` unset or set to `production`, because the build inlines it.
 
 ### In tests
 
-`app.handle()` follows the same routing, but Bun bundles only inside `Bun.serve`. So a page answers
-`501` with an `x-bunavel-html: <route>` header, which still lets a test check that a path reaches
-it. When the app was built with `bun build`, `handle()` serves the built HTML instead, read from the
-manifest with its `ETag`.
+Bun bundles only inside `Bun.serve`, so under `app.handle()` a page answers `501` with an
+`x-bunavel-html: <route>` header. A test can still check that a path reaches it. When the app was
+built with `bun build`, `handle()` serves the built HTML instead, with its `ETag`.
 
 ## Options
 
@@ -276,3 +181,93 @@ manifest with its `ETag`.
 | Option    | Type       | Default    | Description                                                                                          |
 | --------- | ---------- | ---------- | ---------------------------------------------------------------------------------------------------- |
 | `exclude` | `string[]` | `['/api']` | Wildcard pages only: prefixes whose unmatched GETs keep the JSON 404. Controller prefixes always do. |
+
+## Details
+
+### Headers and conditional requests
+
+The `ETag` is `W/"<size>-<mtime>"`. Native responses carry the same headers as the JavaScript path.
+For `application/octet-stream` files that includes the `Content-Disposition: filename="..."` Bun adds
+to file responses.
+
+Conditional requests behave as Bun implements them, and the JavaScript path matches them exactly:
+
+- `If-None-Match` (a list or `*`, compared weakly) gives a 304; when it is present,
+  `If-Modified-Since` is ignored.
+- `If-Match` passes only for `*` or a strong match, so with the weak `ETag` it answers 412.
+- Without `If-Match`, `If-Unmodified-Since` answers 412 when the file changed after that date.
+- `If-Range` with the weak `ETag` serves the whole file.
+- `HEAD` with a `Range` header gets the 206 or 416 headers.
+
+Embedded files in a single-file executable have no modification time. They are revalidated by a
+content-hash `ETag`, without `Last-Modified`, and are always served from JavaScript.
+
+File names are also compared without Unicode normalization: a name stored decomposed, as some macOS
+tools write it, must be requested that way.
+
+### Which files are served natively
+
+The scan runs at `listen()`, so apps that only use `app.handle()` never pay for it. `app.handle()`
+always uses the JavaScript handler, which sends the same headers.
+
+- Up to 1024 files per directory are registered, breadth first, and 2048 across all directories.
+- At most 1000 directories are read per scan.
+- A boot warning names the directories a limit cut short.
+- Symlinks, names containing `*`, and octet-stream files whose names are not plain ASCII are not
+  registered; the JavaScript handler serves them. Dotfiles and names containing `\` are refused.
+- A directory holding `index.html` also answers at `dir/`.
+
+The decision is made per file, from its URL: a file is native when no middleware would run on a GET
+(or HEAD) for it.
+
+- The `app.use()` built-ins that keep files native are `useSecurityHeaders()`, `enableCors()` with a
+  fixed origin, `useCsrf()`, `useSignedCookies()` and `useCompression({ static: false })`. The
+  native routes carry their headers instead.
+- A file that module middleware covers (`forRoutes('/static/private/*')`, honouring `exclude()`)
+  goes through it, from JavaScript.
+- A file is never registered over a route that would answer its URL first: an exact or `:param`
+  route, a longer wildcard, another directory's prefix, or a HEAD-only route (for HEAD).
+- Several root directories keep their order: a later one's file goes native only where every
+  earlier one is served natively and holds nothing at that path.
+- The check runs at every rebuild, so a file added later under a guarded path gets the middleware
+  too.
+- With `{ middleware: false }` on a root directory, its files are tried before the 404's middleware,
+  but only if no default root directory comes before it.
+
+### How changes are tracked
+
+- A watcher on the directory triggers a rescan and `server.reload()`. Under constant churn, rebuilds
+  are rate-limited, so routes may lag by up to 2 seconds.
+- Until the rebuild, new files are served from JavaScript, and a deleted file gets a 404 from it.
+- If the directory path is re-pointed (an atomic deploy with `ln -sfn release-2 public`) or deleted
+  and recreated, the watch follows the new directory.
+- A periodic check against the disk catches events the watcher lost.
+- Every second, a native file that became a symlink or something other than a regular file loses
+  its native route at once.
+- If the watch fails, it is retried at most every 5 seconds, and the directory becomes native again
+  once it starts.
+
+The JavaScript handler serves what is not native: files added since the last rebuild, symlinks,
+files past the limits, other spellings of a path (`%40` for `@`), files under middleware, embedded
+files, and `native: false`. It caches lookups until the watcher reports a change, so a cached file
+costs one `stat()` per request. Entries expire after 2 s in case an event is lost, and nothing is
+cached while the watcher isn't working. Each path is checked segment by segment against the real
+names, then with `realpath()` against the directory.
+
+### HTML pages
+
+With a [global prefix](/docs/faq/global-prefix), a wildcard page keeps the JSON 404 under the prefix
+and under every URI version a route is served at. A miss on a [versioned](/docs/http/versioning)
+route never falls through to a page.
+
+Under a wildcard page, a GET below a controller's prefix (`/cats/7/edit` for `@Controller('cats')`)
+goes to whatever route would have answered without the page: a `GET '/:username'` still gets `/api`.
+`app.use()` middleware still runs on API routes and on the 404s under excluded prefixes.
+
+These are errors at boot:
+
+- a page on a path that a GET route, mount, static prefix or gateway already serves;
+- a wildcard page over a root `useStaticAssets()` whose files it would hide: `'/*'`, or `'/app/*'`
+  when the directory has an `app/` folder (give the files a prefix);
+- a wildcard page whose base is a controller prefix (`'/cats/*'`);
+- a wildcard page inside an excluded prefix.

@@ -12,7 +12,7 @@ Calls to other systems fail in ordinary ways: a carrier API is slow for a minute
 - **Outbound rate limit**: stay inside a dependency's request budget.
 - **Fallback**: answer with something else when everything above has failed.
 
-You declare them with `@Retry`, `@Timeout`, `@CircuitBreaker`, `@Bulkhead`, `@Fallback` and `@Resilience(preset)`, or build them in code with `ResilienceService`. The decorators wrap the method itself rather than going through an interceptor, so they work on routes, gateway handlers, queue processors and **any provider method**. A route without them is compiled exactly as before.
+You declare them with `@Retry`, `@Timeout`, `@CircuitBreaker`, `@Bulkhead`, `@Fallback` and `@Resilience(preset)`, or build them in code with `ResilienceService`. The decorators wrap the method itself, so they work on routes, gateway handlers, queue processors and **any provider method**.
 
 ## Setup
 
@@ -46,7 +46,7 @@ export class CarrierClient {
 }
 ```
 
-`attempts` counts the first call, so the default of 3 means up to two retries. The backoff starts at `delay` (200ms), multiplies by `factor` (2) each time, is capped at `maxDelay` (30s), and is randomised with full jitter. Pass `retryIf` to decide which errors are worth retrying:
+`attempts` counts the first call, so the default of 3 means up to two retries, with exponential backoff and jitter (see [Options](#options)). Pass `retryIf` to choose which errors to retry:
 
 ```ts title="src/quotes/carrier.client.ts"
 @Retry({ attempts: 4, retryIf: (e) => !(e instanceof InvalidQuote) })
@@ -55,7 +55,7 @@ async quote(id: string, signal?: AbortSignal): Promise<Quote> {
 }
 ```
 
-By default every error is retried except client errors: a 4xx (read from the error's `status` or `statusCode`) is not retried, except 408 and 429, which mean "not now" rather than "no".
+By default every error is retried except a 4xx, read from the error's `status` or `statusCode`. 408 and 429 are retried, since they mean "not now" rather than "no".
 
 <Callout type="warn">
   Provider methods and policies always retry. Wrap only what is safe to run twice. HTTP routes are
@@ -66,9 +66,9 @@ By default every error is retried except client errors: a 4xx (read from the err
 
 `@Timeout(duration)` gives up on an attempt that runs too long, with a `TimeoutError`. Durations are milliseconds or strings: `'200ms'`, `'1.5s'`, `'30s'`, `'5m'`, `'1h'`.
 
-Giving up is only half the job: the work should stop too. Every attempt has its own `AbortSignal`, aborted when the attempt times out (with the `TimeoutError` as its reason) and when the caller's own signal aborts. The method can get it in two ways.
+Giving up is only half the job: the work should stop too. Every attempt has its own `AbortSignal`. It aborts when the attempt times out, with the `TimeoutError` as its reason, and when the caller's own signal aborts. The method gets it in one of two ways.
 
-**The signal slot.** If the method's last argument is an `AbortSignal`, the wrapper puts the attempt's signal in that slot. In `quote(id, signal?)` above, `fetch` receives a signal that aborts on the timeout. A caller that passes no signal is unaffected; a caller that passes one becomes the parent of each attempt's signal.
+**The signal slot.** If the method's last argument is an `AbortSignal`, the wrapper puts the attempt's signal in that slot. In `quote(id, signal?)` above, `fetch` receives a signal that aborts on the timeout. A signal the caller passes becomes the parent of each attempt's signal.
 
 **`currentAttempt()`** returns `{ signal, attempt, source }`:
 
@@ -85,9 +85,7 @@ export class CarrierClient {
 }
 ```
 
-Call it synchronously at the top of the method, before any `await`, the same way you call `inject()` in a constructor. After an `await` it throws. bunavel's AsyncLocalStorage carries only the current call (see [Cancellation](/docs/fundamentals/cancellation)), not the attempt, which is why the attempt reaches the method this way. TC39 decorators have no parameter decorators, so there is no `@Signal()` argument either.
-
-The signals (and their `AbortController`s) are only built when something reads them or a timeout fires; until then a timeout costs one timer.
+Call it synchronously at the top of the method, before any `await`, as you call `inject()` in a constructor. After an `await` it throws.
 
 ## Circuit breakers
 
@@ -101,14 +99,14 @@ async quote(id: string, signal?: AbortSignal): Promise<Quote> {
 }
 ```
 
-The breaker opens once the window holds at least `minimumCalls` (10) calls and `failureRateThreshold` (50 %) of them failed. The window is the last 20 calls by default (`{ type: 'count', size: 20 }`), or a span of time (`{ type: 'time', size: '30s' }`). Breakers with the same `name` share their state.
+The breaker opens once the window holds at least `minimumCalls` calls and `failureRateThreshold` percent of them failed. The window counts calls or spans a time. Breakers with the same `name` share their state.
 
-Breakers are lazy, with no timers. An open breaker turns **half-open** on the first call after `openDuration` and admits `halfOpenMaxCalls` (1) probes. Any failure reopens it; that many successes close it with an empty window.
+After `openDuration`, the next call finds the breaker **half-open**, and `halfOpenMaxCalls` probes go through. Any failure reopens it. That many successes close it with an empty window.
 
 - A probe that never settles keeps the breaker half-open, so pair a breaker with a timeout.
-- Client errors (4xx other than 408 and 429) don't count against the breaker. Timeouts count as failures. `recordIf(error)` decides otherwise; a `recordIf` that throws counts the call as a failure.
-- A count window smaller than `minimumCalls` throws, since the breaker could never open.
-- A time window slides in tenths of its size.
+- 4xx errors other than 408 and 429 don't count against the breaker. Timeouts do. `recordIf(error)` decides otherwise.
+
+See [Details](#details) for window rules.
 
 ## Bulkheads
 
@@ -121,7 +119,7 @@ async label(id: string) {
 }
 ```
 
-`maxConcurrent` (10) calls run; up to `maxQueue` (0) wait for a slot, each for at most `queueTimeout` (no limit by default). Anything beyond is rejected at once with `BulkheadFullError`. Bulkheads with the same `name` share their slots.
+`maxConcurrent` calls run. Up to `maxQueue` wait for a slot, each for at most `queueTimeout`. Anything beyond is rejected at once with `BulkheadFullError`. Bulkheads with the same `name` share their slots.
 
 ## Fallbacks
 
@@ -145,7 +143,7 @@ export class QuotesController {
 }
 ```
 
-The fallback sees every failure, including open breakers and full bulkheads. By default it answers everything except client errors (4xx other than 408 and 429); `handleIf(error)` in its options decides otherwise. A missing fallback method fails boot.
+The fallback sees every failure, including open breakers and full bulkheads. By default it answers everything except 4xx errors other than 408 and 429. `handleIf(error)` in its options decides otherwise. A missing fallback method fails boot.
 
 ## Presets
 
@@ -182,15 +180,17 @@ A preset's breaker, bulkhead and rate limiter are named after the preset, so eve
 
 ### Outbound rate limits
 
-`outboundRateLimit: { limit, interval, maxWait }` keeps calls to a dependency within `limit` per `interval`. A call waits up to `maxWait` (0) for its turn and is otherwise rejected with `RateLimitedError`. It exists in presets, `create()` and class-level `@Resilience` only; there is no separate decorator.
+`outboundRateLimit: { limit, interval, maxWait }` keeps calls to a dependency within `limit` per `interval`. A call waits up to `maxWait` for its turn and is otherwise rejected with `RateLimitedError`. It exists in presets, `create()` and class-level `@Resilience` only; there is no separate decorator.
 
 ### Resolution
 
-Each stage is resolved on its own: the method's decorator, else the class's, else the preset. `defaults` fill in fields but never turn a stage on. `@Retry(false)`, `@Timeout(false)`, `@CircuitBreaker(false)` and `@Bulkhead(false)` turn off a stage that the class or preset sets. A bare `@Timeout()` takes the preset's timeout, then `defaults.timeout`, then 5 s.
+Each stage is resolved on its own: the method's decorator, else the class's, else the preset.
 
-The decorators also go on a controller, gateway or processor class, where they apply to every route, `@SubscribeMessage` and `@Process` handler. On a class with no handlers they throw: decorate the methods instead.
+- `defaults` fill in fields but never turn a stage on.
+- `@Retry(false)`, `@Timeout(false)`, `@CircuitBreaker(false)` and `@Bulkhead(false)` turn off a stage that the class or preset sets.
+- On a controller, gateway or processor class, the decorators apply to every route, `@SubscribeMessage` and `@Process` handler.
 
-Bad options throw where they are written (the decorator, `forRoot()`, `create()`).
+Bad options throw where they are written: the decorator, `forRoot()` or `create()`.
 
 ## Stage order
 
@@ -199,10 +199,10 @@ Stacked decorators make one wrapper, and the stages always run in this order, ou
 **fallback → retry → circuit breaker → outbound rate limit → bulkhead → timeout** → the method
 
 - The fallback sees everything, including open breakers and full bulkheads.
-- Every attempt passes through the breaker, so each one is recorded, and an open breaker stops the retries at once. Rejections (`CircuitOpenError`, `BulkheadFullError`, `RateLimitedError`) are never retried.
-- The rate limiter counts real outgoing calls, retries included, as the remote side does. It sits outside the bulkhead, so a call waiting for its turn holds no slot.
-- Backoff sleeps hold neither a token nor a slot.
-- The timeout is innermost, so it applies **per attempt**, and a timed-out attempt gives its slot back.
+- Every attempt passes through the breaker, so an open breaker stops the retries at once.
+- Rejections (`CircuitOpenError`, `BulkheadFullError`, `RateLimitedError`) are never retried.
+- The rate limiter counts real outgoing calls, retries included, as the remote side does.
+- The timeout is innermost, so it applies **per attempt**.
 
 ## Policies in code
 
@@ -229,30 +229,35 @@ export class Rates {
 }
 ```
 
-`execute(fn, options)` runs `fn({ signal, attempt, source })` through the policy's stages. Its options are `signal` (aborts the call and its retries), `source` (labels events and errors), `fallback(error)` and `fallbackIf(error)` (default: all errors but 4xx). `retryOnResult(result, attempt)` retries on a returned value, such as a 503 `Response`; it exists on policies and presets only.
+`execute(fn, options)` runs `fn({ signal, attempt, source })` through the policy's stages:
 
-A policy's retry always applies, since there is no HTTP method to check, so wrap only calls that are safe to repeat.
+| Option              | Description                                              |
+| ------------------- | -------------------------------------------------------- |
+| `signal`            | Aborts the call and its retries.                         |
+| `source`            | Labels events and errors.                                |
+| `fallback(error)`   | Answers instead of throwing.                             |
+| `fallbackIf(error)` | Which errors the fallback answers. Default: all but 4xx. |
+
+`retryOnResult(result, attempt)` retries on a returned value, such as a 503 `Response`. It exists on policies and presets only. A policy's retry always applies, so wrap only calls that are safe to repeat.
 
 ## Retry rules
 
-- **HTTP routes.** Only GET, HEAD and OPTIONS are retried. `@Retry({ idempotent: true })` (or a preset's `retry.idempotent`) opts another method in. `@Retry` on a route that will never retry (a POST without `idempotent`) logs a warning at boot.
+- **HTTP routes.** Only GET, HEAD and OPTIONS are retried. `@Retry({ idempotent: true })` (or a preset's `retry.idempotent`) opts another method in. `@Retry` on a route that will never retry logs a warning at boot.
 - **On a route, only the handler runs again.** Guards, middleware, validation and interceptors run once per request.
-- **Request bodies.** A retried route must read its body with `ctx.readBody()` or `ctx.formData()`, which cache it; `ctx.req.json()` consumes it on the first attempt. A handler that read `ctx.req` itself isn't retried: its first error is answered, and a warning is logged once.
-- **Gateways and queues.** On gateway and queue handlers only a decorator's retry runs, not a preset's (BullMQ has its own `attempts`).
+- **Request bodies.** A retried route must read its body with `ctx.readBody()` or `ctx.formData()`, which cache it. A handler that reads `ctx.req` itself isn't retried.
+- **Gateways and queues.** Only a decorator's retry runs, not a preset's. BullMQ has its own `attempts`.
 - **Provider methods and policies** always retry.
-- **Aborts.** The caller aborting (a client disconnect, a cancelled job) stops everything and counts as nothing. A resilient method doesn't start, retry or fall back once the call it runs in was aborted.
+- **Aborts.** When the caller aborts (a client disconnect, a cancelled job), nothing starts, retries or falls back, and the abort counts as nothing.
 
 ## Timeouts on handlers
 
-On routes, `ctx.signal` (the request's) is the parent of every attempt's signal. For a queue handler, the job's signal (`(job, token, signal)`) fills the signal slot.
+On routes, the request's `ctx.signal` is the parent of every attempt's signal. For a queue handler, the job's signal (`(job, token, signal)`) fills the signal slot.
 
-A `@Timeout` on a handler (route, message handler or resolver) that gives up with no `@Fallback` answering aborts its `ctx.signal`. That aborts the handler's invocation, not the whole call, so an interceptor that catches the error (and calls `next()` again) or a filter still runs in a live call. Under a `@Retry`, each attempt has its own signal: a timed-out attempt is aborted while the next one runs.
-
-Run outside the call (`@Transactional({ cancellable: false })`), the handler isn't stopped, but the call still waits for it. On a service method the handler calls, even one given `ctx`, a timeout fails that method only.
+A `@Timeout` on a handler that gives up with no `@Fallback` answering aborts the handler's `ctx.signal`. It aborts the handler's invocation, not the whole call, so interceptors and filters still run. [Cancellation](/docs/fundamentals/cancellation) explains calls and signals; see [Details](#details) for the edge cases.
 
 ## Errors
 
-The errors are typed for any caller, and mapped for HTTP through the app's [error mapping](/docs/http/error-mapping): they reach filters as the mapped `HttpException`, with the original as `cause`.
+The errors are typed for any caller, and mapped for HTTP through the app's [error mapping](/docs/http/error-mapping). Filters receive the mapped `HttpException`, with the original as `cause`.
 
 | Error               | `code`          | HTTP | Header        |
 | ------------------- | --------------- | ---- | ------------- |
@@ -262,8 +267,8 @@ The errors are typed for any caller, and mapped for HTTP through the app's [erro
 | `RateLimitedError`  | `RATE_LIMITED`  | 503  | `Retry-After` |
 
 - Response bodies are `{ statusCode, message, code }`.
-- `Retry-After` is in whole seconds, at least 1, as the throttler sends it.
-- An outbound rate limit answers 503, not the throttler's 429: the client didn't send too many requests, the server ran out of budget for a dependency.
+- `Retry-After` is in whole seconds, at least 1.
+- An outbound rate limit answers 503, not 429: the client didn't send too many requests, the server ran out of budget for a dependency.
 - All of them extend `ResilienceError` (`code`, `policy`, `source`), with `timeoutMs`, `retryAfterMs`, or `reason`/`active`/`queued`.
 - `mapErrors: false` turns the mapping off; `app.mapErrors(resilienceErrors())` adds it by hand.
 - WebSocket gateways get an `exception` event with the same message.
@@ -282,26 +287,19 @@ The errors are typed for any caller, and mapped for HTTP through the app's [erro
 | `rate-limited`                                        | the outbound rate limit refused a call |
 | `fallback`                                            | a fallback answered                    |
 
-With `EventsModule` in the app, they are also emitted as `resilience.<type>`, so a listener can react with `@OnEvent('resilience.circuit-open')`. `@bunavel/events` is an optional peer, loaded only if installed; `events: false` turns this off. See [Events](/docs/application/events).
+With `EventsModule` in the app, they are also emitted as `resilience.<type>`, so a listener can react with `@OnEvent('resilience.circuit-open')`. See [Events](/docs/application/events).
 
-The logger (the console by default, or [`LoggerModule`](/docs/application/logging) when imported; `logger: false` silences it) logs breaker transitions, with openings as warnings.
+Breaker transitions are logged, openings as warnings, through [`LoggerModule`](/docs/application/logging) when it is imported.
 
-`service.circuitBreakers()` lists breakers, each with `name`, `state`, `await stats()` (calls, failures, failure rate, `retryAfterMs`...), `trip()` and `reset()`. `service.circuitBreaker(name)` looks one up; `bulkheads()` and `rateLimiters()` list the others.
+`service.circuitBreakers()` lists breakers, each with `name`, `state`, `await stats()`, `trip()` and `reset()`. `service.circuitBreaker(name)` looks one up; `bulkheads()` and `rateLimiters()` list the others.
 
 ## State
 
-- State is per process and per app. Two apps in one process (tests) don't share breakers.
-- The breaker store is pluggable (`forRoot({ store })`, the `CircuitBreakerStore` interface). Its methods may return promises and it owns the state machine, so a shared Redis store (one Lua script per method) can be added without API changes. Only the in-memory store, `MemoryCircuitBreakerStore`, exists today.
-- Bulkheads and rate limiters are in-process.
+Breakers, bulkheads and rate limiters are per process and per app. Two apps in one process (tests) don't share breakers. Breaker state lives in a pluggable store; see [Details](#details).
 
 ## Inheritance
 
-- A subclass inherits decorated methods. Class-level decorators merge down the chain, and the nearest class wins per stage.
-- An override replaces the method together with its decorators: decorate the override again, or call `super.method()`, which runs through the parent's policies with state of its own (names and sources use the declaring class, so a one-slot bulkhead on both doesn't deadlock).
-- Class-level decorators are the exception: at boot they also wrap a subclass's own handlers and handlers it overrides without decorators.
-- When an override calls `super.method()` before its first `await` (`return super.x(ctx)`), the class-level layer runs once, in the outer call, and the inner call keeps only its own method decorators. A super call made after an `await` can't be tied to the outer call without AsyncLocalStorage, so the class layer runs twice (a class `@Retry({ attempts: 3 })` gives up to 9 runs). Call super before awaiting, or put the decorators on the methods instead of the class.
-- Two classes with the same name get `Name#2` in sources and state names. The numbering follows the order classes are first resolved (provider order), so give same-named classes an explicit `name` (`@CircuitBreaker({ name })`, `@Bulkhead({ name })`) when metrics or `circuitBreaker(name)` lookups depend on it.
-- Applying the same decorator twice, or using one on a static method, throws.
+A subclass inherits decorated methods, and class-level decorators merge down the chain. An override replaces the method together with its decorators: decorate the override again, or call `super.method()`. See [Details](#details) for super calls and same-named classes.
 
 <Callout title="Hint">
   `@Timeout` also exists in `bunavel/schedule`. If a file needs both, import one of them under
@@ -310,7 +308,7 @@ The logger (the console by default, or [`LoggerModule`](/docs/application/loggin
 
 ## Outside DI
 
-In `new Service()` or a script, the decorators work with their own options and a default `ResilienceService`. Presets need the module. Inherited class-level decorators reach a subclass's new handlers only in an app (they are wrapped at boot). `new ResilienceService(options)` builds a standalone service for policies.
+In `new Service()` or a script, the decorators work with their own options and a default `ResilienceService`. Presets need the module. `new ResilienceService(options)` builds a standalone service for policies.
 
 ## Testing
 
@@ -343,6 +341,71 @@ In `new Service()` or a script, the decorators work with their own options and a
 | `@Fallback(method \| fn, opts)` | A method of the same class or a function, called as `(error, ...args)`; `handleIf(error)`                                                                                                                                                                    |
 | `@Resilience(preset)`           | Every stage of a preset, `outboundRateLimit` (`limit` per `interval`, `maxWait` 0) included                                                                                                                                                                  |
 
-## Cost
+## Details
 
-Measured with in-process `app.handle()` on an Apple M2 Max with Bun 1.4.5: a plain async route takes about 0.9 µs. `@Retry` adds about 0.4 µs. `@Timeout`, or retry, timeout and breaker stacked, add about 0.8 µs. A preset with all five stages adds about 0.9 µs. Routes without decorators are unchanged: sync ones stay promise-free.
+### How the attempt reaches the method
+
+- bunavel's AsyncLocalStorage carries only the current call (see [Cancellation](/docs/fundamentals/cancellation)), not the attempt. That is why `currentAttempt()` must run before the first `await`.
+- TC39 decorators have no parameter decorators, so there is no `@Signal()` argument.
+- A caller that passes no signal is unaffected by the signal slot.
+- The signals and their `AbortController`s are only built when something reads them or a timeout fires. Until then a timeout costs one timer.
+
+### Circuit breaker windows
+
+- Breakers are lazy, with no timers: the half-open check happens on the first call after `openDuration`.
+- A `recordIf` that throws counts the call as a failure.
+- A count window smaller than `minimumCalls` throws, since the breaker could never open.
+- A time window slides in tenths of its size.
+
+### Stage order
+
+- The rate limiter sits outside the bulkhead, so a call waiting for its turn holds no slot.
+- Backoff sleeps hold neither a token nor a slot.
+- A timed-out attempt gives its bulkhead slot back.
+
+### Retries on routes
+
+- A handler that read `ctx.req` itself answers its first error, and a warning is logged once. `ctx.req.json()` consumes the body on the first attempt.
+- `@Retry` on a route that will never retry is, for example, a POST without `idempotent`.
+
+### Handler timeouts
+
+- The handler may be a route, message handler or resolver.
+- An interceptor that catches the timeout error (and calls `next()` again) or a filter runs in a live call.
+- Under a `@Retry`, each attempt has its own signal: a timed-out attempt is aborted while the next one runs.
+- Run outside the call (`@Transactional({ cancellable: false })`), the handler isn't stopped, but the call still waits for it.
+- On a service method the handler calls, even one given `ctx`, a timeout fails that method only.
+
+### Class-level decorators
+
+- A bare `@Timeout()` takes the preset's timeout, then `defaults.timeout`, then 5 s.
+- On a class with no handlers they throw: decorate the methods instead.
+- Inherited class-level decorators reach a subclass's new handlers only in an app, where they are wrapped at boot.
+
+### Events and logging
+
+- `@bunavel/events` is an optional peer, loaded only if installed. `events: false` turns emitting off.
+- The logger is the console unless `LoggerModule` is imported. `logger: false` silences it.
+- A breaker's `stats()` has calls, failures, failure rate and `retryAfterMs`, among others.
+- `Retry-After` is computed as the throttler computes it.
+
+### State store
+
+- The breaker store is pluggable: `forRoot({ store })` takes a `CircuitBreakerStore`.
+- Its methods may return promises and it owns the state machine, so a shared store (Redis, for example) can be added without API changes.
+- Only the in-memory store, `MemoryCircuitBreakerStore`, exists today.
+- Bulkheads and rate limiters are always in-process.
+
+### Inheritance
+
+- The nearest class wins per stage when class-level decorators merge.
+- `super.method()` runs through the parent's policies with state of its own. Names and sources use the declaring class, so a one-slot bulkhead on both doesn't deadlock.
+- At boot, class-level decorators also wrap a subclass's own handlers and handlers it overrides without decorators.
+- When an override calls `super.method()` before its first `await` (`return super.x(ctx)`), the class-level layer runs once, in the outer call. The inner call keeps only its own method decorators.
+- A super call made after an `await` runs the class layer twice: a class `@Retry({ attempts: 3 })` gives up to 9 runs. Call super before awaiting, or put the decorators on the methods.
+- Two classes with the same name get `Name#2` in sources and state names, numbered in the order they are first resolved. Give them an explicit `name` (`@CircuitBreaker({ name })`, `@Bulkhead({ name })`) when metrics or `circuitBreaker(name)` lookups depend on it.
+- Applying the same decorator twice, or using one on a static method, throws.
+
+### Cost
+
+A route without resilience decorators is compiled exactly as before, and sync routes stay promise-free. A decorated route adds under a microsecond per call ([numbers](/docs/discover/benchmarks#resilience)).

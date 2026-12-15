@@ -3,10 +3,9 @@ title: Logging
 description: Structured JSON or pretty logs with levels, child loggers, request ids, access logs and redaction, with no dependencies.
 ---
 
-`bunavel/logger` is a structured logger built into the framework. It writes JSON or human-friendly
-output through a buffered `Bun.stdout.writer()` (a Bun `FileSink`), and it knows about the app it runs
-in: every line written during a request, message, job or scheduled run carries that call's request id,
-each request gets an access line when it ends, and secrets are redacted before anything is written.
+`bunavel/logger` is the framework's structured logger. It writes JSON or readable output to stdout, tags
+every line with the request id of the call it belongs to, writes an access line per request, and redacts
+secrets.
 
 ## Getting started
 
@@ -74,27 +73,23 @@ this.log.error(error); // the error's message is the line's message
 this.log.info('took', 12, 'ms'); // other values are appended to the message
 ```
 
-An `err` field holding an `Error` is treated the same as passing the error. The methods are bound to
-their logger, so `promise.catch(this.log.error)` and `const { info } = this.log` work.
-
-A call below the level returns after one comparison, without reading its arguments, so a disabled
-`debug()` costs about what allocating its fields object does. For fields that are expensive to build,
-check first with `this.log.isLevelEnabled('debug')`.
-
-`fatal()` writes its line and flushes synchronously before it returns, so the last line before a crash
-isn't lost.
+- An `err` field holding an `Error` is treated the same as passing the error.
+- The methods are bound to their logger, so `promise.catch(this.log.error)` works.
+- A call below the level returns at once. Check `this.log.isLevelEnabled('debug')` before building
+  expensive fields.
+- `fatal()` flushes synchronously before it returns, so the last line before a crash isn't lost.
 
 ## Levels
 
-The levels, from lowest to highest, are `trace`, `debug`, `info`, `warn`, `error` and `fatal`; `silent`
-turns everything off. The default is the `LOG_LEVEL` environment variable, else `info`:
+The levels, from lowest to highest, are `trace`, `debug`, `info`, `warn`, `error` and `fatal`. `silent`
+turns everything off.
 
 ```ts title="src/app.module.ts"
 LoggerModule.forRoot({ level: 'debug' });
 ```
 
-`logger.level` reads it and can be set at runtime. It changes the level of every logger of the module,
-children included:
+`logger.level` reads the level and can be set at runtime. It changes the level of every logger of the
+module, children included:
 
 ```ts
 inject(Logger).level = 'debug';
@@ -118,8 +113,8 @@ export class CatsService {
 }
 ```
 
-A `context` binding sets the line's context rather than adding a field; `child('audit')` with a string
-is the shorthand. Bindings accumulate through nested children.
+A `context` binding sets the line's context rather than adding a field; `child('audit')` is the
+shorthand. Bindings accumulate through nested children.
 
 Fields on every line of the app go in `base`:
 
@@ -131,31 +126,19 @@ LoggerModule.forRoot({ base: { service: 'cats' } });
 
 `format` picks the output:
 
-- `'json'`: one JSON object per line.
-- `'pretty'`: local times, coloured levels, `[context]`, `key=value` fields, objects printed with
-  `Bun.inspect`, and errors with their stacks, causes and an `AggregateError`'s errors.
-- `'auto'` (the default): pretty when the destination is a terminal, or when it is stdout or stderr
-  and `NODE_ENV` isn't `production`; JSON otherwise.
+- `'json'`: one JSON object per line, keys in a stable order.
+- `'pretty'`: local times, coloured levels, `[context]`, `key=value` fields, and errors with their
+  stacks and causes.
+- `'auto'`: pretty when the destination is a terminal, or when it is stdout or stderr and `NODE_ENV`
+  isn't `production`. JSON otherwise.
 
-Pretty output is coloured when the destination is a terminal. `NO_COLOR` or `colors: false` turns colours
-off.
-
-JSON lines have their keys in a stable order: `time`, `level`, `context`, `msg`, then `requestId`,
-`traceId` and `spanId` (with [tracing](/docs/observability/tracing)), the base fields and bindings, the
-call's assigned fields, the line's own fields, and `err` last as
-`{ type, message, stack, code, cause, errors }`. `time` is an ISO string, or epoch milliseconds with
-`timestamp: 'epoch'`. The wall time is re-read from the system clock every second; durations come from
-the monotonic clock.
+`NO_COLOR` or `colors: false` turns colours off.
 
 ### Values that are hard to log
 
-Values that break naive loggers are handled: circular references (`[Circular]`), BigInt, binary data
-(`[Buffer 1024 bytes: 68656c…]`, never the payload), Maps, Sets, Dates, getters that throw, `toJSON`, and
-cycles of error causes.
-
-Large values are cut to stay readable and cheap. Strings longer than `limits.maxStringLength` (10 000)
-are cut with a note, arrays past `maxArrayLength` (100) items and objects past `maxKeys` (100) keys are
-summarized, nesting stops at `maxDepth` (8), and at most `maxCauses` (8) error causes are followed.
+Circular references, BigInt, binary data, Maps, Sets, Dates, `toJSON`, getters that throw and cycles
+of error causes are logged safely. Large strings, arrays and objects are cut to the sizes in
+`limits`. See [Details](#details) for how each is written.
 
 `serializers` maps a field name to a function that turns its value into what is logged:
 
@@ -168,12 +151,8 @@ LoggerModule.forRoot({
 `req` (a `Request` or a `Context`) and `res` (a `Response`) have built-in serializers, also exported as
 `serializeReq` and `serializeRes`.
 
-### Reserved keys
-
-Every line writes `time`, `level`, `msg`, `context`, `err`, `requestId`, `traceId` and `spanId`. A field
-or binding with one of these names is written with a leading underscore (`_level`). The same goes for a
-binding or assigned field that one of the line's own fields also names (an access line's `path` or
-`status`): the line's own wins, and the other is kept as `_path`. Neither format ever writes a key twice.
+Fields named like the line's own keys (`level`, `msg`, `requestId`...) are written with a leading
+underscore, such as `_level`. See [Details](#details).
 
 ## Destinations
 
@@ -181,57 +160,41 @@ binding or assigned field that one of the line's own fields also names (an acces
 
 | Destination                | Writes to                                                          |
 | -------------------------- | ------------------------------------------------------------------ |
-| `'stdout'` (default)       | Standard output, buffered.                                         |
+| `'stdout'`                 | Standard output, buffered.                                         |
 | `'stderr'`                 | Standard error, buffered.                                          |
 | `{ path: 'logs/app.log' }` | A file opened for appending, closed on shutdown.                   |
 | an object with `write()`   | A Node stream or your own object; it receives each formatted line. |
-| another logger             | A pino-like logger or a console-like object (see below).           |
+| another logger             | A pino-like logger or a console-like object.                       |
 
 A pino-like logger (one with `child()` and `levels`) receives `(fields, msg)` and does its own
-formatting and transport. A console-like object receives the formatted line.
+formatting. A console-like object receives the formatted line.
 
 ### Buffering
 
-Lines are written in batches, every `buffer.flushInterval` ms (50) or `buffer.size` characters (64 KiB).
-While the destination is slow (a full pipe), lines collect up to `buffer.maxBuffered` (8 MiB). Past that
-they are dropped, counted in `logger.stats` (`{ written, dropped }`), and reported by a line once the
-destination catches up, so memory stays bounded. `logger.flush()` writes what is buffered and resolves
-once the destination has taken it.
+Lines are written in batches. While the destination is slow, lines collect up to `buffer.maxBuffered`.
+Past that they are dropped and counted in `logger.stats` (`{ written, dropped }`). `logger.flush()`
+writes what is buffered.
 
-The logger never throws into the app: a failing destination or serializer costs the line, nothing else.
+Everything buffered is written on `app.close()`, on `process.exit()` and before `fatal()` returns. The
+logger never throws into the app: a failing destination or serializer costs the line, nothing else.
 
-Everything buffered is written:
-
-- on `app.close()`, after every other shutdown hook, so their lines are kept too. A destination that
-  takes nothing for 2 seconds doesn't hold the close up: what it holds counts as dropped, and the rest
-  is written synchronously where there is a file descriptor.
-- on `process.exit()`, synchronously from the exit hook, waiting up to 2 seconds for a full pipe. A batch
-  the `FileSink` still held is written again, so its first bytes may appear twice rather than be lost.
-- before `fatal()` returns.
-
-A process killed outright (`SIGKILL`, the OOM killer) runs no hook, so up to one flush interval of lines
-(50 ms by default) can be lost. Lower `buffer.flushInterval`, or set `buffer: false`, to narrow that.
-`buffer: false` writes each line at once; lines waiting behind a slow write are still bounded by the
-default `maxBuffered`.
+<Callout type="warn">
+  A process killed outright (`SIGKILL`, the OOM killer) can lose up to one `buffer.flushInterval` of
+  lines. Lower it, or set `buffer: false`, to narrow that.
+</Callout>
 
 ## Request ids
 
-Every HTTP request, microservice message, queue job and scheduled run gets a request id, and every line
-logged while it runs carries it, including lines from services several awaits deep. The id is:
+Every HTTP request, microservice message, queue job and scheduled run gets a request id. Every line logged
+while it runs carries it, including lines from services several awaits deep. The id is:
 
 1. a valid incoming id (the `x-request-id` header), when incoming ids are trusted,
 2. else the parent call's id,
-3. else a new time-ordered UUIDv7 (generated more cheaply than `Bun.randomUUIDv7()` per request).
+3. else a new time-ordered UUIDv7.
 
 Incoming ids are trusted by default for microservice messages and jobs, which come from your own
-services. For HTTP requests they are not, unless you set `requestId: { trustIncoming: true }`: do that
-behind a proxy or gateway that assigns ids. Reading a request header makes Bun build the request's
-headers, which costs about 8% of a minimal route's throughput, and at an edge clients shouldn't pick ids
-that land in your logs.
-
-The id is available as `ctx.requestId`, sent on outgoing calls, and sent back on HTTP responses with
-`echo: true`. CQRS handlers and events inherit the id of the call that dispatched them. The lookup costs
-one `AsyncLocalStorage` read per line, since the id rides on the request's own call scope.
+services. For HTTP, set `requestId: { trustIncoming: true }` only behind a proxy or gateway that assigns
+ids. At an edge, clients shouldn't pick ids that land in your logs.
 
 ```ts title="src/app.module.ts"
 LoggerModule.forRoot({
@@ -239,22 +202,16 @@ LoggerModule.forRoot({
 });
 ```
 
-With `echo`, responses are sent as copies with the header added. A body in memory (a string, bytes) is
-cloned, keeping its content type and leaving the original reusable. A file body (`Bun.file()`, a slice)
-is sent as Bun would send it, without the header, since Bun answers a slice with an implicit 206 only
-while the headers are untouched. A stream body is moved over rather than teed, so a `Response` with a
-stream body can be sent once: create one per request.
+The id is available as `ctx.requestId` and sent on outgoing calls. With `echo: true` it is sent back on
+HTTP responses. CQRS handlers and events inherit the id of the call that dispatched them.
 
-`requestId: false` leaves ids to the `requestId()` middleware (see
-[Request IDs](/docs/http/request-ids)). Where that middleware is used, its own options decide the id, and
-it sets the id on both the `Context` and the logger's call, so the lines, the access line and the
-response agree.
+`requestId: false` leaves ids to the [`requestId()` middleware](/docs/http/request-ids). Its options then
+decide the id, and the lines, the access line and the response agree.
 
 ### Adding fields to a request
 
-`logger.assign(fields)` adds fields to the rest of the current request's lines, its access line
-included. It works from inside a nested call (a span, a CQRS handler) as well: it writes to that call and
-every call above it, up to the request's own. A guard is a good place for it:
+`logger.assign(fields)` adds fields to the rest of the current request's lines, its access line included.
+It works from inside a nested call (a span, a CQRS handler) too. A guard is a good place for it:
 
 ```ts title="src/auth/user.guard.ts"
 import { inject, type CanActivate, type Context } from 'bunavel';
@@ -276,9 +233,8 @@ Outside a request, message or job, `assign()` changes nothing and returns `false
 ## Access logs
 
 Each call gets one line when it ends. An HTTP request logs `GET /cats/7 200 3.12ms` with `method`,
-`path`, `route` (the template, `/cats/:id`), `status` and `durationMs` (measured with
-`Bun.nanoseconds()`). The `path` is rebuilt from the route template and its params, so the request URL is
-never built. 5xx responses are logged at `error` with the error, 4xx at `warn`, the rest at `info`.
+`path`, `route` (the template, `/cats/:id`), `status` and `durationMs`. 5xx responses are logged at
+`error` with the error, 4xx at `warn`, the rest at `info`.
 
 `accessLog.http` adds detail and skips paths:
 
@@ -290,20 +246,15 @@ LoggerModule.forRoot({
 });
 ```
 
-- `bytes: true` logs the response size when it has a `Content-Length`. A file body's size isn't read,
-  since reading its headers would turn Bun's implicit 206 for a slice into a 200.
-- `userAgent: true` logs the user agent, which reads the request headers.
-- `skip` takes exact paths, `prefix/*` and RegExps. The default skips `/health`, `/health/*`, `/metrics`
-  and `/favicon.ico`.
-- `level` sets the level of 2xx and 3xx lines.
+| `accessLog.http` option | Default                                            | Description                                           |
+| ----------------------- | -------------------------------------------------- | ----------------------------------------------------- |
+| `bytes`                 | `false`                                            | Log the response size when it has a `Content-Length`. |
+| `userAgent`             | `false`                                            | Log the user agent.                                   |
+| `skip`                  | `/health`, `/health/*`, `/metrics`, `/favicon.ico` | Exact paths, `prefix/*` and RegExps.                  |
+| `level`                 | `info`                                             | Level of 2xx and 3xx lines.                           |
 
-With a JSON destination the HTTP line is written straight from these values, without building a record
-or running a sanitizing pass; the path and user agent are still cut and redacted.
-
-Every 404 gets a line, wherever it is answered. Static files served from JavaScript (`useStaticAssets()`
-with `native: false`, or under app middleware) get lines as routes do, and so does the redirect from
-their bare prefix. Files Bun serves natively (`native: true`, HTML pages) never reach JavaScript, so they
-have none.
+Every 404 gets a line. Files Bun serves natively never reach JavaScript, so they get none (see
+[Details](#details)).
 
 Other calls:
 
@@ -317,49 +268,27 @@ Other calls:
 | `cqrs`     | no                | CQRS commands, queries and events      |
 
 Each takes `true`, `false` or `{ level }` for the level of successful calls; `level: 'silent'` turns that
-one off. `accessLog: false` turns them all off. A failed job is logged with its error, and a job that
-BullMQ moves by throwing (`DelayedError`, `RateLimitError`, `WaitingChildrenError`) is logged as
-`deferred`, not failed.
-
-An observed handler (CQRS, a job, a scheduled run) that returns a lazy thenable, such as a query builder
-that runs only when awaited, has it awaited at once, so the call ends when the work does. The work runs
-even if the caller never awaits it.
+one off. `accessLog: false` turns them all off. A job that BullMQ moves by throwing (`DelayedError`,
+`RateLimitError`, `WaitingChildrenError`) is logged as `deferred`, not failed.
 
 ## Redaction
 
-Redaction is on by default and applies to fields, messages, error texts and string field values. It
-uses the same patterns as [health checks](/docs/reliability/health-checks).
+Redaction is on by default. It applies to field keys, header paths, messages, error texts and string
+values, with the same patterns as [health checks](/docs/reliability/health-checks):
 
-**Keys.** Any field whose key names a secret is censored: `password`, `apiKey`, `x-auth-token`,
-`AWSAccessKeyId`, `authorization`, `cookie`, `passphrase`, `passcode`, run-together names (`authtoken`,
-`sessionkey`, `signingkey`) and session ids however they are separated (`session_id`, `session.id`). Any
-key ending in `key` counts (`key`, `appKey`, `AccountKey`, `consumer_key`), except known data keys such
-as `cacheKey`, `sortKey`, `partitionKey`, `primaryKey`, `foreignKey`, `idempotencyKey`, `routingKey`,
-`publicKey` and `keyId`.
+| What       | Redacted                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- |
+| Keys       | Fields whose key names a secret: `password`, `apiKey`, `authorization`, `cookie`, most keys ending in `key`...   |
+| Paths      | Auth, API-key and cookie headers of `req` and `res`, plus the paths you pass.                                    |
+| Text       | URL userinfo, bearer and basic credentials, JWTs and `secret=...` pairs.                                         |
+| Known keys | Credential shapes such as Stripe, OpenAI, GitHub and AWS keys, and PEM private key blocks, wherever they appear. |
 
-**Paths.** `req.headers.authorization`, `req.headers.cookie`, `req.headers["x-api-key"]`,
-`req.headers["proxy-authorization"]` and `res.headers["set-cookie"]`, plus the paths you pass. Paths use
-dots and brackets, with `*` for any key at one level:
+[Details](#details) lists every key, path and credential shape. Paths use dots and brackets, with `*` for
+any key at one level:
 
 ```ts
 LoggerModule.forRoot({ redact: ['user.ssn', '*.pin'] }); // added to the defaults
 ```
-
-**Text.** In messages, error texts and string values: a URL's userinfo (`postgres://[redacted]@db:5432`,
-the host kept), `user:password@host`, bearer and basic credentials, JWTs and `secret=...` pairs, query
-values included. The `req` serializer's `url` keeps its query with secret values redacted.
-
-**Known credential shapes** are redacted wherever they appear: Stripe keys (`sk_live_`, `sk_test_`),
-Anthropic and OpenAI keys (`sk-ant-`, `sk-proj-`), GitHub and GitLab tokens (`ghp_`, `gho_`,
-`github_pat_`, `glpat-`), npm tokens (`npm_`), AWS access key ids (`AKIA`, `ASIA`), Slack tokens
-(`xoxb-`...), Google API keys (`AIza`), Azure SAS signatures (`sig=`, `SharedAccessSignature=`), JWTs, and
-PEM and PGP private key blocks (to the end of the text when the END line is missing).
-
-Strings are cut to `limits.maxStringLength` before they are scanned, so a huge message can't stall the
-event loop. A longer string is scanned 256 characters past its cut first, so a credential the cut would
-split leaves no part behind. Short texts found to hold no credential are remembered (as copies, so no
-larger string is kept alive), which makes repeated messages cheap; a text with a credential is never
-kept.
 
 `redact` takes an array of paths, an object, or `false` to turn redaction off:
 
@@ -371,10 +300,11 @@ LoggerModule.forRoot({
 
 ## bunavel's own logs
 
-Queues, microservices, CQRS, events, schedules, the outbox, locks, resilience, health checks, Redis
-pub/sub, lifecycle hooks, WebSocket gateways and `app.onUnhandledError` log through `LoggerModule`, each
-under a context such as `bunavel:queue` or `bunavel:http`. A package given a `logger` option of its own
-uses that instead; any object with the package's methods works, and a `Logger` fits them all.
+bunavel's packages log through `LoggerModule`, each under a context such as `bunavel:queue` or
+`bunavel:http`. That covers queues, microservices, CQRS, events, schedules, the outbox, locks,
+resilience, health checks, Redis pub/sub, lifecycle hooks, WebSocket gateways and `app.onUnhandledError`.
+
+A package given a `logger` option of its own uses that instead, and a `Logger` fits every package.
 `frameworkLogs: false` keeps the packages on the console.
 
 ## Async configuration
@@ -409,7 +339,7 @@ await log.flush();
 ## Testing
 
 `bunavel/logger/testing` captures records as they are written, sanitized and redacted.
-`testLoggerOptions()` gives a module that prints nothing at level `trace`; `captureLogs()` records what a
+`testLoggerOptions()` gives a module that prints nothing at level `trace`. `captureLogs()` records what a
 logger and its children write from then on:
 
 ```ts title="src/cats/cats.controller.spec.ts"
@@ -431,9 +361,9 @@ A capture has `records`, `find(match)` and `filter(match)` (a substring of the m
 predicate on the record), `atLeast(level)`, `text()` (the records as the formatter writes them),
 `clear()` and `stop()`.
 
-`captureLogs(app.get(Logger))` starts after `compile()`, so it misses what providers log while the app
-boots, in `onModuleInit`. To capture from the start, build the logger first with `createTestLogger()` and
-put it in place of the module's with `overrideProvider()`:
+`captureLogs(app.get(Logger))` starts after `compile()`, so it misses what providers log in
+`onModuleInit`. To capture from the start, build the logger with `createTestLogger()` and put it in place
+of the module's:
 
 ```ts
 import { Logger } from 'bunavel/logger';
@@ -448,24 +378,10 @@ const app = await Test.createTestingModule({ imports: [AppModule] })
 expect(logs.find('cache warmed')).toBeDefined(); // logged in onModuleInit
 ```
 
-The override logger is built from `createTestLogger()`'s options, not the app's `LoggerModule` options: pass
-the ones the test depends on (`createTestLogger({ redact: ['password'] })`).
+The override logger uses `createTestLogger()`'s options, not the app's. Pass the ones the test depends on,
+such as `createTestLogger({ redact: ['password'] })`.
 
-For unit tests, `createTestLogger()` returns a logger of its own that writes nowhere, and its capture:
-
-```ts
-const { logger, logs } = createTestLogger();
-```
-
-## Performance
-
-`bun bench/logger.ts` measures JSON throughput to `/dev/null`. On an Apple M2 Max with Bun 1.4.5 (medians
-of three runs), the logger writes about 2.0M lines per second with redaction on and 2.6M with it off,
-1.9M with child bindings and 1.6M with a nested object field; a bare `JSON.stringify` into a `FileSink`
-manages 4.1M. A disabled call costs about 2 ns more than allocating its fields object (6.8 ns against 4.9
-ns). Short messages and string values remember their redaction, and a logger's bindings are written as
-JSON prepared once. For what a request pays with access logs on, see
-[Tracing](/docs/observability/tracing).
+For unit tests, `createTestLogger()` alone gives a logger that writes nowhere, and its capture.
 
 ## Options
 
@@ -487,16 +403,16 @@ JSON prepared once. For what a request pays with access logs on, see
 | `accessLog`     | `http`, `rpc`, `jobs` on               | Per-kind options, `true` or `false`.                                     |
 | `frameworkLogs` | `true`                                 | Route bunavel's packages through this logger.                            |
 
-| Limit or buffer setting  | Default |
-| ------------------------ | ------- |
-| `limits.maxStringLength` | 10 000  |
-| `limits.maxArrayLength`  | 100     |
-| `limits.maxKeys`         | 100     |
-| `limits.maxDepth`        | 8       |
-| `limits.maxCauses`       | 8       |
-| `buffer.size`            | 64 KiB  |
-| `buffer.maxBuffered`     | 8 MiB   |
-| `buffer.flushInterval`   | 50 ms   |
+| Limit or buffer setting  | Default | Description                                                 |
+| ------------------------ | ------- | ----------------------------------------------------------- |
+| `limits.maxStringLength` | 10 000  | Longer strings are cut with a note.                         |
+| `limits.maxArrayLength`  | 100     | Longer arrays are summarized.                               |
+| `limits.maxKeys`         | 100     | Objects with more keys are summarized.                      |
+| `limits.maxDepth`        | 8       | Nesting stops here.                                         |
+| `limits.maxCauses`       | 8       | Error causes followed.                                      |
+| `buffer.size`            | 64 KiB  | Characters that trigger a write.                            |
+| `buffer.maxBuffered`     | 8 MiB   | Lines kept while the destination is slow; more are dropped. |
+| `buffer.flushInterval`   | 50 ms   | Time between writes.                                        |
 
 `requestId`:
 
@@ -521,3 +437,126 @@ JSON prepared once. For what a request pays with access logs on, see
 | `stats`                                                   | `{ written, dropped }`.                                       |
 | `context`                                                 | The logger's context.                                         |
 | `Logger.create(options?)`                                 | A standalone logger.                                          |
+
+## Details
+
+### Output
+
+- Lines go through a buffered `Bun.stdout.writer()` (a Bun `FileSink`) for stdout.
+- JSON keys come in this order: `time`, `level`, `context`, `msg`, then `requestId`, `traceId` and
+  `spanId` (with [tracing](/docs/observability/tracing)), the base fields and bindings, the call's
+  assigned fields, the line's own fields, and `err` last.
+- `err` is written as `{ type, message, stack, code, cause, errors }`.
+- Pretty output prints objects with `Bun.inspect`, and an `AggregateError`'s errors.
+- The wall time is re-read from the system clock every second; durations come from the monotonic clock.
+
+### Hard values
+
+- Circular references are written `[Circular]`.
+- Binary data is written as `[Buffer 1024 bytes: 68656c…]`, never the payload.
+
+### Reserved keys
+
+Every line writes `time`, `level`, `msg`, `context`, `err`, `requestId`, `traceId` and `spanId`. A field
+or binding with one of these names gets a leading underscore (`_level`). The same goes for a binding or
+assigned field that one of the line's own fields also names, such as an access line's `path` or `status`.
+The line's own wins, and the other is kept as `_path`. Neither format ever writes a key twice.
+
+### Flushing
+
+- On `app.close()`, the logger flushes after every other shutdown hook, so their lines are kept. A
+  destination that takes nothing for 2 seconds doesn't hold the close up: what it holds counts as
+  dropped, and the rest is written synchronously where there is a file descriptor.
+- On `process.exit()`, it writes synchronously from the exit hook, waiting up to 2 seconds for a full
+  pipe. A batch the `FileSink` still held is written again, so its first bytes may appear twice rather
+  than be lost.
+- After lines were dropped, a line reports how many once the destination catches up.
+- `logger.flush()` resolves once the destination has taken what was buffered.
+- With `buffer: false`, lines waiting behind a slow write are still bounded by the default `maxBuffered`.
+
+### Request ids
+
+- New ids are generated more cheaply than `Bun.randomUUIDv7()` per request.
+- Incoming HTTP ids are untrusted by default partly for cost: reading a header makes Bun build the
+  request's headers, about 8% of a minimal route's throughput.
+- The id rides on the request's own call scope, so finding it costs one `AsyncLocalStorage` read per line.
+- `assign()` from a nested call writes to that call and every call above it, up to the request's own.
+- The `requestId()` middleware sets the id on both the `Context` and the logger's call.
+
+### `echo` and response bodies
+
+With `echo`, responses are sent as copies with the header added.
+
+- A body in memory (a string, bytes) is cloned, keeping its content type and leaving the original
+  reusable.
+- A file body (`Bun.file()`, a slice) is sent as Bun would send it, without the header. Bun answers a
+  slice with an implicit 206 only while the headers are untouched.
+- A stream body is moved over rather than teed, so a `Response` with a stream body can be sent once:
+  create one per request.
+
+### Access lines
+
+- `durationMs` is measured with `Bun.nanoseconds()`.
+- `path` is rebuilt from the route template and its params, so the request URL is never built.
+- `bytes: true` doesn't read a file body's size, since reading its headers would turn Bun's implicit 206
+  for a slice into a 200.
+- `userAgent: true` reads the request headers.
+- With a JSON destination the HTTP line is written straight from these values. The path and user agent
+  are still cut and redacted.
+- Static files served from JavaScript (`useStaticAssets()` with `native: false`, or under app middleware)
+  get lines as routes do, and so does the redirect from their bare prefix. Files Bun serves natively
+  (`native: true`, HTML pages) get none.
+- A failed job is logged with its error.
+- An observed handler (CQRS, a job, a scheduled run) that returns a lazy thenable, such as a query
+  builder, has it awaited at once, so the call ends when the work does. The work runs even if the caller
+  never awaits it.
+
+### Redacted keys
+
+- Secret names: `password`, `apiKey`, `x-auth-token`, `AWSAccessKeyId`, `authorization`, `cookie`,
+  `passphrase`, `passcode`.
+- Run-together names: `authtoken`, `sessionkey`, `signingkey`.
+- Session ids however they are separated: `session_id`, `session.id`.
+- Any key ending in `key` (`key`, `appKey`, `AccountKey`, `consumer_key`), except known data keys:
+  `cacheKey`, `sortKey`, `partitionKey`, `primaryKey`, `foreignKey`, `idempotencyKey`, `routingKey`,
+  `publicKey` and `keyId`.
+
+### Redacted paths
+
+`req.headers.authorization`, `req.headers.cookie`, `req.headers["x-api-key"]`,
+`req.headers["proxy-authorization"]` and `res.headers["set-cookie"]`.
+
+### Redacted text
+
+- A URL's userinfo, with the host kept: `postgres://[redacted]@db:5432`.
+- `user:password@host`.
+- Bearer and basic credentials, JWTs and `secret=...` pairs, query values included.
+- The `req` serializer's `url` keeps its query with secret values redacted.
+
+### Credential shapes
+
+| Kind               | Prefix or shape                                                         |
+| ------------------ | ----------------------------------------------------------------------- |
+| Stripe keys        | `sk_live_`, `sk_test_`                                                  |
+| Anthropic, OpenAI  | `sk-ant-`, `sk-proj-`                                                   |
+| GitHub tokens      | `ghp_`, `gho_`, `github_pat_`                                           |
+| GitLab tokens      | `glpat-`                                                                |
+| npm tokens         | `npm_`                                                                  |
+| AWS access key ids | `AKIA`, `ASIA`                                                          |
+| Slack tokens       | `xoxb-`...                                                              |
+| Google API keys    | `AIza`                                                                  |
+| Azure SAS          | `sig=`, `SharedAccessSignature=`                                        |
+| Private keys       | PEM and PGP blocks, to the end of the text when the END line is missing |
+
+### Redaction cost
+
+Strings are cut to `limits.maxStringLength` before they are scanned, so a huge message can't stall the
+event loop. A longer string is scanned 256 characters past its cut, so a credential the cut would split
+leaves no part behind. Short texts found to hold no credential are remembered, which makes repeated
+messages cheap. A text with a credential is never kept.
+
+### Performance
+
+`bun bench/logger.ts` measures JSON throughput; see [Benchmarks](/docs/discover/benchmarks#logger) for
+the figures. For what a request pays with access logs on, see
+[Tracing](/docs/observability/tracing#overhead).

@@ -5,9 +5,10 @@ description: Serve WebSocket endpoints with gateway classes, handle messages wit
 
 A gateway is a class that serves a WebSocket endpoint. Each message a client sends names an event, and the
 gateway method subscribed to that event handles it. Gateways run on the app's own `Bun.serve`, next to your
-HTTP routes, and rooms use Bun's native pub/sub, so fan-out to many clients happens inside Bun.
+HTTP routes. Rooms use Bun's native pub/sub, so fan-out happens inside Bun.
 
-Everything on this page comes from `bunavel/ws`.
+Everything on this page comes from `bunavel/ws`. [Connections](/docs/websockets/connections) covers
+origins, backpressure, heartbeats, cancellation and per-connection scope.
 
 ## A first gateway
 
@@ -44,10 +45,8 @@ ws.onopen = () => ws.send(JSON.stringify({ event: 'ping', data: 42 }));
 ws.onmessage = (e) => console.log(e.data); // {"event":"ping","data":{"pong":42}}
 ```
 
-The upgrade is an ordinary `GET` route on the gateway's path, so the app's global prefix applies to it
-(versions don't), and a gateway can't share its path with a `GET` route. A request to the path that isn't
-a WebSocket handshake gets a 426 once it passes the upgrade's guards and origin check (a request they
-reject gets their error response instead).
+The upgrade is a `GET` route on the gateway's path. The app's global prefix applies to it, and no `GET`
+route may share its path.
 
 ## The wire format
 
@@ -63,50 +62,45 @@ Messages are JSON text frames:
 
 ### Replies and acknowledgements
 
-A handler's return value (or what its promise resolves to) goes back to the sender as a reply with the same
-event. Give a message an `id` to match its reply to it: the reply, stream items, the end marker and any
-`exception` it causes carry that `id`.
+A handler's return value goes back to the sender as a reply with the same event. Give a message an `id` to
+match its reply to it. Every reply, stream item, end marker and `exception` the message causes carries
+that `id`.
 
 ```text
 → {"event":"ping","data":1,"id":7}
 ← {"event":"ping","data":{"pong":1},"id":7}
 ```
 
-- An `id` is a string of up to 128 characters or a finite number. Anything else answers
-  `"id" must be a string of up to 128 characters or a finite number`; an `id` of `null` is no id.
-- A handler that returns nothing replies `{ event, id }` when the message had an id, so the client still
-  gets its acknowledgement, and sends nothing when it didn't.
-- A reply to a message without an id is the plain `{ event, data }`.
+A handler that returns nothing still acknowledges a message that had an id, with `{ event, id }`.
 
-A frame that isn't such a message (not JSON, no string `event`) and an event no handler subscribes to are
-answered with an `exception`. The connection stays open in every case.
+A malformed frame or an event with no handler is answered with an `exception`. The connection stays open.
+See [Details](#details) for the rules on ids.
 
 ## The message context
 
 A handler receives one argument, the message's context. `WsCtx` is its type; with a schema (below) `data`
 is typed from it:
 
-| Member           | Description                                                                                                            |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `client`         | The sender's `WsClient` (see [The client](#the-client)).                                                               |
-| `event`          | The message's event.                                                                                                   |
-| `data`           | The message's data; the schema's output when the handler declares one.                                                 |
-| `id`             | The id the client sent, if any.                                                                                        |
-| `namespace`      | This gateway's rooms and clients (see [Rooms](#rooms)).                                                                |
-| `server`         | Every gateway's broadcasts: the `WsServer`.                                                                            |
-| `signal`         | Aborts when the message is cancelled (see [Cancellation](#cancellation)).                                              |
-| `req`, `headers` | The upgrade request and its headers.                                                                                   |
-| `user`, `state`  | The connection's user and state, set by the upgrade's guards.                                                          |
-| `ip()`           | The client's address.                                                                                                  |
-| `route`          | The handler, as guards read a route: `path` is the event, `method` is `'MESSAGE'`, `metadata` is its `@SetMetadata()`. |
+| Member                        | Description                                                                                                            |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `client`                      | The sender's `WsClient` (see [The client](#the-client)).                                                               |
+| `event`                       | The message's event.                                                                                                   |
+| `data`                        | The message's data; the schema's output when the handler declares one.                                                 |
+| `id`                          | The id the client sent, if any.                                                                                        |
+| `namespace`                   | This gateway's rooms and clients (see [Rooms](#rooms)).                                                                |
+| `server`                      | Every gateway's broadcasts: the `WsServer`.                                                                            |
+| `signal`                      | Aborts when the message is cancelled (see [Cancellation](/docs/websockets/connections#cancellation)).                  |
+| `req`, `headers`              | The upgrade request and its headers.                                                                                   |
+| `user`, `state`               | The connection's user and state, set by the upgrade's guards.                                                          |
+| `ip()`                        | The client's address.                                                                                                  |
+| `route`                       | The handler, as guards read a route: `path` is the event, `method` is `'MESSAGE'`, `metadata` is its `@SetMetadata()`. |
+| `aborted`, `throwIfAborted()` | Whether `signal` aborted, and a check that throws if it did.                                                           |
 
-It is a `WsContext`, the same object the handler's guards, interceptors and filters receive. It also has
-`getClient()`, `getData()`, `getPattern()`, `getId()`, `getType()` (`'ws'`), `aborted` and
-`throwIfAborted()`.
+It is a `WsContext`, the same object the handler's guards, interceptors and filters receive.
 
 ## Typed, validated data
 
-Pass a [Standard Schema](https://standardschema.dev) (zod, valibot, arktype...) as the second argument and
+Pass a [Standard Schema](https://standardschema.dev) (zod, valibot, arktype...) as the second argument.
 `data` is validated before the handler runs, and typed from the schema:
 
 ```ts title="src/chat/chat.gateway.ts"
@@ -177,14 +171,11 @@ async *history(ctx: WsCtx<typeof Join>) {
 ← {"event":"history","id":8,"done":true}
 ```
 
-- A client reading slower than items come (a send that queued, `-1`) is waited for before the next item.
-  An item Bun dropped (`0`: the client is over `backpressureLimit` because other sends filled its queue) is
-  sent again once the queue drains; dropped again, the stream ends with an `exception` carrying the id, and
-  no end marker.
-- A closed connection stops the stream: its iterator's `return()` runs, so `finally` blocks do.
-- An error ends the stream with an `exception` carrying the id, and no end marker. When a filter answers the
-  error with a value, that value is the stream's last item, then the end marker, so a client's stream always
-  ends.
+- A slow client is waited for before the next item.
+- A closed connection stops the stream, and its `finally` blocks run.
+- An error ends the stream with an `exception` carrying the id, and no end marker.
+
+See [Details](#details) for dropped items and filters.
 
 ## Lifecycle hooks
 
@@ -215,18 +206,15 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
 }
 ```
 
-- `handleConnection(client)` runs after the upgrade. The upgrade's guards have already run; what they put
-  on `ctx.state` and `ctx.user` is on `client.state` and `client.user`.
+- `handleConnection(client)` runs after the upgrade and its guards. What the guards set is on
+  `client.state` and `client.user`.
 - `handleDisconnect(client, code, reason)` runs when the connection closes, for any reason.
-- `handleDrain(client)` runs when a client that was backpressured has had its queued messages written.
+- `handleDrain(client)` runs when a backpressured client's queued messages were written.
 
 Hooks may be async. An error they throw is reported to the app's `onUnhandledError`.
 
-On shutdown the server closes every connection, and `app.close()` waits for the `handleDisconnect` hooks
-still running (within `shutdownTimeout`: not at all when it is 0 or less, and for as long as they take
-when it is `Infinity`) before the `onApplicationShutdown` hooks run. So a
-`handleDisconnect` can still use Redis or a database that a module closes in `onApplicationShutdown`,
-and broadcasts it sends through a [WebSocket adapter](/docs/websockets/adapters) still go out.
+On shutdown, `app.close()` waits for running `handleDisconnect` hooks before `onApplicationShutdown`, so
+they can still use your database or Redis. See [Details](#details).
 
 ## The client
 
@@ -262,11 +250,10 @@ say(ctx: WsCtx<typeof Say>) {
 }
 ```
 
-`client.broadcast()` sends to the room except the sender; `ctx.namespace.to(room).emit(event, data)`
+`client.broadcast()` sends to the room except the sender. `ctx.namespace.to(room).emit(event, data)`
 sends to everyone in it, sender included.
 
-Rooms belong to their gateway: gateways on different paths are separate namespaces, so `lobby` on `/chat`
-is not `lobby` on `/game`.
+Rooms belong to their gateway. `lobby` on `/chat` is not `lobby` on `/game`.
 
 ### Broadcasting from anywhere
 
@@ -288,92 +275,22 @@ export class Notifier {
 }
 ```
 
-- `to(room, event, data)` is the same as `to(room).emit(event, data)`, on `WsServer` and on a namespace.
-- `of(path)` takes the gateway's path as written in `@WebSocketGateway()`: `'chat'` and `'/chat/'` name
-  `/chat` too, and with a global prefix both the written and the served path work. Once the app listens, a
-  path no gateway serves throws.
-- `ctx.namespace` is the handler's own gateway's namespace, and `ctx.server` the `WsServer`.
-- `subscriberCount(room)` (on `WsServer` or a namespace) and `namespace.size` count this instance's clients.
+- `to(room, event, data)` is short for `to(room).emit(event, data)`.
+- `of(path)` takes the gateway's path as written in `@WebSocketGateway()`.
+- `subscriberCount(room)` and `namespace.size` count this instance's clients.
 
-Broadcasts aren't compressed unless you pass `compress: true` as the last argument. With several instances
-of the app, a [WebSocket adapter](/docs/websockets/adapters) carries broadcasts to the clients of the other
-instances.
+Broadcasts are compressed only when you pass `compress: true` as the last argument.
 
-## Backpressure
-
-`client.send()`, `client.broadcast()` and broadcasts return Bun's send status:
-
-- a positive number: the bytes sent;
-- `-1`: queued, because the client reads slower than you send;
-- `0`: dropped, because the connection closed or it already buffers more than `backpressureLimit`.
-
-After a `-1`, wait before sending more: `await client.drained()` (resolves at once when nothing is queued),
-or the `handleDrain(client)` hook.
-
-```ts title="src/feed/feed.gateway.ts"
-@SubscribeMessage('replay')
-async replay(ctx: WsCtx) {
-  for (const item of await this.feed.all()) {
-    if (ctx.client.send('item', item) === -1) await ctx.client.drained();
-  }
-}
-```
-
-For a broadcast, `0` means nothing was sent here: the server isn't listening, the room is empty, or the
-message was dropped for at least one member. `subscriberCount(room)` tells an empty room apart.
-
-In the other direction, `client.pause()` stops reading a client that sends faster than you handle, so it
-sees TCP backpressure, and `client.resume()` starts again. Messages already read are still delivered.
-
-`backpressureLimit`, `closeOnBackpressureLimit` and `perMessageDeflate` apply to the whole server, because
-Bun takes one WebSocket handler per server. Gateways that set them must agree; different values fail boot.
-
-## Heartbeat and idle connections
-
-A peer that vanished (a phone that lost its network) sends no close frame, so its socket can stay open for
-minutes. Two options notice it:
-
-```ts title="src/chat/chat.gateway.ts"
-@WebSocketGateway('/chat', {
-  heartbeat: { interval: 25_000, timeout: 10_000 },
-  idleTimeout: 300_000,
-})
-export class ChatGateway {}
-```
-
-- `heartbeat: { interval, timeout }` (ms) pings every connection each `interval` with Bun's `ws.ping()`, and
-  terminates one that answers with neither a pong nor a message within `timeout` of its oldest unanswered
-  ping (so a `timeout` longer than `interval` works too). `handleDisconnect` then runs with code 1006.
-  Browsers and Bun's `WebSocket` answer pings by themselves. There is one timer per gateway, not per
-  connection. Paused clients are skipped, since their pongs aren't read.
-- `idleTimeout` (ms) closes a connection that sent no message for that long (pongs don't count) with code
-  4408 (exported as `IDLE_CLOSE_CODE`) and reason `Idle timeout`, within 1.25 times `idleTimeout`. It is
-  suspended while a client is paused.
-
-Without either, Bun's own idle timeout still applies: it pings a quiet connection shortly before 120
-seconds and closes one that doesn't answer.
-
-## Origins
-
-Browsers don't apply the same-origin policy to WebSocket handshakes, so with cookie authentication another
-site could open a socket as the signed-in user. The `origin` option decides which pages may connect:
-
-| `origin`                      | Allows                                                                                                                                                                                                         |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `'same-host'` (default)       | Pages whose `Origin` host and port equal the request's `Host` header. The scheme is ignored, so it works behind a proxy that terminates TLS but keeps `Host`.                                                  |
-| `'same-origin'`               | Pages whose scheme, host and port match the request URL. Only when the scheme reaches bunavel unchanged (plain HTTP, or `listen({ tls })`); behind a TLS-terminating or Host-rewriting proxy they never match. |
-| `['https://app.example.com']` | The listed origins (case and default ports normalized). Each must be an exact http(s) origin.                                                                                                                  |
-| `(origin, req) => boolean`    | Your function; only `true` allows. Use it for wildcards or other schemes.                                                                                                                                      |
-| `'*'`                         | Any origin.                                                                                                                                                                                                    |
-
-Requests without an `Origin` header (non-browser clients) are always allowed. A refused origin gets a 403
-before the upgrade; under the default policy the first refusal also logs a warning naming the option to set.
+<Callout title="Hint">
+  With several instances of the app, a [WebSocket adapter](/docs/websockets/adapters) carries
+  broadcasts to the clients of the other instances.
+</Callout>
 
 ## Authentication
 
-The upgrade is an HTTP request, so the gateway's class-level guards run on it by default, with an HTTP
-`Context`: a guard that refuses answers the handshake with an HTTP error (a 401, a 403), and no connection
-opens. What the guard sets on `ctx.user` and `ctx.state` stays on the connection.
+The upgrade is an HTTP request, so the gateway's class-level guards run on it by default. A guard that
+refuses answers the handshake with an HTTP error (a 401, a 403), and no connection opens. What the guard
+sets on `ctx.user` and `ctx.state` stays on the connection.
 
 ```ts title="src/chat/chat.gateway.ts"
 @WebSocketGateway('/chat')
@@ -381,53 +298,10 @@ opens. What the guard sets on `ctx.user` and `ctx.state` stays on the connection
 export class ChatGateway {}
 ```
 
-The app's global guards always run on the upgrade, so a global auth guard can't be bypassed by connecting
-over WebSocket. [Guards](/docs/websockets/guards) covers guards on messages.
-
-## Cancellation
-
-Every message runs as its own call (see [Cancellation](/docs/fundamentals/cancellation)). `ctx.signal`
-aborts:
-
-- when the connection closes (shutdown included);
-- when an interceptor's `next({ signal })` signal aborts, for the code that `next()` runs (a retrying
-  `next()` starts afresh);
-- when a [resilience](/docs/reliability/resilience) `@Timeout` on the handler gives up, for the handler's
-  invocation.
-
-Services reach the same signal through `callSignal()`. A value that arrives after the connection closed is
-dropped.
-
-The checkpoints between a message's stages (guards, validation, interceptors, the handler) ignore the
-connection closing unless `@CancelOnDisconnect()` is set, so a message sent just before the client went
-away is still handled. `@CancelOnDisconnect()` (or `app.cancelOnDisconnect()`) stops it at those
-checkpoints and makes the outermost interceptor's `next()` reject as soon as the socket closes.
-
-An abort by an interceptor's signal answers `{ status: 'error', message: 'The call was aborted' }`, without
-a log line.
-
-The connection's scope stays open past its close until its messages' work settles (work an abort left
-running, and scoped messages still running when it closed), capped by `shutdownTimeout` as request scopes
-are, and `app.close()` waits for it.
-
-## Request-scoped gateways
-
-A gateway is a singleton by default. Mark it request-scoped to get one instance per connection, built in the
-upgrade request's scope (the instances its guards saw) and kept until the socket closes:
-
-```ts title="src/game/game.gateway.ts"
-import { Injectable, Scope } from 'bunavel';
-
-@Injectable({ scope: Scope.REQUEST })
-@WebSocketGateway('/game')
-export class GameGateway {
-  private readonly moves: string[] = []; // per connection
-}
-```
-
-Messages share their connection's scope: a request-scoped guard, interceptor or filter on a message gets
-the instances the upgrade built (`REQUEST` is the upgrade request), and they live until the socket closes.
-See [Injection scopes](/docs/fundamentals/injection-scopes).
+The app's global guards always run on the upgrade, so connecting over WebSocket can't bypass a global auth
+guard. [Guards](/docs/websockets/guards) covers guards on messages. With cookie authentication, the
+default `'same-host'` origin check is what stops other sites from connecting as the signed-in user (see
+[Origins](/docs/websockets/connections#origins)).
 
 ## Testing
 
@@ -452,29 +326,76 @@ expect((await ws.next('said')).data).toEqual({ from: expect.anything(), text: 'h
 await ws.close();
 ```
 
-- `request(event, data?)` sends with an id and resolves with the reply's data, rejecting with a
-  `WsTestError` (its `payload` is the exception's data) on an `exception`.
-- `stream(event, data?)` yields a streamed reply's items until the end marker.
-- `next(event?)` waits for the next message that doesn't answer a request or stream.
-- `send(event, data?, id?)` sends without waiting; `messages` keeps everything received; `closed` resolves
-  when the connection closes.
-- Options: `headers` for the upgrade request, and `timeout` (default 5000 ms) for connecting and waiting.
+| Member                    | Description                                                                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `request(event, data?)`   | Sends with an id and resolves with the reply's data. Rejects with a `WsTestError` on an `exception`; its `payload` is the exception's data. |
+| `stream(event, data?)`    | Yields a streamed reply's items until the end marker.                                                                                       |
+| `next(event?)`            | Waits for the next message that doesn't answer a request or stream.                                                                         |
+| `send(event, data?, id?)` | Sends without waiting.                                                                                                                      |
+| `messages`, `closed`      | Everything received, and a promise that resolves when the connection closes.                                                                |
+
+`connectWs()` options:
+
+| Option    | Default | Description                             |
+| --------- | ------- | --------------------------------------- |
+| `headers` | none    | Headers for the upgrade request.        |
+| `timeout` | 5000 ms | Limit for connecting and for each wait. |
 
 ## Options
 
-`@WebSocketGateway(path, options)`:
+`@WebSocketGateway(path, options)`. The connection options (`origin`, `heartbeat`, `idleTimeout`,
+`maxPayloadLength`, backpressure and compression) are listed on
+[Connections](/docs/websockets/connections#options).
 
-| Option                     | Default       | Description                                                                                                                                                                                                                               |
-| -------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `origin`                   | `'same-host'` | Which browser origins may connect. See [Origins](#origins).                                                                                                                                                                               |
-| `heartbeat`                | off           | `{ interval, timeout }` in ms, or `false`.                                                                                                                                                                                                |
-| `idleTimeout`              | off           | Close connections silent for this many ms (code 4408).                                                                                                                                                                                    |
-| `maxPayloadLength`         | 16 MB         | Largest message in bytes; a larger one closes the socket with 1009. Bun takes the largest gateway's limit for the server, and smaller ones are checked per gateway.                                                                       |
-| `classGuards`              | `'upgrade'`   | Where class-level guards run: `'upgrade'`, `'messages'` or `'both'`. See [Guards](/docs/websockets/guards).                                                                                                                               |
-| `inheritAppConfig`         | `false`       | Run the app's global interceptors and filters (and guards, per `classGuards`) on messages.                                                                                                                                                |
-| `backpressureLimit`        | 16 MB         | Bytes Bun buffers per slow connection before sends drop (`0`: no limit). Server-wide.                                                                                                                                                     |
-| `closeOnBackpressureLimit` | `false`       | Close a connection (1006) at the limit instead of dropping. Server-wide.                                                                                                                                                                  |
-| `perMessageDeflate`        | `false`       | permessage-deflate: `true`, or `{ compress?, decompress? }` with `true`, `false`, `'shared'`, `'dedicated'`, `'disable'` or a size `'3KB'` to `'256KB'`. A message is compressed only when its send passes `compress: true`. Server-wide. |
+| Option             | Default     | Description                                                                                                 |
+| ------------------ | ----------- | ----------------------------------------------------------------------------------------------------------- |
+| `classGuards`      | `'upgrade'` | Where class-level guards run: `'upgrade'`, `'messages'` or `'both'`. See [Guards](/docs/websockets/guards). |
+| `inheritAppConfig` | `false`     | Run the app's global interceptors and filters (and guards, per `classGuards`) on messages.                  |
 
-Invalid option values fail at startup with a message naming the gateway. When the app closes, open
-connections are closed with code 1001 (`Server shutting down`).
+Invalid option values fail at startup with a message naming the gateway.
+
+## Details
+
+### The upgrade route
+
+- API versions don't apply to the upgrade route, only the global prefix.
+- A request to the path that isn't a WebSocket handshake gets a 426 once it passes the upgrade's guards
+  and origin check. A request they reject gets their error response instead.
+
+### Message ids
+
+- An `id` is a string of up to 128 characters or a finite number. Anything else answers
+  `"id" must be a string of up to 128 characters or a finite number`.
+- An `id` of `null` is no id.
+- A handler that returns nothing sends nothing when the message had no id.
+- A reply to a message without an id is the plain `{ event, data }`.
+- A frame that isn't JSON or has no string `event` is answered with an `exception`.
+
+### The context
+
+`WsContext` also has `getClient()`, `getData()`, `getPattern()`, `getId()` and `getType()` (`'ws'`), for
+code shared with other transports.
+
+### Streams
+
+- A client reading slower than items come (a send that returned `-1`) is waited for before the next item.
+- An item Bun dropped (`0`: other sends filled the client's queue past `backpressureLimit`) is sent again
+  once the queue drains. Dropped again, the stream ends with an `exception` carrying the id, and no end
+  marker.
+- A closed connection calls the iterator's `return()`.
+- When a filter answers a stream's error with a value, that value is the stream's last item, then the end
+  marker. A client's stream always ends.
+
+### Shutdown and `handleDisconnect`
+
+On shutdown the server closes every connection with code 1001 (`Server shutting down`). `app.close()`
+waits for the `handleDisconnect` hooks still running before the `onApplicationShutdown` hooks run, within
+`shutdownTimeout` (see [Lifecycle events](/docs/fundamentals/lifecycle-events)). Broadcasts a hook sends
+through a [WebSocket adapter](/docs/websockets/adapters) still go out.
+
+### `WsServer.of()` and namespaces
+
+- `'chat'` and `'/chat/'` name `/chat` too.
+- With a global prefix, both the written and the served path work.
+- Once the app listens, a path no gateway serves throws.
+- `subscriberCount(room)` exists on `WsServer` and on a namespace.

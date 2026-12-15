@@ -10,7 +10,7 @@ description: Run a job on one instance at a time, elect a leader, and protect wr
 - `@LeaderElection` makes a provider active on one instance at a time.
 - `Locks.acquire()` and `withLock()` take a lock in code.
 
-Every lock comes with a **fencing token**, and failures are typed (`LockNotAcquiredError`, `LockLostError` and `LockStoreTimeoutError`, all extending `LocksError`). Postgres (on `Bun.sql`), Redis (on `Bun.redis`) and in-memory stores are built in.
+Every lock comes with a **fencing token**. Postgres, Redis and in-memory stores are built in.
 
 ## Setup
 
@@ -57,18 +57,15 @@ export class Invoices {
 }
 ```
 
-The first instance to run it takes the lease `<key>:owner` and keeps it while it's up, so it runs every later tick. The default key is `ClassName.method`. Other instances skip the call, resolving `undefined` without calling the method.
+The first instance to run it becomes the owner and runs every later tick while it's up. Other instances skip the call: it resolves `undefined` without running the method. The default key is `ClassName.method`.
 
-Ownership is sticky, rather than a lock taken per tick, because of clock skew: if A finished a 10 ms run and released, B's scheduler could fire the same tick 50 ms later and run it again.
-
-- Ownership doesn't depend on the job succeeding. An owner whose job throws on every tick keeps the lease (and keeps failing) for as long as it is up, so watch for repeated failures in your logs.
-- Ticks aren't queued or caught up, so a job should do whatever is due when it runs.
-- On shutdown the lease is handed back, but a lease whose run started within `handoverGrace` (default `'1s'`) is kept until that time has passed, so a late tick elsewhere skips.
+- Ownership doesn't depend on the job succeeding. An owner whose job throws on every tick keeps failing, so watch your logs for repeated failures.
+- Missed ticks aren't queued or caught up. A job should do whatever is due when it runs.
 - `@OnOneInstance` works on any provider method, not only scheduled ones.
 
 ## No overlapping runs
 
-A slow run can still be going when the next tick fires. `@WithoutOverlapping()` takes the lock `<key>` for each run and releases it at the end; a call that finds it held is skipped, on any instance:
+A slow run can still be going when the next tick fires. `@WithoutOverlapping()` locks each run, and a call that finds the lock held is skipped, on any instance:
 
 ```ts title="src/invoices/invoices.service.ts"
 @Cron('*/5 * * * *')
@@ -79,17 +76,26 @@ async sync() {
 }
 ```
 
-Without `@OnOneInstance`, it means one run at a time across all instances. Together, the two decorators share one key: the lease is `<key>:owner` and the run lock is `<key>`.
+On its own, `@WithoutOverlapping` means one run at a time across all instances.
 
-Locks aren't reentrant. A decorated override that calls a decorated `super.method()` under the same key (the default key is the instance's class name, so it is the same) finds its own run lock held and skips the parent. Give one of them its own `key`.
+Locks aren't reentrant. A decorated override that calls a decorated `super.method()` skips the parent, because both use the same key. Give one of them its own `key`.
 
 ## Leases and fencing tokens
 
-A lock is a lease of `ttl` (default `'30s'`) in a store every instance shares. The holder renews it every `ttl / 3` while it works. If the holder dies, the lease expires and another instance can take it. That is why a lease beats the simpler alternatives: a `RUN_JOBS=true` instance breaks during rolling deploys, and a plain `SET NX` key expires under a holder that paused (GC, a slow query) while it keeps writing.
+A lock is a lease of `ttl` in the shared store. The holder renews it while it works. If the holder dies, the lease expires and another instance can take it.
 
-A lease can still expire under a paused holder, which then wakes up and writes after the next holder has started. **Fencing tokens** stop that write. Every acquisition gets a token greater than any issued before for that key. Pass `lock.fencingToken` with the write and have the write refuse anything lower than the last token it accepted, in the same statement.
+A lease can still expire under a holder that paused (a GC pause, a slow query). That holder may wake up and write after the next holder has started. **Fencing tokens** stop that write:
 
-Say instance A takes `export` with token 41 and pauses for 40 s in a GC. Its lease expires; B takes token 42 and writes `token = 42`. A wakes up and sends `... where token <= 41`, which matches nothing, so its stale write is refused. Checking `lock.held` before writing doesn't help, because the pause can come between the check and the write.
+- Every acquisition gets a token greater than any issued before for that key.
+- Pass `lock.fencingToken` with the write.
+- In the same statement, refuse a token lower than the last one accepted.
+
+Say instance A takes `export` with token 41 and pauses for 40 s. Its lease expires, and B takes token 42 and writes `token = 42`. A wakes up and sends `... where token <= 41`, which matches nothing, so its stale write is refused.
+
+<Callout type="warn">
+  Checking `lock.held` before writing doesn't protect you: the pause can come between the check and
+  the write. Fence the write itself.
+</Callout>
 
 To get the token in a decorated method, set `context: true` and declare a last parameter `lock?: LockContext`:
 
@@ -110,7 +116,7 @@ export class Invoices {
 }
 ```
 
-`LockContext` has `key`, `fencingToken` and `signal`, which aborts with a `LockLostError` when the lease is lost or released at shutdown. See [The lock context](#the-lock-context) for the rules of that parameter.
+`LockContext` has `key`, `fencingToken` and `signal`. The signal aborts with a `LockLostError` when the lease is lost or released at shutdown. Callers leave the parameter out, so `@Cron` and direct calls work unchanged. The types enforce the signature rules; see [The lock context](#the-lock-context).
 
 ## Leader election
 
@@ -131,15 +137,14 @@ export class Billing {
 }
 ```
 
-Election starts at bootstrap, and non-leaders retry every `ttl / 3`. `inject(Locks).isLeader(key)` reports the current state.
+Election starts at bootstrap. `inject(Locks).isLeader(key)` reports the current state.
 
-- **The acquired hook may run for the whole term.** It runs on its own, so it never delays the election, a lost lease or shutdown.
-- **Closing.** When the leader closes, `lock.signal` aborts (`detectedBy: 'shutdown'`), then it gets `onLeadershipLost('shutdown')`, then the lease is released once the acquired hook has returned, and another instance takes over within `ttl / 3`. Each of those waits is bounded by `shutdownTimeout`, so a hook that never returns can't hang `app.close()`.
-- **Dying.** A leader that dies is replaced once its lease expires.
-- **Losing the lease.** If its lease is lost while it runs, the signal aborts (`'renewal'` or `'deadline'`) and it gets `onLeadershipLost('lost')` right away, even if the acquired hook is still running. By then another instance may already lead.
-- **Terms never overlap.** A new term waits until the previous term's `onLeadershipAcquired` has returned, so the hook must return once `lock.signal` aborts. One that never returns keeps this instance out of the election for good. That's safe, since another instance leads, but it is logged once, naming the class and key, after waiting `ttl`.
-- **Errors.** If `onLeadershipAcquired` throws, the signal aborts (`'error'`), it gets `onLeadershipLost('error')`, and only then is the lease released.
-- **Types.** `@LeaderElection` on a class with neither hook, or with a mistyped one, is a compile error.
+- `onLeadershipAcquired` may run for the whole term. Return from it once `lock.signal` aborts: a new term waits until the previous hook has returned.
+- `onLeadershipLost` gets `'lost'` when the lease is lost, `'shutdown'` when the app closes, and `'error'` when the acquired hook throws.
+- A leader that dies is replaced once its lease expires.
+- A class with neither hook, or a mistyped one, is a compile error.
+
+The full order of events is in [Details](#leader-election-in-detail).
 
 ## Locks in code
 
@@ -167,40 +172,39 @@ export class Reports {
 }
 ```
 
-**`acquire(key, { ttl, wait, signal })`** resolves a `Lock` (`key`, `fencingToken`, `signal`, `held`, `release()`, `[Symbol.asyncDispose]`) or `null` if the key stayed taken. `wait` (default 0: one try) retries with backoff, and `signal` stops the wait.
+- **`acquire(key, { ttl, wait, signal })`** resolves a `Lock`, or `null` if the key stayed taken. `wait` retries with backoff (default 0, one try), and `signal` stops the wait.
+- **`withLock(key, fn, options)`** runs `fn(lock)` and releases the lock afterwards, even if `fn` throws.
 
-**`withLock(key, fn, options)`** runs `fn(lock)` and releases the lock afterwards, even if `fn` throws.
+A `Lock` has `key`, `fencingToken`, `signal`, `held`, `release()` and `[Symbol.asyncDispose]`.
 
 ## Errors
 
-`lock.signal` aborts with a `LockLostError` (`key`, `fencingToken`, `detectedBy`) when the lock is lost. `detectedBy` is:
+All errors extend `LocksError`, and none carries an HTTP status.
+
+| Error                   | When                                            | Fields                              |
+| ----------------------- | ----------------------------------------------- | ----------------------------------- |
+| `LockNotAcquiredError`  | `withLock` couldn't take the key within `wait`. | `key`, `waitMs`                     |
+| `LockLostError`         | `lock.signal` aborts because the lock was lost. | `key`, `fencingToken`, `detectedBy` |
+| `LockStoreTimeoutError` | A store call took longer than `storeTimeout`.   | `key`, `method`, `timeoutMs`        |
+
+`detectedBy` says how the loss was noticed:
 
 - `'renewal'`: the store refused a renewal.
-- `'deadline'`: `ttl` passed without a confirmed renewal. The deadline counts from when the renewal was _sent_, so it is never late.
+- `'deadline'`: `ttl` passed without a confirmed renewal.
 - `'shutdown'`: the lock was still held at `app.close()`.
 - `'error'`: a leader stepped down because `onLeadershipAcquired` threw.
-
-A store call that takes longer than `storeTimeout` (default `'10s'`) rejects with `LockStoreTimeoutError` (`key`, `method`, `timeoutMs`). If the store grants the lock after that, the lock is released again.
-
-All three errors extend `LocksError`, and none carries an HTTP status.
 
 ## Stores
 
 ### Postgres
 
-`postgresLockStore({ table?, connection?, sql?, createTable? })` uses SqlModule's connection (a named one with `connection`), a client you pass as `sql`, or Bun's default `sql`.
+`postgresLockStore({ table?, connection?, sql?, createTable? })` uses SqlModule's connection, a named one with `connection`, a client you pass as `sql`, or Bun's default `sql`.
 
-- Leases live in a table (`locks` by default: `key`, `owner`, `fencing_token`, `expires_at`), and tokens are drawn from a sequence.
-- Acquiring is one `INSERT ... ON CONFLICT (key) DO UPDATE ... WHERE owner IS NULL OR expires_at <= clock_timestamp()`. Concurrent acquirers serialize on the row, so exactly one gets it.
-- Expiry runs on the database clock, so instances whose clocks drift still agree.
-- The token is `greatest(nextval(seq), previous + 1)`. Renew and release are updates that check the owner, and release keeps the row so tokens keep growing.
-- The table is created at boot (safe from many instances at once). Or call `lockTableSql(table?)` / `createLockTable(sql, { table? })` from your migrations and set `createTable: false`; boot then checks that the table and sequence exist.
-- The statements are written for Postgres's default READ COMMITTED. If the connection defaults to REPEATABLE READ or SERIALIZABLE, a caller that loses a race gets a serialization failure (40001), and the store reports that as "not acquired".
-- It doesn't use `pg_advisory_lock()`: an advisory lock is tied to one session (it would pin a pooled connection), can't be renewed or expire, and has no fencing token.
+Leases live in a table (`locks` by default), and expiry runs on the database clock. The table is created at boot. To create it from your migrations instead, call `lockTableSql(table?)` or `createLockTable(sql, { table? })` and set `createTable: false`; boot then checks that it exists.
 
 ### Redis
 
-`redisLockStore({ prefix?, connection?, client? })` uses RedisModule's connection, a client you pass, or Bun's default `redis`. Locks are `<prefix>lock:<key>` and the fencing counter is `<prefix>fencing-token`, with `prefix` defaulting to `bunavel:locks:`. It runs three Lua scripts via `EVALSHA`: `SET NX PX` plus `INCR` of the fencing counter, then a renew and a release that each check the owner.
+`redisLockStore({ prefix?, connection?, client? })` uses RedisModule's connection, a client you pass, or Bun's default `redis`. Keys start with `prefix` (default `bunavel:locks:`).
 
 <Callout type="warn">
   Redis replication is asynchronous, so a failover to a replica that hadn't received the latest
@@ -218,36 +222,6 @@ All three errors extend `LocksError`, and none carries an HTTP status.
 
 Implement `LockStore`: `acquire(key, owner, ttl)`, `renew(key, owner, ttl)`, `release(key, owner)` and an optional `init()`. Each must be atomic, and expiry should be measured on the store's clock.
 
-## The lock context
-
-With `{ context: true }`, a decorated method gets its fencing token and signal through its last parameter, which must be declared `lock?: LockContext`. The wrapper fills it in, and callers leave it out, so `jobs.exportNightly()` still compiles and `@Cron`, which calls with no arguments, works unchanged. With several calls at once, each gets its own context through its own argument, so nothing is shared or looked up and no AsyncLocalStorage is needed. An injected `LockContext` couldn't work: an injected object can't tell which of two concurrent runs is asking.
-
-The context is opt-in because at runtime the wrapper only knows the method's `length`, not its parameter types, so it can't tell `lock?: LockContext` from `id?: string` or a required parameter called with nothing (an `@OnEvent` listener emitted without a payload). Without `context`, arguments pass through untouched and any signature works.
-
-The rules, checked by the types:
-
-- With `context: true`, the last parameter must be exactly `lock?: LockContext`: not required, not `unknown`, `any`, an unconstrained generic or a wider union, and no rest parameters.
-- A `lock?: LockContext` parameter without `context: true` is an error, since it would stay `undefined`.
-- Stacked decorators each need `context: true`.
-- A method whose result can't be `undefined` (`Promise<number>`) is refused whatever the options, because a skipped call resolves `undefined`.
-
-At runtime the slot (`length - 1`) is filled only when it is missing or `undefined`. A `LockContext` a caller forwards there (one decorated method passing its `lock` to another) is replaced by the method's own, so writes are never fenced with another key's token. Anything else in the slot throws a `LocksError` naming the method, rather than being overwritten. That happens with a default parameter value before the context, because it shifts `length`, or with a caller that passes more arguments than declared, such as `@OnEvent`, which adds the event name.
-
-<Callout type="warn">
-  Don't give a parameter before the context a default value. In `(batch = 100, lock?)`, `length`
-  drops to 0 and the class definition throws. In `(id, batch = 100, lock?)`, `length` is 1 and the
-  first call throws, because `id` sits in the computed slot. JavaScript exposes no parameter count
-  beyond `length`, so this can't be caught earlier.
-</Callout>
-
-## Lifecycle
-
-- **Boot.** The store's `init()` runs in `onModuleInit`, bounded by `storeTimeout`: Postgres creates (or, with `createTable: false`, checks) its table, and Redis sends `PING`, so a missing table or an unreachable store fails boot.
-- **Elections** start in `onApplicationBootstrap`.
-- **Shutdown.** On `app.close()`, from `onModuleDestroy` on, decorated calls skip and leaders hand over. `beforeApplicationShutdown` then waits up to `shutdownTimeout` (default `'10s'`) for decorated calls still running, and releases every lock this process holds, aborting their signals with `'shutdown'`. Those waits keep the process alive (their timers aren't unref'd), so `enableShutdownHooks()` doesn't exit before the releases land. All of that happens before SqlModule and RedisModule close their connections.
-- **Late grants.** A lease lost on its deadline is also released (owner-checked) in the background, in case the store still holds it, and a lock the store grants after its `ttl` has already passed is handed back rather than returned.
-- **Restrictions.** Request-scoped or transient classes with these decorators fail boot, and so does a decorator on a static or `#private` method.
-
 ## Testing
 
 `lockStoreContract(() => store, { callers?, concurrent?, expiryTtl? })` from `bunavel/locks/testing` returns `{ name, run }` cases for any runner:
@@ -259,7 +233,7 @@ import { lockStoreContract } from 'bunavel/locks/testing';
 for (const c of lockStoreContract(() => new MyLockStore())) test(c.name, c.run);
 ```
 
-It covers refusal, owner checks, expiry, renewal, strictly increasing tokens, ttls past 32 bits, odd keys, and races: 16 concurrent acquirers on a free key, on an expired key, and during a release, where exactly one may win.
+It covers refusal, owner checks, expiry, renewal, strictly increasing tokens, ttls past 32 bits, odd keys, and races where exactly one of 16 concurrent acquirers may win.
 
 Two apps booted in one test with the same `memoryLockStore()` instance behave like two instances of your app.
 
@@ -278,3 +252,78 @@ Two apps booted in one test with the same `memoryLockStore()` instance behave li
 | `logger`               | `LoggerModule`, else the console | Skips (debug), lost locks (warn) and hook failures (error).                         |
 
 `@OnOneInstance()` and `@WithoutOverlapping()` take `key`, `ttl` and `context`. `@LeaderElection(key, { ttl? })` takes the key and an optional lease length. Durations are ms or strings such as `'500ms'`, `'30s'`, `'5m'`, `'1h'`, `'1d'`.
+
+## Details
+
+### Ownership and run locks
+
+`@OnOneInstance` takes the lease `<key>:owner` and keeps it while the instance is up, rather than taking a lock per tick. That is because of clock skew: if A finished a 10 ms run and released, B's scheduler could fire the same tick 50 ms later and run it again.
+
+`@WithoutOverlapping` takes the lock `<key>` for each run and releases it at the end. Together, the two decorators share one key: the lease is `<key>:owner` and the run lock is `<key>`. For an override and its `super.method()`, the default key is the instance's class name, which is why they collide.
+
+On shutdown the owner lease is handed back. A lease whose run started within `handoverGrace` is kept until that time has passed, so a late tick on another instance skips.
+
+### Why leases
+
+Non-leaders and holders act every `ttl / 3`: holders renew, and non-leaders retry the election. A lease beats the simpler alternatives:
+
+- A `RUN_JOBS=true` instance breaks during rolling deploys.
+- A plain `SET NX` key expires under a holder that paused, while it keeps writing.
+
+The `'deadline'` loss counts from when the renewal was _sent_, so it is never late. If the store grants a lock after `storeTimeout`, the lock is released again.
+
+### Leader election in detail
+
+- **The acquired hook runs on its own**, so it never delays the election, a lost lease or shutdown.
+- **Closing.** When the leader closes, `lock.signal` aborts (`detectedBy: 'shutdown'`), then it gets `onLeadershipLost('shutdown')`. The lease is released once the acquired hook has returned, and another instance takes over within `ttl / 3`. Each wait is bounded by `shutdownTimeout`, so a hook that never returns can't hang `app.close()`.
+- **Losing the lease.** The signal aborts (`'renewal'` or `'deadline'`), and `onLeadershipLost('lost')` runs at once, even if the acquired hook is still running. By then another instance may already lead.
+- **A hook that never returns** keeps this instance out of the election for good. That's safe, since another instance leads. It is logged once after waiting `ttl`, naming the class and key.
+- **Errors.** If `onLeadershipAcquired` throws, the signal aborts (`'error'`), `onLeadershipLost('error')` runs, and only then is the lease released.
+
+### The lock context
+
+The wrapper fills the last parameter in, and each concurrent call gets its own context through its own argument. Nothing is shared or looked up, and no AsyncLocalStorage is needed. An injected `LockContext` couldn't work: it can't tell which of two concurrent runs is asking.
+
+The context is opt-in because at runtime the wrapper only knows the method's `length`, not its parameter types. It can't tell `lock?: LockContext` from `id?: string`, or from a required parameter called with nothing (an `@OnEvent` listener emitted without a payload). Without `context`, arguments pass through untouched and any signature works.
+
+The rules, checked by the types:
+
+- With `context: true`, the last parameter must be exactly `lock?: LockContext`. It can't be required, `unknown`, `any`, an unconstrained generic or a wider union, and rest parameters aren't allowed.
+- A `lock?: LockContext` parameter without `context: true` is an error, since it would stay `undefined`.
+- Stacked decorators each need `context: true`.
+- A method whose result can't be `undefined` (`Promise<number>`) is refused whatever the options, because a skipped call resolves `undefined`.
+
+At runtime the slot (`length - 1`) is filled only when it is missing or `undefined`:
+
+- A `LockContext` a caller forwards there is replaced by the method's own, so writes are never fenced with another key's token.
+- Anything else in the slot throws a `LocksError` naming the method. That happens when a caller passes more arguments than declared, such as `@OnEvent`, which adds the event name.
+
+<Callout type="warn">
+  Don't give a parameter before the context a default value. In `(batch = 100, lock?)`, `length`
+  drops to 0 and the class definition throws. In `(id, batch = 100, lock?)`, `length` is 1 and the
+  first call throws, because `id` sits in the computed slot. JavaScript exposes no parameter count
+  beyond `length`, so this can't be caught earlier.
+</Callout>
+
+### How the stores work
+
+**Postgres.** The table has `key`, `owner`, `fencing_token` and `expires_at`, and tokens are drawn from a sequence.
+
+- Acquiring is one `INSERT ... ON CONFLICT (key) DO UPDATE ... WHERE owner IS NULL OR expires_at <= clock_timestamp()`. Concurrent acquirers serialize on the row, so exactly one gets it.
+- Database-clock expiry means instances whose clocks drift still agree.
+- The token is `greatest(nextval(seq), previous + 1)`.
+- Renew and release are updates that check the owner. Release keeps the row so tokens keep growing.
+- Creating the table at boot is safe from many instances at once.
+- The statements are written for READ COMMITTED. Under REPEATABLE READ or SERIALIZABLE, a caller that loses a race gets a serialization failure (40001), reported as "not acquired".
+- It doesn't use `pg_advisory_lock()`. An advisory lock is tied to one session, so it would pin a pooled connection. It also can't be renewed or expire, and has no fencing token.
+
+**Redis.** Locks are `<prefix>lock:<key>` and the fencing counter is `<prefix>fencing-token`. Three Lua scripts run via `EVALSHA`: `SET NX PX` plus `INCR` of the fencing counter, then a renew and a release that each check the owner.
+
+### Lifecycle
+
+- **Boot.** The store's `init()` runs in `onModuleInit`, bounded by `storeTimeout`. Postgres creates or checks its table, and Redis sends `PING`, so a missing table or an unreachable store fails boot.
+- **Elections** start in `onApplicationBootstrap`.
+- **Shutdown.** From `onModuleDestroy` on, decorated calls skip and leaders hand over. `beforeApplicationShutdown` then waits up to `shutdownTimeout` for decorated calls still running. It releases every lock this process holds, aborting their signals with `'shutdown'`.
+- **Shutdown timers** aren't unref'd, so `enableShutdownHooks()` doesn't exit before the releases land. All of this happens before SqlModule and RedisModule close their connections.
+- **Late grants.** A lease lost on its deadline is also released (owner-checked) in the background, in case the store still holds it. A lock the store grants after its `ttl` has passed is handed back rather than returned.
+- **Restrictions.** Request-scoped or transient classes with these decorators fail boot, and so does a decorator on a static or `#private` method.

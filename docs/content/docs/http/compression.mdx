@@ -25,35 +25,26 @@ app.use(compression({ threshold: 2048, encodings: ['br', 'gzip'] }));
 ## Choosing the encoding
 
 The encoding is negotiated per request from `Accept-Encoding`: the client's q-values decide first,
-then the server's order, which is zstd, br, gzip by default.
+then the server's order in `encodings`.
 
 In practice, Chrome, Edge and Firefox accept zstd. Safari and older browsers get br (browsers only
-offer br over HTTPS). curl and most HTTP clients get gzip.
-
-`encodings` changes the order or what is offered. `'deflate'` is off unless you list it.
+offer br over HTTPS). curl and most HTTP clients get gzip. `'deflate'` is off unless you list it.
 
 ## What is compressed
 
-A response is compressed when its body is at least `threshold` bytes (default 1024) and its
-`Content-Type` passes `filter`. The default filter, `compressible()`, accepts text, JSON,
-JavaScript, XML, SVG, WebAssembly, uncompressed fonts and Server-Sent Events. Images, video, archives
-and woff fonts are not compressed.
+A response is compressed when its body is at least `threshold` bytes and its `Content-Type` passes
+`filter`. The default filter, `compressible()`, accepts text, JSON, JavaScript, XML, SVG,
+WebAssembly, uncompressed fonts and Server-Sent Events. Images, video, archives and woff fonts are
+not compressed.
 
-A response without a `Content-Type` is never compressed. A handler that returns a bare string gets
-its `text/plain` from Bun only when the response is sent, so set the type yourself to compress it:
-`ctx.header('content-type', 'text/plain; charset=utf-8')`.
+<Callout title="Hint">
+  A response without a `Content-Type` is never compressed. A handler that returns a bare string gets
+  its `text/plain` from Bun only when the response is sent, so set the type yourself to compress it:
+  `ctx.header('content-type', 'text/plain; charset=utf-8')`.
+</Callout>
 
-These are left alone:
-
-- `HEAD` requests;
-- 204, 205, 206 and 304 responses;
-- requests with a `Range` header;
-- responses that already have a `Content-Encoding`;
-- responses with `Cache-Control: no-transform`.
-
-Every compressible response gets `Vary: Accept-Encoding`, compressed or not. A compressed response
-loses its `Content-Length` (Bun sets the new one, or sends it chunked), and a strong `ETag` becomes
-weak.
+`HEAD` requests, range requests, responses that already have a `Content-Encoding` and a few others
+are left alone; [Details](#details) lists them.
 
 ## Compression levels
 
@@ -65,53 +56,33 @@ weak.
 | `'balanced'`       |    6 |   5 |    6 |
 | `'small'`          |   19 |  11 |    9 |
 
-Or pass explicit levels, such as `{ br: 5 }` (zstd 1-22, br 0-11, gzip and deflate 1-9). Brotli's own
-default, 11, is around 300 times slower than 4 for a few percent smaller output, so bunavel only uses
-it for bodies compressed once (static files).
+Or pass explicit levels, such as `{ br: 5 }` (zstd 1-22, br 0-11, gzip and deflate 1-9). Brotli 11 is
+far slower than 4 for a few percent smaller output, so bunavel only uses it for static files, which
+are compressed once.
 
-## Threads
-
-Bodies up to `syncLimit` (default 8 KiB) are compressed in one call on the JavaScript thread. Larger
-ones go to Bun's worker threads (`Bun.zstdCompress`, `zlib.brotliCompress`, `zlib.gzip`), so the
-thread that serves every request is free sooner. That costs a little more CPU in total; at 10 KB,
-zstd serves about 25% more requests per second that way.
+Bodies larger than `syncLimit` are compressed on Bun's worker threads, so the thread that serves
+every request is free sooner.
 
 ## Streams and Server-Sent Events
 
-A body is read for as long as its chunks are ready without waiting, up to 256 KiB. A body Bun holds
-in memory comes out whole and is compressed in one call.
-
-Anything else (a `ReadableStream`, an async generator, an event stream, a stream that is always
-ready or never ends) is compressed as it arrives with `node:zlib`'s streaming compressors, pulled at
-the client's pace, so memory stays bounded. Chunks that arrive back to back are compressed together,
-and the compressor is flushed whenever the source goes quiet (and after 64 KiB that produced no
-output). So each [Server-Sent Event](/docs/http/server-sent-events), keep-alives included, reaches
-the client at once. `CompressionStream` cannot be used for this: it holds its output until the
-stream ends (measured on Bun 1.4.5).
-
-`sse: false` leaves event streams uncompressed.
+Streamed bodies (a `ReadableStream`, an async generator, an event stream) are compressed as they
+arrive, at the client's pace, so memory stays bounded. The compressor is flushed whenever the source
+goes quiet, so each [Server-Sent Event](/docs/http/server-sent-events), keep-alives included,
+reaches the client at once. `sse: false` leaves event streams uncompressed.
 
 ## Static files
 
 Files served with [`useStaticAssets()`](/docs/http/static-files) are compressed too:
 
 - A precompressed sibling (`app.js.zst`, `app.js.br`, `app.js.gz`) in an encoding the client accepts
-  is sent as it is, when it is a regular file at least as new as the original. Siblings are looked
-  up once per file version (`precompressed: false` turns this off).
-- Other files are answered at once at the per-request levels, while a `'small'`-level copy (br 11,
-  zstd 19) is made in the background on Bun's worker threads, one job per file and encoding, two at
-  a time. The copy is kept in memory for later requests.
-- The cache holds `cacheSize` bytes (default 32 MiB), least recently used out. Files over
-  `maxFileSize` (default 4 MiB) are always streamed through the compressor.
-- A body too big for the cache is remembered and not compressed at those levels again. An evicted
-  one waits a minute before it is redone. `cacheSize: 0` (or `cache: false`) turns the background
-  work off.
-- A compressor failure is logged once per file version.
+  is sent as it is, when it is at least as new as the original.
+- Other files are answered at once at the per-request levels. A `'small'`-level copy is made in the
+  background and kept in memory for later requests.
 - Conditional requests (304) and ranges keep working.
 
-Compression decides per request from `Accept-Encoding`, which a native Bun route cannot do, so
-compressed static files are served from JavaScript. `static: false` leaves static files uncompressed,
-and Bun serves them natively again.
+Compressed static files are served from JavaScript, because a native Bun route can't negotiate
+`Accept-Encoding`. `static: false` leaves static files uncompressed, and Bun serves them natively
+again.
 
 ```ts title="src/main.ts"
 app.useCompression({ static: { cacheSize: 64 * 1024 * 1024 } });
@@ -119,12 +90,16 @@ app.useCompression({ static: { cacheSize: 64 * 1024 * 1024 } });
 
 ## Secrets and BREACH
 
-Over HTTPS, an attacker who can put text into a compressed response (a search term echoed back, a
-form field) and watch its size can guess a secret in the same response, such as a CSRF token or
-session data, one byte at a time. Do not compress such responses:
+<Callout type="warn">
+  Over HTTPS, an attacker who can put text into a compressed response (a search term echoed back, a
+  form field) and watch its size can guess a secret in the same response, such as a CSRF token, one
+  byte at a time. Don't compress such responses.
+</Callout>
 
-- leave their type out of `filter`;
-- call `skipCompression(ctx)` in the handler; or
+To keep a response uncompressed, do one of these:
+
+- leave its type out of `filter`;
+- call `skipCompression(ctx)` in the handler;
 - send `Cache-Control: no-transform`.
 
 ```ts title="src/account/account.controller.ts"
@@ -146,26 +121,16 @@ APIs authenticated by a header, static files and pages without secrets are safe 
 
 ## In the app or at the edge?
 
-Bun's zstd, Brotli and gzip are native code, and with the defaults anything over 8 KiB is compressed
-off the JavaScript thread. Compressing in the app is fine for API responses and for apps that face
-clients directly. On an Apple M-series laptop, compressing a 10 KB JSON body costs 30 to 80 µs of CPU
-per request (zstd cheapest, br most), and a 100 KB body shrinks to 4 to 10 KB
-(`bun bench/compression.ts`):
+Compressing in the app is fine for API responses and for apps that face clients directly. A 10 KB
+JSON body costs tens of microseconds of CPU per request, and a 100 KB body shrinks to 4 to 10 KB.
+See [Benchmarks](/docs/discover/benchmarks#compression) for the figures per encoding, or run
+`bun bench/compression.ts` on your hardware.
 
-| Bun 1.4.5        | 10 KB req/s | CPU µs/req | 100 KB req/s | CPU µs/req | 100 KB on the wire |
-| ---------------- | ----------: | ---------: | -----------: | ---------: | -----------------: |
-| off              |      43,313 |         24 |        9,773 |        111 |          104,387 B |
-| on, not accepted |      42,170 |         25 |        9,635 |        112 |          104,387 B |
-| gzip             |      25,034 |         81 |        7,997 |        349 |            9,992 B |
-| br               |      25,514 |        103 |        8,028 |        480 |            3,523 B |
-| zstd             |      30,763 |         56 |        9,099 |        199 |            4,633 B |
+Compress in a CDN or reverse proxy instead when:
 
-Over loopback the uncompressed rows look fast because bandwidth is free there. On a real network a
-body a tenth of the size usually wins.
-
-Compress in a CDN or reverse proxy instead when one already terminates TLS in front of the app (it
-compresses there for free and caches the result), when static assets are large and hot (precompress
-them at build time either way), or when CPU is the bottleneck.
+- one already terminates TLS in front of the app (it compresses there and caches the result);
+- static assets are large and hot (precompress them at build time either way);
+- CPU is the bottleneck.
 
 ## Options
 
@@ -185,6 +150,32 @@ them at build time either way), or when CPU is the bottleneck.
 | --------------- | ----------------- | --------- | -------------------------------------------------------------------- |
 | `precompressed` | `boolean`         | `true`    | Serve `file.zst`, `file.br` or `file.gz` when the client accepts it. |
 | `cache`         | `boolean`         | `true`    | Keep each file compressed with `quality` in memory.                  |
-| `cacheSize`     | `number`          | 32 MiB    | Bytes the cache may hold.                                            |
+| `cacheSize`     | `number`          | 32 MiB    | Bytes the cache may hold. `0` turns the background work off.         |
 | `maxFileSize`   | `number`          | 4 MiB     | Larger files are streamed through the compressor, never cached.      |
 | `quality`       | quality or levels | `'small'` | Levels for cached copies.                                            |
+
+## Details
+
+These are never compressed:
+
+- `HEAD` requests;
+- 204, 205, 206 and 304 responses;
+- requests with a `Range` header;
+- responses that already have a `Content-Encoding`;
+- responses with `Cache-Control: no-transform`.
+
+Every compressible response gets `Vary: Accept-Encoding`, compressed or not. A compressed response
+loses its `Content-Length` (Bun sets the new one, or sends it chunked), and a strong `ETag` becomes
+weak.
+
+A body is read for as long as its chunks are ready without waiting. A body Bun holds in memory comes
+out whole and is compressed in one call. Anything else, including a stream that is always ready or
+never ends, goes through `node:zlib`'s streaming compressors.
+
+For static files:
+
+- A sibling must be a regular file. Siblings are looked up once per file version.
+- Background copies are made on Bun's worker threads, one job per file and encoding.
+- The cache evicts the least recently used copy. A body too big for the cache is not compressed at
+  those levels again.
+- A compressor failure is logged once per file version.

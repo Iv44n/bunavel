@@ -5,7 +5,11 @@ description: Record OpenTelemetry spans for every request, message, job and hand
 
 A trace follows one piece of work across your service and the services it calls: the incoming request, the database lookup inside it, the HTTP call to another service, the queue job that call enqueued. Each step is a **span** with a name, a start and end time, attributes, and a parent.
 
-`bunavel/telemetry` records spans the way OpenTelemetry does, with no dependencies. Span names and attributes follow the OpenTelemetry semantic conventions, trace context travels as W3C `traceparent` and `tracestate`, and spans are exported over OTLP/HTTP with `fetch`. Any collector or backend that accepts OTLP can receive them.
+`bunavel/telemetry` records OpenTelemetry spans with no dependencies:
+
+- Span names and attributes follow the OpenTelemetry semantic conventions.
+- Trace context travels as W3C `traceparent` and `tracestate`.
+- Spans are exported over OTLP/HTTP, so any collector or backend that accepts OTLP can receive them.
 
 ## Getting started
 
@@ -28,28 +32,32 @@ import { CatsModule } from './cats/cats.module';
 export class AppModule {}
 ```
 
-That is the whole setup. Start the app, send `GET /cats/7`, and a SERVER span named `GET /cats/:id` reaches the collector within five seconds (the default batch delay). Without an `endpoint` option or variable, spans go to `http://localhost:4318`, the collector's default OTLP/HTTP port.
+That is the whole setup. Start the app and send `GET /cats/7`. A SERVER span named `GET /cats/:id` reaches the collector within the batch delay, five seconds by default.
 
 `forRootAsync({ imports, inject, useFactory })` takes the options from a factory instead, for example from `ConfigService`.
 
-Every option also has an `OTEL_*` environment variable, so in a container you can call `TelemetryModule.forRoot()` with no options and configure it from the environment. See [Configuration](#configuration).
+<Callout title="Hint">
+  Every option also has an `OTEL_*` environment variable. In a container you can call
+  `TelemetryModule.forRoot()` with no options and configure it from the environment; see
+  [Configuration](#configuration).
+</Callout>
 
 ## What gets a span
 
 You get spans for the framework's own calls without writing any code. Each is a child of the incoming trace context, or of the span of the call it runs in.
 
-| Call                                                                 | Span                                                                                                                                                                                                                                                                                       |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| HTTP requests (routes, mounts, 404s)                                 | SERVER `GET /users/:id` (the route template), with `http.request.method`, `http.route`, `url.path`, `user_agent.original`, `http.response.status_code`. 5xx and unhandled errors are ERROR, with an `exception` event. A 404 is named after the method alone.                              |
-| Microservice requests and events, on every transport                 | Client side: CLIENT `send sum`, PRODUCER `send order.placed` (gRPC: CLIENT `HeroService/FindOne` with `rpc.*`). Server side: SERVER `process sum`, CONSUMER `process order.placed`, with `messaging.system` and `messaging.destination.name`. A streamed reply left early is not an error. |
-| Queue jobs                                                           | CONSUMER `process emails/send`, child of the code that called `queue.add()`                                                                                                                                                                                                                |
-| Scheduled runs                                                       | INTERNAL, named after the job; each run starts a new trace                                                                                                                                                                                                                                 |
-| CQRS                                                                 | INTERNAL `command CreateUser`, `query GetUser`, `event UserCreated`                                                                                                                                                                                                                        |
-| GraphQL operations                                                   | INTERNAL `query GetUser`, with `graphql.operation.type` and `graphql.operation.name`; ERROR when the result has errors                                                                                                                                                                     |
-| `trace.fetch()` (and `globalThis.fetch`, opt-in)                     | CLIENT `GET`, with `url.full` (without credentials or query), `server.address`, `server.port` and the status; 4xx and 5xx are ERROR                                                                                                                                                        |
-| Your code: `@Span()`, `trace.startActiveSpan()`, `trace.startSpan()` | INTERNAL                                                                                                                                                                                                                                                                                   |
+| Call                                                                 | Span                                                                                                                    |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| HTTP requests (routes, mounts, 404s)                                 | SERVER `GET /users/:id` (the route template). 5xx and unhandled errors are ERROR, with an `exception` event.            |
+| Microservice requests and events, on every transport                 | Client: CLIENT `send sum`, PRODUCER `send order.placed`. Server: SERVER `process sum`, CONSUMER `process order.placed`. |
+| Queue jobs                                                           | CONSUMER `process emails/send`, child of the code that called `queue.add()`                                             |
+| Scheduled runs                                                       | INTERNAL, named after the job; each run starts a new trace                                                              |
+| CQRS                                                                 | INTERNAL `command CreateUser`, `query GetUser`, `event UserCreated`                                                     |
+| GraphQL operations                                                   | INTERNAL `query GetUser`, with `graphql.operation.type` and `graphql.operation.name`; ERROR when the result has errors  |
+| `trace.fetch()` (and `globalThis.fetch`, opt-in)                     | CLIENT `GET`; 4xx and 5xx are ERROR                                                                                     |
+| Your code: `@Span()`, `trace.startActiveSpan()`, `trace.startSpan()` | INTERNAL                                                                                                                |
 
-To turn a kind off, set it to `false` under `tracing.instrument`:
+The attributes of each span are listed in [Details](#span-attributes). To turn a kind off, set it to `false` under `tracing.instrument`:
 
 ```ts
 TelemetryModule.forRoot({
@@ -57,7 +65,7 @@ TelemetryModule.forRoot({
 });
 ```
 
-Not covered: the Redis client, `Bun.sql` and the ORMs. Bun's clients have no hook to time a command, and the ORM integrations have no clean one yet. Wrap the calls you care about in a span of your own (see below).
+The Redis client, `Bun.sql` and the ORMs get no spans. Wrap the calls you care about in a span of your own (see below).
 
 ## Spans in your code
 
@@ -86,9 +94,7 @@ export class CatsService {
 }
 ```
 
-When a subclass instance calls an inherited decorated method, the span is named after the subclass (`Subclass.findOne`). A `@Span()` method that returns a lazy thenable, such as a query builder that only runs when awaited, has it awaited at once, so the span covers the work. The work then runs even if the caller never awaits it.
-
-Without `TelemetryModule` in the app, a `@Span()` method runs as is, after one check.
+A `@Span()` method that returns a lazy thenable, such as a query builder, has it awaited at once so the span covers the work. The work then runs even if the caller never awaits it.
 
 ### `trace.startActiveSpan()`
 
@@ -130,9 +136,7 @@ A span has `setAttribute()`, `setAttributes()`, `addEvent()`, `addLink()`, `reco
 
 ### Attribute values and secrets
 
-Attribute values OpenTelemetry can't carry (`null`, objects, functions) are dropped. A BigInt is written as its text, and an array keeps its string, number and boolean items, as text.
-
-An error's message and stack (the `exception` event) and the status message are stripped of credentials before export, the same way the logger strips them: URL userinfo, tokens and secret pairs are redacted, and the host is kept.
+Attribute values OpenTelemetry can't carry (`null`, objects, functions) are dropped. Error messages, stacks and status messages are stripped of credentials before export, the same way the logger strips them.
 
 ## Log correlation
 
@@ -143,7 +147,7 @@ With `LoggerModule` in the app too, every log line written inside a span carries
 Traces cross process boundaries by carrying the context with each call. bunavel reads `traceparent`, `tracestate` and the request id from incoming HTTP headers, and writes them into outgoing calls:
 
 - **HTTP.** `trace.fetch(input, init)` is `fetch()` with a CLIENT span and the context headers. To have every `fetch()` in the process do this, set `tracing.instrument.fetch` to `'global'`, which replaces `globalThis.fetch` while the app runs.
-- **Microservices.** Every client sends the context. On transports that carry the packet whole (TCP, Redis pub/sub and streams, NATS, RabbitMQ, MQTT and in-process), it goes in a `headers` field of the packet, on the native wire and the `'nest'` wire alike; a @nestjs/microservices server ignores the field, as the interop tests check on each transport. Kafka carries it in record headers, and gRPC in metadata (a copy of the call's own). Servers read that field, else the transport's own headers (NATS headers, AMQP and MQTT 5 properties, Kafka headers, gRPC metadata), so context from other OpenTelemetry clients is picked up too.
+- **Microservices.** Every client sends the context, and every server reads it, on every transport. Context from other OpenTelemetry clients is picked up too. See [Details](#microservice-propagation).
 - **Queue jobs.** `queue.add()` puts it in BullMQ's own `telemetry.metadata` job option, and the job's CONSUMER span continues the trace.
 - **Anything else.** `trace.inject(headers)` writes the current context into a `Headers` object or a plain record.
 
@@ -153,7 +157,7 @@ trace.inject(headers); // traceparent, tracestate, x-request-id
 await publishSomewhere(body, headers);
 ```
 
-A request or message starts from its own context only. A server started inside a span (`app.listen()` in a bootstrap span) doesn't become the parent of every request.
+A request or message starts from its own context only, so a server started inside a span doesn't become the parent of every request.
 
 ## Sampling
 
@@ -174,15 +178,13 @@ TelemetryModule.forRoot({
 | `traceIdRatio(ratio)` | A share of traces, decided by the trace id, so every service agrees on the same trace.                                                                                                                |
 | `parentBased(root)`   | Follows the parent's decision; `root` decides for traces this service starts. Takes a sampler, or `{ root, remoteParentSampled, remoteParentNotSampled, localParentSampled, localParentNotSampled }`. |
 
-The default is `parentBased(alwaysOn)`. A sampled-out span still propagates its context, unsampled, so downstream services see the decision.
+A sampled-out span still propagates its context, unsampled, so downstream services see the decision.
 
 ## Export
 
-Spans go through a batch processor. At most `batch.maxQueueSize` (2048) wait; past that, new spans are dropped and counted. A batch goes out when it reaches `maxExportBatchSize` (512) spans or every `scheduledDelayMillis` (5000 ms), one request at a time.
+Spans are exported in batches, one request at a time. When too many spans wait, new ones are dropped and counted. Failed requests are retried with backoff; see [Details](#export-retries) for which.
 
-Failed requests are retried with exponential backoff (honouring `Retry-After`) within `exportTimeoutMillis` (30 000 ms) on network errors and on 429, 502, 503 and 504. A refused connection is not retried, since nothing is listening; the next batch tries again.
-
-`app.close()` exports what is left, and `inject(Telemetry).forceFlush()` does it on demand, for example before a short-lived script exits. Both make one attempt per batch, without backoff, and keep to their timeout (`exportTimeoutMillis` by default): past it the export in flight is aborted and what is left counts as failed, so a hung collector can't hold up shutdown.
+`app.close()` exports what is left, and `inject(Telemetry).forceFlush()` does it on demand, for example before a short-lived script exits. Both give up at their timeout, so a hung collector can't hold up shutdown.
 
 ```ts title="src/main.ts"
 const telemetry = app.get(Telemetry);
@@ -190,13 +192,13 @@ await telemetry.forceFlush();
 console.log(telemetry.stats); // { exported, dropped, failed }
 ```
 
-The body is OTLP JSON by default, or protobuf with `protocol: 'http/protobuf'` (hand-encoded, no dependency). Protobuf is smaller on the wire but encodes about 15 times slower in JavaScript, so JSON stays the default. Integer attributes past 2^53 are sent as doubles.
+The body is OTLP JSON by default, or protobuf with `protocol: 'http/protobuf'`. Protobuf is smaller on the wire but encodes about 15 times slower, so JSON stays the default.
 
 `exporter` also takes your own `{ export(spans, signal) }` object, or `false` to record spans without exporting them.
 
 ## Next to the OpenTelemetry SDK
 
-If your app already uses the OpenTelemetry SDK, bunavel's spans can join its pipeline. When `@opentelemetry/api` can be imported and the app registered an SDK tracer provider, spans are started and ended through it instead, using the SDK's sampler, ids and exporters. `openTelemetryApi: false` keeps them on bunavel's own exporter, and passing the API module itself uses it directly.
+If your app already uses the OpenTelemetry SDK, bunavel's spans join its pipeline. When `@opentelemetry/api` can be imported and an SDK tracer provider is registered, spans go through it, with the SDK's sampler, ids and exporters. Set `openTelemetryApi: false` to keep them on bunavel's own exporter.
 
 ## Testing
 
@@ -252,8 +254,6 @@ The standard OpenTelemetry variables apply. Module options win over them.
 | `tracing`        | `TracingOptions \| boolean`      | `true`              | `false` turns tracing off                                             |
 | `metrics`        | `MetricsOptions \| boolean`      | `true`              | See [Metrics](/docs/observability/metrics); `false` turns metrics off |
 
-Every span and metric is reported with a resource: `service.name`, `service.version`, the SDK (`telemetry.sdk.name` is `bunavel`), the runtime (`process.runtime.name` `bun` and its version), `process.pid` and `host.name`, then `OTEL_RESOURCE_ATTRIBUTES` and `resource`.
-
 ### `tracing`
 
 | Option             | Default                         | Description                                                                                                                                      |
@@ -261,9 +261,18 @@ Every span and metric is reported with a resource: `service.name`, `service.vers
 | `enabled`          | `true`                          | Off by default with `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none`                                                                      |
 | `sampler`          | `parentBased(alwaysOn)`         | Decides which traces are recorded                                                                                                                |
 | `exporter`         | OTLP to `http://localhost:4318` | `OtlpOptions`, your own `SpanExporter`, or `false` for none                                                                                      |
-| `batch`            |                                 | `maxQueueSize` (2048), `maxExportBatchSize` (512, capped at `maxQueueSize`), `scheduledDelayMillis` (5000), `exportTimeoutMillis` (30 000)       |
+| `batch`            |                                 | See [below](#batch)                                                                                                                              |
 | `instrument`       | all on                          | `http`, `rpc`, `jobs`, `schedule`, `cqrs`, `graphql`: `false` turns one off. `fetch`: `true` (the `trace.fetch()` helper), `'global'` or `false` |
 | `openTelemetryApi` | `'auto'`                        | Report through `@opentelemetry/api` when an SDK tracer provider is registered; `false` never; or the API module itself                           |
+
+### `batch`
+
+| Option                 | Default  | Description                                                           |
+| ---------------------- | -------- | --------------------------------------------------------------------- |
+| `maxQueueSize`         | `2048`   | Most spans waiting; past it, new spans are dropped and counted        |
+| `maxExportBatchSize`   | `512`    | A batch goes out at this size; capped at `maxQueueSize`               |
+| `scheduledDelayMillis` | `5000`   | A batch goes out at least this often                                  |
+| `exportTimeoutMillis`  | `30 000` | Time for the retries of one batch, and the default timeout of a flush |
 
 ### `OtlpOptions`
 
@@ -275,8 +284,46 @@ Every span and metric is reported with a resource: `service.name`, `service.vers
 | `protocol` | `'http/json'`                                               | `'http/json'` or `'http/protobuf'`                    |
 | `timeout`  | `OTEL_EXPORTER_OTLP_TIMEOUT`, else 10 000                   | Milliseconds one export request may take              |
 
-## Overhead
+## Details
 
-Without `TelemetryModule`, a request pays one property read. With it, nothing reads the request's URL or headers unless an observer needs them (Bun builds both on first access, and the headers alone cost about 8% of a minimal route), nothing reads the clock when no observer times calls, and a sampler that never samples (`alwaysOff`) makes no span at all: ids and the incoming `traceparent` are only read when a line is logged or a call is sent. Parent-based sampling, the default, has to read `traceparent`, so every traced request pays for the headers.
+### Span attributes
 
-In the benchmark on the [overview](/docs/observability/overview#what-it-costs), tracing with `alwaysOff` cost 4.2% of a minimal route's throughput, and sampling and exporting every request 26.1%. A sampled span costs about 2.5 µs, including its share of the export (about 440 ns of JSON encoding per span, plus the headers read for `traceparent`), against about 10 µs for the framework's whole request on that route.
+- **HTTP:** `http.request.method`, `http.route`, `url.path`, `user_agent.original` and `http.response.status_code`. A 404 is named after the method alone.
+- **Microservices:** `messaging.system` and `messaging.destination.name`. gRPC spans are CLIENT `HeroService/FindOne`, with `rpc.*`. A streamed reply left early is not an error.
+- **Fetch:** `url.full` (without credentials or query), `server.address`, `server.port` and the status.
+- **Your values:** a BigInt is written as its text. An array keeps its string, number and boolean items, as text. Integer attributes past 2^53 are sent as doubles.
+- **Secrets:** URL userinfo, tokens and secret pairs are redacted from errors, and the host is kept.
+
+Bun's Redis and SQL clients have no hook to time a command, and the ORM integrations have no clean one yet, which is why they get no spans.
+
+When a subclass instance calls an inherited `@Span()` method, the span is named after the subclass (`Subclass.findOne`). Without `TelemetryModule` in the app, a `@Span()` method runs as is, after one check.
+
+### Microservice propagation
+
+- **Whole-packet transports** (TCP, Redis pub/sub and streams, NATS, RabbitMQ, MQTT and in-process) carry the context in a `headers` field of the packet. That holds on the native wire and the `'nest'` wire alike; a @nestjs/microservices server ignores the field.
+- **Kafka** carries it in record headers, and **gRPC** in metadata (a copy of the call's own).
+- **Servers** read that field, else the transport's own headers: NATS headers, AMQP and MQTT 5 properties, Kafka headers or gRPC metadata.
+
+### Export retries
+
+Failed requests are retried with exponential backoff, honouring `Retry-After`, within `exportTimeoutMillis`. Retries happen on network errors and on 429, 502, 503 and 504. A refused connection is not retried, since nothing is listening; the next batch tries again.
+
+`app.close()` and `forceFlush()` make one attempt per batch, without backoff. Past their timeout (`exportTimeoutMillis` by default), the export in flight is aborted and what is left counts as failed.
+
+Protobuf bodies are hand-encoded, with no dependency. Passing the `@opentelemetry/api` module itself as `openTelemetryApi` uses it directly.
+
+### Resource
+
+Every span and metric is reported with a resource, in this order:
+
+- `service.name` and `service.version`
+- the SDK: `telemetry.sdk.name` is `bunavel`
+- the runtime: `process.runtime.name` `bun` and its version
+- `process.pid` and `host.name`
+- `OTEL_RESOURCE_ATTRIBUTES`, then `resource`
+
+### Overhead
+
+Without `TelemetryModule`, a request pays one property read. With it, the request's URL and headers are read only when an observer needs them, and the clock only when an observer times calls. An `alwaysOff` sampler makes no span at all. Parent-based sampling, the default, reads `traceparent`, so every traced request pays for building the headers.
+
+The [overview](/docs/observability/overview#what-it-costs) has the benchmark. On a minimal route, tracing with `alwaysOff` cost 4.2% of throughput, and sampling and exporting every request 26.1%. A sampled span costs about 2.5 µs, including about 440 ns of JSON encoding, against about 10 µs for the framework's whole request on that route.
