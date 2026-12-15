@@ -32,7 +32,24 @@ pages, and `content/docs/meta.json` orders the categories. Site name, routes and
   type-checked before they're published. Adapt examples from `test/`, `samples/` and `tutorials/` where possible.
 - **Stand alone.** Describe bunavel on its own terms, without comparisons to other frameworks. Mention
   another framework only where bunavel interoperates with it.
-- **Callouts:** `<Callout title="Hint">` for tips, `<Callout type="warn">` for pitfalls.
+- **Main text is what the user does and sees.** Internals (timers, cache sizes, scan limits, costs in
+  ns or µs, which Bun API runs underneath) go in a `## Details` section at the end. Cut them if they
+  don't change what the user writes. Keep one cost sentence where performance is the point of the feature.
+- **No test reports on feature pages.** No probe matrices, benchmark runs or "used to" history.
+  Benchmarks belong on `discover/benchmarks`; upgrade notes belong in release notes.
+- **One rule per sentence**, under about 30 words. Split any sentence that has a colon followed by a
+  semicolon-separated list, or more than one parenthetical.
+- **Lists of three or more items** are bullets or a table, not a sentence.
+- **Defaults live in the Options table.** The text says what an option does; the table gives its default.
+- **Edge cases: one sentence in the main text, the full list in `## Details`.** For example, "patterns
+  that can't match fail at boot" in the text, and the refused spellings in Details.
+- **Callouts:** `<Callout title="Hint">` for tips, `<Callout type="warn">` for pitfalls that cost data or
+  security. Aim for one to three per page.
+- **One owning page per cross-cutting topic** (cancellation, shutdown, request lifecycle, global prefix,
+  Standard Schema). Other pages give the one-line consequence and link to it.
+- **Show, don't narrate.** A rule that takes more than about 60 words to state gets a snippet.
+- **Pages over about 1,500 prose words** get reviewed for a split into a teaching page and a reference
+  page or section.
 - **Components** available without importing: `Callout`, `Cards`/`Card`, `Tabs`/`Tab`,
   `Steps`/`Step`, `Files`/`Folder`/`File`, `Accordions`/`Accordion`, `TypeTable`.
 - **MDX syntax:** outside code, `{`, `}` and `<` start expressions and JSX, so put them in backticks.
