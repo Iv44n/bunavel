@@ -12,6 +12,15 @@
     "controllers",
     "websocket"
   ],
+  "homepage": "https://github.com/faithfulojebiyi/bunavel#readme",
+  "bugs": {
+    "url": "https://github.com/faithfulojebiyi/bunavel/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/faithfulojebiyi/bunavel.git",
+    "directory": "packages/http"
+  },
   "license": "MIT",
   "type": "module",
   "files": [

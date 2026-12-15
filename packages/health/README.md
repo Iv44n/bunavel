@@ -34,8 +34,8 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/reliability/health-checks](/docs/reliability/health-checks)
-- [/docs/observability/overview](/docs/observability/overview)
+- [/docs/reliability/health-checks](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/reliability/health-checks.mdx)
+- [/docs/observability/overview](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/observability/overview.mdx)
 
 ## License
 

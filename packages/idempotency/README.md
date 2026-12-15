@@ -28,7 +28,7 @@ Then mark a route with `@Idempotent()` (from `bunavel/idempotency`).
 
 ## Documentation
 
-- [/docs/reliability/idempotency-keys](/docs/reliability/idempotency-keys)
+- [/docs/reliability/idempotency-keys](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/reliability/idempotency-keys.mdx)
 
 ## License
 

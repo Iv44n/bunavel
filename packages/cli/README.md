@@ -23,9 +23,9 @@ export default defineConfig({
 
 ## Documentation
 
-- [/docs/cli/overview](/docs/cli/overview)
-- [/docs/cli/usage](/docs/cli/usage)
-- [/docs/cli/workspaces](/docs/cli/workspaces)
+- [/docs/cli/overview](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/cli/overview.mdx)
+- [/docs/cli/usage](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/cli/usage.mdx)
+- [/docs/cli/workspaces](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/cli/workspaces.mdx)
 
 ## License
 

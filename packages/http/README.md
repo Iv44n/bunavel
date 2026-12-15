@@ -35,10 +35,10 @@ await app.listen();
 
 ## Documentation
 
-- [/docs/overview/controllers](/docs/overview/controllers)
-- [/docs/overview/first-steps](/docs/overview/first-steps)
-- [/docs/http/http-server](/docs/http/http-server)
-- [/docs/websockets/gateways](/docs/websockets/gateways)
+- [/docs/overview/controllers](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/overview/controllers.mdx)
+- [/docs/overview/first-steps](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/overview/first-steps.mdx)
+- [/docs/http/http-server](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/http/http-server.mdx)
+- [/docs/websockets/gateways](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/websockets/gateways.mdx)
 
 ## License
 

@@ -40,7 +40,7 @@ describe('CatsController', () => {
 
 ## Documentation
 
-- [/docs/fundamentals/testing](/docs/fundamentals/testing)
+- [/docs/fundamentals/testing](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/fundamentals/testing.mdx)
 
 ## License
 

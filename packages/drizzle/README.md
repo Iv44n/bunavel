@@ -29,8 +29,8 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/data/drizzle](/docs/data/drizzle)
-- [/docs/data/overview](/docs/data/overview)
+- [/docs/data/drizzle](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/data/drizzle.mdx)
+- [/docs/data/overview](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/data/overview.mdx)
 
 ## License
 

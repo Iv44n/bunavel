@@ -39,7 +39,7 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/reliability/distributed-locks](/docs/reliability/distributed-locks)
+- [/docs/reliability/distributed-locks](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/reliability/distributed-locks.mdx)
 
 ## License
 

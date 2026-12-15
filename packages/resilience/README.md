@@ -35,7 +35,7 @@ export class CarrierClient {
 
 ## Documentation
 
-- [/docs/reliability/resilience](/docs/reliability/resilience)
+- [/docs/reliability/resilience](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/reliability/resilience.mdx)
 
 ## License
 

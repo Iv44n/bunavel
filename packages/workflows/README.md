@@ -49,7 +49,7 @@ export class OrdersService {
 
 ## Documentation
 
-- [/docs/reliability/durable-workflows](/docs/reliability/durable-workflows)
+- [/docs/reliability/durable-workflows](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/reliability/durable-workflows.mdx)
 
 ## License
 

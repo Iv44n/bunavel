@@ -34,9 +34,9 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/security/authentication](/docs/security/authentication)
-- [/docs/security/authorization](/docs/security/authorization)
-- [/docs/security/encryption-and-hashing](/docs/security/encryption-and-hashing)
+- [/docs/security/authentication](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/security/authentication.mdx)
+- [/docs/security/authorization](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/security/authorization.mdx)
+- [/docs/security/encryption-and-hashing](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/security/encryption-and-hashing.mdx)
 
 ## License
 

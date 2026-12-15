@@ -36,7 +36,7 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/application/file-storage](/docs/application/file-storage)
+- [/docs/application/file-storage](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/file-storage.mdx)
 
 ## License
 

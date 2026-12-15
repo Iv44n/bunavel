@@ -38,7 +38,7 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/data/typeorm](/docs/data/typeorm)
+- [/docs/data/typeorm](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/data/typeorm.mdx)
 
 ## License
 

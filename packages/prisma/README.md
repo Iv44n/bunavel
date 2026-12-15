@@ -29,7 +29,7 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/data/prisma](/docs/data/prisma)
+- [/docs/data/prisma](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/data/prisma.mdx)
 
 ## License
 

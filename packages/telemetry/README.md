@@ -39,8 +39,8 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/observability/tracing](/docs/observability/tracing)
-- [/docs/observability/metrics](/docs/observability/metrics)
+- [/docs/observability/tracing](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/observability/tracing.mdx)
+- [/docs/observability/metrics](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/observability/metrics.mdx)
 
 ## License
 

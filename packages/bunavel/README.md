@@ -35,8 +35,8 @@ console.log(`Application is running on ${server.url}`);
 ## Documentation
 
 - `/docs`
-- [/docs/discover/packages](/docs/discover/packages)
-- [/docs/overview/first-steps](/docs/overview/first-steps)
+- [/docs/discover/packages](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/discover/packages.mdx)
+- [/docs/overview/first-steps](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/overview/first-steps.mdx)
 
 ## License
 

@@ -4,10 +4,10 @@ export const appName = 'bunavel';
 export const docsRoute = '/docs';
 export const docsImageRoute = '/og/docs';
 
-// The repository the "Edit on GitHub" and header links point at. Set `user` and `repo` once
-// the repository is public; while `user` is empty, the site shows no GitHub links.
+// The repository the "Edit on GitHub" and header links point at (the links work once the
+// repository is public). While `user` is empty, the site shows no GitHub links.
 export const gitConfig = {
-  user: '',
+  user: 'faithfulojebiyi',
   repo: 'bunavel',
   branch: 'main',
 };

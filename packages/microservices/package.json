@@ -14,6 +14,15 @@
     "mqtt",
     "grpc"
   ],
+  "homepage": "https://github.com/faithfulojebiyi/bunavel#readme",
+  "bugs": {
+    "url": "https://github.com/faithfulojebiyi/bunavel/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/faithfulojebiyi/bunavel.git",
+    "directory": "packages/microservices"
+  },
   "license": "MIT",
   "type": "module",
   "files": [

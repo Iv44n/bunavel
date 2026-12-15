@@ -49,7 +49,7 @@ export class OrdersService {
 
 ## Documentation
 
-- [/docs/reliability/transactional-outbox](/docs/reliability/transactional-outbox)
+- [/docs/reliability/transactional-outbox](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/reliability/transactional-outbox.mdx)
 
 ## License
 

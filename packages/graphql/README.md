@@ -43,10 +43,10 @@ export class CatsResolver {
 
 ## Documentation
 
-- [/docs/graphql/quick-start](/docs/graphql/quick-start)
-- [/docs/graphql/resolvers](/docs/graphql/resolvers)
-- [/docs/graphql/schema-first](/docs/graphql/schema-first)
-- [/docs/graphql/subscriptions](/docs/graphql/subscriptions)
+- [/docs/graphql/quick-start](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/graphql/quick-start.mdx)
+- [/docs/graphql/resolvers](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/graphql/resolvers.mdx)
+- [/docs/graphql/schema-first](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/graphql/schema-first.mdx)
+- [/docs/graphql/subscriptions](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/graphql/subscriptions.mdx)
 
 ## License
 

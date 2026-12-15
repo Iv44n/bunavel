@@ -11,6 +11,15 @@
     "postmark",
     "react-email"
   ],
+  "homepage": "https://github.com/faithfulojebiyi/bunavel#readme",
+  "bugs": {
+    "url": "https://github.com/faithfulojebiyi/bunavel/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/faithfulojebiyi/bunavel.git",
+    "directory": "packages/mail"
+  },
   "license": "MIT",
   "type": "module",
   "files": [

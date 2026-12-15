@@ -36,7 +36,7 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/data/mongodb](/docs/data/mongodb)
+- [/docs/data/mongodb](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/data/mongodb.mdx)
 
 ## License
 

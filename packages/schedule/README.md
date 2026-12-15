@@ -33,7 +33,7 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/application/task-scheduling](/docs/application/task-scheduling)
+- [/docs/application/task-scheduling](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/task-scheduling.mdx)
 
 ## License
 

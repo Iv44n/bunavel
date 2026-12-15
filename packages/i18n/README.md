@@ -30,7 +30,7 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/application/internationalization](/docs/application/internationalization)
+- [/docs/application/internationalization](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/internationalization.mdx)
 
 ## License
 

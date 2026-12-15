@@ -38,7 +38,7 @@ export class CatNotifications {
 
 ## Documentation
 
-- [/docs/application/events](/docs/application/events)
+- [/docs/application/events](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/events.mdx)
 
 ## License
 

@@ -32,7 +32,7 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/application/configuration](/docs/application/configuration)
+- [/docs/application/configuration](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/configuration.mdx)
 
 ## License
 

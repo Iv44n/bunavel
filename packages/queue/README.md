@@ -41,7 +41,7 @@ export class UploadsService {
 
 ## Documentation
 
-- [/docs/application/queues](/docs/application/queues)
+- [/docs/application/queues](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/queues.mdx)
 
 ## License
 

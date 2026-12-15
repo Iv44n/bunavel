@@ -47,8 +47,8 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/application/mail](/docs/application/mail)
-- [/docs/tutorials/emails-and-jobs](/docs/tutorials/emails-and-jobs)
+- [/docs/application/mail](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/mail.mdx)
+- [/docs/tutorials/emails-and-jobs](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/tutorials/emails-and-jobs.mdx)
 
 ## License
 

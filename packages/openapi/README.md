@@ -41,7 +41,7 @@ await app.listen(3000);
 
 ## Documentation
 
-- [/docs/openapi/introduction](/docs/openapi/introduction)
+- [/docs/openapi/introduction](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/openapi/introduction.mdx)
 
 ## License
 

@@ -41,7 +41,7 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/data/sql](/docs/data/sql)
+- [/docs/data/sql](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/data/sql.mdx)
 
 ## License
 

@@ -43,8 +43,8 @@ export class AdoptCatHandler implements ICommandHandler<AdoptCat> {
 
 ## Documentation
 
-- [/docs/recipes/cqrs](/docs/recipes/cqrs)
-- [/docs/recipes/cqrs-aggregates-and-sagas](/docs/recipes/cqrs-aggregates-and-sagas)
+- [/docs/recipes/cqrs](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/recipes/cqrs.mdx)
+- [/docs/recipes/cqrs-aggregates-and-sagas](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/recipes/cqrs-aggregates-and-sagas.mdx)
 
 ## License
 

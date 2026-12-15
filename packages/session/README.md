@@ -39,7 +39,7 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/http/session](/docs/http/session)
+- [/docs/http/session](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/http/session.mdx)
 
 ## License
 

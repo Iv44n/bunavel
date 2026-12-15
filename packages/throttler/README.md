@@ -47,7 +47,7 @@ await app.listen(3000);
 
 ## Documentation
 
-- [/docs/security/rate-limiting](/docs/security/rate-limiting)
+- [/docs/security/rate-limiting](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/security/rate-limiting.mdx)
 
 ## License
 

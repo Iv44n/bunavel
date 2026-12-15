@@ -37,9 +37,9 @@ export class CatsModule {}
 
 ## Documentation
 
-- [/docs/overview/providers](/docs/overview/providers)
-- [/docs/overview/modules](/docs/overview/modules)
-- [/docs/fundamentals/custom-providers](/docs/fundamentals/custom-providers)
+- [/docs/overview/providers](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/overview/providers.mdx)
+- [/docs/overview/modules](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/overview/modules.mdx)
+- [/docs/fundamentals/custom-providers](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/fundamentals/custom-providers.mdx)
 
 ## License
 

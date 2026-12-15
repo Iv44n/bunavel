@@ -34,8 +34,8 @@ export class AppModule {}
 
 ## Documentation
 
-- [/docs/application/logging](/docs/application/logging)
-- [/docs/observability/overview](/docs/observability/overview)
+- [/docs/application/logging](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/application/logging.mdx)
+- [/docs/observability/overview](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/observability/overview.mdx)
 
 ## License
 

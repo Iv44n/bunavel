@@ -43,8 +43,8 @@ await app.listen();
 
 ## Documentation
 
-- [/docs/microservices/overview](/docs/microservices/overview)
-- [/docs/microservices/tcp](/docs/microservices/tcp)
+- [/docs/microservices/overview](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/microservices/overview.mdx)
+- [/docs/microservices/tcp](https://github.com/faithfulojebiyi/bunavel/blob/main/docs/content/docs/microservices/tcp.mdx)
 
 ## License
 
