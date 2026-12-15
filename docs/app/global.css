@@ -10,3 +10,10 @@ html > body[data-scroll-locked] {
   margin-right: 0px !important;
   --removed-body-scroll-bar-size: 0px !important;
 }
+
+/* Sidebar: top-level entries in the foreground color; pages inside an open folder stay muted. */
+:is(#nd-sidebar, #nd-sidebar-mobile)
+  [data-id$='-viewport']
+  :is(a[data-active='false'], button[aria-expanded]):not([id^='base-ui'] *):not(:hover) {
+  color: var(--color-fd-foreground);
+}
