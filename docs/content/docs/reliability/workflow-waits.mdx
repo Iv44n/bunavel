@@ -3,7 +3,7 @@ title: Waits, signals and children
 description: Suspend a workflow on durable timers, signals from outside, or child workflows, and resume it when the first condition occurs.
 ---
 
-A workflow often has to wait: an hour before a follow-up email, a reviewer's decision, another workflow's result. Every wait on this page **suspends** the instance in the database. It takes no memory while it waits, survives restarts, and a worker resumes it (by replaying `run()`) when the wait ends.
+Every wait on this page **suspends** the instance in the database: an hour's timer, a reviewer's decision, another workflow's result. It takes no memory, survives restarts, and resumes by replaying `run()`.
 
 This page builds on the `FulfilOrder` workflow from [Durable workflows](/docs/reliability/durable-workflows).
 
@@ -16,16 +16,16 @@ await ctx.sleep('cool-off', '1h');
 await ctx.sleep('until-monday', { until: nextMonday });
 ```
 
-Durations are milliseconds or strings such as `'500ms'`, `'30s'`, `'5m'`, `'1h'` and `'7d'`. `{ until }` takes a `Date` or epoch milliseconds. `ctx.sleep(duration)` without a name is named after the duration (`ctx.sleep('5m')` is `sleep:5m`).
+Durations are milliseconds or strings such as `'30s'`, `'5m'` and `'7d'`. `{ until }` takes a `Date` or epoch milliseconds. Without a name, `ctx.sleep('5m')` is named `sleep:5m`.
 
 <Callout type="warn">
-  Compute an `until` time with `ctx.now()`, not `new Date()`. `ctx.now()` is journaled, so a replay
-  gets the same time; `new Date()` would move the deadline on every replay.
+  Compute an `until` time with `ctx.now()`, not `new Date()`. `new Date()` would move the deadline
+  on every replay.
 </Callout>
 
 ## Signals
 
-A signal is a message from outside the workflow: an approval, a webhook, a user action. Declare it once with its payload type:
+A signal is a message from outside, such as an approval. Declare it once with its payload type:
 
 ```ts title="src/orders/order.signals.ts"
 import { WorkflowSignal } from 'bunavel/workflows';
@@ -42,7 +42,7 @@ if (decision === null) ctx.fail('no decision in time');
 if (!decision.approved) ctx.fail('rejected');
 ```
 
-`waitForSignal()` resolves with the payload, or `null` once `timeout` passes. Send it from anywhere with the client:
+`waitForSignal()` resolves with the payload, or `null` after `timeout`. Send it with the client:
 
 ```ts title="src/orders/orders.service.ts"
 approve(orderId: string) {
@@ -55,17 +55,15 @@ approve(orderId: string) {
 }
 ```
 
-How signals are delivered:
-
-- **Stored until taken.** A signal sent before the workflow reaches its wait is kept, and the wait takes it when it gets there.
-- **Each signal is taken once**, by one wait. Waiting for the same signal again takes the next one.
-- **Deduplication.** `signal()` with an `id` already sent to the same target is a no-op and resolves `created: false`. Use a stable id (one per approval, per webhook delivery) so retries of your own code don't send twice.
-- **A plain string** works in place of a `WorkflowSignal` (`ctx.waitForSignal('approval')`), without the payload type.
-- **Transactions.** `signal()` takes `{ transaction }`, like `start()`, so the signal commits with your own writes. See [Transactions](/docs/reliability/workflow-operations#transactions).
+- **Stored until taken.** A signal sent before the workflow reaches its wait is kept for it.
+- **Taken once.** Each signal goes to one wait; waiting again takes the next one.
+- **Deduplicated.** Resending an `id` to the same target resolves `created: false`. Use one stable id per approval or webhook delivery.
+- **Strings work too**, without a payload type: `ctx.waitForSignal('approval')`.
+- **Transactional.** `signal()` takes `{ transaction }` to commit with your own writes. See [Transactions](/docs/reliability/workflow-operations#transactions).
 
 ### Signals by key
 
-Sometimes the sender doesn't know the instance id. Wait on a key instead, and send to `{ key }`:
+When the sender doesn't know the instance id, wait on a key and send to `{ key }`:
 
 ```ts title="src/signup/verify-email.workflow.ts"
 const verified = await ctx.waitForSignal<{ code: string }>('email-verified', {
@@ -78,21 +76,21 @@ const verified = await ctx.waitForSignal<{ code: string }>('email-verified', {
 await this.workflows.signal({ key: `verify:${email}` }, 'email-verified', { code });
 ```
 
-A signal sent to a key goes to whatever waits with that key; the first wait to take it gets it.
+The first wait with that key to take the signal gets it.
 
 ### Filtering with `match`
 
-`match(payload)` takes only the signals it returns `true` for. It must be pure, since it runs again on replay:
+`match(payload)` takes only the signals it accepts. It must be pure, since it runs again on replay:
 
 ```ts
 const big = await ctx.waitForSignal(Payment, { match: (p) => p.amount >= 100 });
 ```
 
-`match` looks through up to 1,000 pending signals per attempt, oldest first. A signal it passes over doesn't wake the instance again.
+A signal `match` passes over doesn't wake the instance again. See [Details](#match).
 
 ## Waiting for the first of several
 
-`ctx.waitForAny(name, conditions)` resolves with whichever condition occurred first. Build conditions with `ctx.signalWait()`, `ctx.timer()` or a child handle:
+`ctx.waitForAny(name, conditions)` resolves with the first condition to occur: a `ctx.signalWait()`, a `ctx.timer()` or a child handle:
 
 ```ts title="src/orders/fulfil-order.workflow.ts"
 const decision = await ctx.waitForAny('review', {
@@ -103,22 +101,22 @@ const decision = await ctx.waitForAny('review', {
 if (decision.key === 'expired' || !decision.value.approved) ctx.fail('not approved');
 ```
 
-The result is `{ key, value }`, typed per key: after checking `decision.key`, `decision.value` has that condition's type. The outcome is journaled once, so a replay resolves the same way. When several conditions occurred, the earliest by time wins, then declaration order. `ctx.timer()` counts from when the wait began. `signalWait()` takes the `key` and `match` options.
+The result is `{ key, value }`, and checking `decision.key` narrows `decision.value`. The outcome is journaled, so a replay resolves the same way. `ctx.timer()` counts from when the wait began, and `signalWait()` takes the `key` and `match` options.
 
 <Callout type="warn">
-  Don't use `Promise.race` or `Promise.any` over durable operations. The losers still run and are
-  journaled. Use `waitForAny`.
+  Don't use `Promise.race` or `Promise.any` over durable operations: the losers still run. Use
+  `waitForAny`.
 </Callout>
 
 ## Child workflows
 
-A workflow can start another workflow and wait for it. `ctx.executeChild()` starts the child and resolves with its output:
+`ctx.executeChild()` starts another workflow and resolves with its output:
 
 ```ts title="src/orders/fulfil-order.workflow.ts"
 const invoice = await ctx.executeChild(SendInvoice, { orderId: order.id, chargeId: charge.id });
 ```
 
-`ctx.startChild()` starts it and returns a handle, so the parent can do other work first. The handle has the child's `id`, a durable `result()`, and can be a condition in `waitForAny`:
+`ctx.startChild()` returns a handle instead, so the parent can do other work first. The handle has the child's `id` and a durable `result()`, and works as a `waitForAny` condition:
 
 ```ts title="src/signup/verify-email.workflow.ts"
 const child = await ctx.startChild(SendInvoice, input, { parentClose: 'abandon' });
@@ -127,7 +125,7 @@ const first = await ctx.waitForAny('invoice-or-timeout', { child, late: ctx.time
 
 A child that doesn't complete rejects `executeChild()` (and `result()`) with `ChildWorkflowFailedError`.
 
-**Ids.** A child's id defaults to `<parent id>:<workflow>:<hash of the input>`, with `#2`, `#3`... when the same input is started again, and hashed past 191 characters. It depends on what is started, not when, so a replay never starts a child twice, even from concurrent branches. Pass `id` to choose your own.
+A child's default id depends on what is started, not when, so a replay never starts a child twice. Pass `id` to choose your own. The format is in [Details](#child-ids).
 
 **When the parent ends**, its unfinished children follow `parentClose`:
 
@@ -141,7 +139,7 @@ Children inherit the parent's priority. The other child options are `priority`, 
 
 ## Running branches concurrently
 
-`Promise.all` over steps, children and whole branches of several operations works and replays correctly. The journal is keyed by each operation's kind and name, not its position, so it doesn't matter in which order things settled:
+`Promise.all` over steps, children and whole branches replays correctly, whatever order they settled in:
 
 ```ts title="src/orders/fulfil-order.workflow.ts"
 const [label, invoice] = await Promise.all([
@@ -150,9 +148,9 @@ const [label, invoice] = await Promise.all([
 ]);
 ```
 
-A branch that waits (a sleep, a signal, a child, a retry's backoff) halts only itself. The other branches go on until nothing more can run, and then the instance suspends until the earliest of all their wake times.
+A branch that waits halts only itself. The others go on until nothing more can run, then the instance suspends until the earliest wake time.
 
-In concurrent branches, await only `ctx` operations. A branch waiting on a plain `await` (a timer, a `fetch`) is invisible to the engine, which may end the execution without it. Whatever that branch asks of `ctx` afterwards is refused and logged as "run() awaited something outside ctx". Put the `fetch` in a step.
+In concurrent branches, await only `ctx` operations. The engine can't see a plain `await` such as a `fetch`, and may end the execution without that branch. Put the `fetch` in a step.
 
 ## Other context helpers
 
@@ -164,3 +162,21 @@ In concurrent branches, await only `ctx` operations. A branch waiting on a plain
 | `ctx.setStatus(value)`                                                   | Stores a custom JSON status (up to 16 KiB) with the instance's next write; `getStatus()` returns it.          |
 | `ctx.id`, `ctx.workflow`, `ctx.version`, `ctx.parentId`, `ctx.execution` | The instance id, workflow name, version, parent id and how many executions have run so far.                   |
 | `ctx.schedule`                                                           | `{ scheduleId, id, at }` for an instance a [schedule](/docs/reliability/workflow-schedules) started.          |
+
+## Details
+
+### `match`
+
+`match` looks through up to 1,000 pending signals per attempt, oldest first.
+
+### `waitForAny` ties
+
+When several conditions occurred, the earliest by time wins, then declaration order.
+
+### Child ids
+
+A child's id defaults to `<parent id>:<workflow>:<hash of the input>`. Starting the same input again adds `#2`, `#3` and so on. Ids past 191 characters are hashed. This holds even from concurrent branches.
+
+### Concurrent branches
+
+The journal is keyed by each operation's kind and name, not its position. A branch's `ctx` calls after a plain `await` are refused and logged as "run() awaited something outside ctx".

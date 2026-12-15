@@ -3,11 +3,9 @@ title: Lazy-loading modules
 description: Load a module the first time it is needed with LazyModuleLoader, to keep cold starts short.
 ---
 
-Every module the root module imports is read, built and initialized at boot, along with the libraries those
-modules import. For a long-running server that is what you want. For a serverless function or a CLI with many
-commands, most of that work is wasted on any single run. `LazyModuleLoader` loads a module the first time
-it's needed, and resolves with its `ModuleRef`. The module's file, and the libraries it imports, are only read
-then.
+Every module the root module imports is read, built and initialized at boot, with the libraries it
+imports. For a serverless function or a CLI with many commands, most of that work is wasted on any single
+run. `LazyModuleLoader` loads a module the first time it's needed and resolves with its `ModuleRef`.
 
 ## Loading a module
 
@@ -29,11 +27,11 @@ export class ReportsCommand {
 }
 ```
 
-The dynamic `import()` is what keeps the file out of the boot path. `ReportsModule` must not appear in any
-`imports` list, or it is loaded at boot anyway (and `load()` returns it as it is).
+The dynamic `import()` keeps the file out of the boot path. `ReportsModule` must not appear in any
+`imports` list, or it is loaded at boot anyway.
 
-`load()` also accepts the module directly (`load(() => ReportsModule)` or `load(ReportsModule)`), or a
-`DynamicModule`. From outside a provider, take the loader from the app:
+`load()` also accepts the module itself (`load(ReportsModule)`) or a `DynamicModule`. From outside a
+provider, take the loader from the app:
 
 ```ts title="src/cli.ts"
 await using ctx = await Bunavel.createApplicationContext(CliModule);
@@ -45,19 +43,20 @@ The result is a [`ModuleRef`](/docs/fundamentals/module-reference): `get()` a pr
 
 ## What a load does
 
-1. The module is read, together with every module it imports that the app hasn't loaded yet. Modules already
-   loaded (global modules, imports shared with the app or with an earlier lazy module) are reused, not built
-   again.
-2. Its providers are built. Async factories are awaited. Testing overrides apply as they do at boot.
+1. The module is read, with every module it imports that the app hasn't loaded yet. Modules already
+   loaded are reused.
+2. Its providers are built and async factories awaited. Testing overrides apply as at boot.
 3. The new instances get `onModuleInit`, then `onApplicationBootstrap`, dependencies first.
 
-`load()` resolves after the last hook.
+`load()` resolves after the last hook. In the
+[benchmark](/docs/discover/benchmarks#lazy-loading-modules), a CLI command that doesn't need a heavy module
+starts 6.6 times faster; one that does takes the same time, since the import is moved, not removed.
 
 ## Each module loads once
 
-A second `load()` of the same module returns the same `ModuleRef`, and concurrent loads share one. The cache
-is keyed by the module class, or by the `DynamicModule` object. `load(() => Reports.forRoot())` builds a new
-module on every call, so create the object once and load that:
+A second `load()` of the same module returns the same `ModuleRef`, and concurrent loads share one. The
+cache is keyed by the module class, or by the `DynamicModule` object. `load(() => Reports.forRoot())`
+builds a new module on every call, so create the object once:
 
 ```ts
 const reportsModule = ReportsModule.forRoot({ format: 'pdf' });
@@ -66,40 +65,32 @@ const reportsModule = ReportsModule.forRoot({ format: 'pdf' });
 const reports = await this.loader.load(() => reportsModule);
 ```
 
+<Callout title="Hint">
+  A hook that awaits a promise of its own wrapping a load can deadlock. Memoize the promise `load()`
+  returns instead (see [Details](#no-deadlocks)).
+</Callout>
+
 ## Providers only
 
-A lazily loaded module can't declare controllers. Routes are compiled into `Bun.serve` when the app starts
-listening, so `load()` throws, naming the module and its controllers; import such a module at boot.
-
-Explorers also look only at boot, so gateways, message handlers, `@Cron` jobs and `@OnEvent` listeners in a
-lazy module aren't picked up.
-
-## How much it saves
-
-Measured with `bench/lazy-modules.ts`: a sample CLI whose reports feature imports mongoose, typeorm and
-graphql and has 150 providers, each variant run as 15 fresh processes (medians, Apple M2 Max, Bun 1.4.5):
-
-| Command                        | Ready (eager) | Ready (lazy) | Done (eager) | Done (lazy) |
-| ------------------------------ | ------------: | -----------: | -----------: | ----------: |
-| `greet` (doesn't need reports) |      195.0 ms |      29.6 ms |     195.1 ms |     29.7 ms |
-| `report` (loads reports)       |      192.6 ms |      29.6 ms |     192.7 ms |    192.6 ms |
-
-A command that doesn't need the feature starts 6.6 times faster. One that does takes the same time either way:
-the import is the cost, and lazy loading moves it rather than removing it.
+A lazily loaded module can't declare controllers, because routes are compiled when the app starts
+listening. `load()` throws, naming them; import such a module at boot. Gateways, message handlers,
+`@Cron` jobs and `@OnEvent` listeners in a lazy module aren't picked up either.
 
 ## Details
 
-**One load at a time.** Loads run one after another. Loads that a lazy module's hooks start run one after
-another too, beside the load that started them; any still queued when it ends join the top-level queue.
+### One load at a time
 
-**No deadlocks.** The loader tracks which load waits for which (a hook that awaits a load, a load queued
-behind another). When a wait would close a loop, the queued load on it starts at once. A hook that fires a
-load without awaiting it (`void load(...)`, `load(...).catch(log)`) isn't waiting for it. A loop made only of
-awaits (A's hook awaits B, whose hook awaits A) rejects that await, naming it:
+Loads run one after another. Loads started by a lazy module's hooks run one after another beside the load
+that started them. Any still queued when it ends join the top-level queue.
+
+### No deadlocks
+
+The loader tracks which load waits for which. When a wait would close a loop, the queued load starts at
+once. A hook that fires a load without awaiting it (`void load(...)`) isn't waiting for it. A loop made
+only of awaits (A's hook awaits B, whose hook awaits A) rejects with
 `circular lazy load B → A → B`.
 
-The loader sees a wait only through the promise `load()` returns. A hook that awaits a promise of its own
-wrapping a load, made outside the hook, is invisible to it and can deadlock:
+The loader sees a wait only through the promise `load()` returns:
 
 ```ts
 // Invisible to the loader: can deadlock
@@ -111,26 +102,26 @@ this.ready ??= (async () => {
 this.ready ??= this.loader.load(() => BModule);
 ```
 
-As a safety net, a load that waits 10 s in a queue behind a running one logs a warning naming both.
+A load that waits 10 s behind a running one logs a warning naming both.
 
-**What a load owns.** Exactly what it tracked first in its own new modules: the providers and module classes it
-built, and transients built in its async context. It doesn't own an app singleton it only re-provides (an
-alias, a `useValue` holding it, a factory returning it). Hooks run on what it owns only, in the order boot uses
-(providers in module order, imports first, then module classes), and a failure tears down only those.
-Instances the app builds meanwhile (route guards at listen, a transient someone fetched) and ones a lazy hook
-builds in an app module (`moduleRef.instantiate()`) aren't touched.
+### What a load owns
 
-**Failures.** A load that fails (a provider that throws, an `onModuleInit` that rejects) leaves nothing of its
-own behind. What initialized gets `onModuleDestroy`, `beforeApplicationShutdown`, `onApplicationShutdown` and
-the framework's last phase; then its modules and instances are dropped, and a later `load()` tries again. A
-module another load uses (one that succeeded or is still running) stays, so a `ModuleRef` a finished load
-handed out stays usable, and its instances get the phases the failed load didn't reach, `onApplicationBootstrap`
-included. A finished load whose module was dropped is forgotten, so loading it again rebuilds it. A loader
-function that returns something other than a module (the import namespace itself, a class without
-`@Module()`) throws a `TypeError` saying so.
+A load owns the providers and module classes it built first, and transients built in its async context.
+It doesn't own an app singleton it only re-provides. Hooks run on what it owns, in boot order, and a
+failure tears down only those.
 
-**Shutdown.** Loaded instances shut down with the app, in reverse order like the rest, so before the boot
-providers they use. `close()` waits up to 10 s for loads still running, then tears them down with the rest.
-Queued loads, and `load()` calls once `close()` has begun, throw.
+### Failures
 
-**Testing.** `overrideProvider(LazyModuleLoader)` replaces the loader like any provider.
+A load that fails leaves nothing of its own behind. What initialized gets the shutdown hooks, then its
+modules and instances are dropped and a later `load()` tries again. A module another load uses stays, so
+a `ModuleRef` already handed out stays usable. A loader function that returns something other than a
+module throws a `TypeError`.
+
+### Shutdown
+
+Loaded instances shut down with the app, before the boot providers they use. `close()` waits up to 10 s
+for running loads. Queued loads, and `load()` calls once `close()` has begun, throw.
+
+### Testing
+
+`overrideProvider(LazyModuleLoader)` replaces the loader like any provider.

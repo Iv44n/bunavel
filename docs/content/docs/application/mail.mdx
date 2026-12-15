@@ -4,13 +4,12 @@ description: Send email through Resend, Postmark or your own transport, with Rea
 ---
 
 `bunavel/mail` sends email through Resend or Postmark over `fetch`, or through a transport you write.
-Templates are [React Email](https://react.email/docs) components. The mailer validates every message
-before sending, retries failures that are worth retrying, falls back to another provider, and can send
-in the background through [queues](/docs/application/queues), all without delivering a message twice.
+Templates are [React Email](https://react.email/docs) components. The mailer validates every message,
+retries failures worth retrying, falls back to another provider, and can send in the background through
+[queues](/docs/application/queues), without delivering a message twice.
 
-The package has no dependencies of its own. React and React Email are optional peers, imported the
-first time a message uses a template, and `bunavel/queue` is imported only when `queue` is configured.
-Import it from `bunavel/mail`; the root `bunavel` import doesn't load it.
+The package has no dependencies of its own. React Email is loaded the first time a message uses a
+template, and `bunavel/queue` only when `queue` is configured.
 
 ## Getting started
 
@@ -51,8 +50,8 @@ export class SignupService {
 }
 ```
 
-`send()` resolves with a `SendResult`: the provider's `id`, the `transport` that sent it (not the first
-one if it fell back), the `idempotencyKey`, and the number of `attempts` across transports.
+`send()` resolves with a `SendResult`: the provider's `id`, the `transport` that sent it, the
+`idempotencyKey`, and the number of `attempts`.
 
 In development, `logTransport()` prints one line per message and sends nothing.
 
@@ -86,9 +85,8 @@ await this.mailer.send({
 ```
 
 <Callout type="warn">
-  When you build addresses from user input, pass `{ name: user.name, address: user.email }` rather than
-  a string like `` `${name} <${email}>` ``. The object needs no quoting, and a name containing `,` or `<`
-  can't change the recipients.
+  For addresses built from user input, pass `{ name, address }` rather than a string like
+  `` `${name} <${email}>` ``. A name containing `,` or `<` then can't change the recipients.
 </Callout>
 
 `provider` is an escape hatch: its fields are merged into that provider's request as they are.
@@ -102,11 +100,9 @@ provider: {
 
 ### Attachments
 
-An attachment's `content` is a string (UTF-8 text, or base64 with `encoding: 'base64'`), a `Uint8Array`,
-an `ArrayBuffer` or a `Blob`, including `Bun.file()`. `filename` defaults to the file's base name and
-`contentType` to its type (`Bun.file()` guesses it from the extension; otherwise
-`application/octet-stream`). `contentId` makes the attachment inline, referenced from the HTML as
-`<img src="cid:logo">`.
+An attachment's `content` is a string (UTF-8, or base64 with `encoding: 'base64'`), a `Uint8Array`, an
+`ArrayBuffer` or a `Blob` such as `Bun.file()`. `filename` and `contentType` default to the file's.
+`contentId` makes the attachment inline, referenced from the HTML as `<img src="cid:logo">`.
 
 ```ts
 attachments: [
@@ -125,26 +121,16 @@ Every message is checked before anything is sent, and all its problems are repor
 Invalid mail message: to: no recipients; subject: required
 ```
 
-The checks:
-
 - There must be a sender, a recipient, a subject and a body. `react` and `html` can't both be given.
-- Addresses must look like addresses. A comma-separated string is refused (pass an array), and so is an
-  unquoted display name containing `,`, `;` or `@`, because `'a@x.dev, Bob <b@y.dev>'` would otherwise
-  read as one recipient named `a@x.dev, Bob`. Quote such names: `'"Cats, Inc." <hello@cats.dev>'`.
-- Header names must be valid, and must not be From, To, Subject and the others that have their own
-  fields.
-- Attachment fields are checked.
-- A line break or control character in a subject, address, display name, header, filename or tag is
-  refused, so user input can't inject a `Bcc:` header. That covers CR, LF and the other C0 controls, DEL,
-  the C1 controls (U+0080 to U+009F, NEL included), and U+2028 and U+2029.
-- An `idempotencyKey` must be 1 to 200 visible ASCII characters with no spaces. Resend allows 256; the
-  rest is room for batch suffixes.
+- A comma-separated address string is refused; pass an array. Quote display names containing `,`, `;`
+  or `@`: `'"Cats, Inc." <hello@cats.dev>'`.
+- Header names must be valid, and must not be one with its own field, such as From or Subject.
+- A line break or control character in a subject, address, header, filename or tag is refused, so user
+  input can't inject a `Bcc:` header.
+- An `idempotencyKey` must be 1 to 200 visible ASCII characters.
 
-Transports add their provider's limits. Resend allows at most 50 `to` recipients, and its tag names and
-values may only contain ASCII letters, digits, `_` and `-`. Postmark allows 50 recipients in all and 10
-MB per message.
-
-`mailer.prepare(message)` validates and renders a message without sending it, for previews.
+Transports add their provider's limits, listed in [Details](#provider-limits). `mailer.prepare(message)`
+validates and renders a message without sending it, for previews.
 
 ## Templates
 
@@ -181,11 +167,11 @@ await this.mailer.send({
 });
 ```
 
-The element is rendered with React Email's `render()`. The plain-text part comes from its
-`toPlainText()` unless you pass `text`, and elements marked `data-skip-in-text` stay out of it.
+The plain-text part is generated from the element unless you pass `text`. Elements marked
+`data-skip-in-text` stay out of it.
 
-In a `.ts` file, or to keep React unloaded until send time, use `template()`. The props are checked
-against the component's, so a missing, misspelled or mistyped prop is a compile error:
+In a `.ts` file, or to keep React unloaded until send time, use `template()`. A missing or mistyped prop
+is still a compile error:
 
 ```ts title="src/signup/signup.service.ts"
 import { template } from 'bunavel/mail';
@@ -193,23 +179,17 @@ import { template } from 'bunavel/mail';
 react: template(Welcome, { name: user.name, url: 'https://cats.dev/start' }),
 ```
 
-`forRoot({ render: { pretty: true, plainText: false } })` pretty-prints the HTML and turns off the
-generated text.
+The `render` option pretty-prints the HTML or turns off the generated text.
 
 ### Setting up React Email
-
-Install React Email as its docs say:
 
 ```bash
 bun add react-email react react-dom
 bun add -d @types/react
 ```
 
-Rendering imports `react-email`, or `@react-email/render` if that is all you have. If neither is
-installed, it fails with a `MailError` that names the packages to install.
-
-Bun compiles `.tsx` out of the box. Set `"jsx": "react-jsx"` in `tsconfig.json` so `tsc` accepts it too
-(Bun reads the same setting; `jsxImportSource` defaults to `react`).
+`@react-email/render` alone also works. If neither is installed, rendering fails with a `MailError` that
+names the packages. Set `"jsx": "react-jsx"` in `tsconfig.json` so `tsc` accepts `.tsx` too.
 
 For React Email's preview server, add a script and its UI package:
 
@@ -221,10 +201,9 @@ For React Email's preview server, add a script and its UI package:
 bun add -d @react-email/ui
 ```
 
-It serves on port 3000 by default (`--port 3001` changes it) and uses each template's `PreviewProps`.
-
-The [Internationalization](/docs/application/internationalization#mail) page shows how templates are
-rendered in the recipient's language.
+It uses each template's `PreviewProps`, on port 3000 unless you pass `--port`.
+[Internationalization](/docs/application/internationalization#mail) shows how to render templates in the
+recipient's language.
 
 ## Transports
 
@@ -235,14 +214,12 @@ rendered in the recipient's language.
 | `logTransport()`                            | Nothing: prints one line per message, for development.               |
 | `testTransport()`                           | An in-memory outbox (see [Testing](/docs/application/mail#testing)). |
 
-`resend()` and `postmark()` run on `fetch` and also accept `baseUrl` and `fetch`. Give a transport a
-`name` to use two of the same kind. `logTransport({ logger })` takes the function that prints each line;
-`describeMessage(message)` returns that line.
+`resend()` and `postmark()` also accept `baseUrl` and `fetch`. Give a transport a `name` to use two of
+the same kind. `logTransport({ logger })` takes the function that prints each line.
 
 ### Fallback
 
-With `transports`, the next transport is tried when the previous one has failed and used up its
-retries:
+With `transports`, the next transport is tried once the previous one has failed and used up its retries:
 
 ```ts title="src/app.module.ts"
 MailModule.forRoot({
@@ -254,18 +231,14 @@ MailModule.forRoot({
 });
 ```
 
-The next transport is only tried if the first surely didn't accept the message (`delivery: 'not_sent'`): a 4xx rejection, a 429, a 503, or a connection that was never made. If an attempt may have
-been accepted (a timeout, a dropped connection, a 500, a Resend idempotency conflict), the send stops
-there and rejects, because sending through the next one too could deliver the message twice.
-`fallbackOnUnknown: true` falls back on those as well, for when a duplicate is better than no mail.
+The next transport is only tried if the first surely didn't accept the message (`delivery: 'not_sent'`),
+such as a 4xx or a connection never made. If an attempt may have been accepted (a timeout, a 500), the
+send rejects rather than risk delivering twice. `fallbackOnUnknown: true` falls back on those too.
 
 ## Retries and duplicates
 
-A failure is retried on the same transport when it is retryable: HTTP 408, 409 (Resend's
-`concurrent_idempotent_requests` and `resource_locked` only), 425, 429 (except Resend's daily and monthly
-quota errors), 5xx, a network error or a timeout. Other 4xx errors aren't retried.
-
-`retries: 2` is the default, so 3 attempts per transport. Pass an object to tune the backoff:
+Retryable failures are retried on the same transport: 429, 5xx, network errors, timeouts and a few
+others (see [Details](#retryable-failures)). Other 4xx errors aren't. Pass an object to tune the backoff:
 
 ```ts
 MailModule.forRoot({
@@ -275,13 +248,11 @@ MailModule.forRoot({
 });
 ```
 
-The delay is exponential backoff with jitter, unless the provider sent `Retry-After` (seconds or an HTTP
-date), which is honored as given. If `Retry-After` asks for more than `maxRetryAfter`, the transport isn't
-retried and the next one is tried.
+The delay is exponential backoff with jitter, or the provider's `Retry-After`. A `Retry-After` longer
+than `maxRetryAfter` moves on to the next transport.
 
-Every attempt of one message sends the same idempotency key (Resend's `Idempotency-Key`, valid for 24
-hours), so a retry after a lost response isn't delivered twice. The key is a random UUID per `send()`.
-Pass your own to tie it to an operation of yours:
+Every attempt of one message sends the same idempotency key, so a retry after a lost response isn't
+delivered twice. The key is a random UUID per `send()`; pass your own to tie it to an operation:
 
 ```ts
 await this.mailer.send(message, { idempotencyKey: 'order-42-receipt' });
@@ -289,26 +260,22 @@ await this.mailer.send(message, { idempotencyKey: 'order-42-receipt' });
 
 ### Possibly lost or possibly duplicated
 
-A timeout, a dropped connection, a 500, or one of Resend's idempotency conflicts (409
-`concurrent_idempotent_requests` or `invalid_idempotent_request`) has an unknown outcome (`delivery: 'unknown'`): the provider may have accepted the message.
+A timeout, a dropped connection, a 5xx other than 503 or a Resend idempotency conflict has an unknown outcome
+(`delivery: 'unknown'`): the provider may have accepted the message.
 
-- A transport marked `idempotent` (Resend, and `testTransport()` and `logTransport()`) retries anyway,
-  since the provider deduplicates by the key.
-- A transport without idempotency keys (Postmark, which documents none, and custom transports unless
-  they set `idempotent: true`) isn't retried after such a failure. The send rejects with `delivery: 'unknown'` and `retrySafe: false`: the message may have been lost, but it can't arrive twice. Against a
-  server that accepts each request but answers after the timeout, `send()` delivers one copy, not three.
+- A transport marked `idempotent` (Resend, `testTransport()`, `logTransport()`) retries anyway, since
+  the provider deduplicates by the key.
+- A transport without idempotency keys (Postmark, and custom transports by default) isn't retried. The
+  send rejects with `retrySafe: false`: the message may be lost, but it can't arrive twice.
 
-`retryUnknown: true` chooses duplicates over loss: it retries these failures on every transport, and in
-the queue too.
+`retryUnknown: true` chooses duplicates over loss and retries these failures everywhere, the queue
+included.
 
 ### Timeouts and cancellation
 
-`timeout` (30 seconds by default; 0 for none) bounds each attempt through an `AbortSignal` passed to
-`fetch`. The mailer also races the attempt, so a transport that ignores the signal still times out. A
-timed-out attempt counts as retryable with `delivery: 'unknown'`.
-
-`send(message, { timeout, signal })` overrides the timeout for one send. Aborting `signal` stops the
-send, its retries and fallback included, and rejects with the signal's reason.
+`timeout` bounds each attempt, even on a transport that ignores its signal. A timed-out attempt is
+retryable with an unknown outcome. `send(message, { timeout, signal })` overrides the timeout for one
+send. Aborting `signal` stops the send, its retries and fallback included.
 
 ## Errors
 
@@ -319,29 +286,21 @@ Mail not sent: resend: HTTP 422 invalid_parameter: Invalid 'to' field.
 ```
 
 Its `transport`, `status`, `code` and `providerMessage` come from the last failure, and `failures`
-lists every attempt. `permanent` is true when none of the failures was retryable. `retrySafe` is false
-when an attempt may have been delivered by a transport without idempotency keys, so sending the message
-again could deliver it twice.
-
-Each attempt's failure is a `MailTransportError` with `transport`, `status`, `code` (Resend's error
-`name`, Postmark's `ErrorCode`), `providerMessage`, `retryable`, `delivery` and `retryAfter`. All mail
-errors extend `MailError`.
+lists every attempt as a `MailTransportError`. `permanent` is true when no failure was retryable.
+`retrySafe` is false when sending again could deliver the message twice. All mail errors extend
+`MailError`.
 
 ## Batches
 
 `sendBatch(messages)` validates every message before sending any, then uses each transport's batch
-endpoint in chunks of its limit. Resend takes 100 per request, without attachments, which its batch
-endpoint doesn't support (messages with `scheduled_at` also go one by one); Postmark takes 500. Messages a
-batch can't carry are sent one by one.
+endpoint in chunks of its limit. Messages a batch can't carry, such as Resend messages with attachments,
+are sent one by one.
 
-A failed batch request retries and falls back as a whole, under the same rules as one message: an unknown
-outcome on Postmark isn't retried, so a timed-out batch is one request, not one per retry. A message the
-provider refused on its own inside a successful batch (Postmark's per-message `ErrorCode`, such as 406
-for an inactive recipient) definitely wasn't sent, so it alone is sent to the next transport, one by one.
+A failed batch request retries and falls back as a whole, under the same rules as one message. A message
+refused on its own inside a successful batch wasn't sent, so it alone goes to the next transport.
 
-`sendBatch()` resolves with one `SendResult` per message, in order. If any message failed (Postmark
-reports refusals per message inside a 200), it rejects with `MailBatchError`, whose `results` holds every
-outcome and whose `failed` lists `{ index, error }`.
+`sendBatch()` resolves with one `SendResult` per message, in order. If any message failed, it rejects
+with `MailBatchError`, whose `results` holds every outcome and whose `failed` lists `{ index, error }`.
 
 ## Background sending
 
@@ -364,8 +323,7 @@ import { QueueModule } from 'bunavel/queue';
 export class AppModule {}
 ```
 
-This registers a queue named `mail` (`queue: { name, configKey }`) with `QueueModule`, and a built-in
-processor that sends its jobs.
+This registers a queue named `mail` with `QueueModule`, and a built-in processor that sends its jobs.
 
 ```ts
 const { jobId, idempotencyKey } = await this.mailer.queue(message, {
@@ -373,38 +331,28 @@ const { jobId, idempotencyKey } = await this.mailer.queue(message, {
 });
 ```
 
-`queue()` validates the message, renders its template and reads its attachments right away. A bad message
-fails in the caller, and the job stores only the final HTML, text and base64 attachments, never a React
-element, so workers don't need your components. The worker sends with the same retries and fallback.
+`queue()` validates the message, renders its template and reads its attachments right away, so a bad
+message fails in the caller. The job stores only the final HTML, text and attachments, so workers don't
+need your components. The worker sends with the same retries and fallback.
 
-- **Job retries.** Jobs default to `attempts: 5` with exponential backoff from 30 seconds,
-  `removeOnComplete: { count: 1000 }` and `removeOnFail: { count: 5000 }`, to ride out longer outages;
-  `queue.defaultJobOptions` merges over that. A permanent failure (a 4xx) fails the job at once with
-  `UnrecoverableError`. The idempotency key is stored in the job, so BullMQ retries reuse it.
-- **Unknown outcomes.** A job whose outcome is unknown on a transport without idempotency keys isn't
-  retried by BullMQ either. It fails with `UnrecoverableError: Mail delivery unknown, not retried so it can't arrive twice ...`, because with 5 attempts and the mailer's retries, one slow Postmark request
-  could otherwise become many copies. `retryUnknown: true` lets BullMQ retry it.
-- **Idempotency windows.** On Resend, a retry after an unknown outcome is safe only while Resend still
-  remembers the key: [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys). The processor
-  records when the first unknown outcome happened, and on which transport, in the job's data
-  (`unknownAt`, `unknownTransport`), which survives `job.retry()` and later failures of another kind.
-  Once the time is within a tenth of the transport's `idempotencyWindow` of running out (at most an hour),
-  the processor fails the job instead of retrying (`idempotency key has expired`). The default backoff
-  stays far below that window; keep custom `backoff` and `attempts` well under 23 hours in total.
-- **No fallback after an unknown outcome.** Later attempts of such a job stay on the transport that had
-  the unknown outcome, unless `fallbackOnUnknown` is set. They never fall back, even if that transport
-  later answers with a definite 4xx: the mail is dropped rather than risk a duplicate. Otherwise, with
-  `transports: [resend, postmark]`, a timeout on Resend followed by 503s on the next attempt would send
-  through Postmark a message Resend may already have delivered.
-- **Cancelled and stalled jobs.** A job aborted (`worker.cancelJob()`) during a request on a transport
-  without idempotency keys also has an unknown outcome, and fails without retries. A stalled job is
-  different: if its worker dies mid-request, BullMQ runs it again with no record of the request in
-  flight, so on a transport without idempotency keys it can be sent twice. Set the processor's
-  `lockDuration` above `timeout` × (`retries` + 1) plus the backoff delays, so a busy worker isn't taken
-  for a dead one.
-- **Malformed jobs.** Job data is validated in the worker, and a malformed job fails without retries.
+- **Job retries.** Jobs retry with backoff to ride out longer outages (defaults in
+  [Options](#options)). A permanent failure (a 4xx) fails the job at once. BullMQ retries reuse the
+  job's idempotency key.
+- **Unknown outcomes.** On a transport without idempotency keys, a job with an unknown outcome fails
+  without retries, unless `retryUnknown` is set. It never falls back afterwards unless
+  `fallbackOnUnknown` is set.
+- **Idempotency windows.** A job whose provider may have forgotten its key fails instead of retrying.
+  Keep custom `backoff` and `attempts` well under 23 hours in total.
+- **Malformed jobs** fail in the worker without retries.
 
-`queue.processor` passes BullMQ worker options (`concurrency`, `limiter`, `lockDuration`):
+<Callout type="warn">
+  A stalled job, whose worker died mid-request, runs again and can be sent twice on a transport
+  without idempotency keys. Set the processor's `lockDuration` above `timeout` × (`retries` + 1)
+  plus the backoff delays, so a busy worker isn't taken for a dead one.
+</Callout>
+
+[Details](#queued-sending) has the full rules. `queue.processor` passes BullMQ worker options
+(`concurrency`, `limiter`, `lockDuration`):
 
 ```ts
 queue: {
@@ -415,12 +363,9 @@ queue: {
 
 ### Queued attachments
 
-Queued attachments are base64-encoded into the job, which lives in Redis: about 4/3 of their size,
-copied on every retry and kept according to `removeOnComplete`. So `queue.maxAttachmentBytes` caps their
-total size before encoding, at 1 MiB by default, and `mailer.queue()` rejects anything larger with a
-`MailValidationError` that says so. For large files, store them (see
-[File storage](/docs/application/file-storage)) and link to them, or `send()` directly. Small receipts
-and invoices, the common case, fit.
+Queued attachments are base64-encoded into the job in Redis. `queue.maxAttachmentBytes` caps their total
+size, and `mailer.queue()` rejects anything larger with a `MailValidationError`. For large files, store
+them (see [File storage](/docs/application/file-storage)) and link to them, or `send()` directly.
 
 ### Without the queue
 
@@ -430,8 +375,7 @@ and invoices, the common case, fit.
 mailer.queue() needs a queue: MailModule.forRoot({ ..., queue: {} })...
 ```
 
-A `queue` option without BullMQ and ioredis installed (the optional peers of `bunavel/queue`) fails at
-boot:
+A `queue` option without BullMQ and ioredis installed fails at boot:
 
 ```text
 MailModule: `queue` needs @bunavel/queue with bullmq and ioredis (bun add bullmq ioredis), plus QueueModule.forRoot() in your app
@@ -439,8 +383,8 @@ MailModule: `queue` needs @bunavel/queue with bullmq and ioredis (bun add bullmq
 
 ## Async configuration
 
-`forRootAsync({ imports, inject, useFactory, queue })` takes the mailer's options from a factory. `queue`
-stays outside the factory, because the queue is registered before the factory runs.
+`forRootAsync()` takes the mailer's options from a factory. `queue` stays outside it, because the queue
+is registered before the factory runs.
 
 ```ts title="src/app.module.ts"
 MailModule.forRootAsync({
@@ -453,15 +397,14 @@ MailModule.forRootAsync({
 });
 ```
 
-`forRoot()` validates its options when called, so a bad `from` or a duplicate transport name fails right
-there. Transports with `close()` are closed on app shutdown.
+`forRoot()` validates its options when called. Transports with `close()` are closed on app shutdown.
 
 `new Mailer({ from, transport })` works outside DI, for scripts.
 
 ## Testing
 
-`testTransport()` records every accepted message fully rendered (HTML and text from templates,
-attachment bytes) with its id and idempotency key, so assertions see what a provider would receive.
+`testTransport()` records every accepted message fully rendered, with its id and idempotency key, so
+assertions see what a provider would receive.
 
 ```ts title="src/signup/signup.service.spec.ts"
 import { Module, Test } from 'bunavel';
@@ -482,10 +425,10 @@ expect(outbox.last?.subject).toBe('Welcome');
 expect(outbox.to('ada@x.dev')[0]?.text).toContain('Welcome, Ada');
 ```
 
-The outbox has `sent`, `last`, `to(address)`, `calls` (one per `send()` or batch call, failed ones
-included) and `clear()`. `failNext(error)` makes the next call fail, for testing retries and fallback; it
-takes a `MailTransportError` or a function of the message. The options
-`name`, `batch`, `idempotent` and `idempotencyWindow` of `testTransport(options)` change how it behaves: `idempotent: false` behaves like Postmark.
+The outbox has `sent`, `last`, `to(address)`, `calls` (failed ones included) and `clear()`.
+`failNext(error)` makes the next call fail, for testing retries and fallback.
+`testTransport({ name, batch, idempotent, idempotencyWindow })` changes how it behaves;
+`idempotent: false` behaves like Postmark.
 
 To replace the transport of an existing module, override `MAIL_OPTIONS`:
 
@@ -498,10 +441,9 @@ const app = await Test.createTestingModule(AppModule)
 
 ## Writing a transport
 
-A transport is any object with a `name` and `send(message, context)`. `send` receives the validated,
-rendered message (a `PreparedMessage`: parsed addresses, final HTML and text, attachment bytes) and a
-context with the `signal` to pass to `fetch`, the `idempotencyKey` (stable across retries, queued ones
-included) and the `attempt` number. It resolves with `{ id }`:
+A transport is any object with a `name` and `send(message, context)`. `send` receives the rendered
+`PreparedMessage` and a context with the `signal`, the `idempotencyKey` and the `attempt` number. It
+resolves with `{ id }`:
 
 ```ts title="src/mail/acme.transport.ts"
 import { formatAddress, httpError, readBody, type MailTransport } from 'bunavel/mail';
@@ -534,10 +476,9 @@ export function acmeMail(apiKey: string): MailTransport {
 }
 ```
 
-On failure, throw a `MailTransportError` that says whether the failure is `retryable` and whether the
-message might have gone out anyway (`delivery`: `'not_sent'` or `'unknown'`). `httpError(name, res, body)`
-classifies an HTTP error the usual way. Any other error is treated as a network failure: retryable, with
-an unknown outcome.
+On failure, throw a `MailTransportError` saying whether it is `retryable` and whether the message might
+have gone out (`delivery`). `httpError(name, res, body)` classifies an HTTP error. Any other error counts
+as a network failure: retryable, with an unknown outcome.
 
 ```ts
 throw new MailTransportError('acme', 'quota exceeded', {
@@ -599,17 +540,13 @@ export const smtpTransport: MailTransport = {
 };
 ```
 
-An SMTP failure from Nodemailer isn't a `MailTransportError`, so the mailer treats it as a network error
-with an unknown outcome. Custom transports aren't `idempotent` by default and SMTP has no idempotency
-key, so such a failure is neither retried nor sent through another transport unless `retryUnknown` or
-`fallbackOnUnknown` is set. To classify its errors (an SMTP 4xx reply that surely wasn't delivered, for
-example), throw `MailTransportError`s from `send`.
+A Nodemailer failure counts as an unknown outcome, so it is neither retried nor sent elsewhere unless
+`retryUnknown` or `fallbackOnUnknown` is set. To classify SMTP errors, throw `MailTransportError`s from
+`send`.
 
-[email-sdk](https://github.com/opencoredev/email-sdk) routes one `send()` across many providers and can
-be wrapped the same way, mapping `formatAddress(m.from)`, `m.to.map(formatAddress)`, `m.subject`, `m.html`
-and `m.text` onto its `send()`. Its telemetry is on by default, so pass `telemetry: false`, and it retries
-on its own, so set `retries: 0` on the mailer. Neither library is a dependency of bunavel, and these
-sketches haven't been tested against them.
+[email-sdk](https://github.com/opencoredev/email-sdk) can be wrapped the same way. Pass it
+`telemetry: false`, and set `retries: 0` on the mailer since it retries on its own. Neither library is a
+dependency of bunavel, and these sketches haven't been tested against them.
 
 ## Options
 
@@ -645,9 +582,12 @@ sketches haven't been tested against them.
 | -------------------- | ------------------ | ----------------------------------------------------------------- |
 | `name`               | `'mail'`           | Queue name.                                                       |
 | `configKey`          | the default config | The `QueueModule` config to use.                                  |
-| `defaultJobOptions`  | see above          | Merged over the defaults.                                         |
+| `defaultJobOptions`  | see below          | Merged over the defaults.                                         |
 | `processor`          | none               | BullMQ worker options of the built-in processor.                  |
 | `maxAttachmentBytes` | `1_048_576`        | Largest total attachment size of a queued message, before base64. |
+
+Default job options: `attempts: 5`, exponential backoff from 30 seconds,
+`removeOnComplete: { count: 1000 }`, `removeOnFail: { count: 5000 }`.
 
 `Mailer`:
 
@@ -657,3 +597,63 @@ sketches haven't been tested against them.
 | `sendBatch(messages, options?)` | Sends several messages through batch endpoints.           |
 | `queue(message, options?)`      | Queues; options are `{ jobOptions, idempotencyKey }`.     |
 | `prepare(message)`              | Validates and renders without sending.                    |
+
+## Details
+
+### Validation rules
+
+- An unquoted display name containing `,`, `;` or `@` is refused, because `'a@x.dev, Bob <b@y.dev>'`
+  would read as one recipient named `a@x.dev, Bob`.
+- The refused control characters are CR, LF and the other C0 controls, DEL, the C1 controls (U+0080 to
+  U+009F, NEL included), and U+2028 and U+2029. Display names are checked too.
+- Attachment fields are checked.
+- Resend allows 256-character idempotency keys; the 200 limit leaves room for batch suffixes.
+
+### Provider limits
+
+- **Resend:** at most 50 `to` recipients. Tag names and values may only contain ASCII letters, digits,
+  `_` and `-`. Batches take 100 messages, without attachments; messages with `scheduled_at` go one by
+  one.
+- **Postmark:** 50 recipients in all and 10 MB per message. Batches take 500 messages. A message refused
+  inside a successful batch (a per-message `ErrorCode`, such as 406 for an inactive recipient) is
+  reported inside the 200.
+
+### Retryable failures
+
+HTTP 408, 409 (Resend's `concurrent_idempotent_requests` and `resource_locked` only), 425, 429 (except
+Resend's daily and monthly quota errors), 5xx, network errors and timeouts. `Retry-After` is read as
+seconds or an HTTP date.
+
+Each failure's `delivery` is `'not_sent'` or `'unknown'`:
+
+- `not_sent`: a 4xx, a 429, a 503, or a connection that was never made.
+- `unknown`: a timeout, a dropped connection, any other 5xx, or a Resend 409
+  `concurrent_idempotent_requests` or `invalid_idempotent_request`.
+
+Postmark documents no idempotency keys, so it isn't retried after one, and a timed-out Postmark batch is
+one request, not one per retry. Resend remembers an `Idempotency-Key` for
+[24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys).
+
+### Error fields
+
+Each `MailTransportError` in `failures` has `transport`, `status`, `code`, `providerMessage`,
+`retryable`, `delivery`, `retryAfter` (ms) and the raw `response`. `describeMessage(message)` returns the
+one-line summary `logTransport()` prints.
+
+`MailTransportError.code` is Resend's error `name` or Postmark's `ErrorCode`.
+
+### Queued sending
+
+- A job with an unknown outcome on a transport without idempotency keys fails with
+  `UnrecoverableError: Mail delivery unknown, not retried so it can't arrive twice ...`.
+- The processor records the first unknown outcome and its transport in the job's data (`unknownAt`,
+  `unknownTransport`). That survives `job.retry()` and later failures of another kind.
+- Once the time is within a tenth of the transport's `idempotencyWindow` of running out (at most an
+  hour), the job fails with `idempotency key has expired` instead of retrying.
+- Later attempts of a job with an unknown outcome stay on that transport, unless `fallbackOnUnknown` is
+  set. That holds even if it later answers with a definite 4xx; the mail is dropped rather than risk a
+  duplicate.
+- A job cancelled with `worker.cancelJob()` mid-request on a transport without idempotency keys also has
+  an unknown outcome, and fails without retries.
+- Queued attachments take about 4/3 of their size in Redis, copied on every retry and kept according to
+  `removeOnComplete`.

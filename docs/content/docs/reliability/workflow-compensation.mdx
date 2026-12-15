@@ -3,7 +3,7 @@ title: Compensation and determinism
 description: Undo completed steps when a workflow fails or is cancelled, and keep run() deterministic so replays and new versions stay safe.
 ---
 
-A workflow that charged a card and then fails to ship has to give the money back. Database transactions can't span two days and three services, so instead each step can declare how to **undo** itself. This pattern is often called a saga.
+A workflow that charged a card and then fails to ship has to refund it. A transaction can't span days and services, so each step declares how to **undo** itself. This pattern is often called a saga.
 
 ## Compensating a step
 
@@ -23,13 +23,7 @@ const charge = await ctx.step(
 );
 ```
 
-When the instance **fails, is cancelled or times out**, the compensations of completed steps run, newest first (by completion time). Each one is:
-
-- **journaled**, with kind `compensation` under the step's name, so a restart doesn't undo twice;
-- **retried like a step**, with the same retry settings;
-- given a context of `{ idempotencyKey, signal, attempt }`, where the key is `<instance id>:compensate:<step name>`.
-
-A step that never completed has nothing to undo, so its compensation doesn't run.
+When the instance **fails, is cancelled or times out**, the compensations of completed steps run, newest first. Each is journaled and retried like a step. Its idempotency key is `<instance id>:compensate:<step name>`.
 
 ## Failing on purpose
 
@@ -39,11 +33,11 @@ A step that never completed has nothing to undo, so its compensation doesn't run
 if (decision.key === 'expired' || !decision.value.approved) ctx.fail('not approved');
 ```
 
-Its return type is `never`, so TypeScript narrows after it. Cancelling from outside (`client.cancel(id)`) runs the same compensations and ends the instance `cancelled`; `client.terminate(id)` stops it without them.
+Its return type is `never`, so TypeScript narrows after it. `client.cancel(id)` runs the same compensations and ends the instance `cancelled`. `client.terminate(id)` stops it without them.
 
 ## The point of no return
 
-Some steps shouldn't be undone once later steps start: after an order ships, a failed invoice email shouldn't refund the customer. `ctx.commit(name)` marks that point:
+After an order ships, a failed invoice email shouldn't refund it. Steps before `ctx.commit(name)` are no longer undone:
 
 ```ts title="src/orders/fulfil-order.workflow.ts"
 await ctx.step('ship', () => this.shipping.ship(order));
@@ -51,37 +45,32 @@ await ctx.commit('shipped'); // nothing before this is undone any more
 await ctx.step('send-invoice', () => this.mailer.invoice(order));
 ```
 
-`commit()` drops the compensations of steps that finished before it, by journal time. A step that a concurrent branch finishes after the commit is still undone.
+A step that a concurrent branch finishes after the commit is still undone.
 
 ## When an undo fails
 
-A compensation that runs out of attempts ends the instance `compensation_failed`. Its error is a `CompensationFailedError`, whose `original` is what started the unwind (the failure or the cancel). Fix the cause, then call `client.retry(id)`: it resumes the remaining compensations. You can also finish the cleanup by hand and leave the instance as it is.
+A compensation that runs out of attempts ends the instance `compensation_failed`, with a `CompensationFailedError` whose `original` started the unwind. Fix the cause and call `client.retry(id)` to resume the remaining compensations, or clean up by hand.
 
 ## Determinism
 
-`run()` is replayed from the top on every resume, and the journal answers each operation it has already seen. That only works if `run()` asks for the same operations each time. The rules:
+`run()` is replayed from the top on every resume, and the journal answers each operation it has already seen. So `run()` must ask for the same operations each time:
 
-- **Keep I/O in steps.** Database reads, HTTP calls, `Date.now()` and `Math.random()` give different answers on replay. Put them in a step, or use `ctx.now()`, `ctx.random()` and `ctx.uuid()`, which are journaled or seeded by the instance id.
-- **Never call `ctx` inside a step function.** It throws `WorkflowDefinitionError`.
+- **Keep I/O in steps.** Database reads, HTTP calls, `Date.now()` and `Math.random()` change on replay. Put them in a step, or use the journaled `ctx.now()`, `ctx.random()` and `ctx.uuid()`.
+- **Never call `ctx` inside a step function.**
 - **Give steps, waits and children unique names.**
-- **Keep no per-run state on `this`.** The class is a singleton: concurrent instances share it.
+- **Keep no per-run state on `this`.** Concurrent instances share the class.
 - **In concurrent branches, await only `ctx` operations.** See [Running branches concurrently](/docs/reliability/workflow-waits#running-branches-concurrently).
 - **Use `waitForAny`, not `Promise.race` or `Promise.any`**, over durable operations.
 
 ### Unnamed operations
 
-Operations without a name are named from what they are: `ctx.sleep('5m')` is `sleep:5m`, and a keyed `waitForSignal` includes its key. Repeats are numbered (`#2`, `#3`...). `ctx.sleep({ until })` is counted as `sleep:until`, so compute its time with `ctx.now()` or give it a name. Repeats of the same unnamed operation in concurrent branches are interchangeable, which is why `ctx.now()` should be named there.
+Operations without a name are named from what they are, so `ctx.sleep('5m')` is `sleep:5m`. Compute a `ctx.sleep({ until })` time with `ctx.now()`, or name it. Name `ctx.now()` in concurrent branches. The naming rules are in [Details](#operation-names).
 
 ### What is detected
 
-The journal is keyed by each operation's kind and name, not its position. Two changes are caught and fail the instance with `WorkflowNonDeterminismError`:
+The journal is keyed by each operation's kind and name, not its position. A step that became a sleep, or a step renamed or removed, fails the instance with `WorkflowNonDeterminismError`. A renamed step runs before the leftover entry is noticed at the end. **Changing a step's body isn't detected at all.**
 
-- a name the journal holds under another kind (a step that became a sleep);
-- journal entries that a run which returned never asked for (a step renamed or removed).
-
-A renamed step is new to the journal, so it runs before the leftover entry is noticed at the end. **Changing a step's body isn't detected at all.**
-
-Invalid options (a bad duration, a priority out of range, a backoff function that throws) throw in `run()` or fail the instance with `WorkflowDefinitionError`. Only store failures are retried.
+Invalid options throw in `run()` or fail the instance with `WorkflowDefinitionError`.
 
 ## Versioning a workflow
 
@@ -99,4 +88,21 @@ export class FulfilOrder implements WorkflowRunner<Order, Receipt> {
 }
 ```
 
-List both in `providers`. `start()` picks the highest registered version (or the one in `start({ version })`), and each instance keeps the version it started with. Workers claim only versions they register, so during a rolling deploy an old worker never runs a version-2 instance. Once `client.list({ workflow: 'order.fulfil', version: 1 })` comes back empty of unfinished instances, remove the old class.
+List both in `providers`. `start()` picks the highest version, and each instance keeps the version it started with. Workers claim only versions they register, which keeps rolling deploys safe. Remove the old class once `client.list({ workflow: 'order.fulfil', version: 1 })` shows no unfinished instances.
+
+## Details
+
+### Compensation order
+
+Order is by completion time. Each compensation is journaled with kind `compensation` under the step's name, and gets `{ idempotencyKey, signal, attempt }`. `commit()` goes by journal time.
+
+### Operation names
+
+- A keyed `waitForSignal` includes its key in its name.
+- Repeats of an unnamed operation are numbered `#2`, `#3` and so on.
+- `ctx.sleep({ until })` is counted as `sleep:until`, whatever the time.
+- Repeats of the same unnamed operation in concurrent branches are interchangeable.
+
+### Definition errors
+
+A bad duration, a priority out of range or a backoff function that throws is a `WorkflowDefinitionError`. So is calling `ctx` inside a step. Only store failures are retried.

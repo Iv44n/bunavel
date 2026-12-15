@@ -3,10 +3,9 @@ title: Deployment
 description: Build a bunavel app for production as a bundle, a single executable or an ahead-of-time compiled binary, and run it.
 ---
 
-During development, `bunavel start` runs your TypeScript sources as they are. For production you build the
-app first: `bunavel build` turns it into one bundled file, or into a single executable that carries the
-Bun runtime. This page covers both, the experimental ahead-of-time compiler, and what to know when you
-run the result.
+During development, `bunavel start` runs your TypeScript sources as they are. For production, `bunavel
+build` turns the app into one bundled file, or into a single executable that carries the Bun runtime. This
+page covers both, the experimental ahead-of-time compiler, and running the result.
 
 ## Building a bundle
 
@@ -14,8 +13,8 @@ run the result.
 bunavel build
 ```
 
-This runs `Bun.build` with `target: 'bun'` and ESM output, and writes `dist/main.js` (`dist/apps/<name>/main.js`
-in a [monorepo](/docs/cli/workspaces)). Run it with Bun:
+This writes `dist/main.js` (`dist/apps/<name>/main.js` in a [monorepo](/docs/cli/workspaces)). Run it
+with Bun:
 
 ```sh
 bun dist/main.js
@@ -33,50 +32,22 @@ Every flag is listed under [build](/docs/cli/usage#build), and each has a config
 
 ### Why bundle
 
-Unbundled, `import 'bunavel'` reads the framework's ~130 source files; the bundle is one file. On an
-M-series Mac with Bun 1.4.5 (median of 15, spawn to listening, including about 7.5 ms of process start):
+Unbundled, `import 'bunavel'` reads about 130 source files; the bundle is one file, and the `new` app
+starts in roughly a third of the time with `--compile --bytecode --minify`. See
+[Benchmarks](/docs/discover/benchmarks#startup-and-bundling).
 
-| Starting the `new` app                | Time    |
-| ------------------------------------- | ------- |
-| `bun src/main.ts` (unbundled)         | 38.6 ms |
-| `bun dist/main.js` (`build`)          | 24.2 ms |
-| `build --minify`                      | 22.7 ms |
-| `build --compile`                     | 23.6 ms |
-| `build --compile --bytecode --minify` | 14.0 ms |
-
-`import 'bunavel'` alone takes 13.7 ms unbundled and 1.4 ms bundled, measured in-process. Decorators and
-`Symbol.metadata` survive bundling and minification; the framework's own test suite (`test/cli-build.test.ts`)
-checks both.
+Decorators and `Symbol.metadata` survive bundling and minification.
 
 ### Optional peers
 
-Some packages load an optional dependency with `import()` the first time it's needed: `bunavel/mail`
-(React, React Email), `bunavel/auth/better-auth` (better-auth), `bunavel/health` (`@bunavel/sql`,
-`@bunavel/redis` and other indicators' packages) and `bunavel/inngest` (`inngest/connect`), for example.
+Some packages load an optional dependency with `import()` the first time it's needed, such as React
+Email for `bunavel/mail`. `build` bundles an installed peer behind its `import()`, so it isn't loaded at
+boot. A peer that isn't installed is left external: the build succeeds, and the app fails only if it
+reaches that feature. The build output lists the peers it left external.
 
-`build` bundles a peer that is installed, still behind its `import()`, so an executable carries it
-without loading it at boot. A peer that isn't installed is left external, so the build succeeds and the
-app fails only if it reaches that feature, as it would unbundled. The build output lists the peers it left
-external.
-
-The SDK peers of whole features (`inngest` for `bunavel/inngest`, `bullmq` and `ioredis` for
-`bunavel/queue`, `graphql` and `graphql-ws` for `bunavel/graphql`) are imported statically instead: install
-them with the feature (see [Packages](/docs/discover/packages#dependencies-between-packages)). If your code
-imports one of those features without them, the build fails with `Could not resolve`, at the file, line and
-column of the import, like any other build error.
-
-Another bunavel package can still import such a feature lazily: `bunavel/health` for its queue indicator,
-`bunavel/mail` for queued sending, `bunavel/outbox` for its BullMQ and Inngest publishers (and so
-`bunavel/webhooks`, which runs on the outbox). Since `bunavel` installs `@bunavel/queue` and
-`@bunavel/inngest` whether or not you use them, `build` checks that such a package can load: when its SDK
-peers are missing, the `import()` is left external too, and listed. The same goes for `bunavel/health`'s
-TypeORM and Mongoose indicators, whose packages need `typeorm` and `mongoose`. The app builds and runs; only the
-indicator, publisher or queued mail that needs it fails, with an error naming the packages to add
-(`bun add bullmq ioredis`, `bun add inngest`).
-
-This is decided per import, by a `Bun.build` plugin, and only for an `import()` inside a bunavel package.
-It doesn't use the global `external` list: a global external would also cut the module out of packages
-that depend on it, and would hide a missing package in your own code, which still fails the build.
+The SDK peers of whole features are imported statically, so install them with the feature (see
+[Packages](/docs/discover/packages#dependencies-between-packages)). Without them the build fails with
+`Could not resolve` at the import. [Peer lists](#peer-lists) has both kinds.
 
 ### Assets
 
@@ -102,58 +73,54 @@ bunavel build --compile --minify --bytecode
 ./dist/shop
 ```
 
-`--compile` bundles the app and the Bun runtime into one binary, at `dist/<project>` (`.exe` on Windows). In
-standard mode the project is named after its folder, so a project in `shop/` builds `dist/shop`.
-bunavel needs no extra configuration for this: it has no dynamic imports of its own code, and its
-decorator metadata needs neither `reflect-metadata` nor `emitDecoratorMetadata`.
+`--compile` bundles the app and the Bun runtime into one binary at `dist/<project>` (`.exe` on Windows).
+In standard mode the project is named after its folder. bunavel needs no extra configuration for this.
 
-- **`--bytecode`** precompiles the code for a faster start. It needs `--compile`, because Bun precompiles
-  ESM only inside an executable, and `main.ts` uses top-level `await`.
-- **`--target`** cross-compiles for another platform, with `--compile`: `bun-linux-x64`,
-  `bun-linux-arm64`, `bun-linux-x64-musl` (Alpine), `bun-darwin-arm64`, `bun-windows-x64` and the other
-  `bun-<os>-<arch>[-baseline|-modern][-glibc|-musl]` targets Bun accepts.
+- **`--bytecode`** precompiles the code for a faster start. It needs `--compile`.
+- **`--target`** cross-compiles for another platform, such as `bun-linux-x64-musl` (Alpine) or
+  `bun-windows-x64`. See [build](/docs/cli/usage#build) for the pattern.
 
   ```sh
   bunavel build --compile --target bun-linux-x64-musl
   ```
 
 - **Assets** in `build.assets` are copied next to the executable, not embedded. Ship the folder with it.
-- **The executable loads `.env` and `bunfig.toml` from its working directory** at startup (Bun's
-  defaults). `tsconfig.json` and `package.json` are only used at build time.
+- **The executable loads `.env` and `bunfig.toml` from its working directory** at startup.
+  `tsconfig.json` and `package.json` are only used at build time.
 
 ### With `bun build` directly
 
-You can also compile with Bun's own command. This embeds a folder of assets in the binary:
+Bun's own command can embed a folder of assets in the binary:
 
 ```sh
 bun build ./src/main.ts --compile --minify --sourcemap --bytecode --format=esm --asset ./public --outfile myapp
 ./myapp
 ```
 
-- `--format=esm` is needed with `--bytecode` if `main.ts` uses top-level `await`
-  (`await Bunavel.create(...)`). The default CommonJS output rejects top-level `await` when built with
-  bytecode. Plain `--compile` doesn't need it. (`bunavel build` always builds ESM.)
+- `--format=esm` is needed with `--bytecode` when `main.ts` uses top-level `await`. (`bunavel build`
+  always builds ESM.)
 - `--asset ./public` embeds the directory, and `app.useStaticAssets(join(import.meta.dir, 'public'))`
-  serves it from inside the binary. Embedded files have no modification time, so they're revalidated by a
-  content-hash ETag, without `Last-Modified`. A relative path such as `'./public'` is read from disk
-  relative to the working directory, as usual.
-
-The framework's `test/compile.test.ts` builds a small app with this command, runs it, and checks routes,
-validation, a gateway and embedded assets.
+  serves it from inside the binary. Embedded files are revalidated by a content-hash ETag.
+- A relative path such as `'./public'` is still read from disk, relative to the working directory, not
+  from the embedded files.
 
 ## Ahead-of-time compilation (experimental)
 
-`bunavel build --aot` compiles the app to machine code with Bun's ahead-of-time compiler (`bun compile`,
-`compile: { aot: true }` in `Bun.build`). It implies `--compile`.
+`bunavel build --aot` compiles the app to machine code with Bun's ahead-of-time compiler. It implies
+`--compile`. The compiler is only in Bun canary builds (1.4.6-canary.1 or later), and the CLI refuses on a
+Bun without it.
 
-The compiler is experimental and, for now, only in Bun canary builds (1.4.6-canary.1 or later). A Bun
-without it would quietly build a JIT executable instead, so the CLI asks the running Bun first and refuses,
-naming that Bun (its version and path) and the command to run on a canary instead.
+```sh
+bunavel build --aot                       # dist/<app>, machine code
+bunavel build --aot --explain             # and print the compiler's report on the app
+bunavel build --aot --trim                # leave out the Bun APIs the app never calls
+bunavel build --aot --aot-harden proof-checks
+```
 
 ### Running a canary next to your Bun
 
-You don't have to switch your machine to canary (`bun upgrade --canary`) to build with `--aot`. Download a
-canary into a folder of its own and run the CLI with it:
+You don't have to switch your machine to canary. Download a canary into a folder of its own and run the
+CLI with it:
 
 ```sh
 mkdir -p ~/.bun-canary && cd ~/.bun-canary
@@ -163,49 +130,27 @@ cd -   # back to the app
 ~/.bun-canary/bun-darwin-aarch64/bun x --bun bunavel build --aot
 ```
 
-`--bun` matters: the `bunavel` bin's shebang is `#!/usr/bin/env -S bun --no-env-file`, so without it `bun x` runs the CLI on
-the `bun` on your `PATH` (the stable one), which can't compile ahead of time. When the CLI sees it was
-started that way (the launching Bun's version is in `npm_config_user_agent`), its refusal says to add
-`--bun`. Your project, lockfile and `bun install` stay on the stable Bun; only the build uses the canary.
+Keep `--bun`: without it, `bun x` runs the CLI on the stable `bun` on your `PATH`, and the refusal says
+so. Your project, lockfile and `bun install` stay on the stable Bun.
 
-```sh
-bunavel build --aot                       # dist/<app>, machine code
-bunavel build --aot --explain             # and print the compiler's report on the app
-bunavel build --aot --trim                # leave out the Bun APIs the app never calls
-bunavel build --aot --aot-harden proof-checks
-```
+### What it changes
 
-Measured on an M-series Mac with Bun 1.4.6-canary.1 (an HTTP app with DI, a guard, an interceptor and zod
-validation; a generated large app; a TCP microservice), `--compile` against `--aot`, medians:
-
-|                                                                              | `--compile`     | `--aot`                     |
-| ---------------------------------------------------------------------------- | --------------- | --------------------------- |
-| Cold start to the first response, HTTP app                                   | 31.2 ms         | 22.5 ms (−28%)              |
-| Cold start, large app                                                        | 44.5 ms         | 23.8 ms (−47%)              |
-| Executable, HTTP app                                                         | 138.7 MB        | 64.7 MB                     |
-| RSS after startup, large app                                                 | 35.3 MB         | 25.2 MB                     |
-| RSS after load, HTTP app / TCP microservice                                  | 49.0 / 66.3 MB  | 40.6 / 38.3 MB              |
-| HTTP req/s, `/ping` and `/json` at 64 connections                            | 97,877 / 96,328 | 96,980 / 94,543 (unchanged) |
-| TCP microservice req/s at 64 in flight, client and server built the same way | 350,084         | 442,655 (+26%)              |
-| Build time, HTTP app                                                         | 0.25 s          | 0.68 s                      |
+Against `--compile`, AOT roughly halves the executable and cuts cold starts by a quarter to a half,
+at nearly three times the build time. See [Benchmarks](/docs/discover/benchmarks#ahead-of-time-compilation).
 
 ### What matters for a bunavel app
 
-- **Types are checked, and a type error stops the build.** `bun compile` relies on your types, so run
-  `bun check` first.
-- **Files the app reads at runtime aren't embedded.** `build.assets` copies them next to the executable as
-  with `--compile`; resolve them from `dirname(process.execPath)`.
-- **`process.env.NODE_ENV` is fixed at build time**, as with `--compile`. Set it when you build
-  (`NODE_ENV=production bunavel build --aot`) if the app or a package reads it (GraphQL's introspection,
-  health details and Bun's development mode do).
-- **Code from strings is interpreted.** zod 4 compiles its parsers with `new Function`, and the executable
-  runs that code in its interpreter, without a JIT. Call `z.config({ jitless: true })` before creating
-  schemas. That `new Function` is also what keeps `--trim` from removing the interpreter.
+- **A type error stops the build.** The compiler relies on your types, so run `bun check` first.
+- **Files the app reads at runtime aren't embedded.** `build.assets` copies them next to the executable;
+  resolve them from `dirname(process.execPath)`.
+- **`process.env.NODE_ENV` is fixed at build time.** Set it when you build
+  (`NODE_ENV=production bunavel build --aot`) if the app or a package reads it. GraphQL's
+  introspection, health details and Bun's development mode do.
+- **Code from strings is interpreted**, without a JIT. zod 4 compiles its parsers that way, so call
+  `z.config({ jitless: true })` before creating schemas (snippet below).
 - **Microservices transports.** Import a transport from its own entry (`bunavel/microservices/kafka`...),
-  not `/all`, so the executable carries only that transport's peer. See
-  [Microservices](/docs/microservices/overview).
-- **No debugger in the executable**, and stack traces point at `./src/...` paths. Debug with
-  `bun --inspect` on the sources.
+  not `/all`. See [Microservices](/docs/microservices/overview).
+- **No debugger in the executable.** Debug with `bun --inspect` on the sources.
 
 ```ts title="src/main.ts"
 import { z } from 'zod';
@@ -214,33 +159,18 @@ import { z } from 'zod';
 z.config({ jitless: true });
 ```
 
-### What it refuses
-
-The CLI refuses, before building, what the compiler can't do:
-
-- `--aot` with `--no-compile` or a config's `compile: false` (a config's `aot: true` doesn't override
-  either);
-- `--target` for another platform. It builds only for the machine it runs on: `bun`, or this machine's
-  `bun-<os>-<arch>` with any `-baseline` / `-modern` variant and, on Linux, the libc it runs (`-musl` only
-  on musl). Build in CI or a container for Linux, or leave out `--aot` to cross-compile;
-- `--bytecode` together with `--aot`;
-- the AOT-only flags without `--aot`.
-
-A macro import fails the build with `TS100053`, and the CLI says to remove it or leave out `--aot`.
+The CLI refuses, before building, combinations the compiler can't do, such as `--aot` with `--bytecode`
+or a cross-platform `--target`. [Details](#what-aot-refuses) has the list.
 
 ### AOT options
 
-| Flag (config field)                                                         | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--aot` (`build.aot`)                                                       | Compile ahead of time. `--no-aot` turns a config's `aot` off. Whenever AOT is off (`--no-aot`, a project's `aot: false`, or not set), the config's AOT-only options (`aotHarden`, `aotOrder`, `aotRecordOrder`, `explain`, and `trim` unless it still builds an executable) wait for a run with `--aot`; only those passed as flags are refused. `--no-bytecode` and `--no-trim` turn off the config's `bytecode` and `trim`.                                                                                                                                                              |
-| `--aot-harden <list>` (`aotHarden`)                                         | Extra runtime checks against compiler bugs, for apps that handle untrusted input: `proof-checks`, `ignore-told-ranges`, comma-separated. Slower.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `--aot-record-order` (`aotRecordOrder`), `--aot-order <files>` (`aotOrder`) | Profile-guided layout: build a recording executable, run it with `BUN_AOT_ORDER_OUT=app.order` the way it starts in production (Linux only), then build with `--aot-order app.order` for a faster cold start.                                                                                                                                                                                                                                                                                                                                                                              |
-| `--trim` (`trim`)                                                           | Leave out the Bun and Node.js APIs the app never calls. Needs `--compile` and a Bun with the compiler.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `--explain[=text\|json\|guards\|guards-json\|trim\|allocations]`            | Prints the compiler's report on the app: the lines that compile to slow paths, worst first. It comes from the build itself (`compile.aotExplain` in `Bun.build`), so it describes exactly the executable built, its externals and plugins included. `json` and `guards-json` print one JSON object per line, alone on stdout (the progress goes to stderr), so the report can be piped; each object names its app first (`"app"`), so `--all` stays readable. A text report also takes the compiler's `TS100058` notes (a regular expression built at run time), with their file and line. |
-
-The framework's `test/cli-aot.test.ts` covers the options and refusals; `test/cli-aot-build.test.ts` builds
-and runs an app with `--aot` when the Bun under test has the compiler
-(`TEST_BUN_AOT=/path/to/bun-canary bun test test/cli-aot-build.test.ts`), and skips otherwise.
+| Flag (config field)                                                         | What it does                                                                                                                                                         |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--aot` (`build.aot`)                                                       | Compile ahead of time. `--no-aot` turns a config's `aot` off. A config's AOT-only options wait for a run with `--aot`; passed as flags without it, they are refused. |
+| `--aot-harden <list>` (`aotHarden`)                                         | Extra runtime checks against compiler bugs, for apps that handle untrusted input: `proof-checks`, `ignore-told-ranges`, comma-separated. Slower.                     |
+| `--aot-record-order` (`aotRecordOrder`), `--aot-order <files>` (`aotOrder`) | Profile-guided layout for a faster cold start (Linux only). See [Details](#profile-guided-layout).                                                                   |
+| `--trim` (`trim`)                                                           | Leave out the Bun and Node.js APIs the app never calls. Needs `--compile` and a Bun with the compiler.                                                               |
+| `--explain[=text\|json\|guards\|guards-json\|trim\|allocations]`            | Print the compiler's report: the lines that compile to slow paths, worst first. See [Details](#the-explain-report).                                                  |
 
 ## Running in production
 
@@ -248,23 +178,18 @@ and runs an app with `--aot` when the Bun under test has the compiler
 
 `bun dist/main.js` and a compiled executable load env files from the working directory the way Bun does:
 `.env`, then `.env.production` when `NODE_ENV=production`, and the `.local` variants. Pass
-`bun --env-file=<file> dist/main.js` to load a specific file instead. Variables set in the environment
-(by your platform, container or process manager) are always there. For typed, validated settings, see
+`bun --env-file=<file> dist/main.js` to load a specific file instead. For typed, validated settings, see
 [Configuration](/docs/application/configuration).
 
-The app listens on `$BUN_PORT`, `$PORT` or `$NODE_PORT`, else 3000, when `main.ts` calls `app.listen()`
-without a port, as the generated one does.
+`app.listen()` without a port, as in the generated `main.ts`, listens on `$BUN_PORT`, `$PORT` or
+`$NODE_PORT`, else 3000.
 
 ### Shutdown signals
 
-The generated `main.ts` calls `app.enableShutdownHooks()`, so SIGTERM and SIGINT close the app through its
-lifecycle hooks: in-flight work drains and connections close before the process exits. A repeat signal
-within 1.5 s waits for the same shutdown; one after that force-quits. Process managers and container
-runtimes send SIGTERM, so keep the call. [Lifecycle events](/docs/fundamentals/lifecycle-events) explains
-the shutdown sequence and its timeouts.
-
-Run the app as the process that receives the signal: `bun dist/main.js` or the executable itself, in exec
-form in a container, rather than behind a shell that may not pass signals on.
+The generated `main.ts` calls `app.enableShutdownHooks()`, so SIGTERM drains the app before it exits;
+keep the call. [Lifecycle events](/docs/fundamentals/lifecycle-events) covers shutdown. Run the app as
+the process that receives the signal: `bun dist/main.js` or the executable, in exec form in a container,
+not behind a shell.
 
 ## Docker
 
@@ -288,11 +213,9 @@ EXPOSE 3000
 CMD ["bun", "dist/main.js"]
 ```
 
-The bundle contains your dependencies, so the runtime stage needs no `node_modules`, with two exceptions:
-packages you list in `build.external`, and optional peers that the build left external. Copy
-`node_modules` too (or install production dependencies in the runtime stage) if you rely on either. Add a
-`.dockerignore` with `node_modules` and `dist`, and copy any `build.assets` along with `dist` (they are
-inside it already when you build in the image).
+The bundle contains your dependencies, so the runtime stage needs no `node_modules`. The exceptions are
+packages in `build.external` and optional peers the build left external; copy `node_modules` if you rely
+on either. Add a `.dockerignore` with `node_modules` and `dist`.
 
 To ship a single executable instead, compile in the build stage and copy only the binary. The `oven/bun`
 images are Debian-based, so the executable runs on a Debian slim base:
@@ -313,7 +236,58 @@ EXPOSE 3000
 CMD ["./app"]
 ```
 
-The executable is named after the project: in standard mode that is the name of the project folder, which
-is `app` here because the build runs in `/app`; in a monorepo it is the project name. If you use
-`build.assets`, copy them from `out/` along with the binary. For an Alpine base, build with
-`--target bun-linux-x64-musl` (or `bun-linux-arm64-musl`).
+The executable is named after the project folder, `app` here because the build runs in `/app`; in a
+monorepo it is the project name. Copy any `build.assets` from `out/` along with it. For an Alpine base,
+build with `--target bun-linux-x64-musl` (or `bun-linux-arm64-musl`).
+
+## Details
+
+### Peer lists
+
+- **Loaded lazily, bundled if installed:** `bunavel/mail` (React, React Email),
+  `bunavel/auth/better-auth` (better-auth), `bunavel/health` (`@bunavel/sql`, `@bunavel/redis` and other
+  indicators' packages), `bunavel/inngest` (`inngest/connect`).
+- **Imported statically, install with the feature:** `inngest` for `bunavel/inngest`, `bullmq` and
+  `ioredis` for `bunavel/queue`, `graphql` and `graphql-ws` for `bunavel/graphql`.
+
+Some packages import such a feature lazily: `bunavel/health` for its queue indicator, `bunavel/mail` for
+queued sending, and `bunavel/outbox` (and so `bunavel/webhooks`) for its BullMQ and Inngest publishers.
+When that feature's SDK peers are missing, `build` leaves the `import()` external and lists it. The same
+goes for the TypeORM and Mongoose health indicators. Only the part that needs the peer fails, with an
+error naming the packages to add (`bun add bullmq ioredis`).
+
+A `Bun.build` plugin decides this per `import()` inside a bunavel package. It doesn't use the global
+`external` list, which would cut the module out of dependent packages and hide a missing package in your
+own code.
+
+### What AOT refuses
+
+- `--aot` with `--no-compile` or a config's `compile: false`. A config's `aot: true` doesn't override
+  either.
+- `--target` for another platform. It builds only for this machine's `bun-<os>-<arch>`, with any
+  `-baseline` / `-modern` variant and, on Linux, the libc it runs (`-musl` only on musl). Build in CI
+  or a container for Linux, or leave out `--aot` to cross-compile.
+- `--bytecode` together with `--aot`.
+- The AOT-only flags without `--aot`.
+- A macro import fails the build with `TS100053`.
+
+A Bun without the compiler would quietly build a JIT executable, so the CLI checks first. Its refusal
+names that Bun's version and path, and the command to run on a canary.
+
+### Profile-guided layout
+
+Build with `--aot-record-order` to get a recording executable. Run it with `BUN_AOT_ORDER_OUT=app.order`
+the way it starts in production (Linux only). Then build with `--aot-order app.order`.
+
+### The explain report
+
+The report comes from the build itself, so it describes exactly the executable built. `json` and
+`guards-json` print one JSON object per line on stdout, each naming its app (`"app"`), with progress on
+stderr. A text report also includes the compiler's `TS100058` notes (a regular expression built at run
+time), with file and line.
+
+### Config options with AOT off
+
+When AOT is off, the config's `aotHarden`, `aotOrder`, `aotRecordOrder`, `explain` and `trim` (unless it
+still builds an executable) wait for a run with `--aot`. `--no-bytecode` and `--no-trim` turn off the
+config's `bytecode` and `trim`.

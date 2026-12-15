@@ -3,9 +3,9 @@ title: Versioning
 description: Serve several versions of a route side by side, chosen by the URI, a header, the Accept media type or your own rule.
 ---
 
-Versioning lets one app serve several versions of the same endpoint, so clients on an old contract
-keep working while new clients move on. You turn it on once with `app.enableVersioning()`, then
-declare which version each controller or route answers.
+Versioning lets one app serve several versions of an endpoint, so clients on an old contract keep
+working. Turn it on with `app.enableVersioning()`, then declare which version each controller or
+route answers.
 
 ## Turning it on
 
@@ -56,15 +56,13 @@ export class UsersController {
 }
 ```
 
-A version is one string (`'2'`), a list (`['2', '3']`), or `VERSION_NEUTRAL`, which answers every
-version. Inside a handler, `ctx.route.version` is the version the running handler serves
-(`undefined` for neutral handlers). Guards, interceptors and loggers can read it too, and
-`app.routeDefinitions()` carries it for each route.
+`ctx.route.version` is the version the running handler serves, or `undefined` for neutral handlers.
+Guards, interceptors and `app.routeDefinitions()` see it too.
 
 ### Default version
 
-Routes that declare no version are unversioned: they behave as `VERSION_NEUTRAL`. To give them a
-version instead, set `defaultVersion`:
+Routes that declare no version behave as `VERSION_NEUTRAL`. To give them a version instead, set
+`defaultVersion`:
 
 ```ts title="src/main.ts"
 app.enableVersioning({ type: 'header', header: 'X-API-Version', defaultVersion: '1' });
@@ -75,33 +73,21 @@ version. Without it, those requests reach only neutral handlers.
 
 ## URI versioning
 
-With `type: 'uri'`, each version becomes a path of its own: `/v1/users/:id`, `/v2/users/:id`. These
-are plain static routes that Bun matches natively, so URI versioning costs nothing per request.
+With `type: 'uri'`, each version becomes a path of its own: `/v1/users/:id`, `/v2/users/:id`. Bun
+matches them natively, so URI versioning costs nothing per request.
 
-- `prefix` is the text before the version in its segment: `'v'` by default. `{ prefix: 'version-' }`
-  gives `/version-2/users`, and `{ prefix: false }` gives `/2/users`.
-- `VERSION_NEUTRAL` and unversioned routes have no version segment.
-- A version nobody serves (`/v9/users/1`) is an unmatched path, so it gets the app's 404.
+- `{ prefix: 'version-' }` gives `/version-2/users`, and `{ prefix: false }` gives `/2/users`.
+- Neutral and unversioned routes have no version segment.
+- A version nobody serves (`/v9/users/1`) gets the app's 404.
 
 ## Header, media-type and custom versioning
 
 These three types keep one path for every version and read the version from the request.
+`type: 'custom'` calls your `extractor(request)`, which returns a version, a list with the preferred
+one first, or `undefined`. With a list, the first version that has a handler on the path wins.
 
-- `type: 'header'` reads the header you name.
-- `type: 'media-type'` reads a parameter of the `Accept` header. `key` includes the `=` and defaults
-  to `'v='`, so `Accept: application/json;v=2` names version 2.
-- `type: 'custom'` calls your `extractor(request)`. It returns a version, a list of acceptable
-  versions with the preferred one first, or `undefined` when the request names none. With a list,
-  the first version that has a handler on the path wins.
-
-Only paths that have versioned handlers pay for this. Where a path and method have only unversioned
-or neutral handlers, the handler goes into Bun's table as is and the request is never read. Where
-they have versioned handlers, a small dispatcher reads the version once (one `headers.get()`, or
-one extractor call) and picks the handler from a map.
-
-The version is compared as sent, after trimming spaces. So `X-API-Version: 1, 2` and
-`X-API-Version: v1` name no version that exists, and no versioned handler takes them. To accept
-lists or a leading `v`, write a custom extractor:
+The version is compared as sent, after trimming spaces, so `X-API-Version: v1` matches nothing. To
+accept lists or a leading `v`, write a custom extractor:
 
 ```ts title="src/main.ts"
 app.enableVersioning({
@@ -114,9 +100,8 @@ app.enableVersioning({
 });
 ```
 
-Numbers an extractor returns are read as text. If the extractor throws or returns anything else, the
-request is answered like an error thrown in a route: it goes through `app.use()` middleware and the
-global exception filters, is logged and observed, and gets a 500 when no filter handles it.
+An extractor that throws or returns something else is handled like an error thrown in a route; see
+[Details](#extractor-errors).
 
 ## When no handler claims the version
 
@@ -124,32 +109,25 @@ A request whose version no handler claims goes, in order:
 
 1. to the path's neutral handler, if there is one;
 2. otherwise on to the next route Bun would have picked for the URL;
-3. and to the app's 404 only when no route is left. That 404 is observed like any unmatched request
-   (access log line, span, metrics).
+3. and to the app's 404 only when no route is left.
 
-The second step matters when versions live on paths of different specificity. Say version 2 has
-`/users/me`, version 1 has `/users/:id`, and version 3 has `/users/*`. A version-1 request for
-`/users/me` misses on `/users/me`, so it is passed on to `/users/:id` with `id: 'me'`. A version-3
-request misses there too and goes on to `/users/*`. Any route can be next: a neutral or unversioned
-route, a mount, a static prefix. Each route is tried at most once per request, and only misses pay
-for the lookup (a match over the route table).
+Say version 2 has `/users/me` and version 1 has `/users/:id`. A version-1 request for `/users/me`
+misses on `/users/me`, so it is passed on to `/users/:id` with `id: 'me'`.
 
-Pages served with `useHtml()` are never among the fallbacks: a miss on a versioned route does not
-fall through to a page. Keep versioned `:param` and wildcard routes under a base path that your
-client-side router does not use. See [Static files](/docs/http/static-files).
+Pages served with `useHtml()` are never fallbacks. Keep versioned `:param` and wildcard routes under
+a base path your client-side router does not use. See [Static files](/docs/http/static-files).
 
 ## Versions and other features
 
 - **CORS.** All versions of one path and method must share their `@Cors()` settings, because a
-  preflight request carries no version. Different settings fail the boot. See
-  [CORS](/docs/security/cors).
+  preflight carries no version. See [CORS](/docs/security/cors).
 - **Server-Sent Events.** `@Sse()` routes are versioned like any other route.
 - **WebSockets.** Gateways are not versioned.
 - **Global prefix.** The prefix comes before the version segment: `/api/v2/users`. See
   [Global prefix](/docs/faq/global-prefix).
-- **OpenAPI.** A versioned route's operation id gets a suffix such as `_v2`, under every kind of
-  versioning. Under URI versioning, each version is its own path. Header, media-type and custom
-  versions share a path; pass `version` to the document to pick one. See [OpenAPI](/docs/openapi/introduction).
+- **OpenAPI.** A versioned route's operation id gets a suffix such as `_v2`. Header, media-type and
+  custom versions share a path, so pass `version` to the document to pick one. See
+  [OpenAPI](/docs/openapi/introduction).
 
 ## Errors at boot
 
@@ -157,9 +135,8 @@ The app refuses to start when:
 
 - the same method, path and version are declared twice, or one path has two neutral handlers;
 - a `@Version()` is used while versioning is off;
-- a version (including `defaultVersion`) is not URL-safe text. `'2'`, `'1.1'` and `'beta'` are fine.
-  Numbers (write `'2'`), empty lists, `'a/b'`, spaces, `'?'`, `'#'`, `'%'`, `'.'` and `'..'` are
-  refused.
+- a version is not URL-safe text. `'2'`, `'1.1'` and `'beta'` are fine; see
+  [Details](#refused-versions).
 
 ## Options
 
@@ -171,3 +148,28 @@ The app refuses to start when:
 | `header`         | `header`     |         | The request header that names the version. Required.                                                                              |
 | `key`            | `media-type` | `'v='`  | The `Accept` parameter that names the version, including `=`.                                                                     |
 | `extractor`      | `custom`     |         | `(request) => string \| string[] \| undefined`: the version, a list with the preferred first, or `undefined`. Required.           |
+
+## Details
+
+### Cost per request
+
+Where a path and method have only unversioned or neutral handlers, the request is never read. Where
+they have versioned handlers, a dispatcher reads the version once and picks the handler from a map.
+Each fallback route is tried at most once per request, and only misses pay for the lookup.
+
+### Fallback routes
+
+Any route can be next after a miss: a neutral or unversioned route, a mount, a static prefix. A
+version-3 request in the example above, with version 3 on `/users/*`, misses on both and goes on to
+`/users/*`. The final 404 is observed like any unmatched request: access log line, span, metrics.
+
+### Extractor errors
+
+Numbers an extractor returns are read as text. If it throws or returns anything else, the request
+goes through `app.use()` middleware and the global exception filters, is logged and observed, and
+gets a 500 when no filter handles it.
+
+### Refused versions
+
+Numbers (write `'2'`), empty lists, `'a/b'`, spaces, `'?'`, `'#'`, `'%'`, `'.'` and `'..'` are
+refused, in `@Version()` and in `defaultVersion`.

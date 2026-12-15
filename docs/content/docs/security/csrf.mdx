@@ -9,11 +9,9 @@ another site, with the user's cookies attached. A hidden form on `evil.example` 
 
 ## When you need it
 
-If requests are authenticated by cookies (a session cookie, Better Auth's default), protect them.
-
-If they are authenticated by an `Authorization: Bearer` header that the page's own script adds,
-another site can't make the browser send it, so CSRF doesn't apply. Leave those routes out, or skip
-the middleware.
+Protect requests authenticated by cookies, such as a session cookie or Better Auth's default.
+Requests authenticated by an `Authorization: Bearer` header can't be forged this way, so leave them
+out.
 
 ## Turning it on
 
@@ -32,17 +30,15 @@ never checked, so make sure those never change state.
 
 ## The origin check
 
-The origin check is always on. It looks at what the browser says about where an unsafe request
-comes from:
+The origin check is always on. It reads what the browser says about where an unsafe request comes
+from:
 
-- With `Sec-Fetch-Site` (every current browser sends it): `same-origin` and `none` pass,
-  `same-site` passes only with `allowSameSite: true`, and `cross-site` fails.
-- Without it, an `Origin` header must name the request's own host. `Origin: null` fails.
-- A request with neither header isn't from a browser (curl, another server) and passes: nothing can
-  make it carry the user's cookies.
+- `Sec-Fetch-Site: same-origin` or `none` passes. `same-site` passes only with `allowSameSite: true`.
+- Without `Sec-Fetch-Site`, an `Origin` header must name the request's own host.
+- A request with neither header isn't from a browser, so it passes.
 
 Hosts are compared without the scheme, so the check holds behind a proxy that ends TLS. To accept
-requests from other origins you own, list them:
+other origins you own, list them:
 
 ```ts title="src/main.ts"
 app.useCsrf({ trustedOrigins: ['https://admin.example.com'] });
@@ -52,22 +48,20 @@ In current browsers this check alone stops CSRF.
 
 ## Tokens
 
-`token: true` adds a double-submit token check on top, for browsers too old to send
-`Sec-Fetch-Site` and for defence in depth:
+`token: true` adds a double-submit token check, for older browsers and for defence in depth:
 
 ```ts title="src/main.ts"
 app.useCsrf({ token: true, secret: process.env.CSRF_SECRET });
 ```
 
-`csrfToken(ctx)` returns the request's token: the one in its cookie while that still verifies, or a
-new one from `Bun.CSRF.generate()`, with its cookie set on the response. The page sends it back, and
-an unsafe request then needs that token to equal its cookie and to pass `Bun.CSRF.verify()` (its
-signature and expiry, 24 hours by default).
+`csrfToken(ctx)` returns the request's token and sets its cookie. The page sends it back, and an
+unsafe request then needs a token that equals its cookie and verifies. See
+[Details](#how-tokens-are-made-and-checked).
 
 ### Single-page apps
 
-An SPA reads the token from the cookie (it is readable by scripts unless `httpOnly: true`), or from
-an endpoint that returns it, and sends it in the `X-CSRF-Token` header:
+An SPA reads the token from the cookie or from an endpoint, and sends it in the `X-CSRF-Token`
+header:
 
 ```ts title="src/csrf/csrf.controller.ts"
 import { Controller, Get, csrfToken, type Ctx } from 'bunavel';
@@ -99,19 +93,12 @@ export class SettingsController {
 }
 ```
 
-The form field is read with `ctx.formData()`, which caches it, so the handler can still read the
-body.
-
-### The cookie
-
-The cookie is named `csrf`, or `__Host-csrf` when it is secure (by default when `NODE_ENV` is
-`production`). It has `Path=/` and `SameSite=Lax`, and is readable by scripts unless
-`httpOnly: true`.
+The handler can still read the body after the middleware reads the field.
 
 ### Binding tokens to a session
 
-Without binding, any token the server signed is valid for every user. Pass `sessionId` in the token
-options to tie tokens to the session, as Bun's docs recommend:
+Without binding, any token the server signed is valid for every user. Pass `sessionId` to tie tokens
+to the session:
 
 ```ts title="src/main.ts"
 app.useCsrf({
@@ -120,23 +107,20 @@ app.useCsrf({
 });
 ```
 
-Return `undefined` for anonymous requests. The function runs when a token is made and again in the
-CSRF middleware, which comes before guards, so `ctx.user` isn't set there yet: read something the
-request itself carries, such as the session cookie. With [sessions](/docs/http/session#csrf-tokens),
-pass `app.get(SessionManager).csrfSessionId`.
+Return `undefined` for anonymous requests. The middleware runs before guards, so read something the
+request carries, such as the session cookie, not `ctx.user`. With
+[sessions](/docs/http/session#csrf-tokens), pass `app.get(SessionManager).csrfSessionId`.
 
 ### The secret
 
-The secret comes from the `secret` option, else the `CSRF_SECRET` environment variable. It must be
-the same on every instance and at least 16 characters. Without one, development uses Bun's random
-per-process secret (tokens die with the process), and production refuses to boot.
+The secret must be the same on every instance. Without one, production refuses to boot, and
+development uses a random per-process secret, so tokens die with the process.
 
 ### Tokens and compression
 
-A response that calls `csrfToken(ctx)` or `csrfField(ctx)` is sent uncompressed (see
-[Compression](/docs/http/compression)): a token next to text an attacker can influence would
-otherwise leak through the compressed size (the BREACH attack). For an SPA the token endpoint is a
-few bytes anyway; for server-rendered forms, only the pages with a form lose compression.
+A response that calls `csrfToken(ctx)` or `csrfField(ctx)` is sent
+[uncompressed](/docs/http/compression). Otherwise the token could leak through the compressed size
+(the BREACH attack).
 
 ## Skipping routes
 
@@ -154,14 +138,11 @@ export class WebhooksController {
 }
 ```
 
-`@SkipCsrf(false)` on a method undoes its controller's. To skip by path, pass `exclude`: exact paths,
-`'/webhooks/*'` prefixes, or RegExps.
+`@SkipCsrf(false)` on a method undoes its controller's. To skip by path, pass `exclude`:
 
 ```ts
 app.useCsrf({ exclude: ['/webhooks/*', /^\/public\//] });
 ```
-
-Static files are only read with `GET`, so the middleware leaves them to Bun's native serving.
 
 ## Failures
 
@@ -184,8 +165,8 @@ A failed check throws a `CsrfException`, a 403 whose JSON says why:
 | `token-mismatch` | The token doesn't match the cookie.                       |
 | `token-invalid`  | The token's signature or expiry didn't verify.            |
 
-The 403 carries the headers of `enableCors()` and `useSecurityHeaders()` whatever order they were
-registered in, so an SPA on another origin can read the reason.
+The 403 carries the CORS and security headers whatever the registration order, so an SPA on another
+origin can read the reason.
 
 ## Options
 
@@ -208,3 +189,26 @@ Token options:
 | `sessionId` | none                                       | `(ctx) => string \| undefined`: bind tokens to a session.  |
 | `secure`    | `NODE_ENV === 'production'`                | Secure cookie.                                             |
 | `httpOnly`  | `false`                                    | Keep page scripts from reading the cookie.                 |
+
+## Details
+
+### How tokens are made and checked
+
+`csrfToken(ctx)` reuses the token in the request's cookie while it still verifies. Otherwise it makes
+one with `Bun.CSRF.generate()`. A check passes when the header or `_csrf` form field equals the cookie
+and passes `Bun.CSRF.verify()`, which checks the signature and expiry. The form field is read with
+`ctx.formData()`, which caches the body.
+
+### The cookie
+
+The cookie has `Path=/` and `SameSite=Lax`. It is readable by scripts unless `httpOnly: true`.
+
+### Origin rules
+
+- `Sec-Fetch-Site: cross-site` fails, and so does `Origin: null`.
+- A request with neither header (curl, another server) passes because nothing can make it carry the
+  user's cookies.
+
+### Static files
+
+Static files are only read with `GET`, so the middleware leaves them to Bun's native serving.

@@ -7,15 +7,15 @@ The repository's `bench/` folder measures bunavel against hand-written `Bun.serv
 
 ## Setup
 
-| Item                | Value                                                                                                                                                                                     |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Machine             | Apple M2 Max (12 cores, 32 GB), macOS 26.5                                                                                                                                                |
-| Runtimes and client | Bun 1.4.5, Node 24.22, oha 1.17                                                                                                                                                           |
-| Frameworks          | `@nestjs/core` 12.6, Fastify 5.12, Express 5.3, Hono 4.13, Elysia 1.4                                                                                                                     |
-| Runs                | HTTP routes: `bench/run.ts` on 14 December 2026. Every other table: `bench/all.ts` on 11 December 2026, same machine and versions, except the last three sections, which state their own. |
-| Settings            | HTTP and GraphQL: 5 s per scenario after a 1 s warm-up (`SECONDS=5`), 128 connections (`CLIENTS=4` × `CONNS=32`). WebSockets and microservices: see their sections.                       |
-| Medians             | HTTP and GraphQL: each table is the median of three full runs (`RUNS=3`). WebSockets and microservices state their own method.                                                            |
-| Units               | Thousands of requests (or round trips) a second                                                                                                                                           |
+| Item                | Value                                                                                                                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Machine             | Apple M2 Max (12 cores, 32 GB), macOS 26.5                                                                                                                                           |
+| Runtimes and client | Bun 1.4.5, Node 24.22, oha 1.17                                                                                                                                                      |
+| Frameworks          | `@nestjs/core` 12.6, Fastify 5.12, Express 5.3, Hono 4.13, Elysia 1.4                                                                                                                |
+| Runs                | HTTP routes: `bench/run.ts` on 14 December 2026. Every other table: `bench/all.ts` on 11 December 2026, same machine and versions, except Logger and later sections, stated in each. |
+| Settings            | HTTP and GraphQL: 5 s per scenario after a 1 s warm-up (`SECONDS=5`), 128 connections (`CLIENTS=4` × `CONNS=32`). WebSockets and microservices: see their sections.                  |
+| Medians             | HTTP and GraphQL: each table is the median of three full runs (`RUNS=3`). WebSockets and microservices state their own method.                                                       |
+| Units               | Thousands of requests (or round trips) a second                                                                                                                                      |
 
 Runs vary by about ±10%, so read small differences as ties.
 
@@ -275,6 +275,75 @@ Measured with in-process `app.handle()` on an Apple M2 Max with Bun 1.4.5.
 | A preset with all five stages                     | about +0.9 µs |
 
 Routes without decorators are unchanged: sync ones stay promise-free.
+
+## Startup and bundling
+
+Unbundled, `import 'bunavel'` reads about 130 source files; the bundle is one file. `import 'bunavel'` alone takes 13.7 ms unbundled and 1.4 ms bundled, measured in-process.
+
+Startup of the `new` app, spawn to listening, on an M-series Mac with Bun 1.4.5 (median of 15, including about 7.5 ms of process start):
+
+| Starting the `new` app                | Time    |
+| ------------------------------------- | ------- |
+| `bun src/main.ts` (unbundled)         | 38.6 ms |
+| `bun dist/main.js` (`build`)          | 24.2 ms |
+| `build --minify`                      | 22.7 ms |
+| `build --compile`                     | 23.6 ms |
+| `build --compile --bytecode --minify` | 14.0 ms |
+
+## Ahead-of-time compilation
+
+Medians on an M-series Mac with Bun 1.4.6-canary.1, `--compile` against `--aot`, for an HTTP app with DI, a guard, an interceptor and zod validation, a generated large app, and a TCP microservice. See [Deployment](/docs/deployment#ahead-of-time-compilation-experimental).
+
+|                                                                              | `--compile`     | `--aot`                     |
+| ---------------------------------------------------------------------------- | --------------- | --------------------------- |
+| Cold start to the first response, HTTP app                                   | 31.2 ms         | 22.5 ms (−28%)              |
+| Cold start, large app                                                        | 44.5 ms         | 23.8 ms (−47%)              |
+| Executable, HTTP app                                                         | 138.7 MB        | 64.7 MB                     |
+| RSS after startup, large app                                                 | 35.3 MB         | 25.2 MB                     |
+| RSS after load, HTTP app / TCP microservice                                  | 49.0 / 66.3 MB  | 40.6 / 38.3 MB              |
+| HTTP req/s, `/ping` and `/json` at 64 connections                            | 97,877 / 96,328 | 96,980 / 94,543 (unchanged) |
+| TCP microservice req/s at 64 in flight, client and server built the same way | 350,084         | 442,655 (+26%)              |
+| Build time, HTTP app                                                         | 0.25 s          | 0.68 s                      |
+
+## Lazy-loading modules
+
+`bench/lazy-modules.ts` runs a sample CLI whose reports feature imports mongoose, typeorm and graphql and has 150 providers. Each variant runs as 15 fresh processes; medians on an Apple M2 Max with Bun 1.4.5:
+
+| Command                        | Ready (eager) | Ready (lazy) | Done (eager) | Done (lazy) |
+| ------------------------------ | ------------: | -----------: | -----------: | ----------: |
+| `greet` (doesn't need reports) |      195.0 ms |      29.6 ms |     195.1 ms |     29.7 ms |
+| `report` (loads reports)       |      192.6 ms |      29.6 ms |     192.7 ms |    192.6 ms |
+
+A command that doesn't need the feature starts 6.6 times faster. One that does takes the same time either way: lazy loading moves the import rather than removing it. See [Lazy-loading modules](/docs/fundamentals/lazy-loading-modules).
+
+## Durable workflows
+
+`bun bench/workflows.ts` runs 2000 short workflows (3 steps, no waits) on one worker process. Apple M2 Max on a shared machine, Bun 1.4.5, Postgres 17 and MySQL 8.4 in OrbStack, medians of 3 runs:
+
+| Store                                 | Concurrency | Starts/s | Workflows/s | Steps/s |
+| ------------------------------------- | ----------: | -------: | ----------: | ------: |
+| in-memory (SQLite `:memory:`)         |           1 |   28,000 |       1,800 |   5,410 |
+| in-memory (SQLite `:memory:`)         |           8 |   32,300 |       6,960 |  20,880 |
+| SQLite file (rollback journal)        |           1 |    2,000 |         364 |   1,090 |
+| SQLite file (WAL, synchronous=NORMAL) |           1 |    9,760 |       1,260 |   3,780 |
+| SQLite file (WAL, synchronous=NORMAL) |           8 |   12,020 |       5,260 |  15,780 |
+| Postgres 17                           |          32 |    4,350 |       1,510 |   4,540 |
+| MySQL 8.4                             |          32 |    4,700 |         776 |   2,330 |
+
+Each step is one fenced journal write, and writes made together share a statement. At concurrency 32, a 3-step workflow costs about 5.2 statements on Postgres and 5.4 on MySQL, claim included. See [Workflow operations](/docs/reliability/workflow-operations).
+
+## Idempotency keys
+
+Measured in process with `bun bench/idempotency-session.ts` and the memory store. The machine and Bun
+version for this run weren't recorded:
+
+| Request                                |   Cost |
+| -------------------------------------- | -----: |
+| Covered route, no key (over no module) | 0.5 µs |
+| New key                                |  15 µs |
+| Replay                                 | 5.6 µs |
+
+A new key clones and hashes the body, claims the key, then reads and stores the response. See [Idempotency keys](/docs/reliability/idempotency-keys).
 
 ## Running the benchmarks
 

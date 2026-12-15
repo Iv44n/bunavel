@@ -3,9 +3,8 @@ title: Completion and help
 description: Set up Tab completion for the bunavel CLI in bash, zsh, fish or PowerShell, and read its help output.
 ---
 
-The CLI completes commands, options, schematics, project names and paths when you press Tab, in bash,
-zsh, fish and PowerShell. Completion is computed by the installed CLI itself, so it always matches its
-version and your project's config.
+The CLI completes commands, options, schematics, project names and paths in bash, zsh, fish and
+PowerShell. The installed CLI computes each completion, so it matches its version and your config.
 
 ## Setting it up
 
@@ -15,21 +14,18 @@ Run this once:
 bunavel completion --install
 ```
 
-It detects your shell from `$SHELL`, appends one guarded line to your shell's startup file, and prints the
-file and the line. Open a new shell (or `source` the file) and Tab works. Running it again changes nothing,
-and a file with CRLF line endings keeps them.
+It detects your shell from `$SHELL`, appends one guarded line to its startup file, and prints both. Open
+a new shell and Tab works. Running it again changes nothing.
 
-| Shell      | `--install` appends to                                                                                                                                                                                                                       | The line                                                                                                                      |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| bash       | `~/.bashrc` (a macOS login shell reads `~/.bash_profile`: source `~/.bashrc` from there)                                                                                                                                                     | `if command -v bunavel >/dev/null 2>&1; then eval "$(bunavel completion bash)"; fi`                                           |
-| zsh        | `$ZDOTDIR/.zshrc`, else `~/.zshrc`                                                                                                                                                                                                           | `if (( $+commands[bunavel] )); then eval "$(bunavel completion zsh)"; fi`                                                     |
-| fish       | `~/.config/fish/config.fish`                                                                                                                                                                                                                 | `if type -q bunavel; bunavel completion fish \| source; end`                                                                  |
-| PowerShell | the profile `pwsh` (or Windows PowerShell) reports as `$PROFILE.CurrentUserCurrentHost`; without one to ask, `~/.config/powershell/Microsoft.PowerShell_profile.ps1` on macOS and Linux, while on Windows it prints the line to add yourself | `if (Get-Command bunavel -ErrorAction SilentlyContinue) { bunavel completion powershell \| Out-String \| Invoke-Expression }` |
+| Shell      | `--install` appends to                                                                   | The line                                                                                                                      |
+| ---------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| bash       | `~/.bashrc` (a macOS login shell reads `~/.bash_profile`: source `~/.bashrc` from there) | `if command -v bunavel >/dev/null 2>&1; then eval "$(bunavel completion bash)"; fi`                                           |
+| zsh        | `$ZDOTDIR/.zshrc`, else `~/.zshrc`                                                       | `if (( $+commands[bunavel] )); then eval "$(bunavel completion zsh)"; fi`                                                     |
+| fish       | `~/.config/fish/config.fish`                                                             | `if type -q bunavel; bunavel completion fish \| source; end`                                                                  |
+| PowerShell | `$PROFILE.CurrentUserCurrentHost` (see [Details](#powershell-profile))                   | `if (Get-Command bunavel -ErrorAction SilentlyContinue) { bunavel completion powershell \| Out-String \| Invoke-Expression }` |
 
-The guard means a shell where `bunavel` isn't on the `PATH` still starts cleanly.
-
-To name the shell rather than detect it, pass it: `bunavel completion zsh --install`. If `$SHELL` names
-none of the four, the command asks you to.
+The guard lets a shell without `bunavel` on the `PATH` start cleanly. To name the shell, pass it:
+`bunavel completion zsh --install`.
 
 ### Managing the script yourself
 
@@ -53,55 +49,12 @@ The zsh script loads `compinit` if your `.zshrc` hasn't.
 - File or folder paths where the value is one: `--env-file`, `--config`, `--outdir`, and the app's
   arguments after `--`.
 
-File names come from the shell's own lists (bash's `compgen`, zsh's `_files`, fish's and PowerShell's path
-completion) and are escaped, so names with spaces, quotes or `$(...)` are inserted safely, even after a
-typed `$`. Bash escapes them in the script rather than leaving it to readline, whose quoting for several
-matches can leave `$(...)` live.
+File names are escaped, so names with spaces, quotes or `$(...)` are inserted safely. In bash, an
+unquoted file name containing `=` or `:` completes from the text after that character. Quote the name
+(`--env-file "a=b`) to complete it whole.
 
-### Shell notes
-
-- **Bash 3.2** (the one macOS ships) works, with or without the bash-completion package. It lacks
-  `compopt`, so there a completed folder is followed by a space.
-- **Bash and `=` or `:`.** An unquoted file name containing `=` or `:` completes from the text after that
-  character, because bash splits words there. Quote the name (`--env-file "a=b`) to complete it whole.
-
-## How it works
-
-The scripts are small. On every Tab they run `bunavel __complete <words>`, passing the words typed after
-`bunavel` with the current one last (empty for a new word), and read the answer:
-
-```text
-generate	Generate files from a schematic and register them in the nearest module
-g	Generate files from a schematic and register them in the nearest module (generate)
-:4
-```
-
-Each line before the last is a candidate, `value` or `value<TAB>description`; zsh, fish and PowerShell show
-the descriptions, bash drops them. Candidates are already filtered by the current word's prefix. The last
-line is a directive made of bit flags:
-
-| Bit  | Meaning                                                                    |
-| ---- | -------------------------------------------------------------------------- |
-| `0`  | Use the candidates; with none, the shell may fall back to file names.      |
-| `1`  | Something went wrong: complete nothing.                                    |
-| `2`  | Don't add a space after the candidate (it continues, like `--sourcemap=`). |
-| `4`  | Never fall back to file names.                                             |
-| `16` | Complete folder names only.                                                |
-
-`__complete` loads only the command being completed (and the config, for project names), which takes about
-15 to 23 ms per Tab on an M-series Mac, of which 6 to 8 ms is Bun starting.
-
-### Completing project names runs your config
-
-To list projects, completion evaluates the project's config, as every command does. Some things to know:
-
-- What the config prints through `console` or `process.stdout`/`process.stderr` is dropped.
-- A config that takes over a second to load, or never finishes, makes that Tab complete nothing, without
-  leaving the shell waiting. A config with an open handle (a timer, a client) can't keep the shell waiting
-  either: `__complete` writes its answer and exits.
-- Two things get past that. `Bun.write(Bun.stdout, ...)` writes straight to the file descriptor, so its
-  text shows up as candidates. A config that blocks synchronously (a busy loop, `Bun.sleepSync`) holds the
-  Tab until it returns, since the one-second limit is a timer.
+Completing project names evaluates your config. A config that takes over a second to load completes
+nothing on that Tab (see [Details](#completing-project-names-runs-your-config)).
 
 ## Help output
 
@@ -126,13 +79,12 @@ Help is generated from each command's definition, so it can't drift from what th
     help         Show help for a command
   ```
 
-- `bunavel <command> --help`, or `bunavel help <command>`, shows the usage line, the arguments, every
-  option with its short flag, value name, choices and default, the aliases and examples.
+- `bunavel <command> --help`, or `bunavel help <command>`, shows the usage, arguments, options (with
+  choices and defaults), aliases and examples.
 - `bunavel generate --help` also lists every schematic with its aliases.
 
-Help wraps to the terminal width, or 80 columns when output isn't a terminal. Colour is used only on a
-terminal, and not when `NO_COLOR` is set or `TERM=dumb`; `FORCE_COLOR` turns it on when output is piped.
-stdout and stderr decide separately.
+Help wraps to the terminal width, or 80 columns when output isn't a terminal. Colour follows
+`NO_COLOR`, `TERM=dumb` and `FORCE_COLOR` (see [Details](#colour)).
 
 ## Flags
 
@@ -140,3 +92,34 @@ stdout and stderr decide separately.
 | ----------- | -------------------------------------------------------------------- |
 | `[shell]`   | `bash`, `zsh`, `fish` or `powershell`. Default: from `$SHELL`.       |
 | `--install` | Append a line that loads the script to the shell startup file, once. |
+
+## Details
+
+### PowerShell profile
+
+`--install` writes to the profile that `pwsh` (or Windows PowerShell) reports as
+`$PROFILE.CurrentUserCurrentHost`. With no PowerShell to ask, it uses
+`~/.config/powershell/Microsoft.PowerShell_profile.ps1` on macOS and Linux. On Windows it prints the line
+for you to add. A startup file with CRLF line endings keeps them.
+
+### Shell notes
+
+- **Bash 3.2** (the one macOS ships) works, with or without the bash-completion package. It lacks
+  `compopt`, so a completed folder is followed by a space.
+- zsh, fish and PowerShell show a description next to each candidate; bash doesn't.
+- On every Tab the script runs the hidden `bunavel __complete <words>` command, which loads only the
+  command being completed.
+
+### Completing project names runs your config
+
+- What the config prints through `console`, `process.stdout` or `process.stderr` is dropped.
+- `Bun.write(Bun.stdout, ...)` bypasses that output capture, so its text shows up as candidates.
+- A config that takes over a second to load, or never finishes, completes nothing, without leaving the
+  shell waiting.
+- A config with an open handle (a timer, a client) can't hold the shell.
+- A config that blocks synchronously (`Bun.sleepSync`, a busy loop) holds the Tab until it returns.
+
+### Colour
+
+Colour is used only on a terminal, and not when `NO_COLOR` is set or `TERM=dumb`. `FORCE_COLOR` turns it
+on when output is piped. stdout and stderr decide separately.

@@ -3,7 +3,7 @@ title: Running workflows
 description: Control workflow instances from code, start them inside your transactions, and configure workers, limits, storage, events and tests.
 ---
 
-This page covers everything around a workflow's `run()`: the client that starts and controls instances, the workers that run them, and how to store, observe and test them.
+This page covers everything around a workflow's `run()`: the client, the workers, storage, events and tests.
 
 ## The client
 
@@ -28,7 +28,7 @@ export class OrdersService {
 
 ### Starting and waiting
 
-`start(workflow, input, options?)` resolves `{ id, created, result() }`. The workflow is a class (typed input and output) or its registered name. Options:
+`start(workflow, input, options?)` resolves `{ id, created, result() }`. Pass the class for typed input and output, or its registered name:
 
 | Option           | Meaning                                                                                                                                                          |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -40,9 +40,9 @@ export class OrdersService {
 | `timeout`        | Run deadline from the start, overriding the workflow's; `false` for none.                                                                                        |
 | `version`        | Which registered version runs it. Default the highest.                                                                                                           |
 
-`startAndWait(workflow, input, options?, { timeout?, signal? })` starts and waits for the output. `result(id, { timeout?, signal? })` waits for any instance. Both reject with `WorkflowFailedError` when the instance ends without completing, and with `WorkflowResultTimeoutError` when the wait times out; the instance keeps running.
+`startAndWait(workflow, input, options?, { timeout?, signal? })` starts and waits for the output. `result(id, { timeout?, signal? })` waits for any instance. Both reject with `WorkflowFailedError` when the instance ends without completing. On `WorkflowResultTimeoutError` the wait gave up, but the instance keeps running.
 
-A workflow's own `timeout` (`@Workflow({ timeout: '7d' })`) is a deadline from the start. Past it the instance fails with `WorkflowTimeoutError`, and its compensations run.
+Past `@Workflow({ timeout })`, the instance fails with `WorkflowTimeoutError` and compensates.
 
 ### Controlling instances
 
@@ -57,7 +57,7 @@ A workflow's own `timeout` (`@Workflow({ timeout: '7d' })`) is a deadline from t
 | `list({ workflow?, status?, version?, parentId?, limit?, cursor? })` | A page of instances (`limit` default 50, at most 500) and a `nextCursor`.                                                                    |
 | `purge({ olderThan, status? })`                                      | Deletes finished instances older than `olderThan`, plus old signals, rate-limit windows and idle lock rows.                                  |
 
-What `retry()` does in detail: the journal is cleared, so steps run again with the same idempotency keys; signals the instance had taken are handed back; children that didn't complete are deleted, so each runs again only when the parent's replay starts it, while completed children are reused. A descendant still unwinding (compensating, or with a cancel pending) makes `retry()` refuse until it ends.
+`retry()` runs steps again with the same idempotency keys and reuses completed children. It refuses while a descendant is still unwinding. See [Details](#retry).
 
 ### Statuses
 
@@ -72,11 +72,11 @@ What `retry()` does in detail: the journal is cleared, so steps run again with t
 | `cancelled`           | cancelled or terminated                                    |
 | `compensation_failed` | an undo gave up; `retry()` it or finish it by hand         |
 
-`ctx.setStatus(value)` inside `run()` stores a custom JSON status (up to 16 KiB) next to these, returned by `getStatus()` as `customStatus`.
+`ctx.setStatus(value)` inside `run()` stores a custom JSON status of up to 16 KiB, which `getStatus()` returns as `customStatus`.
 
 ## Transactions
 
-The usual way to start a workflow is right after writing a row: insert the order, then start its fulfilment. If the process dies between the two, you get an order nobody fulfils. Pass your transaction to `start()` and the instance row is written in it, so it commits or rolls back with your writes:
+A workflow usually starts right after a write: insert the order, then start its fulfilment. If the process dies between the two, nobody fulfils the order. Pass your transaction to `start()` so the instance commits or rolls back with your writes:
 
 ```ts title="src/orders/orders.service.ts"
 import { inject } from 'bunavel';
@@ -102,16 +102,16 @@ export class OrdersService {
 - a Prisma interactive transaction client;
 - a TypeORM transaction's `EntityManager`.
 
-A pool, a database, a bare Prisma client or `dataSource.manager` is refused with `WorkflowTransactionRequiredError`, since it would commit on its own. So is any transaction when the store is in memory. The transaction must be on the store's database. On Postgres the insert also sends `NOTIFY` in the transaction, which wakes listening workers on commit.
+Anything that commits on its own, such as a pool, a bare Prisma client or `dataSource.manager`, is refused with `WorkflowTransactionRequiredError`. So is any transaction with the in-memory store. The transaction must be on the store's database.
 
 ## Workers
 
-Every process with `WorkflowsModule` runs a worker by default. A worker claims due instances, lowest `priority` first (unset before any set), by leasing them for `leaseDuration` and renewing every third of it.
+Every process with `WorkflowsModule` runs a worker by default. A worker claims due instances, lowest `priority` first, by leasing them for `leaseDuration`.
 
 - **Crash recovery.** A crashed worker's instances are taken over once their leases expire.
-- **Fencing.** Each execution has a lease token, and every journal write is fenced by it: an execution that lost its lease writes nothing. A worker never claims an instance it is still running.
-- **Wakeups.** An idle worker polls every `pollInterval`. On Postgres it also wakes on `LISTEN` when an instance or signal commits, and a local `start()` or `signal()` wakes it at once.
-- **Shutdown.** On `app.close()` the worker stops claiming, aborts its running steps through their signals (a step that ends on that abort isn't charged an attempt), waits up to `shutdownTimeout`, and hands back whatever is still running.
+- **Fencing.** An execution that lost its lease writes nothing to the journal.
+- **Wakeups.** An idle worker polls every `pollInterval`. On Postgres it also wakes when an instance or signal commits.
+- **Shutdown.** On `app.close()` the worker stops claiming and aborts its running steps. It waits up to `shutdownTimeout`, then hands back whatever is still running.
 
 ```ts title="src/app.module.ts"
 WorkflowsModule.forRoot({
@@ -120,7 +120,7 @@ WorkflowsModule.forRoot({
 });
 ```
 
-On an API-only process set `worker: false`, or `{ autoStart: false }`: no loop runs, but the process still starts, signals and controls instances. `WorkflowWorker` is injectable too, with `start()`, `stop()`, `notify()` and `drain()`.
+An API-only process sets `worker: false` and still controls instances. `WorkflowWorker` is injectable, with `start()`, `stop()`, `notify()` and `drain()`.
 
 | Worker option     | Default | Meaning                                                        |
 | ----------------- | ------- | -------------------------------------------------------------- |
@@ -142,10 +142,10 @@ Limits on `@Workflow` hold across every worker:
 })
 ```
 
-- `concurrency: { limit, key? }` caps executions running at once, per key (`key(input)` or `start({ concurrencyKey })`). A slot is held only while an execution runs, compensations included, not while the instance sleeps or waits.
+- `concurrency: { limit, key? }` caps executions running at once, per key. A slot is held only while an execution runs, compensations included, not while the instance waits.
 - `rateLimit: { max, duration, key? }` counts executions, resumptions included, in fixed windows. Two adjacent windows can admit up to twice `max`. An instance over the limit waits for the next window.
 
-Claims serialize on a lock row per workflow and key, so the limits hold across workers. Groups at their limit are left out of claims, and held-back instances wait until an execution of their group ends, so a limited backlog never hides other due work. The highest registered version's limits apply.
+A limited backlog never hides other due work. The highest registered version's limits apply.
 
 ## Storage
 
@@ -155,9 +155,9 @@ WorkflowsModule.forRoot({
 });
 ```
 
-`store: {}` uses SqlModule's connection; `{ connection }` picks a named one and `{ sql }` takes a Bun SQL client. `tablePrefix` defaults to `workflow_`, and `schema` sets a Postgres schema. There are eight tables: `instances`, `journal`, `signals`, `waits`, `schedules`, `rate_limits`, `locks` and `migrations`.
+`store: {}` uses SqlModule's connection. `{ connection }` picks a named one and `{ sql }` takes a Bun SQL client. `tablePrefix` defaults to `workflow_`, and `schema` sets a Postgres schema.
 
-**Migrations** apply at boot under a database lock (`migrate`, default true unless `NODE_ENV=production`). Otherwise boot checks the schema and fails with `WorkflowSchemaError` when it is behind. Export the DDL for your own migrations:
+**Migrations** apply at boot when `migrate` is on, its default outside production. With it off, boot fails with `WorkflowSchemaError` when the schema is behind. Export the DDL for your own migrations:
 
 ```ts title="scripts/workflow-ddl.ts"
 import { SqlWorkflowStore } from 'bunavel/workflows';
@@ -165,21 +165,15 @@ import { SqlWorkflowStore } from 'bunavel/workflows';
 console.log(SqlWorkflowStore.migrationSql('postgres', { tablePrefix: 'workflow_' }));
 ```
 
-`migrationSql('postgres' | 'mysql' | 'sqlite', { tablePrefix?, schema?, from? })` takes `from`, the version your tables are at, to get only the later migrations; the boot error names it.
+`migrationSql('postgres' | 'mysql' | 'sqlite', { tablePrefix?, schema?, from? })` takes `from`, the version your tables are at, to get only the later migrations. The boot error names it.
 
 **Without a store**, state lives in a private in-memory SQLite database, for development and tests. Production refuses it unless `allowInMemoryStorage: true`.
 
-Details by database:
-
-- Times are epoch milliseconds from the engine's clock, so keep your hosts' clocks in sync.
-- The store's multi-statement transactions run at READ COMMITTED whatever your default (claims use `FOR UPDATE SKIP LOCKED`). Its single statements (journal writes, saves, most claims) run at your connection's level; a lease that changed under one fails it with a serialization error, and the store retries it on a fresh snapshot. Your own transactions keep their level.
-- An instance whose stored rows can't be decoded is handed back twice and then failed with the reason (the count is per worker process). `retry()` runs it again once the rows are fixed.
-- MySQL needs 8.0+ (tested on 8.4); MySQL 8 and MariaDB 10.6+ share the MySQL dialect.
-- SQLite works across processes on one file. For throughput, set `pragma journal_mode = wal` on your client.
+MySQL needs 8.0+, and MariaDB 10.6+ works with the MySQL dialect. On SQLite, set `pragma journal_mode = wal` for throughput. Keep your hosts' clocks in sync. More per-database notes are in [Details](#storage-1).
 
 ## Events, logs and tracing
 
-The engine reports what happens to `onEvent`, to `inject(WorkflowEvents).on(listener)`, and, when [EventsModule](/docs/application/events) is registered, to `@OnEvent('workflows.<type>')`:
+Events go to `onEvent`, `inject(WorkflowEvents).on(listener)` and, with [EventsModule](/docs/application/events), `@OnEvent('workflows.<type>')`:
 
 ```ts title="src/app.module.ts"
 WorkflowsModule.forRoot({
@@ -192,11 +186,11 @@ WorkflowsModule.forRoot({
 
 The event types are `workflow.started`, `workflow.completed`, `workflow.failed`, `workflow.cancelled`, `workflow.suspended`, `workflow.compensation-failed`, `step.completed`, `step.retry-scheduled`, `step.failed`, `custom-status`, `lease-lost`, `workflow-retried`, `workflow-deleted`, `schedule-fired` and `schedule-skipped`.
 
-`instrumentation: { execution?(info, run), step?(info, run) }` wraps each execution and each step attempt, so a tracer can put a span around them. Each hook must call `run()` once and return its result. Logs go to `logger`, the console by default.
+`instrumentation: { execution?(info, run), step?(info, run) }` wraps each execution and step attempt for a tracer. Each hook must call `run()` once and return its result.
 
 ## Testing
 
-`ManualWorkflowClock` moves only when you tell it to (it starts at 2026-01-01T00:00:00Z), and `worker: false` leaves running to you. `WorkflowWorker.drain()` runs everything due to rest in the foreground, schedules included; `drain({ advanceTimers: true })` also jumps the clock to each next instance timer (sleeps, wait timeouts, retry backoffs) until only signal waits remain.
+`ManualWorkflowClock` moves only when you tell it to, and `worker: false` leaves running to you. `WorkflowWorker.drain()` runs everything due until it rests, schedules included. `drain({ advanceTimers: true })` also jumps the clock to each next timer until only signal waits remain.
 
 ```ts title="src/orders/fulfil-order.workflow.spec.ts"
 import { expect, test } from 'bun:test';
@@ -225,22 +219,23 @@ test('fulfils an approved order', async () => {
 });
 ```
 
-`clock.advance('1h')` and `clock.set(date)` move the clock by hand. `drain()` resolves `{ executions, occurrences }`.
+`clock.advance('1h')` and `clock.set(date)` move the clock by hand; it starts at 2026-01-01T00:00:00Z. `drain()` resolves `{ executions, occurrences }`.
 
 ## Options
 
 `WorkflowsModule.forRoot(options)`, or `forRootAsync({ imports, inject, useFactory })`:
 
-| Option                 | Default                       | Meaning                                                                  |
-| ---------------------- | ----------------------------- | ------------------------------------------------------------------------ |
-| `store`                | `'memory'`                    | `{ sql?, connection?, tablePrefix?, schema?, migrate? }`, or `'memory'`. |
-| `allowInMemoryStorage` | `false`                       | Allow the in-memory store in production.                                 |
-| `worker`               | on, with the defaults above   | Worker options, or `false`.                                              |
-| `retry`                | 3 attempts, 1s doubling to 5m | Default step retries.                                                    |
-| `clock`                | the system clock              | A `ManualWorkflowClock` in tests.                                        |
-| `logger`               | the console                   | Where the engine logs.                                                   |
-| `onEvent`              |                               | Receives every event.                                                    |
-| `instrumentation`      |                               | `execution` and `step` hooks.                                            |
+| Option                 | Default                         | Meaning                                                                  |
+| ---------------------- | ------------------------------- | ------------------------------------------------------------------------ |
+| `store`                | `'memory'`                      | `{ sql?, connection?, tablePrefix?, schema?, migrate? }`, or `'memory'`. |
+| `store.migrate`        | on unless `NODE_ENV=production` | Apply schema migrations at boot.                                         |
+| `allowInMemoryStorage` | `false`                         | Allow the in-memory store in production.                                 |
+| `worker`               | on, with the defaults above     | Worker options, or `false`.                                              |
+| `retry`                | 3 attempts, 1s doubling to 5m   | Default step retries.                                                    |
+| `clock`                | the system clock                | A `ManualWorkflowClock` in tests.                                        |
+| `logger`               | the console                     | Where the engine logs.                                                   |
+| `onEvent`              |                                 | Receives every event.                                                    |
+| `instrumentation`      |                                 | `execution` and `step` hooks.                                            |
 
 `@Workflow(name, options)`:
 
@@ -256,18 +251,29 @@ test('fulfils an approved order', async () => {
 
 Step options (`ctx.step(name, fn, options)`): `retry` (options with `attempts`, `backoff` and `retryIf`, a number of attempts, or `false`), `compensate`, `timeout` and `heartbeatTimeout`. `backoff` takes `{ delay, factor, maxDelay, jitter }` (defaults `'1s'`, 2, `'5m'`, `'equal'`; `jitter` may also be `'full'` or `'none'`) or a function `(attempt, error) => duration`.
 
-## Throughput
+## Details
 
-Short workflows (3 steps each, no waits; `bun bench/workflows.ts`, 2000 instances, one worker process, Apple M2 Max on a shared machine, Bun 1.4.5; Postgres 17 and MySQL 8.4 in OrbStack; medians of 3 runs):
+### Retry
 
-| Store                                 | Concurrency | Starts/s | Workflows/s | Steps/s |
-| ------------------------------------- | ----------: | -------: | ----------: | ------: |
-| in-memory (SQLite `:memory:`)         |           1 |   28,000 |       1,800 |   5,410 |
-| in-memory (SQLite `:memory:`)         |           8 |   32,300 |       6,960 |  20,880 |
-| SQLite file (rollback journal)        |           1 |    2,000 |         364 |   1,090 |
-| SQLite file (WAL, synchronous=NORMAL) |           1 |    9,760 |       1,260 |   3,780 |
-| SQLite file (WAL, synchronous=NORMAL) |           8 |   12,020 |       5,260 |  15,780 |
-| Postgres 17                           |          32 |    4,350 |       1,510 |   4,540 |
-| MySQL 8.4                             |          32 |    4,700 |         776 |   2,330 |
+`retry()` clears the journal and hands back signals the instance had taken. Children that didn't complete are deleted, so each runs again only when the parent's replay starts it. A descendant that is compensating or has a cancel pending makes `retry()` refuse until it ends.
 
-Each step is one fenced journal write: a single statement that checks the execution's lease (share-locking the instance row on Postgres and MySQL) and upserts. Writes made together share it: an execution's parallel branches on Postgres and MySQL (one instance row per statement, so it can't deadlock with an app transaction that touches two instances), and every execution's writes on SQLite. A claim leases in one statement and reads the journals of instances that ran before; a save that only updates the instance row is one guarded statement (group-committed on SQLite). At concurrency 32 a 3-step workflow costs about 5.2 statements on Postgres and 5.4 on MySQL, claim included.
+### Workers
+
+- Leases are renewed every third of `leaseDuration`. Instances without a priority are claimed before any with one.
+- Every journal write is fenced by the execution's lease token. A worker never claims an instance it is still running.
+- A local `start()` or `signal()` wakes the worker at once. On Postgres, an insert sends `NOTIFY` in its transaction, which wakes `LISTEN`ing workers on commit.
+- A step that ends on the shutdown abort isn't charged an attempt.
+- Claims serialize on a lock row per workflow and key, so limits hold across workers. Groups at their limit are left out of claims.
+
+### Storage
+
+- The eight tables are `instances`, `journal`, `signals`, `waits`, `schedules`, `rate_limits`, `locks` and `migrations`. Migrations run under a database lock.
+- Times are epoch milliseconds from the engine's clock.
+- Multi-statement transactions run at READ COMMITTED, and claims use `FOR UPDATE SKIP LOCKED`. Single statements run at your connection's level and are retried on a serialization error.
+- An instance whose rows can't be decoded is handed back twice per worker process, then failed with the reason. `retry()` runs it again once the rows are fixed.
+- MySQL is tested on 8.4. SQLite works across processes on one file.
+
+### Throughput
+
+Short workflows run at about a thousand to twenty thousand steps a second, depending on the store. See
+[Benchmarks](/docs/discover/benchmarks#durable-workflows) for figures per store and concurrency.

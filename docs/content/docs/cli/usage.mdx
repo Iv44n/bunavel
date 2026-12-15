@@ -3,13 +3,12 @@ title: Usage
 description: Every bunavel CLI command, its flags, the schematics generate offers and how it registers what it writes.
 ---
 
-This page goes through the commands in the order you meet them: `new` to create a project, `generate` to
-add code, `start` to run it, `build` to ship it, and `info` for bug reports. Each section ends with a
-table of the command's flags.
+This page goes through the commands in the order you meet them: `new`, `generate`, `start`, `build` and
+`info`. Each section ends with a table of the command's flags.
 
-Flags have a long form (`--watch`) and some a short one (`-w`). Short flags combine (`-wd`). A boolean
-flag marked `--[no-]flag` can be turned off explicitly, which is how you override a config default from
-the command line. Every command accepts `--help` (`-h`).
+Flags have a long form (`--watch`) and some a short one (`-w`). Short flags combine (`-wd`). A flag
+marked `--[no-]flag` can be turned off, which overrides a config default. Every command accepts
+`--help` (`-h`).
 
 ## new
 
@@ -20,10 +19,9 @@ bunavel new shop
 bunavel new @acme/shop -p pnpm --skip-git   # package @acme/shop in ./shop, installed with pnpm, no git
 ```
 
-A scoped name such as `@acme/shop` names the package `@acme/shop` and creates the folder `./shop`. The
-target folder must not exist or must be empty. Inside an existing git repository, `new` skips `git init`
-so you don't get a nested repository. If the install fails, the files stay and the CLI tells you to run
-the install yourself. [Overview](/docs/cli/overview#a-first-session) shows the files it writes.
+A scoped name such as `@acme/shop` creates the folder `./shop`. The target folder must be empty or
+missing. Inside an existing git repository, `new` skips `git init`. If the install fails, the files stay
+and the CLI tells you to install yourself. [Overview](/docs/cli/overview#a-first-session) shows the files.
 
 | Flag                | Short | Description                               |
 | ------------------- | ----- | ----------------------------------------- |
@@ -45,16 +43,17 @@ bunavel g s admin/audit-log --dry-run  # preview a service in src/admin/audit-lo
 bunavel g controller cats --flat       # src/cats.controller.ts, no folder of its own
 ```
 
-The name can be in any casing (`audit-log`, `auditLog`, `AuditLog`); files and folders use kebab case and
-classes Pascal case. Folders in front of the name (`admin/audit-log`) become folders under the source
-root. A few words are reserved and refused as names: `module`, `class`, `function`, `default`, `new`,
-`import` and `export`.
+The name can be in any casing. Files and folders use kebab case, classes Pascal case. Folders in front
+of the name (`admin/audit-log`) become folders under the source root. Reserved words such as `module`
+and `class` are refused (see [Details](#reserved-names)).
 
-By default each class gets a folder of its own named after it, plus a `.spec.ts` file next to it. Change
-that per run with `--flat` and `--no-spec`, or for the project with `generateOptions` in the config.
+Each class gets a folder of its own and a `.spec.ts` file. Change that per run with `--flat` and
+`--no-spec`, or for the project with `generateOptions` in the config.
 
-`--dry-run` prints the file tree and a diff of every file it would edit, and writes nothing. It is the
-safest way to see what a schematic does.
+<Callout title="Hint">
+  `--dry-run` prints the file tree and a diff of every file it would edit, and writes nothing. It is
+  the safest way to see what a schematic does.
+</Callout>
 
 ### Schematics
 
@@ -81,20 +80,16 @@ safest way to see what a schematic does.
 
 `bunavel generate --help` prints the same list. A few schematics need more than a file:
 
-- **`pipe`.** bunavel has no pipe classes, because a route's Standard Schema validates and transforms its
-  input. `generate pipe parse-id` writes a reusable zod schema, `ParseIdPipe`, to pass as
-  `@Get('/:id', { params: ParseIdPipe })` with `Ctx<'/:id', { params: typeof ParseIdPipe }>`.
-- **`resource`** follows the same convention: `CreateProductDto` is a zod schema and a type
-  (`z.output`), used as `@Post('/', { body: CreateProductDto })` with
-  `Ctx<'/', { body: typeof CreateProductDto }>`. The service keeps items in a `Map` until you swap in a
-  database. [CRUD generator](/docs/recipes/crud-generator) walks through the result.
-- **`gateway`** is mounted under `/ws/` so it never collides with a controller of the same name.
-- **`processor`, `listener`, `task`** print the module to import once (`QueueModule.forRoot()` and
-  `registerQueue()`, `EventsModule.forRoot()`, `ScheduleModule.forRoot()`).
+- **`pipe`** writes a reusable zod schema, `ParseIdPipe`, since a route's Standard Schema validates its
+  input. Pass it as `@Get('/:id', { params: ParseIdPipe })` with
+  `Ctx<'/:id', { params: typeof ParseIdPipe }>`.
+- **`resource`** writes `CreateProductDto` as a zod schema and a type, used the same way. The service
+  keeps items in a `Map`. [CRUD generator](/docs/recipes/crud-generator) walks through the result.
+- **`gateway`** is mounted under `/ws/` so it never collides with a controller.
+- **`processor`, `listener`, `task`** print the module to import once, such as `ScheduleModule.forRoot()`.
 - **`health`** prints how to add the check to `HealthModule.forRoot({ checks })`.
 - **`mail`** writes a `.tsx` file (no spec) and prints the packages React Email needs.
-- **`health` and `mail`** never get a folder of their own; their files go straight into `src/health/` and
-  `src/emails/` (or `--path`).
+- **`health` and `mail`** files go straight into `src/health/` and `src/emails/`, or `--path`.
 
 ### Module registration
 
@@ -105,44 +100,17 @@ root:
 - services, gateways, processors, listeners and tasks go into `providers`;
 - modules and resources go into the parent module's `imports`.
 
-When one folder holds several modules, the one named after the folder wins, then `app.module.ts`;
-otherwise nothing is guessed. Guards, interceptors, filters, pipes and middleware aren't registered,
-because you attach them with `@UseGuards()` and friends or `MiddlewareConsumer`. `generate` prints how
-for guards, interceptors, filters and middleware; a pipe's file says it in its comment.
+Among several modules in one folder, the one named after the folder wins, then `app.module.ts`. Guards,
+interceptors, filters, pipes and middleware aren't registered; `generate` prints how to attach them
+(a pipe's file says it in a comment).
 
-The edit is a token-level text edit, not a reformat. It keeps the array's layout (single line or one per
-line, trailing comma or not, comments after the last element, `forRoot({...})` calls), adds the import
-after the last one in the file using the file's quote and semicolon style, and does nothing if the class
-is already registered. Line endings (CRLF), a BOM and a shebang line are kept. The result is parsed with
-`Bun.Transpiler` before it is written.
-
-It refuses to edit when it can't be sure of the result, and prints the two lines to add yourself:
-
-- the array is a variable, a call, a spread, a getter or a computed key;
-- the `@Module()` options aren't an object literal;
-- the file has no `@Module()`, or several;
-- the class name is already taken in the module: declared there, imported type-only, or imported under
-  that name from somewhere else (an alias such as `import { CatsService as CS }` doesn't count).
-
-`--skip-import` turns registration off for a run.
+When it can't be sure of the edit, it prints the lines to add yourself (see
+[Details](#how-registration-edits-a-module)). `--skip-import` turns registration off for a run.
 
 ### Safe writes
 
-Every `generate` run is all or nothing:
-
-- It first checks that every file it will touch is writable, then writes to temporary files and renames
-  them into place. On any error it undoes the moves and writes already made.
-- Ctrl-C is held until the writes finish.
-- A run killed outright (SIGKILL) leaves a journal in the OS temp folder, and the next `generate` in that
-  workspace undoes the half-applied steps first. It only undoes a step where the file is still exactly
-  what the run wrote; files edited since, and files written through a symlink that now points elsewhere,
-  are left alone and listed in a warning. A journal older than 10 minutes is reported, not acted on, and
-  one from a folder deleted and recreated at the same path is ignored.
-- A file that appears while the run is writing is never overwritten: the run is undone instead.
-- Symlinked files stay symlinks: the file they point at is updated.
-- Concurrent `generate` runs in one workspace take turns, through a lock file in the OS temp folder keyed
-  on the workspace's real path. A lock whose owner is gone, or that is over a minute old, is taken over.
-  Each run re-reads the config once it holds the lock, so none loses another's registration or project.
+Every `generate` run is all or nothing, and Ctrl-C waits for the writes to finish. See
+[Write rules](#write-rules).
 
 ### Flags
 
@@ -170,31 +138,23 @@ bunavel start admin --port 3001 -d 9229  # a monorepo app on port 3001, inspecto
 bunavel start -- --seed                  # pass --seed to the app
 ```
 
-`--watch` (`bun --watch`) restarts the process when a file changes. `--hot` (`bun --hot`) re-evaluates
-changed modules in place and keeps the server and `globalThis`; see [Hot reload](/docs/recipes/hot-reload).
-You can use one or the other, not both. `--debug` starts the inspector (`bun --inspect`), which prints a
-`debug.bun.sh` URL to open. `--debug 9229` and `--debug 127.0.0.1:9229` take the next word as the address;
-a bare `--debug` uses Bun's default.
+`--watch` restarts the process when a file changes. `--hot` re-evaluates changed modules in place and
+keeps the server and `globalThis` (see [Hot reload](/docs/recipes/hot-reload)). Use one or the other.
+`--debug` starts the inspector and prints a `debug.bun.sh` URL to open. It takes an optional address
+(`--debug 9229`, `--debug 127.0.0.1:9229`); without one it uses Bun's default.
 
 ### Environment files
 
-The app's own process loads its env files, the way `bun` does: the default `.env` files in the project
-root, or exactly the files you pass with `--env-file`, which replace `.env` (as with `bun --env-file`).
-`--env-file` paths are relative to where you run the command and can be repeated; `start.envFile` in the
-config is relative to the config. A missing file is an error, since Bun would skip it silently.
-
-The `bunavel` bin runs as `bun --no-env-file` (its shebang, which `node_modules/.bin`, `bunx` and
-`bun run` honour), so the CLI loads no env files of its own and can't override `--env-file`. Variables set
-in your shell always pass through to the app. `--port` sets `PORT` for the app.
+The app loads its env files the way `bun` does: the default `.env` files in the project root, or exactly
+the files you pass with `--env-file`. `--env-file` is repeatable and relative to where you run the
+command. `start.envFile` in the config is relative to the config. A missing file is an error. Variables
+set in your shell always pass through, and `--port` sets `PORT`.
 
 ### Signals
 
-Ctrl-C reaches the app, which shuts down through its hooks. In a terminal the CLI never forwards SIGINT,
-because the terminal already signals the app. Without a terminal (a supervisor signalling the CLI alone)
-it forwards SIGINT once. SIGTERM and SIGHUP are always forwarded. The CLI exits with the app's exit code.
-
-`enableShutdownHooks()` treats a second signal within 1.5 s as a wait for the shutdown already running; a
-later one force-quits. See [Lifecycle events](/docs/fundamentals/lifecycle-events).
+Ctrl-C and SIGTERM reach the app, which shuts down through its hooks, and the CLI exits with the app's
+exit code. [Lifecycle events](/docs/fundamentals/lifecycle-events) covers shutdown. Forwarding rules are
+in [Details](#signal-forwarding).
 
 | Flag                  | Short | Description                                                                 |
 | --------------------- | ----- | --------------------------------------------------------------------------- |
@@ -221,10 +181,10 @@ bunavel build --aot --explain                      # ahead-of-time compiled, wit
 bunavel build --all                                # every app of a monorepo
 ```
 
-It prints each output file with its size, the optional peers it left external, and the assets it copied.
-Before a bundle build into the default `dist` folder, that folder is emptied so stale chunks don't linger;
-a folder you name with `--outdir` or `build.outdir` is never cleaned. [Deployment](/docs/deployment)
-explains the output, single executables and ahead-of-time compilation.
+It prints each output file with its size, the peers left external, and the assets copied. Before a
+bundle build, the default `dist` folder is emptied; `--compile` builds and a folder you name are never
+cleaned. [Deployment](/docs/deployment) explains the output, single executables and ahead-of-time
+compilation.
 
 | Flag                     | Description                                                                                                                     |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -248,19 +208,17 @@ explains the output, single executables and ahead-of-time compilation.
 
 ## info
 
-`bunavel info` (alias `i`) prints what a bug report needs: the OS, the Bun version and revision, the CLI
-version, the config file in use, and the version of every bunavel package the project resolves.
+`bunavel info` (alias `i`) prints what a bug report needs: the OS, the Bun and CLI versions, the config
+file in use, and the version of every bunavel package the project resolves. It takes no flags.
 
 ```sh
 bunavel info
 ```
 
-It takes no flags.
-
 ## Mistakes and suggestions
 
-A mistyped command, option, schematic or choice gets a suggestion, the usage line and where to look next,
-and exits with code 1:
+A mistyped command, option, schematic or choice gets a suggestion and the usage line, and exits with
+code 1:
 
 ```text
 $ bunavel genrate service users
@@ -273,9 +231,52 @@ $ bunavel build --sourcemap=extrnal
 --sourcemap must be one of none, linked, external, inline (got "extrnal"). Did you mean "external"?
 ```
 
-Suggestions use the Damerau-Levenshtein distance (an adjacent swap costs one edit) and keep names that
-are at most 2 edits away and more than 40% similar, aliases included. They are tightened for short words:
-one edit per three letters typed, and at most one edit for names of three letters or fewer. So `test`
-doesn't suggest `task`, and input that isn't close to anything gets no guess. Input that starts exactly
-one name suggests it (`--dry` suggests `--dry-run`). A missing option value says which value it needs
+Input that isn't close to anything gets no guess. A missing option value says which value it needs
 (`Option --outdir needs a value: --outdir <dir>.`).
+
+## Details
+
+### Reserved names
+
+`generate` refuses these names: `module`, `class`, `function`, `default`, `new`, `import` and `export`.
+
+### How registration edits a module
+
+The edit is a text edit, not a reformat. It keeps the array's layout, comments, line endings, BOM and
+shebang, and adds the import in the file's quote and semicolon style. The result is parsed before it is
+written.
+
+It refuses to edit, and prints the lines to add yourself, when:
+
+- the array is a variable, a call, a spread, a getter or a computed key;
+- the `@Module()` options aren't an object literal;
+- the file has no `@Module()`, or several;
+- the class name is already declared or imported in the module under that name.
+
+### Write rules
+
+- Files are written to temporary files and renamed into place. Any error undoes the run.
+- A run killed outright (SIGKILL) leaves a journal in the OS temp folder. The next `generate` undoes
+  only the steps whose files are still exactly what it wrote, and warns about the rest.
+- A journal older than 10 minutes is reported, not acted on.
+- A file that appears while the run is writing is never overwritten; the run is undone instead.
+- Symlinked files stay symlinks; the file they point at is updated.
+- Concurrent runs take turns through a lock file. A lock whose owner is gone, or over a minute old, is
+  taken over.
+
+### Env files and the CLI process
+
+The `bunavel` bin runs as `bun --no-env-file`, so the CLI loads no env files of its own and can't
+override the app's `--env-file`. A missing env file is an error because Bun would skip it silently.
+
+### Signal forwarding
+
+- In a terminal the CLI never forwards SIGINT, because the terminal already signals the app.
+- Without a terminal it forwards SIGINT once.
+- SIGTERM and SIGHUP are always forwarded.
+
+### Suggestions
+
+Suggestions keep names at most 2 edits away (Damerau-Levenshtein), allowing fewer for short words, so
+`test` doesn't suggest `task`. Input that starts exactly one name suggests it (`--dry` suggests
+`--dry-run`).
