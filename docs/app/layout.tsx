@@ -13,6 +13,9 @@ export const metadata: Metadata = {
   title: { template: `%s | ${appName}`, default: appName },
   description:
     'A decorator, module and dependency-injection framework built directly on Bun primitives.',
+  // The site-wide card, written by scripts/og-image.tsx. Docs pages replace it with their own.
+  openGraph: { siteName: appName, images: [{ url: '/og.png', width: 1200, height: 630 }] },
+  twitter: { card: 'summary_large_image', images: ['/og.png'] },
 };
 
 export default function Layout({ children }: LayoutProps<'/'>) {

@@ -6,7 +6,8 @@
     "build": "next build",
     "dev": "next dev",
     "start": "next start",
-    "types:check": "next typegen && tsc --noEmit"
+    "types:check": "next typegen && tsc --noEmit",
+    "og": "bun scripts/og-image.tsx"
   },
   "dependencies": {
     "fumadocs-core": "16.20.4",

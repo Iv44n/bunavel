@@ -1,0 +1,101 @@
+/* Colors for the landing page. The page is built from these variables, so dark mode only swaps them. */
+.bv-home {
+  --h-bg: #ffffff;
+  --h-ink: #211a2b;
+  --h-on-ink: #ffffff;
+  --h-muted: #625b6e;
+  --h-surface: #f4f3f7;
+  --h-line: #e2deea;
+  --h-blue: #dcebf9;
+  --h-peach: #ffe6d3;
+  --h-green: #e6f2d6;
+  --h-pink: #fadfe6;
+  --h-accent: #ff8a33;
+  --h-link-hover: #a63c00;
+  --h-navy: #1f4b70;
+  --h-deep: #211a2b;
+  --h-deep-line: transparent;
+  --h-code: #211a2b;
+  --h-code-line: #3f354d;
+  --h-s0: #2f86cc;
+  --h-s1: #f57a1f;
+  --h-s2: #6ba534;
+  --h-s3: #c43f68;
+
+  /* The Fumadocs header follows the page background. */
+  --color-fd-background: var(--h-bg);
+  background: var(--h-bg);
+  color: var(--h-ink);
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.dark .bv-home {
+  --h-bg: #121016;
+  --h-ink: #f5f2fa;
+  --h-on-ink: #121016;
+  --h-muted: #aaa2b6;
+  --h-surface: #1c1923;
+  --h-line: #2f2a39;
+  --h-blue: #16283a;
+  --h-peach: #33210f;
+  --h-green: #1b2b14;
+  --h-pink: #34171f;
+  --h-link-hover: #ffb582;
+  --h-navy: #173a57;
+  --h-deep: #1c1923;
+  --h-deep-line: #2f2a39;
+  --h-code: #0c0a10;
+  --h-code-line: #2f2a39;
+  --h-s0: #6fb4ec;
+  --h-s1: #ff9a55;
+  --h-s2: #9cd063;
+  --h-s3: #f0789a;
+}
+
+.bv-mono {
+  font-family: var(--font-home-mono), ui-monospace, Menlo, monospace;
+}
+
+/* Focus rings: ink on the light page (the orange is under 3:1 on white), orange on dark surfaces. */
+.bv-home {
+  --h-focus: #211a2b;
+}
+
+.dark .bv-home,
+.bv-home .bv-on-dark,
+.bv-home .bv-code {
+  --h-focus: var(--h-accent);
+}
+
+.bv-home :focus-visible {
+  outline: 2px solid var(--h-focus);
+  outline-offset: 3px;
+}
+
+/* Code blocks clip their overflow, so their ring sits inside the edge. */
+.bv-home .bv-code pre:focus-visible {
+  outline-offset: -4px;
+}
+
+.bv-home .bv-link {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.bv-home .bv-link:hover {
+  color: var(--h-link-hover);
+}
+
+/* Syntax colors inside the dark code blocks. */
+.bv-code .k {
+  color: #9ccef5;
+}
+
+.bv-code .s {
+  color: #ffb582;
+}
+
+.bv-code .d {
+  color: #b9de8c;
+}

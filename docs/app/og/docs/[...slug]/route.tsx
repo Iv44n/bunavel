@@ -1,9 +1,23 @@
 import { source } from '@/lib/source';
 import { notFound } from 'next/navigation';
-import { generateOGImage } from 'fumadocs-ui/og';
-import { appName, getPageImageUrl } from '@/lib/shared';
+import { docsRoute, getPageImageUrl } from '@/lib/shared';
+import { renderOgImage } from '@/lib/og';
 
-export const revalidate = false;
+// Every card is rendered at build time.
+export const dynamic = 'force-static';
+export const dynamicParams = false;
+
+/** The name of the sidebar category a page sits in, such as "HTTP". */
+function sectionOf(slugs: string[]): string | undefined {
+  if (slugs.length < 2) return undefined;
+  const prefix = `${docsRoute}/${slugs[0]}/`;
+  const folder = source.getPageTree().children.find((node) => {
+    if (node.type !== 'folder') return false;
+    const first = node.index ?? node.children.find((child) => child.type === 'page');
+    return first?.type === 'page' && first.url.startsWith(prefix);
+  });
+  return typeof folder?.name === 'string' ? folder.name : undefined;
+}
 
 export async function GET(_req: Request, { params }: RouteContext<'/og/docs/[...slug]'>) {
   const { slug } = await params;
@@ -11,10 +25,12 @@ export async function GET(_req: Request, { params }: RouteContext<'/og/docs/[...
 
   if (!page) notFound();
 
-  return generateOGImage({
+  const section = sectionOf(page.slugs);
+
+  return renderOgImage({
     title: page.data.title,
     description: page.data.description,
-    site: appName,
+    eyebrow: section ? `Docs · ${section}` : 'Docs',
   });
 }
 

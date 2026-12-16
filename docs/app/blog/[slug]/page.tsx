@@ -4,7 +4,7 @@ import type { Metadata } from 'next';
 import { InlineTOC } from 'fumadocs-ui/components/inline-toc';
 import { getMDXComponents } from '@/components/mdx';
 import { blog, blogRoute, formatDate, getPostImageUrl } from '@/lib/blog';
-import { siteUrl } from '@/lib/shared';
+import { appName, siteUrl } from '@/lib/shared';
 
 export default async function BlogPost(props: PageProps<'/blog/[slug]'>) {
   const { slug } = await props.params;
@@ -50,9 +50,14 @@ export async function generateMetadata(props: PageProps<'/blog/[slug]'>): Promis
     description: post.data.description,
     authors: [{ name: post.data.author }],
     openGraph: {
+      siteName: appName,
       type: 'article',
       url: `${siteUrl}${post.url}`,
       publishedTime: post.data.date.toISOString(),
+      images: `${siteUrl}${getPostImageUrl(post).url}`,
+    },
+    twitter: {
+      card: 'summary_large_image',
       images: `${siteUrl}${getPostImageUrl(post).url}`,
     },
   };

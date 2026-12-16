@@ -1,26 +1,29 @@
-import Link from 'next/link';
+import type { Metadata } from 'next';
+import { Benchmarks } from './_components/benchmarks';
+import { ComingFromNest } from './_components/coming-from-nest';
+import { Footer } from './_components/footer';
+import { Hero } from './_components/hero';
+import { Laravel } from './_components/laravel';
+import { Packages } from './_components/packages';
+import { Structure } from './_components/structure';
+
+// Matches the hero and the site-wide Open Graph card (public/og.png).
+export const metadata: Metadata = {
+  title: { absolute: 'bunavel: structure your Bun app without slowing it down' },
+  description:
+    'bunavel gives you controllers, modules and dependency injection on Bun. Each route compiles to one function at boot.',
+};
 
 export default function HomePage() {
   return (
-    <div className="flex flex-col justify-center items-center text-center flex-1 gap-6 px-4">
-      <h1 className="text-4xl font-bold">bunavel</h1>
-      <p className="max-w-xl text-fd-muted-foreground">
-        A decorator, module and dependency-injection framework built directly on Bun primitives.
-      </p>
-      <div className="flex gap-3">
-        <Link
-          href="/docs"
-          className="rounded-md bg-fd-primary px-4 py-2 text-sm font-medium text-fd-primary-foreground"
-        >
-          Read the docs
-        </Link>
-        <Link
-          href="/docs/overview/first-steps"
-          className="rounded-md border px-4 py-2 text-sm font-medium"
-        >
-          Quick start
-        </Link>
-      </div>
-    </div>
+    <>
+      <Hero />
+      <Structure />
+      <Benchmarks />
+      <Laravel />
+      <Packages />
+      <ComingFromNest />
+      <Footer />
+    </>
   );
 }

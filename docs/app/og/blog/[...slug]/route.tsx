@@ -1,9 +1,10 @@
 import { notFound } from 'next/navigation';
-import { generateOGImage } from 'fumadocs-ui/og';
-import { appName } from '@/lib/shared';
 import { blog, getPostImageUrl } from '@/lib/blog';
+import { renderOgImage } from '@/lib/og';
 
-export const revalidate = false;
+// Every card is rendered at build time.
+export const dynamic = 'force-static';
+export const dynamicParams = false;
 
 export async function GET(_req: Request, { params }: RouteContext<'/og/blog/[...slug]'>) {
   const { slug } = await params;
@@ -11,10 +12,10 @@ export async function GET(_req: Request, { params }: RouteContext<'/og/blog/[...
 
   if (!post) notFound();
 
-  return generateOGImage({
+  return renderOgImage({
     title: post.data.title,
     description: post.data.description,
-    site: `${appName} blog`,
+    eyebrow: 'Blog',
   });
 }
 
