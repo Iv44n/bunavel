@@ -82,8 +82,15 @@ describe.skipIf(!PG_URL)('orders with a transactional outbox (TEST_PG_URL)', () 
       .json<Order>();
 
     await eventually(receipts, (r) => r.some((x) => x.orderId === later.id));
+    // The relay records a message as published after its publisher returns, so the receipt can
+    // be sent while the message is still leased: wait for the backlog to drain.
+    const stats = await eventually(
+      () => request(app).get('/outbox/stats').json<{ pending: number; dead: number }>(),
+      (s) => s.pending === 0,
+    );
+
+    expect(stats.dead).toBe(0);
     expect((await receipts()).some((x) => x.email === 'bob@example.com')).toBe(false);
-    expect(await request(app).get('/outbox/stats').json()).toMatchObject({ pending: 0, dead: 0 });
   });
 
   test('a receipt is retried through a short outage and sent once the gateway is back', async () => {
