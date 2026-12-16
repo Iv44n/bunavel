@@ -1,3 +1,4 @@
+import { clusterShare } from 'bunavel';
 import type { SqlOptions } from 'bunavel/sql';
 
 export interface AppConfig {
@@ -23,9 +24,15 @@ export function positiveInt(name: string, raw: string | undefined, fallback: num
   return value;
 }
 
-/** DB_MAX_CONNECTIONS, validated: the pool size of one process, or of all of them together. */
+/**
+ * This process's pool size. DB_MAX_CONNECTIONS is the budget of the whole app: with
+ * WEB_CONCURRENCY=N the N processes split it, so together they open no more connections than one
+ * process would.
+ */
 export function maxConnections(env: NodeJS.ProcessEnv = process.env): number {
-  return positiveInt('DB_MAX_CONNECTIONS', env.DB_MAX_CONNECTIONS, DEFAULT_MAX_CONNECTIONS);
+  return clusterShare(
+    positiveInt('DB_MAX_CONNECTIONS', env.DB_MAX_CONNECTIONS, DEFAULT_MAX_CONNECTIONS),
+  );
 }
 
 /**

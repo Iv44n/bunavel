@@ -41,37 +41,3 @@ export function trustHosts(appUrl: string, enabled: boolean): MiddlewareFunction
 
   return middleware;
 }
-
-const VARY = 'access-control-request-method, access-control-request-headers';
-
-/**
- * CORS for the API paths: any origin. A preflight (`OPTIONS` with
- * `Access-Control-Request-Method`) is answered here with 204; other requests get the headers on
- * their response, errors and 405s included.
- */
-export const apiCors: MiddlewareFunction = (ctx, next) => {
-  const req = ctx.req;
-
-  if (req.method === 'OPTIONS' && req.headers.has('access-control-request-method')) {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        vary: VARY,
-        'access-control-allow-origin': '*',
-        'access-control-allow-methods': req.headers.get('access-control-request-method')!,
-        'access-control-allow-headers': req.headers.get('access-control-request-headers') ?? '',
-      },
-    });
-  }
-
-  const add = (res: Response) => {
-    res.headers.set('vary', VARY);
-    res.headers.set('access-control-allow-origin', '*');
-
-    return res;
-  };
-
-  const res = next();
-
-  return res instanceof Promise ? res.then(add) : add(res);
-};

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { connectionQuotas } from '../src/cluster';
+import { maxConnections } from '../src/config';
 import { errorPage, expectsJson } from '../src/http/error-page';
+import { productionAllow } from '../src/http/error.filter';
 import { hostOf } from '../src/http/kernel.middleware';
 import { pageNumber, pagePath, paginate } from '../src/chirps/paginator';
 
@@ -82,8 +83,13 @@ test('hostOf strips scheme, port and path', () => {
   expect(hostOf('[::1]:8000')).toBe('[::1]');
 });
 
-test('connection quotas add up and never drop below one', () => {
-  expect(connectionQuotas(20, 4)).toEqual([5, 5, 5, 5]);
-  expect(connectionQuotas(10, 4)).toEqual([3, 3, 2, 2]);
-  expect(connectionQuotas(2, 4)).toEqual([1, 1, 1, 1]);
+test('Allow lists the methods as the production app does', () => {
+  expect(productionAllow('GET, HEAD, OPTIONS')).toBe('GET,HEAD');
+  expect(productionAllow('GET, HEAD, POST, OPTIONS')).toBe('GET,HEAD,POST');
+});
+
+test('one process gets the whole connection budget', () => {
+  expect(maxConnections({})).toBe(10);
+  expect(maxConnections({ DB_MAX_CONNECTIONS: '20' })).toBe(20);
+  expect(() => maxConnections({ DB_MAX_CONNECTIONS: '0' })).toThrow('DB_MAX_CONNECTIONS');
 });

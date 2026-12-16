@@ -1,12 +1,10 @@
 // `serve` | `migrate [--force]`, the CLI the benchmark harness calls.
-import { Bunavel, requestId, securityHeaders } from 'bunavel';
+import { Bunavel, clusterWorker, requestId, securityHeaders } from 'bunavel';
 import { AppModule } from './app.module';
-import { isClusterChild, superviseCluster } from './cluster';
 import { loadConfig } from './config';
 import { DatabaseModule } from './database/database.module';
 import { Migrator } from './database/migrator';
 import { ErrorFilter } from './http/error.filter';
-import { fallback } from './http/fallback.middleware';
 import { trustHosts } from './http/kernel.middleware';
 
 const REQUEST_ID = /^[a-zA-Z0-9_.:-]{1,128}$/;
@@ -16,9 +14,8 @@ function newRequestId(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('hex');
 }
 
+/** One server process. Under WEB_CONCURRENCY=N each of the N processes runs this. */
 async function serve(): Promise<void> {
-  if (await superviseCluster(process.argv.slice(1))) return;
-
   const config = loadConfig();
   const app = await Bunavel.create(AppModule);
 
@@ -40,7 +37,6 @@ async function serve(): Promise<void> {
       xXssProtection: false,
     }),
     trustHosts(config.url, config.trustHosts),
-    fallback(() => app.routeDefinitions()),
   );
   app.useGlobalFilters(ErrorFilter);
   app.enableShutdownHooks();
@@ -50,10 +46,9 @@ async function serve(): Promise<void> {
     hostname: process.env.HOST ?? '0.0.0.0',
     // Idle keep-alive connections stay open (the edge proxy pools them), as the other ports do.
     idleTimeout: 0,
-    ...(isClusterChild() && { reusePort: true }),
   });
 
-  if (!isClusterChild()) console.log(`chirper listening on ${server.url}`);
+  if (clusterWorker().index === 0) console.log(`chirper listening on ${server.url}`);
 }
 
 async function migrate(force: boolean): Promise<void> {
@@ -72,7 +67,9 @@ async function migrate(force: boolean): Promise<void> {
 
 const [command = 'serve', ...args] = process.argv.slice(2);
 
-if (command === 'serve') await serve();
+// WEB_CONCURRENCY=N (default 1) runs N server processes on the port; Linux spreads connections
+// between them. They split DB_MAX_CONNECTIONS (see config.ts).
+if (command === 'serve') await Bunavel.cluster(serve);
 else if (command === 'migrate') await migrate(args.includes('--force'));
 else {
   console.error(`Unknown command: ${command} (expected serve or migrate [--force])`);

@@ -25,23 +25,30 @@ middleware stack plus Bun's SQL client, not as an ORM comparison.
 ## Layout
 
 - `src/chirps/`: module, controller, service, repository and the length-aware paginator.
-- `src/http/`: the error filter, the 404/405 fallback, trusted hosts and API CORS, and the
-  production error page (`error-page.css` is served unchanged, so the formatter skips it).
+- `src/http/`: the error filter, the trusted-host check and the production error page
+  (`error-page.css` is served unchanged, so the formatter skips it).
 - `src/database/`: `DatabaseModule` (the pool) and an idempotent migrator (schema and seed).
-- `src/cluster.ts`: optional `WEB_CONCURRENCY=N` processes sharing the port with `reusePort`.
-- `src/main.ts`: `serve` or `migrate [--force]`, the commands the harness runs.
+- `src/app.module.ts`: the modules, and `cors()` with the production app's `Vary` on `/api/*`.
+- `src/main.ts`: `serve` or `migrate [--force]`, the commands the harness runs. `serve` runs in
+  `Bunavel.cluster()`, so `WEB_CONCURRENCY=N` starts N processes on the port.
+
+Requests no route matches get bunavel's own 404 and 405 (with `Allow`). They reach the error filter
+as exceptions, and it renders them like any other error. The filter rewrites the 405's `Allow`
+(`GET, HEAD, OPTIONS`) to the production app's `GET,HEAD`, which the conformance fixtures check
+byte for byte. A plain `OPTIONS` (not a CORS preflight) gets bunavel's 204 with `Allow`, where the
+production app answers 200. The fixtures don't cover it and the benchmark doesn't send it.
 
 ## Environment
 
-| Variable                                                          | Default                                       | Notes                                                     |
-| ----------------------------------------------------------------- | --------------------------------------------- | --------------------------------------------------------- |
-| `DATABASE_URL`                                                    |                                               | `mysql://user:pass@host:3306/db`; else `DB_*`             |
-| `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `127.0.0.1`, `3306`, `chirper`, `root`, empty |                                                           |
-| `DB_MAX_CONNECTIONS`                                              | `10`                                          | Pool size; the harness sets 20                            |
-| `PORT`, `HOST`                                                    | `8000`, `0.0.0.0`                             |                                                           |
-| `APP_ENV`                                                         | `production`                                  | Outside `local`/`testing`, `Host` must match `APP_URL`    |
-| `APP_URL`                                                         | `http://localhost:$PORT`                      | Requests for another host get 400 `Bad request.`          |
-| `WEB_CONCURRENCY`                                                 | `1`                                           | Linux only; splits `DB_MAX_CONNECTIONS` between processes |
+| Variable                                                          | Default                                       | Notes                                                          |
+| ----------------------------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------- |
+| `DATABASE_URL`                                                    |                                               | `mysql://user:pass@host:3306/db`; else `DB_*`                  |
+| `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `127.0.0.1`, `3306`, `chirper`, `root`, empty |                                                                |
+| `DB_MAX_CONNECTIONS`                                              | `10`                                          | Pool size; the harness sets 20                                 |
+| `PORT`, `HOST`                                                    | `8000`, `0.0.0.0`                             |                                                                |
+| `APP_ENV`                                                         | `production`                                  | Outside `local`/`testing`, `Host` must match `APP_URL`         |
+| `APP_URL`                                                         | `http://localhost:$PORT`                      | Requests for another host get 400 `Bad request.`               |
+| `WEB_CONCURRENCY`                                                 | `1`                                           | Processes, splitting `DB_MAX_CONNECTIONS`; Linux balances them |
 
 ## Conformance
 
@@ -59,7 +66,7 @@ bun /tmp/laravel-ts/conformance/run.ts http://127.0.0.1:18003   # Summary: 26/26
 docker rm -f chirper-mysql
 ```
 
-`bun test` in this directory runs the unit tests (paginator, error pages, quotas).
+`bun test` in this directory runs the unit tests (paginator, error pages, `Allow`, pool size).
 
 ## Docker
 
