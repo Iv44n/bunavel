@@ -33,8 +33,12 @@ function staticImports(entry: string): Set<string> {
     for (const imp of transpiler.scanImports(readFileSync(file, 'utf8'))) {
       if (imp.kind !== 'import-statement' && imp.kind !== 'require-call') continue;
 
-      if (imp.path.startsWith('.')) queue.push(Bun.resolveSync(imp.path, dirname(file)));
-      else {
+      if (imp.path.startsWith('.')) {
+        const resolved = Bun.resolveSync(imp.path, dirname(file));
+
+        // Only code is scanned: a JSON import (package.json for the version) has no imports.
+        if (/\.[cm]?[jt]sx?$/.test(resolved)) queue.push(resolved);
+      } else {
         const parts = imp.path.split('/');
 
         packages.add(parts.slice(0, imp.path.startsWith('@') ? 2 : 1).join('/'));
