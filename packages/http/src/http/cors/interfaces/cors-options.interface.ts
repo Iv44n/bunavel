@@ -46,4 +46,10 @@ export interface CorsOptions {
   preflightContinue?: boolean;
   /** The status of an answered preflight (default 204). */
   optionsSuccessStatus?: number;
+  /**
+   * Request headers to add to `Vary` on every response it handles, preflights and refused
+   * origins included (default none). They join the fields cors() adds itself (`Origin`,
+   * `Access-Control-Request-Headers`) and any `Vary` the response already has, each listed once.
+   */
+  vary?: string | string[];
 }

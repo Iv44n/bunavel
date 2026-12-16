@@ -12,8 +12,8 @@ import type { ExceptionFilter } from '../http/interfaces/exception-filter.interf
 import type { MiddlewareFunction } from '../http/middleware/middleware.interface';
 import type { RouteShape } from '../http/middleware/route-matching';
 import { bindFilter, isScoped } from '../http/scope';
-import type { StaticHandler } from '../http/static/serve-static';
 import type { StaticHandlers } from './static-handlers';
+import { allowedMethods, type AllowLookup, type HtmlPaths } from '../http/router/allowed-methods';
 import { notFound } from '../utils/not-found';
 import { withCookies } from '../utils/with-cookies';
 import { pathnameOf } from '../utils/pathname-of';
@@ -21,6 +21,7 @@ import { withRouteFields } from '../utils/with-route-fields';
 import { appMetadata } from '../http/middleware/middleware-hooks';
 import type { ApplicationConfig } from './application-config';
 import type { MiddlewareResolver } from './middleware-resolver';
+import { compileNotFound } from './not-found-compiler';
 
 /**
  * Handling for requests no compiled route answers (the 404), and the middleware chains of
@@ -30,8 +31,12 @@ import type { MiddlewareResolver } from './middleware-resolver';
 export class FallbackCompiler {
   /** Serves unmatched requests; wraps app.use() and catch-all module middleware when there is any. */
   notFoundRoute: BunHandler = notFound;
-  /** The 404 handler's last step: root-prefix static files, then the JSON 404. */
+  /** The 404 handler's last step: root-prefix static files, then the 405 or JSON 404. */
   notFoundLast: (ctx: Context) => Response | Promise<Response> = notFound;
+  /** The 404 handling without middleware or filters: no Context (see notFoundFetch). */
+  private plainMiss: (req: Request) => Response = notFound;
+  /** The methods routes answer per path, for 405s (set once the routes compile). */
+  private allowed: AllowLookup | undefined;
   /**
    * notFoundRoute, observed (an access line, a span, metrics): for 404s answered from inside
    * a route's own handler, outside its observation (a middleware selector's mismatch, an
@@ -74,6 +79,8 @@ export class FallbackCompiler {
   private mappers: ErrorMapper[] = [];
   /** Some global filter is request-scoped, so 404/mount middleware chains need a scope. */
   private fallbackScoped = false;
+  /** Some global filter applies to 404s and mounts. */
+  private fallbackFiltered = false;
 
   constructor(
     private readonly root: ModuleRef,
@@ -109,7 +116,7 @@ export class FallbackCompiler {
 
     plan =
       this.withMiddleware(shape, info, last, false) ??
-      ((req, server) => last(contextWithId(req, server, info)));
+      ((req, server) => this.runScoped(contextWithId(req, server, info), last));
     this.failurePlans.set(method, plan);
 
     return plan;
@@ -118,7 +125,13 @@ export class FallbackCompiler {
   /** Compiles the 404 handler with this compile's error mappers. */
   compile(mappers: ErrorMapper[]): void {
     this.mappers = mappers;
+    this.allowed = undefined;
     this.notFoundRoute = this.compileNotFound();
+  }
+
+  /** The compiled route table: which methods each path answers, for 405s and OPTIONS. */
+  routesCompiled(routes: Record<string, object>, html: HtmlPaths): void {
+    this.allowed = allowedMethods(routes, html);
   }
 
   /** A handler for mounts and 404s (no compiled route): last, wrapped in the planned middleware. */
@@ -172,7 +185,7 @@ export class FallbackCompiler {
 
       const ctx = context(req, server);
 
-      if (fns.length === 0) return last(ctx);
+      if (fns.length === 0) return scoped ? withScope(ctx, last, this.config.held) : last(ctx);
 
       let chain = chains.get(fns);
 
@@ -205,81 +218,35 @@ export class FallbackCompiler {
         : plain(req, server);
   }
 
-  /**
-   * The 404 handler: app.use() middleware, plus module middleware whose path targets match
-   * the request (e.g. a CORS middleware on '*' answers preflights for paths without an
-   * OPTIONS route). Class targets never apply: no controller handled the request.
-   */
+  /** Runs a responder outside middleware, in a request scope when a global filter needs one. */
+  private runScoped(
+    ctx: Context,
+    responder: (ctx: Context) => Response | Promise<Response>,
+  ): Response | Promise<Response> {
+    return this.fallbackScoped ? withScope(ctx, responder, this.config.held) : responder(ctx);
+  }
+
+  /** The 404 handler (see compileNotFound), with this compile's global filters. */
   private compileNotFound(): BunHandler {
-    // A root-prefix useStaticAssets() serves files here, for GETs no route claims: inside the
-    // 404's middleware, or before it for { middleware: false } directories (unless module
-    // middleware aimed at the path covers the request: then inside, as without the option).
-    const rootDefs = this.config.statics.filter((d) => d.key === undefined);
-    const roots = rootDefs.map((d) => this.statics.get(d));
-    // Only those registered before any default root directory go first: directories are
-    // tried in order, and a later { middleware: false } one must not beat an earlier one
-    // (whose middleware may refuse the request). `last` tries the rest, in order.
-    const lead = rootDefs.findIndex((d) => d.middleware);
-    const plain = rootDefs
-      .slice(0, lead === -1 ? rootDefs.length : lead)
-      .map((d) => this.statics.get(d));
+    const handleError = this.fallbackErrorHandler();
+    const parts = compileNotFound({
+      config: this.config,
+      middleware: this.middleware,
+      statics: this.statics,
+      handleError,
+      filtered: this.fallbackFiltered,
+      run: (ctx, responder) => this.runScoped(ctx, responder),
+      allowed: () => this.allowed,
+      withMiddleware: (shape, info, last, cloneBody) =>
+        this.withMiddleware(shape, info, last, cloneBody),
+      contextWithId,
+    });
 
-    const serveFrom = async (dirs: StaticHandler[], req: Request) => {
-      for (const serve of dirs) {
-        const res = await serve(req);
-
-        if (res) return res;
-      }
-
-      return undefined;
-    };
-
-    const last: (ctx: Context) => Response | Promise<Response> =
-      roots.length === 0
-        ? notFound
-        : async (ctx) => (await serveFrom(roots, ctx.req)) ?? notFound();
-
+    this.plainMiss = parts.plain;
     // A prefix directory's miss (inside its own middleware) tries every root directory.
-    this.notFoundLast = last;
-    const targeted = this.middleware.hasPathTargets;
-    const servesPlain = (req: Request) =>
-      (req.method === 'GET' || req.method === 'HEAD') &&
-      !(targeted && this.middleware.matchesPath(req.method, pathnameOf(req.url), false));
-    const plans = new Map<string, BunHandler>();
+    this.notFoundLast = parts.last;
 
-    const planFor = (method: string): BunHandler => {
-      let plan = plans.get(method);
-
-      if (!plan) {
-        const info: RouteInfo = {
-          controller: notFound,
-          handler: 'notFound',
-          method,
-          path: '*',
-          metadata: appMetadata(this.config),
-          app: this.config.app,
-        };
-        const shape: RouteShape = { methods: [method], template: undefined, controller: undefined };
-
-        plan =
-          this.withMiddleware(shape, info, last, false) ??
-          (last === notFound ? notFound : (req, server) => last(contextWithId(req, server, info)));
-        plans.set(method, plan);
-      }
-
-      return plan;
-    };
-
-    const built = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map(planFor);
-
-    if (plain.length > 0) {
-      return async (req, server) =>
-        (servesPlain(req) && (await serveFrom(plain, req))) || planFor(req.method)(req, server);
-    }
-
-    if (built.every((h) => h === notFound)) return notFound;
-
-    return (req, server) => planFor(req.method)(req, server);
+    return parts.route;
   }
 
   /**
@@ -301,12 +268,13 @@ export class FallbackCompiler {
 
         console.warn(
           `[bunavel] Global filter ${name} can't be resolved from the root module (${(error as Error).message}); ` +
-            'errors from middleware on 404s and mounts skip it',
+            '404s, 405s and errors from middleware on 404s and mounts skip it',
         );
       }
     }
 
     this.fallbackScoped = filters.some(isScoped);
+    this.fallbackFiltered = filters.length > 0;
 
     return (this.fallbackErrors = createErrorHandler(
       filters,
@@ -320,7 +288,7 @@ export class FallbackCompiler {
    * changes aren't applied (that's routes-only). Add both so 404 middleware behaves like a route.
    */
   notFoundFetch(): (req: Request, server: Server<unknown>) => Response | Promise<Response> {
-    if (this.notFoundRoute === notFound) return notFound;
+    if (this.notFoundRoute === this.plainMiss) return this.plainMiss;
 
     const route = this.notFoundRoute;
 

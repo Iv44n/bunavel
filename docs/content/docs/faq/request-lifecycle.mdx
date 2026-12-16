@@ -92,9 +92,14 @@ responses too. See [Injection scopes](/docs/fundamentals/injection-scopes#ending
 ## Requests that match no route
 
 A request no route matches runs `app.use()` middleware and the module middleware whose path targets match it
-(`'*'`, or `{ path: '*', method: 'OPTIONS' }` for CORS preflights), and gets a JSON 404
-(`{ "statusCode": 404, "message": "Not Found" }`). Errors that middleware throws there go to the global
-exception filters. Static files, HTML pages and mounts are served before that 404 where their paths match.
+(`'*'`, or `{ path: '*', method: 'OPTIONS' }` for CORS preflights). It then gets a JSON 404
+(`{ "statusCode": 404, "message": "Not Found" }`). When routes match its path with other methods, it gets a
+405 with `Allow` instead, or a 204 with `Allow` for `OPTIONS`; see
+[Routing](/docs/http/routing#unmatched-requests-404-405-and-options).
+
+The 404 and the 405 are exceptions thrown inside that middleware, so the global exception filters answer
+them, as they answer errors the middleware throws. Static files, HTML pages and mounts are served before
+that 404 where their paths match.
 
 ## Other transports
 

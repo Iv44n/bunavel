@@ -1,77 +1,89 @@
 import type { RouteDefinition } from '../../interfaces/route-definition.interface';
 import type { Context } from '../context';
-import type { HeaderPass } from './middleware-hooks';
+import { headerPassOf, type HeaderPass } from './middleware-hooks';
 import type { MiddlewareFunction, MiddlewareGroup } from './middleware.interface';
-import { markNativeStatic } from './native-static';
 import { decide, type RouteShape } from './route-matching';
 
+/** Passes whose failure was logged: once per middleware instance. */
+const logged = new WeakSet<HeaderPass>();
+
+/** A pass that throws leaves the response as it was (the early 429 stays a 429), logged once. */
+function failed(pass: HeaderPass, error: unknown): void {
+  if (logged.has(pass)) return;
+
+  logged.add(pass);
+  console.error(
+    '[bunavel] A header middleware failed to add its headers to an early response ' +
+      '(sent without them):',
+    error,
+  );
+}
+
 /**
- * The first app.use() middleware when a header-adding one comes later: after the rest of the
- * chain answers, it applies the header passes of those that didn't run for this request
- * (an earlier middleware answered or threw first), in their registration order. The ones that
- * did run already added their headers at their own position.
+ * For each position in a middleware chain, the header passes of the middleware after it, or
+ * undefined when no header-adding middleware (CORS, security headers) follows another one. Worked
+ * out when the chain is composed; a chain without any costs nothing per request.
  * @internal
  */
-export function headerPassGuard(passes: HeaderPass[]): MiddlewareFunction {
-  const logged = new Set<HeaderPass>();
+export function laterPasses(
+  fns: readonly MiddlewareFunction[],
+): (HeaderPass[] | undefined)[] | undefined {
+  const passes = fns.map(headerPassOf);
 
-  /** A pass that throws leaves the response as it was (the early 429 stays a 429), logged once. */
-  const failed = (pass: HeaderPass, error: unknown) => {
-    if (logged.has(pass)) return;
+  if (!passes.slice(1).some((p) => p !== undefined)) return undefined;
 
-    logged.add(pass);
-    console.error(
-      '[bunavel] A header middleware failed to add its headers to an early response ' +
-        '(sent without them):',
-      error,
-    );
-  };
+  return fns.map((_, i) => {
+    const after = passes.slice(i + 1).filter((p): p is HeaderPass => p !== undefined);
 
-  const finish = (ctx: Context, res: Response, i = 0): Response | Promise<Response> => {
-    for (; i < passes.length; i++) {
-      const pass = passes[i]!;
+    return after.length === 0 ? undefined : after;
+  });
+}
 
-      if (pass.ran(ctx) || !(res instanceof Response)) continue;
+/**
+ * Applies the header passes of middleware that never ran (an earlier one answered or threw
+ * first, without calling next()) to that early response, in registration order.
+ * @internal
+ */
+export function applyPasses(
+  passes: readonly HeaderPass[],
+  ctx: Context,
+  res: Response | Promise<Response>,
+  i = 0,
+): Response | Promise<Response> {
+  if (res instanceof Promise) return res.then((r) => applyPasses(passes, ctx, r, i));
 
-      let out: Response | Promise<Response>;
+  for (; i < passes.length; i++) {
+    const pass = passes[i]!;
 
-      try {
-        out = pass.apply(ctx, res);
-      } catch (error) {
-        failed(pass, error);
-        continue;
-      }
+    if (!(res instanceof Response)) return res;
 
-      if (out instanceof Promise) {
-        const next = i + 1;
-        const kept = res;
+    let out: Response | Promise<Response>;
 
-        return out.then(
-          (r) => finish(ctx, r, next),
-          (error: unknown) => {
-            failed(pass, error);
-
-            return finish(ctx, kept, next);
-          },
-        );
-      }
-
-      res = out;
+    try {
+      out = pass.apply(ctx, res);
+    } catch (error) {
+      failed(pass, error);
+      continue;
     }
 
-    return res;
-  };
+    if (out instanceof Promise) {
+      const next = i + 1;
+      const kept = res;
 
-  const guard: MiddlewareFunction = (ctx, next) => {
-    const res = next();
+      return out.then(
+        (r) => applyPasses(passes, ctx, r, next),
+        (error: unknown) => {
+          failed(pass, error);
 
-    return res instanceof Promise ? res.then((r) => finish(ctx, r)) : finish(ctx, res);
-  };
+          return applyPasses(passes, ctx, kept, next);
+        },
+      );
+    }
 
-  Object.defineProperty(guard, 'name', { value: 'headerPasses' });
+    res = out;
+  }
 
-  // It adds nothing to static files of its own.
-  return markNativeStatic(guard, { headers: {} });
+  return res;
 }
 
 /** The RouteShape of a compiled route definition. @internal */

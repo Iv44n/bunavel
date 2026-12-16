@@ -95,6 +95,7 @@ export {
   UnauthorizedException,
   ForbiddenException,
   NotFoundException,
+  MethodNotAllowedException,
   ConflictException,
   GoneException,
   PayloadTooLargeException,

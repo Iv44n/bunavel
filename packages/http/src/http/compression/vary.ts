@@ -1,11 +1,12 @@
 /** What a Response can be built from. @internal */
 export type Body = ConstructorParameters<typeof Response>[0];
 
-/** Adds `Accept-Encoding` to a Vary header, unless it's there already or Vary is `*`. @internal */
+/** Adds `field` (default `Accept-Encoding`) to a Vary header, unless it's there already or Vary is `*`. @internal */
 export function addVary(headers: Headers, field = 'Accept-Encoding'): void {
   const vary = headers.get('vary');
 
-  if (vary === null || vary.trim() === '') return headers.set('vary', field);
+  // `*` (the response varies on more than headers) replaces any list.
+  if (vary === null || vary.trim() === '' || field === '*') return headers.set('vary', field);
 
   const lower = field.toLowerCase();
 

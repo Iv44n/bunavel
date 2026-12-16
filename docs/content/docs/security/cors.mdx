@@ -92,14 +92,23 @@ from a guard, which runs later.
   carrying `Access-Control-Request-Method` through it.
 </Callout>
 
-Errors and 404s carry the headers too, including a 403 or 429 from `app.use()` middleware registered
-before `cors()`. A module `cors()` misses those; see [Details](#errors-from-earlier-middleware).
+Errors, 404s and 405s carry the headers too. That includes a 400, 403 or 429 from `app.use()`
+middleware that ran before `cors()`, whether `cors()` is in `app.use()` or module middleware covering
+the path. See [Details](#errors-from-earlier-middleware).
 
 ## Caches and static files
 
 Where the allowed origin depends on the request (`true`, lists, patterns, functions), every response
 gets `Vary: Origin`, so a cache never hands one origin's answer to another. Static files stay
 [served natively](/docs/http/static-files) only with a fixed origin (`'*'` or one string).
+
+`vary` adds request headers of your own to `Vary`, on every response `cors()` handles:
+
+```ts title="src/main.ts"
+app.enableCors({ vary: ['Access-Control-Request-Method', 'Access-Control-Request-Headers'] });
+```
+
+They join the fields `cors()` adds itself and any `Vary` the response already has, each listed once.
 
 ## Options
 
@@ -113,6 +122,7 @@ gets `Vary: Origin`, so a cache never hands one origin's answer to another. Stat
 | `maxAge`               | not sent                         | Seconds a browser may cache a preflight's answer.                                                              |
 | `preflightContinue`    | `false`                          | Pass preflights on to the route after adding the headers.                                                      |
 | `optionsSuccessStatus` | `204`                            | The status of an answered preflight (a 2xx).                                                                   |
+| `vary`                 | none                             | Request headers to add to `Vary` on every response, preflights and refused origins included.                   |
 
 ## Details
 
@@ -131,11 +141,18 @@ takes precedence there.
 
 ### Errors from earlier middleware
 
-A response from `app.use()` middleware that ran before `cors()` gets the plain CORS headers on its way
-out, with the target route's `@Cors()` applied. The `origin` function then lacks the state of
-middleware that never ran. If it throws, the response goes out without CORS headers and the error is
-logged once. Module middleware runs after all `app.use()` middleware, so a module `cors()` misses
-these responses.
+A response from middleware that ran before `cors()` gets the plain CORS headers on its way out, with
+the target route's `@Cors()` applied. That middleware may be `app.use()` middleware or module
+middleware registered earlier. Module middleware runs after all `app.use()` middleware, so this is how
+a module `cors()` reaches a `400` that a global host check throws.
+
+- The headers are added once: a `cors()` that ran adds its own, and nothing is added again.
+- A module `cors()` applies only on the paths it covers.
+- The `origin` function lacks the state of middleware that never ran. If it throws, the response goes
+  out without CORS headers, and the error is logged once per `cors()`.
+- An error response whose headers can't change gets them on a copy.
+- This runs only for a response that a middleware answered or threw without calling `next()`. A
+  response that went through the whole chain takes no extra step.
 
 ### Fixed origins
 

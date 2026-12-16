@@ -67,20 +67,16 @@ export function securityHeaders(options: SecurityHeadersOptions = {}): Middlewar
     }
   };
 
-  /** Requests it ran on (for its header pass). */
-  const ran = new WeakSet<object>();
-
   const middleware: MiddlewareFunction = (ctx, next) => {
-    ran.add(ctx);
     const res = next();
 
     return res instanceof Promise ? res.then((r) => apply(ctx, r)) : apply(ctx, res);
   };
 
   Object.defineProperty(middleware, 'name', { value: 'securityHeaders' });
-  // Runs where it's registered; what an earlier app.use() middleware answers or fails with (a
-  // CSRF 403) gets the same headers from the app's middleware chain.
-  markHeaderPass(middleware, { ran: (ctx) => ran.has(ctx), apply });
+  // Runs where it's registered; what an earlier middleware answers or fails with (a CSRF 403)
+  // gets the same headers from the middleware chain.
+  markHeaderPass(middleware, { apply });
 
   return markNativeStatic(middleware, { headers: fixed });
 }

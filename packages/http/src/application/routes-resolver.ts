@@ -225,7 +225,12 @@ export class RoutesResolver {
 
     for (const d of this.config.statics) this.assets.compileStatic(d, routes);
 
+    // The methods each path answers, for 405s: the routes before HTML reservations, which keep
+    // the 404, and the pages where Bun routes a GET to them.
+    const answered = Object.fromEntries(Object.entries(routes).map(([k, v]) => [k, { ...v }]));
+
     this.html.compile(routes);
+    this.fallback.routesCompiled(answered, this.html.paths);
     // Middleware with per-route settings checks them now, failing the boot rather than requests.
     this.middleware.routesCompiled(this.registry.definitions);
 

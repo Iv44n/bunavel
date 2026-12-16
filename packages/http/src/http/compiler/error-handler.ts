@@ -1,4 +1,5 @@
 import { createFilterSelector, failObservedCall, isThenable } from '@bunavel/core/internal';
+import { withHeaders } from '../compression/vary';
 import type { Context } from '../context';
 import type { ErrorMapper } from '../error-mapping/error-mapper.interface';
 import { HttpException } from '../exceptions/http.exception';
@@ -25,20 +26,19 @@ const BODY_HEADERS = new Set([
 
 /**
  * Adds headers set with ctx.header() before the error (a guard's WWW-Authenticate, RateLimit-*,
- * a trace id, cookies) to a default error response, which built `res` itself (mutable). The
- * error response's own headers win; Set-Cookie is appended.
+ * a trace id, cookies) to a default error response. The error response's own headers win;
+ * Set-Cookie is appended. An HttpException's toResponse() may hand back a Response with
+ * immutable headers (`Response.redirect()`, a fetch() response): the headers go on a copy.
  */
 function withContextHeaders(res: Response, extra: Headers): Response {
-  const headers = res.headers;
+  return withHeaders(res, undefined, (headers) => {
+    for (const cookie of extra.getSetCookie()) headers.append('set-cookie', cookie);
 
-  for (const cookie of extra.getSetCookie()) headers.append('set-cookie', cookie);
-
-  for (const [name, value] of extra) {
-    if (name !== 'set-cookie' && !BODY_HEADERS.has(name) && !headers.has(name))
-      headers.set(name, value);
-  }
-
-  return res;
+    for (const [name, value] of extra) {
+      if (name !== 'set-cookie' && !BODY_HEADERS.has(name) && !headers.has(name))
+        headers.set(name, value);
+    }
+  });
 }
 
 /**

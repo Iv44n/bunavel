@@ -18,13 +18,8 @@ import {
   type RouteShape,
   versionOf,
 } from '../http/middleware/route-matching';
-import { groupCoverage, headerPassGuard, shapeOf } from '../http/middleware/header-passes';
-import {
-  type CoveredRoute,
-  headerPassOf,
-  type HeaderPass,
-  routesCompiledHook,
-} from '../http/middleware/middleware-hooks';
+import { groupCoverage, shapeOf } from '../http/middleware/header-passes';
+import { type CoveredRoute, routesCompiledHook } from '../http/middleware/middleware-hooks';
 import { nativeStaticEffect } from '../http/middleware/native-static';
 import { toMiddlewareFunction } from '../http/middleware/to-middleware-function';
 import { decodeParam } from '../http/router/decode-param';
@@ -78,15 +73,6 @@ export class MiddlewareResolver {
    */
   private collectMiddleware(): MiddlewarePlan {
     const global = this.config.globalMiddleware.map((m) => toMiddlewareFunction(m, this.root));
-    // A header-adding middleware after another one: a guard in front applies its headers to
-    // what the earlier ones answer or throw (see HeaderPass). The order itself is kept.
-    const passes = global
-      .slice(1)
-      .map(headerPassOf)
-      .filter((p): p is HeaderPass => p !== undefined);
-
-    if (passes.length > 0) global.unshift(headerPassGuard(passes));
-
     const groups: ResolvedGroup[] = [];
 
     // Module classes were constructed in boot() (dependency order); configure root-first.

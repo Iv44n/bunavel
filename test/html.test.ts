@@ -120,7 +120,7 @@ describe('useHtml: pages', () => {
     expect((await bundledAssets(s.at, dashHtml)).js).toContain('dashboard-fixture-entry');
   });
 
-  test('only GET and HEAD get the page; other methods keep the JSON 404', async () => {
+  test('only GET and HEAD get the page; other methods get a JSON 405', async () => {
     await using s = await serve((app) => app.useHtml('/', index));
     const head = await s.at('/', { method: 'HEAD' });
 
@@ -130,8 +130,9 @@ describe('useHtml: pages', () => {
     for (const method of ['POST', 'PUT', 'DELETE']) {
       const res = await s.at('/', { method });
 
-      expect(res.status).toBe(404);
-      expect(await res.json()).toEqual({ statusCode: 404, message: 'Not Found' });
+      expect(res.status).toBe(405);
+      expect(res.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+      expect(await res.json()).toEqual({ statusCode: 405, message: 'Method Not Allowed' });
     }
   });
 
@@ -207,7 +208,7 @@ describe('useHtml: single-page app fallback', () => {
     expect(await (await s.at('/assets/logo.txt')).text()).toBe('logo');
   });
 
-  test('keeps the JSON 404 under /api, controller prefixes, static prefixes and for non-GET', async () => {
+  test('keeps the JSON 404 under /api, controller prefixes and static prefixes; 405 for non-GET', async () => {
     await using s = await serve((app) => spa(app));
     const misses: Array<[string, string]> = [
       ['GET', '/api'],
@@ -216,8 +217,9 @@ describe('useHtml: single-page app fallback', () => {
       ['GET', '/cats'],
       ['GET', '/cats/7/edit'],
       ['GET', '/assets/missing.txt'],
-      ['POST', '/deep/client/route'],
-      ['DELETE', '/'],
+      // Reserved for the 404: the page's GET doesn't make it a 405.
+      ['POST', '/api/nope'],
+      ['DELETE', '/cats/7/edit'],
     ];
 
     for (const [method, path] of misses) {
@@ -225,6 +227,17 @@ describe('useHtml: single-page app fallback', () => {
 
       expect(`${method} ${path} ${res.status}`).toBe(`${method} ${path} 404`);
       expect(await res.json()).toEqual({ statusCode: 404, message: 'Not Found' });
+    }
+
+    // Pages answer GET and HEAD only.
+    for (const [method, path] of [
+      ['POST', '/deep/client/route'],
+      ['DELETE', '/'],
+    ]) {
+      const res = await s.at(path!, { method });
+
+      expect(`${method} ${path} ${res.status}`).toBe(`${method} ${path} 405`);
+      expect(res.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
     }
 
     const head = await s.at('/api/nope', { method: 'HEAD' });
@@ -376,7 +389,7 @@ describe('useHtml: app.handle()', () => {
     expect(await (await app.handle('/api/hello')).json()).toEqual({ hello: 'world' });
     expect((await app.handle('/api/nope')).status).toBe(404);
     expect((await app.handle('/cats/1/edit')).status).toBe(404);
-    expect((await app.handle('/deep', { method: 'POST' })).status).toBe(404);
+    expect((await app.handle('/deep', { method: 'POST' })).status).toBe(405);
   });
 });
 

@@ -27,7 +27,8 @@ directory are refused. File names must match exactly, including case.
 ### Precedence
 
 Routes and controllers take precedence over files. Without a `prefix`, files are served for GET
-requests no route claims, and everything else still gets the app's 404.
+requests no route claims, and everything else still gets the app's 404. Under a `prefix`, methods
+other than `GET` and `HEAD` get a [405](/docs/http/routing#unmatched-requests-404-405-and-options).
 
 - Several root directories may be registered; they are tried in order. A miss under a prefix falls
   back to them, not to a shorter prefix.
@@ -109,7 +110,8 @@ claims, so the client-side router can take over.
 
 ### Precedence
 
-- Pages answer `GET` and `HEAD` only, so other methods still get the JSON 404.
+- Pages answer `GET` and `HEAD` only, so other methods on a page's path get a
+  [405](/docs/http/routing#unmatched-requests-404-405-and-options).
 - Controllers, mounts, gateways and static prefixes beat a wildcard page, and so do the page's own
   asset URLs.
 - Under a wildcard page, GETs below an `exclude` prefix or below any controller's prefix don't get

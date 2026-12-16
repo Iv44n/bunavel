@@ -1274,13 +1274,13 @@ describe('app.use()', () => {
     const server = await listenLocal(a);
 
     try {
-      for (const [method, path] of [
-        ['GET', '/nope'],
-        ['POST', '/cats'], // path exists, method doesn't: also Bun's fetch fallback
+      for (const [method, path, status] of [
+        ['GET', '/nope', 404],
+        ['POST', '/cats', 405], // path exists, method doesn't: also Bun's fetch fallback
       ] as const) {
         const live = await fetch(new URL(path, server.url), { method });
 
-        expect(live.status).toBe(404);
+        expect(live.status).toBe(status);
         expect(live.headers.get('set-cookie')).toContain('seen=1');
       }
 

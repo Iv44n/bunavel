@@ -40,8 +40,35 @@ export class CatsController {
 }
 ```
 
-A request no route matches gets the app's JSON 404. The same routing runs in tests through
-`app.handle()`, which dispatches a request in process without opening a port.
+The same routing runs in tests through `app.handle()`, which dispatches a request in process
+without opening a port.
+
+### Unmatched requests: 404, 405 and OPTIONS
+
+A request no route answers gets one of three responses:
+
+| Request                                                | Response                                            |
+| ------------------------------------------------------ | --------------------------------------------------- |
+| No route matches the path                              | `404 { "statusCode": 404, "message": "Not Found" }` |
+| Routes match the path, but none has the request method | `405` with an `Allow` header                        |
+| `OPTIONS` on such a path, with no `OPTIONS` route      | `204` with an `Allow` header, no body               |
+
+```http
+DELETE /cats HTTP/1.1
+
+HTTP/1.1 405 Method Not Allowed
+Allow: GET, HEAD, POST, OPTIONS
+
+{"statusCode":405,"message":"Method Not Allowed"}
+```
+
+`Allow` lists the methods of every route that matches the path. `HEAD` is listed with `GET`, because
+a `GET` route answers `HEAD` too. `OPTIONS` is always listed, since the app answers it there.
+
+The 404 and the 405 are a `NotFoundException` and a `MethodNotAllowedException`, so global
+[exception filters](/docs/overview/exception-filters#global-filters) can replace them. Without a filter
+for them, the body is the default shown above. With [`cors()`](/docs/security/cors) in front, CORS
+preflights are answered there and never get here.
 
 To see what the app serves, `app.routeList()` returns a printable summary (method, path,
 controller, handler), and `app.routeDefinitions()` returns every compiled route with its kind
@@ -179,3 +206,21 @@ A `@Mount()` provider keeps its own `path` wherever its module sits: it is not p
   Mounts are also how [authentication](/docs/security/authentication) servers such as Better Auth
   plug in: the auth handler owns `/api/auth/*`, and your controllers read the signed-in user.
 </Callout>
+
+## Details
+
+- **`Allow` is worked out while routes compile.** A matched request does no extra work. An unmatched
+  request on a literal path costs one map lookup; on other paths, the `:param` and `*` routes are
+  checked against it.
+- **Methods count per route, as Bun matches them.** With `GET /users/me` and `DELETE /users/:id`,
+  `PATCH /users/me` gets `Allow: GET, HEAD, DELETE, OPTIONS`, because `DELETE /users/me` reaches the
+  `:id` route.
+- **Still a 404.** A request whose method a matching route has, but which no route answered, gets
+  the 404. Examples are a version the route lacks, or an ambiguous path that middleware refuses.
+- **Paths that count:** controller routes, gateways, mounts (every method, so never a 405), static
+  directories with a prefix (`GET` and `HEAD`) and
+  [HTML pages](/docs/http/static-files#html-pages-and-full-stack-apps). Files of a root static
+  directory don't make a path known.
+- **Wildcard HTML pages.** A page at `'/*'` answers `GET` on every path, so other methods get a 405
+  there. Paths it leaves to the JSON 404 are the exception: its `exclude` prefixes and the controller
+  prefixes under it. `POST /api/nope` stays a 404 when `/api` is excluded.

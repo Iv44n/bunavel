@@ -51,13 +51,13 @@ export function cors(options: CorsOptions = {}): MiddlewareFunction {
   const lookups = new WeakMap<object, CorsRouteLookup>();
   /** The app of each controller route it covers (404, mount and static routes name theirs). */
   const appOf = new WeakMap<ReadonlyMap<unknown, unknown>, object>();
-  /** Requests it ran on (for its header pass). */
-  const ran = new WeakSet<object>();
 
   const headersFor =
     (ctx: Context, p: CorsPolicy, preflight: boolean, allowed: string | undefined) =>
     (h: Headers) => {
       if (p.fixed === undefined) addVary(h, 'Origin');
+
+      for (const field of p.vary) addVary(h, field);
 
       if (allowed === undefined) return;
 
@@ -131,7 +131,6 @@ export function cors(options: CorsOptions = {}): MiddlewareFunction {
   };
 
   const middleware: MiddlewareFunction = (ctx, next) => {
-    ran.add(ctx);
     const req = ctx.req;
     const preflight = isPreflight(req);
     const { p, allowed } = decide(ctx, preflight);
@@ -145,7 +144,6 @@ export function cors(options: CorsOptions = {}): MiddlewareFunction {
 
   Object.defineProperty(middleware, 'name', { value: 'cors' });
   markHeaderPass(middleware, {
-    ran: (ctx) => ran.has(ctx),
     // An earlier middleware answered (a 403, a 429): the plain response headers, no preflight.
     apply: (ctx, res) => {
       // A preflight still takes its target route's @Cors() (an @Cors(false) sends nothing),
@@ -184,7 +182,11 @@ export function cors(options: CorsOptions = {}): MiddlewareFunction {
   if (base.fixed === undefined) return middleware;
 
   return markNativeStatic(middleware, {
-    headers: { 'access-control-allow-origin': base.fixed, ...base.common },
+    headers: {
+      'access-control-allow-origin': base.fixed,
+      ...base.common,
+      ...(base.vary.length > 0 && { vary: base.vary.join(', ') }),
+    },
   });
 }
 

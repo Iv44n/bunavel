@@ -4,11 +4,15 @@ import { decodeParam } from './decode-param';
 
 export type Routes = Record<string, Partial<Record<HttpMethod, BunHandler>>>;
 
-const STATIC = 0;
+/** Segment kinds. @internal */
+export const STATIC = 0;
 const PARAM = 1;
-const WILDCARD = 2;
 
-interface Segment {
+/** @internal */
+export const WILDCARD = 2;
+
+/** @internal */
+export interface Segment {
   kind: typeof STATIC | typeof PARAM | typeof WILDCARD;
   value: string;
 }
@@ -80,7 +84,8 @@ export class Router {
   }
 }
 
-function parse(path: string): Segment[] {
+/** A route path's segments, as Bun reads them. @internal */
+export function parse(path: string): Segment[] {
   // Like Bun, any final segment starting with '*' ('*', '*path') is a wildcard.
   return path
     .split('/')

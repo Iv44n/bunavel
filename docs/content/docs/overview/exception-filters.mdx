@@ -75,6 +75,7 @@ status's name:
 | `UnauthorizedException`         | 401    |
 | `ForbiddenException`            | 403    |
 | `NotFoundException`             | 404    |
+| `MethodNotAllowedException`     | 405    |
 | `ConflictException`             | 409    |
 | `GoneException`                 | 410    |
 | `PayloadTooLargeException`      | 413    |
@@ -174,6 +175,26 @@ app.useGlobalFilters(HttpExceptionFilter);
 await app.listen();
 ```
 
+Global filters also answer requests no route matches. Those throw a `NotFoundException`, or a
+`MethodNotAllowedException` with an `Allow` header in `error.headers`; see
+[Routing](/docs/http/routing#unmatched-requests-404-405-and-options). A filter for `HttpException`
+therefore formats the app's 404s too. Keep `error.headers` on the response so the 405 keeps its
+`Allow`:
+
+```ts title="src/common/text-error.filter.ts"
+import { Catch, HttpException, type ExceptionFilter } from 'bunavel';
+
+@Catch(HttpException)
+export class TextErrorFilter implements ExceptionFilter<HttpException> {
+  catch(error: HttpException) {
+    return new Response(`${error.status} ${error.message}`, {
+      status: error.status,
+      headers: error.headers,
+    });
+  }
+}
+```
+
 ## Catching everything
 
 `@Catch()` with no types catches every error. Use one to answer unknown errors your own way:
@@ -195,6 +216,12 @@ export class CatchEverythingFilter implements ExceptionFilter {
 `error.toResponse()` builds the default response for an `HttpException`. Errors a catch-everything
 filter answers are not logged as unhandled, so log them yourself if you need to.
 
+<Callout type="warn">
+  A global catch-everything filter also receives every request no route matches, as a
+  `NotFoundException` or a `MethodNotAllowedException`. Answer `HttpException`s with their own
+  status, as above, or those requests turn into 500s.
+</Callout>
+
 ## Which filter runs
 
 Filters are tried from the most specific to the least: the route's, then the controller's, then the
@@ -211,7 +238,9 @@ An error no filter matches gets the default handling.
   - `Content-Encoding`, `Content-Length`, `Content-Range`, `Content-Disposition`
   - `ETag`, `Last-Modified`, `Cache-Control`, `Expires`
 
-  A filter's response gets `ctx` headers as any handler's return value does.
+  A filter's response gets `ctx` headers as any handler's return value does. A response whose headers
+  can't change, such as one from `fetch()` or a custom `toResponse()` returning `Response.redirect()`,
+  gets them on a copy.
 
 - **Filter lookup** is cached per error class, so the `instanceof` checks run once per type of error.
 - **Unhandled errors**, those answered with the default `500`, go to `app.onUnhandledError(error, ctx)`. It logs through the app's

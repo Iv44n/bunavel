@@ -11,6 +11,7 @@ export class BadRequestException extends make(400, 'Bad Request') {}
 export class UnauthorizedException extends make(401, 'Unauthorized') {}
 export class ForbiddenException extends make(403, 'Forbidden') {}
 export class NotFoundException extends make(404, 'Not Found') {}
+export class MethodNotAllowedException extends make(405, 'Method Not Allowed') {}
 export class ConflictException extends make(409, 'Conflict') {}
 export class GoneException extends make(410, 'Gone') {}
 export class PayloadTooLargeException extends make(413, 'Payload Too Large') {}

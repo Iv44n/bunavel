@@ -20,12 +20,11 @@ export const routeApp = (metadata: ReadonlyMap<unknown, unknown>): object | unde
 
 /**
  * How a header-adding middleware (CORS, security headers) puts its headers on a response it
- * never saw: one an earlier app.use() middleware answered early or failed with (a CSRF 403, a
- * rate limit's 429). `ran` says whether the middleware ran for this request.
+ * never saw: one an earlier middleware answered early or failed with (a CSRF 403, a rate
+ * limit's 429), without calling next().
  * @internal
  */
 export interface HeaderPass {
-  ran(ctx: Context): boolean;
   apply(ctx: Context, res: Response): Response | Promise<Response>;
 }
 
@@ -42,8 +41,8 @@ type Hooked = MiddlewareFunction & {
 
 /**
  * Declares `fn`'s header pass. The middleware still runs where it was registered (so user
- * logic it calls sees what earlier middleware set up), and the app's middleware chain applies
- * the pass to responses produced before it.
+ * logic it calls sees what earlier middleware set up), and the middleware chain applies the
+ * pass to responses produced before it (see applyPasses).
  * @internal
  */
 export function markHeaderPass<T extends MiddlewareFunction>(fn: T, pass: HeaderPass): T {

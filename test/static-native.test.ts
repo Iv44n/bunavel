@@ -77,8 +77,8 @@ describe('native static files (the fast path)', () => {
       expect(redirect.headers.get('location')).toBe('/static/docs/?v=1');
       const post = await at('/static/app.js', { method: 'POST' });
 
-      expect(post.status).toBe(404);
-      expect(await post.json()).toEqual({ statusCode: 404, message: 'Not Found' });
+      expect(post.status).toBe(405);
+      expect(await post.json()).toEqual({ statusCode: 405, message: 'Method Not Allowed' });
       // In-directory symlinks are served from JavaScript, with the requested name's type.
       const linked = await at('/static/data.json');
 

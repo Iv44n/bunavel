@@ -5,6 +5,7 @@ import {
   Bunavel,
   Controller,
   Get,
+  HttpException,
   Module,
   NotFoundException,
   UnauthorizedException,
@@ -23,8 +24,39 @@ class BearerGuard implements CanActivate {
   }
 }
 
+/** Headers a runtime may lock (fetch() responses, `Response.redirect()` per the spec). */
+function locked(from: Headers): Headers {
+  const refuse = () => {
+    throw new TypeError('immutable');
+  };
+
+  return Object.assign(new Headers(from), { append: refuse, set: refuse, delete: refuse });
+}
+
+/** An exception answered with a redirect whose headers can't change. */
+class LoginRedirect extends HttpException {
+  constructor() {
+    super(302, 'Found');
+  }
+
+  override toResponse(): Response {
+    const res = Response.redirect('https://example.com/login', 302);
+
+    Object.defineProperty(res, 'headers', { value: locked(res.headers) });
+
+    return res;
+  }
+}
+
 @Controller()
 class C {
+  @Get('/login-first')
+  loginFirst(ctx: Ctx<'/login-first'>) {
+    ctx.header('x-trace', 'abc').header('set-cookie', 'next=/account');
+
+    throw new LoginRedirect();
+  }
+
   @Get('/missing')
   missing(ctx: Ctx<'/missing'>) {
     ctx.header('ratelimit-remaining', '9').header('content-type', 'text/csv');
@@ -122,4 +154,13 @@ test("headers of the body the handler meant to send don't reach the error respon
 
   expect(res.headers.get('content-type')).toStartWith('application/json');
   expect(await res.json()).toEqual({ statusCode: 404, message: 'Not Found' });
+});
+
+test('ctx headers on an error response with immutable headers go on a copy', async () => {
+  const res = await app.handle('/login-first');
+
+  expect(res.status).toBe(302);
+  expect(res.headers.get('location')).toBe('https://example.com/login');
+  expect(res.headers.get('x-trace')).toBe('abc');
+  expect(res.headers.get('set-cookie')).toBe('next=/account');
 });

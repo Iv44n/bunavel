@@ -120,7 +120,8 @@ describe('the global prefix', () => {
       'received',
     );
     expect(await (await app.handle('/api/webhooks/stripe')).text()).toBe('info');
-    expect((await app.handle('/webhooks/stripe')).status).toBe(404);
+    // The path has a POST route: a GET there is a 405.
+    expect((await app.handle('/webhooks/stripe')).status).toBe(405);
   });
 
   test('@Sse routes get it', async () => {

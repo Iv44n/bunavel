@@ -4,6 +4,7 @@ import type { BunHandler } from '../http/compiler/compiler.types';
 import { htmlInProcess } from '../http/html/html';
 import type { HtmlDef } from '../http/html/html.interface';
 import type { HttpMethod } from '../http/interfaces/http-method.interface';
+import type { HtmlPaths } from '../http/router/allowed-methods';
 import { Router, type Routes } from '../http/router/router';
 import { pathnameOf } from '../utils/pathname-of';
 import type { HtmlRoute } from './application.types';
@@ -15,6 +16,8 @@ import type { RouteRegistry } from './route-registry';
 export class HtmlRoutesCompiler {
   /** Route keys served by an HTML page: its bundle (for listen()) and an in-process handler (for handle()). */
   private htmlRoutes = new Map<string, HtmlRoute>();
+  /** Route keys a wildcard page leaves to the 404 handling (see compile()). */
+  private reservedKeys: string[] = [];
 
   constructor(
     private readonly config: ApplicationConfig,
@@ -40,6 +43,11 @@ export class HtmlRoutesCompiler {
     return out;
   }
 
+  /** The pages' route keys and the reservations, for the 405's `Allow` (see allowedMethods). */
+  get paths(): HtmlPaths {
+    return { pages: [...this.htmlRoutes.keys()], reserved: this.reservedKeys };
+  }
+
   /**
    * useHtml() pages. Bun serves them natively, outside the compiled table, so conflicts are
    * checked here: a GET route, mount, static prefix or gateway on the same path is an
@@ -52,6 +60,7 @@ export class HtmlRoutesCompiler {
     const pages = new Map<string, HtmlRoute>();
 
     this.htmlRoutes = pages;
+    this.reservedKeys = [];
 
     if (this.config.htmlPages.length === 0) return;
 
@@ -156,6 +165,7 @@ export class HtmlRoutesCompiler {
       }
 
       (routes[key] ??= {}).GET = reserved;
+      this.reservedKeys.push(key);
       this.registry.list({ method: 'GET', path: key, controller: 'html', handler: 'notFound' });
     };
 

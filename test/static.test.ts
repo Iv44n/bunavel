@@ -158,12 +158,13 @@ describe('useStaticAssets', () => {
     }
   });
 
-  test('only GET and HEAD; other methods and misses get the app 404 and its middleware', async () => {
+  test('only GET and HEAD; other methods get a 405, misses the app 404', async () => {
     const app = await create();
     const post = await app.handle('/static/app.js', { method: 'POST' });
 
-    expect(post.status).toBe(404);
-    expect(await post.json()).toEqual({ statusCode: 404, message: 'Not Found' });
+    expect(post.status).toBe(405);
+    expect(post.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+    expect(await post.json()).toEqual({ statusCode: 405, message: 'Method Not Allowed' });
     expect((await app.handle('/static/app.js', { method: 'HEAD' })).status).toBe(200);
     expect((await app.handle('/static/app.js/')).status).toBe(404); // a file has no trailing slash
   });

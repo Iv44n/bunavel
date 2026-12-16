@@ -27,10 +27,15 @@ export interface CorsPolicy {
   reflectHeaders: boolean;
   preflightContinue: boolean;
   optionsSuccessStatus: number;
+  /** Fields added to `Vary` on every response (the `vary` option). */
+  vary: string[];
 }
 
 const list = (v: string | string[] | undefined): string | undefined =>
   v === undefined ? undefined : Array.isArray(v) ? v.join(',') : v;
+
+/** An HTTP field name (an RFC 9110 token, without `*`), or `*` alone. */
+const FIELD = /^(?:\*|[!#$%&'+.^_`|~0-9A-Za-z-]+)$/;
 
 /** Throws at boot on options that can't work, such as `origin: '*'` with credentials. @internal */
 export function corsPolicy(options: CorsOptions, where: string): CorsPolicy {
@@ -69,6 +74,19 @@ export function corsPolicy(options: CorsOptions, where: string): CorsPolicy {
   if (options.maxAge !== undefined && !(Number.isInteger(options.maxAge) && options.maxAge >= 0))
     throw new Error(`${where}: maxAge must be a whole number of seconds`);
 
+  // 'A, B' and ['A', 'B'] alike; unknown (an untyped caller's number) fails below.
+  const vary: unknown[] = [options.vary ?? []]
+    .flat()
+    .flatMap((v: unknown) => (typeof v === 'string' ? v.split(',').map((f) => f.trim()) : [v]));
+
+  if (!vary.every((f): f is string => typeof f === 'string' && FIELD.test(f)))
+    throw new Error(`${where}: vary holds header names, e.g. ['Accept-Language']`);
+
+  // Each field once (names are case-insensitive); `*` stands for all of them.
+  const fields = vary.includes('*')
+    ? ['*']
+    : vary.filter((f, i) => vary.findIndex((g) => g.toLowerCase() === f.toLowerCase()) === i);
+
   const common: Record<string, string> = {};
 
   if (credentials) common['access-control-allow-credentials'] = 'true';
@@ -98,6 +116,7 @@ export function corsPolicy(options: CorsOptions, where: string): CorsPolicy {
     reflectHeaders: allowed === undefined,
     preflightContinue: options.preflightContinue === true,
     optionsSuccessStatus: status,
+    vary: fields,
   };
 }
 
