@@ -97,9 +97,12 @@ See [Testing](/docs/fundamentals/testing) for the testing module.
 
 ## It behaves like TCP
 
-`test/microservices-in-process-parity.test.ts` runs the same handlers and calls over in-process and TCP
-and expects identical results: replies, streams, every error shape, guards, schema validation,
-filters, interceptors, timeouts, aborts, missing handlers, drain and close.
+The same handlers and calls give the same results over in-process and TCP. That covers:
+
+- replies, streams and every error shape
+- guards, schema validation, filters and interceptors
+- timeouts, aborts and missing handlers
+- drain and close
 
 ### Payloads are JSON
 
