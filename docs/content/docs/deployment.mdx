@@ -174,6 +174,13 @@ or a cross-platform `--target`. [Details](#what-aot-refuses) has the list.
 
 ## Running in production
 
+### Installing dependencies
+
+`bun install --production` installs the bunavel packages and the SDKs your app lists, about 9 MB for
+`bunavel` alone. Optional peers stay out until you add them (`bun add inngest`). Put every SDK the app
+uses at runtime in `dependencies`. A production install may or may not keep one listed in
+`devDependencies` (see [Production installs](#production-installs)).
+
 ### Environment
 
 `bun dist/main.js` and a compiled executable load env files from the working directory the way Bun does:
@@ -259,6 +266,24 @@ error naming the packages to add (`bun add bullmq ioredis`).
 A `Bun.build` plugin decides this per `import()` inside a bunavel package. It doesn't use the global
 `external` list, which would cut the module out of dependent packages and hide a missing package in your
 own code.
+
+### Production installs
+
+Bun installs an optional peer when the same name is resolved anywhere in the install. That includes a
+`devDependencies` entry that `--production` then leaves out. Two cases follow from it:
+
+- **An SDK in your `devDependencies`** can still be installed by `--production` when a bunavel package
+  has it as an optional peer. Don't rely on that either way: list what runs in production in
+  `dependencies`.
+- **bunavel's sources in your own workspace** (`packages/*` next to your app) bring their own
+  `devDependencies`, which name every SDK. Install with `bun install --omit=dev --omit=peer` there. Your
+  app's `dependencies` and `optionalDependencies` still install.
+
+`--omit=peer` also skips required peers that Bun would install for you, so list those in your
+`dependencies`.
+
+The `bunavel` package doesn't repeat its packages' optional peers. Each peer is declared
+once, on the package that loads it.
 
 ### What AOT refuses
 
