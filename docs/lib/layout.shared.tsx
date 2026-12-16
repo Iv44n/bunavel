@@ -7,6 +7,7 @@ export function baseOptions(): BaseLayoutProps {
       // JSX supported
       title: appName,
     },
+    links: [{ text: 'Blog', url: '/blog', active: 'nested-url' }],
     githubUrl: repoUrl,
   };
 }

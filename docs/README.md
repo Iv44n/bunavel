@@ -9,8 +9,8 @@ bun install
 bun run dev          # http://localhost:3000
 bun run build        # production build; fails on MDX errors and broken pages
 bun run types:check
-bun scripts/check-mdx.ts   # lists {, } and < outside code, which MDX would parse
-bun scripts/check-links.ts # lists /docs links and #anchors that point at no page or heading
+bun scripts/check-mdx.ts   # lists {, } and < outside code in docs and blog posts, which MDX would parse
+bun scripts/check-links.ts # lists /docs and /blog links and #anchors that point at no page or heading
 ```
 
 Run `bun fmt` from the repository root, not from `docs/`: only the root `.gitignore` is read, and it
@@ -22,6 +22,10 @@ Pages are MDX files in `content/docs`. Each folder is a sidebar category; its `m
 pages, and `content/docs/meta.json` orders the categories. Site name, routes and the repository for
 "Edit on GitHub" links are in `lib/shared.ts`.
 
+Blog posts are MDX files in `content/blog`, one per post, with `title`, `description`, `author` and
+`date` in the frontmatter. `lib/blog.ts` loads them; the routes are under `app/blog`. The writing
+rules below apply to posts too, except where a rule says otherwise.
+
 ## Writing pages
 
 - **Teach, then reference.** Open with what the feature is for, show the smallest example that runs,
@@ -31,7 +35,9 @@ pages, and `content/docs/meta.json` orders the categories. Site name, routes and
 - **Only what exists.** Every API on a page is in `packages/*/src`; non-trivial examples are
   type-checked before they're published. Adapt examples from `test/`, `samples/` and `tutorials/` where possible.
 - **Stand alone.** Describe bunavel on its own terms, without comparisons to other frameworks. Mention
-  another framework only where bunavel interoperates with it.
+  another framework only where bunavel interoperates with it. Blog posts are the exception: a
+  benchmark post compares by nature. Compare with numbers and their context, and don't knock the
+  other framework.
 - **Main text is what the user does and sees.** Internals (timers, cache sizes, scan limits, costs in
   ns or µs, which Bun API runs underneath) go in a `## Details` section at the end. Cut them if they
   don't change what the user writes. Keep one cost sentence where performance is the point of the feature.

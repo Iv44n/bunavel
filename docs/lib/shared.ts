@@ -1,6 +1,8 @@
 import { createGetUrl } from 'fumadocs-core/source';
 
 export const appName = 'bunavel';
+// The site's public origin, for absolute URLs (feeds, Open Graph images).
+export const siteUrl = 'https://bunavel.com';
 export const docsRoute = '/docs';
 export const docsImageRoute = '/og/docs';
 

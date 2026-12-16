@@ -1,0 +1,147 @@
+---
+title: 'bunavel: 36% more throughput than Laravel Rust on Laravel Cloud, with up to 86% less memory'
+description: Laravel's framework benchmark, run on Laravel Cloud. Why bunavel exists, how twelve days of work got it here, and what the numbers do and don't show.
+author: Faithful Ojebiyi
+date: 2026-12-16
+---
+
+We ran bunavel through Laravel's framework benchmark on Laravel Cloud, following its reproduction steps: the same instance sizes, database and k6 script as Laravel's own post. In runs on the same day, bunavel served 1,979 successful requests per second in its best 10-second window, on one vCPU. Laravel Rust served 1,452, so bunavel served 36% more. Against the 1,774 req/s Laravel published for Laravel Rust, it would be 12% more.
+
+The 86% is the experimental ahead-of-time (AOT) build: 56 MiB at peak against Laravel Rust's 401 MiB, on Cloud's memory metric. The plain build used 206 MiB, 49% less. Laravel's post reports 179 MB for Laravel Rust, a gap we haven't explained, so compare memory only within our runs.
+
+Every bunavel build hit the test's 2,000 req/s ceiling rather than its own limit. The default bunavel build also writes its SQL by hand, while Laravel Rust goes through an ORM.
+
+The rest of this post covers:
+
+- why bunavel exists and how it got here
+- how we ran the benchmark, and the results
+- the caveats, and what we fixed because of it
+
+## Why bunavel
+
+I've used [NestJS](https://nestjs.com) for six years. It is the framework that inspired bunavel: decorators, modules, dependency injection and the overall shape of an application all come from there. NestJS showed me how pleasant a structured TypeScript backend can be. A project keeps its shape as it grows, and a new teammate knows where things go.
+
+bunavel asks what that looks like built directly on Bun's own primitives:
+
+- Controller routes compile at boot into flat functions handed to `Bun.serve({ routes })`, so Bun's native router does the matching.
+- Data and infrastructure modules sit on `Bun.SQL`, `Bun.redis`, `Bun.S3Client`, `Bun.cron` and Bun's WebSocket server.
+- Decorators are TC39 standard decorators, with no `reflect-metadata` and no compile step during development.
+- Validation takes any [Standard Schema](https://standardschema.dev) library, and the handler's types come from its path and schemas.
+
+If you have written a NestJS app, a bunavel app will look familiar. The [Introduction](/docs) and [First steps](/docs/overview/first-steps) show the smallest one.
+
+## Twelve days of work
+
+The first commit landed on 4 December 2026. By 16 December, twelve days later, the repository had about 240 commits. Roughly in order:
+
+- **Core and HTTP.** Dependency injection, route compilation, guards, interceptors, filters and validation, then middleware, static files, uploads, Server-Sent Events, compression, CORS, sessions and versioning.
+- **Data.** SQL on `Bun.SQL`, Redis and caching, then Drizzle, Prisma, TypeORM and Mongoose modules, each with a transaction host.
+- **Microservices.** TCP, Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC transports, with a native wire format by default.
+- **Reliability.** A transactional outbox, durable workflows, distributed locks, idempotency keys, signed webhooks and resilience decorators.
+- **Docs.** This site, fifteen tutorials and a set of runnable samples, written against the code and type-checked.
+- **Builds.** The `bunavel` CLI, single-file executables, and `bunavel build --aot` for Bun's experimental ahead-of-time compiler.
+
+Along the way, `bench/` measured bunavel against hand-written `Bun.serve` and other frameworks on one machine. Those results are on the [Benchmarks](/docs/discover/benchmarks) page. They told us about per-request overhead, but not how bunavel behaves deployed, behind an edge, talking to a real database.
+
+## The benchmark that started this
+
+On 1 December, Laravel published [Laravel Rust: 18× the throughput of Laravel PHP](https://laravel.com/blog/laravel-rust-benchmark). It runs the same small JSON API, a feed of "chirps", in seven frameworks on Laravel Cloud. It runs two separate load profiles and reports each app's best window:
+
+- `ramp`: 1 to 2,000 requests per second over 20 minutes.
+- `steady`: 50 requests per second for 5 minutes.
+
+JLarky then ported the Laravel Rust app to TypeScript in [laravel-ts](https://github.com/JLarky/laravel-ts), on Node, Bun and Deno. The port comes with a conformance suite: 26 fixtures that check each response byte for byte against the reference app. A fork of the harness, [laravel-framework-benchmarking-2026](https://github.com/JLarky/laravel-framework-benchmarking-2026), runs the ports in Docker next to Laravel Rust. That work made the comparison possible, and we built on it directly.
+
+We wrote the chirper app in bunavel, in [`bench/chirper`](https://github.com/faithfulojebiyi/bunavel/tree/main/bench/chirper):
+
+- It passes all 26 conformance fixtures, so its responses are byte-identical to Laravel Rust's.
+- It runs the same queries: 3 per feed page and 2 per chirp.
+- Every query is a prepared statement on `Bun.SQL` through `bunavel/sql`.
+
+Before going to the cloud, we ran a fixed-concurrency test on a Mac: 64 concurrent connections, 12-second runs, one CPU core per app. bunavel served about 16,500 requests per second and Laravel Rust about 9,100. That is not the official benchmark. It ran on a laptop, with a different load shape and no network in between, so we don't quote it beyond this paragraph.
+
+## How we ran it
+
+We followed the harness's [reproduction steps](https://github.com/laravel/laravel-framework-benchmarking-2026#reproduce-the-http-benchmarks) on Laravel Cloud, in a public fork: [faithfulojebiyi/laravel-framework-benchmarking-2026](https://github.com/faithfulojebiyi/laravel-framework-benchmarking-2026). The full numbers are in its [RESULTS.md](https://github.com/faithfulojebiyi/laravel-framework-benchmarking-2026/blob/main/RESULTS.md).
+
+| Item      | Value                                                                                          |
+| --------- | ---------------------------------------------------------------------------------------------- |
+| Region    | Canada Central (`ca-central-1`)                                                                |
+| Apps      | One fixed `pro.m-1vcpu-4gb` replica each, no autoscaling or scale-to-zero, edge cache bypassed |
+| Databases | One dedicated MySQL 8.4 Pro 4 GiB cluster per app, 10 authors and 200 chirps                   |
+| Generator | A separate `pro.m-2vcpu-8gb` app running k6 v2.3.0, with the harness's unchanged k6 script     |
+| Profiles  | `ramp`: 1 to 2,000 req/s over 20 minutes. `steady`: 50 req/s for 5 minutes.                    |
+| Runs      | Two per app for bunavel AOT, bunavel and Laravel Rust; three for each Drizzle build            |
+
+The fork's `laravel-rust/` directory is unchanged from upstream. We ran four bunavel builds:
+
+- **bunavel AOT.** The plain SQL build compiled to a native executable by Bun's experimental ahead-of-time compiler, on a Bun 1.5 canary.
+- **bunavel (plain SQL).** Bun 1.4, Cloud's runtime, with hand-written SQL on `Bun.SQL`.
+- **bunavel + Drizzle ORM.** The data layer through the Drizzle ORM 1.0 release candidate (`1.0.0-rc.6`), eager-loading authors with the same query counts as Laravel Rust.
+- **bunavel + Drizzle AOT.** The Drizzle build compiled ahead of time, on a Bun 1.5 canary.
+
+## Results
+
+Peak req/s is the best 10-second window of the ramp with no failed request, the same method as Laravel's post. Each figure is the mean of the runs. Percentages compare with Laravel Rust from the same runs, not with the figures in Laravel's post.
+
+| App                        |   Peak req/s |    Peak memory | Median / p99 at peak |
+| -------------------------- | -----------: | -------------: | -------------------: |
+| bunavel AOT (experimental) | 1,972 (+36%) |  56 MiB (−86%) |          86 / 163 ms |
+| bunavel (plain SQL)        | 1,979 (+36%) | 206 MiB (−49%) |         135 / 306 ms |
+| bunavel + Drizzle ORM      | 1,960 (+35%) | 279 MiB (−30%) |         282 / 501 ms |
+| bunavel + Drizzle AOT      | 1,976 (+36%) | 198 MiB (−51%) |         183 / 366 ms |
+| Laravel Rust               |        1,452 |        401 MiB |          53 / 108 ms |
+
+Every bunavel build peaked in the last 40 seconds of the ramp, within 2.5% of the 2,000 req/s ceiling. Their real limits are at or above these figures. bunavel AOT had the most CPU left, peaking at 81 to 83%. The Drizzle builds had the least, at 93 to 98%. Laravel Rust peaked about 14.5 minutes into the ramp, at 98% CPU.
+
+Latency at peak is measured at each app's own peak. bunavel's peaks are about 500 req/s higher than Laravel Rust's, so that column doesn't compare equal load. The steady run does:
+
+| App                   | Median / p99 at 50 req/s |
+| --------------------- | -----------------------: |
+| bunavel AOT           |              80 / 205 ms |
+| bunavel (plain SQL)   |              52 / 144 ms |
+| bunavel + Drizzle ORM |              60 / 154 ms |
+| bunavel + Drizzle AOT |              85 / 211 ms |
+| Laravel Rust          |              52 / 160 ms |
+
+At 50 req/s, the plain bunavel build and Laravel Rust have the same median latency. The AOT builds are slower here, which the caveats cover.
+
+### Failed requests
+
+The ramp runs had between 0 and 13 failed requests each, out of more than a million. They were k6 timeouts and connection resets late in the ramp, on Laravel Rust's runs as well as bunavel's. Over the ramp, k6 also dropped 10 to 11% of Laravel Rust's arrivals, against under 1% for each bunavel build.
+
+One steady run of bunavel + Drizzle had 95 failed requests, 0.6% of the run: 93 HTTP 502 responses from Cloud's edge and 2 timeouts. A 502 means the edge got no valid response from the app. We haven't determined the cause. The other two Drizzle steady runs had 0 and 1 failures. In every run, no failed request was an HTTP error response sent by a bunavel app.
+
+## Caveats
+
+- **The 2,000 req/s ceiling.** The ramp stops at 2,000 req/s. It can't rank the bunavel builds against each other, and the gap to Laravel Rust could be larger than shown.
+- **Laravel Rust ran below the published figure.** Laravel's post reports 1,774 req/s. It peaked at 1,444 and 1,460 here, and we haven't explained the difference. Against 1,774, bunavel's 1,979 would be 12% higher, not 36%.
+- **Memory may be measured differently.** Our figure is the highest reading of Cloud's container memory metric, around the ramp, taken the same way for every app. Laravel Rust's 401 MiB is well above the 179 MB in Laravel's post, and we haven't explained the gap. Compare memory within our table only.
+- **Hand-written SQL against an ORM.** The default bunavel build skips an ORM, and Laravel Rust uses one. The Drizzle rows are the closer comparison.
+- **AOT is experimental.** It needs a Bun canary, so the AOT rows also run a newer runtime than the plain build.
+- **AOT at light load.** Both AOT builds' medians at 50 req/s are 20 to 30 ms higher than the plain builds', in every run. The cause is unknown. An earlier AOT run on the plain bunavel app had a 50.7 ms median. Locally, the AOT executable and the plain build match within about 0.5 ms at light load.
+- **AOT depends on the canary.** An earlier canary build peaked at 114 and 134 MiB in two runs, with higher latency at peak.
+- **Run order.** Rounds 1 and 2 ran Laravel Rust, bunavel, bunavel AOT and bunavel + Drizzle in rotating order. The third Drizzle run and the three Drizzle AOT runs came afterwards.
+- **Two or three runs per app.** Peak throughput varied by about 1.5% between runs of the same app; latency varied more.
+- **A small app.** The chirper API is two routes over a tiny dataset. A larger app will behave differently.
+
+## What the benchmark taught us
+
+Porting the app, deploying it and reading the results turned up gaps in bunavel. The chirper app worked around some with its own code. These fixes are now on `main`:
+
+- **405 with `Allow`, and 404s through filters.** The port needed its own fallback to answer a wrong method with 405, as the reference app does. bunavel now does it, answers a plain `OPTIONS` with 204, and sends unmatched requests through global exception filters. See [Routing](/docs/http/routing#unmatched-requests-404-405-and-options).
+- **CORS on every response.** `cors()` takes a `vary` option, and CORS headers now stay on responses that earlier middleware answers or throws. See [CORS](/docs/security/cors).
+- **Multiple processes.** The port had a hand-written cluster script. `Bunavel.cluster()` now runs one worker per core on one port, restarts crashed workers and forwards shutdown signals. See [Multiple processes](/docs/http/cluster).
+- **AOT detection under forced colour.** Cloud's build sets `FORCE_COLOR`, which hid the `--aot` flag from the CLI's check. The check now turns colour off first.
+- **Smaller production installs.** In a workspace layout, optional peers declared twice pulled most SDKs into a `--production` install of bunavel's packages. Fixing the umbrella package took that install from 311 MB to 93 MB. Removing the last duplicated peer, in the Drizzle change, brought it to 2 MB. The Cloud deploy folder now installs one package, `drizzle-orm`, about 10 MB. See [Production installs](/docs/deployment#production-installs).
+- **Drizzle 1.0.** bunavel now develops and tests against the Drizzle ORM 1.0 release candidate (`1.0.0-rc.6`) on `Bun.SQL`, with 0.45 still covered in CI. See [Drizzle](/docs/data/drizzle).
+
+## What's next
+
+We plan to run the benchmark again on the updated framework, with the same setup and the same k6 script. The results will go here when the runs are done.
+
+{/* POST-FIX RESULTS: to be filled in after the re-run */}
+
+bunavel 0.1.0 on npm is coming. Until then, the [repository](https://github.com/faithfulojebiyi/bunavel) has the code and the chirper app, and the fork above has every run behind the tables.
+
+If you find a mistake in how we ran or read the benchmark, please open an issue on the [repository](https://github.com/faithfulojebiyi/bunavel/issues), and we'll correct the post.
