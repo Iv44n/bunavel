@@ -1,5 +1,5 @@
 import { InjectionToken } from '@bunavel/core';
-import pkg from '../package.json' with { type: 'json' };
+import { version } from '../package.json' with { type: 'json' };
 import type { MailQueueLink } from './interfaces/mail-queue-link.interface';
 import type { MailerOptions } from './interfaces/mailer-options.interface';
 
@@ -12,4 +12,4 @@ export const MAIL_QUEUE = new InjectionToken<MailQueueLink>('MAIL_QUEUE');
 export const QUEUE = Symbol('bunavel:mail:queue');
 
 /** Read from package.json; Bun inlines the value when bundling or compiling. */
-export const USER_AGENT = `bunavel-mail/${pkg.version}`;
+export const USER_AGENT = `bunavel-mail/${version}`;
