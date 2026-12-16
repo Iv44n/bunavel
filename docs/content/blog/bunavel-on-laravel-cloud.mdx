@@ -15,7 +15,7 @@ The rest of this post covers:
 
 - why bunavel exists and how it got here
 - how we ran the benchmark, and the results
-- the caveats, and what we fixed because of it
+- the caveats
 
 ## Why bunavel
 
@@ -125,20 +125,7 @@ One steady run of bunavel + Drizzle had 95 failed requests, 0.6% of the run: 93 
 - **Two or three runs per app.** Peak throughput varied by about 1.5% between runs of the same app; latency varied more.
 - **A small app.** The chirper API is two routes over a tiny dataset. A larger app will behave differently.
 
-## What the benchmark taught us
-
-Porting the app, deploying it and reading the results turned up gaps in bunavel. The chirper app worked around some with its own code. These fixes are now on `main`:
-
-- **405 with `Allow`, and 404s through filters.** The port needed its own fallback to answer a wrong method with 405, as the reference app does. bunavel now does it, answers a plain `OPTIONS` with 204, and sends unmatched requests through global exception filters. See [Routing](/docs/http/routing#unmatched-requests-404-405-and-options).
-- **CORS on every response.** `cors()` takes a `vary` option, and CORS headers now stay on responses that earlier middleware answers or throws. See [CORS](/docs/security/cors).
-- **Multiple processes.** The port had a hand-written cluster script. `Bunavel.cluster()` now runs one worker per core on one port, restarts crashed workers and forwards shutdown signals. See [Multiple processes](/docs/http/cluster).
-- **AOT detection under forced colour.** Cloud's build sets `FORCE_COLOR`, which hid the `--aot` flag from the CLI's check. The check now turns colour off first.
-- **Smaller production installs.** In a workspace layout, optional peers declared twice pulled most SDKs into a `--production` install of bunavel's packages. Fixing the umbrella package took that install from 311 MB to 93 MB. Removing the last duplicated peer, in the Drizzle change, brought it to 2 MB. The Cloud deploy folder now installs one package, `drizzle-orm`, about 10 MB. See [Production installs](/docs/deployment#production-installs).
-- **Drizzle 1.0.** bunavel now develops and tests against the Drizzle ORM 1.0 release candidate (`1.0.0-rc.6`) on `Bun.SQL`, with 0.45 still covered in CI. See [Drizzle](/docs/data/drizzle).
-
 ## What's next
-
-We plan to run the benchmark again on the updated framework, with the same setup and the same k6 script. The results will go here when the runs are done.
 
 {/* POST-FIX RESULTS: to be filled in after the re-run */}
 
