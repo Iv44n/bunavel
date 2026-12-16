@@ -5,7 +5,10 @@ import { blogRoute, formatDate, getPosts } from '@/lib/blog';
 export const metadata: Metadata = {
   title: 'Blog',
   description: 'News, benchmarks and release notes from the bunavel project.',
-  alternates: { types: { 'application/rss+xml': `${blogRoute}/rss.xml` } },
+  alternates: {
+    canonical: blogRoute,
+    types: { 'application/rss+xml': `${blogRoute}/rss.xml` },
+  },
 };
 
 export default function BlogIndex() {

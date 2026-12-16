@@ -3,9 +3,9 @@
   "version": "0.0.78",
   "private": true,
   "scripts": {
-    "build": "next build",
+    "build": "next build && bun scripts/postbuild.ts",
     "dev": "next dev",
-    "start": "next start",
+    "preview": "bunx wrangler pages dev out",
     "types:check": "next typegen && tsc --noEmit",
     "og": "bun scripts/og-image.tsx"
   },

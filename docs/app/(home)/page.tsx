@@ -12,6 +12,8 @@ export const metadata: Metadata = {
   title: { absolute: 'bunavel: structure your Bun app without slowing it down' },
   description:
     'bunavel gives you controllers, modules and dependency injection on Bun. Each route compiles to one function at boot.',
+  // the site's address, so copies on other hosts (such as *.pages.dev) don't compete in search
+  alternates: { canonical: '/' },
 };
 
 export default function HomePage() {

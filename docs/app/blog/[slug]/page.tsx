@@ -49,6 +49,7 @@ export async function generateMetadata(props: PageProps<'/blog/[slug]'>): Promis
     title: post.data.title,
     description: post.data.description,
     authors: [{ name: post.data.author }],
+    alternates: { canonical: post.url },
     openGraph: {
       siteName: appName,
       type: 'article',

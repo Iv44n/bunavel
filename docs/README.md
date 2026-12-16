@@ -7,7 +7,8 @@ with its own `package.json` and lockfile, outside the framework's workspaces.
 cd docs
 bun install
 bun run dev          # http://localhost:3000
-bun run build        # production build; fails on MDX errors and broken pages
+bun run build        # the static site in out/ (see CLOUDFLARE.md); fails on MDX errors and broken pages
+bun run preview      # serves out/ with wrangler, redirects and headers included
 bun run types:check
 bun scripts/check-mdx.ts   # lists {, } and < outside code in docs and blog posts, which MDX would parse
 bun scripts/check-links.ts # lists /docs and /blog links and #anchors that point at no page or heading
@@ -15,6 +16,9 @@ bun scripts/check-links.ts # lists /docs and /blog links and #anchors that point
 
 Run `bun fmt` from the repository root, not from `docs/`: only the root `.gitignore` is read, and it
 keeps the build output out.
+
+The site deploys to Cloudflare Pages as static files; `CLOUDFLARE.md` has the build, the project
+settings and the domain setup.
 
 ## Structure
 

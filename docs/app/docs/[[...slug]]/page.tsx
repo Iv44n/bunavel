@@ -55,6 +55,9 @@ export async function generateMetadata(props: PageProps<'/docs/[[...slug]]'>): P
   return {
     title: page.data.title,
     description: page.data.description,
+    // The canonical URL keeps copies on other hosts (such as *.pages.dev) out of search results.
+    // The Markdown copy is for tools that read pages; a static site can't pick it by `Accept`.
+    alternates: { canonical: page.url, types: { 'text/markdown': `${page.url}.md` } },
     // A page's openGraph replaces the root layout's, so it repeats siteName.
     openGraph: {
       siteName: appName,

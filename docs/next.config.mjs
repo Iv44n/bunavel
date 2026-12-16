@@ -1,46 +1,28 @@
 import { createMDX } from 'fumadocs-mdx/next';
+import { redirects } from './lib/redirects.mjs';
 
 const withMDX = createMDX();
+const dev = process.env.NODE_ENV === 'development';
 
 /** @type {import('next').NextConfig} */
 const config = {
   reactStrictMode: true,
-  // Pages that moved; the old URLs may be linked from outside the site.
-  async redirects() {
-    return (
-      [
-        [
-          '/docs/http/webhooks-:page(deliveries|security|receiving|testing)',
-          '/docs/http/webhooks/:page',
-        ],
-        ['/docs/reliability/durable-workflows', '/docs/reliability/workflows'],
-        [
-          '/docs/reliability/workflow-:page(waits|compensation|schedules|operations)',
-          '/docs/reliability/workflows/:page',
-        ],
-        ['/docs/application/inngest-:page(connect|testing)', '/docs/application/inngest/:page'],
-        ['/docs/application/:page(redis|caching)', '/docs/data/:page'],
-      ]
-        // the Markdown copy of each page (`/docs/<page>.md`) moved with it
-        .flatMap(([source, destination]) => [
-          [source, destination],
-          [`${source}.md`, `${destination}.md`],
-        ])
-        .map(([source, destination]) => ({ source, destination, permanent: true }))
-    );
-  },
-  async rewrites() {
-    return [
-      {
-        source: '/docs/:path*.md',
-        destination: '/llms.mdx/docs/:path*.md',
-      },
-      {
-        source: '/docs/:path*.txt',
-        destination: '/llms.mdx/docs/:path*.txt',
-      },
-    ];
-  },
+  // `next build` writes a static site to `out/` for Cloudflare Pages (see CLOUDFLARE.md).
+  // `next dev` stays a server: in export mode it refuses the `.md` rewrite below.
+  output: dev ? undefined : 'export',
+  // `/docs/x` is written to `out/docs/x.html`, which Pages serves at `/docs/x`.
+  trailingSlash: false,
+  // A static site has no server for these. In production, scripts/postbuild.ts writes the
+  // redirects to `out/_redirects` and puts the Markdown copies at `/docs/<page>.md`.
+  ...(dev && {
+    async redirects() {
+      return redirects.map((redirect) => ({ ...redirect, permanent: true }));
+    },
+    async rewrites() {
+      // (`/docs/<page>.txt` is the page's own client payload in a static build)
+      return [{ source: '/docs/:path*.md', destination: '/llms.mdx/docs/:path*.md' }];
+    },
+  }),
 };
 
 export default withMDX(config);

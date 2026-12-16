@@ -1,5 +1,7 @@
 import { docsLlms } from '@/lib/source';
 
+// written to a file at build time
+export const dynamic = 'force-static';
 export const revalidate = false;
 // other paths are 404s, never cached responses
 export const dynamicParams = false;

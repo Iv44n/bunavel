@@ -1,6 +1,8 @@
 import { appName, siteUrl } from '@/lib/shared';
 import { blogRoute, getPosts } from '@/lib/blog';
 
+// written to a file at build time
+export const dynamic = 'force-static';
 export const revalidate = false;
 
 const escape = (s: string) =>
