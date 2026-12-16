@@ -350,8 +350,11 @@ describe('serving functions', () => {
   }
 
   test('keep-alive sockets are idle-reaped again after a GET or a run', async () => {
+    // Bun checks idle sockets on a 4s tick: with idleTimeout 5 a socket closes no sooner than 4s
+    // after its last byte on any Bun (4–8s on 1.4.x). With 1s the next tick, which may come at
+    // once, closes it, so that would not tell the idle reaper from an early hang-up.
     @Module({
-      imports: [InngestModule.forRoot({ id: 'test-app', ...devClient, idleTimeout: 1 })],
+      imports: [InngestModule.forRoot({ id: 'test-app', ...devClient, idleTimeout: 5 })],
       providers: [Pricing, Orders],
     })
     class Reaped {}
@@ -360,26 +363,26 @@ describe('serving functions', () => {
     apps.push(app);
     const server = await listenLocal(app, {
       reusePort: false,
-      idleTimeout: 1,
+      idleTimeout: 5,
     });
     const body = runRequest('test-app-on-ping', { name: 'test/ping', data: { n: 1 } }).body;
     const [get, run] = await Promise.all([
-      rawExchange(server, 'GET /api/inngest HTTP/1.1\r\nHost: x\r\n\r\n', 9000),
+      rawExchange(server, 'GET /api/inngest HTTP/1.1\r\nHost: x\r\n\r\n', 9_500),
       rawExchange(
         server,
         'POST /api/inngest?fnId=test-app-on-ping&stepId=step HTTP/1.1\r\nHost: x\r\n' +
           `Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
-        9000,
+        9_500,
       ),
     ]);
 
     expect(get.status).toBe('HTTP/1.1 200 OK');
     expect(run.status).toStartWith('HTTP/1.1 206');
-    // rawExchange fails if a socket stays open past 9s. Bun reaps an idle socket no sooner than
-    // its idleTimeout (1s here), so these closes are the idle reaper, not an early hang-up.
-    expect(get.closedAfter).toBeGreaterThanOrEqual(900);
-    expect(run.closedAfter).toBeGreaterThanOrEqual(900);
-  }, 15_000);
+    // rawExchange fails if a socket stays open past 9.5s (a run that left the timeout off), and
+    // a close before 4s would be a hang-up, not the idle reaper.
+    expect(get.closedAfter).toBeGreaterThanOrEqual(3900);
+    expect(run.closedAfter).toBeGreaterThanOrEqual(3900);
+  }, 20_000);
 
   test('a body already read by middleware is an error, not a quiet 400', async () => {
     const app = await Bunavel.create(AppModule);
