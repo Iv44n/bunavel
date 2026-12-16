@@ -1,5 +1,8 @@
 import type { BuildFlags } from '../interfaces/config.interface';
 import { CliError } from './logger';
+import { bunSupportsAot, launcherBun } from './aot-detect';
+
+export { buildHelp, bunSupportsAot, helpListsAot, launcherBun, type BuildHelp } from './aot-detect';
 
 /** The first Bun with ahead-of-time compilation (`bun compile`, `compile.aot` in `Bun.build`). */
 export const AOT_MIN_BUN = '1.4.6-canary.1';
@@ -33,52 +36,6 @@ export type AotCompileOptions = Bun.CompileBuildOptions & {
   aotExplain?: ExplainKind;
   trim?: boolean;
 };
-
-const checked = new Map<string, boolean>();
-
-/**
- * Whether the Bun at `bun` can compile ahead of time. A Bun without it ignores `compile.aot` and
- * quietly builds a JIT executable, so this asks the binary itself: its `build --help` lists
- * `--aot` only when it has the compiler. About 5 ms, once per binary.
- */
-export function bunSupportsAot(bun: string = process.execPath): boolean {
-  let ok = checked.get(bun);
-
-  if (ok === undefined) {
-    try {
-      const help = Bun.spawnSync([bun, 'build', '--help'], { stdout: 'pipe', stderr: 'pipe' });
-
-      ok = help.exitCode === 0 && /\s--aot\s/.test(help.stdout.toString());
-    } catch {
-      ok = false;
-    }
-
-    checked.set(bun, ok);
-  }
-
-  return ok;
-}
-
-/**
- * The Bun that launched this CLI with `bun x` or `bun run`, when it isn't the one running it.
- * The bin's shebang (`#!/usr/bin/env -S bun ...`) starts the `bun` on PATH, so `bun-canary x
- * bunavel` runs the CLI on the stable Bun; the launcher still shows in its user agent
- * (`npm_config_user_agent: bun/<version> ...`) and, from most shells, in `_` (its path), kept
- * only when it names a Bun binary (`bun`, `bun.exe`, `bun-*`; not `bunx`).
- */
-export function launcherBun(
-  env: Record<string, string | undefined> = process.env,
-): { version: string; path: string | undefined } | undefined {
-  const version = /^bun\/(\S+)/.exec(env['npm_config_user_agent'] ?? '')?.[1];
-
-  if (!version || version === Bun.version) return undefined;
-
-  const shell = env['_'];
-  const name = shell?.split(/[/\\]/).pop() ?? '';
-  const path = /^(bun|bun\.exe|bun-.+)$/.test(name) ? shell : undefined;
-
-  return { version, path };
-}
 
 /** `path` as a shell word: single-quoted unless it is plain. */
 const shellWord = (path: string) =>
