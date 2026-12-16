@@ -18,7 +18,7 @@ export class CatsRepository {
   }
 
   async findOne(id: number): Promise<Cat | undefined> {
-    return this.db.query.cats.findFirst({ where: eq(cats.id, id) });
+    return this.db.query.cats.findFirst({ where: { id } });
   }
 
   async create(input: CreateCat): Promise<Cat> {

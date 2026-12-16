@@ -12,7 +12,7 @@ import { AccountsService } from './accounts/accounts.service';
 import { authRateLimit } from './accounts/auth-rate-limit';
 import { CartModule } from './cart/cart.module';
 import { databaseUrl } from './database/database-url';
-import { dbSchema } from './database/db';
+import { relations } from './database/db';
 import { OrdersModule } from './orders/orders.module';
 import { PaymentsModule } from './payments/payments.module';
 import { paymentsConfig } from './payments/payments.config';
@@ -25,7 +25,7 @@ import { ProductsModule } from './products/products.module';
       useFactory: () => ({ url: databaseUrl() }),
     }),
     // Drizzle runs on SqlModule's pool: one set of connections for both.
-    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
+    DrizzleModule.forRoot({ sql: 'default', relations }),
     PasswordsModule.forRoot(),
     AuthModule.forRootAsync({
       imports: [AccountsModule],
@@ -36,7 +36,8 @@ import { ProductsModule } from './products/products.module';
     }),
     // Webhook ids are deduplicated in the outbox's inbox table, on SqlModule's pool too. The
     // app publishes no outbox messages, so the relay stays off. Its tables come from the
-    // migrations (drizzle/0002_outbox.sql), so boot only checks that they exist.
+    // migrations (drizzle/20261214173729_outbox/migration.sql), so boot only checks that they
+    // exist.
     OutboxModule.forRoot({ relay: { enabled: false }, ensureSchema: false }),
     WebhooksModule.forRootAsync({
       outgoing: false, // this app only receives webhooks

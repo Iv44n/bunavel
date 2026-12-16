@@ -11,14 +11,14 @@ import {
   type DrizzleOptionsFactory,
 } from 'bunavel/drizzle';
 import { HealthCheckService, HealthModule, drizzleCheck } from 'bunavel/health';
-import { drizzle, type BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
+import { drizzle, type SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite';
 import { integer, sqliteTable, text, withReplicas } from 'drizzle-orm/sqlite-core';
 
 /* Transaction host edge cases on bun:sqlite: stale frames, savepoint hooks, turns, guards. */
 
 const t = sqliteTable('t', { id: integer('id').primaryKey(), v: text('v').notNull() });
 
-type Db = BunSQLiteDatabase;
+type Db = SQLiteBunDatabase;
 const DDL = 'create table t (id integer primary key, v text not null)';
 const quiet = { log() {}, warn() {} };
 
@@ -190,13 +190,14 @@ describe('db.transaction() guard on bun:sqlite', () => {
     const { app, ids } = await setup();
     const db = app.get(getDrizzleToken<Db>());
 
+    // drizzle-orm v1's types refuse an async callback on a sync driver; the guard is for 0.45
+    // and for code that gets past the types.
     expect(() =>
-      db.transaction((tx) =>
+      db.transaction(((tx: Parameters<Parameters<Db['transaction']>[0]>[0]) =>
         (async () => {
           tx.insert(t).values({ id: 1, v: 'before await' }).run();
           await Bun.sleep(0);
-        })(),
-      ),
+        })()) as never),
     ).toThrow(/returned a promise or an unexecuted query/);
     expect(ids()).toEqual([]);
   });

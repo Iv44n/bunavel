@@ -2,7 +2,7 @@ import { Module } from 'bunavel';
 import { DrizzleModule } from 'bunavel/drizzle';
 import { SqlModule } from 'bunavel/sql';
 import { CatsModule } from './cats/cats.module';
-import { dbSchema } from './database/db';
+import { relations } from './database/db';
 import { SchemaService } from './database/schema.service';
 import { OwnersModule } from './owners/owners.module';
 
@@ -15,7 +15,7 @@ import { OwnersModule } from './owners/owners.module';
       }),
     }),
     // Drizzle runs on SqlModule's pool, through its bun-sql driver.
-    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
+    DrizzleModule.forRoot({ sql: 'default', relations }),
     OwnersModule,
     CatsModule,
   ],

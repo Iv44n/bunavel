@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { SQL } from 'bun';
-import { drizzle, type BunSQLDatabase } from 'drizzle-orm/bun-sql';
+import { drizzle } from 'drizzle-orm/bun-sql';
+import type { BunSQLDatabase } from 'drizzle-orm/bun-sql/postgres';
 import { integer, json, jsonb, pgTable } from 'drizzle-orm/pg-core';
 import { PG_URL, VALUES, stored, tableName } from './fixtures/drizzle-json';
 import { DRIZZLE_V1 } from './fixtures/drizzle-version';
@@ -9,7 +10,7 @@ import { DRIZZLE_V1 } from './fixtures/drizzle-version';
  * drizzle-orm's own `json()` and `jsonb()` on Bun.sql, against a real Postgres (TEST_PG_URL):
  * what bunavel/drizzle/pg's columns are for, and where Drizzle's are fine. On 0.45 they send
  * `JSON.stringify(value)`, which a prepared Bun.sql client JSON-encodes again; v1 binds
- * `sql.json()` (test/drizzle-v1.test.ts runs this file on v1).
+ * `sql.json()` (test/drizzle-v0.test.ts runs this file on 0.45).
  */
 const TABLE = tableName('dz_json_up');
 const theirs = pgTable(TABLE, {

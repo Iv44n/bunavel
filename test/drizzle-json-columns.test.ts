@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { dirname, resolve } from 'node:path';
 import { json, jsonb } from 'bunavel/drizzle/pg';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
+import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api-postgres';
 import { json as drizzleJson, jsonb as drizzleJsonb, integer, pgTable } from 'drizzle-orm/pg-core';
 import { VALUES } from './fixtures/drizzle-json';
 
@@ -58,12 +58,15 @@ describe('bunavel/drizzle/pg json columns', () => {
       c: drizzleJsonb('c').$type<{ n: number }>(),
     });
     const ddl = async (table: unknown) =>
-      (await generateMigration(generateDrizzleJson({}), generateDrizzleJson({ table }))).join('\n');
+      (
+        await generateMigration(await generateDrizzleJson({}), await generateDrizzleJson({ table }))
+      ).join('\n');
     const mine = await ddl(mineTable);
 
     expect(mine).toBe(await ddl(theirsTable));
-    expect(mine).toContain(`"a" jsonb DEFAULT '{"x":1,"list":[true]}'::jsonb NOT NULL`);
-    expect(mine).toContain(`"b" json DEFAULT '[1,"two"]'::json`);
+    // drizzle-kit 0.31 casts the defaults (`'...'::jsonb`); v1 doesn't.
+    expect(mine).toMatch(/"a" jsonb DEFAULT '\{"x":1,"list":\[true\]\}'(::jsonb)? NOT NULL/);
+    expect(mine).toMatch(/"b" json DEFAULT '\[1,"two"\]'(::json)?/);
   });
 
   test("the root entry (bunavel/drizzle) doesn't import drizzle-orm statically", async () => {

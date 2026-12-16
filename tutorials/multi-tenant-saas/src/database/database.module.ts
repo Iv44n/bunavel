@@ -2,7 +2,7 @@ import { Module } from 'bunavel';
 import { DrizzleModule } from 'bunavel/drizzle';
 import { SqlModule } from 'bunavel/sql';
 import { appConfig } from '../config/app.config';
-import { dbSchema } from './db';
+import { relations } from './db';
 
 @Module({
   imports: [
@@ -10,7 +10,7 @@ import { dbSchema } from './db';
     SqlModule.forRootAsync({ useFactory: () => ({ url: appConfig().databaseUrl }) }),
     // Drizzle on that pool, injectable everywhere with @InjectDrizzle(). The tables come from
     // migrations (`bun run migrate`), not from the app's boot.
-    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
+    DrizzleModule.forRoot({ sql: 'default', relations }),
   ],
 })
 export class DatabaseModule {}

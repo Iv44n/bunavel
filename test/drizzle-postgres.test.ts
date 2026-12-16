@@ -16,9 +16,10 @@ import { HealthCheckService, HealthModule, drizzleCheck } from 'bunavel/health';
 import { Outbox, OutboxInbox, OutboxModule, OutboxTransactionRequiredError } from 'bunavel/outbox';
 import { Sql, SqlModule } from 'bunavel/sql';
 import { eq } from 'drizzle-orm';
-import { drizzle, type BunSQLDatabase } from 'drizzle-orm/bun-sql';
+import { drizzle } from 'drizzle-orm/bun-sql';
+import type { BunSQLDatabase } from 'drizzle-orm/bun-sql/postgres';
 import { integer, pgTable, text } from 'drizzle-orm/pg-core';
-import { byId, relational } from './fixtures/drizzle-version';
+import { byId, relational, type Relational } from './fixtures/drizzle-version';
 
 /*
  * Against a real Postgres:
@@ -39,7 +40,7 @@ const orders = pgTable(TABLE, {
 });
 const schema = { orders };
 
-type Db = BunSQLDatabase<typeof schema>;
+type Db = BunSQLDatabase<Relational<typeof schema>>;
 const rel = await relational(schema);
 
 const quiet = { debug() {}, warn() {}, error() {}, log() {} };

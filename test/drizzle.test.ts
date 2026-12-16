@@ -16,9 +16,9 @@ import {
 import { HealthCheckService, HealthModule, drizzleCheck } from 'bunavel/health';
 import { SqlModule } from 'bunavel/sql';
 import { Test } from 'bunavel/testing';
-import { drizzle, type BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
+import { drizzle, type SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import { DRIZZLE_V1, byId, relational } from './fixtures/drizzle-version';
+import { DRIZZLE_V1, byId, relational, type Relational } from './fixtures/drizzle-version';
 
 const users = sqliteTable('users', {
   id: integer('id').primaryKey(),
@@ -26,7 +26,7 @@ const users = sqliteTable('users', {
 });
 const schema = { users };
 
-type Db = BunSQLiteDatabase<typeof schema>;
+type Db = SQLiteBunDatabase<Relational<typeof schema>>;
 const quiet = { debug() {}, warn() {}, error() {}, log() {} };
 const rel = await relational(schema);
 const DDL = 'create table users (id integer primary key, name text not null)';
@@ -356,9 +356,9 @@ describe('transactions (bun:sqlite)', () => {
     let ran = false;
 
     expect(() =>
-      svc.db.transaction(async () => {
+      svc.db.transaction((async () => {
         ran = true;
-      }),
+      }) as never),
     ).toThrow(/synchronous/);
     expect(ran).toBe(false);
     svc.db.transaction((tx) => {

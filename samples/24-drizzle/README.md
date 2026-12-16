@@ -6,6 +6,9 @@ A cats and owners CRUD API on Postgres with `bunavel/drizzle`. Drizzle runs on `
 transaction, so both repositories' writes land in it without passing a `tx` around, and a failed
 adoption rolls both back.
 
+It runs on drizzle-orm v1 (`1.0.0-rc.6`): `src/database/db.ts` passes `defineRelations(schema)` as
+`relations`, and `db.query` takes object filters (`where: { id }`).
+
 Docs: [Drizzle](/docs/data/drizzle) (`docs/content/docs/data/drizzle.mdx`) and
 [SQL](/docs/data/sql).
 

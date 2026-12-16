@@ -9,7 +9,7 @@ import { AccountsService } from './accounts/accounts.service';
 import { authRateLimit } from './accounts/auth-rate-limit';
 import { CartModule } from './cart/cart.module';
 import { databaseUrl } from './database/database-url';
-import { dbSchema } from './database/db';
+import { relations } from './database/db';
 import { OrdersModule } from './orders/orders.module';
 import { ProductsModule } from './products/products.module';
 
@@ -20,7 +20,7 @@ import { ProductsModule } from './products/products.module';
       useFactory: () => ({ url: databaseUrl() }),
     }),
     // Drizzle runs on SqlModule's pool: one set of connections for both.
-    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
+    DrizzleModule.forRoot({ sql: 'default', relations }),
     PasswordsModule.forRoot(),
     AuthModule.forRootAsync({
       imports: [AccountsModule],

@@ -60,7 +60,8 @@ export const resources = pgTable(
 
 /*
  * Two confirmed bookings of one resource must never overlap. drizzle-kit can't express that
- * exclusion constraint, so it lives in a custom migration (drizzle/0001_booking_no_overlap.sql).
+ * exclusion constraint, so it lives in a custom migration
+ * (drizzle/20261214171132_booking_no_overlap/migration.sql).
  */
 export const bookings = pgTable(
   'bookings',

@@ -40,8 +40,8 @@ Scaffold the app with the CLI, and add Drizzle (the ORM) and drizzle-kit (its mi
 ```sh
 bunx bunavel new ecommerce
 cd ecommerce
-bun add drizzle-orm
-bun add -d drizzle-kit
+bun add drizzle-orm@1.0.0-rc.6
+bun add -d drizzle-kit@1.0.0-rc.6
 ```
 
 </Step>
@@ -110,7 +110,7 @@ the column its exact type in TypeScript, and `oneOf()` builds the check constrai
 list:
 
 ```ts title="src/database/schema.ts"
-import { relations, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import {
   type AnyPgColumn,
   boolean,
@@ -123,8 +123,8 @@ import {
   text,
   timestamp,
 } from 'drizzle-orm/pg-core';
-// bunavel's jsonb() for Bun.sql: Drizzle 0.45's own sends JSON text, which Bun.sql encodes
-// again, so Postgres would store a JSON string instead of the object.
+// bunavel's jsonb() binds Bun.sql's sql.json(), so Postgres stores the object (drizzle-orm
+// 0.45's own jsonb() stored a JSON string on Bun.sql; v1's works too).
 import { jsonb } from 'bunavel/drizzle/pg';
 import type { ShippingAddress } from '../orders/dto/order.dto';
 
@@ -244,13 +244,6 @@ export const orderItems = pgTable(
     check('order_items_quantity_check', sql`${t.quantity} > 0`),
   ],
 );
-
-// Relations power `db.query.orders.findMany({ with: { items: true } })`.
-export const ordersRelations = relations(orders, ({ many }) => ({ items: many(orderItems) }));
-
-export const orderItemsRelations = relations(orderItems, ({ one }) => ({
-  order: one(orders, { fields: [orderItems.orderId], references: [orders.id] }),
-}));
 ```
 
 A few details:
@@ -259,14 +252,11 @@ A few details:
   concurrency: the database refuses the second row, whatever the timing.
 - `cart_items` and `order_items` have composite primary keys: a product appears once per cart and
   once per order.
-- The relations at the end don't change the tables. They let a query load an order with its items
-  in one call (step 6).
 
-<Callout type="warn" title="jsonb on Bun.sql">
-  The `jsonb` column comes from `bunavel/drizzle/pg`, not `drizzle-orm/pg-core`. `Bun.sql`
-  JSON-encodes whatever is bound to a `jsonb` parameter, and drizzle-orm 0.45's own `jsonb()` has
-  already turned the value into JSON text, so it would be encoded twice and Postgres would store a
-  JSON _string_ (`"{\"city\": ...}"`) instead of an object. See
+<Callout title="jsonb on Bun.sql">
+  The `jsonb` column comes from `bunavel/drizzle/pg`. It binds `Bun.sql`'s `sql.json()`, so Postgres
+  stores the object, on drizzle-orm 1.0 and 0.45 alike. On 0.45, Drizzle's own `jsonb()` would
+  store a JSON _string_ (`"{\"city\": ...}"`) instead. See
   [JSON columns](/docs/data/drizzle#json-columns). A test in step 8 reads
   `shipping_address ->> 'city'` to keep it that way.
 </Callout>
@@ -274,14 +264,26 @@ A few details:
 Give the database a type once, and reuse it wherever it is injected:
 
 ```ts title="src/database/db.ts"
-import type { BunSQLDatabase } from 'drizzle-orm/bun-sql';
+import { defineRelations } from 'drizzle-orm';
+import type { BunSQLDatabase } from 'drizzle-orm/bun-sql/postgres';
 import * as schema from './schema';
 
-export const dbSchema = schema;
+// Relations power `db.query.orders.findMany({ with: { items: true } })`.
+export const relations = defineRelations(schema, (r) => ({
+  orders: {
+    items: r.many.orderItems({ from: r.orders.id, to: r.orderItems.orderId }),
+  },
+  orderItems: {
+    order: r.one.orders({ from: r.orderItems.orderId, to: r.orders.id }),
+  },
+}));
 
 /** The database's type, given once and used wherever it is injected. */
-export type Db = BunSQLDatabase<typeof schema>;
+export type Db = BunSQLDatabase<typeof relations>;
 ```
+
+`defineRelations()` doesn't change the tables. Its relations let a query load an order with its
+items in one call (step 6), and `db.query` takes object filters such as `where: { id }`.
 
 ### The migration
 
@@ -305,22 +307,15 @@ bunx drizzle-kit generate --name init
 ```
 
 ```text
-6 tables
-cart_items 3 columns 0 indexes 2 fks
-order_items 5 columns 0 indexes 2 fks
-orders 13 columns 1 indexes 1 fks
-products 8 columns 0 indexes 0 fks
-sessions 3 columns 1 indexes 1 fks
-users 5 columns 0 indexes 0 fks
-
-[✓] Your SQL migration file ➜ drizzle/0000_init.sql 🚀
+[✓] Your SQL migration ➜ drizzle/20261214172028_init/migration.sql 🚀
 ```
 
-It writes `drizzle/0000_init.sql` and a snapshot under `drizzle/meta/`; commit both. The SQL is
-plain Postgres, for example:
+It writes a folder, `drizzle/20261214172028_init/`, with `migration.sql` and the `snapshot.json` the
+next `generate` compares against; commit both. The folder name starts with the time you ran
+`generate`, so yours differs. The SQL is plain Postgres, for example:
 
 {/* prettier-ignore */}
-```sql title="drizzle/0000_init.sql"
+```sql title="drizzle/20261214172028_init/migration.sql"
 CREATE TABLE "products" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"sku" text NOT NULL,
@@ -335,6 +330,10 @@ CREATE TABLE "products" (
 	CONSTRAINT "products_stock_check" CHECK ("products"."stock" >= 0)
 );
 ```
+
+The finished app's SQL was generated by drizzle-kit 0.31. drizzle-kit 1.0 creates the same tables
+but names primary keys and unique constraints differently (`<table>_pkey`) and leaves the table
+name out of checks, so your file may not match it line for line.
 
 When the schema changes later, run `bunx drizzle-kit generate` again for the next migration
 (`bun run db:generate` in the finished app). Read the SQL before committing it: you can edit it, as
@@ -410,7 +409,7 @@ import { DrizzleModule } from 'bunavel/drizzle';
 import { HealthModule, sqlCheck } from 'bunavel/health';
 import { SqlModule } from 'bunavel/sql';
 import { databaseUrl } from './database/database-url';
-import { dbSchema } from './database/db';
+import { relations } from './database/db';
 
 @Module({
   imports: [
@@ -419,7 +418,7 @@ import { dbSchema } from './database/db';
       useFactory: () => ({ url: databaseUrl() }),
     }),
     // Drizzle runs on SqlModule's pool: one set of connections for both.
-    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
+    DrizzleModule.forRoot({ sql: 'default', relations }),
     HealthModule.forRoot({ checks: [sqlCheck({ name: 'database' })] }),
   ],
 })
@@ -821,7 +820,7 @@ import { AccountsModule } from './accounts/accounts.module';
 import { AccountsService } from './accounts/accounts.service';
 import { authRateLimit } from './accounts/auth-rate-limit';
 import { databaseUrl } from './database/database-url';
-import { dbSchema } from './database/db';
+import { relations } from './database/db';
 
 @Module({
   imports: [
@@ -830,7 +829,7 @@ import { dbSchema } from './database/db';
       useFactory: () => ({ url: databaseUrl() }),
     }),
     // Drizzle runs on SqlModule's pool: one set of connections for both.
-    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
+    DrizzleModule.forRoot({ sql: 'default', relations }),
     PasswordsModule.forRoot(),
     AuthModule.forRootAsync({
       imports: [AccountsModule],
@@ -1529,7 +1528,7 @@ export interface NewOrder {
 const withItems = {
   items: {
     columns: { productId: true, name: true, unitPriceCents: true, quantity: true },
-    orderBy: orderItems.productId,
+    orderBy: { productId: 'asc' },
   },
 } as const;
 
@@ -1640,18 +1639,18 @@ export class OrdersRepository {
   }
 
   async findOne(id: number): Promise<Order | undefined> {
-    return this.db.query.orders.findFirst({ where: eq(orders.id, id), with: withItems });
+    return this.db.query.orders.findFirst({ where: { id }, with: withItems });
   }
 
   /** Orders, newest first: one user's, or everyone's when `userId` is null. */
   async findMany(userId: number | null, status: OrderStatus | undefined): Promise<Order[]> {
     return this.db.query.orders.findMany({
-      where: and(
-        userId === null ? undefined : eq(orders.userId, userId),
-        status === undefined ? undefined : eq(orders.status, status),
-      ),
+      where: {
+        ...(userId === null ? {} : { userId }),
+        ...(status === undefined ? {} : { status }),
+      },
       with: withItems,
-      orderBy: (o, { desc }) => desc(o.id),
+      orderBy: { id: 'desc' },
       limit: 100,
     });
   }
@@ -1768,7 +1767,7 @@ import { AccountsService } from './accounts/accounts.service';
 import { authRateLimit } from './accounts/auth-rate-limit';
 import { CartModule } from './cart/cart.module';
 import { databaseUrl } from './database/database-url';
-import { dbSchema } from './database/db';
+import { relations } from './database/db';
 import { OrdersModule } from './orders/orders.module';
 import { ProductsModule } from './products/products.module';
 
@@ -1779,7 +1778,7 @@ import { ProductsModule } from './products/products.module';
       useFactory: () => ({ url: databaseUrl() }),
     }),
     // Drizzle runs on SqlModule's pool: one set of connections for both.
-    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
+    DrizzleModule.forRoot({ sql: 'default', relations }),
     PasswordsModule.forRoot(),
     AuthModule.forRootAsync({
       imports: [AccountsModule],
@@ -2241,7 +2240,7 @@ export function testApp(options: TestAppOptions = {}): TestApp {
       // @Transactional() and the injected database follow it, as they do the real one.
       builder
         .overrideProvider(getDrizzleToken())
-        .useValue(transactionAware(drizzle({ client: tx.client, schema: dbSchema })));
+        .useValue(transactionAware(drizzle({ client: tx.client, relations })));
     }
 
     app = setupApp(await builder.compile()) as TestingModule;

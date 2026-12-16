@@ -13,12 +13,14 @@ const statements = (sql: string) =>
     .filter(Boolean);
 
 describe('the outbox migration', () => {
-  test("drizzle/0002_outbox.sql holds the outbox's current tables", async () => {
-    const migration = await Bun.file(join(import.meta.dir, '../drizzle/0002_outbox.sql')).text();
+  test("drizzle/<timestamp>_outbox holds the outbox's current tables", async () => {
+    const migration = await Bun.file(
+      join(import.meta.dir, '../drizzle/20261214173729_outbox/migration.sql'),
+    ).text();
 
     // A tripwire for bunavel upgrades that change the tables. When it fails, write a new custom
-    // migration with the difference (never edit 0002: databases have already run it), then
-    // compare against 0002 plus that migration here.
+    // migration with the difference (never edit this one: databases have already run it), then
+    // compare against this one plus that migration here.
     expect(statements(migration)).toEqual(statements(outboxSchemaSql('postgres')));
   });
 });

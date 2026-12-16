@@ -8,7 +8,7 @@ import { drizzle } from 'drizzle-orm/bun-sql';
 import { signWebhook } from 'bunavel/webhooks/testing';
 import { AppModule } from '../../src/app.module';
 import { setupApp } from '../../src/app.setup';
-import { dbSchema, type Db } from '../../src/database/db';
+import { relations, type Db } from '../../src/database/db';
 import { DEV_WEBHOOK_SECRET } from '../../src/payments/payments.config';
 import { releaseTestDatabase, restoreEnv, testDatabaseUrl } from './database';
 import { TestTransaction } from './test-transaction';
@@ -75,7 +75,7 @@ export function testApp(options: TestAppOptions = {}): TestApp {
       // @Transactional() and the injected database follow it, as they do the real one.
       builder
         .overrideProvider(getDrizzleToken())
-        .useValue(transactionAware(drizzle({ client: tx.client, schema: dbSchema })));
+        .useValue(transactionAware(drizzle({ client: tx.client, relations })));
     }
 
     app = setupApp(await builder.compile()) as TestingModule;

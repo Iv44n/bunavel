@@ -1,4 +1,4 @@
-import { relations, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import {
   type AnyPgColumn,
   boolean,
@@ -11,8 +11,8 @@ import {
   text,
   timestamp,
 } from 'drizzle-orm/pg-core';
-// bunavel's jsonb() for Bun.sql: Drizzle 0.45's own sends JSON text, which Bun.sql encodes
-// again, so Postgres would store a JSON string instead of the object.
+// bunavel's jsonb() binds Bun.sql's sql.json(), so Postgres stores the object (drizzle-orm
+// 0.45's own jsonb() stored a JSON string on Bun.sql; v1's works too).
 import { jsonb } from 'bunavel/drizzle/pg';
 import type { ShippingAddress } from '../orders/dto/order.dto';
 
@@ -170,10 +170,3 @@ export const paymentEvents = pgTable('payment_events', {
   providerPaymentId: text('provider_payment_id'),
   receivedAt: timestamptz('received_at').notNull().defaultNow(),
 });
-
-// Relations power `db.query.orders.findMany({ with: { items: true } })`.
-export const ordersRelations = relations(orders, ({ many }) => ({ items: many(orderItems) }));
-
-export const orderItemsRelations = relations(orderItems, ({ one }) => ({
-  order: one(orders, { fields: [orderItems.orderId], references: [orders.id] }),
-}));

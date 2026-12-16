@@ -1,18 +1,18 @@
 /*
- * Runs the Drizzle suites against drizzle-orm v1: copies the workspace (no node_modules) to a
- * temp dir, points every drizzle-orm dependency at v1, installs, and runs
- * test/drizzle*.test.ts there with this process's env (TEST_PG_URL, TEST_MYSQL_URL...).
- * Exits with the suites' code. test/drizzle-v1.test.ts runs it when TEST_DRIZZLE_V1=1.
+ * Runs the Drizzle suites against drizzle-orm 0.45 (the repo installs v1): copies the workspace
+ * (no node_modules) to a temp dir, points the root's drizzle-orm (and drizzle-kit) at 0.x,
+ * installs, and runs test/drizzle*.test.ts there with this process's env (TEST_PG_URL...).
+ * Exits with the suites' code. test/drizzle-v0.test.ts runs it when TEST_DRIZZLE_V0=1.
  *
- *   DRIZZLE_V1_VERSION=rc bun test/fixtures/drizzle-v1.ts   # default: the `rc` tag
+ *   DRIZZLE_V0_VERSION=0.45.4 bun test/fixtures/drizzle-v0.ts   # default: ^0.45.4
  */
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dir, '../..');
-const version = process.env.DRIZZLE_V1_VERSION ?? 'rc';
-const dir = mkdtempSync(join(tmpdir(), 'bunavel-drizzle-v1-'));
+const version = process.env.DRIZZLE_V0_VERSION ?? '^0.45.4';
+const dir = mkdtempSync(join(tmpdir(), 'bunavel-drizzle-v0-'));
 const SUITES = [
   'test/drizzle.test.ts',
   'test/drizzle-host.test.ts',
@@ -30,11 +30,14 @@ function copy(path: string) {
   });
 }
 
+// packages/drizzle has no drizzle-orm devDependency (the root's serves the workspace), so the
+// root's is the one to move. drizzle-kit v1 needs drizzle-orm v1: back to 0.31 with it.
 function setDrizzle(path: string) {
   const file = join(dir, path);
   const pkg = JSON.parse(readFileSync(file, 'utf8')) as { devDependencies: Record<string, string> };
 
   pkg.devDependencies['drizzle-orm'] = version;
+  pkg.devDependencies['drizzle-kit'] = '^0.31.11';
   writeFileSync(file, JSON.stringify(pkg, null, 2));
 }
 
@@ -65,7 +68,7 @@ async function sh(
 }
 
 function cleanup() {
-  if (!process.env.KEEP_DRIZZLE_V1_DIR) rmSync(dir, { recursive: true, force: true });
+  if (!process.env.KEEP_DRIZZLE_V0_DIR) rmSync(dir, { recursive: true, force: true });
 }
 
 // Interrupted: stop the child and remove the temp dir.
@@ -91,7 +94,6 @@ try {
     copy(p);
 
   setDrizzle('package.json');
-  setDrizzle('packages/drizzle/package.json');
   code = await sh(['bun', 'install'], 180_000);
 
   if (code === 0) {
@@ -100,7 +102,7 @@ try {
     ) as { version: string };
 
     console.log(`drizzle-orm ${installed.version} in ${dir}`);
-    code = await sh(['bun', 'test', ...SUITES], 240_000, { EXPECT_DRIZZLE_V1: '1' });
+    code = await sh(['bun', 'test', ...SUITES], 240_000, { EXPECT_DRIZZLE_V0: '1' });
   }
 } finally {
   cleanup();

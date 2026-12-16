@@ -9,19 +9,20 @@ bun:sqlite. `@Transactional()` carries a transaction through every service a cal
 injected database runs in it), and the database can share `SqlModule`'s pool, so Drizzle queries, raw
 `Bun.sql` and outbox writes use one set of connections and one transaction.
 
-It works with drizzle-orm 0.45 (the `latest` tag) and 1.0 (the `rc` tag). Postgres and bun:sqlite
-work on both; MySQL, and SQLite through `Bun.sql`, need 1.0. On Postgres with 0.45, take `jsonb()` and
-`json()` from `bunavel/drizzle/pg`: Drizzle's own store JSON strings on a prepared `Bun.sql`
-client (see [JSON columns](#json-columns)).
+It works with drizzle-orm 1.0 (the `rc` tag; bunavel is tested on `1.0.0-rc.6`) and 0.45 (the
+`latest` tag). Postgres and bun:sqlite work on both. MySQL, MariaDB and SQLite through `Bun.sql` need
+1.0. The examples on this page use 1.0; [drizzle-orm versions](#drizzle-orm-versions) lists what
+differs on 0.45.
 
 ## Installation
 
 ```sh
-bun add drizzle-orm
-bun add -d drizzle-kit
+bun add drizzle-orm@1.0.0-rc.6
+bun add -d drizzle-kit@1.0.0-rc.6
 ```
 
-drizzle-kit generates and runs migrations; this module doesn't run them.
+drizzle-kit generates and runs migrations; this module doesn't run them. Keep drizzle-orm and
+drizzle-kit on the same version: drizzle-kit 0.31 can't load drizzle-orm 1.0.
 
 ## Defining the schema
 
@@ -49,14 +50,16 @@ export const owners = pgTable('owners', {
   `Bun.sql` client. See [JSON columns](#json-columns).
 </Callout>
 
-Give the database a type once, and reuse it wherever you inject it:
+Pass the tables to `defineRelations()` for relational queries (`db.query`), and give the database a
+type once, to reuse wherever you inject it:
 
 ```ts title="src/db/db.ts"
-import type { BunSQLDatabase } from 'drizzle-orm/bun-sql';
+import { defineRelations } from 'drizzle-orm';
+import type { BunSQLDatabase } from 'drizzle-orm/bun-sql/postgres';
 import * as schema from './schema';
 
-export const dbSchema = schema;
-export type Db = BunSQLDatabase<typeof schema>;
+export const relations = defineRelations(schema);
+export type Db = BunSQLDatabase<typeof relations>;
 ```
 
 ## JSON columns
@@ -149,12 +152,12 @@ The simplest setup shares the pool of [`SqlModule`](/docs/data/sql):
 import { Module } from 'bunavel';
 import { DrizzleModule } from 'bunavel/drizzle';
 import { SqlModule } from 'bunavel/sql';
-import { dbSchema } from './db/db';
+import { relations } from './db/db';
 
 @Module({
   imports: [
     SqlModule.forRoot(process.env.DATABASE_URL!),
-    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
+    DrizzleModule.forRoot({ sql: 'default', relations }),
   ],
 })
 export class AppModule {}
@@ -175,7 +178,7 @@ Each registration takes exactly one connection source:
 ```ts title="src/app.module.ts"
 import { Database } from 'bun:sqlite';
 
-DrizzleModule.forRoot({ connection: process.env.DATABASE_URL!, schema: dbSchema }); // its own pool
+DrizzleModule.forRoot({ connection: process.env.DATABASE_URL!, relations }); // its own pool
 DrizzleModule.forRoot({ name: 'cache', client: new Database('cache.db') }); // bun:sqlite
 ```
 
@@ -195,7 +198,6 @@ Put `@InjectDrizzle()` on a field. Its type annotation gives the database its ty
 
 ```ts title="src/cats/cats.repository.ts"
 import { InjectDrizzle } from 'bunavel/drizzle';
-import { eq } from 'drizzle-orm';
 import type { Db } from '../db/db';
 import { cats } from '../db/schema';
 
@@ -207,7 +209,7 @@ export class CatsRepository {
   }
 
   findOne(id: number) {
-    return this.db.query.cats.findFirst({ where: eq(cats.id, id) });
+    return this.db.query.cats.findFirst({ where: { id } });
   }
 }
 ```
@@ -442,7 +444,7 @@ try {
 DrizzleModule.forRootAsync({
   imports: [ConfigModule],
   inject: [DatabaseConfig],
-  useFactory: (config: DatabaseConfig) => ({ connection: config.url, schema: dbSchema }),
+  useFactory: (config: DatabaseConfig) => ({ connection: config.url, relations }),
 });
 ```
 
@@ -452,7 +454,7 @@ It also takes `useClass` or `useExisting`: a `DrizzleOptionsFactory` whose
 itself, because the shared connection is injected before the factory runs:
 
 ```ts
-DrizzleModule.forRootAsync({ sql: 'default', useFactory: () => ({ schema: dbSchema }) });
+DrizzleModule.forRootAsync({ sql: 'default', useFactory: () => ({ relations }) });
 ```
 
 ## Testing
@@ -468,7 +470,7 @@ const moduleRef = await Test.createTestingModule(AppModule)
   .overrideProvider(getDrizzleToken())
   .useFactory(() =>
     drizzleInMemory({
-      schema,
+      relations, // defineRelations() of a SQLite schema
       setup: (db) => db.run('create table cats (id integer primary key, name text not null)'),
     }),
   )
@@ -489,7 +491,7 @@ import { drizzle } from 'drizzle-orm/bun-sql';
 
 const moduleRef = await Test.createTestingModule(AppModule)
   .overrideProvider(getDrizzleToken())
-  .useValue(transactionAware(drizzle(new SQL(testUrl), { schema })))
+  .useValue(transactionAware(drizzle({ client: new SQL(testUrl), relations })))
   .compile();
 ```
 
@@ -502,6 +504,42 @@ cancelled on timeout for `Bun.sql`. Its default name is `drizzle`, or `drizzle:<
 with `sql: 'default'` uses the pool `sqlCheck()` already pings, so either check is enough. See
 [health checks](/docs/reliability/health-checks).
 
+## drizzle-orm versions
+
+The module works the same on both. What you write differs:
+
+| On drizzle-orm 1.0                                                   | On drizzle-orm 0.45                                     |
+| -------------------------------------------------------------------- | ------------------------------------------------------- |
+| `relations: defineRelations(schema)`, and object filters: `{ id }`   | `schema`, and `where: eq(cats.id, id)`                  |
+| `drizzle({ client })`                                                | `drizzle(client, config)` works too                     |
+| `BunSQLDatabase` from `drizzle-orm/bun-sql/postgres`                 | `BunSQLDatabase` from `drizzle-orm/bun-sql`             |
+| `SQLiteBunDatabase` from `drizzle-orm/bun-sqlite`                    | `BunSQLiteDatabase`                                     |
+| Drizzle's `jsonb()` and `json()` store values correctly on `Bun.sql` | Use the `bunavel/drizzle/pg` columns                    |
+| MySQL, MariaDB and `Bun.sql` SQLite drivers                          | Postgres and bun:sqlite only                            |
+| drizzle-kit 1.0: one folder per migration (`drizzle/<time>_<name>/`) | drizzle-kit 0.31: `drizzle/0000_<name>.sql` and `meta/` |
+
+<Callout title="Pass the client by name">
+  On 1.0, `drizzle(client)` with the client as the first argument doesn't use it: the bun-sqlite
+  driver opens a new in-memory database instead, and queries fail with "no such table". Pass it in
+  the options, under `client`, as the table above shows.
+</Callout>
+
+drizzle-orm 1.0's migrator refuses a `drizzle/` folder in the 0.31 layout. Run `bunx drizzle-kit up`
+once to move the migrations into folders.
+
+<Callout type="warn" title="Migrations generated in the same second">
+  `drizzle-kit up` names each folder after the second its migration was generated, and refuses
+  migrations from one second that would sort out of order. On a database 0.45 already migrated, 1.0
+  matches its records to folders by that second, and by the SQL's hash only when several folders
+  share it. So don't give those folders different seconds: a migration would run again. Space the
+  `when` values in `meta/_journal.json` for `up` to run, then rename the folders back to the
+  original second with an order number, such as `20261214173309_0_accounts` and
+  `20261214173309_1_organizations`.
+</Callout>
+
+On 1.0 the types also refuse an async callback to `db.transaction()` on bun:sqlite, which the module
+refuses at run time on both.
+
 ## Options
 
 | Option                | Default                               | Description                                                                                |
@@ -512,8 +550,8 @@ with `sql: 'default'` uses the pool `sqlCheck()` already pings, so either check 
 | `client`              |                                       | A `Bun.SQL` or bun:sqlite `Database` you opened. Borrowed.                                 |
 | `db`                  |                                       | A database built with `drizzle()`. Borrowed.                                               |
 | `drizzle`             | picked from the client                | The driver's `drizzle()` function.                                                         |
-| `schema`              |                                       | Your tables and relations (drizzle-orm 0.x); types `db.query`.                             |
-| `relations`           |                                       | A `defineRelations()` result (drizzle-orm 1.0).                                            |
+| `relations`           |                                       | A `defineRelations()` result (drizzle-orm 1.0); types `db.query`.                          |
+| `schema`              |                                       | Your tables and relations (drizzle-orm 0.45); types `db.query`.                            |
 | `logger`              |                                       | `true` for Drizzle's logger, or your own `{ logQuery(query, params) }`.                    |
 | `casing`              |                                       | `'snake_case'` or `'camelCase'` key mapping.                                               |
 | `config`              |                                       | Any other `drizzle()` option, passed through.                                              |
@@ -555,10 +593,15 @@ registrations with one name fail boot; importing the same `forRoot()` result twi
   inside its transactions; outside them, `host.tx` costs one empty lookup. The injected database
   is a proxy that makes that lookup on each top-level read, a few nanoseconds; `instanceof`, its
   keys and writes are the database's.
-- **MySQL** needs drizzle-orm 1.0, which adds `drizzle-orm/bun-sql/mysql`. Its MySQL driver runs
-  transactions on a reserved connection with a hand-written `START TRANSACTION`, so the handle
+- **MySQL and MariaDB** need drizzle-orm 1.0, which adds `drizzle-orm/bun-sql/mysql`. Its driver
+  runs transactions on a reserved connection with a hand-written `START TRANSACTION`, so the handle
   isn't a `Bun.sql` transaction and `outbox.add()` refuses it. Injection, the host,
-  `@Transactional()` and savepoints all work. On 0.45, use MySQL through `bunavel/sql` directly.
+  `@Transactional()`, `requiresNew`, savepoints and `config` all work. Drizzle types MySQL's
+  `config` with a required `isolationLevel`. On 0.45, use MySQL through `bunavel/sql` directly.
+- **One drizzle-orm per app.** `bunavel/drizzle` loads drizzle-orm's drivers from where it is
+  installed. In a workspace that holds a copy of `@bunavel/drizzle`, don't give that copy its own
+  drizzle-orm (a `devDependencies` entry installs one next to it), or it loads that copy while your
+  tables come from the app's. Installed from npm, the package uses the app's drizzle-orm.
 - **Outbox on MySQL and SQLite.** Postgres sends the outbox's `NOTIFY` in the transaction. On MySQL
   and SQLite, call `outbox.notify()` from `host.afterCommit()` to wake the local relay early.
 - **What `outbox.add()` refuses.** A database, a transaction without a `Bun.sql` handle (bun:sqlite)

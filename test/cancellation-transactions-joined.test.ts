@@ -20,7 +20,7 @@ import {
 } from 'bunavel';
 import * as Drizzle from 'bunavel/drizzle';
 import * as TypeOrm from 'bunavel/typeorm';
-import { drizzle, type BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
+import { drizzle, type SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { Post, TagSchema, User } from './fixtures/typeorm/entities';
 
@@ -73,7 +73,7 @@ async function suite(imports: unknown[], writer: Class<Writer>) {
 
 const rows = sqliteTable('rows', { id: integer('id').primaryKey(), name: text('name').notNull() });
 
-type Db = BunSQLiteDatabase<{ rows: typeof rows }>;
+type Db = SQLiteBunDatabase;
 
 class DrizzleWriter implements Writer {
   @Drizzle.InjectTransactionHost() readonly host!: Drizzle.DrizzleTransactionHost<Db>;

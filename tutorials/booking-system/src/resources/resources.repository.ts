@@ -84,7 +84,8 @@ export class ResourcesRepository {
    * Drizzle has no builder for `generate_series`, so this one is written with `sql`.
    */
   async slots(id: number, date: string, horizonDays: number): Promise<SlotRow[]> {
-    const rows = await this.db.execute(sql`
+    // Raw SQL has no column types: execute<SlotRow> gives each row the select's shape.
+    return this.db.execute<SlotRow>(sql`
       select s as "startsAt", s + make_interval(mins => r.slot_minutes) as "endsAt",
              not exists (
                select 1 from bookings b
@@ -101,8 +102,5 @@ export class ResourcesRepository {
            ) s
       where r.id = ${id} and s > now() and s <= now() + make_interval(days => ${horizonDays})
       order by s`);
-
-    // Raw SQL has no column types: the select above gives each row this shape.
-    return rows as SlotRow[];
   }
 }

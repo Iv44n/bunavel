@@ -10,12 +10,13 @@ import {
   getTransactionHostToken,
   transactionAware,
 } from 'bunavel/drizzle';
-import { drizzle as pgDrizzle, type BunSQLDatabase } from 'drizzle-orm/bun-sql';
-import { type BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
+import { drizzle as pgDrizzle } from 'drizzle-orm/bun-sql';
+import type { BunSQLDatabase } from 'drizzle-orm/bun-sql/postgres';
+import type { SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite';
 import { integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { integer as int, sqliteTable, text as txt } from 'drizzle-orm/sqlite-core';
 import { Test, type TestingModule } from 'bunavel/testing';
-import { relational } from './fixtures/drizzle-version';
+import { relational, type Relational } from './fixtures/drizzle-version';
 
 /*
  * The injected Drizzle database's edges: relational queries and $count in a transaction, test
@@ -31,8 +32,8 @@ const orders = pgTable(TABLE, { id: integer('id').primaryKey(), item: text('item
 const notes = sqliteTable('notes', { id: int('id').primaryKey(), item: txt('item').notNull() });
 const pgSchema = await relational({ orders });
 
-type Pg = BunSQLDatabase<{ orders: typeof orders }>;
-type Lite = BunSQLiteDatabase;
+type Pg = BunSQLDatabase<Relational<{ orders: typeof orders }>>;
+type Lite = SQLiteBunDatabase;
 
 class Orders {
   @InjectDrizzle() readonly db!: Pg;
@@ -149,12 +150,19 @@ describe.skipIf(!PG_URL)('@InjectDrizzle() edges (TEST_PG_URL)', () => {
   test('an override wrapped with transactionAware() follows; a bare one does not', async () => {
     const imports = () => [DrizzleModule.forRoot({ connection: unreachable })];
     const wrapped = (
-      await boot(imports(), Orders, undefined, transactionAware(pgDrizzle(pg(), pgSchema)))
+      await boot(
+        imports(),
+        Orders,
+        undefined,
+        transactionAware(pgDrizzle({ client: pg(), ...pgSchema })),
+      )
     ).get(Orders);
 
     await expect(wrapped.place(1, true)).rejects.toThrow('declined');
     expect(await wrapped.ids()).toEqual([]);
-    const bare = (await boot(imports(), Orders, undefined, pgDrizzle(pg(), pgSchema))).get(Orders);
+    const bare = (
+      await boot(imports(), Orders, undefined, pgDrizzle({ client: pg(), ...pgSchema }))
+    ).get(Orders);
 
     await expect(bare.place(2, true)).rejects.toThrow('declined');
     expect(await bare.ids()).toEqual([2]); // ran outside the transaction

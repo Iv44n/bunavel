@@ -26,7 +26,7 @@ import * as Drizzle from 'bunavel/drizzle';
 import * as Mongoose from 'bunavel/mongoose';
 import * as Prisma from 'bunavel/prisma';
 import * as TypeOrm from 'bunavel/typeorm';
-import { drizzle, type BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
+import { drizzle, type SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite';
 import mongoose, { type Model } from 'mongoose';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { createPrismaTables, dropPrismaTables, PrismaClient } from './fixtures/prisma/client';
@@ -132,7 +132,7 @@ async function suite(imports: unknown[], writer: Class<Writer>) {
 
 const rows = sqliteTable('rows', { id: integer('id').primaryKey(), name: text('name').notNull() });
 
-type Db = BunSQLiteDatabase<{ rows: typeof rows }>;
+type Db = SQLiteBunDatabase;
 
 class DrizzleWriter implements Writer {
   @Drizzle.InjectTransactionHost() readonly host!: Drizzle.DrizzleTransactionHost<Db>;

@@ -9,7 +9,7 @@ import { AccountsService } from './accounts/accounts.service';
 import { authRateLimit } from './accounts/auth-rate-limit';
 import { BookingsModule } from './bookings/bookings.module';
 import { databaseUrl } from './database/database-url';
-import { dbSchema } from './database/db';
+import { relations } from './database/db';
 import { ResourcesModule } from './resources/resources.module';
 
 @Module({
@@ -19,7 +19,7 @@ import { ResourcesModule } from './resources/resources.module';
       useFactory: () => ({ url: databaseUrl() }),
     }),
     // Drizzle runs on SqlModule's pool. The tables come from migrations (`bun run migrate`).
-    DrizzleModule.forRoot({ sql: 'default', schema: dbSchema }),
+    DrizzleModule.forRoot({ sql: 'default', relations }),
     PasswordsModule.forRoot(),
     AuthModule.forRootAsync({
       imports: [AccountsModule],

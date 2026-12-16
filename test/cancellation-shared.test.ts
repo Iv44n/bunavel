@@ -32,7 +32,7 @@ import {
 } from 'bunavel/graphql';
 import { HealthCheckService, HealthModule } from 'bunavel/health';
 import { Cache, CacheModule } from 'bunavel/redis';
-import { drizzle, type BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
+import { drizzle, type SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite';
 import { integer, sqliteTable } from 'drizzle-orm/sqlite-core';
 import { gql } from './fixtures/graphql';
 
@@ -127,7 +127,7 @@ test('after-commit hooks run outside the call: an abort after the commit refuses
   @Controller('/tx')
   class Tx {
     @Drizzle.InjectTransactionHost()
-    readonly host!: Drizzle.DrizzleTransactionHost<BunSQLiteDatabase>;
+    readonly host!: Drizzle.DrizzleTransactionHost<SQLiteBunDatabase>;
     @Get('/')
     @UseInterceptors(Deadline)
     async handler() {

@@ -82,7 +82,7 @@ describe('Drizzle on bun:sqlite', () => {
     id: integer('id').primaryKey(),
     ownerId: integer('owner_id').references(() => owners.id),
   });
-  const db = drizzleSqlite(sqlite);
+  const db = drizzleSqlite({ client: sqlite });
 
   beforeAll(() => {
     sqlite.run('pragma foreign_keys = on');

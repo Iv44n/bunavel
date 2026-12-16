@@ -4,16 +4,17 @@ import { Bunavel, Module, type Application } from 'bunavel';
 import { DrizzleModule, InjectDrizzle } from 'bunavel/drizzle';
 import { json, jsonb } from 'bunavel/drizzle/pg';
 import { eq, sql } from 'drizzle-orm';
-import { drizzle, type BunSQLDatabase } from 'drizzle-orm/bun-sql';
+import { drizzle } from 'drizzle-orm/bun-sql';
+import type { BunSQLDatabase } from 'drizzle-orm/bun-sql/postgres';
 import { integer, pgTable } from 'drizzle-orm/pg-core';
 import { PG_URL, VALUES, stored as storedIn, tableName } from './fixtures/drizzle-json';
-import { DRIZZLE_V1, byId, relational } from './fixtures/drizzle-version';
+import { DRIZZLE_V1, byId, relational, type Relational } from './fixtures/drizzle-version';
 
 /*
  * bunavel/drizzle/pg's `json()` and `jsonb()` on Bun.sql, against a real Postgres
  * (TEST_PG_URL): they store the value itself, where drizzle-orm 0.45's store a JSON string on
- * a prepared client (test/drizzle-json-upstream.test.ts). Runs on drizzle-orm v1 too
- * (test/drizzle-v1.test.ts).
+ * a prepared client (test/drizzle-json-upstream.test.ts). Runs on drizzle-orm 0.45 too
+ * (test/drizzle-v0.test.ts).
  */
 type Address = { city: string; lines: string[] };
 
@@ -28,7 +29,7 @@ const ours = pgTable(OURS, {
 const schema = { ours };
 
 let client: SQL;
-let db: BunSQLDatabase<typeof schema>;
+let db: BunSQLDatabase<Relational<typeof schema>>;
 
 const stored = (id: number, value: unknown) => storedIn(client, OURS, id, value);
 

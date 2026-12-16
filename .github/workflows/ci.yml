@@ -253,6 +253,12 @@ jobs:
           df -h /
           sudo ls -la /var/lib/systemd/coredump /var/crash /var/lib/apport/coredump 2>/dev/null || true
           exit "$status"
+      # The repo installs drizzle-orm 1.0; this runs the Drizzle suites again on 0.45 in a
+      # scratch install (test/fixtures/drizzle-v0.ts), against the same services.
+      - name: Drizzle suites on drizzle-orm 0.45
+        run: bun test test/drizzle-v0.test.ts
+        env:
+          TEST_DRIZZLE_V0: '1'
 
   interop:
     # test/microservices-interop*.test.ts: wire compatibility with the reference implementation (installed below), both ways, over TCP, Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC.

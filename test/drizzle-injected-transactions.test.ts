@@ -11,8 +11,9 @@ import {
   bunSqlOf,
 } from 'bunavel/drizzle';
 import { sql as raw } from 'drizzle-orm';
-import { drizzle as pgDrizzle, type BunSQLDatabase } from 'drizzle-orm/bun-sql';
-import { drizzle as sqliteDrizzle, type BunSQLiteDatabase } from 'drizzle-orm/bun-sqlite';
+import { drizzle as pgDrizzle } from 'drizzle-orm/bun-sql';
+import type { BunSQLDatabase } from 'drizzle-orm/bun-sql/postgres';
+import { drizzle as sqliteDrizzle, type SQLiteBunDatabase } from 'drizzle-orm/bun-sqlite';
 import { integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { integer as int, sqliteTable, text as txt } from 'drizzle-orm/sqlite-core';
 
@@ -30,7 +31,7 @@ const orders = pgTable(TABLE, { id: integer('id').primaryKey(), item: text('item
 const lite = sqliteTable('t', { id: int('id').primaryKey(), item: txt('item').notNull() });
 
 type Pg = BunSQLDatabase;
-type Lite = BunSQLiteDatabase;
+type Lite = SQLiteBunDatabase;
 type Rollback = { rollback(): never };
 const clientOf = (db: object) => (db as { $client?: unknown }).$client;
 
@@ -155,7 +156,7 @@ describe('@InjectDrizzle() database in transactions (bun:sqlite)', () => {
     const { svc, ids } = await setup();
 
     expect(svc.db.transaction(() => 'sync')).toBe('sync');
-    expect(() => svc.db.transaction(async () => {})).toThrow(/synchronous/);
+    expect(() => svc.db.transaction((async () => {}) as never)).toThrow(/synchronous/);
     await svc.host.withTransaction(async () => {
       svc.db.transaction((tx) => void tx.insert(lite).values({ id: 1, item: 'sp' }).run());
     });

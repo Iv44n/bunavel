@@ -18,7 +18,7 @@ export class OwnersRepository {
   }
 
   async findOne(id: number): Promise<Owner | undefined> {
-    return this.db.query.owners.findFirst({ where: eq(owners.id, id) });
+    return this.db.query.owners.findFirst({ where: { id } });
   }
 
   async addCat(id: number): Promise<boolean> {

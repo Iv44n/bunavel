@@ -19,7 +19,7 @@ export interface NewOrder {
 const withItems = {
   items: {
     columns: { productId: true, name: true, unitPriceCents: true, quantity: true },
-    orderBy: orderItems.productId,
+    orderBy: { productId: 'asc' },
   },
 } as const;
 
@@ -130,18 +130,18 @@ export class OrdersRepository {
   }
 
   async findOne(id: number): Promise<Order | undefined> {
-    return this.db.query.orders.findFirst({ where: eq(orders.id, id), with: withItems });
+    return this.db.query.orders.findFirst({ where: { id }, with: withItems });
   }
 
   /** Orders, newest first: one user's, or everyone's when `userId` is null. */
   async findMany(userId: number | null, status: OrderStatus | undefined): Promise<Order[]> {
     return this.db.query.orders.findMany({
-      where: and(
-        userId === null ? undefined : eq(orders.userId, userId),
-        status === undefined ? undefined : eq(orders.status, status),
-      ),
+      where: {
+        ...(userId === null ? {} : { userId }),
+        ...(status === undefined ? {} : { status }),
+      },
       with: withItems,
-      orderBy: (o, { desc }) => desc(o.id),
+      orderBy: { id: 'desc' },
       limit: 100,
     });
   }

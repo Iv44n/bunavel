@@ -19,10 +19,10 @@ bun src/main.ts
 
 The schema is `src/database/schema.ts`. After changing it, `bun run db:generate` writes the next
 migration into `drizzle/`. The exclusion constraint is in a hand-written migration,
-`drizzle/0001_booking_no_overlap.sql`, and the role running the migrations must be allowed to
-`create extension btree_gist`.
-`BOOKING_HORIZON_DAYS` (default 180) limits how far ahead slots are shown and booked, and
-`BOOKING_LIMIT` (default 5) how many upcoming bookings one customer may hold.
+`drizzle/20261214171132_booking_no_overlap/migration.sql`, and the role running the migrations must
+be allowed to `create extension btree_gist`. `BOOKING_HORIZON_DAYS` (default 180) limits how far
+ahead slots are shown and booked, and `BOOKING_LIMIT` (default 5) how many upcoming bookings one
+customer may hold.
 
 ## Try it
 
