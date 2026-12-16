@@ -42,15 +42,19 @@ function loadFonts() {
       (res) => res.text(),
     );
     const urls = [...css.matchAll(/src: url\((.+?)\) format\('truetype'\)/g)].map((m) => m[1]);
+
     if (urls.length < 2) throw new Error('Could not load Inter for the Open Graph images');
+
     const [regular, medium] = await Promise.all(
       urls.slice(0, 2).map((url) => fetch(url).then((res) => res.arrayBuffer())),
     );
+
     return [
       { name: 'Inter', data: regular, weight: 400 as const },
       { name: 'Inter', data: medium, weight: 500 as const },
     ];
   })();
+
   return fonts;
 }
 
@@ -73,6 +77,7 @@ export async function renderOgImage({ title, description, eyebrow, stat, footnot
   // Three title sizes, so long post titles stay within three lines and leave room for two lines
   // of description.
   const size = title.length > 64 ? 48 : title.length > 48 ? 58 : 72;
+
   title = clip(title, 105);
   description &&= clip(description, title.length > 64 ? 100 : 150);
 

@@ -10,12 +10,16 @@ export const dynamicParams = false;
 /** The name of the sidebar category a page sits in, such as "HTTP". */
 function sectionOf(slugs: string[]): string | undefined {
   if (slugs.length < 2) return undefined;
+
   const prefix = `${docsRoute}/${slugs[0]}/`;
   const folder = source.getPageTree().children.find((node) => {
     if (node.type !== 'folder') return false;
+
     const first = node.index ?? node.children.find((child) => child.type === 'page');
+
     return first?.type === 'page' && first.url.startsWith(prefix);
   });
+
   return typeof folder?.name === 'string' ? folder.name : undefined;
 }
 

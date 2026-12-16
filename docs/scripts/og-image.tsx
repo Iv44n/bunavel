@@ -10,5 +10,6 @@ const image = await renderOgImage({
 });
 
 const out = new URL('../public/og.png', import.meta.url);
+
 await Bun.write(out, await image.arrayBuffer());
 console.log(`wrote ${out.pathname}`);

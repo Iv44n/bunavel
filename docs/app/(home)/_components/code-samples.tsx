@@ -92,10 +92,14 @@ const token =
 export function highlight(code: string): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
+
   for (const m of code.matchAll(token)) {
     const at = m.index;
+
     if (at > last) out.push(code.slice(last, at));
+
     const cls = m[1] ? 's' : m[2] ? 'd' : 'k';
+
     out.push(
       <span key={at} className={cls}>
         {m[0]}
@@ -103,6 +107,8 @@ export function highlight(code: string): ReactNode[] {
     );
     last = at + m[0].length;
   }
+
   if (last < code.length) out.push(code.slice(last));
+
   return out;
 }

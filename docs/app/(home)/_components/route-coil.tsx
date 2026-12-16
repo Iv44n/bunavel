@@ -40,28 +40,36 @@ const CX = 320;
 const CY = 330;
 const PITCH = 62;
 const CORE = 84;
+
 const ease = (x: number) => {
   const t = Math.max(0, Math.min(1, x));
+
   return t * t * (3 - 2 * t);
 };
+
 const turn = (u: number) => Math.floor(u) + ease((u - Math.floor(u) - 0.25) / 0.75);
 
 function radius(u: number, layers: number) {
   const r = (v: number) => CORE + PITCH * (layers - turn(v));
+
   if (u <= layers) return r(u);
+
   return r(layers) + (28 - r(layers)) * ease((u - layers) / 0.34);
 }
 
 function trace(from: number, to: number, layers: number) {
   const steps = Math.max(8, Math.ceil((to - from) * 72));
   let d = '';
+
   for (let i = 0; i <= steps; i++) {
     const u = from + ((to - from) * i) / steps;
     const a = 2 * Math.PI * u;
     const r = radius(u, layers);
+
     d +=
       (i ? 'L' : 'M') + (CX - r * Math.cos(a)).toFixed(1) + ' ' + (CY + r * Math.sin(a)).toFixed(1);
   }
+
   return d;
 }
 
@@ -82,16 +90,23 @@ export function RouteCoil() {
   function pick(i: number) {
     const from = layersRef.current;
     const to = routes[i].layers.length;
+
     cancelAnimationFrame(raf.current);
     setRoute(i);
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
     if (still || from === to) return set(to);
+
     const start = performance.now();
+
     const tick = (now: number) => {
       const t = Math.min(1, (now - start) / 650);
+
       set(t === 1 ? to : from + (to - from) * ease(t));
+
       if (t < 1) raf.current = requestAnimationFrame(tick);
     };
+
     raf.current = requestAnimationFrame(tick);
   }
 

@@ -25,9 +25,11 @@ if (existsSync(markdown)) {
       console.error(`postbuild: out/${file} already exists; it would be replaced`);
       process.exit(1);
     }
+
     await mkdir(dirname(`${out}/${file}`), { recursive: true });
     await rename(`${markdown}/${file}`, `${out}/${file}`);
   }
+
   await rm(markdown, { recursive: true });
 } else if (!existsSync(`${out}/docs.md`)) {
   console.error('postbuild: the Markdown copies (out/llms.mdx) are missing');

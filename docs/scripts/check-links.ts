@@ -19,6 +19,7 @@ if (!sections.length) {
   console.error(`check-links: ${content} has no docs or blog folder`);
   process.exit(2);
 }
+
 const slug = (s: string) =>
   s
     .trim()

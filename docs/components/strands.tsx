@@ -7,6 +7,7 @@ function strand(s: number, from: number, to: number): string {
   let px = 0;
   let py = 0;
   const n = Math.ceil((to - from) * 90);
+
   for (let i = 0; i <= n; i++) {
     const u = from + ((to - from) * i) / n;
     const v = Math.max(u, 0);
@@ -18,11 +19,14 @@ function strand(s: number, from: number, to: number): string {
     const a = 2 * Math.PI * v;
     const x = Math.round(690 - 545 * r * Math.cos(a));
     const y = Math.round(530 + (u < 0 ? 440 * 2 * Math.PI * u : 440 * r * Math.sin(a)));
+
     if (i === 0) d += `M${x} ${y}`;
     else if (x !== px || y !== py) d += `l${x - px}${y - py < 0 ? '' : ' '}${y - py}`;
+
     px = x;
     py = y;
   }
+
   return d;
 }
 

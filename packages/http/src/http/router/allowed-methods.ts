@@ -104,6 +104,7 @@ export function allowedMethods(routes: Record<string, object>, html?: HtmlPaths)
         if (!fits(d.segments, parts)) continue;
 
         all ??= new Set();
+
         for (const m of d.methods) all.add(m);
       }
     }
