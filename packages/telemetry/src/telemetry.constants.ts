@@ -1,9 +1,11 @@
 import { InjectionToken } from '@bunavel/core';
+import pkg from '../package.json' with { type: 'json' };
 import type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
 
 export const TELEMETRY_OPTIONS = new InjectionToken<ResolvedTelemetryOptions>('TELEMETRY_OPTIONS');
 
-export const TELEMETRY_VERSION = '0.1.0';
+/** Read from package.json; Bun inlines the value when bundling or compiling. */
+export const TELEMETRY_VERSION = pkg.version;
 
 /** The instrumentation scope on exported spans and metrics. */
 export const TELEMETRY_SCOPE = { name: 'bunavel', version: TELEMETRY_VERSION };
