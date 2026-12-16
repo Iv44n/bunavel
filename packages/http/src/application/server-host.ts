@@ -1,6 +1,7 @@
 import { instrumentationOf, runDetached } from '@bunavel/core/internal';
 import type { ModuleRef } from '@bunavel/core';
 import type { Server, TLSOptions } from 'bun';
+import { isClusterWorker } from '../cluster/cluster-worker';
 import type { HeldScopes } from '../http/compiler/held-scopes';
 import type { Routes } from '../http/router/router';
 import type { ListenOptions } from '../listen';
@@ -59,7 +60,8 @@ export class ServerHost {
         // Leaving port unset lets Bun read $BUN_PORT / $PORT / $NODE_PORT (Cloud Run, Render, Fly...).
         port: opts.port,
         hostname: opts.hostname,
-        reusePort: opts.reusePort ?? false,
+        // Workers of Bunavel.cluster() share their port by default.
+        reusePort: opts.reusePort ?? isClusterWorker(),
         idleTimeout: opts.idleTimeout,
         development: opts.development ?? process.env.NODE_ENV !== 'production',
         maxRequestBodySize: opts.maxRequestBodySize,

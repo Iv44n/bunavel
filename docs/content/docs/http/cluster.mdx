@@ -1,0 +1,168 @@
+---
+title: Multiple processes
+description: Run one copy of the app per CPU core on one port with Bunavel.cluster(), with crashed workers restarted and signals forwarded.
+---
+
+A Bun process runs your JavaScript on one thread. To use every core of a machine, run several copies
+of the app on the same port. `Bunavel.cluster()` does that for you. It turns the process you start
+into a supervisor, which starts the workers, restarts any that crash and stops them all on shutdown.
+
+It is opt-in. An app that never calls it loads none of it.
+
+## Starting a cluster
+
+Wrap the usual bootstrap in `Bunavel.cluster()`:
+
+```ts title="src/main.ts"
+import { Bunavel } from 'bunavel';
+import { AppModule } from './app.module';
+
+await Bunavel.cluster(
+  async () => {
+    const app = await Bunavel.create(AppModule);
+
+    app.enableShutdownHooks();
+    await app.listen(3000);
+  },
+  { workers: 'auto' },
+);
+```
+
+`workers: 'auto'` starts one worker per CPU core. Each worker runs the function you pass, so each has
+its own container, singletons and database pool. `listen()` turns on `reusePort` in a worker by
+itself, so every worker binds port 3000.
+
+Without `workers`, the count comes from the `WEB_CONCURRENCY` environment variable, a number or
+`auto`. With one worker there is no supervisor: the function runs in the process you
+started, exactly as without `Bunavel.cluster()`. One `main.ts` can then serve both a laptop and a
+production box:
+
+```sh
+WEB_CONCURRENCY=8 bun dist/main.js
+```
+
+The same `main.ts` works as source (`bun src/main.ts`), as a bundle (`bun dist/main.js`) and as a
+[single-file executable](/docs/deployment#single-file-executable). The supervisor starts each worker
+with the command that started it, including Bun's own flags and your arguments.
+
+Code before `await Bunavel.cluster()`, such as imports and their top-level code, runs in the
+supervisor too, so keep it light. The supervisor exits once its workers have stopped. Code after the
+call therefore runs only in workers, and in a single process.
+
+Each worker is a whole app. Scheduled jobs run in every worker, and in-memory state is per worker.
+That includes the throttler's counters, an in-memory cache or session store, and WebSocket and SSE
+clients. Use Redis-backed stores to share that state.
+
+<Callout type="warn">
+  Only Linux spreads connections between processes that share a port. On macOS the workers start,
+  but most connections reach one of them, so the cluster runs without scaling. Use it there to try
+  the multi-process setup locally. Windows can't share a port at all, so `Bunavel.cluster()` runs
+  one process there and logs a warning.
+</Callout>
+
+Under `bun --watch` or `bun --hot` the app runs in one process whatever `workers` says, and a line is
+logged. A reload re-runs the supervisor in place, which would leave the old workers behind.
+
+The debugger flags `--inspect`, `--inspect-wait` and `--inspect-brk` stay on the supervisor. Workers
+still start, without them, since they would all try to bind the inspector's port. To debug the app
+itself, run with `WEB_CONCURRENCY=1`.
+
+## Splitting resources between workers
+
+Each worker opens its own connections, so eight workers with a pool of 20 open 160. The function
+receives the worker's index and the worker count:
+
+```ts title="src/main.ts"
+await Bunavel.cluster(async ({ index, count }) => {
+  console.log(`worker ${index + 1} of ${count}`);
+  // ...
+});
+```
+
+`clusterShare(total)` divides a budget meant for the whole app between the workers. The shares add up
+to `total` and differ by at most one. Each is at least 1, so with fewer than one per worker they add up
+to more:
+
+```ts title="src/database.ts"
+import { SQL } from 'bun';
+import { clusterShare } from 'bunavel';
+
+// 20 connections in all: 5 each with 4 workers, 20 without a cluster.
+export const sql = new SQL({ url: process.env.DATABASE_URL, max: clusterShare(20) });
+```
+
+`clusterShare()` and `clusterWorker()` know the worker's place without arguments, so they work
+anywhere, such as in a config factory or a provider. Outside a cluster, `clusterWorker()` returns
+`{ index: 0, count: 1 }`.
+
+To set an environment variable per worker instead, pass `env`. It also runs for a single process, so
+the app reads its settings one way. Here `main` is the function from the first example:
+
+```ts title="src/main.ts"
+await Bunavel.cluster(main, {
+  workers: 'auto',
+  env: (worker) => ({ DB_POOL_MAX: String(clusterShare(20, worker)) }),
+});
+```
+
+## Crashes and restarts
+
+A worker that exits is started again after a short delay, with the same index. That includes a clean
+exit with code 0. The supervisor logs
+each exit and how the worker ended. Restarts are counted over a window. Past `maxRestarts`, the
+supervisor treats it as a crash loop: it stops every worker and exits with code 1, so your process
+manager or orchestrator sees the failure.
+
+## Shutdown
+
+On SIGTERM or SIGINT the supervisor sends the same signal to every worker. Each worker drains as a
+single app would, through `enableShutdownHooks()` (see
+[Lifecycle events](/docs/fundamentals/lifecycle-events)). A worker still running after `gracePeriod`
+gets SIGKILL. A second signal to the supervisor sends SIGKILL at once. The supervisor exits with code
+0 once every worker is gone.
+
+Run the supervisor as the process that receives the signal, as in
+[Running in production](/docs/deployment#shutdown-signals). If the supervisor is killed outright,
+its workers notice within about a second and shut down by themselves.
+
+## Options
+
+| Option          | Default                      | Meaning                                                                         |
+| --------------- | ---------------------------- | ------------------------------------------------------------------------------- |
+| `workers`       | `$WEB_CONCURRENCY`, else `1` | Worker processes: a number, or `'auto'` for one per CPU core (see Details).     |
+| `gracePeriod`   | `15000`                      | Milliseconds a worker gets to exit after the signal, before SIGKILL.            |
+| `maxRestarts`   | `3 × workers`                | Restarts allowed within `restartWindow` before the supervisor gives up.         |
+| `restartWindow` | `10000`                      | Milliseconds over which restarts are counted.                                   |
+| `restartDelay`  | `200`                        | Milliseconds before a worker that exited is started again.                      |
+| `env`           | none                         | `(worker) => Record<string, string>`: extra environment variables for a worker. |
+
+| Helper                    | Returns                                                                |
+| ------------------------- | ---------------------------------------------------------------------- |
+| `clusterWorker()`         | `{ index, count }` for this process; `{ index: 0, count: 1 }` outside. |
+| `clusterShare(total, w?)` | This worker's share of `total`; `total` outside a cluster.             |
+| `isClusterWorker()`       | Whether this process was started by a cluster supervisor.              |
+
+## Details
+
+- The default `gracePeriod` is longer than the app's own `shutdownTimeout` (10 s), so a draining
+  worker finishes before SIGKILL. Raise both together.
+- Workers get `BUNAVEL_WORKER_INDEX`, `BUNAVEL_WORKER_COUNT` and `BUNAVEL_SUPERVISOR_PID` in their
+  environment. A process counts as a worker only when its parent is that supervisor, so a process a
+  worker starts is not one even though it inherits the variables. bunavel hides them from
+  `process.env` once read; use `clusterWorker()` instead.
+- A worker whose supervisor died before it loaded exits instead of becoming a supervisor itself.
+- `'auto'` uses `navigator.hardwareConcurrency`, the machine's CPU count. In a container limited by a
+  CPU quota, set a number instead.
+- A worker that crashes more slowly than `maxRestarts` per `restartWindow` is restarted forever.
+  Watch the logged exits, or lower the limits.
+- Flags that come from `$BUN_OPTIONS` reach workers through the variable, not the command, so they
+  aren't applied twice. Debugger flags are removed from both.
+- `listen({ reusePort: false })` in a worker turns sharing off again. The second worker then fails to
+  bind, and the supervisor stops after the crash loop.
+- A worker checks once a second whether its parent changed. When it has, the worker sends itself
+  SIGTERM, so its shutdown hooks run.
+- Workers don't inherit stdin. Their stdout and stderr are the supervisor's.
+- Under a single-file executable the supervisor starts the executable again with your arguments.
+  Under Bun it starts `bun`, Bun's flags, the entry file and your arguments.
+- Each worker is a full process with its own memory. Size the machine for `workers` copies of the
+  app.

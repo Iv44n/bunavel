@@ -198,6 +198,11 @@ keep the call. [Lifecycle events](/docs/fundamentals/lifecycle-events) covers sh
 the process that receives the signal: `bun dist/main.js` or the executable, in exec form in a container,
 not behind a shell.
 
+### Multiple processes
+
+To use every core, wrap the bootstrap in `Bunavel.cluster()` and set `WEB_CONCURRENCY`. It works the
+same for a bundle and an executable. See [Multiple processes](/docs/http/cluster).
+
 ## Docker
 
 A multi-stage image builds the bundle with the official `oven/bun` image and runs it on the slim variant:

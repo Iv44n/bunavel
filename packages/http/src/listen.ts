@@ -11,8 +11,9 @@ export interface ListenOptions {
    */
   hostname?: string;
   /**
-   * Default false. Lets several processes share a port (one per core) on Linux. Off by
-   * default: on macOS it lets a second server silently bind a port that's already in use.
+   * Lets several processes share a port (one per core) on Linux. Default false, except in a
+   * `Bunavel.cluster()` worker, where it's true. Off otherwise: on macOS it lets a second server
+   * silently bind a port that's already in use.
    */
   reusePort?: boolean;
   /**

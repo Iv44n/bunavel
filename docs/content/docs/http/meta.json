@@ -12,6 +12,7 @@
     "request-ids",
     "error-mapping",
     "http-server",
+    "cluster",
     "webhooks"
   ]
 }

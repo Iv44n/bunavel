@@ -23,6 +23,8 @@ export type {
   OnApplicationShutdown,
 } from './shutdown/shutdown-hooks.interface';
 export type { ListenOptions } from './listen';
+export { clusterWorker, clusterShare, isClusterWorker } from './cluster/cluster-worker';
+export type { ClusterOptions, ClusterWorker } from './interfaces/cluster-options.interface';
 export type { RouteEntry, RouteDefinition } from './interfaces/route-definition.interface';
 export { Context } from './http/context';
 export { REQUEST } from './http/scope';

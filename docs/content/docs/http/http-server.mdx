@@ -36,7 +36,8 @@ interfaces can share its port with another process on loopback, which then gets 
 traffic.
 
 Pass `reusePort: true` to run one process per core on Linux. It is off by default because on macOS
-it lets a second server silently bind a port already in use.
+it lets a second server silently bind a port already in use. [Multiple processes](/docs/http/cluster)
+runs the processes for you and turns it on in each.
 
 ## Idle timeout
 

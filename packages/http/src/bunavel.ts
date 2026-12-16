@@ -10,6 +10,7 @@ import {
 import type { StandaloneApplicationContext } from './application/standalone-context';
 import { bootstrap } from './bootstrap';
 import type { ApplicationContextOptions } from './interfaces/application-context-options.interface';
+import type { ClusterOptions, ClusterWorker } from './interfaces/cluster-options.interface';
 
 /** The app factory. */
 export interface BunavelFactory {
@@ -35,6 +36,21 @@ export interface BunavelFactory {
     root: ModuleImport,
     options?: ApplicationContextOptions,
   ): Promise<StandaloneApplicationContext>;
+  /**
+   * Runs `main` in several processes sharing one port (one per core with `workers: 'auto'`;
+   * default `$WEB_CONCURRENCY`, else 1). This process becomes a supervisor that restarts crashed
+   * workers and forwards SIGTERM/SIGINT to them; each worker runs `main`, and its
+   * `listen()` turns on `reusePort` by itself. With one worker it just calls `main`:
+   *
+   *   await Bunavel.cluster(async ({ index, count }) => {
+   *     const app = await Bunavel.create(AppModule);
+   *     app.enableShutdownHooks();
+   *     await app.listen({ port: 3000 });
+   *   }, { workers: 'auto' });
+   *
+   * Connections are spread between workers on Linux only (SO_REUSEPORT).
+   */
+  cluster(main: (worker: ClusterWorker) => unknown, options?: ClusterOptions): Promise<void>;
 }
 
 export const Bunavel: BunavelFactory = {
@@ -58,5 +74,12 @@ export const Bunavel: BunavelFactory = {
     options?: ApplicationContextOptions,
   ): Promise<StandaloneApplicationContext> {
     return createApplicationContext(root, options);
+  },
+
+  async cluster(main: (worker: ClusterWorker) => unknown, options?: ClusterOptions): Promise<void> {
+    // Loaded on first use: apps that never cluster don't pay for the supervisor.
+    const { runCluster } = await import('./cluster/cluster');
+
+    return runCluster(main, options);
   },
 };

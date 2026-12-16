@@ -73,9 +73,8 @@ the app unchanged; the default `'same-host'` check works behind such a proxy. Se
 `listen()` starts one server per application. There is no option for a second port. Depending on what the
 second listener is for:
 
-**One process per core.** `listen({ reusePort: true })` lets several processes bind the same port on Linux, so
-you can run one copy of the app per core. It is off by default, because on macOS it lets a second server
-silently bind a port that's already in use.
+**One process per core.** `Bunavel.cluster()` runs one copy of the app per core on the same port, restarts
+crashed copies and forwards shutdown signals. See [Multiple processes](/docs/http/cluster).
 
 **Redirect HTTP to HTTPS.** Start a plain `Bun.serve` next to the app:
 
