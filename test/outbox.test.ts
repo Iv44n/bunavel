@@ -1,5 +1,8 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { SQL } from 'bun';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Bunavel, Module, type Application, type Class } from 'bunavel';
 import { EventsModule, OnEvent } from 'bunavel/events';
 import { HealthCheckService, HealthModule, outboxCheck } from 'bunavel/health';
@@ -34,6 +37,11 @@ afterEach(async () => {
 
   while (clients.length) await clients.pop()!.close();
 });
+
+// SQLite files of the two-process test; removed whether it passes or not.
+const tmp = mkdtempSync(join(tmpdir(), 'bunavel-outbox-'));
+
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 function memory(): SQL {
   const sql = new SQL(':memory:');
@@ -877,7 +885,7 @@ describe('schema, retention, leader election, concurrency', () => {
   });
 
   test('relays in two processes on one SQLite file never publish a message twice', async () => {
-    const path = `${process.env.TMPDIR ?? '/tmp'}/outbox-${Bun.randomUUIDv7()}.db`;
+    const path = join(tmp, 'outbox.db');
     const s1 = new SQL(`sqlite://${path}`);
 
     clients.push(s1);
@@ -917,9 +925,6 @@ describe('schema, retention, leader election, concurrency', () => {
 
     expect(counts.size).toBe(120);
     expect([...counts.values()].every((n) => n === 1)).toBe(true);
-    await Bun.file(path)
-      .delete()
-      .catch(() => {});
   }, 20_000);
 });
 
