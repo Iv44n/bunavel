@@ -32,3 +32,8 @@ export type {
 } from './outbox-publisher.interface';
 export type { OutboxStats, RelayRunResult } from './outbox-stats.interface';
 export type { ResolvedOutboxOptions } from './resolved-outbox-options.interface';
+export type {
+  OutboxSchemaOptions,
+  OutboxSchemaStatus,
+  OutboxTableStatus,
+} from './outbox-schema.interface';

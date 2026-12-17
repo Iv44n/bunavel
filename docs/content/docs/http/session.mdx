@@ -230,7 +230,7 @@ through `Bun.sql`, using the [SqlModule](/docs/data/sql) connection by default. 
 select; saving or touching is an insert for a new session and an update while the row exists.
 Expiry is judged on the database's clock, and expired rows are pruned every 10 minutes.
 
-The table (`sessions` by default, `schema.name` on Postgres) is created at boot unless
+The table (`bunavel_sessions` by default, `schema.name` on Postgres) is created at boot unless
 `NODE_ENV=production` or `migrate: false`. For your own migrations, get the DDL from
 `sessionSchemaSql('postgres' | 'mysql' | 'sqlite', { table })`.
 

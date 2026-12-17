@@ -221,7 +221,12 @@ for (const [label, url] of TARGETS)
       expect((error as Error).message).toMatch(/reserved connection/);
       const sql = app.get(SqlModule.token());
 
-      for (const t of [`dz_ob_${run}`, `dz_ob_${run}_keys`, `dz_ib_${run}`])
+      for (const t of [
+        `dz_ob_${run}`,
+        `dz_ob_${run}_keys`,
+        `dz_ib_${run}`,
+        `dz_ob_${run}_migrations`,
+      ])
         await sql.unsafe(`drop table if exists ${t}`);
     });
   });

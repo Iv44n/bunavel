@@ -1,6 +1,6 @@
 import { SQL } from 'bun';
 import { inject } from '@bunavel/core';
-import { SqlModule } from '@bunavel/sql';
+import { checkLegacyTable, SqlModule } from '@bunavel/sql';
 import type {
   ExecutionOutcome,
   InstanceRecord,
@@ -157,6 +157,20 @@ export class SqlWorkflowStore {
 
   private async setUp(): Promise<void> {
     await this.dialect.prepare?.(this.sql);
+
+    if (!this.memory && this.config.tablePrefix === undefined) {
+      const schema = this.config.schema ? `${this.config.schema}.` : '';
+
+      await checkLegacyTable(this.sql, {
+        legacy: `${schema}workflow_instances`,
+        current: this.names.instances,
+        owner: 'WorkflowsModule',
+        columns: ['name', 'version', 'status', 'input_hash', 'start_token'],
+        keep: "store: { tablePrefix: 'workflow_' }",
+        explicit: "store: { tablePrefix: 'bunavel_workflow_' }",
+        note: 'Rename every workflow_* table the same way.',
+      });
+    }
 
     if (this.memory || (this.config.migrate ?? process.env.NODE_ENV !== 'production'))
       await migrate(this.sql, this.dialect, this.names);

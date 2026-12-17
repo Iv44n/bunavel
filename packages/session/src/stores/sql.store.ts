@@ -1,5 +1,5 @@
 import type { SQL } from 'bun';
-import { SqlModule } from '@bunavel/sql';
+import { checkLegacyTable, SqlModule } from '@bunavel/sql';
 import type {
   SessionRecord,
   SessionStore,
@@ -66,13 +66,13 @@ export function sessionSchemaSql(dialect: Dialect, options: { table?: string } =
       `sessionSchemaSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
     );
 
-  return ddl(dialect, options.table ?? 'sessions')
+  return ddl(dialect, options.table ?? 'bunavel_sessions')
     .map((s) => `${s};`)
     .join('\n');
 }
 
 export interface SqlSessionStoreOptions {
-  /** Table name (`schema.name` on Postgres). Default `'sessions'`. */
+  /** Table name (`schema.name` on Postgres). Default `'bunavel_sessions'`. */
   table?: string;
   /** Create the table in `init()`. Default true unless NODE_ENV=production. */
   migrate?: boolean;
@@ -97,6 +97,7 @@ export class SqlSessionStore implements SessionStore {
   readonly dialect: Dialect;
   private readonly table: string;
   private readonly migrate: boolean;
+  private readonly defaultTable: boolean;
   private readonly pruneInterval: number;
   private timer: ReturnType<typeof setInterval> | undefined;
 
@@ -105,7 +106,8 @@ export class SqlSessionStore implements SessionStore {
     options: SqlSessionStoreOptions = {},
   ) {
     this.dialect = dialectOf(sql);
-    this.table = options.table ?? 'sessions';
+    this.table = options.table ?? 'bunavel_sessions';
+    this.defaultTable = options.table === undefined;
     tableParts(this.dialect, this.table);
     this.migrate = options.migrate ?? process.env.NODE_ENV !== 'production';
     this.pruneInterval = options.pruneInterval ?? 10 * 60_000;
@@ -117,6 +119,16 @@ export class SqlSessionStore implements SessionStore {
 
       if (!row || Number(row.timeout) === 0) await this.sql`pragma busy_timeout = 5000`;
     }
+
+    if (this.defaultTable)
+      await checkLegacyTable(this.sql, {
+        legacy: 'sessions',
+        current: this.table,
+        owner: 'session sqlStore',
+        columns: ['id', 'data', 'last_seen', 'expires_at'],
+        keep: "table: 'sessions'",
+        explicit: "table: 'bunavel_sessions'",
+      });
 
     if (this.migrate) {
       for (const s of ddl(this.dialect, this.table)) await this.sql.unsafe(s);

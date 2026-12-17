@@ -50,7 +50,16 @@ describe('__complete', () => {
   test('empty input lists the commands once, with descriptions, and never files', async () => {
     const r = await complete(['']);
 
-    expect(r.values).toEqual(['new', 'generate', 'start', 'build', 'info', 'completion', 'help']);
+    expect(r.values).toEqual([
+      'new',
+      'generate',
+      'start',
+      'build',
+      'outbox',
+      'info',
+      'completion',
+      'help',
+    ]);
     expect(r.descriptions.build).toContain('Bundle an app');
     expect(r.directive).toBe(NO_FILES);
     expect(r.raw.endsWith('\n:4')).toBe(true);

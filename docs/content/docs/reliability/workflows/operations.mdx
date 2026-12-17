@@ -151,18 +151,18 @@ A limited backlog never hides other due work. The highest registered version's l
 
 ```ts title="src/app.module.ts"
 WorkflowsModule.forRoot({
-  store: { connection: 'main', tablePrefix: 'workflow_', migrate: false },
+  store: { connection: 'main', tablePrefix: 'bunavel_workflow_', migrate: false },
 });
 ```
 
-`store: {}` uses SqlModule's connection. `{ connection }` picks a named one and `{ sql }` takes a Bun SQL client. `tablePrefix` defaults to `workflow_`, and `schema` sets a Postgres schema.
+`store: {}` uses SqlModule's connection. `{ connection }` picks a named one and `{ sql }` takes a Bun SQL client. `tablePrefix` defaults to `bunavel_workflow_`, and `schema` sets a Postgres schema.
 
 **Migrations** apply at boot when `migrate` is on, its default outside production. With it off, boot fails with `WorkflowSchemaError` when the schema is behind. Export the DDL for your own migrations:
 
 ```ts title="scripts/workflow-ddl.ts"
 import { SqlWorkflowStore } from 'bunavel/workflows';
 
-console.log(SqlWorkflowStore.migrationSql('postgres', { tablePrefix: 'workflow_' }));
+console.log(SqlWorkflowStore.migrationSql('postgres', { tablePrefix: 'bunavel_workflow_' }));
 ```
 
 `migrationSql('postgres' | 'mysql' | 'sqlite', { tablePrefix?, schema?, from? })` takes `from`, the version your tables are at, to get only the later migrations. The boot error names it.

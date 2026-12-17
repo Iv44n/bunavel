@@ -200,7 +200,7 @@ All errors extend `LocksError`, and none carries an HTTP status.
 
 `postgresLockStore({ table?, connection?, sql?, createTable? })` uses SqlModule's connection, a named one with `connection`, a client you pass as `sql`, or Bun's default `sql`.
 
-Leases live in a table (`locks` by default), and expiry runs on the database clock. The table is created at boot. To create it from your migrations instead, call `lockTableSql(table?)` or `createLockTable(sql, { table? })` and set `createTable: false`; boot then checks that it exists.
+Leases live in a table (`bunavel_locks` by default), and expiry runs on the database clock. The table is created at boot. To create it from your migrations instead, call `lockTableSql(table?)` or `createLockTable(sql, { table? })` and set `createTable: false`; boot then checks that it exists.
 
 ### Redis
 

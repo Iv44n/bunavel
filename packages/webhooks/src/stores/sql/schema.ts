@@ -14,8 +14,11 @@ export interface WebhookTables {
   quote(name: string): string;
 }
 
-/** `prefix` is `'webhook_'` or `'schema.webhook_'` (Postgres only). */
-export function webhookTables(dialect: WebhookDialectName, prefix = 'webhook_'): WebhookTables {
+/** `prefix` is `'bunavel_webhook_'` or `'schema.bunavel_webhook_'` (Postgres only). */
+export function webhookTables(
+  dialect: WebhookDialectName,
+  prefix = 'bunavel_webhook_',
+): WebhookTables {
   const parts = typeof prefix === 'string' ? prefix.split('.') : [];
   const schema = parts.length === 2 ? parts[0]! : undefined;
   const base = parts.at(-1) ?? '';

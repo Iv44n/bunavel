@@ -148,10 +148,10 @@ describe('claim nits', () => {
 
     const next = found.token + 5;
 
-    await t.sql`update outbox_inbox set processed_at = ${next} where consumer = 'c:claim' and message_id = 'm1'`;
+    await t.sql`update bunavel_outbox_inbox set processed_at = ${next} where consumer = 'c:claim' and message_id = 'm1'`;
     expect(await claims.renew('c', 'm1', [found.token], next)).toBe(next);
     // Someone else's token: lost.
-    await t.sql`update outbox_inbox set processed_at = ${next + 1000} where consumer = 'c:claim'`;
+    await t.sql`update bunavel_outbox_inbox set processed_at = ${next + 1000} where consumer = 'c:claim'`;
     expect(await claims.renew('c', 'm1', [next], next + 1)).toBeUndefined();
   });
 
@@ -189,7 +189,7 @@ describe('claim nits', () => {
     await w.release();
     store.exec = real;
     expect(
-      await t.sql`select * from outbox_inbox where consumer = 'webhooks:p:claim'`,
+      await t.sql`select * from bunavel_outbox_inbox where consumer = 'webhooks:p:claim'`,
     ).toHaveLength(0);
   });
 });

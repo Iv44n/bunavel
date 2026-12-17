@@ -70,7 +70,12 @@ for (const [label, dialect, url] of TARGETS)
         for (const t of ['attempts', 'deliveries', 'messages', 'endpoints', 'migrations'])
           await admin.unsafe(`drop table if exists ${q}${prefix}${t}${q}`);
 
-        for (const t of [outbox.table, `${outbox.table}_keys`, outbox.inboxTable])
+        for (const t of [
+          outbox.table,
+          `${outbox.table}_keys`,
+          outbox.inboxTable,
+          `${outbox.table}_migrations`,
+        ])
           await admin.unsafe(`drop table if exists ${q}${t}${q}`);
 
         if (!shared) await admin.close();

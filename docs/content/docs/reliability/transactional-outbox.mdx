@@ -257,9 +257,25 @@ OutboxModule.forRoot({
 
 ## Schema and retention
 
-There are two tables, `outbox_messages` and `outbox_inbox`, plus `outbox_messages_keys` on MySQL.
+There are two tables, `bunavel_outbox_messages` and `bunavel_outbox_inbox`, plus `bunavel_outbox_messages_keys` on MySQL. `bunavel_outbox_messages_migrations` records the schema version.
 
-`ensureSchema` creates them at boot, safely from several instances at once. Without it, boot checks that they exist and fails with `OutboxSchemaError`. For your migrations, `outboxSchemaSql('postgres' | 'mysql' | 'sqlite', { table?, inboxTable? })` returns the DDL.
+The `bunavel_` prefix keeps them apart from your own tables. Set `table` and `inboxTable` to use other names, and pass the same names to the CLI below.
+
+`ensureSchema` creates them at boot, safely from several instances at once. It is on outside production. Without it, boot checks that they exist and fails with `OutboxSchemaError`.
+
+In production, create them on deploy with the CLI:
+
+```sh
+bunavel outbox migrate              # apply the schema versions $DATABASE_URL is missing; safe to repeat
+bunavel outbox status               # show the version and tables; exits 1 when they're behind (CI)
+bunavel outbox sql --dialect mysql  # print the DDL for your own migration tool
+```
+
+`migrate` and `status` take `--url` (default `$DATABASE_URL`), and all three take `--table` and `--inbox-table`. The same steps are functions, for a script of your own:
+
+- `migrateOutboxSchema(sql, { table?, inboxTable? })` brings the tables on a Bun SQL client to the latest version.
+- `outboxSchemaStatus(sql, options?)` resolves `{ dialect, version, latest, upToDate, tables }` and never changes the database.
+- `outboxSchemaSql('postgres' | 'mysql' | 'sqlite', options?)` returns the DDL, ending with the version record, so a schema applied from it passes the boot check.
 
 The relay deletes published rows after `retention.published`, sweeping every `retention.interval`. With `leader`, only the leader sweeps.
 
@@ -289,8 +305,8 @@ The relay deletes published rows after `retention.published`, sweeping every `re
 | -------------- | ---------------------------------------- | ------------------------------------------ |
 | `sql`          | SqlModule's connection, else Bun's `sql` | The Bun SQL client.                        |
 | `connection`   |                                          | A named SqlModule connection.              |
-| `table`        | `'outbox_messages'`                      | Message table (`schema.name` on Postgres). |
-| `inboxTable`   | `'outbox_inbox'`                         | Inbox table.                               |
+| `table`        | `'bunavel_outbox_messages'`              | Message table (`schema.name` on Postgres). |
+| `inboxTable`   | `'bunavel_outbox_inbox'`                 | Inbox table.                               |
 | `ensureSchema` | true unless production                   | Create the tables at boot.                 |
 | `publishers`   |                                          | Publishers by name. `local` is reserved.   |
 | `route`        | see Routing                              | `(message) => publisher name`.             |

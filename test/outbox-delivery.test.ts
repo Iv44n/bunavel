@@ -54,7 +54,7 @@ const rows = (sql: SQL) =>
       dead_reason: string | null;
     }>
   >`
-    select status, attempts, locked_by, dead_reason from outbox_messages order by seq`;
+    select status, attempts, locked_by, dead_reason from bunavel_outbox_messages order by seq`;
 
 describe('SQLite: the relay never joins an app transaction', () => {
   test('a running relay publishes nothing from transactions that roll back', async () => {

@@ -34,7 +34,12 @@ export interface OutboxDialect {
   readonly supportsListen: boolean;
   /** An SQL fragment: the database clock in epoch ms. */
   now(client: SQL): SQL.Query<unknown>;
-  /** The DDL, one statement per entry (`create ... if not exists`). */
+  /** The same clock as raw SQL text, for DDL scripts. */
+  readonly nowSql: string;
+  /**
+   * The whole latest schema, one statement per entry, every one `create ... if not exists`:
+   * migrations run it to recreate a table that went missing after its version was recorded.
+   */
   schema(names: TableNames): string[];
   /**
    * SQLite: the client is one connection, so a statement sent while the app has a

@@ -130,7 +130,8 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
 
     await admin.unsafe(`truncate "${TABLE}"`);
 
-    for (const t of [OUTBOX, INBOX]) await admin.unsafe(`drop table if exists "${t}"`);
+    for (const t of [OUTBOX, INBOX, `${OUTBOX}_migrations`])
+      await admin.unsafe(`drop table if exists "${t}"`);
 
     await admin.close();
   });
@@ -138,7 +139,8 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
   afterAll(async () => {
     const admin = new SQL(PG_URL!);
 
-    for (const t of [TABLE, OUTBOX, INBOX]) await admin.unsafe(`drop table if exists "${t}"`);
+    for (const t of [TABLE, OUTBOX, INBOX, `${OUTBOX}_migrations`])
+      await admin.unsafe(`drop table if exists "${t}"`);
 
     await admin.close();
   });

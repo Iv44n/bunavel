@@ -6,7 +6,7 @@ export { OutboxDeadLetters } from './outbox-dead-letters.service';
 export { OutboxRelay } from './relay/outbox.relay';
 export { OutboxStore } from './dialects/outbox-store';
 export { OnOutboxMessage } from './decorators';
-export { outboxSchemaSql } from './dialects/create-dialect';
+export { migrateOutboxSchema, outboxSchemaSql, outboxSchemaStatus } from './dialects/schema-tasks';
 export { queuePublisher, type QueuePublisherOptions } from './publishers/queue.publisher';
 export { inngestPublisher, type InngestPublisherOptions } from './publishers/inngest.publisher';
 export { eventsPublisher, type EventsPublisherOptions } from './publishers/events.publisher';
@@ -46,7 +46,10 @@ export type {
   OutboxRelayOptions,
   OutboxRetentionOptions,
   OutboxRetryOptions,
+  OutboxSchemaOptions,
+  OutboxSchemaStatus,
   OutboxStats,
+  OutboxTableStatus,
   RelayRunResult,
   ResolvedOutboxOptions,
 } from './interfaces';

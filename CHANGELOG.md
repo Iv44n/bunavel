@@ -8,6 +8,33 @@ minor release may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **`bunavel outbox migrate | status | sql`.** The outbox schema is now versioned, with a migrations
+  table. `migrate` applies the versions a database is missing (a deploy step), `status` shows the
+  version and tables and exits 1 when they're behind (CI), and `sql` prints the DDL, version record
+  included, for your own migration tool. The same steps are exported as `migrateOutboxSchema()` and
+  `outboxSchemaStatus()` from `bunavel/outbox`. An outbox created by 0.1.0 has no version record:
+  run `bunavel outbox migrate` once (with `--table` / `--inbox-table` if you kept the old names)
+  before booting with `ensureSchema` off.
+
+### Changed
+
+- **Breaking: every table bunavel creates is now prefixed `bunavel_`**, so none can clash with an
+  app's own tables (an app's `sessions` or `locks` table, for one). Set the option shown to keep a
+  table created by 0.1.0, or rename it. A store with default names refuses to boot when the
+  database has its 0.1.0 table but not the new one, and names the option, instead of quietly
+  starting on a new, empty table:
+
+  | Module                  | 0.1.0                                                               | Now                                                                                | Option                |
+  | ----------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | --------------------- |
+  | Outbox                  | `outbox_messages`, `outbox_inbox` (`outbox_messages_keys` on MySQL) | `bunavel_outbox_messages`, `bunavel_outbox_inbox` (`bunavel_outbox_messages_keys`) | `table`, `inboxTable` |
+  | Sessions (SQL store)    | `sessions`                                                          | `bunavel_sessions`                                                                 | `table`               |
+  | Idempotency (SQL store) | `idempotency_keys`                                                  | `bunavel_idempotency_keys`                                                         | `table`               |
+  | Locks (Postgres store)  | `locks` and its sequence                                            | `bunavel_locks`                                                                    | `table`               |
+  | Webhooks                | `webhook_*`                                                         | `bunavel_webhook_*`                                                                | `prefix`              |
+  | Workflows               | `workflow_*`                                                        | `bunavel_workflow_*`                                                               | `store.tablePrefix`   |
+
 ## [0.1.0] - 2026-12-17
 
 The first release. One package, `bunavel`, with an import path per module (`bunavel/sql`,

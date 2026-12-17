@@ -111,6 +111,15 @@
     "packages/cli": {
       "name": "@bunavel/cli",
       "version": "0.1.0",
+      "devDependencies": {
+        "@bunavel/outbox": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/outbox": "workspace:^",
+      },
+      "optionalPeers": [
+        "@bunavel/outbox",
+      ],
     },
     "packages/config": {
       "name": "@bunavel/config",

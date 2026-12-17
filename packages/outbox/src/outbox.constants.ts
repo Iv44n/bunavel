@@ -4,6 +4,10 @@ import type { ResolvedOutboxOptions } from './interfaces/resolved-outbox-options
 
 export const OUTBOX_OPTIONS = new InjectionToken<ResolvedOutboxOptions>('OUTBOX_OPTIONS');
 
+/** Default table names: prefixed, so they never clash with an app's own tables. */
+export const DEFAULT_TABLE = 'bunavel_outbox_messages';
+export const DEFAULT_INBOX_TABLE = 'bunavel_outbox_inbox';
+
 /** Class metadata key of the `@OnOutboxMessage` handlers. */
 export const HANDLERS = Symbol.for('bunavel:outbox:handlers');
 

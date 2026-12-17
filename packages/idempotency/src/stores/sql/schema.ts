@@ -76,7 +76,7 @@ export function idempotencySchemaSql(
       `idempotencySchemaSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
     );
 
-  return idempotencyDdl(dialect, options.table ?? 'idempotency_keys')
+  return idempotencyDdl(dialect, options.table ?? 'bunavel_idempotency_keys')
     .map((s) => `${s};`)
     .join('\n');
 }

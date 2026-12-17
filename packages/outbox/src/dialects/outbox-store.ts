@@ -1,14 +1,21 @@
 import { sql as defaultSql, type SQL } from 'bun';
 import { inject } from '@bunavel/core';
-import { SqlModule } from '@bunavel/sql';
+import { checkLegacyTable, SqlModule } from '@bunavel/sql';
 import { OutboxSchemaError } from '../errors';
 import type { OutboxDialect, OutboxRow } from '../interfaces/outbox-dialect.interface';
 import type { OutboxStats } from '../interfaces/outbox-stats.interface';
-import { OUTBOX_OPTIONS } from '../outbox.constants';
+import { DEFAULT_TABLE, OUTBOX_OPTIONS } from '../outbox.constants';
 import type { DeadLetterReason } from '../outbox.types';
 import { num } from '../utils/rows';
 import { tableNames, type TableNames } from '../utils/table-names';
 import { dialectOf } from './create-dialect';
+import {
+  applyMigrations,
+  LATEST_VERSION,
+  migrateCommand,
+  probeSchema,
+  schemaVersion,
+} from './schema-tasks';
 import { readStats } from './stats-query';
 
 /** @internal A message ready to insert (payload and headers already JSON). */
@@ -89,51 +96,49 @@ export class OutboxStore {
   private async setUp(): Promise<void> {
     await this.dialect.prepare?.(this.sql);
 
+    if (this.options.defaultTables)
+      await checkLegacyTable(this.sql, {
+        legacy: 'outbox_messages',
+        current: DEFAULT_TABLE,
+        owner: 'OutboxModule',
+        columns: ['seq', 'topic', 'message_key', 'payload', 'available_at', 'locked_by'],
+        keep: "table: 'outbox_messages', inboxTable: 'outbox_inbox'",
+        explicit: "table: 'bunavel_outbox_messages'",
+        note: 'Rename outbox_inbox (and outbox_messages_keys on MySQL) the same way, then run `bunavel outbox migrate` once.',
+      });
+
     if (this.options.ensureSchema) await this.createSchema();
     else await this.checkSchema();
   }
 
   private async createSchema(): Promise<void> {
-    for (const statement of this.dialect.schema(this.names)) {
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await this.sql.unsafe(statement);
-          break;
-        } catch (error) {
-          // Postgres can fail a concurrent `create ... if not exists` from another instance
-          // with a unique violation; the object exists by the next try.
-          if (attempt >= 5)
-            throw new OutboxSchemaError(
-              `OutboxModule: creating the outbox tables failed: ${(error as Error)?.message}`,
-              { cause: error },
-            );
-
-          await Bun.sleep(20 * attempt);
-        }
-      }
+    try {
+      await applyMigrations(this.sql, this.dialect, this.names);
+    } catch (error) {
+      throw new OutboxSchemaError(
+        `OutboxModule: creating the outbox tables failed: ${(error as Error)?.message}`,
+        { cause: error },
+      );
     }
   }
 
   private async checkSchema(): Promise<void> {
-    const sql = this.sql;
     const n = this.names;
+    const version = await schemaVersion(this.sql, n);
+    const broken =
+      (await probeSchema(this.sql, this.dialect, n)).find((t) => !t.ok) ??
+      (version < LATEST_VERSION
+        ? {
+            error: `schema version ${version} is recorded in ${n.migrations}, ${LATEST_VERSION} is needed`,
+          }
+        : undefined);
 
-    try {
-      await sql`select seq, id, topic, message_key, payload, headers, status, attempts,
-                       available_at, locked_until, locked_by, last_error, dead_reason,
-                       created_at, published_at, failed_at
-                  from ${sql(n.messages)} where 1 = 0`;
-      await sql`select consumer, message_id, processed_at from ${sql(n.inbox)} where 1 = 0`;
-
-      if (this.dialect.name === 'mysql')
-        await sql`select message_key from ${sql(n.keys)} where 1 = 0`;
-    } catch (error) {
+    if (broken)
       throw new OutboxSchemaError(
         `OutboxModule: the outbox tables (${n.messages}, ${n.inbox}) are missing or out of date and ensureSchema is off: ` +
-          `create them from outboxSchemaSql('${this.dialect.name}') in a migration (${(error as Error)?.message})`,
-        { cause: error },
+          `run \`${migrateCommand(this.options.table, this.options.inboxTable)}\`, or create them from ` +
+          `outboxSchemaSql('${this.dialect.name}') in a migration (${broken.error})`,
       );
-    }
   }
 
   // ---- writes inside the app's transaction ----

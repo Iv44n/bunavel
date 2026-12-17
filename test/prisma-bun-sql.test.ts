@@ -91,7 +91,8 @@ describe.skipIf(!PG_URL)('PrismaBunSql on Postgres (TEST_PG_URL)', () => {
 
     await admin`truncate prisma_orders cascade`;
 
-    for (const t of [OUTBOX, INBOX]) await admin.unsafe(`drop table if exists "${t}"`);
+    for (const t of [OUTBOX, INBOX, `${OUTBOX}_migrations`])
+      await admin.unsafe(`drop table if exists "${t}"`);
 
     await admin.close();
   });

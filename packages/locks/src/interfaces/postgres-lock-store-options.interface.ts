@@ -1,7 +1,7 @@
 import type { SQL } from 'bun';
 
 export interface PostgresLockStoreOptions {
-  /** Table name, optionally schema-qualified. Default `'locks'`. */
+  /** Table name, optionally schema-qualified. Default `'bunavel_locks'`. */
   table?: string;
   /**
    * Create the table and sequence on first use (and at boot under LocksModule). Default

@@ -202,7 +202,7 @@ A key's route is its method and template, with the global prefix and URI version
 
 - **Memory.** Finished responses are evicted least recently used first past `maxKeys` (10,000) or `maxBytes` (64 MiB); pending claims never are. `sweepInterval` is one minute.
 - **Redis.** Claims use `SET NX PX` and owner-checked Lua scripts, so expiry runs on the server's clock. `prefix` is `bunavel:idempotency:`.
-- **SQL.** Expiry is judged on the database's clock. The table is `idempotency_keys`, pruned every 10 minutes.
+- **SQL.** Expiry is judged on the database's clock. The table is `bunavel_idempotency_keys`, pruned every 10 minutes.
 - `IdempotencyStore` has `claim`, `get`, `complete`, `release`, `renew`, and optional `init` and `close`.
 
 ### Cost

@@ -34,7 +34,7 @@ const TABLES = [
 /** Validate a prefix (and optional Postgres schema) and build the table names. */
 export function tableNames(
   dialect: WorkflowDialectName,
-  prefix = 'workflow_',
+  prefix = 'bunavel_workflow_',
   schema?: string,
 ): TableNames {
   if (typeof prefix !== 'string' || !(prefix === '' || /^[A-Za-z_][A-Za-z0-9_]*$/.test(prefix)))

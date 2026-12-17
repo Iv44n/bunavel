@@ -102,10 +102,10 @@ describe('2. claims are fenced to their owner and renewed', () => {
 
     expect(await a.claim()).toBe('claimed');
     // A's claim was taken over by another instance (its row replaced).
-    await t.sql`delete from outbox_inbox where consumer = 'webhooks:p:claim'`;
+    await t.sql`delete from bunavel_outbox_inbox where consumer = 'webhooks:p:claim'`;
     const other = Date.now() + 1000; // the other owner's token
 
-    await t.sql`insert into outbox_inbox (consumer, message_id, processed_at) values ('webhooks:p:claim', 'msg_3', ${other})`;
+    await t.sql`insert into bunavel_outbox_inbox (consumer, message_id, processed_at) values ('webhooks:p:claim', 'msg_3', ${other})`;
     await a.release();
     expect(await (await verified(t, 'msg_3')).claim()).toBe('busy');
   });

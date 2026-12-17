@@ -1,4 +1,5 @@
 import type { SQL } from 'bun';
+import { checkLegacyTable } from '@bunavel/sql';
 import type { WebhookDeliveryStats } from '../../interfaces/delivery.interface';
 import type {
   AttemptRow,
@@ -41,7 +42,7 @@ export function dialectOf(sql: SQL): WebhookDialectName {
 }
 
 export interface SqlWebhookStoreConfig {
-  /** Table name prefix. Default `'webhook_'`. */
+  /** Table name prefix. Default `'bunavel_webhook_'`. */
   prefix?: string;
   /** Create or upgrade the tables in `init()`. Default true unless NODE_ENV=production. */
   migrate?: boolean;
@@ -61,6 +62,7 @@ export class SqlWebhookStore implements WebhookStore {
   readonly dialect: WebhookDialectName;
   readonly tables: WebhookTables;
   private readonly migrate: boolean;
+  private readonly defaultPrefix: boolean;
   private ready: Promise<void> | undefined;
 
   constructor(
@@ -70,6 +72,7 @@ export class SqlWebhookStore implements WebhookStore {
     this.dialect = dialectOf(sql);
     this.tables = webhookTables(this.dialect, config.prefix);
     this.migrate = config.migrate ?? process.env.NODE_ENV !== 'production';
+    this.defaultPrefix = config.prefix === undefined;
   }
 
   private exec<T>(fn: (sql: SQL) => Promise<T>): Promise<T> {
@@ -86,8 +89,19 @@ export class SqlWebhookStore implements WebhookStore {
     }));
   }
 
-  private setUp(): Promise<void> {
-    return migrateSchema(this.sql, this.dialect, this.tables, this.migrate);
+  private async setUp(): Promise<void> {
+    if (this.defaultPrefix)
+      await checkLegacyTable(this.sql, {
+        legacy: 'webhook_endpoints',
+        current: this.tables.endpoints,
+        owner: 'webhook store',
+        columns: ['tenant', 'event_types', 'disabled_reason', 'previous_secret', 'failing_since'],
+        keep: "prefix: 'webhook_'",
+        explicit: "prefix: 'bunavel_webhook_'",
+        note: 'Rename every webhook_* table (endpoints, messages, deliveries, attempts, migrations) the same way.',
+      });
+
+    await migrateSchema(this.sql, this.dialect, this.tables, this.migrate);
   }
 
   /** The applied schema version, 0 when the tables don't exist. */

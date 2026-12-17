@@ -1,7 +1,6 @@
 import type { SQL } from 'bun';
 import type { OutboxDialect } from '../interfaces/outbox-dialect.interface';
 import type { OutboxDialectName } from '../outbox.types';
-import { tableNames } from '../utils/table-names';
 import { mysqlDialect } from './mysql.dialect';
 import { postgresDialect } from './postgres.dialect';
 import { sqliteDialect } from './sqlite.dialect';
@@ -25,29 +24,7 @@ export function dialectOf(sql: SQL): OutboxDialect {
   return dialect;
 }
 
-/**
- * The DDL of the outbox tables for your migrations, one statement per line group, ending in
- * `;`. Pass the same `table` / `inboxTable` as OutboxModule.
- */
-export function outboxSchemaSql(
-  dialect: OutboxDialectName,
-  options: { table?: string; inboxTable?: string } = {},
-): string {
-  const d = DIALECTS[dialect];
-
-  if (!d)
-    throw new Error(
-      `outboxSchemaSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
-    );
-
-  const names = tableNames(
-    dialect,
-    options.table ?? 'outbox_messages',
-    options.inboxTable ?? 'outbox_inbox',
-  );
-
-  return d
-    .schema(names)
-    .map((s) => `${s};`)
-    .join('\n');
+/** The dialect named `name`, or undefined. */
+export function dialectNamed(name: OutboxDialectName): OutboxDialect | undefined {
+  return DIALECTS[name];
 }

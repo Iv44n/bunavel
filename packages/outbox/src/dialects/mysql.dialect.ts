@@ -25,6 +25,7 @@ export const mysqlDialect: OutboxDialect = {
   name: 'mysql',
   supportsListen: false,
 
+  nowSql: NOW,
   now: (client) => client.unsafe(NOW),
 
   schema(n: TableNames): string[] {

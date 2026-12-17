@@ -218,7 +218,7 @@ test('the stores keep a hash of the id, not the id', async () => {
 
   await store.init();
   await store.create('plain-session-id', record({ a: 1 }), 60_000);
-  const rows = await sql<Array<{ id: string }>>`select id from sessions`;
+  const rows = await sql<Array<{ id: string }>>`select id from bunavel_sessions`;
 
   expect(rows[0]!.id).not.toContain('plain');
   expect(rows[0]!.id).toHaveLength(43);

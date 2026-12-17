@@ -113,7 +113,7 @@ export function testApp(options: TestAppOptions = {}): TestApp {
 async function emptyTables(db: Db): Promise<void> {
   await db.execute(sql`
     truncate users, sessions, products, cart_items, orders, order_items, payments,
-      payment_events, outbox_inbox`);
+      payment_events, bunavel_outbox_inbox`);
 }
 
 export async function login(app: TestingModule, email: string, password: string) {

@@ -65,10 +65,10 @@ describe('1. a reused message id never sends the first body', () => {
     await t.deliver();
     expect(t.fake.sent).toHaveLength(1);
     // Outbox retention forgets the first message, then the id is dispatched again.
-    await t.sql`delete from outbox_messages`;
+    await t.sql`delete from bunavel_outbox_messages`;
     await t.dispatch('order.shipped', { n: 2 }, 'b', 'msg_fixed');
     await t.dispatch('order.shipped', { n: 3 }, 'a', 'msg_fixed2');
-    await t.sql`delete from outbox_messages where id = 'msg_fixed2' and status = 'published'`;
+    await t.sql`delete from bunavel_outbox_messages where id = 'msg_fixed2' and status = 'published'`;
     await t.deliver();
     expect(t.fake.sent.map((s) => s.url)).toEqual([
       'https://a.example.com/',
@@ -79,7 +79,7 @@ describe('1. a reused message id never sends the first body', () => {
     ).toBe(false);
     expect(await t.app.get(Outbox).stats()).toMatchObject({ dead: 1 });
     // Same tenant, another body: refused too.
-    await t.sql`delete from outbox_messages where status != 'dead'`;
+    await t.sql`delete from bunavel_outbox_messages where status != 'dead'`;
     await t.dispatch('order.shipped', { n: 4 }, 'a', 'msg_fixed2');
     await t.deliver();
     expect(t.fake.sent).toHaveLength(2);

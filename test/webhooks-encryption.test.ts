@@ -75,7 +75,9 @@ describe('secrets at rest', () => {
     const { endpoint, secret } = await first.app
       .get(WebhookEndpoints)
       .create(scope, { url: 'https://h.example.com/', eventTypes: ['*'] });
-    const [row] = await sql<Array<{ secret: string }>>`select secret from webhook_endpoints`;
+    const [row] = await sql<
+      Array<{ secret: string }>
+    >`select secret from bunavel_webhook_endpoints`;
 
     expect(row!.secret).toMatch(/^enc:v1:/);
     expect(row!.secret).not.toContain(secret.slice(6));

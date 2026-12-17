@@ -1,7 +1,13 @@
 import { appLogger } from '@bunavel/core/internal';
 import type { OutboxModuleOptions } from '../interfaces/outbox-module-options.interface';
 import type { ResolvedOutboxOptions } from '../interfaces/resolved-outbox-options.interface';
-import { defaultLogger, LOCAL_PUBLISHER, MAX_TIMER_MS } from '../outbox.constants';
+import {
+  DEFAULT_INBOX_TABLE,
+  DEFAULT_TABLE,
+  defaultLogger,
+  LOCAL_PUBLISHER,
+  MAX_TIMER_MS,
+} from '../outbox.constants';
 import { isPublisherInput } from '../publishers/publisher-router';
 import { backoffOf } from './backoff';
 import { checkTableName } from './table-names';
@@ -12,8 +18,8 @@ export function resolveOptions(options: OutboxModuleOptions): ResolvedOutboxOpti
   if (typeof options !== 'object' || options === null)
     throw new TypeError('OutboxModule: options must be an object');
 
-  const table = options.table ?? 'outbox_messages';
-  const inboxTable = options.inboxTable ?? 'outbox_inbox';
+  const table = options.table ?? DEFAULT_TABLE;
+  const inboxTable = options.inboxTable ?? DEFAULT_INBOX_TABLE;
 
   checkTableName('table', table);
   checkTableName('inboxTable', inboxTable);
@@ -93,6 +99,7 @@ export function resolveOptions(options: OutboxModuleOptions): ResolvedOutboxOpti
     connection: options.connection,
     table,
     inboxTable,
+    defaultTables: options.table === undefined && options.inboxTable === undefined,
     ensureSchema: options.ensureSchema ?? process.env.NODE_ENV !== 'production',
     publishers: Object.freeze(publishers),
     route: options.route,

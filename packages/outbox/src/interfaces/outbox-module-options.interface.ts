@@ -70,9 +70,9 @@ export interface OutboxModuleOptions {
   /** A Bun SQL client. Default: SqlModule's connection (`connection` picks a named one), else Bun's `sql`. */
   sql?: SQL;
   connection?: string;
-  /** Message table, optionally `schema.name` on Postgres. Default `'outbox_messages'`. */
+  /** Message table, optionally `schema.name` on Postgres. Default `'bunavel_outbox_messages'`. */
   table?: string;
-  /** Inbox table. Default `'outbox_inbox'`. */
+  /** Inbox table. Default `'bunavel_outbox_inbox'`. */
   inboxTable?: string;
   /**
    * Create the tables at boot if missing (dev). Default true unless NODE_ENV=production;

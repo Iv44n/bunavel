@@ -19,6 +19,7 @@ export const sqliteDialect: OutboxDialect = {
   supportsListen: false,
   ownTransactions: true,
 
+  nowSql: NOW,
   now: (client) => client.unsafe(NOW),
 
   schema(n: TableNames): string[] {

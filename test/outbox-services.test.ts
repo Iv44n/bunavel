@@ -63,7 +63,7 @@ function names() {
   const table = `ob_${run}_${n}`;
   const inboxTable = `ib_${run}_${n}`;
 
-  tables.push(table, inboxTable);
+  tables.push(table, inboxTable, `${table}_migrations`);
 
   return { table, inboxTable };
 }

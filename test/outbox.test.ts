@@ -21,7 +21,9 @@ import {
   OutboxTransactionRequiredError,
   eventsPublisher,
   inngestPublisher,
+  migrateOutboxSchema,
   outboxSchemaSql,
+  outboxSchemaStatus,
   type OutboxEvent,
   type OutboxHandlerContext,
   type OutboxMessage,
@@ -87,7 +89,7 @@ function recorder(fail?: (m: OutboxMessage) => unknown) {
 
 const rows = (sql: SQL) =>
   sql<Array<{ id: string; status: string; attempts: number; locked_by: string | null }>>`
-    select id, status, attempts, locked_by from outbox_messages order by seq`;
+    select id, status, attempts, locked_by from bunavel_outbox_messages order by seq`;
 
 describe('Outbox.add and the relay (SQLite)', () => {
   test('a committed message is published once, with its fields', async () => {
@@ -418,7 +420,7 @@ describe('crash mid-publish', () => {
 
           if (name === 'a') {
             // A pause (GC, a hung socket) long enough for the lease to run out...
-            await sql`update outbox_messages set locked_until = 0`;
+            await sql`update bunavel_outbox_messages set locked_until = 0`;
             // ...and for relay B to take the message over and publish it.
             expect((await b!.get(OutboxRelay).runOnce()).published).toBe(1);
           }
@@ -790,7 +792,68 @@ describe('schema, retention, leader election, concurrency', () => {
     }
 
     expect(outboxSchemaSql('postgres')).toContain('generated always as identity');
-    expect(outboxSchemaSql('mysql')).toContain('outbox_messages_keys');
+    expect(outboxSchemaSql('mysql')).toContain('bunavel_outbox_messages_keys');
+  });
+
+  test('migrateOutboxSchema creates the tables (repeatably) and outboxSchemaStatus reports them', async () => {
+    const sql = memory();
+    const before = await outboxSchemaStatus(sql);
+
+    expect(before).toMatchObject({ dialect: 'sqlite', version: 0, latest: 1, upToDate: false });
+    expect(before.tables.map((t) => [t.name, t.ok])).toEqual([
+      ['bunavel_outbox_messages', false],
+      ['bunavel_outbox_inbox', false],
+    ]);
+    expect(await migrateOutboxSchema(sql)).toEqual({
+      dialect: 'sqlite',
+      applied: [1],
+      created: [],
+      version: 1,
+    });
+    expect(await migrateOutboxSchema(sql)).toEqual({
+      dialect: 'sqlite',
+      applied: [],
+      created: [],
+      version: 1,
+    });
+    expect(await outboxSchemaStatus(sql)).toMatchObject({ version: 1, upToDate: true });
+    expect(await outboxSchemaStatus(sql, { table: 'other_out' })).toMatchObject({
+      upToDate: false,
+    });
+    // What the CLI created is what the module checks for.
+    await boot({ sql, ensureSchema: false });
+  });
+
+  test('ensureSchema creates a table dropped after its version was recorded', async () => {
+    const sql = memory();
+
+    await migrateOutboxSchema(sql);
+    await sql`drop table bunavel_outbox_messages`;
+    expect(await outboxSchemaStatus(sql)).toMatchObject({ version: 1, upToDate: false });
+    await boot({ sql });
+    expect(await outboxSchemaStatus(sql)).toMatchObject({ version: 1, upToDate: true });
+  });
+
+  test('a schema without its version record fails the boot check; outboxSchemaSql records it', async () => {
+    const sql = memory();
+
+    // The tables alone, as a hand-written migration might create them.
+    for (const statement of outboxSchemaSql('sqlite')
+      .split(';\n')
+      .filter((s) => s.startsWith('create')))
+      await sql.unsafe(statement.replace(/;$/, ''));
+
+    await expect(boot({ sql, ensureSchema: false })).rejects.toThrow(/schema version 0/);
+    apps.length = 0;
+    expect(outboxSchemaSql('postgres')).toMatch(
+      /insert into "bunavel_outbox_messages_migrations".*on conflict \(version\) do nothing;$/,
+    );
+    expect(outboxSchemaSql('mysql')).toContain(
+      'insert ignore into `bunavel_outbox_messages_migrations`',
+    );
+    await sql.unsafe(outboxSchemaSql('sqlite'));
+    expect(await outboxSchemaStatus(sql)).toMatchObject({ version: 1, upToDate: true });
+    await boot({ sql, ensureSchema: false });
   });
 
   test('retention deletes published rows (or at once with published: 0)', async () => {

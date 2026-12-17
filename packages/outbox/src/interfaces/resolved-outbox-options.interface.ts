@@ -10,6 +10,8 @@ export interface ResolvedOutboxOptions {
   readonly connection: string | undefined;
   readonly table: string;
   readonly inboxTable: string;
+  /** Neither `table` nor `inboxTable` was given. */
+  readonly defaultTables: boolean;
   readonly ensureSchema: boolean;
   readonly publishers: Readonly<Record<string, OutboxPublisherInput>>;
   readonly route: ((message: OutboxMessage) => string | undefined) | undefined;

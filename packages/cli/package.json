@@ -2,7 +2,7 @@
   "name": "@bunavel/cli",
   "version": "0.1.0",
   "private": true,
-  "description": "The bunavel command line: new, generate, start, build and info, with monorepos of apps and libraries.",
+  "description": "The bunavel command line: new, generate, start, build, outbox and info, with monorepos of apps and libraries.",
   "keywords": [
     "bun",
     "bunavel",
@@ -35,5 +35,16 @@
   },
   "engines": {
     "bun": ">=1.4.5"
+  },
+  "peerDependencies": {
+    "@bunavel/outbox": "workspace:^"
+  },
+  "peerDependenciesMeta": {
+    "@bunavel/outbox": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@bunavel/outbox": "workspace:*"
   }
 }

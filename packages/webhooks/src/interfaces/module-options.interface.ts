@@ -12,7 +12,7 @@ export interface SqlWebhookStoreOptions {
   /** A Bun SQL client. Default: SqlModule's (`connection` names one), else the outbox's client. */
   sql?: SQL;
   connection?: string;
-  /** Table name prefix (`<prefix>endpoints`, ...). Default `'webhook_'`. Postgres may add `schema.`. */
+  /** Table name prefix (`<prefix>endpoints`, ...). Default `'bunavel_webhook_'`. Postgres may add `schema.`. */
   prefix?: string;
   /** Create or upgrade the tables at boot. Default true unless NODE_ENV=production. */
   migrate?: boolean;

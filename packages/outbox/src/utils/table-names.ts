@@ -9,6 +9,8 @@ export interface TableNames {
   readonly inbox: string;
   /** MySQL only: one row per message key, locked by writers of that key. */
   readonly keys: string;
+  /** The applied schema versions. */
+  readonly migrations: string;
   /** Unqualified names, for index names. */
   readonly messagesBase: string;
   readonly inboxBase: string;
@@ -46,6 +48,7 @@ export function tableNames(
     messages,
     inbox,
     keys: [...m.slice(0, -1), `${m.at(-1)!}_keys`].join('.'),
+    migrations: [...m.slice(0, -1), `${m.at(-1)!}_migrations`].join('.'),
     messagesBase: m.at(-1)!,
     inboxBase: i.at(-1)!,
     quote: (name) =>

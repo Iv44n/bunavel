@@ -63,7 +63,10 @@ for (const [label, url] of TARGETS)
       const table = `ob_${run}_${++seq}`;
       const inboxTable = `ib_${run}_${seq}`;
 
-      tables.push({ url: url!, names: [table, `${table}_keys`, inboxTable] });
+      tables.push({
+        url: url!,
+        names: [table, `${table}_keys`, inboxTable, `${table}_migrations`],
+      });
 
       return { table, inboxTable };
     };

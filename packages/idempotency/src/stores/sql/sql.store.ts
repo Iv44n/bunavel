@@ -1,5 +1,5 @@
 import type { SQL } from 'bun';
-import { SqlModule } from '@bunavel/sql';
+import { checkLegacyTable, SqlModule } from '@bunavel/sql';
 import type {
   ClaimResult,
   IdempotencyRecord,
@@ -21,7 +21,7 @@ type Row = {
 };
 
 export interface SqlIdempotencyStoreOptions {
-  /** Table name (`schema.name` on Postgres). Default `'idempotency_keys'`. */
+  /** Table name (`schema.name` on Postgres). Default `'bunavel_idempotency_keys'`. */
   table?: string;
   /** Create the table in `init()`. Default true unless NODE_ENV=production. */
   migrate?: boolean;
@@ -57,6 +57,7 @@ export class SqlIdempotencyStore implements IdempotencyStore {
   readonly dialect: SqlDialectName;
   private readonly table: string;
   private readonly migrate: boolean;
+  private readonly defaultTable: boolean;
   private readonly pruneInterval: number;
   private timer: ReturnType<typeof setInterval> | undefined;
   private ready: Promise<void> | undefined;
@@ -66,7 +67,8 @@ export class SqlIdempotencyStore implements IdempotencyStore {
     options: SqlIdempotencyStoreOptions = {},
   ) {
     this.dialect = dialectOf(sql, 'sqlStore');
-    this.table = options.table ?? 'idempotency_keys';
+    this.table = options.table ?? 'bunavel_idempotency_keys';
+    this.defaultTable = options.table === undefined;
     checkTable(this.dialect, this.table, 'sqlStore');
     this.migrate = options.migrate ?? process.env.NODE_ENV !== 'production';
     this.pruneInterval = options.pruneInterval ?? 10 * 60_000;
@@ -85,6 +87,16 @@ export class SqlIdempotencyStore implements IdempotencyStore {
 
       if (!row || Number(row.timeout) === 0) await this.sql`pragma busy_timeout = 5000`;
     }
+
+    if (this.defaultTable)
+      await checkLegacyTable(this.sql, {
+        legacy: 'idempotency_keys',
+        current: this.table,
+        owner: 'idempotency sqlStore',
+        columns: ['idem_key', 'fingerprint', 'state', 'token', 'expires_at'],
+        keep: "table: 'idempotency_keys'",
+        explicit: "table: 'bunavel_idempotency_keys'",
+      });
 
     if (this.migrate) {
       for (const s of idempotencyDdl(this.dialect, this.table)) await this.sql.unsafe(s);

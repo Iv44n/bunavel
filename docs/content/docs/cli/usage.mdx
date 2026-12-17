@@ -215,6 +215,24 @@ file in use, and the version of every bunavel package the project resolves. It t
 bunavel info
 ```
 
+## outbox
+
+`bunavel outbox <action>` manages the tables of the [transactional outbox](/docs/reliability/transactional-outbox):
+
+| Action    | What it does                                                                                  |
+| --------- | --------------------------------------------------------------------------------------------- |
+| `migrate` | Applies the schema versions the database is missing. Safe to repeat: run it as a deploy step. |
+| `status`  | Shows the schema version and checks every table. Exits 1 when they're behind, for CI.         |
+| `sql`     | Prints the DDL for `--dialect postgres`, `mysql` or `sqlite`, for your own migration tool.    |
+
+```sh
+bunavel outbox migrate --url "$DATABASE_URL"
+bunavel outbox status
+bunavel outbox sql --dialect mysql > migrations/0007_outbox.sql
+```
+
+`--url` defaults to `$DATABASE_URL` and takes `postgres://`, `mysql://`, `mariadb://` and `sqlite://` URLs. It is never printed. `--table` and `--inbox-table` must match the `table` and `inboxTable` you gave `OutboxModule`.
+
 ## Mistakes and suggestions
 
 A mistyped command, option, schematic or choice gets a suggestion and the usage line, and exits with

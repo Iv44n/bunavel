@@ -178,7 +178,7 @@ After `rotateSecret()`, the old secret keeps signing for `secretRotationOverlap`
 With SQL options (`store: {}` or `store: { sql, connection, prefix, migrate }`), they are kept on Bun.sql, in Postgres, MySQL 8 or SQLite:
 
 - **Connection.** `sql` is a Bun `SQL` client. Without it, the store uses SqlModule's connection (`connection` names one), else the outbox's client.
-- **Tables.** `webhook_endpoints`, `webhook_messages`, `webhook_deliveries`, `webhook_attempts` and `webhook_migrations`. `prefix` replaces `webhook_`; on Postgres it may start with `schema.`.
+- **Tables.** `bunavel_webhook_endpoints`, `bunavel_webhook_messages`, `bunavel_webhook_deliveries`, `bunavel_webhook_attempts` and `bunavel_webhook_migrations`. `prefix` replaces `bunavel_webhook_`; on Postgres it may start with `schema.`.
 - **Migrations.** The schema is created or upgraded at boot unless `NODE_ENV=production` or `migrate: false`. Then boot only checks the schema version and throws `WebhookSchemaError` if the tables are missing or behind. `migrationSql('postgres' | 'mysql' | 'sqlite', { prefix })` returns the DDL to put in your own migrations.
 
 Times are stored as epoch milliseconds from the application's clock.

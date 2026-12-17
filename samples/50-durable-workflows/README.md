@@ -17,7 +17,7 @@ TEST_PG_URL=postgres://postgres@localhost:5432/postgres bun test
 ```
 
 The e2e tests create a `sample_50_workflows_<pid>` database on that server and drop it afterwards. The
-workflow tables (`workflow_instances`, `workflow_journal`, ...) are created at boot outside
+workflow tables (`bunavel_workflow_instances`, `bunavel_workflow_journal`, ...) are created at boot outside
 production.
 
 ## Try it

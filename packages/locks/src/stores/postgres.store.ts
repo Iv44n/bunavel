@@ -1,5 +1,5 @@
 import { sql as defaultSql, type SQL } from 'bun';
-import { SqlModule } from '@bunavel/sql';
+import { checkLegacyTable, SqlModule } from '@bunavel/sql';
 import type {
   LockAcquireResult,
   LockStore,
@@ -37,7 +37,7 @@ function names(table: string) {
  * release (owner set to null), so its fencing token keeps growing; the table holds one row
  * per distinct key ever locked.
  */
-export function lockTableSql(table = 'locks'): string {
+export function lockTableSql(table = 'bunavel_locks'): string {
   const n = names(table);
 
   return `create sequence if not exists ${n.sequence};
@@ -55,8 +55,8 @@ create table if not exists ${n.table} (
  * unique violation, so a failure is retried while the objects aren't visible yet.
  */
 export async function createLockTable(sql: SQL, options: { table?: string } = {}): Promise<void> {
-  const n = names(options.table ?? 'locks');
-  const ddl = lockTableSql(options.table ?? 'locks');
+  const n = names(options.table ?? 'bunavel_locks');
+  const ddl = lockTableSql(options.table ?? 'bunavel_locks');
 
   for (let attempt = 1; ; attempt++) {
     try {
@@ -97,6 +97,7 @@ export class PostgresLockStore implements LockStore {
   private readonly table: string[];
   private readonly sequence: string;
   private readonly createTable: boolean;
+  private readonly defaultTable: boolean;
   private ready: Promise<void> | undefined;
 
   constructor(
@@ -108,9 +109,10 @@ export class PostgresLockStore implements LockStore {
     if (adapter !== undefined && adapter !== 'postgres')
       throw new Error(`postgresLockStore needs a PostgreSQL connection, got a ${adapter} one`);
 
-    this.table = checkTable(options.table ?? 'locks');
-    this.sequence = names(options.table ?? 'locks').sequence;
+    this.table = checkTable(options.table ?? 'bunavel_locks');
+    this.sequence = names(options.table ?? 'bunavel_locks').sequence;
     this.createTable = options.createTable ?? true;
+    this.defaultTable = options.table === undefined;
   }
 
   /**
@@ -119,14 +121,27 @@ export class PostgresLockStore implements LockStore {
    * connection fails boot instead of the first lock.
    */
   init(): Promise<void> {
+    return (this.ready ??= this.setUp().catch((error: unknown) => {
+      this.ready = undefined;
+      throw error;
+    }));
+  }
+
+  private async setUp(): Promise<void> {
+    if (this.defaultTable)
+      await checkLegacyTable(this.sql, {
+        legacy: 'locks',
+        current: 'bunavel_locks',
+        owner: 'postgresLockStore',
+        columns: ['key', 'owner', 'fencing_token', 'expires_at'],
+        keep: "table: 'locks'",
+        explicit: "table: 'bunavel_locks'",
+        note: 'Rename its sequence locks_fencing_token_seq to bunavel_locks_fencing_token_seq too, so fencing tokens keep increasing.',
+      });
+
     if (!this.createTable) return this.checkTable();
 
-    return (this.ready ??= createLockTable(this.sql, { table: this.table.join('.') }).catch(
-      (error: unknown) => {
-        this.ready = undefined;
-        throw error;
-      },
-    ));
+    await createLockTable(this.sql, { table: this.table.join('.') });
   }
 
   private async checkTable(): Promise<void> {
@@ -229,7 +244,7 @@ export class PostgresLockStore implements LockStore {
 export function postgresLockStore(options: PostgresLockStoreFactoryOptions = {}): LockStoreFactory {
   const { sql, connection, ...storeOptions } = options;
 
-  checkTable(storeOptions.table ?? 'locks');
+  checkTable(storeOptions.table ?? 'bunavel_locks');
 
   return {
     kind: 'postgres',

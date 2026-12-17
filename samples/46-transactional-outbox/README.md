@@ -17,7 +17,7 @@ TEST_PG_URL=postgres://bunavel:bunavel@localhost:5432/bunavel bun test
 
 `DATABASE_URL` defaults to `postgres://bunavel:bunavel@localhost:5432/bunavel` and `PORT` to 3000.
 At boot, `SchemaService` creates the app's tables (and two products: 5 books, 2 mugs), and the
-outbox creates `outbox_messages` and `outbox_inbox` (outside production; `outboxSchemaSql()` gives
+outbox creates `bunavel_outbox_messages` and `bunavel_outbox_inbox` (outside production; `outboxSchemaSql()` gives
 their DDL for migrations). The e2e tests create a database named `sample_46_outbox_<pid>`
 and drop it afterwards; without `TEST_PG_URL` they are skipped. The publisher's unit tests need no
 database.

@@ -30,6 +30,12 @@ export const COMMAND_HEADERS = {
     summary: 'Bundle an app for production with Bun.build (or compile a single executable)',
     group: 'run',
   },
+  outbox: {
+    name: 'outbox',
+    aliases: [],
+    summary: 'Create, check or print the transactional outbox tables (migrate, status, sql)',
+    group: 'other',
+  },
   info: {
     name: 'info',
     aliases: ['i'],
@@ -64,6 +70,7 @@ const LOADERS: Record<CommandName, () => Promise<Command>> = {
   generate: () => import('./generate.command').then((m) => m.generateCommand),
   start: () => import('./start.command').then((m) => m.startCommand),
   build: () => import('./build.command').then((m) => m.buildCommand),
+  outbox: () => import('./outbox.command').then((m) => m.outboxCommand),
   info: () => import('./info.command').then((m) => m.infoCommand),
   completion: () => import('./completion.command').then((m) => m.completionCommand),
   help: () => import('./help.command').then((m) => m.helpCommand),

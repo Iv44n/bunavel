@@ -28,7 +28,7 @@ export interface SqlWorkflowStoreOptions {
   /** A Bun SQL client. Default: SqlModule's connection (`connection` names one), else Bun's `sql`. */
   sql?: SQL;
   connection?: string;
-  /** Table name prefix. Default `'workflow_'` (`workflow_instances`, `workflow_journal`...). */
+  /** Table name prefix. Default `'bunavel_workflow_'` (`bunavel_workflow_instances`, `bunavel_workflow_journal`...). */
   tablePrefix?: string;
   /** Postgres: the schema the tables live in. Default: the search path's. */
   schema?: string;
