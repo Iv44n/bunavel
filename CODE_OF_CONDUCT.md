@@ -59,10 +59,13 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement, the maintainer
-[@faithfulojebiyi](https://github.com/faithfulojebiyi), with GitHub's
-"Report content" option on the offending comment, issue or pull request. Please
-don't report conduct issues in a public issue. All complaints will be reviewed and investigated promptly and fairly.
+reported to GitHub with the "Report content" option on the offending comment,
+issue or pull request, or with "Block or report" on the account's profile.
+GitHub's staff review those reports. The maintainer,
+[@faithfulojebiyi](https://github.com/faithfulojebiyi), is the community leader
+responsible for enforcement in this repository and moderates it: hiding
+comments, locking conversations and blocking accounts that break this Code of
+Conduct. Please don't report conduct issues in a public issue.
 
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.
