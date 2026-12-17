@@ -60,7 +60,7 @@ export function Laravel() {
     <Section id="laravel-rust">
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(400px,100%),1fr))] gap-x-2 gap-y-5">
         <h2 className={`${h2} px-[clamp(8px,2.6vw,40px)]`}>
-          <span className="block">35% more requests</span>{' '}
+          <span className="block">At least 35% more requests</span>{' '}
           <span className="block">than Laravel Rust</span>
         </h2>
         <h2 className={`${h2} px-[clamp(8px,2.6vw,40px)]`}>

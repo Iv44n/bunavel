@@ -66,15 +66,16 @@ export function LaravelLatency() {
         </table>
       </div>
       <p className={`${muted} m-0 max-w-[62em] pt-7 text-[15px]`}>
-        The last round of runs on 16 and 17 December 2026, on Laravel Cloud, same setup as Laravel’s
-        benchmark. Memory is from two separate runs per app, measured inside each container.{' '}
+        Runs on 16 and 17 December 2026, on Laravel Cloud, same setup as Laravel’s benchmark.
+        Response times are from the last round, peak requests per second are the mean of every run,
+        and memory is from two separate runs per app, measured inside each container.{' '}
         <a
           className="bv-link text-(--h-ink)"
           href="https://laravel.com/blog/laravel-rust-benchmark"
         >
           Laravel’s post
         </a>{' '}
-        reports 1,774 requests per second for Laravel Rust. It reached 1,460 in our runs, and we
+        reports 1,774 requests per second for Laravel Rust. It averaged 1,455 in our runs, and we
         have not explained the gap. Its 179 MB of memory is close to the 183 MiB we measured.
         Laravel Cloud’s own memory metric reads higher, because it includes the nginx proxy that
         runs in every app container.{' '}

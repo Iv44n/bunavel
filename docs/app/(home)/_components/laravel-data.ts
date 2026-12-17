@@ -1,4 +1,4 @@
-// The Laravel Rust comparison, from the last round in the published results, on Laravel Cloud.
+// The Laravel Rust comparison on Laravel Cloud: peak req/s is the mean of every run, latency is the last round, memory is the in-container measurement.
 export const resultsUrl =
   'https://github.com/faithfulojebiyi/laravel-framework-benchmarking-2026/blob/main/RESULTS.md';
 
@@ -19,7 +19,7 @@ export const apps: LaravelApp[] = [
     note: 'compiled ahead of time',
     aot: true,
     ours: true,
-    rps: 1969,
+    rps: 1970,
     memory: 61,
     latency: [86, 208, 128, 285],
   },
@@ -27,7 +27,7 @@ export const apps: LaravelApp[] = [
     name: 'bunavel',
     note: 'with plain SQL',
     ours: true,
-    rps: 1976,
+    rps: 1978,
     memory: 97,
     latency: [57, 202, 157, 330],
   },
@@ -35,7 +35,7 @@ export const apps: LaravelApp[] = [
     name: 'bunavel',
     note: 'with Drizzle ORM',
     ours: true,
-    rps: 1981,
+    rps: 1965,
     memory: 131,
     latency: [59, 200, 252, 463],
   },
@@ -43,7 +43,7 @@ export const apps: LaravelApp[] = [
     name: 'Laravel Rust',
     note: 'with its own ORM',
     ours: false,
-    rps: 1460,
+    rps: 1455,
     memory: 183,
     latency: [58, 158, 59, 116],
   },
