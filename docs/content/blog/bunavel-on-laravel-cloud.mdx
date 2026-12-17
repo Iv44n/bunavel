@@ -34,6 +34,8 @@ The rest of this post covers:
 
 I've used [NestJS](https://nestjs.com) for six years. It is the framework that inspired bunavel: decorators, modules, dependency injection and the overall shape of an application all come from there. NestJS showed me how pleasant a structured TypeScript backend can be. A project keeps its shape as it grows, and a new teammate knows where things go.
 
+Adding native Bun support to NestJS has come up again and again. Requests go back to 2022, the year Bun appeared ([#9923](https://github.com/nestjs/nest/issues/9923)), and kept coming in 2024 ([#13476](https://github.com/nestjs/nest/issues/13476)) and 2025 ([#15133](https://github.com/nestjs/nest/issues/15133)). In October 2026, a developer opened a discussion ([#18123](https://github.com/nestjs/nest/issues/18123)) and a pull request ([#18124](https://github.com/nestjs/nest/pull/18124)) with native Bun platforms: an HTTP adapter on `Bun.serve()` and a WebSocket adapter for Bun's own server. The pull request was closed within a day. The maintainers didn't want to carry official packages for a runtime their CI doesn't run, since most of the Bun-specific code only runs under Bun, and suggested a community package instead. That's a fair call for NestJS. It also shows the limit of adding Bun to a Node framework: the Bun path stays a side path. I wanted a framework where Bun is the only path.
+
 bunavel asks what that looks like built directly on Bun's own primitives:
 
 - Controller routes compile at boot into flat functions handed to `Bun.serve({ routes })`, so Bun's native router does the matching.
