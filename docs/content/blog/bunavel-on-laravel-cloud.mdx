@@ -1,9 +1,11 @@
 ---
-title: 'bunavel: 36% more throughput than Laravel Rust on Laravel Cloud, with up to 86% less memory'
+title: 'bunavel: 35% more throughput than Laravel Rust on Laravel Cloud, with up to 67% less memory'
 description: Laravel's framework benchmark, run on Laravel Cloud. Why bunavel exists, how twelve days of work got it here, and what the numbers do and don't show.
 author: Faithful Ojebiyi
 date: 2026-12-16
 ---
+
+_Update: after the first runs below, we ran a last round on the updated framework and measured memory inside each container. bunavel still served 35% more requests than Laravel Rust, and by the app process's own peak memory it used 47% less, 67% less with AOT. The 86% below came from Laravel Cloud's container metric, which also counts a proxy. See [the last round, and what we found](#the-last-round-and-what-we-found)._
 
 We ran bunavel through Laravel's framework benchmark on Laravel Cloud, following its reproduction steps: the same instance sizes, database and k6 script as Laravel's own post. In runs on the same day, bunavel served 1,979 successful requests per second in its best 10-second window, on one vCPU. Laravel Rust served 1,452, so bunavel served 36% more. Against the 1,774 req/s Laravel published for Laravel Rust, it would be 12% more.
 
@@ -15,6 +17,7 @@ The rest of this post covers:
 
 - why bunavel exists and how it got here
 - how we ran the benchmark, and the results
+- the last round, after fixes, and what we found about memory
 - the caveats
 
 ## Why bunavel
@@ -112,22 +115,64 @@ The ramp runs had between 0 and 13 failed requests each, out of more than a mill
 
 One steady run of bunavel + Drizzle had 95 failed requests, 0.6% of the run: 93 HTTP 502 responses from Cloud's edge and 2 timeouts. A 502 means the edge got no valid response from the app. We haven't determined the cause. The other two Drizzle steady runs had 0 and 1 failures. In every run, no failed request was an HTTP error response sent by a bunavel app.
 
+## The last round, and what we found
+
+The results above are from our first runs. The port had found a few gaps in bunavel, such as returning 405 with an `Allow` header, and the chirper app worked around them in its own code. We fixed those gaps in the framework, removed the workarounds from the app, and ran a last round of bunavel AOT, bunavel and Laravel Rust to check that the results held. We didn't re-run the Drizzle builds.
+
+### Throughput held
+
+| App          | Peak req/s, first runs (mean of 2) | Peak req/s, last round |
+| ------------ | ---------------------------------: | ---------------------: |
+| bunavel AOT  |                              1,972 |                  1,969 |
+| bunavel      |                              1,979 |                  1,976 |
+| Laravel Rust |                              1,452 |                  1,460 |
+
+Every app peaked within 0.6% of its first-run mean, so bunavel still served 35% more than Laravel Rust. bunavel AOT's last-round figure is the mean of two runs; the others are one run each.
+
+### What we found about memory
+
+Two things about the memory figures didn't add up. Laravel Rust's 401 MiB was more than twice the 179 MB in Laravel's post. And in the last round, Cloud's metric gave bunavel AOT 122 and 143 MiB, against 56 MiB in the first runs.
+
+So we ran a sampler inside each app's container during a ramp, twice per app. It recorded the app process's peak memory (the kernel's high-water mark), the container as a whole, and an nginx process that Laravel Cloud runs inside every app container, in front of the app:
+
+| Peak during a ramp | App process | Cloud's nginx | Container total |
+| ------------------ | ----------: | ------------: | --------------: |
+| bunavel AOT        |   61–62 MiB |    88–104 MiB |     134–140 MiB |
+| bunavel            |  90–105 MiB |   131–188 MiB |     173–232 MiB |
+| Laravel Rust       | 182–185 MiB |   213–215 MiB |     398–405 MiB |
+
+- **Cloud's metric includes nginx.** nginx's peak was larger than the app's in every run, and it grows with load. Laravel Rust's, at full CPU, made up about half of its container.
+- **The app process varies less than nginx.** Laravel Rust's and bunavel AOT's peaks stayed within 2.3 MiB between runs and bunavel's within 15 MiB, while nginx varied by up to 57 MiB between two runs of bunavel.
+- **Laravel Rust's process is close to Laravel's post.** At about 183 MiB, it is near the published 179 MB, so the post probably measured the app process. That likely explains the memory gap in the caveats below.
+- **AOT didn't regress.** The last round used a newer Bun canary and bunavel's new cluster support, and we suspected both. Locally, 14 canary builds from 15 and 16 December all peaked at 58 to 65 MiB under the same load, with and without the cluster code. On Cloud, its process peaked at about 61 MiB.
+- **The first runs' 56 MiB is lower than AOT's own process.** The container doesn't appear to be charged for the app's file-backed pages, such as its executable, so it may have counted AOT's anonymous memory, about 35 MiB, plus an idle nginx. We can't confirm that from the first runs' data.
+
+### The current numbers
+
+Throughput and latency are from the last round. Memory is the app process's peak, the mean of the two sampler runs per app, which were separate from the last round, and for AOT used two other canary builds. This is the basis that most likely matches Laravel's 179 MB:
+
+| App                        |   Peak req/s |   Peak memory | Median / p99 at peak | Median / p99 at 50 req/s |
+| -------------------------- | -----------: | ------------: | -------------------: | -----------------------: |
+| bunavel AOT (experimental) | 1,969 (+35%) | 61 MiB (−67%) |         128 / 285 ms |              86 / 208 ms |
+| bunavel (plain SQL)        | 1,976 (+35%) | 97 MiB (−47%) |         157 / 330 ms |              57 / 202 ms |
+| Laravel Rust               |        1,460 |       183 MiB |          59 / 116 ms |              58 / 158 ms |
+
+So bunavel uses 47% less memory than Laravel Rust, and 67% less with AOT, while serving 35% more requests. These figures leave out Cloud's nginx, which still uses memory in the same container. The last round's ramps had 0 to 12 failed requests each and its steady runs none. Laravel Rust's directory in the harness locks it at version 0.1.0, as in Laravel's post; Laravel released 0.4.0 on 16 December, and we haven't benchmarked it yet. Every last-round run is in the fork's [RESULTS.md](https://github.com/faithfulojebiyi/laravel-framework-benchmarking-2026/blob/main/RESULTS.md).
+
 ## Caveats
 
 - **The 2,000 req/s ceiling.** The ramp stops at 2,000 req/s. It can't rank the bunavel builds against each other, and the gap to Laravel Rust could be larger than shown.
 - **Laravel Rust ran below the published figure.** Laravel's post reports 1,774 req/s. It peaked at 1,444 and 1,460 here, and we haven't explained the difference. Against 1,774, bunavel's 1,979 would be 12% higher, not 36%.
-- **Memory may be measured differently.** Our figure is the highest reading of Cloud's container memory metric, around the ramp, taken the same way for every app. Laravel Rust's 401 MiB is well above the 179 MB in Laravel's post, and we haven't explained the gap. Compare memory within our table only.
+- **Memory may be measured differently.** Our figure is the highest reading of Cloud's container memory metric, around the ramp, taken the same way for every app. Laravel Rust's 401 MiB is well above the 179 MB in Laravel's post, and we haven't explained the gap. Compare memory within our table only. The last round above likely explains it.
 - **Hand-written SQL against an ORM.** The default bunavel build skips an ORM, and Laravel Rust uses one. The Drizzle rows are the closer comparison.
 - **AOT is experimental.** It needs a Bun canary, so the AOT rows also run a newer runtime than the plain build.
 - **AOT at light load.** Both AOT builds' medians at 50 req/s are 20 to 30 ms higher than the plain builds', in every run. The cause is unknown. An earlier AOT run on the plain bunavel app had a 50.7 ms median. Locally, the AOT executable and the plain build match within about 0.5 ms at light load.
-- **AOT depends on the canary.** An earlier canary build peaked at 114 and 134 MiB in two runs, with higher latency at peak.
+- **AOT depends on the canary.** An earlier canary build peaked at 114 and 134 MiB in two runs, with higher latency at peak. The last round above found these container readings unreliable for AOT.
 - **Run order.** Rounds 1 and 2 ran Laravel Rust, bunavel, bunavel AOT and bunavel + Drizzle in rotating order. The third Drizzle run and the three Drizzle AOT runs came afterwards.
 - **Two or three runs per app.** Peak throughput varied by about 1.5% between runs of the same app; latency varied more.
 - **A small app.** The chirper API is two routes over a tiny dataset. A larger app will behave differently.
 
 ## What's next
-
-{/* POST-FIX RESULTS: to be filled in after the re-run */}
 
 bunavel 0.1.0 on npm is coming. Until then, the [repository](https://github.com/faithfulojebiyi/bunavel) has the code and the chirper app, and the fork above has every run behind the tables.
 

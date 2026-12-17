@@ -1,4 +1,4 @@
-// The Laravel Rust comparison, from the published results (mean of runs, on Laravel Cloud).
+// The Laravel Rust comparison, from the last round in the published results, on Laravel Cloud.
 export const resultsUrl =
   'https://github.com/faithfulojebiyi/laravel-framework-benchmarking-2026/blob/main/RESULTS.md';
 
@@ -19,41 +19,24 @@ export const apps: LaravelApp[] = [
     note: 'compiled ahead of time',
     aot: true,
     ours: true,
-    rps: 1972,
-    memory: 56,
-    latency: [80, 205, 86, 163],
+    rps: 1969,
+    memory: 61,
+    latency: [86, 208, 128, 285],
   },
   {
     name: 'bunavel',
     note: 'with plain SQL',
     ours: true,
-    rps: 1979,
-    memory: 206,
-    latency: [52, 144, 135, 306],
-  },
-  {
-    name: 'bunavel',
-    note: 'with Drizzle ORM',
-    ours: true,
-    rps: 1960,
-    memory: 279,
-    latency: [60, 154, 282, 501],
-  },
-  {
-    name: 'bunavel',
-    note: 'with Drizzle ORM, ahead of time',
-    aot: true,
-    ours: true,
     rps: 1976,
-    memory: 198,
-    latency: [85, 211, 183, 366],
+    memory: 97,
+    latency: [57, 202, 157, 330],
   },
   {
     name: 'Laravel Rust',
     note: 'with its own ORM',
     ours: false,
-    rps: 1452,
-    memory: 401,
-    latency: [52, 160, 53, 108],
+    rps: 1460,
+    memory: 183,
+    latency: [58, 158, 59, 116],
   },
 ];

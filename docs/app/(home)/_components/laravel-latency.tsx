@@ -15,8 +15,9 @@ export function LaravelLatency() {
     <div className="mt-2 rounded-[20px] bg-(--h-surface) px-[clamp(16px,2.6vw,40px)] py-[clamp(24px,2.8vw,40px)]">
       <h3 className={`${h3} text-[22px]`}>Response time, in milliseconds</h3>
       <p className={`${muted} m-0 max-w-[52em] pt-2 pb-5`}>
-        At 50 requests per second, the plain SQL build matches Laravel Rust’s 52 ms median. At peak
-        Laravel Rust answers faster, while bunavel serves about 500 more requests per second.
+        At 50 requests per second, the plain SQL build matches Laravel Rust’s median, 57 against 58
+        ms. At peak Laravel Rust answers faster, while bunavel serves about 500 more requests per
+        second.
       </p>
       <div
         tabIndex={0}
@@ -65,17 +66,18 @@ export function LaravelLatency() {
         </table>
       </div>
       <p className={`${muted} m-0 max-w-[62em] pt-7 text-[15px]`}>
-        Mean of two or three runs per app on 16 December 2026, on Laravel Cloud, same setup as
-        Laravel’s benchmark.{' '}
+        The last round of runs on 16 December 2026, on Laravel Cloud, same setup as Laravel’s
+        benchmark. Memory is from two separate runs per app, measured inside each container.{' '}
         <a
           className="bv-link text-(--h-ink)"
           href="https://laravel.com/blog/laravel-rust-benchmark"
         >
           Laravel’s post
         </a>{' '}
-        reports 1,774 requests per second for Laravel Rust. It reached 1,452 in our runs, and we
-        have not explained the gap. The post also reports 179 MB of memory against our 401 MiB, a
-        gap we have not explained either, so compare memory only within this table.{' '}
+        reports 1,774 requests per second for Laravel Rust. It reached 1,460 in our runs, and we
+        have not explained the gap. Its 179 MB of memory is close to the 183 MiB we measured.
+        Laravel Cloud’s own memory metric reads higher, because it includes the nginx proxy that
+        runs in every app container.{' '}
         <a className="bv-link text-(--h-ink)" href={resultsUrl}>
           See every run and how to repeat it
         </a>

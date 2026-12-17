@@ -60,11 +60,11 @@ export function Laravel() {
     <Section id="laravel-rust">
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(400px,100%),1fr))] gap-x-2 gap-y-5">
         <h2 className={`${h2} px-[clamp(8px,2.6vw,40px)]`}>
-          <span className="block">At least 35% more requests</span>{' '}
+          <span className="block">35% more requests</span>{' '}
           <span className="block">than Laravel Rust</span>
         </h2>
         <h2 className={`${h2} px-[clamp(8px,2.6vw,40px)]`}>
-          <span className="block">86% less memory</span> <span className="block">with AOT</span>
+          <span className="block">47% less memory</span> <span className="block">67% with AOT</span>
         </h2>
       </div>
       <p
@@ -78,23 +78,23 @@ export function Laravel() {
         >
           AOT mode
         </Link>{' '}
-        is experimental and runs on a Bun canary. The Drizzle builds are the closest match, because
-        both sides use an ORM.
+        is experimental and runs on a Bun canary. The plain SQL build skips an ORM; our Drizzle ORM
+        builds reached 1,960 and 1,976 requests per second in the first runs.
       </p>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(400px,100%),1fr))] gap-2">
         <BarCard
           title="Peak requests per second"
-          text="Higher is better. The test stops at 2,000, so it capped all four bunavel builds."
+          text="Higher is better. The test stops at 2,000, so it capped both bunavel builds."
           color="bg-(--h-green)"
           value={(app) => app.rps}
           max={2000}
         />
         <BarCard
           title="Peak memory, in MiB"
-          text="Lower is better. Against Laravel Rust, the plain SQL AOT build uses 86% less and the Drizzle AOT build 51% less."
+          text="Lower is better. The app process’s peak memory, measured inside the container. Against Laravel Rust, bunavel uses 47% less, and 67% less with AOT."
           color="bg-(--h-pink)"
           value={(app) => app.memory}
-          max={401}
+          max={183}
         />
       </div>
       <LaravelLatency />
