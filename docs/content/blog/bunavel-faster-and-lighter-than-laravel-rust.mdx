@@ -163,7 +163,7 @@ So we ran a sampler inside each app's container during a ramp, twice per app. It
 
 ### The current numbers
 
-![Requests per second over a 20-minute ramp on Laravel Cloud. Laravel Rust levels off near 1,455; bunavel AOT, bunavel and bunavel with Drizzle ORM all climb to the test's 2,000 ceiling.](/blog/bunavel-on-laravel-cloud/requests-over-the-ramp.png)
+![Requests per second over a 20-minute ramp on Laravel Cloud. Laravel Rust levels off near 1,455; bunavel AOT, bunavel and bunavel with Drizzle ORM all climb to the test's 2,000 ceiling.](/blog/bunavel-faster-and-lighter-than-laravel-rust/requests-over-the-ramp.png)
 
 Peak req/s is the mean of every run of each app, across both rounds (three or four runs each): every bunavel build hit the test's 2,000 req/s ceiling, so single runs differ only by noise. Latency is from the last round. Memory is the app process's peak, the mean of the two sampler runs per app, which were separate from the last round, and for AOT used two other canary builds. This is the basis that most likely matches Laravel's 179 MB:
 
@@ -174,7 +174,7 @@ Peak req/s is the mean of every run of each app, across both rounds (three or fo
 | bunavel + Drizzle ORM      | 1,965 (+35%) | 131 MiB (−28%) |         252 / 463 ms |              59 / 200 ms |
 | Laravel Rust               |        1,455 |        183 MiB |          59 / 116 ms |              58 / 158 ms |
 
-![Peak memory of each app process: bunavel AOT 61 MiB, bunavel 97 MiB, bunavel with Drizzle ORM 131 MiB, Laravel Rust 183 MiB](/blog/bunavel-on-laravel-cloud/peak-memory.png)
+![Peak memory of each app process: bunavel AOT 61 MiB, bunavel 97 MiB, bunavel with Drizzle ORM 131 MiB, Laravel Rust 183 MiB](/blog/bunavel-faster-and-lighter-than-laravel-rust/peak-memory.png)
 
 So bunavel uses 47% less memory than Laravel Rust, 67% less with AOT, and 28% less with the Drizzle ORM, the closest match to Laravel Rust's own ORM, while serving 35–36% more requests. The ceiling hides the differences between the bunavel builds; the ORM's cost shows at peak instead, where bunavel + Drizzle ran at 95% CPU with a 252 ms median, against 93% and 157 ms for plain bunavel and 89–90% and 128 ms for AOT. bunavel + Drizzle ran on 17 December, the day after the others, on the same code. These figures leave out Cloud's nginx, which still uses memory in the same container. The last round's ramps had 0 to 12 failed requests each and its steady runs none. Laravel Rust's directory in the harness locks it at version 0.1.0, as in Laravel's post; Laravel released 0.4.0 on 16 December, and we haven't benchmarked it yet. Every last-round run is in the fork's [RESULTS.md](https://github.com/faithfulojebiyi/laravel-framework-benchmarking-2026/blob/main/RESULTS.md).
 
