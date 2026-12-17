@@ -1,0 +1,43 @@
+name: Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, so advisories published since the last push are seen.
+    - cron: '41 4 * * 1'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: 1.4.5
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      # bun audit reads bun.lock, so nothing is installed.
+      # Blocking: what an application installs with bunavel. The published packages have no
+      # third-party runtime dependencies, so this fails only if one is added with a high or
+      # critical advisory.
+      - name: Audit runtime dependencies
+        run: bun audit --prod --audit-level=high
+      # Report-only: the full workspace tree (the optional peers installed for the tests and the
+      # lint tooling) and the docs site. None of these ship with bunavel, and their fixes depend
+      # on upstream releases, so findings go to the job summary as warnings instead of failing
+      # the build. The script tells advisories apart from an audit that failed to run.
+      - name: Audit all dependencies (report only)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: bun scripts/audit-report.ts . docs

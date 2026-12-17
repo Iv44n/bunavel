@@ -1,0 +1,53 @@
+name: Bug report
+description: Something in bunavel doesn't work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For a security problem, don't open an issue: use the
+        [private advisory form](https://github.com/faithfulojebiyi/bunavel/security/advisories/new).
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: The smallest application or test that shows the problem, or a link to a repository.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output
+      description: The full error and stack trace, if there is one.
+      render: shell
+  - type: input
+    id: bunavel-version
+    attributes:
+      label: bunavel version
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: bun-version
+    attributes:
+      label: Bun version
+      description: The output of `bun --version`.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 15, Ubuntu 24.04, Windows 11...
+  - type: input
+    id: subpaths
+    attributes:
+      label: Subpaths and peers involved
+      description: For example `bunavel/microservices/kafka` with `@platformatic/kafka` 2.20.

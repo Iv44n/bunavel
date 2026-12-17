@@ -1,0 +1,24 @@
+name: Dependency review
+
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # Fails the pull request if it adds a dependency with a high or critical advisory. GitHub's
+      # dependency graph doesn't read bun.lock, so this sees only the direct dependencies declared
+      # in package.json files; bun audit (audit.yml) covers the full lockfile.
+      - uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: high
