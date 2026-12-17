@@ -78,20 +78,20 @@ export function Laravel() {
         >
           AOT mode
         </Link>{' '}
-        is experimental and runs on a Bun canary. The plain SQL build skips an ORM; our Drizzle ORM
-        builds reached 1,960 and 1,976 requests per second in the first runs.
+        is experimental and runs on a Bun canary. The Drizzle build is the closest match, because
+        both sides use an ORM.
       </p>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(400px,100%),1fr))] gap-2">
         <BarCard
           title="Peak requests per second"
-          text="Higher is better. The test stops at 2,000, so it capped both bunavel builds."
+          text="Higher is better. The test stops at 2,000, so it capped all three bunavel builds."
           color="bg-(--h-green)"
           value={(app) => app.rps}
           max={2000}
         />
         <BarCard
           title="Peak memory, in MiB"
-          text="Lower is better. The app process’s peak memory, measured inside the container. Against Laravel Rust, bunavel uses 47% less, and 67% less with AOT."
+          text="Lower is better. The app process’s peak memory, measured inside the container. Against Laravel Rust, bunavel uses 47% less, 67% less with AOT and 28% less with Drizzle."
           color="bg-(--h-pink)"
           value={(app) => app.memory}
           max={183}

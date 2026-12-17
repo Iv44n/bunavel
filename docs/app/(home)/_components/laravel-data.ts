@@ -32,6 +32,14 @@ export const apps: LaravelApp[] = [
     latency: [57, 202, 157, 330],
   },
   {
+    name: 'bunavel',
+    note: 'with Drizzle ORM',
+    ours: true,
+    rps: 1981,
+    memory: 131,
+    latency: [59, 200, 252, 463],
+  },
+  {
     name: 'Laravel Rust',
     note: 'with its own ORM',
     ours: false,

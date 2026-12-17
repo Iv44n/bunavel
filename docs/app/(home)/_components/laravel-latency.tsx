@@ -66,7 +66,7 @@ export function LaravelLatency() {
         </table>
       </div>
       <p className={`${muted} m-0 max-w-[62em] pt-7 text-[15px]`}>
-        The last round of runs on 16 December 2026, on Laravel Cloud, same setup as Laravel’s
+        The last round of runs on 16 and 17 December 2026, on Laravel Cloud, same setup as Laravel’s
         benchmark. Memory is from two separate runs per app, measured inside each container.{' '}
         <a
           className="bv-link text-(--h-ink)"
