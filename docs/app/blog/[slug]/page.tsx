@@ -27,12 +27,12 @@ export default async function BlogPost(props: PageProps<'/blog/[slug]'>) {
         </time>{' '}
         · {post.data.author}
       </p>
-      {post.data.image && (
+      {post.data.card && (
         <img
-          src={post.data.image.src}
-          alt={post.data.image.alt}
-          width={1920}
-          height={1080}
+          src={getPostImageUrl(post).url}
+          alt=""
+          width={1200}
+          height={630}
           className="mt-8 h-auto w-full rounded-xl border"
         />
       )}

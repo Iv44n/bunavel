@@ -15,8 +15,18 @@ const posts = defineCollections({
     author: z.string(),
     // `2026-12-16`: the YAML parser may hand it over as a Date or as a string; either becomes a Date
     date: z.union([z.date(), z.iso.date().transform((day) => new Date(`${day}T00:00:00Z`))]),
-    // A 1920×1080 image under public/, shown below the byline.
-    image: z.object({ src: z.string().startsWith('/'), alt: z.string() }).optional(),
+    // Overrides for the post's card (its Open Graph image, also shown on the blog list and
+    // below the byline): a shorter title and up to three headline figures.
+    card: z
+      .object({
+        title: z.string().optional(),
+        figures: z
+          .array(z.object({ value: z.string(), label: z.string() }))
+          .max(3)
+          .optional(),
+        footnote: z.string().optional(),
+      })
+      .optional(),
   }),
 });
 

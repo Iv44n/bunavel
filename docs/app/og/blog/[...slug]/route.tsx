@@ -12,10 +12,14 @@ export async function GET(_req: Request, { params }: RouteContext<'/og/blog/[...
 
   if (!post) notFound();
 
+  const { card } = post.data;
+
   return renderOgImage({
-    title: post.data.title,
+    title: card?.title ?? post.data.title,
     description: post.data.description,
     eyebrow: 'Blog',
+    figures: card?.figures,
+    footnote: card?.footnote,
   });
 }
 

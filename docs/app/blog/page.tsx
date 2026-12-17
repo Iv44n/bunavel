@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { blogRoute, formatDate, getPosts } from '@/lib/blog';
+import { blogRoute, formatDate, getPostImageUrl, getPosts } from '@/lib/blog';
 
 export const metadata: Metadata = {
   title: 'Blog',
@@ -30,17 +30,15 @@ export default function BlogIndex() {
               href={post.url}
               className="block rounded-xl border bg-fd-card p-5 transition-colors hover:bg-fd-accent"
             >
-              {post.data.image && (
-                <img
-                  src={post.data.image.src}
-                  alt=""
-                  width={1920}
-                  height={1080}
-                  loading="lazy"
-                  decoding="async"
-                  className="mb-5 h-auto w-full rounded-lg border"
-                />
-              )}
+              <img
+                src={getPostImageUrl(post).url}
+                alt=""
+                width={1200}
+                height={630}
+                loading="lazy"
+                decoding="async"
+                className="mb-5 h-auto w-full rounded-lg border"
+              />
               <p className="text-sm text-fd-muted-foreground">
                 <time dateTime={post.data.date.toISOString().slice(0, 10)}>
                   {formatDate(post.data.date)}

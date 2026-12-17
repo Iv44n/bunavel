@@ -68,15 +68,25 @@ export interface OgCard {
   stat?: string;
   /** A muted line at the bottom of the card. */
   footnote?: string;
+  /** Up to three large figures in place of the description, such as `+35%` over a short label. */
+  figures?: { value: string; label: string }[];
 }
 
 const clip = (text: string, max: number) =>
   text.length <= max ? text : `${text.slice(0, text.lastIndexOf(' ', max - 1))}…`;
 
-export async function renderOgImage({ title, description, eyebrow, stat, footnote }: OgCard) {
+export async function renderOgImage({
+  title,
+  description,
+  eyebrow,
+  stat,
+  footnote,
+  figures,
+}: OgCard) {
   // Three title sizes, so long post titles stay within three lines and leave room for two lines
   // of description.
-  const size = title.length > 64 ? 48 : title.length > 48 ? 58 : 72;
+  // A step smaller with figures, which take the description's place and more height.
+  const size = title.length > 64 ? 48 : title.length > 48 || figures?.length ? 58 : 72;
 
   title = clip(title, 105);
   description &&= clip(description, title.length > 64 ? 100 : 150);
@@ -125,10 +135,34 @@ export async function renderOgImage({ title, description, eyebrow, stat, footnot
           >
             {title}
           </div>
-          {description && (
-            <div style={{ fontSize: 26, lineHeight: 1.4, color: muted, maxWidth: 720 }}>
-              {description}
+          {figures?.length ? (
+            <div style={{ display: 'flex', gap: 64, marginTop: 18 }}>
+              {figures.slice(0, 3).map((figure, i) => (
+                <div
+                  key={figure.label}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
+                >
+                  <div
+                    style={{
+                      fontSize: 96,
+                      lineHeight: 1,
+                      letterSpacing: '-0.04em',
+                      fontWeight: 500,
+                      color: i === 0 ? accent : paper,
+                    }}
+                  >
+                    {figure.value}
+                  </div>
+                  <div style={{ fontSize: 24, color: muted }}>{figure.label}</div>
+                </div>
+              ))}
             </div>
+          ) : (
+            description && (
+              <div style={{ fontSize: 26, lineHeight: 1.4, color: muted, maxWidth: 720 }}>
+                {description}
+              </div>
+            )
           )}
         </div>
         <div
