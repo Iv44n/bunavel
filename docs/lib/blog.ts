@@ -15,6 +15,8 @@ const posts = defineCollections({
     author: z.string(),
     // `2026-12-16`: the YAML parser may hand it over as a Date or as a string; either becomes a Date
     date: z.union([z.date(), z.iso.date().transform((day) => new Date(`${day}T00:00:00Z`))]),
+    // A 1920×1080 image under public/, shown below the byline.
+    image: z.object({ src: z.string().startsWith('/'), alt: z.string() }).optional(),
   }),
 });
 

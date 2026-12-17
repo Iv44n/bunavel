@@ -12,6 +12,8 @@ const config = {
   output: dev ? undefined : 'export',
   // `/docs/x` is written to `out/docs/x.html`, which Pages serves at `/docs/x`.
   trailingSlash: false,
+  // No image server on a static site: images under public/ are served as they are.
+  images: { unoptimized: true },
   // A static site has no server for these. In production, scripts/postbuild.ts writes the
   // redirects to `out/_redirects` and puts the Markdown copies at `/docs/<page>.md`.
   ...(dev && {

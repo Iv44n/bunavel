@@ -27,6 +27,15 @@ export default async function BlogPost(props: PageProps<'/blog/[slug]'>) {
         </time>{' '}
         · {post.data.author}
       </p>
+      {post.data.image && (
+        <img
+          src={post.data.image.src}
+          alt={post.data.image.alt}
+          width={1920}
+          height={1080}
+          className="mt-8 h-auto w-full rounded-xl border"
+        />
+      )}
       {toc.length > 0 && <InlineTOC items={toc} className="mt-8" />}
       <article className="prose mt-8 min-w-0">
         <MDX components={getMDXComponents()} />
