@@ -30,40 +30,27 @@ The site is fully static. `bun run build` runs `next build` with `output: 'expor
 - **Search on a server.** The dialog downloads the whole index from `/api/search` once (about 1.5 MB
   compressed) and searches in the browser.
 
-## Pages project settings
+## Deploying
 
-Create the project under **Workers & Pages** > **Create application** > **Pages** > **Import an
-existing Git repository**, then:
+`.github/workflows/website.yml` builds the site and uploads `out/` to Cloudflare Pages with
+`wrangler pages deploy`. A push to `main` that changes `docs/` deploys to production (bunavel.com);
+a pull request from this repository gets a preview URL, printed in the workflow's Deploy step. The first run
+creates the `bunavel` Pages project. Run it by hand from the Actions tab with **Run workflow**.
 
-| Setting                | Value                                              |
-| ---------------------- | -------------------------------------------------- |
-| Framework preset       | None                                               |
-| Production branch      | `main`                                             |
-| Root directory         | `docs`                                             |
-| Build command          | `bun install --frozen-lockfile && bun run build`   |
-| Build output directory | `out`                                              |
-| Build system version   | Version 3 (latest)                                 |
-| Build watch paths      | Include `docs/*` (only docs changes start a build) |
+It needs two repository secrets (**Settings** > **Secrets and variables** > **Actions**):
 
-Environment variables (**Settings** > **Variables and Secrets**, for Production and Preview):
+| Secret                  | Where to find it                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `CLOUDFLARE_API_TOKEN`  | **My Profile** > **API Tokens** > **Create Token** > **Custom token**, permission Account > Cloudflare Pages > Edit |
+| `CLOUDFLARE_ACCOUNT_ID` | **Workers & Pages** overview, or the dashboard URL after `dash.cloudflare.com/`                                     |
 
-| Variable                  | Value                 | Why                                                       |
-| ------------------------- | --------------------- | --------------------------------------------------------- |
-| `SITE_URL`                | `https://bunavel.com` | Absolute URLs in the feed and the Open Graph tags         |
-| `BUN_VERSION`             | `1.4.5`               | The Bun of the repository's `packageManager`              |
-| `SKIP_DEPENDENCY_INSTALL` | `1`                   | Pages skips its own install; the build command runs Bun's |
-
-The build image preinstalls Bun and takes any version through `BUN_VERSION`. With
-`SKIP_DEPENDENCY_INSTALL`, the install is the `bun install --frozen-lockfile` in the build command,
-so it uses `docs/bun.lock` exactly. `next build` itself runs on the image's Node.js (22 on v3), which
-Next.js 16 supports. Set `NODE_VERSION` to pin another one.
-
-`SITE_URL` defaults to `https://bunavel.com` in `lib/shared.ts`. Setting it anyway keeps preview
-builds from pointing anywhere else by accident.
+The workflow sets `SITE_URL` to `https://bunavel.com` for the absolute URLs in the feed and the Open
+Graph tags, and pins Bun to the repository's version, like the CI workflow.
 
 ## Custom domain
 
 The `bunavel.com` nameservers are already on Cloudflare, so Pages creates the DNS records itself.
+Add the domain once the first deploy has created the project.
 
 1. In the Pages project, open **Custom domains** > **Set up a custom domain**.
 2. Enter `bunavel.com` and select **Continue**, then **Activate domain**. Pages adds a proxied CNAME
