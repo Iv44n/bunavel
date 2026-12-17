@@ -1,5 +1,7 @@
 # @bunavel/telemetry
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 OpenTelemetry tracing and metrics without dependencies: spans for requests, messages, jobs and handlers, W3C trace context propagation, OTLP/HTTP export over `fetch`, samplers and Prometheus metrics. An optional bridge connects to `@opentelemetry/api`.
 
 ## Install
@@ -8,7 +10,7 @@ OpenTelemetry tracing and metrics without dependencies: spans for requests, mess
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/telemetry`. Add `@opentelemetry/api` only if you use the bridge. To install it on its own: `bun add @bunavel/telemetry @bunavel/core @bunavel/http`.
+`bunavel` re-exports it as `bunavel/telemetry`. Add `@opentelemetry/api` only if you use the bridge.
 
 ## Example
 

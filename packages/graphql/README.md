@@ -1,5 +1,7 @@
 # @bunavel/graphql
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 GraphQL for bunavel: code-first and schema-first resolvers over graphql-js, served on `Bun.serve` routes, with guards, interceptors, filters, Standard Schema arguments and graphql-ws subscriptions on Bun's native WebSocket.
 
 ## Install
@@ -8,7 +10,7 @@ GraphQL for bunavel: code-first and schema-first resolvers over graphql-js, serv
 bun add bunavel graphql graphql-ws
 ```
 
-`graphql` 16.8.1 or later, or 17, is required. `bunavel` re-exports this package as `bunavel/graphql`. To install it on its own: `bun add @bunavel/graphql @bunavel/core @bunavel/http graphql graphql-ws`.
+`graphql` 16.8.1 or later, or 17, is required. `bunavel` re-exports this package as `bunavel/graphql`.
 
 ## Example
 

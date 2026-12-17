@@ -1,5 +1,7 @@
 # @bunavel/testing
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Testing modules with provider overrides, auto-mocking and scoped resolve, plus a fetch-native request helper.
 
 ## Install
@@ -8,7 +10,7 @@ Testing modules with provider overrides, auto-mocking and scoped resolve, plus a
 bun add -d bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/testing`. To install it on its own: `bun add -d @bunavel/testing @bunavel/core @bunavel/http`.
+`bunavel` re-exports it as `bunavel/testing`.
 
 ## Example
 

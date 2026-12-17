@@ -1,5 +1,7 @@
 # @bunavel/outbox
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Transactional outbox and inbox on Bun.sql (Postgres, MySQL, SQLite). `Outbox.add(tx)` writes messages in your transaction; a relay claims them with `SKIP LOCKED`, keeps per-key order, retries, dead-letters and wakes on `LISTEN/NOTIFY`, and publishes to BullMQ, Inngest, in-process events, a microservice or a function.
 
 ## Install
@@ -12,7 +14,7 @@ bun add bullmq ioredis
 bun add inngest
 ```
 
-`bunavel` re-exports it as `bunavel/outbox`; publishers use the packages they target (`bunavel/queue` with `bullmq` and `ioredis`, `bunavel/inngest`, `bunavel/events`, `bunavel/microservices`). To install it on its own: `bun add @bunavel/outbox @bunavel/core @bunavel/http @bunavel/sql`, plus the optional `@bunavel/*` package of each publisher you use.
+`bunavel` re-exports it as `bunavel/outbox`; publishers use the packages they target (`bunavel/queue` with `bullmq` and `ioredis`, `bunavel/inngest`, `bunavel/events`, `bunavel/microservices`).
 
 ## Example
 

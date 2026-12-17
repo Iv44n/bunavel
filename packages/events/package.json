@@ -1,6 +1,7 @@
 {
   "name": "@bunavel/events",
   "version": "0.1.0",
+  "private": true,
   "description": "In-process events for bunavel: EventsModule, EventEmitter and @OnEvent, with wildcards and typed payloads.",
   "keywords": [
     "bun",
@@ -30,9 +31,6 @@
   },
   "engines": {
     "bun": ">=1.4.5"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

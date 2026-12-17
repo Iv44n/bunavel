@@ -56,7 +56,7 @@ async function build(
   if (!client)
     throw new Error(
       `${where}: sql must be given to forRootAsync() itself, not returned by its factory` +
-        ' (the @bunavel/sql connection is injected before the factory runs)',
+        ' (the bunavel/sql connection is injected before the factory runs)',
     );
 
   const driver = await driverFor(options.drizzle, client, where);

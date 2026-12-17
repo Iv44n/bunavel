@@ -1,6 +1,7 @@
 {
   "name": "@bunavel/logger",
   "version": "0.1.0",
+  "private": true,
   "description": "Structured logging for bunavel: LoggerModule, an injectable Logger with levels, child loggers and per-call context, JSON and pretty output through a buffered Bun FileSink, redaction, request ids and access logs. No dependencies.",
   "keywords": [
     "bun",
@@ -32,9 +33,6 @@
   },
   "engines": {
     "bun": ">=1.4.5"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*"

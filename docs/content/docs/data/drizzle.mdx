@@ -599,7 +599,7 @@ registrations with one name fail boot; importing the same `forRoot()` result twi
   `@Transactional()`, `requiresNew`, savepoints and `config` all work. Drizzle types MySQL's
   `config` with a required `isolationLevel`. On 0.45, use MySQL through `bunavel/sql` directly.
 - **One drizzle-orm per app.** `bunavel/drizzle` loads drizzle-orm's drivers from where it is
-  installed. In a workspace that holds a copy of `@bunavel/drizzle`, don't give that copy its own
+  installed. In a workspace that holds a copy of bunavel (a linked checkout), don't give that copy its own
   drizzle-orm (a `devDependencies` entry installs one next to it), or it loads that copy while your
   tables come from the app's. Installed from npm, the package uses the app's drizzle-orm.
 - **Outbox on MySQL and SQLite.** Postgres sends the outbox's `NOTIFY` in the transaction. On MySQL

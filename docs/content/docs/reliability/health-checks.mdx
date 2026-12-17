@@ -270,4 +270,4 @@ Bun's Redis and S3 clients take no signal, so a timed-out request stays open unt
 | `httpCheck`         | Defaults to `GET` with `redirect: 'follow'`. Discards the body and reports `statusCode`. A malformed URL fails at boot.                                                                                                                             |
 | `microserviceCheck` | Closes a client it made after the check. Transports other than TCP and in-process need their entry (`bunavel/microservices/kafka`...) imported first, or it throws naming it.                                                                       |
 
-The optional peers are typed with local interfaces, so `@bunavel/health` typechecks without them installed.
+The optional peers are typed with local interfaces, so `bunavel/health` typechecks without them installed.

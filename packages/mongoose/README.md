@@ -1,5 +1,7 @@
 # @bunavel/mongoose
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 `MongooseModule` for bunavel: `forRoot`, `forRootAsync` and `forFeature`, named connections, `@InjectModel` and `@InjectConnection`, `@Schema`, `@Prop` and `SchemaFactory` on standard decorators, and `@Transactional()` over sessions with AsyncLocalStorage.
 
 ## Install
@@ -8,7 +10,7 @@
 bun add bunavel mongoose
 ```
 
-`bunavel` re-exports it as `bunavel/mongoose`. To install it on its own: `bun add @bunavel/mongoose @bunavel/core mongoose`.
+`bunavel` re-exports it as `bunavel/mongoose`.
 
 ## Example
 

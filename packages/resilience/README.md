@@ -1,5 +1,7 @@
 # @bunavel/resilience
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 `@Retry`, `@Timeout`, `@CircuitBreaker`, `@Bulkhead` and `@Fallback` with presets, usable on routes, gateways, queue processors and any provider method, plus programmatic policies.
 
 ## Install
@@ -8,7 +10,7 @@
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/resilience`. To install it on its own: `bun add @bunavel/resilience @bunavel/core @bunavel/http`.
+`bunavel` re-exports it as `bunavel/resilience`.
 
 ## Example
 

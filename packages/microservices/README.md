@@ -1,5 +1,7 @@
 # @bunavel/microservices
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Message and event handlers (`@MessagePattern`, `@EventPattern`), `ClientProxy` and `ClientsModule` over TCP, Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC, plus an in-process transport. TCP and in-process work out of the box; every other transport has its own entry.
 
 ## Install
@@ -8,7 +10,7 @@ Message and event handlers (`@MessagePattern`, `@EventPattern`), `ClientProxy` a
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/microservices`; the Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC transports live in `bunavel/microservices/redis`, `/nats`, `/rmq`, `/kafka`, `/mqtt` and `/grpc` (or `/all`), each needing its own peer (for example `bun add @nats-io/transport-node` for NATS). To install it on its own: `bun add @bunavel/microservices @bunavel/core @bunavel/http`, plus the peers of the transports you use.
+`bunavel` re-exports it as `bunavel/microservices`; the Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC transports live in `bunavel/microservices/redis`, `/nats`, `/rmq`, `/kafka`, `/mqtt` and `/grpc` (or `/all`), each needing its own peer (for example `bun add @nats-io/transport-node` for NATS).
 
 ## Example
 

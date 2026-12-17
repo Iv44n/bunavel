@@ -1,5 +1,7 @@
 # @bunavel/session
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Server-side sessions: random ids in signed cookies with key rotation, lazy loading, one write per changed request, regenerate on login, flash messages, rolling, idle and absolute timeouts, and Standard Schema typed data. Stores: memory (LRU), Redis, SQL (Postgres, MySQL, SQLite) or AES-GCM encrypted cookies.
 
 ## Install
@@ -8,7 +10,7 @@ Server-side sessions: random ids in signed cookies with key rotation, lazy loadi
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/session`. To install it on its own: `bun add @bunavel/session @bunavel/core @bunavel/http @bunavel/redis @bunavel/sql`.
+`bunavel` re-exports it as `bunavel/session`.
 
 ## Example
 

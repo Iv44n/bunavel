@@ -1,5 +1,7 @@
 # @bunavel/queue
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Background jobs on BullMQ: `QueueModule`, `@Processor`, typed jobs and job schedulers, running on Bun's native Redis client.
 
 ## Install
@@ -8,7 +10,7 @@ Background jobs on BullMQ: `QueueModule`, `@Processor`, typed jobs and job sched
 bun add bunavel bullmq ioredis
 ```
 
-`bunavel` re-exports it as `bunavel/queue`. Queues and flow producers use Bun's Redis client through `bullmq`; workers and queue events use `ioredis`, so both are needed. To install it on its own: `bun add @bunavel/queue @bunavel/core bullmq ioredis`.
+`bunavel` re-exports it as `bunavel/queue`. Queues and flow producers use Bun's Redis client through `bullmq`; workers and queue events use `ioredis`, so both are needed.
 
 ## Example
 

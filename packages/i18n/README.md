@@ -1,5 +1,7 @@
 # @bunavel/i18n
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Translations for bunavel: JSON or YAML catalogs (watched in dev) or in-memory ones, the language resolved per request, message, job or WebSocket message, ICU-style plural, select, number and date messages, fallback chains, type-safe keys from a generated `.d.ts`, and translated validation messages.
 
 ## Install
@@ -8,7 +10,7 @@ Translations for bunavel: JSON or YAML catalogs (watched in dev) or in-memory on
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/i18n`. To install it on its own: `bun add @bunavel/i18n @bunavel/core @bunavel/http`.
+`bunavel` re-exports it as `bunavel/i18n`.
 
 ## Example
 

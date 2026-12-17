@@ -1,5 +1,7 @@
 # @bunavel/redis
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 `RedisModule` and `CacheModule` on Bun's native Redis client.
 
 ## Install
@@ -8,7 +10,7 @@
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/redis`. To install it on its own: `bun add @bunavel/redis @bunavel/core` (add `@bunavel/http` if you use the health indicator).
+`bunavel` re-exports it as `bunavel/redis`.
 
 ## Example
 

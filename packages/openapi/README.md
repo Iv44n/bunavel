@@ -1,5 +1,7 @@
 # @bunavel/openapi
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 OpenAPI 3.1 documents generated from bunavel routes and their Standard Schemas, with a docs UI.
 
 ## Install
@@ -8,7 +10,7 @@ OpenAPI 3.1 documents generated from bunavel routes and their Standard Schemas, 
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/openapi`. To install it on its own: `bun add @bunavel/openapi @bunavel/core @bunavel/http`.
+`bunavel` re-exports it as `bunavel/openapi`.
 
 ## Example
 

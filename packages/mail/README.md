@@ -1,5 +1,7 @@
 # @bunavel/mail
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Email for bunavel: `MailModule` and `Mailer` with Resend, Postmark, test and log transports over `fetch`, React Email templates, retries, fallback and queued sending.
 
 ## Install
@@ -12,7 +14,7 @@ bun add react react-dom react-email
 bun add bullmq ioredis
 ```
 
-`bunavel` re-exports it as `bunavel/mail`. To install it on its own: `bun add @bunavel/mail @bunavel/core` (plus `react`, `react-dom` and `react-email` for templates, and `@bunavel/queue` with `bullmq` and `ioredis` for queued sending).
+`bunavel` re-exports it as `bunavel/mail`.
 
 ## Example
 

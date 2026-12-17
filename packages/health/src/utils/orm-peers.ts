@@ -1,6 +1,6 @@
 import type { Token } from '@bunavel/core';
 import { isModuleNotFound } from '@bunavel/core/internal';
-import { missing } from './missing-peer';
+import { missing, packageMissing } from './missing-peer';
 
 /*
  * @bunavel/prisma, /typeorm and /mongoose are optional peers, loaded like the ones in
@@ -18,7 +18,7 @@ export interface PingableManager {
  * package's own error, thrown as is.
  */
 function ormMissing(pkg: string, module: string, sdk: string, error: unknown): unknown {
-  if (isModuleNotFound(error, pkg)) return missing(pkg, module, error);
+  if (packageMissing(error, pkg)) return missing(pkg, module, error);
 
   if (error instanceof Error && isModuleNotFound(error.cause, sdk))
     return missing(pkg, module, error, [sdk]);

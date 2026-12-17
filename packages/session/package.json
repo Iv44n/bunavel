@@ -1,6 +1,7 @@
 {
   "name": "@bunavel/session",
   "version": "0.1.0",
+  "private": true,
   "description": "Server-side sessions for bunavel: random ids in signed cookies with key rotation, lazy loading (no store hit without a session cookie), one write per changed request, regenerate on login, flash messages, rolling, idle and absolute timeouts, Standard Schema typed data, and memory (LRU), Redis (Bun.redis), SQL (Bun.sql: Postgres, MySQL, SQLite) or AES-GCM encrypted cookie stores.",
   "keywords": [
     "bun",
@@ -31,9 +32,6 @@
   },
   "engines": {
     "bun": ">=1.4.5"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

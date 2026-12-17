@@ -1,8 +1,14 @@
 import { realpathSync } from 'node:fs';
-import { dirname, sep } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import type { BunPlugin } from 'bun';
 import { UNDECLARED_LAZY_IMPORTS } from '../cli.constants';
-import { bunavelPackages, findPackage, resolves, type PackageInfo } from './packages';
+import {
+  bunavelPackages,
+  findPackage,
+  resolves,
+  type PackageInfo,
+  type PackedModule,
+} from './packages';
 
 /**
  * The optional peers of bunavel packages (react, react-email, better-auth, `@bunavel/queue`...).
@@ -17,7 +23,13 @@ export function lazyPeerSpecs(packages: PackageInfo[]): string[] {
 
     for (const name of Object.keys(meta)) if (meta[name]?.optional) specs.add(name);
 
-    for (const name of UNDECLARED_LAZY_IMPORTS[pkg.name] ?? []) specs.add(name);
+    // The published `bunavel` carries every `@bunavel/*` package, and their lazy imports too.
+    const undeclared =
+      pkg.name === 'bunavel'
+        ? Object.values(UNDECLARED_LAZY_IMPORTS).flat()
+        : (UNDECLARED_LAZY_IMPORTS[pkg.name] ?? []);
+
+    for (const name of undeclared) specs.add(name);
   }
 
   return [...specs].sort();
@@ -45,6 +57,25 @@ function loadable(spec: string, from: string): boolean {
   return (pkg.json.bunavel?.staticPeers ?? []).every((peer) => resolves(peer, pkg.dir + sep));
 }
 
+/** The `bunavel.modules` of the published `bunavel`, by absolute entry file (as linked and real). */
+function packedModules(
+  packages: PackageInfo[],
+): Map<string, { dir: string; module: PackedModule }> {
+  const modules = new Map<string, { dir: string; module: PackedModule }>();
+
+  for (const pkg of packages) {
+    for (const [file, module] of Object.entries(pkg.json.bunavel?.modules ?? {})) {
+      // Only a public entry can stand in for the module in a bundle.
+      if (typeof module.entry !== 'string' || !module.entry.startsWith('bunavel')) continue;
+
+      for (const dir of [pkg.dir, realpathSync(pkg.dir)])
+        modules.set(join(dir, file), { dir: pkg.dir, module });
+    }
+  }
+
+  return modules;
+}
+
 /**
  * A Bun.build plugin that leaves an optional peer external where, and only where, a bunavel
  * package imports it with `import()` and it doesn't resolve from there, or can't load because
@@ -64,6 +95,7 @@ export function lazyPeersPlugin(root: string): { plugin: BunPlugin; externalized
   const specs = lazyPeerSpecs(packages);
   const dirs = packages.flatMap((p) => [p.dir, realpathSync(p.dir)].map((d) => d + sep));
   const inBunavel = (file: string) => dirs.some((d) => file.startsWith(d));
+  const modules = packedModules(packages);
   const externalized = new Set<string>();
   const filter = specs.length
     ? new RegExp(`^(${specs.map(escape).join('|')})(/.*)?$`)
@@ -81,6 +113,34 @@ export function lazyPeersPlugin(root: string): { plugin: BunPlugin; externalized
         externalized.add(args.path);
 
         return { path: args.path, external: true };
+      });
+
+      if (!modules.size) return;
+
+      // The published `bunavel`: its lazy imports of the packages it carries are relative.
+      build.onResolve({ filter: /^\.\.?\// }, (args) => {
+        if (args.kind !== 'dynamic-import' || !inBunavel(args.importer)) return undefined;
+
+        let file: string;
+
+        try {
+          file = Bun.resolveSync(args.path, dirname(args.importer));
+        } catch {
+          return undefined;
+        }
+
+        const hit = modules.get(file);
+
+        if (!hit || hit.module.staticPeers.every((peer) => resolves(peer, hit.dir + sep)))
+          return undefined;
+
+        // Its public entry, which resolves next to the bundle at run time and fails there, if
+        // reached, with the error naming the peers to add.
+        const path = hit.module.entry;
+
+        externalized.add(path);
+
+        return { path, external: true };
       });
     },
   };

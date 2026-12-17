@@ -1,6 +1,7 @@
 {
   "name": "@bunavel/i18n",
   "version": "0.1.0",
+  "private": true,
   "description": "Translations for bunavel: JSON or YAML catalogs loaded at boot with Bun's file APIs (watched in dev) or in memory, the language resolved lazily per request, message, job or WebSocket message (query, Accept-Language, cookie, the user, your own function), ICU-style messages (plural, select, number, date) compiled once with cached Intl formatters, nested keys and namespaces, a fallback chain, type-safe keys from a generated .d.ts, and translated validation messages.",
   "keywords": [
     "bun",
@@ -32,9 +33,6 @@
   },
   "engines": {
     "bun": ">=1.4.5"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

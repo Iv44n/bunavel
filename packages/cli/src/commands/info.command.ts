@@ -4,7 +4,7 @@ import { findConfigFile } from '../config/load-config';
 import type { Command } from '../interfaces/command.interface';
 import { c, log } from '../utils/logger';
 import { bunavelPackages } from '../utils/packages';
-import { cliVersion } from '../utils/version';
+import { cliPackage } from '../utils/version';
 import { COMMAND_HEADERS } from './command.registry';
 
 export { cliVersion, frameworkVersion, setFrameworkVersion } from '../utils/version';
@@ -26,15 +26,18 @@ export const infoCommand: Command = {
 
     const root = config ? dirname(config) : cwd;
     const packages = bunavelPackages(root);
+    // `@bunavel/cli` in the repo; `bunavel` once published, which carries the CLI.
+    const cli = cliPackage();
     // The label column fits the longest name (`@bunavel/microservices`), plus two spaces.
-    const width = Math.max('@bunavel/cli'.length, ...packages.map((p) => p.name.length)) + 2;
+    const width =
+      Math.max(cli.name.length, 'config'.length, ...packages.map((p) => p.name.length)) + 2;
     const row = (label: string, value: string) => log.info(`  ${label.padEnd(width)}${value}`);
 
     log.info(c.bold('System'));
     row('OS', `${platform()} ${release()} (${arch()})`);
     row('Bun', `${Bun.version} (${Bun.revision.slice(0, 8)})`);
     log.info(c.bold('\nbunavel CLI'));
-    row('@bunavel/cli', cliVersion());
+    row(cli.name, cli.version);
     row('config', config ?? c.dim('none (defaults)'));
     log.info(c.bold('\nbunavel packages'));
 

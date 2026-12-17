@@ -1,5 +1,7 @@
 # @bunavel/events
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 In-process events for bunavel: `EventsModule`, `EventEmitter` and `@OnEvent`, with wildcards and typed payloads. Events live in memory; nothing is persisted or retried.
 
 ## Install
@@ -8,7 +10,7 @@ In-process events for bunavel: `EventsModule`, `EventEmitter` and `@OnEvent`, wi
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/events`. To install it on its own: `bun add @bunavel/events @bunavel/core @bunavel/http`.
+`bunavel` re-exports it as `bunavel/events`.
 
 ## Example
 

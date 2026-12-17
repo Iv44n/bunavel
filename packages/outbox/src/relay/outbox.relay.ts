@@ -105,7 +105,7 @@ export class OutboxRelay {
 
       if (!locks)
         throw new OutboxError(
-          'OutboxModule: relay.leader needs LocksModule from @bunavel/locks to be registered',
+          'OutboxModule: relay.leader needs LocksModule from bunavel/locks to be registered',
         );
 
       this.leadership = new RelayLeadership(relay.leader, locks, this.logger);

@@ -12,7 +12,7 @@ export const mailJobSchema: StandardSchemaV1<MailJobData> = {
       const data = value as Partial<MailJobData> | null;
 
       if (typeof data !== 'object' || data === null || data.v !== 1)
-        return { issues: [{ message: 'not a @bunavel/mail job (expected { v: 1, ... })' }] };
+        return { issues: [{ message: 'not a bunavel/mail job (expected { v: 1, ... })' }] };
 
       if (
         (data.unknownAt !== undefined && typeof data.unknownAt !== 'number') ||

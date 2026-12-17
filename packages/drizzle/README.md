@@ -1,5 +1,7 @@
 # @bunavel/drizzle
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Drizzle ORM for bunavel on Bun's own drivers (`Bun.sql` for Postgres, `bun:sqlite`; MySQL and SQLite through `Bun.sql` need drizzle-orm 1.0). Provides `DrizzleModule`, named databases, a shared `SqlModule` pool, `@Transactional()` on AsyncLocalStorage, and outbox writes inside a Drizzle transaction.
 
 ## Install
@@ -8,7 +10,7 @@ Drizzle ORM for bunavel on Bun's own drivers (`Bun.sql` for Postgres, `bun:sqlit
 bun add bunavel drizzle-orm
 ```
 
-`bunavel` re-exports it as `bunavel/drizzle`, and the Postgres `jsonb()` / `json()` columns for Bun.sql as `bunavel/drizzle/pg` (`@bunavel/drizzle/pg`). To install it on its own: `bun add @bunavel/drizzle @bunavel/core @bunavel/sql drizzle-orm`.
+`bunavel` re-exports it as `bunavel/drizzle`, and the Postgres `jsonb()` / `json()` columns for Bun.sql as `bunavel/drizzle/pg`.
 
 ## Example
 

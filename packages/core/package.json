@@ -1,6 +1,7 @@
 {
   "name": "@bunavel/core",
   "version": "0.1.0",
+  "private": true,
   "description": "DI container, modules and metadata for bunavel.",
   "keywords": [
     "bun",
@@ -33,8 +34,5 @@
   },
   "engines": {
     "bun": ">=1.4.5"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }

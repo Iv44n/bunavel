@@ -1,5 +1,7 @@
 # @bunavel/core
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 The dependency-injection container for bunavel: modules, providers, `inject()`, injection scopes, metadata and `DiscoveryService`. No dependencies.
 
 ## Install
@@ -8,7 +10,7 @@ The dependency-injection container for bunavel: modules, providers, `inject()`, 
 bun add bunavel
 ```
 
-`bunavel` re-exports it from its root import. To install it on its own: `bun add @bunavel/core`.
+`bunavel` re-exports it from its root import.
 
 ## Example
 

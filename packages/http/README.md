@@ -1,5 +1,7 @@
 # @bunavel/http
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Controllers, the `Bun.serve({ routes })` route compiler, the application lifecycle and WebSocket gateways for bunavel.
 
 ## Install
@@ -8,7 +10,7 @@ Controllers, the `Bun.serve({ routes })` route compiler, the application lifecyc
 bun add bunavel
 ```
 
-`bunavel` re-exports it from its root import, and the WebSocket gateways as `bunavel/ws`. To install it on its own: `bun add @bunavel/http @bunavel/core`.
+`bunavel` re-exports it from its root import, and the WebSocket gateways as `bunavel/ws`.
 
 ## Example
 

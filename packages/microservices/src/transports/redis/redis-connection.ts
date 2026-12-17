@@ -41,7 +41,9 @@ async function loadRedis(): Promise<RedisPackage> {
     // @ts-ignore optional peer, may not be installed
     return (await import('@bunavel/redis')) as RedisPackage;
   } catch (error) {
-    throw new Error('The Redis transport needs @bunavel/redis: install it', { cause: error });
+    throw new Error('The Redis transport needs bunavel/redis, which did not load', {
+      cause: error,
+    });
   }
 }
 

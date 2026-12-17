@@ -21,5 +21,25 @@
     "unicorn/prefer-add-event-listener": "off",
     "unicorn/require-module-specifiers": "off"
   },
+  "overrides": [
+    {
+      // Apps, samples, benchmarks and scripts use bunavel as users install it: the one `bunavel`
+      // package. The @bunavel/* workspace packages are internal parts of it, never published.
+      "files": ["samples/**", "tutorials/**", "bench/**", "scripts/**", "docs/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@bunavel/*", "@bunavel/**"],
+                "message": "Import from 'bunavel' or 'bunavel/<module>': @bunavel/* packages are internal and not published."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
   "ignorePatterns": ["**/dist/**"]
 }

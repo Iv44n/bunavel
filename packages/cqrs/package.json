@@ -1,6 +1,7 @@
 {
   "name": "@bunavel/cqrs",
   "version": "0.1.0",
+  "private": true,
   "description": "Commands, queries and events for bunavel: CqrsModule, CommandBus, QueryBus, EventBus, sagas on async iterables, AggregateRoot and typed results.",
   "keywords": [
     "bun",
@@ -32,9 +33,6 @@
   },
   "engines": {
     "bun": ">=1.4.5"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*"

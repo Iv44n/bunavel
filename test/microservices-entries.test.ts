@@ -97,7 +97,7 @@ describe('transport entries', () => {
     expect(client.code).not.toBe(0);
     expect(client.out).toContain(
       "The KAFKA transport isn't loaded. Import its entry once, before creating the client: " +
-        "import '@bunavel/microservices/kafka' (or 'bunavel/microservices/kafka')",
+        "import 'bunavel/microservices/kafka'",
     );
     const server = run(
       "import { Bunavel, Module } from 'bunavel';\n" +
@@ -108,7 +108,7 @@ describe('transport entries', () => {
 
     expect(server.out).toContain(
       "The NATS transport isn't loaded. Import its entry once, before creating the microservice: " +
-        "import '@bunavel/microservices/nats'",
+        "import 'bunavel/microservices/nats'",
     );
   });
 
@@ -155,7 +155,7 @@ describe('transport entries', () => {
 
     expect(missing.out.trim()).toBe(
       "microserviceCheck(): The KAFKA transport isn't loaded. Import its entry once, before creating " +
-        "the client: import '@bunavel/microservices/kafka' (or 'bunavel/microservices/kafka'). " +
+        "the client: import 'bunavel/microservices/kafka'. " +
         'Each transport has its own entry so an app bundles only the transports it uses.',
     );
     const imported = run(

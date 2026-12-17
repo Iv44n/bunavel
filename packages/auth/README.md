@@ -1,5 +1,7 @@
 # @bunavel/auth
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Authentication and authorization for bunavel: an `AuthModule` that resolves the user behind each request, `AuthGuard`, `@Public`, `@Roles` and `@Can`, a `Gate` with policies, `Passwords` and `Encryption` services, and a Better Auth integration.
 
 ## Install
@@ -10,7 +12,7 @@ bun add bunavel
 bun add better-auth
 ```
 
-`bunavel` re-exports it as `bunavel/auth` and `bunavel/auth/better-auth`. To install it on its own: `bun add @bunavel/auth @bunavel/core @bunavel/http` (plus `better-auth` for the Better Auth integration).
+`bunavel` re-exports it as `bunavel/auth` and `bunavel/auth/better-auth`.
 
 ## Example
 

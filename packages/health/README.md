@@ -1,5 +1,7 @@
 # @bunavel/health
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Health checks for bunavel: liveness and readiness endpoints, a `HealthCheckService`, and SQL, Redis, S3, queue, outbox, Drizzle, Prisma, Mongoose, TypeORM, microservice, memory, disk and HTTP indicators.
 
 ## Install
@@ -10,7 +12,7 @@ bun add bunavel
 bun add bullmq ioredis
 ```
 
-`bunavel` re-exports it as `bunavel/health`. To install it on its own: `bun add @bunavel/health @bunavel/core @bunavel/http`. Each indicator loads its own bunavel package (for example `@bunavel/sql` or `@bunavel/redis`) when it first runs, so install the ones you check.
+`bunavel` re-exports it as `bunavel/health`. Each indicator loads the module it checks (for example `bunavel/sql` or `bunavel/redis`) only when it first runs, so an app pays only for what it checks.
 
 ## Example
 

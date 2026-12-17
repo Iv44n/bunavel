@@ -17,9 +17,19 @@ export interface PackageJson {
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
   /**
    * bunavel's own field. `staticPeers`: optional peers the package loads at startup, so it
-   * can't load without them (`@bunavel/queue`: bullmq and ioredis).
+   * can't load without them (`@bunavel/queue`: bullmq and ioredis). `modules`: in the published
+   * `bunavel`, which carries the `@bunavel/*` packages inside, the same for each of them, by
+   * main entry file relative to the package (see {@link PackedModule}).
    */
-  bunavel?: { staticPeers?: string[] };
+  bunavel?: { staticPeers?: string[]; modules?: Record<string, PackedModule> };
+}
+
+/** A package carried inside the published `bunavel` that can't load without some peers. */
+export interface PackedModule {
+  /** The optional peers it imports as it loads. */
+  staticPeers: string[];
+  /** The public entry that loads it (`bunavel/queue`), to leave external in its place. */
+  entry: string;
 }
 
 export function readPackageJson(dir: string): PackageJson | undefined {

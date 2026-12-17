@@ -1,6 +1,7 @@
 {
   "name": "@bunavel/microservices",
   "version": "0.1.0",
+  "private": true,
   "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP, Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC, plus an in-process transport.",
   "keywords": [
     "bun",
@@ -42,9 +43,6 @@
   },
   "engines": {
     "bun": ">=1.4.5"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

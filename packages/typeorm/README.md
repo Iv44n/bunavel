@@ -1,5 +1,7 @@
 # @bunavel/typeorm
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 `TypeOrmModule` for bunavel: `forRoot`, `forRootAsync` and `forFeature`, several data sources, `autoLoadEntities`, `@InjectRepository`, `@InjectDataSource` and `@InjectEntityManager`, `@Transactional()` that injected repositories follow, TypeORM's entity decorators on standard decorators, and a `bun:sqlite` driver.
 
 ## Install
@@ -8,7 +10,7 @@
 bun add bunavel typeorm
 ```
 
-`bunavel` re-exports it as `bunavel/typeorm`. Add your database driver (for example `pg`) as TypeORM requires. To install it on its own: `bun add @bunavel/typeorm @bunavel/core typeorm`.
+`bunavel` re-exports it as `bunavel/typeorm`. Add your database driver (for example `pg`) as TypeORM requires.
 
 ## Example
 

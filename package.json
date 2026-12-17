@@ -15,7 +15,8 @@
     "fmt": "bun fmt --no-script",
     "fmt:check": "bun fmt --no-script --check",
     "lint": "oxlint --deny-warnings",
-    "lint:padding": "eslint --max-warnings 0"
+    "lint:padding": "eslint --max-warnings 0",
+    "pack:bunavel": "bun scripts/pack-bunavel.ts"
   },
   "dependencies": {
     "bunavel": "workspace:*"

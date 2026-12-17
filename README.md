@@ -98,7 +98,7 @@ Most third-party libraries are optional peers, and each is loaded only by the su
 | Logging, tracing, metrics                     | `bunavel/logger`, `bunavel/telemetry`                                                     | [Observability](docs/content/docs/observability/overview.mdx)                                                                                                                                                                                                                   |
 | Testing                                       | `bunavel/testing`                                                                         | [Testing](docs/content/docs/fundamentals/testing.mdx)                                                                                                                                                                                                                           |
 
-[Packages](docs/content/docs/discover/packages.mdx) lists every package and what it depends on.
+[Modules](docs/content/docs/discover/packages.mdx) lists every module inside `bunavel` and the optional peers each one needs.
 
 ## Development
 

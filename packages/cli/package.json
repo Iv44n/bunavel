@@ -1,6 +1,7 @@
 {
   "name": "@bunavel/cli",
   "version": "0.1.0",
+  "private": true,
   "description": "The bunavel command line: new, generate, start, build and info, with monorepos of apps and libraries.",
   "keywords": [
     "bun",
@@ -34,8 +35,5 @@
   },
   "engines": {
     "bun": ">=1.4.5"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }

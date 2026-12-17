@@ -62,7 +62,7 @@ export function microserviceHost(method: string): MicroserviceHost {
 
   if (!host)
     throw new Error(
-      `${method}() needs the microservices package: import 'bunavel/microservices' (or '@bunavel/microservices') once, for its side effects, not only its types`,
+      `${method}() needs the microservices package: import 'bunavel/microservices' once, for its side effects, not only its types`,
     );
 
   return host;

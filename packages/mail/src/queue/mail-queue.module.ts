@@ -28,7 +28,7 @@ export async function mailQueueModule(options: ResolvedMailQueue): Promise<Dynam
     q = (await import('@bunavel/queue' as string)) as unknown as QueueApi;
   } catch (error) {
     throw new MailError(
-      'MailModule: `queue` needs @bunavel/queue with bullmq and ioredis (bun add bullmq ioredis), ' +
+      'MailModule: `queue` needs bunavel/queue with bullmq and ioredis (bun add bullmq ioredis), ' +
         'plus QueueModule.forRoot() in your app',
       { cause: error },
     );

@@ -1,5 +1,7 @@
 # @bunavel/config
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Typed configuration for bunavel, validated at boot with any Standard Schema library (Zod, Valibot, ArkType) and injected as frozen, typed config objects.
 
 ## Install
@@ -8,7 +10,7 @@ Typed configuration for bunavel, validated at boot with any Standard Schema libr
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/config`. To install it on its own: `bun add @bunavel/config @bunavel/core`.
+`bunavel` re-exports it as `bunavel/config`.
 
 ## Example
 

@@ -1,5 +1,7 @@
 # @bunavel/locks
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Distributed locks for bunavel: leases with fencing tokens, `@OnOneInstance`, `@WithoutOverlapping` and `@LeaderElection`, with Postgres (`Bun.sql`), Redis (`Bun.redis`) and in-memory stores.
 
 ## Install
@@ -8,7 +10,7 @@ Distributed locks for bunavel: leases with fencing tokens, `@OnOneInstance`, `@W
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/locks` and `bunavel/locks/testing`. To install it on its own: `bun add @bunavel/locks @bunavel/core @bunavel/redis @bunavel/sql`.
+`bunavel` re-exports it as `bunavel/locks` and `bunavel/locks/testing`.
 
 ## Example
 

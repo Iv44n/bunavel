@@ -1,5 +1,7 @@
 # @bunavel/webhooks
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Signed webhooks, outgoing and incoming. Dispatch in your transaction through the outbox with Standard Webhooks signing, retries with backoff, auto-disable, secret rotation and SSRF-safe delivery; verify incoming Standard, Stripe, GitHub or custom signatures on the raw body with exactly-once processing. Stores on Bun.sql (Postgres, MySQL, SQLite) or memory.
 
 ## Install
@@ -8,7 +10,7 @@ Signed webhooks, outgoing and incoming. Dispatch in your transaction through the
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/webhooks` (test helpers in `bunavel/webhooks/testing`). To install it on its own: `bun add @bunavel/webhooks @bunavel/core @bunavel/http @bunavel/outbox @bunavel/sql`.
+`bunavel` re-exports it as `bunavel/webhooks` (test helpers in `bunavel/webhooks/testing`).
 
 ## Example
 

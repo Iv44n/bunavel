@@ -384,7 +384,7 @@ In `new Service()` or a script, the decorators work with their own options and a
 
 ### Events and logging
 
-- `@bunavel/events` is an optional peer, loaded only if installed. `events: false` turns emitting off.
+- `bunavel/events` is loaded only when it is used. `events: false` turns emitting off.
 - The logger is the console unless `LoggerModule` is imported. `logger: false` silences it.
 - A breaker's `stats()` has calls, failures, failure rate and `retryAfterMs`, among others.
 - `Retry-After` is computed as the throttler computes it.

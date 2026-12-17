@@ -1,6 +1,7 @@
 {
   "name": "@bunavel/config",
   "version": "0.1.0",
+  "private": true,
   "description": "Typed configuration validated with Standard Schema.",
   "keywords": [
     "bun",
@@ -31,9 +32,6 @@
   },
   "engines": {
     "bun": ">=1.4.5"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*"

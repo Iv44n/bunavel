@@ -45,42 +45,17 @@ function skipString(src: string, i: number): number {
   throw new ScanError('unterminated string');
 }
 
-/** Skips a template literal starting at the backtick, including `${...}` with anything inside. */
+/**
+ * Skips a template literal starting at the backtick. Each `${...}` is scanned as code, so strings,
+ * regexes, comments and nested templates inside it can hold any character.
+ */
 function skipTemplate(src: string, i: number): number {
   for (i++; i < src.length; i++) {
     const ch = src[i];
 
     if (ch === '\\') i++;
     else if (ch === '`') return i + 1;
-    else if (ch === '$' && src[i + 1] === '{') {
-      let depth = 1;
-
-      i += 2;
-
-      while (i < src.length && depth > 0) {
-        const c = src[i]!;
-
-        if (c === '{') depth++;
-        else if (c === '}') depth--;
-        else if (c === "'" || c === '"') {
-          i = skipString(src, i) - 1;
-        } else if (c === '`') {
-          i = skipTemplate(src, i) - 1;
-        } else if (c === '/' && src[i + 1] === '/') {
-          while (i < src.length && src[i] !== '\n') i++;
-        } else if (c === '/' && src[i + 1] === '*') {
-          const end = src.indexOf('*/', i + 2);
-
-          if (end < 0) throw new ScanError('unterminated comment');
-
-          i = end + 1;
-        }
-
-        i++;
-      }
-
-      i--;
-    }
+    else if (ch === '$' && src[i + 1] === '{') i = scan(src, i + 2, [], true);
   }
 
   throw new ScanError('unterminated template literal');
@@ -109,15 +84,52 @@ function skipRegex(src: string, i: number): number {
 
 export function tokenize(src: string): Token[] {
   const tokens: Token[] = [];
-  let i = 0;
+
+  scan(src, 0, tokens, false);
+
+  return tokens;
+}
+
+/**
+ * Tokenizes `src` from `i` into `tokens`. With `untilBrace` (a template's `${...}`), stops at the
+ * `}` that closes it and returns its index; otherwise runs to the end.
+ */
+function scan(src: string, i: number, tokens: Token[], untilBrace: boolean): number {
+  let depth = 0;
   const push = (kind: TokenKind, start: number, end: number) =>
     tokens.push({ kind, start, end, text: src.slice(start, end) });
 
-  const lastSignificant = () => {
-    for (let k = tokens.length - 1; k >= 0; k--)
-      if (tokens[k]!.kind !== 'comment') return tokens[k];
+  /** The `n`th token back, comments skipped (0: the last one). */
+  const significant = (n: number) => {
+    for (let k = tokens.length - 1; k >= 0; k--) {
+      if (tokens[k]!.kind === 'comment') continue;
+
+      if (n-- === 0) return tokens[k];
+    }
 
     return undefined;
+  };
+
+  /** Whether a token ends an operand (`x`, `1`, `'s'`, `)`, `]`), so `!`/`++`/`--` after it is postfix. */
+  const endsOperand = (t: Token | undefined) =>
+    !!t &&
+    ((t.kind === 'ident' && !REGEX_AFTER_WORD.has(t.text)) ||
+      t.kind === 'number' ||
+      t.kind === 'string' ||
+      t.kind === 'template' ||
+      (t.kind === 'punct' && (t.text === ')' || t.text === ']')));
+
+  /** `x! /`, `i++ /`, `i-- /`: after a postfix operator, `/` divides. */
+  const afterPostfix = () => {
+    const prev = significant(0);
+    const before = significant(1);
+
+    if (prev?.text === '!') return endsOperand(before);
+
+    if ((prev?.text === '+' || prev?.text === '-') && before?.text === prev.text)
+      return before.end === prev.start && endsOperand(significant(2));
+
+    return false;
   };
 
   while (i < src.length) {
@@ -163,15 +175,23 @@ export function tokenize(src: string): Token[] {
       push('number', i, end);
       i = end;
     } else if (ch === '/') {
-      const prev = lastSignificant();
+      const prev = significant(0);
       const regex =
-        !prev ||
-        (prev.kind === 'punct' && REGEX_AFTER_PUNCT.has(prev.text)) ||
-        (prev.kind === 'ident' && REGEX_AFTER_WORD.has(prev.text));
+        !afterPostfix() &&
+        (!prev ||
+          (prev.kind === 'punct' && REGEX_AFTER_PUNCT.has(prev.text)) ||
+          (prev.kind === 'ident' && REGEX_AFTER_WORD.has(prev.text)));
+      let end: number | undefined;
 
-      if (regex) {
-        const end = skipRegex(src, i);
+      try {
+        end = regex ? skipRegex(src, i) : undefined;
+      } catch (error) {
+        // Inside a template's `${...}`, a `/` the heuristic misreads is a division: the
+        // interpolation still has to end at its `}`.
+        if (!untilBrace) throw error;
+      }
 
+      if (end !== undefined) {
         push('regex', i, end);
         i = end;
       } else {
@@ -179,12 +199,19 @@ export function tokenize(src: string): Token[] {
         i++;
       }
     } else {
+      if (untilBrace && ch === '}' && depth === 0) return i;
+
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+
       push('punct', i, i + 1);
       i++;
     }
   }
 
-  return tokens;
+  if (untilBrace) throw new ScanError('unterminated template literal');
+
+  return i;
 }
 
 const OPEN: Record<string, string> = { '(': ')', '[': ']', '{': '}' };

@@ -87,7 +87,7 @@ export class Mailer {
 
     if (!link)
       throw new MailError(
-        'mailer.queue() needs a queue: MailModule.forRoot({ ..., queue: {} }) with QueueModule.forRoot() (@bunavel/queue)',
+        'mailer.queue() needs a queue: MailModule.forRoot({ ..., queue: {} }) with QueueModule.forRoot() (bunavel/queue)',
       );
 
     const idempotencyKey = idempotencyKeyOf(options);

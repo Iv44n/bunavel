@@ -1,5 +1,7 @@
 # @bunavel/workflows
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Durable workflows that run inside your app, with state in its own database (Postgres, MySQL or SQLite on Bun.sql): journaled steps with retries and compensation, durable sleeps, signals, child workflows, schedules, concurrency and rate limits, and leased workers.
 
 ## Install
@@ -8,7 +10,7 @@ Durable workflows that run inside your app, with state in its own database (Post
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/workflows`. To install it on its own: `bun add @bunavel/workflows @bunavel/core @bunavel/http @bunavel/sql`.
+`bunavel` re-exports it as `bunavel/workflows`.
 
 ## Example
 

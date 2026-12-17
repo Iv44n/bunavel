@@ -48,7 +48,7 @@ export class Webhooks {
   onModuleInit(): void {
     if (this.options.outgoing && !this.outbox)
       throw new WebhooksConfigError(
-        'WebhooksModule: outgoing webhooks travel through the outbox: register OutboxModule from @bunavel/outbox, or set outgoing: false',
+        'WebhooksModule: outgoing webhooks travel through the outbox: register OutboxModule from bunavel/outbox, or set outgoing: false',
       );
   }
 
@@ -65,7 +65,7 @@ export class Webhooks {
       );
 
     if (!outbox)
-      throw new WebhooksConfigError('Webhooks.dispatch needs OutboxModule from @bunavel/outbox');
+      throw new WebhooksConfigError('Webhooks.dispatch needs OutboxModule from bunavel/outbox');
 
     const payload = this.build(message);
 

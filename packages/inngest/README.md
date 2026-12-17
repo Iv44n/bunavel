@@ -1,5 +1,7 @@
 # @bunavel/inngest
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Inngest durable functions for bunavel: `InngestModule`, `@InngestFunction` on provider methods with dependency injection, typed and validated events, the serve handler mounted on the app or a Connect worker, and a testing helper.
 
 ## Install
@@ -10,7 +12,7 @@ bun add bunavel inngest
 bun add -d @inngest/test
 ```
 
-`bunavel` re-exports it as `bunavel/inngest` and `bunavel/inngest/testing`. To install it on its own: `bun add @bunavel/inngest @bunavel/core @bunavel/http inngest`.
+`bunavel` re-exports it as `bunavel/inngest` and `bunavel/inngest/testing`.
 
 ## Example
 

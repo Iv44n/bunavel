@@ -96,7 +96,7 @@ export function transportProblem(
 
   return (
     `The ${String(transport)} transport isn't loaded. Import its entry once, before creating the ` +
-    `${side}: import '@bunavel/microservices/${entry}' (or 'bunavel/microservices/${entry}'). ` +
+    `${side}: import 'bunavel/microservices/${entry}'. ` +
     'Each transport has its own entry so an app bundles only the transports it uses.'
   );
 }

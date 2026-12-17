@@ -1,5 +1,7 @@
 # @bunavel/cqrs
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Commands, queries and events for bunavel: `CqrsModule`, `CommandBus`, `QueryBus` and `EventBus`, handlers that are ordinary providers, sagas on async iterables, `AggregateRoot` and typed results. In-process, no dependencies.
 
 ## Install
@@ -8,7 +10,7 @@ Commands, queries and events for bunavel: `CqrsModule`, `CommandBus`, `QueryBus`
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/cqrs`. To install it on its own: `bun add @bunavel/cqrs @bunavel/core`.
+`bunavel` re-exports it as `bunavel/cqrs`.
 
 ## Example
 

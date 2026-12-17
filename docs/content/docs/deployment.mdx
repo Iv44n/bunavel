@@ -46,7 +46,7 @@ boot. A peer that isn't installed is left external: the build succeeds, and the 
 reaches that feature. The build output lists the peers it left external.
 
 The SDK peers of whole features are loaded at startup, so install them with the feature (see
-[Packages](/docs/discover/packages#dependencies-between-packages)). Without them the build fails with
+[Modules](/docs/discover/packages#dependencies-between-modules)). Without them the build fails with
 `Could not resolve` at the import. [Peer lists](#peer-lists) has both kinds.
 
 ### Assets
@@ -257,7 +257,7 @@ build with `--target bun-linux-x64-musl` (or `bun-linux-arm64-musl`).
 ### Peer lists
 
 - **Loaded lazily, bundled if installed:** `bunavel/mail` (React, React Email),
-  `bunavel/auth/better-auth` (better-auth), `bunavel/health` (`@bunavel/sql`, `@bunavel/redis` and other
+  `bunavel/auth/better-auth` (better-auth), `bunavel/health` (`bunavel/sql`, `bunavel/redis` and other
   indicators' packages), `bunavel/inngest` (`inngest/connect`).
 - **Loaded at startup, install with the feature:** `inngest` for `bunavel/inngest`, `bullmq` and
   `ioredis` for `bunavel/queue`, `graphql` and `graphql-ws` for `bunavel/graphql`, `typeorm` for

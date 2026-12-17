@@ -49,7 +49,7 @@ export class WebhookVerifier {
     if (needsInbox.length > 0 && !this.inbox)
       throw new WebhooksConfigError(
         `WebhooksModule: receivers ${needsInbox.map((r) => `"${r.name}"`).join(', ')} deduplicate through the outbox inbox table (the database OutboxModule uses, not the webhook store): ` +
-          'register OutboxModule from @bunavel/outbox, or set dedupe: false',
+          'register OutboxModule from bunavel/outbox, or set dedupe: false',
       );
   }
 
@@ -151,7 +151,7 @@ export class WebhookVerifier {
     const needInbox = (): OutboxInbox => {
       if (!inbox)
         throw new WebhooksConfigError(
-          'processInTransaction needs OutboxModule from @bunavel/outbox',
+          'processInTransaction needs OutboxModule from bunavel/outbox',
         );
 
       return inbox;

@@ -48,8 +48,7 @@ import 'bunavel/microservices/kafka'; // once, before the module that creates th
 | `bunavel/microservices/grpc`  | `Transport.GRPC`  | `GrpcServerTransport`, `GrpcClientTransport`, `ClientGrpc`               |
 | `bunavel/microservices/all`   | all of the above  | all of the above                                                         |
 
-`@bunavel/microservices/<name>` works the same. A transport used without its entry fails when the
-microservice or client is created, with an error naming the import to add. Decorators, contexts,
+A transport used without its entry fails when the microservice or client is created, with an error naming the import to add. Decorators, contexts,
 `ClientsModule` and options types stay in the main entry (see [Details](#details)).
 
 ## Message handlers

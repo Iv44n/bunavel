@@ -1,5 +1,7 @@
 # @bunavel/logger
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Structured logging for bunavel: `LoggerModule` and an injectable `Logger` with levels, child loggers and per-call context, JSON and pretty output through a buffered Bun `FileSink`, redaction, request ids and access logs. No dependencies.
 
 ## Install
@@ -8,7 +10,7 @@ Structured logging for bunavel: `LoggerModule` and an injectable `Logger` with l
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/logger` and `bunavel/logger/testing`. To install it on its own: `bun add @bunavel/logger @bunavel/core`.
+`bunavel` re-exports it as `bunavel/logger` and `bunavel/logger/testing`.
 
 ## Example
 

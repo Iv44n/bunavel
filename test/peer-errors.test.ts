@@ -33,23 +33,21 @@ function copyLoaders(root: string): void {
   copyFileSync(join(REPO, 'packages/outbox/src/utils/peers.ts'), join(root, 'outbox-peers.ts'));
 }
 
-for (const name of ['queue', 'inngest'])
-  fakePackage(dir, name, `import 'missing-sdk-of-${name}';\n`);
+/** A fake package failing as requirePeer does: its error's cause is `sdk`'s resolve error. */
+const withoutSdk = (name: string, sdk: string) =>
+  [
+    "import { createRequire } from 'node:module';",
+    `try { createRequire(import.meta.url)('${sdk}'); } catch (cause) {`,
+    `  throw new Error('bunavel/${name} needs ${sdk}', { cause });`,
+    '}',
+  ].join('\n');
 
-// As @bunavel/typeorm and /mongoose fail without their SDK: requirePeer's error, whose cause is
-// the SDK's resolve error.
-for (const name of ['typeorm', 'mongoose']) {
-  fakePackage(
-    dir,
-    name,
-    [
-      "import { createRequire } from 'node:module';",
-      `try { createRequire(import.meta.url)('${name}'); } catch (cause) {`,
-      `  throw new Error('bunavel/${name} needs ${name}: bun add ${name}', { cause });`,
-      '}',
-    ].join('\n'),
-  );
-}
+// @bunavel/queue without bullmq; @bunavel/inngest without inngest (a subpath, as inngest/bun);
+// @bunavel/typeorm and /mongoose without their SDKs.
+fakePackage(dir, 'queue', withoutSdk('queue', 'bullmq'));
+fakePackage(dir, 'inngest', withoutSdk('inngest', 'inngest/bun'));
+
+for (const name of ['typeorm', 'mongoose']) fakePackage(dir, name, withoutSdk(name, name));
 
 copyLoaders(dir);
 
@@ -57,9 +55,9 @@ const health = await import(join(dir, 'peers.ts'));
 const outbox = await import(join(dir, 'outbox-peers.ts'));
 const orm = await import(join(dir, 'orm-peers.ts'));
 
-test('health and outbox name bullmq and ioredis for @bunavel/queue', async () => {
+test('health and outbox name bullmq and ioredis for bunavel/queue', async () => {
   const message =
-    '@bunavel/queue needs bullmq and ioredis: bun add bullmq ioredis, and register QueueModule';
+    'bunavel/queue needs bullmq and ioredis: bun add bullmq ioredis, and register QueueModule';
 
   await expect(health.loadQueue()).rejects.toThrow(message);
   await expect(outbox.loadQueue()).rejects.toThrow(message);
@@ -67,10 +65,10 @@ test('health and outbox name bullmq and ioredis for @bunavel/queue', async () =>
 
 test('health names typeorm and mongoose for their bunavel packages', async () => {
   await expect(orm.loadTypeOrm()).rejects.toThrow(
-    '@bunavel/typeorm needs typeorm: bun add typeorm, and register TypeOrmModule',
+    'bunavel/typeorm needs typeorm: bun add typeorm, and register TypeOrmModule',
   );
   await expect(orm.loadMongoose()).rejects.toThrow(
-    '@bunavel/mongoose needs mongoose: bun add mongoose, and register MongooseModule',
+    'bunavel/mongoose needs mongoose: bun add mongoose, and register MongooseModule',
   );
 });
 
@@ -85,7 +83,7 @@ test('health says an ORM package is not installed, and rethrows its other errors
     const loaders = await import(join(other, 'orm-peers.ts'));
 
     await expect(loaders.loadTypeOrm()).rejects.toThrow(
-      '@bunavel/typeorm is not installed; install it and register TypeOrmModule',
+      'bunavel/typeorm is not installed; install bunavel and register TypeOrmModule',
     );
     await expect(loaders.loadMongoose()).rejects.toThrow('mongoose module failed');
   } finally {
@@ -93,9 +91,59 @@ test('health says an ORM package is not installed, and rethrows its other errors
   }
 });
 
-test('outbox names inngest for @bunavel/inngest', async () => {
+test('a package that is not there is not blamed on its SDK; other failures carry their cause', async () => {
+  const { dir: other, cleanup: cleanupOther } = tempDir('bunavel-peer-errors-absent-');
+
+  try {
+    // No @bunavel/queue or /inngest at all (a bundle run without node_modules); an @bunavel/sql
+    // that fails for its own reason.
+    fakePackage(other, 'sql', "throw new Error('sql module failed');\n");
+    copyLoaders(other);
+    const healthLoaders = await import(join(other, 'peers.ts'));
+    const outboxLoaders = await import(join(other, 'outbox-peers.ts'));
+
+    for (const load of [healthLoaders.loadQueue, outboxLoaders.loadQueue]) {
+      await expect(load()).rejects.toThrow(
+        'bunavel/queue is not installed; install bunavel and register QueueModule',
+      );
+    }
+
+    await expect(outboxLoaders.loadInngest()).rejects.toThrow(
+      'bunavel/inngest is not installed; install bunavel and register InngestModule',
+    );
+    await expect(healthLoaders.loadSql()).rejects.toThrow(
+      'bunavel/sql failed to load: sql module failed',
+    );
+  } finally {
+    cleanupOther();
+  }
+});
+
+test('a package with its SDK installed that fails otherwise is not blamed on the SDK', async () => {
+  const { dir: other, cleanup: cleanupOther } = tempDir('bunavel-peer-errors-broken-');
+
+  try {
+    // As ioredis throwing a TypeError while @bunavel/queue loads.
+    fakePackage(other, 'queue', "throw new TypeError('ioredis broke');\n");
+    fakePackage(other, 'inngest', "throw new TypeError('inngest broke');\n");
+    copyLoaders(other);
+    const healthLoaders = await import(join(other, 'peers.ts'));
+    const outboxLoaders = await import(join(other, 'outbox-peers.ts'));
+
+    for (const load of [healthLoaders.loadQueue, outboxLoaders.loadQueue])
+      await expect(load()).rejects.toThrow('bunavel/queue failed to load: ioredis broke');
+
+    await expect(outboxLoaders.loadInngest()).rejects.toThrow(
+      'bunavel/inngest failed to load: inngest broke',
+    );
+  } finally {
+    cleanupOther();
+  }
+});
+
+test('outbox names inngest for bunavel/inngest', async () => {
   await expect(outbox.loadInngest()).rejects.toThrow(
-    '@bunavel/inngest needs inngest: bun add inngest, and register InngestModule',
+    'bunavel/inngest needs inngest: bun add inngest, and register InngestModule',
   );
 });
 

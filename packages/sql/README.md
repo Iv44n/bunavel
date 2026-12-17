@@ -1,5 +1,7 @@
 # @bunavel/sql
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 `SqlModule` on Bun's native SQL client: Postgres, MySQL and SQLite behind one injectable `Sql`.
 
 ## Install
@@ -8,7 +10,7 @@
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/sql`. To install it on its own: `bun add @bunavel/sql @bunavel/core`.
+`bunavel` re-exports it as `bunavel/sql`.
 
 ## Example
 

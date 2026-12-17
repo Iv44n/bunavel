@@ -1,6 +1,7 @@
 {
   "name": "@bunavel/auth",
   "version": "0.1.0",
+  "private": true,
   "description": "Authentication guards, a Laravel-style Gate with policies, and Better Auth integration for bunavel.",
   "keywords": [
     "bun",
@@ -34,9 +35,6 @@
   },
   "engines": {
     "bun": ">=1.4.5"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "devDependencies": {
     "@bunavel/core": "workspace:*",

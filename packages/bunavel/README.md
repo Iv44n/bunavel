@@ -1,6 +1,6 @@
 # bunavel
 
-A decorator, module and dependency-injection framework built on Bun primitives. This is the umbrella package: it re-exports the core and HTTP application from its root, every other `@bunavel/*` package from a subpath, and ships the `bunavel` command line.
+A decorator, module and dependency-injection framework built on Bun primitives. It is the one package to install: the core and HTTP application come from its root, every other module from a subpath (`bunavel/sql`, `bunavel/graphql`, ...), and it ships the `bunavel` command line.
 
 ## Install
 
@@ -8,7 +8,7 @@ A decorator, module and dependency-injection framework built on Bun primitives. 
 bun add bunavel
 ```
 
-To start a new project without installing anything first, run `bunx bunavel new my-app`. The `bunavel` package carries the `bunavel` bin (`@bunavel/cli` does not declare one). Integrations with optional peers (for example `inngest`, `graphql` and `graphql-ws`, `better-auth`, `drizzle-orm`) are installed separately when you use them; each package's README lists them.
+To start a new project without installing anything first, run `bunx bunavel new my-app`. The `bunavel` package carries the `bunavel` bin. Integrations with optional peers (for example `inngest`, `graphql` and `graphql-ws`, `better-auth`, `drizzle-orm`) are installed separately when you use them; a module that needs one names it, with the `bun add` command, when it loads.
 
 ## Example
 

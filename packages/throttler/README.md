@@ -1,5 +1,7 @@
 # @bunavel/throttler
 
+> An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
+
 Rate limiting: `ThrottlerModule`, `ThrottlerGuard`, `@Throttle` and `@SkipThrottle`, with in-memory and Bun.redis stores.
 
 ## Install
@@ -8,7 +10,7 @@ Rate limiting: `ThrottlerModule`, `ThrottlerGuard`, `@Throttle` and `@SkipThrott
 bun add bunavel
 ```
 
-`bunavel` re-exports it as `bunavel/throttler`. To install it on its own: `bun add @bunavel/throttler @bunavel/core @bunavel/http`.
+`bunavel` re-exports it as `bunavel/throttler`.
 
 ## Example
 
