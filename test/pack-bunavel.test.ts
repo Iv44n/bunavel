@@ -40,6 +40,7 @@ async function run(name: string, code: string): Promise<string> {
 const manifest = () =>
   Bun.file(join(app, 'node_modules/bunavel/package.json')).json() as Promise<{
     version: string;
+    bin?: Record<string, string>;
     dependencies?: Record<string, string>;
     exports: Record<string, string>;
     peerDependencies: Record<string, string>;
@@ -70,6 +71,8 @@ describe.skipIf(skip)('the packed bunavel', () => {
     const peers = Object.keys(pkg.peerDependencies);
 
     expect(pkg.dependencies).toBeUndefined();
+    // npm publish removes a bin whose path starts with './'.
+    expect(Object.values(pkg.bin ?? {}).filter((p) => p.startsWith('./'))).toEqual([]);
     expect(peers.filter((p) => p.startsWith('@bunavel/'))).toEqual([]);
     expect(peers.filter((p) => !pkg.peerDependenciesMeta[p]?.optional)).toEqual([]);
   });

@@ -108,9 +108,18 @@ export function packedManifest(
 
   if (!source.bin) throw new Error('packages/bunavel has no bin');
 
+  // npm publish drops a bin whose path starts with './', so write bare paths.
+  manifest.bin = Object.fromEntries(
+    Object.entries(source.bin).map(([name, path]) => [name, bareBin(path)]),
+  );
+
   manifest.files = ['src', 'README.md', 'LICENSE'];
   Object.assign(manifest, mergePeers([root, ...internal.values()]));
   manifest.bunavel = { modules: packedModules(root, internal) };
 
   return manifest;
+}
+
+function bareBin(path: string): string {
+  return path.replace(/^(\.\/)+/, '');
 }
