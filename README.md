@@ -1,5 +1,9 @@
 # bunavel
 
+[![npm](https://img.shields.io/npm/v/bunavel)](https://www.npmjs.com/package/bunavel)
+[![CI](https://github.com/faithfulojebiyi/bunavel/actions/workflows/ci.yml/badge.svg)](https://github.com/faithfulojebiyi/bunavel/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 A framework for building server-side applications on [Bun](https://bun.com), with controllers,
 providers, modules and dependency injection, built directly on Bun's own primitives.
 

@@ -8,7 +8,10 @@ minor release may include breaking changes.
 
 ## [Unreleased]
 
-The first release, 0.1.0, will contain:
+## [0.1.0] - 2026-12-17
+
+The first release. One package, `bunavel`, with an import path per module (`bunavel/sql`,
+`bunavel/graphql` and so on) and every third-party library as an optional peer dependency.
 
 ### Added
 
@@ -33,7 +36,11 @@ The first release, 0.1.0, will contain:
 - **Observability.** Logging, tracing and metrics.
 - **Testing.** `bunavel/testing` for `bun test`.
 - **CLI.** `new`, `generate`, `start`, `build` and `info`, monorepo support, and bundling and
-  single-file executables with `Bun.build`.
+  single-file executables with `Bun.build`, plus `bunavel build --aot` for Bun's experimental
+  ahead-of-time compiler.
+- **Optional peers.** A module whose library isn't installed fails at startup with the command to
+  run, such as `bunavel/mongoose needs mongoose: bun add mongoose`.
 - Documentation, tutorials and samples.
 
-[Unreleased]: https://github.com/faithfulojebiyi/bunavel/commits/main
+[Unreleased]: https://github.com/faithfulojebiyi/bunavel/compare/v0.1.0...main
+[0.1.0]: https://github.com/faithfulojebiyi/bunavel/releases/tag/v0.1.0

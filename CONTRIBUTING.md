@@ -72,3 +72,20 @@ its variable:
 - Keep each commit to one logical change, and explain the why in the body when it isn't obvious.
 
 By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).
+
+## Releasing
+
+1. Set the new version in `packages/bunavel/package.json`.
+2. Move the changes under `## [Unreleased]` in `CHANGELOG.md` to a `## [x.y.z] - YYYY-MM-DD`
+   section, and add its compare link at the bottom.
+3. Commit and push to `main`, and wait for CI to pass.
+4. Tag that commit and push the tag: `git tag vx.y.z && git push origin vx.y.z`.
+
+The Release workflow checks that the tag matches the version, runs the pack tests, publishes
+`bunavel` to npm with provenance through npm trusted publishing, and creates the GitHub release from
+the changelog section. A version with a prerelease part, such as `0.2.0-beta.1`, is published
+under the `next` dist-tag and marked as a prerelease.
+
+The workflow publishes through npm trusted publishing, configured on npmjs.com for this repository
+and `release.yml`, with direct `npm publish` allowed. If publishing succeeds but the release step
+fails, re-running fails at publish: create the GitHub release by hand.
