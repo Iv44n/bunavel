@@ -213,7 +213,10 @@ describe.skipIf(skip)('the packed bunavel', () => {
         ].join('\n'),
       );
 
-      await sh([bun, join(REPO, 'node_modules/typescript/bin/tsc'), '-p', '.'], app);
+      // Users' own compilers check the shipped sources: TypeScript 7, and 6 (the `typescript`
+      // package here is the TS 6 compatibility package, see CONTRIBUTING).
+      await sh([bun, join(REPO, 'node_modules/@typescript/native/bin/tsc'), '-p', '.'], app);
+      await sh([bun, join(REPO, 'node_modules/typescript/bin/tsc6'), '-p', '.'], app);
     },
     T,
   );

@@ -1,7 +1,11 @@
 // Runs a step for every app under samples/ and tutorials/ that has its own config:
 //   bun scripts/samples.ts generate    # prisma generate for each prisma/schema.prisma
 //   bun scripts/samples.ts typecheck   # tsc --noEmit -p for each tsconfig (monorepo apps and libs too)
+import { join } from 'node:path';
 import { Glob } from 'bun';
+
+// TypeScript 7 by path: the TS 6 package has a `tsc` bin too (see CONTRIBUTING).
+const TSC = join(import.meta.dir, '..', 'node_modules', '@typescript', 'native', 'bin', 'tsc');
 
 const step = process.argv[2];
 
@@ -27,7 +31,7 @@ for (const root of ['samples', 'tutorials']) {
 const command = (file: string) =>
   step === 'generate'
     ? ['bunx', 'prisma', 'generate', '--schema', file]
-    : ['bunx', 'tsc', '--noEmit', '-p', file];
+    : ['bun', TSC, '--noEmit', '-p', file];
 
 // A few at a time: each tsc holds a whole program in memory, and CI runners have little of it.
 const limit = Math.max(1, Math.min(navigator.hardwareConcurrency, 4));

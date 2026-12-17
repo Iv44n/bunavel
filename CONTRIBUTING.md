@@ -25,6 +25,17 @@ bun run lint:padding   # eslint: blank lines between statements
 bun run fmt:check      # bun fmt; run bun run fmt to fix
 ```
 
+`tsc` is TypeScript 7 (the `@typescript/native` alias in `package.json`). The `typescript` name
+points at `@typescript/typescript6`, which carries the TypeScript 6 API, because typescript-eslint
+(used by `lint:padding`) doesn't support TypeScript 7 yet. Once it does, make `typescript` the 7.x
+package again and remove the alias. `bun run typecheck` also runs `tsc6` over the repo, and the pack
+test type-checks an app against the packed sources with both, because users' own compilers check
+bunavel's shipped `.ts` files.
+
+The `typescript` package here has no `tsserver`, so an editor's "Use Workspace Version" can't start
+from it. Use TypeScript 7's editor support (the TypeScript 7 extension in VS Code), or your editor's
+bundled TypeScript.
+
 ## Tests
 
 Run a single file while you work, and the whole suite before you open a pull request:

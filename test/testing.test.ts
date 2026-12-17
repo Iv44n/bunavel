@@ -613,11 +613,11 @@ describe('typing', () => {
       inject: [Clock],
       factory: (clock) => clock.now(),
     });
+    // One line, so the directive holds whichever line a compiler reports the error on.
+    const returnsClock = { inject: [Clock] as const, factory: (clock: Clock) => clock };
+
     // @ts-expect-error the factory must return a string
-    builder.overrideProvider(GREETING).useFactory({
-      inject: [Clock],
-      factory: (clock) => clock,
-    });
+    builder.overrideProvider(GREETING).useFactory(returnsClock);
     builder.overrideProvider(GREETING).useFactory({
       inject: [Repo],
       // @ts-expect-error the injected Repo has no now()
