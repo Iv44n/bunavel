@@ -1,5 +1,5 @@
 import { InjectionToken, type Provider, type Token } from '@bunavel/core';
-import { DataSource, EntityManager, type EntityTarget, type ObjectLiteral } from 'typeorm';
+import type { EntityTarget, ObjectLiteral } from 'typeorm';
 import type { TypeOrmFactoryOptions } from './interfaces/typeorm-async-options.interface';
 import { TypeOrmConnectionManager } from './typeorm-connection-manager';
 import { TypeOrmTransactionHost } from './typeorm-transaction-host';
@@ -15,6 +15,7 @@ import {
 import { Registration } from './utils/claim-name';
 import { featureEntities } from './entities-registry';
 import { createDataSource, type DataSourceFactory } from './utils/create-data-source';
+import { DataSource, EntityManager } from './utils/peers';
 import { transactionAware } from './utils/transaction-aware-repository';
 
 /** The tokens one data source exports (plus `DataSource` and `EntityManager` for the default). */

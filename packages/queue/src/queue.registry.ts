@@ -5,7 +5,8 @@ import {
   isThenable,
   runDetached,
 } from '@bunavel/core/internal';
-import { FlowProducer, Queue, type QueueOptions, type Worker } from 'bullmq';
+import type { QueueOptions, Worker } from 'bullmq';
+import { FlowProducer, Queue } from './utils/peers';
 import { inject, ModuleRef } from '@bunavel/core';
 import { DEFAULT_CLIENTS, openConnection } from './connection';
 import type { QueueHost } from './interfaces/queue-host.interface';

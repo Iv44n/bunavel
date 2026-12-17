@@ -1,4 +1,5 @@
-import { Worker, type QueueOptions } from 'bullmq';
+import type { QueueOptions } from 'bullmq';
+import { Worker } from './utils/peers';
 import type { ScheduledDef } from './interfaces/decorator-metadata.interface';
 import type { QueueHost } from './interfaces/queue-host.interface';
 import type { Target } from './interfaces/queue-runtime.interface';

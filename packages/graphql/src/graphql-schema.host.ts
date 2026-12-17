@@ -1,13 +1,12 @@
 import { inject, ModuleRef } from '@bunavel/core';
 import { GlobalEnhancers } from '@bunavel/http/internal';
+import type { GraphQLSchema, ValidationRule } from 'graphql';
 import {
   assertValidSchema,
   lexicographicSortSchema,
   NoSchemaIntrospectionCustomRule,
   printSchema,
-  type GraphQLSchema,
-  type ValidationRule,
-} from 'graphql';
+} from './utils/peers';
 import { GraphQLEngine } from './execution/graphql-engine';
 import { GRAPHQL_OPTIONS } from './graphql.constants';
 import { GraphQLExplorer } from './graphql.explorer';

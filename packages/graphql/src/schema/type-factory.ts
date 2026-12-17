@@ -1,3 +1,10 @@
+import type {
+  GraphQLFieldConfig,
+  GraphQLFieldConfigArgumentMap,
+  GraphQLInputType,
+  GraphQLNamedType,
+  GraphQLOutputType,
+} from 'graphql';
 import {
   GraphQLInputObjectType,
   GraphQLInterfaceType,
@@ -6,12 +13,7 @@ import {
   isInputType,
   isOutputType,
   isType,
-  type GraphQLFieldConfig,
-  type GraphQLFieldConfigArgumentMap,
-  type GraphQLInputType,
-  type GraphQLNamedType,
-  type GraphQLOutputType,
-} from 'graphql';
+} from '../utils/peers';
 import { getFields } from '../decorators/field.decorator';
 import { getTypeDef } from '../decorators/type.decorators';
 import type { ParamDef } from '../interfaces/resolver-options.interface';

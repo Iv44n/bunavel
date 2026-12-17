@@ -27,5 +27,6 @@ export { depthLimit, complexityLimit } from './utils/limits.rule';
 export { errorCode } from './execution/format-error';
 export type * from './interfaces';
 // graphql-js, for custom scalars and errors with extensions
-export { GraphQLError, GraphQLScalarType, Kind } from 'graphql';
+export { GraphQLError, GraphQLScalarType } from './utils/peers';
+export { Kind } from './utils/peers/kind';
 export type { GraphQLResolveInfo, GraphQLSchema } from 'graphql';

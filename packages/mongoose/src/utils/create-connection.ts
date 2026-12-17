@@ -1,6 +1,7 @@
-import mongoose, { type ConnectOptions, type Connection } from 'mongoose';
+import type { ConnectOptions, Connection } from 'mongoose';
 import type { MongooseFactoryOptions } from '../interfaces/mongoose-module-options.interface';
 import type { Registration } from './claim-name';
+import { mongoose } from './peers';
 import { useSessionPlugin } from './session-plugin';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

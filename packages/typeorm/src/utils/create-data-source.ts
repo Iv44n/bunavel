@@ -1,7 +1,8 @@
-import { DataSource, type DataSourceOptions, type EntityTarget, type ObjectLiteral } from 'typeorm';
+import type { DataSourceOptions, EntityTarget, ObjectLiteral } from 'typeorm';
 import { BunSqliteDriver } from '../drivers/bun-sqlite.driver';
 import type { TypeOrmFactoryOptions } from '../interfaces/typeorm-async-options.interface';
 import type { Registration } from './claim-name';
+import { DataSource } from './peers';
 
 export type DataSourceFactory = (options: DataSourceOptions) => DataSource | Promise<DataSource>;
 

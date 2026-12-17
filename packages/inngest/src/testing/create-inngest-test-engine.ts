@@ -1,4 +1,3 @@
-import { InngestTestEngine, mockCtx } from '@inngest/test';
 import type { Context } from 'inngest';
 import { InngestRegistry } from '../inngest.registry';
 import { FAILED, unwrap, type Failed } from './failed-step';
@@ -8,6 +7,7 @@ import type { InngestTestOptions } from './interfaces/inngest-test-options.inter
 import { recorders, type Recorder } from './recorder';
 import { standIn, type StepTools } from './stand-in';
 import { fetchStepId, stepId, stepIndexer } from './step-ids';
+import { InngestTestEngine, mockCtx } from './utils/peers';
 
 /**
  * An `@inngest/test` engine for a function the app serves, by id: the real handler bound to

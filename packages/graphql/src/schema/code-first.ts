@@ -1,10 +1,5 @@
-import {
-  GraphQLObjectType,
-  GraphQLSchema,
-  isInterfaceType,
-  type GraphQLFieldConfig,
-  type GraphQLNamedType,
-} from 'graphql';
+import type { GraphQLFieldConfig, GraphQLNamedType } from 'graphql';
+import { GraphQLObjectType, GraphQLSchema, isInterfaceType } from '../utils/peers';
 import { getTypeDef, objectTypeClasses } from '../decorators/type.decorators';
 import type { ExploredResolvers, RootKind } from '../graphql.explorer';
 import type { GraphQLModuleOptions } from '../interfaces/graphql-module-options.interface';

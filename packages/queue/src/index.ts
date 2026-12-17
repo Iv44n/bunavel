@@ -48,7 +48,7 @@ export {
   DelayedError,
   WaitingChildrenError,
   RateLimitError,
-} from 'bullmq';
+} from './utils/peers';
 export type {
   JobsOptions,
   BulkJobOptions,

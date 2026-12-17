@@ -1,6 +1,7 @@
 import { HttpException, ValidationException, type Context } from '@bunavel/http';
 import type { ErrorMapper } from '@bunavel/http';
-import { GraphQLError, type GraphQLFormattedError } from 'graphql';
+import type { GraphQLFormattedError } from 'graphql';
+import { GraphQLError } from '../utils/peers';
 import { withoutEchoedValue } from '../utils/graphql-compat';
 
 const CODES: Record<number, string> = {

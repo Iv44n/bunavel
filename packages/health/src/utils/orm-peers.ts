@@ -1,4 +1,6 @@
 import type { Token } from '@bunavel/core';
+import { isModuleNotFound } from '@bunavel/core/internal';
+import { missing } from './missing-peer';
 
 /*
  * @bunavel/prisma, /typeorm and /mongoose are optional peers, loaded like the ones in
@@ -10,10 +12,18 @@ export interface PingableManager {
   ping(signal?: AbortSignal, query?: string): Promise<void>;
 }
 
-function missing(pkg: string, module: string, error: unknown): Error {
-  return new Error(`${pkg} is not installed; install it and register ${module}`, {
-    cause: error,
-  });
+/**
+ * A bunavel ORM package that doesn't load: not installed, or installed without its SDK (it throws
+ * the missing-peer error naming it, whose cause is the SDK's resolve error). Anything else is the
+ * package's own error, thrown as is.
+ */
+function ormMissing(pkg: string, module: string, sdk: string, error: unknown): unknown {
+  if (isModuleNotFound(error, pkg)) return missing(pkg, module, error);
+
+  if (error instanceof Error && isModuleNotFound(error.cause, sdk))
+    return missing(pkg, module, error, [sdk]);
+
+  return error;
 }
 
 export async function loadPrisma(): Promise<{
@@ -35,7 +45,7 @@ export async function loadTypeOrm(): Promise<{
     // peers (bun check would type-check them); Bun still bundles the literal.
     return await import('@bunavel/typeorm' as string);
   } catch (error) {
-    throw missing('@bunavel/typeorm', 'TypeOrmModule', error);
+    throw ormMissing('@bunavel/typeorm', 'TypeOrmModule', 'typeorm', error);
   }
 }
 
@@ -47,6 +57,6 @@ export async function loadMongoose(): Promise<{
     // peers (bun check would type-check them); Bun still bundles the literal.
     return await import('@bunavel/mongoose' as string);
   } catch (error) {
-    throw missing('@bunavel/mongoose', 'MongooseModule', error);
+    throw ormMissing('@bunavel/mongoose', 'MongooseModule', 'mongoose', error);
   }
 }

@@ -1,5 +1,6 @@
 import type { Token } from '@bunavel/core';
 import type { RedisClient, SQL } from 'bun';
+import { missing } from './missing-peer';
 
 /*
  * @bunavel/sql, /redis, /storage, /queue, /outbox, /drizzle and /microservices are optional peers: imported only by the
@@ -31,18 +32,6 @@ export interface QueueRegistryLike {
   queues(): QueueLike[];
   getQueue(name: string): QueueLike | undefined;
   getWorker(name: string): WorkerLike | undefined;
-}
-
-/**
- * The error for a peer that doesn't load. `sdk`: the packages it needs itself (its own optional
- * peers), named with the command to install them, since `bunavel` already brings the package.
- */
-function missing(pkg: string, module: string, error: unknown, sdk?: string[]): Error {
-  const install = sdk
-    ? `${pkg} needs ${sdk.join(' and ')}: bun add ${sdk.join(' ')}, and register ${module}`
-    : `${pkg} is not installed; install it and register ${module}`;
-
-  return new Error(install, { cause: error });
 }
 
 export async function loadSql(): Promise<{ SqlModule: { token(name?: string): Token<SQL> } }> {

@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import type { GraphQLFieldResolver, GraphQLSchema } from 'graphql';
 import {
   buildASTSchema,
   concatAST,
@@ -8,9 +9,7 @@ import {
   isUnionType,
   parse,
   Source,
-  type GraphQLFieldResolver,
-  type GraphQLSchema,
-} from 'graphql';
+} from '../utils/peers';
 import { typeNameOf, type ExploredResolvers, type RootKind } from '../graphql.explorer';
 import type { GraphQLContext } from '../interfaces/graphql-context.interface';
 import type { GraphQLModuleOptions } from '../interfaces/graphql-module-options.interface';

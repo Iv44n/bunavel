@@ -1,5 +1,6 @@
 import { isThenable } from '@bunavel/core/internal';
-import { GraphQLEnumType, type GraphQLFieldResolver, type GraphQLTypeResolver } from 'graphql';
+import type { GraphQLFieldResolver, GraphQLTypeResolver } from 'graphql';
+import { GraphQLEnumType } from '../utils/peers';
 import { getTypeDef } from '../decorators/type.decorators';
 import type { ResolveTypeFn } from '../interfaces/type-options.interface';
 import { enumEntries, type EnumRecord } from './enums-and-unions';

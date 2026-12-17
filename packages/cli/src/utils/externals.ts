@@ -34,7 +34,7 @@ const packageName = (spec: string) =>
 
 /**
  * Whether an optional peer that resolves can load: a peer that is itself a package with
- * `staticPeers` (`@bunavel/queue` imports bullmq and ioredis) fails to bundle when one of those
+ * `staticPeers` (`@bunavel/queue` loads bullmq and ioredis at startup) fails to bundle when one of those
  * is missing, as surely as a peer that isn't installed.
  */
 function loadable(spec: string, from: string): boolean {

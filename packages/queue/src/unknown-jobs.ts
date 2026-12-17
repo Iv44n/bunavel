@@ -1,4 +1,5 @@
-import { DelayedError, UnrecoverableError, type Job, type Queue } from 'bullmq';
+import type { Job, Queue } from 'bullmq';
+import { DelayedError, UnrecoverableError } from './utils/peers';
 import type { QueueHost } from './interfaces/queue-host.interface';
 import type { ResolvedQueueConfig } from './interfaces/resolved-queue-config.interface';
 import { MAX_DEFER_MS, PUT_BACK_END, PUT_BACK_MARK } from './queue.constants';

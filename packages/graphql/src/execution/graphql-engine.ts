@@ -2,18 +2,15 @@ import { currentObservedCall, observe } from '@bunavel/core/internal';
 import { RequestScope } from '@bunavel/core';
 import { parseSize, type Context } from '@bunavel/http';
 import type { GlobalEnhancers, HeldScopes } from '@bunavel/http/internal';
-import {
-  execute,
-  getOperationAST,
-  GraphQLError,
-  subscribe,
-  type ExecutionArgs,
-  type ExecutionResult,
-  type FormattedExecutionResult,
-  type GraphQLSchema,
-  type OperationDefinitionNode,
-  type ValidationRule,
+import type {
+  ExecutionArgs,
+  ExecutionResult,
+  FormattedExecutionResult,
+  GraphQLSchema,
+  OperationDefinitionNode,
+  ValidationRule,
 } from 'graphql';
+import { execute, getOperationAST, GraphQLError, subscribe } from '../utils/peers';
 import type { GraphQLModuleOptions } from '../interfaces/graphql-module-options.interface';
 import type { GraphQLContext } from '../interfaces/graphql-context.interface';
 import { createContext } from './create-context';

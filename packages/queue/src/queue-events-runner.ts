@@ -1,4 +1,5 @@
-import { QueueEvents, type QueueOptions } from 'bullmq';
+import type { QueueOptions } from 'bullmq';
+import { QueueEvents } from './utils/peers';
 import type { QueueHost } from './interfaces/queue-host.interface';
 import type { Running, Target } from './interfaces/queue-runtime.interface';
 import { getEventsListener, getQueueEvents } from './queue-metadata.accessor';

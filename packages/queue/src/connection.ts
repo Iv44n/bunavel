@@ -1,6 +1,6 @@
 import { RedisClient } from 'bun';
-import { createBunRedisClient } from 'bullmq';
-import IORedis, { type RedisOptions as IORedisOptions } from 'ioredis';
+import type { RedisOptions as IORedisOptions } from 'ioredis';
+import { createBunRedisClient, IORedis } from './utils/peers';
 import type { OpenedConnection } from './interfaces/opened-connection.interface';
 import type { QueueClient, QueueComponent, QueueConnectionOptions } from './queue.types';
 import { defaultUrl } from './utils/default-url.util';

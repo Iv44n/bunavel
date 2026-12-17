@@ -2,7 +2,7 @@ import { Context, type RouteInfo } from '@bunavel/http';
 import { originPolicy, upgradeRaw, type RawSocketHandler } from '@bunavel/http/internal';
 import type { Server } from 'bun';
 import type { GraphQLError } from 'graphql';
-import { makeServer } from 'graphql-ws';
+import { makeServer } from '../utils/peers';
 import type { GraphQLEngine } from '../execution/graphql-engine';
 import { GRAPHQL_TRANSPORT_WS } from '../graphql.constants';
 import type { GraphQLContext } from '../interfaces/graphql-context.interface';

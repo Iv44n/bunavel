@@ -1,4 +1,4 @@
-import * as typeorm from 'typeorm';
+import { typeorm } from '../utils/peers';
 import type { RelationDecorator, RelationIdDecorator, UniqueDecorator } from './adapted.types';
 import { adapt, applyMembers } from './legacy.decorator';
 

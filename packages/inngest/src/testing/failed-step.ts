@@ -1,4 +1,4 @@
-import { StepError, serializeError } from 'inngest';
+import { serializeError, StepError } from '../utils/peers';
 
 export const FAILED = Symbol('bunavel:inngest-test-failed');
 export interface Failed {

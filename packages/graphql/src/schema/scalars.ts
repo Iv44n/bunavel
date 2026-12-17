@@ -4,8 +4,8 @@ import {
   GraphQLID,
   GraphQLInt,
   GraphQLScalarType,
-  Kind,
-} from 'graphql';
+} from '../utils/peers';
+import { Kind } from '../utils/peers/kind';
 
 /** The ID scalar: `@Field(() => ID)`. */
 export const ID = GraphQLID;

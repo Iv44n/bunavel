@@ -25,4 +25,4 @@ export {
   referenceFunction,
   NonRetriableError,
   RetryAfterError,
-} from 'inngest';
+} from './utils/peers';

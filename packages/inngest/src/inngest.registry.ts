@@ -1,7 +1,7 @@
 import { inject, ModuleRef } from '@bunavel/core';
 import { SHUTDOWN_SIGNAL } from '@bunavel/http';
 import type { InngestFunction } from 'inngest';
-import { serve } from 'inngest/bun';
+import { serve } from './utils/peers';
 import type { ConnectionState, WorkerConnection } from 'inngest/connect';
 import { startConnection } from './connect/start-connection';
 import { Inngest } from './inngest.client';

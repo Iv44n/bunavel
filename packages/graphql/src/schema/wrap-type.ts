@@ -1,3 +1,4 @@
+import type { GraphQLNamedType, GraphQLType } from 'graphql';
 import {
   GraphQLBoolean,
   GraphQLFloat,
@@ -6,9 +7,7 @@ import {
   GraphQLString,
   isListType,
   isNonNullType,
-  type GraphQLNamedType,
-  type GraphQLType,
-} from 'graphql';
+} from '../utils/peers';
 import type { Nullable, TypeInput, TypeRef } from '../interfaces/type-options.interface';
 import { unthunk } from '../utils/type-input.util';
 import { DateTime } from './scalars';

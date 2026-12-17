@@ -112,8 +112,9 @@ optional peers with `import()` only when the feature that needs them runs:
   optional peer of the latter, imported only when present.
 
 An optional peer is optional for the install, not for the feature: importing `bunavel/inngest`,
-`bunavel/queue` or `bunavel/graphql` without its peers fails at startup with Bun's
-`Cannot find package 'inngest'` (or `bullmq`, `ioredis`, `graphql`, `graphql-ws`), naming the package to add.
+`bunavel/queue`, `bunavel/graphql`, `bunavel/typeorm` or `bunavel/mongoose` without its peers fails at
+startup with an error naming the packages to add, such as
+`bunavel/queue needs bullmq and ioredis: bun add bullmq ioredis`.
 
 Every package declares `"engines": { "bun": ">=1.4.5" }` and ships its TypeScript sources: your compiler
 type-checks them with your `tsconfig.json`. They compile under `strict` and `noUncheckedIndexedAccess`

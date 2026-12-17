@@ -1,4 +1,5 @@
-import mongoose, { type Schema as MongooseSchema, type SchemaDefinition } from 'mongoose';
+import type { Schema as MongooseSchema, SchemaDefinition } from 'mongoose';
+import { mongoose } from '../utils/peers';
 import { propsOf, schemaOptionsOf, type PropDefinition, type SchemaMeta } from './schema-metadata';
 
 type AnyClass = abstract new (...args: never[]) => unknown;

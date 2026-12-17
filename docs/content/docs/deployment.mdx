@@ -45,7 +45,7 @@ Email for `bunavel/mail`. `build` bundles an installed peer behind its `import()
 boot. A peer that isn't installed is left external: the build succeeds, and the app fails only if it
 reaches that feature. The build output lists the peers it left external.
 
-The SDK peers of whole features are imported statically, so install them with the feature (see
+The SDK peers of whole features are loaded at startup, so install them with the feature (see
 [Packages](/docs/discover/packages#dependencies-between-packages)). Without them the build fails with
 `Could not resolve` at the import. [Peer lists](#peer-lists) has both kinds.
 
@@ -259,8 +259,11 @@ build with `--target bun-linux-x64-musl` (or `bun-linux-arm64-musl`).
 - **Loaded lazily, bundled if installed:** `bunavel/mail` (React, React Email),
   `bunavel/auth/better-auth` (better-auth), `bunavel/health` (`@bunavel/sql`, `@bunavel/redis` and other
   indicators' packages), `bunavel/inngest` (`inngest/connect`).
-- **Imported statically, install with the feature:** `inngest` for `bunavel/inngest`, `bullmq` and
-  `ioredis` for `bunavel/queue`, `graphql` and `graphql-ws` for `bunavel/graphql`.
+- **Loaded at startup, install with the feature:** `inngest` for `bunavel/inngest`, `bullmq` and
+  `ioredis` for `bunavel/queue`, `graphql` and `graphql-ws` for `bunavel/graphql`, `typeorm` for
+  `bunavel/typeorm`, `mongoose` for `bunavel/mongoose`. Without one the app fails as it starts, naming
+  the packages to add (`bunavel/queue needs bullmq and ioredis: bun add bullmq ioredis`), and `build`
+  reports it as missing.
 
 Some packages import such a feature lazily: `bunavel/health` for its queue indicator, `bunavel/mail` for
 queued sending, and `bunavel/outbox` (and so `bunavel/webhooks`) for its BullMQ and Inngest publishers.

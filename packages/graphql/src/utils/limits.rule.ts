@@ -1,14 +1,11 @@
-import {
-  getNamedType,
-  GraphQLError,
-  isInterfaceType,
-  isObjectType,
-  Kind,
-  type GraphQLNamedType,
-  type SelectionSetNode,
-  type ValidationContext,
-  type ValidationRule,
+import type {
+  GraphQLNamedType,
+  SelectionSetNode,
+  ValidationContext,
+  ValidationRule,
 } from 'graphql';
+import { getNamedType, GraphQLError, isInterfaceType, isObjectType } from './peers';
+import { Kind } from './peers/kind';
 
 declare module 'graphql' {
   interface GraphQLFieldExtensions<_TSource, _TContext, _TArgs> {

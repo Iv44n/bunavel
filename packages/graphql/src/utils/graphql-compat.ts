@@ -1,4 +1,5 @@
-import { versionInfo, type GraphQLResolveInfo } from 'graphql';
+import type { GraphQLResolveInfo } from 'graphql';
+import { versionInfo } from './peers';
 
 /*
  * What differs between graphql-js 16 and 17 for bunavel. Features are detected on the

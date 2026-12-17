@@ -16,7 +16,7 @@ export interface PackageJson {
   peerDependencies?: Record<string, string>;
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
   /**
-   * bunavel's own field. `staticPeers`: optional peers the package imports statically, so it
+   * bunavel's own field. `staticPeers`: optional peers the package loads at startup, so it
    * can't load without them (`@bunavel/queue`: bullmq and ioredis).
    */
   bunavel?: { staticPeers?: string[] };

@@ -1,6 +1,7 @@
 import { jobCarrier } from './utils/job-context.util';
 import { instrumentationOf, observe } from '@bunavel/core/internal';
-import { UnrecoverableError, Worker, type Job, type QueueOptions } from 'bullmq';
+import type { Job, QueueOptions } from 'bullmq';
+import { UnrecoverableError, Worker } from './utils/peers';
 import type { ProcessorDef } from './interfaces/decorator-metadata.interface';
 import type { JobSchemas } from './interfaces/queue-definition.interface';
 import type { QueueHost } from './interfaces/queue-host.interface';

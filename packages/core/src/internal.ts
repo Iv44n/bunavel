@@ -7,6 +7,11 @@
 import './polyfills/symbol-metadata';
 export { ownList } from './utils/own-list';
 export { readMeta } from './utils/read-meta';
+// optional peers
+export type { PeerSpec } from './interfaces/peer-spec.interface';
+export { isModuleNotFound } from './utils/is-module-not-found';
+export { missingPeerError } from './utils/missing-peer-error';
+export { requirePeer } from './utils/require-peer';
 // type utilities
 export type { Exact, CtxCheck } from './core.types';
 export type * from './interfaces/standard-schema.interface';

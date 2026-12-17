@@ -1,4 +1,4 @@
-import { isType } from 'graphql';
+import { isType } from './peers';
 import type { TypeInput, TypeRef } from '../interfaces/type-options.interface';
 
 /** Objects registerEnumType() registered, with their options. */

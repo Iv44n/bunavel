@@ -1,7 +1,8 @@
-import { Inngest as SdkInngest, type SendEventPayload } from 'inngest';
+import type { SendEventPayload } from 'inngest';
 import { InngestEventValidationError } from './errors';
 import type { AnyEventType, InngestSendPayload } from './inngest.types';
 import type { InngestClientOptions } from './interfaces/inngest-client-options.interface';
+import { SdkInngest } from './utils/peers';
 
 type SendOptions = Parameters<SdkInngest['send']>[1];
 type SendResult = ReturnType<SdkInngest['send']>;

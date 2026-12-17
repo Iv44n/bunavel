@@ -1,12 +1,5 @@
-import {
-  GraphQLError,
-  parse,
-  specifiedRules,
-  validate,
-  type DocumentNode,
-  type GraphQLSchema,
-  type ValidationRule,
-} from 'graphql';
+import type { DocumentNode, GraphQLSchema, ValidationRule } from 'graphql';
+import { GraphQLError, parse, specifiedRules, validate } from '../utils/peers';
 
 export type Prepared =
   { ok: true; document: DocumentNode } | { ok: false; errors: readonly GraphQLError[] };
