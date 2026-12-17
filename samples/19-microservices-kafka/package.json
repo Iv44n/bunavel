@@ -8,7 +8,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@platformatic/kafka": "^2.20.0",
+    "@platformatic/kafka": "^2.21.0",
     "bunavel": "^0.1.0",
     "zod": "^4.6.7"
   }

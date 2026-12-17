@@ -20,7 +20,7 @@
   "dependencies": {
     "@app/contracts": "workspace:*",
     "amqp-connection-manager": "^5.0.1",
-    "amqplib": "^2.4.3",
+    "amqplib": "^2.4.4",
     "bunavel": "^0.1.0",
     "zod": "^4.6.7"
   },

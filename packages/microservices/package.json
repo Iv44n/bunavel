@@ -51,9 +51,9 @@
     "@grpc/grpc-js": "^1.14.7",
     "@grpc/proto-loader": "^0.8.1",
     "@nats-io/transport-node": "^3.5.0",
-    "@platformatic/kafka": "^2.20.0",
+    "@platformatic/kafka": "^2.21.0",
     "amqp-connection-manager": "^5.0.1",
-    "amqplib": "^2.4.3",
+    "amqplib": "^2.4.4",
     "mqtt": "^5.17.0"
   },
   "peerDependencies": {

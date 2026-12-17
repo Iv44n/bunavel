@@ -185,7 +185,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       # test/drizzle-json-columns.test.ts loads a schema file under Node, as drizzle-kit does.
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
@@ -329,7 +329,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: bun install --frozen-lockfile

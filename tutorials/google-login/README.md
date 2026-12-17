@@ -10,7 +10,7 @@ Signed-in users list, connect and disconnect their sign-in methods at `/me/accou
 a sign-in from the last five minutes and sign out the user's other sessions. A Google sign-in never
 joins an existing account by email (implicit linking is off): the owner connects Google instead.
 
-`better-auth` is pinned to `~1.7.29`: `AccountsService` reads and writes Better Auth's `account`
+`better-auth` is pinned to `~1.7.30`: `AccountsService` reads and writes Better Auth's `account`
 table with SQL (each change in a transaction that locks the user), so it depends on its columns.
 
 The step-by-step tutorial is at [/docs/tutorials/google-login](/docs/tutorials/google-login).

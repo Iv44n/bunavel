@@ -7,7 +7,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "bullmq": "^6.7.12",
+    "bullmq": "^6.7.14",
     "bunavel": "^0.1.0",
     "ioredis": "^6.1.1",
     "zod": "^4.6.7"
