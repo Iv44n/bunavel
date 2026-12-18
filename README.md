@@ -10,7 +10,7 @@
 <h1 align="center">bunavel</h1>
 
 <p align="center">
-  A framework for building efficient, scalable server-side applications, built on
+  An enterprise-ready framework for building efficient, scalable server-side applications, built on
   <a href="https://bun.com">Bun</a>'s own primitives.
 </p>
 
