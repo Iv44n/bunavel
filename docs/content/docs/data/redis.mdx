@@ -61,6 +61,18 @@ how long boot waits for Redis to come up. `0` or `Infinity` removes the limit, a
 
 Each connection is closed in `onApplicationShutdown`.
 
+### Tracing
+
+The client is a `TracedRedisClient`, Bun's `RedisClient` with every command observed: with
+[`TelemetryModule`](/docs/observability/tracing#database-spans) in the app, a command sent inside a
+request or job gets a CLIENT span named after it (`GET`), without its arguments. Without a tracer a
+command costs one check more. Subscriptions are not traced.
+
+A span's `db.namespace` follows the connection's database: a `SELECT` changes it once its reply
+comes (one queued in `MULTI`, once `EXEC` succeeds), `RESET` returns it to `0`, and a reconnect to
+the URL's database. A command pipelined right after a `SELECT` nobody awaited yet is recorded with
+the database it left.
+
 ### Health
 
 `RedisModule.manager(name?)` is a token for a connection's manager. Its `check()` sends `PING` (bounded by

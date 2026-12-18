@@ -35,7 +35,7 @@ export class MetricObserver implements CallObserver {
 
   constructor(
     metrics: Metrics,
-    private readonly ops: ReadonlySet<CallOp>,
+    readonly ops: ReadonlySet<CallOp>,
   ) {
     this.httpDuration = metrics.histogram('http.server.request.duration', {
       unit: 's',

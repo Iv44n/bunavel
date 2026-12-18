@@ -47,6 +47,41 @@ export interface BatchOptions {
   exportTimeoutMillis: number;
 }
 
+/** Spans for database queries (`instrument.db`). */
+export interface DbTracingOptions {
+  /**
+   * What `db.query.text` records. `'sanitized'` (default): the statement with its literals
+   * (strings, numbers) replaced by `?` and its comments removed. `'raw'`: the statement as
+   * sent. `false`: none. Parameter values are never recorded either way. A failed query's
+   * error message, which can quote values, is recorded only with `'raw'`; otherwise its
+   * type and the database's code (`db.response.status_code`).
+   */
+  queryText?: 'sanitized' | 'raw' | false;
+  /**
+   * The most characters `db.query.text` records, cut at a space or comma and marked `…`.
+   * Rows after the first of a VALUES list are collapsed to a count before that
+   * (`VALUES ($1, $2), …5999 more rows`, from three rows). Default 2048.
+   */
+  maxQueryTextLength?: number;
+  /**
+   * Only trace queries made inside a traced call (a request, a job, a `@Span()`), so
+   * background polling starts no traces of its own. Default true.
+   */
+  requireParent?: boolean;
+}
+
+/** Spans for Redis commands (`instrument.redis`). Arguments are never recorded. */
+export interface RedisTracingOptions {
+  /** Only trace commands sent inside a traced call. Default true. */
+  requireParent?: boolean;
+  /**
+   * Record a failed command's error message (an `exception` event's message and the status
+   * description). Default false: Redis quotes a command's arguments in its errors, so only
+   * the error type and prefix (`WRONGTYPE`) are recorded.
+   */
+  errorMessages?: boolean;
+}
+
 /** Which calls get spans. All on by default. */
 export interface TracingInstrumentation {
   http?: boolean;
@@ -57,6 +92,10 @@ export interface TracingInstrumentation {
   graphql?: boolean;
   /** `trace.fetch()` (and globalThis.fetch when `'global'`). Default true: the helper only. */
   fetch?: boolean | 'global';
+  /** Queries through bunavel/sql, bunavel/drizzle, bunavel/prisma, bunavel/typeorm, bunavel/mongoose. */
+  db?: boolean | DbTracingOptions;
+  /** Commands through bunavel/redis's client. */
+  redis?: boolean | RedisTracingOptions;
 }
 
 export interface TracingOptions {

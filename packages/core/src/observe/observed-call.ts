@@ -43,6 +43,8 @@ export class ObservedCall {
   private _carrier: Carrier | undefined;
   /** The HTTP request served, if this is one (see httpDetails()). */
   readonly request: Request | undefined;
+  /** A database call's statement, unsanitized (see CallStart.statement). */
+  readonly statement: string | undefined;
   /** @internal httpDetails()'s cache. */
   http: HttpDetails | undefined;
   /** The request id log lines carry: the parent's, or one an observer assigned. */
@@ -122,6 +124,7 @@ export class ObservedCall {
     this.attributes = start.attributes ?? {};
     this._carrier = start.carrier;
     this.request = start.request;
+    this.statement = start.statement;
     this.requestId = parent?.requestId;
     this.fields = parent?.fields;
   }

@@ -1,4 +1,6 @@
 import { SQL } from 'bun';
+import { type Instrumentation, instrumentationHere } from '@bunavel/core/internal';
+import { traceSql } from '@bunavel/sql';
 import { ADAPTER_NAME, BunSqlQueryable, BunSqlTransaction } from './bun-sql-queryable';
 import {
   DriverAdapterError,
@@ -102,6 +104,8 @@ export class PrismaBunSql {
   readonly adapterName = ADAPTER_NAME;
   private readonly client: SQL | undefined;
   private readonly config: string | SQL.Options | undefined;
+  /** The app whose tracer gets the queries' spans: the one being built, else the current call's. */
+  private readonly source: () => Instrumentation | undefined = instrumentationHere();
 
   constructor(
     client: SQL | string | SQL.Options,
@@ -114,7 +118,8 @@ export class PrismaBunSql {
   /** Called by Prisma on `$connect()` (or the first query). */
   async connect(): Promise<SqlDriverAdapter> {
     const owned = !this.client;
-    const sql = this.client ?? new SQL(this.config as SQL.Options);
+    // Traced, so Prisma's queries get spans under a TelemetryModule tracer.
+    const sql = traceSql(this.client ?? new SQL(this.config as SQL.Options), this.source);
     const adapter = (sql.options as { adapter?: string }).adapter ?? 'postgres';
 
     if (adapter !== 'postgres' && adapter !== 'postgresql') {

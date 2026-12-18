@@ -10,12 +10,23 @@ import type { SkipPredicate } from './span-skip.interface';
 import type { SpanExporter } from './span-exporter.interface';
 import type { BatchOptions } from './telemetry-module-options.interface';
 
+/** How database and Redis spans are made. */
+export interface ResolvedClientTracing {
+  db: {
+    queryText: 'sanitized' | 'raw' | false;
+    requireParent: boolean;
+    maxQueryTextLength: number;
+  };
+  redis: { requireParent: boolean; errorMessages: boolean };
+}
+
 export interface ResolvedTracing {
   sampler: Sampler;
   exporter: SpanExporter | undefined;
   batch: BatchOptions;
   ops: Set<CallOp>;
   globalFetch: boolean;
+  clients: ResolvedClientTracing;
   openTelemetryApi: 'auto' | false | object;
   /** Undefined: no HTTP headers captured, no capture hooks. */
   capture: ResolvedHttpCapture | undefined;

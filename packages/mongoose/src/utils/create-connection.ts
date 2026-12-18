@@ -1,6 +1,8 @@
 import type { ConnectOptions, Connection } from 'mongoose';
+import { type Instrumentation, instrumentationHere } from '@bunavel/core/internal';
 import type { MongooseFactoryOptions } from '../interfaces/mongoose-module-options.interface';
 import type { Registration } from './claim-name';
+import { traceCommands } from './command-spans';
 import { mongoose } from './peers';
 import { useSessionPlugin } from './session-plugin';
 
@@ -23,6 +25,8 @@ export function stopConnecting(connection: Connection): void {
 export async function createConnection(
   options: MongooseFactoryOptions,
   registration: Registration,
+  // Read where the provider is built (before any await): the app whose tracer gets spans.
+  source: () => Instrumentation | undefined = instrumentationHere(),
 ): Promise<Connection> {
   const {
     uri,
@@ -49,6 +53,7 @@ export async function createConnection(
       const opening = connection.openUri(uri, connectOptions);
 
       opening.catch(() => {}); // awaited below, or handled by keepConnecting
+      traceCommands(connection, source);
 
       if (connectionFactory) {
         connection = await connectionFactory(connection, name);
@@ -56,7 +61,7 @@ export async function createConnection(
       }
 
       if (lazyConnection) {
-        void keepConnecting(connection, opening, uri, connectOptions, retryDelay, name);
+        void keepConnecting(connection, opening, uri, connectOptions, retryDelay, name, source);
 
         return connection;
       }
@@ -88,6 +93,7 @@ async function keepConnecting(
   options: ConnectOptions,
   retryDelay: number,
   name: string,
+  source: () => Instrumentation | undefined,
 ): Promise<void> {
   let attempt = opening;
 
@@ -111,6 +117,7 @@ async function keepConnecting(
       if (stopped.has(connection)) return;
 
       attempt = connection.openUri(uri, options);
+      traceCommands(connection, source);
     }
   }
 }

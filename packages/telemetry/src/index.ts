@@ -7,6 +7,7 @@ export {
 } from './telemetry.constants';
 export { trace } from './trace/trace-api';
 export { tracedFetch } from './trace/traced-fetch';
+export { sanitizeSql, summarizeSql } from './utils/sql-statement';
 export { Span } from './decorators/span.decorator';
 export type { Span as TraceSpan } from './trace/span';
 export {
@@ -47,6 +48,8 @@ export type {
   TelemetryModuleAsyncOptions,
   TracingOptions,
   TracingInstrumentation,
+  DbTracingOptions,
+  RedisTracingOptions,
   OtlpOptions,
   BatchOptions,
 } from './interfaces/telemetry-module-options.interface';

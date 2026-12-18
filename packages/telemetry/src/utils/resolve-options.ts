@@ -21,6 +21,7 @@ import { collapseOf } from './resolve-collapse';
 import { buildResource } from './resource';
 import { errorsOf } from './resolve-errors';
 import { genAiOf } from './resolve-gen-ai';
+import { clientsOf } from './resolve-clients';
 import { metricsOf } from './resolve-metrics';
 import { compileSkip } from './skip-rules';
 
@@ -197,6 +198,10 @@ function tracingOf(
 
   if (i.fetch !== false) ops.add('fetch');
 
+  if (i.db !== false) ops.add('db');
+
+  if (i.redis !== false) ops.add('redis');
+
   const capture = captureOf(o.capture);
 
   return {
@@ -205,6 +210,7 @@ function tracingOf(
     batch,
     ops,
     globalFetch: i.fetch === 'global',
+    clients: clientsOf(i),
     openTelemetryApi: o.openTelemetryApi ?? 'auto',
     // Only server spans of HTTP requests carry them.
     capture: ops.has('http') ? capture : undefined,

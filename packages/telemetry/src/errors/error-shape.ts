@@ -1,4 +1,5 @@
 import { redactText } from '@bunavel/core/internal';
+import { framesOf, redactionOf } from './redacted-errors';
 
 /*
  * How a thrown value is read: never throwing (getters may throw, a Proxy may trap or be
@@ -36,8 +37,12 @@ export function safeString(value: unknown): string {
  */
 export function errorSummary(error: unknown): { type: string; message: string } {
   const e = errorLike(error);
+  const type = errorType(error);
 
-  return { type: errorType(error), message: e ? e.message : safeString(error) };
+  // A driver's message (see redacted-errors.ts): the database's code, else the type.
+  if (e?.redacted) return { type, message: e.redacted.code ?? type };
+
+  return { type, message: e ? e.message : safeString(error) };
 }
 
 /**
@@ -78,6 +83,11 @@ export interface ErrorLike {
   hasCause: boolean;
   /** AggregateError's errors (or any `errors` array on an error). */
   errors: unknown[] | undefined;
+  /**
+   * Set for a database driver's or Redis's error (or one wrapping it) whose message is never
+   * recorded: `message` is empty, `stack` holds its frames only, and its causes aren't read.
+   */
+  redacted?: { code: string | undefined };
 }
 
 export function errorLike(value: unknown): ErrorLike | undefined {
@@ -89,6 +99,26 @@ export function errorLike(value: unknown): ErrorLike | undefined {
   const stack = read(() => e.stack);
 
   if (!isError && typeof message !== 'string' && typeof stack !== 'string') return undefined;
+
+  const redacted = redactionOf(value, read);
+
+  if (redacted) {
+    const type = errorType(value);
+    const frames = framesOf(
+      typeof stack === 'string' ? stack : undefined,
+      safeString(message ?? ''),
+    );
+
+    return {
+      type,
+      message: '',
+      stack: frames && `${type}\n${frames}`,
+      cause: undefined,
+      hasCause: false,
+      errors: undefined,
+      redacted,
+    };
+  }
 
   const errors = read(() => (Array.isArray(e.errors) ? [...e.errors] : undefined));
 

@@ -1,5 +1,6 @@
 import { Module, type DynamicModule } from '@bunavel/core';
 import type { Token } from '@bunavel/core';
+import { instrumentationHere } from '@bunavel/core/internal';
 import type { RedisAsyncOptions } from './interfaces/redis-async-options.interface';
 import type { RedisOptions } from './interfaces/redis-options.interface';
 import { RedisPubSub } from './pubsub/redis-pubsub';
@@ -41,8 +42,12 @@ export class RedisModule {
 
     return RedisModule.build(options.name, {
       inject: options.inject,
-      useFactory: async (...deps: unknown[]) =>
-        connect({ name: options.name, ...(await factory(...deps)) }),
+      useFactory: async (...deps: unknown[]) => {
+        // Read before the factory's first await loses the app being built.
+        const source = instrumentationHere();
+
+        return connect({ name: options.name, ...(await factory(...deps)) }, source);
+      },
     });
   }
 

@@ -1,4 +1,6 @@
 import { SQL } from 'bun';
+import { type Instrumentation, instrumentationHere } from '@bunavel/core/internal';
+import { traceSql } from '@bunavel/sql';
 import type { DrizzleDatabase, DrizzleFactory } from '../drizzle.types';
 import type { DrizzleModuleOptions } from '../interfaces/drizzle-module-options.interface';
 import { clientKind } from './client-kind';
@@ -9,18 +11,27 @@ import { markOwnership } from './ownership';
 import { pingClient } from './ping-client';
 
 type Driver = (config: Record<string, unknown>) => DrizzleDatabase;
+type Source = () => Instrumentation | undefined;
+
+/** A Bun.sql client traced (see traceSql()); any other client (bun:sqlite) as is. */
+function traced<T>(client: T, source: Source): T {
+  return client instanceof SQL ? (traceSql(client, source) as T) : client;
+}
 
 /**
  * Builds the database from validated options. `borrowed` is the `@bunavel/sql` client when
  * `sql` is set. Records whether the module owns the client, for the connection manager, and
- * guards `transaction()` on a bun:sqlite database it built.
+ * guards `transaction()` on a bun:sqlite database it built. A Bun.sql client it opens or is
+ * given is traced, so its queries get spans under a TelemetryModule tracer.
  */
 export async function createDatabase(
   options: DrizzleModuleOptions,
   borrowed: SQL | undefined,
   name: string,
 ): Promise<DrizzleDatabase> {
-  const db = await build(options, borrowed, `DrizzleModule(${name})`);
+  // Read before the first await loses the app being built.
+  const source = instrumentationHere();
+  const db = await build(options, borrowed, `DrizzleModule(${name})`, source);
 
   if (options.db === undefined && clientKind(db.$client) === 'bun-sqlite')
     guardSqliteTransaction(db, name);
@@ -32,6 +43,7 @@ async function build(
   options: DrizzleModuleOptions,
   borrowed: SQL | undefined,
   where: string,
+  source: Source,
 ): Promise<DrizzleDatabase> {
   const closeTimeout = options.closeTimeout ?? 5;
 
@@ -44,14 +56,15 @@ async function build(
   const config = driverConfig(options);
 
   if (options.connection !== undefined) {
-    const db = await openOwned(options, config, where);
+    const db = await openOwned(options, config, where, source);
 
     markOwnership(db, { owned: options.autoCloseConnection ?? true, closeTimeout });
 
     return db;
   }
 
-  const client = options.sql !== undefined ? borrowed : options.client;
+  const given = options.sql !== undefined ? borrowed : options.client;
+  const client = given && traced(given, source);
 
   if (!client)
     throw new Error(
@@ -72,6 +85,7 @@ async function openOwned(
   options: DrizzleModuleOptions,
   config: Record<string, unknown>,
   where: string,
+  source: Source,
 ): Promise<DrizzleDatabase> {
   let db: DrizzleDatabase;
   let client: unknown;
@@ -82,7 +96,7 @@ async function openOwned(
     client = db.$client;
   } else {
     // No driver given: open Bun.sql, whose URL picks the adapter, and its driver with it.
-    client = await openSql(options.connection!);
+    client = traced(await openSql(options.connection!), source);
 
     try {
       db = construct(await driverFor(undefined, client, where), { ...config, client }, where);

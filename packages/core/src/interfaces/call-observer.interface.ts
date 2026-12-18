@@ -1,5 +1,5 @@
 import type { ObservedCall } from '../observe/observed-call';
-import type { CallEnd } from './observed-call.interface';
+import type { CallEnd, CallOp } from './observed-call.interface';
 
 /**
  * Watches the calls an app's packages run (requests, messages, jobs, commands): the logger
@@ -10,6 +10,18 @@ import type { CallEnd } from './observed-call.interface';
 export interface CallObserver {
   /** `false`: it never reads a call's start or duration, so calls needn't read the clock. */
   readonly timed?: boolean;
+  /**
+   * The operations it watches; unset: all of them. Its start() and end() see only those
+   * calls, and packages skip a call no observer watches (see `Instrumentation.wants()`): a
+   * database query costs nothing without a tracer. inject() still reads any call.
+   */
+  readonly ops?: ReadonlySet<CallOp>;
+  /**
+   * Whether it would act on a call of `op` (one it watches) starting under `parent` now.
+   * Unset: yes. A tracer declines a database query outside any traced call or under a
+   * sampled-out one, so the package never builds it (see `Instrumentation.accepts()`).
+   */
+  accepts?(op: CallOp, parent: ObservedCall | undefined): boolean;
   start?(call: ObservedCall): void;
   end?(call: ObservedCall, result: CallEnd): void;
   /**

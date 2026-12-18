@@ -261,6 +261,18 @@ A `lazyConnection` doesn't wait at boot. If it can't connect it retries in the b
 `retryDelay`, with one process warning per outage, until it connects or the app closes;
 `retryAttempts` doesn't apply to it.
 
+## Tracing
+
+With [`TelemetryModule`](/docs/observability/tracing#database-spans) in the app, each command can get
+a CLIENT span (`find cats`, with the collection and database, never documents or filters). It is
+opt-in, through the driver's command monitoring:
+
+```ts
+MongooseModule.forRoot(process.env.MONGO_URL!, { monitorCommands: true });
+```
+
+With monitoring on, the driver builds every reply's document for its event, tracer or not.
+
 ## Health checks
 
 `mongooseCheck({ connection? })` in `bunavel/health` runs a `ping` command, cancelled on timeout

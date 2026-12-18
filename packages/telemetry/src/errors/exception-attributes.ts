@@ -189,10 +189,10 @@ export function exceptionAttributes(
       'exception.message': cleanText(safeString(error), MAX_MESSAGE),
     };
 
-  const attributes: SpanAttributes = {
-    'exception.type': e.type,
-    'exception.message': cleanText(e.message, MAX_MESSAGE),
-  };
+  // A driver's error (see redacted-errors.ts): its type and frames, no message.
+  const attributes: SpanAttributes = e.redacted
+    ? { 'exception.type': e.type }
+    : { 'exception.type': e.type, 'exception.message': cleanText(e.message, MAX_MESSAGE) };
 
   try {
     const chain = new ChainWriter(options);

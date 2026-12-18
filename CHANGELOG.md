@@ -22,6 +22,27 @@ minor release may include breaking changes.
   running at shutdown is dropped and counted in `stats.dropped`.
   Bodies are never captured automatically: they carry passwords, tokens and personal data no
   redactor finds reliably, so an app that wants one reads (and redacts) it in the hooks.
+- **Database and Redis spans.** With `TelemetryModule`, queries through `bunavel/sql`,
+  `bunavel/drizzle` and `bunavel/prisma` (on Bun.sql), `bunavel/typeorm` (TypeORM's query events)
+  and `bunavel/mongoose` (the MongoDB driver's command monitoring), and commands through
+  `bunavel/redis`, get CLIENT spans under the call they run in, with the OpenTelemetry database
+  attributes (`db.system.name`, `db.namespace`, `db.query.summary`, `db.collection.name`,
+  `db.operation.name`, `server.address`, `server.port`, `db.response.status_code`). `db.query.text`
+  is sanitized by default (`instrument.db.queryText`: `'sanitized'`, `'raw'` or `false`); parameter
+  values and Redis arguments are never recorded, nor a driver's error message (it quotes values)
+  unless `queryText: 'raw'` or, for Redis, `errorMessages: true`: not on the query's span, and not
+  where the same error (or one wrapping it as `cause` or `driverError`) is recorded again, on the
+  span it propagates to or an unhandled-error span. Skip rules and `collapse` see a query's name,
+  `db.query.summary` and `db.query.text`. Only queries inside a traced call are traced
+  unless `requireParent: false`. No driver is patched, and without a tracer a query or command
+  costs one check. `traceSql()` traces a `Bun.SQL` client you open yourself; RedisModule's client
+  is now a `TracedRedisClient` (a `RedisClient` subclass). Mongoose spans are opt-in: set
+  `monitorCommands: true` on `MongooseModule.forRoot()`. `db.query.text` is capped
+  (`maxQueryTextLength`, 2048 by default) and bulk VALUES rows are collapsed to a count.
+  Sanitizing is exact for Postgres, CockroachDB, MySQL, MariaDB, SQLite, SQL Server and Oracle
+  at their default quoting settings (not SQL Server's `QUOTED_IDENTIFIER OFF` or Postgres'
+  `standard_conforming_strings = off`); on any other system it fails closed, redacting the text from the first construct it can't
+  classify.
 - **`bunavel outbox migrate | status | sql`.** The outbox schema is now versioned, with a migrations
   table. `migrate` applies the versions a database is missing (a deploy step), `status` shows the
   version and tables and exits 1 when they're behind (CI), and `sql` prints the DDL, version record

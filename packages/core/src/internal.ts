@@ -119,6 +119,7 @@ export type {
   MetricSource,
 } from './interfaces/call-observer.interface';
 export { Instrumentation, observe } from './observe/instrumentation';
+export { observeLeaf } from './observe/observe-leaf';
 export {
   ObservedCall,
   currentObservedCall,

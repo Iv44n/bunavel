@@ -1,6 +1,8 @@
 import { RedisClient } from 'bun';
+import { type Instrumentation, instrumentationHere } from '@bunavel/core/internal';
 import type { RedisOptions } from './interfaces/redis-options.interface';
 import type { Redis } from './redis.constants';
+import { TracedRedisClient } from './traced-redis-client';
 import { checkHealthTimeout } from './utils/check-health-timeout';
 import { withTimeout } from './utils/with-timeout';
 
@@ -10,11 +12,18 @@ export const healthTimeouts = new WeakMap<object, number>();
 /** Subscriber-connection factory per client, set by connect() when the base sets idleTimeout. */
 export const subscriberFactories = new WeakMap<object, () => RedisClient>();
 
-export async function connect(options: RedisOptions): Promise<Redis> {
+/**
+ * Opens the client (traced: see TracedRedisClient). `source` is the app's instrumentation,
+ * looked up where the provider is built, before any await loses it.
+ */
+export async function connect(
+  options: RedisOptions,
+  source: () => Instrumentation | undefined = instrumentationHere(),
+): Promise<Redis> {
   const { url, name, verifyConnection = true, healthTimeout = 5000, ...clientOptions } = options;
 
   checkHealthTimeout(healthTimeout);
-  const client = new RedisClient(url, clientOptions) as Redis;
+  const client = new TracedRedisClient(url, clientOptions, source) as Redis;
 
   healthTimeouts.set(client, healthTimeout);
 

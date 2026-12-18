@@ -119,6 +119,11 @@ export class Tracer {
     return span;
   }
 
+  /** Whether `tracing.skip` has rules: a span's name and attributes are read by them. */
+  get skipping(): boolean {
+    return this.hooks.skip !== undefined;
+  }
+
   /** Whether a `tracing.skip` rule skips this span (counted). */
   private skips(
     name: string,

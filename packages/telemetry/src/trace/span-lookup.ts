@@ -11,7 +11,7 @@ import { parseTraceparent, TRACEPARENT_HEADER, TRACESTATE_HEADER } from './trace
 export const UNSAMPLED = Object.freeze({ unsampled: true });
 
 /** The nearest call, itself or an ancestor, that a tracer handled. */
-function tracedOf(call: ObservedCall | undefined): ObservedCall | undefined {
+export function tracedOf(call: ObservedCall | undefined): ObservedCall | undefined {
   for (let c = call; c; c = c.parent) if (c.span instanceof Span || c.span === UNSAMPLED) return c;
 
   return undefined;

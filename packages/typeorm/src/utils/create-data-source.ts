@@ -1,15 +1,26 @@
 import type { DataSourceOptions, EntityTarget, ObjectLiteral } from 'typeorm';
+import { type Instrumentation, instrumentationHere } from '@bunavel/core/internal';
 import { BunSqliteDriver } from '../drivers/bun-sqlite.driver';
 import type { TypeOrmFactoryOptions } from '../interfaces/typeorm-async-options.interface';
 import type { Registration } from './claim-name';
 import { DataSource } from './peers';
+import { traceQueries } from './query-spans';
 
 export type DataSourceFactory = (options: DataSourceOptions) => DataSource | Promise<DataSource>;
 
-/** TypeORM's options: this module's keys removed, entities and the SQLite driver filled in. */
+/** A list or object map of classes (TypeORM's `MixedList`) as a list. */
+function listOf(given: unknown): unknown[] {
+  return Array.isArray(given) ? given : given ? Object.values(given) : [];
+}
+
+/**
+ * TypeORM's options: this module's keys removed, entities and the SQLite driver filled in,
+ * and a subscriber that gives queries spans (see traceQueries()) when `source` is set.
+ */
 export function dataSourceOptions(
   options: TypeOrmFactoryOptions,
   featureEntities: EntityTarget<ObjectLiteral>[],
+  source?: () => Instrumentation | undefined,
 ): DataSourceOptions {
   const {
     autoLoadEntities,
@@ -23,8 +34,7 @@ export function dataSourceOptions(
 
   if (autoLoadEntities) {
     // `entities` may be a list or an object map ({ User, Post }).
-    const given = rest.entities;
-    const listed: unknown[] = Array.isArray(given) ? given : given ? Object.values(given) : [];
+    const listed = listOf(rest.entities);
     const extra = featureEntities.filter((e) => !listed.includes(e));
 
     Object.assign(typeorm, { entities: [...listed, ...extra] });
@@ -32,6 +42,11 @@ export function dataSourceOptions(
 
   if (typeorm.type === 'better-sqlite3' && typeorm.driver === undefined)
     typeorm.driver = BunSqliteDriver;
+
+  if (source)
+    Object.assign(typeorm, {
+      subscribers: [...listOf(rest.subscribers), traceQueries(typeorm, source)],
+    });
 
   return typeorm;
 }
@@ -48,8 +63,11 @@ export async function createDataSource(
   registration: Registration,
   factory: DataSourceFactory = (o) => new DataSource(o),
 ): Promise<DataSource> {
+  // Read before the first await loses the app being built.
+  const source = instrumentationHere();
+
   try {
-    const dataSource = await factory(dataSourceOptions(options, registration.entities()));
+    const dataSource = await factory(dataSourceOptions(options, registration.entities(), source));
 
     if (!options.manualInitialization && !dataSource.isInitialized)
       await initialize(dataSource, options, registration.name);

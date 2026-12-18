@@ -46,27 +46,77 @@ That is the whole setup. Start the app and send `GET /cats/7`. A SERVER span nam
 
 You get spans for the framework's own calls without writing any code. Each is a child of the incoming trace context, or of the span of the call it runs in.
 
-| Call                                                                 | Span                                                                                                                    |
-| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| HTTP requests (routes, mounts, 404s)                                 | SERVER `GET /users/:id` (the route template). 5xx and unhandled errors are ERROR, with an `exception` event.            |
-| Microservice requests and events, on every transport                 | Client: CLIENT `send sum`, PRODUCER `send order.placed`. Server: SERVER `process sum`, CONSUMER `process order.placed`. |
-| Queue jobs                                                           | CONSUMER `process emails/send`, child of the code that called `queue.add()`                                             |
-| Scheduled runs                                                       | INTERNAL, named after the job; each run starts a new trace                                                              |
-| CQRS                                                                 | INTERNAL `command CreateUser`, `query GetUser`, `event UserCreated`                                                     |
-| GraphQL operations                                                   | INTERNAL `query GetUser`, with `graphql.operation.type` and `graphql.operation.name`; ERROR when the result has errors  |
-| `trace.fetch()` (and `globalThis.fetch`, opt-in)                     | CLIENT `GET`; 4xx and 5xx are ERROR                                                                                     |
-| LLM API calls made with `trace.fetch()`                              | CLIENT `chat claude-sonnet-4-5`, with GenAI attributes; see [LLM calls](#llm-calls)                                     |
-| Your code: `@Span()`, `trace.startActiveSpan()`, `trace.startSpan()` | INTERNAL                                                                                                                |
+| Call                                                                 | Span                                                                                                                          |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| HTTP requests (routes, mounts, 404s)                                 | SERVER `GET /users/:id` (the route template). 5xx and unhandled errors are ERROR, with an `exception` event.                  |
+| Microservice requests and events, on every transport                 | Client: CLIENT `send sum`, PRODUCER `send order.placed`. Server: SERVER `process sum`, CONSUMER `process order.placed`.       |
+| Queue jobs                                                           | CONSUMER `process emails/send`, child of the code that called `queue.add()`                                                   |
+| Scheduled runs                                                       | INTERNAL, named after the job; each run starts a new trace                                                                    |
+| CQRS                                                                 | INTERNAL `command CreateUser`, `query GetUser`, `event UserCreated`                                                           |
+| GraphQL operations                                                   | INTERNAL `query GetUser`, with `graphql.operation.type` and `graphql.operation.name`; ERROR when the result has errors        |
+| `trace.fetch()` (and `globalThis.fetch`, opt-in)                     | CLIENT `GET`; 4xx and 5xx are ERROR                                                                                           |
+| Database queries: `bunavel/sql`, Drizzle, Prisma, TypeORM, Mongoose  | CLIENT `SELECT users`, `find cats`; a failed query is ERROR. Only inside a traced call: see [Database spans](#database-spans) |
+| Redis commands through `bunavel/redis`                               | CLIENT `GET`, `HSET`; a command Redis refuses is ERROR. Only inside a traced call                                             |
+| LLM API calls made with `trace.fetch()`                              | CLIENT `chat claude-sonnet-4-5`, with GenAI attributes; see [LLM calls](#llm-calls)                                           |
+| Your code: `@Span()`, `trace.startActiveSpan()`, `trace.startSpan()` | INTERNAL                                                                                                                      |
 
 The attributes of each span are listed in [Details](#span-attributes). To turn a kind off, set it to `false` under `tracing.instrument`:
 
 ```ts
 TelemetryModule.forRoot({
-  tracing: { instrument: { graphql: false, schedule: false } }, // http, rpc, jobs, schedule, cqrs, graphql, fetch
+  tracing: { instrument: { graphql: false, schedule: false } }, // http, rpc, jobs, schedule, cqrs, graphql, fetch, db, redis
 });
 ```
 
-The Redis client, `Bun.sql` and the ORMs get no spans. Wrap the calls you care about in a span of your own (see below).
+## Database spans
+
+Every query through a connection bunavel opens gets a CLIENT span, child of the span of the call it runs in. No driver is patched: bunavel traces the clients its modules hand you.
+
+| Module             | What is traced                                                                                                                                                                                                                                        |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bunavel/sql`      | Tagged templates, `sql.unsafe()`, `sql.file()`, and the handles `sql.begin()`, `tx.savepoint()` and `sql.reserve()` pass on. Call `traceSql(new SQL(...))` on a client you open yourself                                                              |
+| `bunavel/drizzle`  | A database on Bun.sql: one it opens (`connection`), one on a SqlModule pool (`sql`), or a `client` you pass                                                                                                                                           |
+| `bunavel/prisma`   | A client on `PrismaBunSql`: `connection`, `sql`, or `new PrismaBunSql(...)` of your own                                                                                                                                                               |
+| `bunavel/typeorm`  | Every query of a data source, through TypeORM's query events: the Postgres, MySQL, MariaDB, SQLite, SQL Server, Oracle and other SQL drivers (the `aurora-mysql`, `aurora-postgres` and `mongodb` drivers send none, so get no spans)                 |
+| `bunavel/mongoose` | Every command of a connection, through the MongoDB driver's command monitoring. Opt in with `MongooseModule.forRoot(uri, { monitorCommands: true })`: with it the driver builds every reply's document for its event, a cost it doesn't otherwise pay |
+| `bunavel/redis`    | Every command of a RedisModule connection (`TracedRedisClient`). Subscriptions and `duplicate()`'s connections are not traced                                                                                                                         |
+
+Not traced: a Drizzle database you build yourself (`db`) or one whose `drizzle` driver opens its own client, Drizzle on `bun:sqlite`, a Prisma client on another adapter, and a `RedisClient` you create yourself. The `BEGIN`, `COMMIT`, `ROLLBACK` and `SAVEPOINT` statements Bun.sql sends for `sql.begin()` and `savepoint()` get no spans; the queries inside them do.
+
+A query or command made outside any traced call (boot-time setup, background polling) starts no trace of its own, and one inside a sampled-out trace makes no span. Set `requireParent: false` to trace those outside a call as root spans.
+
+```ts
+TelemetryModule.forRoot({
+  tracing: {
+    instrument: {
+      db: { queryText: 'sanitized', requireParent: true, maxQueryTextLength: 2048 }, // the defaults
+      redis: { requireParent: true, errorMessages: false },
+    },
+  },
+});
+```
+
+### Query text
+
+`db.query.text` holds at most `maxQueryTextLength` characters (2048 by default), cut at a space or comma and marked `…`; a VALUES list of three rows or more keeps its first row and a count (`VALUES ($1, $2), …5999 more rows`). The summary is read from the whole statement. It holds the statement as Bun.sql sends it, with a placeholder (`$1` or `?`) where each value goes. A helper is expanded as Bun expands it: `insert into users ${sql(user)}` records `insert into users ("id", "email") VALUES($1, $2) `, an `in ${sql([1, 2, 3])}` list `($1, $2, $3) `. On Postgres this matches the statement Bun sends exactly (spacing included); on MySQL and SQLite, whose statement Bun doesn't expose, it has the same shape with `?` and backticks. Parameter values are never recorded. By default the text is sanitized as well: string and number literals written into it become `?` and comments are removed, so `sql.unsafe("... where email = 'a@b.c'")` records `... where email = ?`. On SQLite, which reads a double-quoted word as a string when it names no column, and on a system bunavel doesn't know, double-quoted words are replaced too (`select * from ? where name = ?`): the text can't tell a quoted name from a string there, so it loses the names you quote (Drizzle quotes every one) rather than risk keeping a value. The summary still names the table. An `sql.unsafe()` query nested in a template is written as its text, sanitized with the rest. A fragment built on a client that isn't traced (a `new SQL()` of your own not passed through `traceSql()`) is written as one placeholder; one from any traced client is written in place. Oracle's `q'[...]'` strings count as literals, and so do `1_000_000`, `0b101` and `0o17`. On MySQL, a string with `\'` in it is ambiguous (an escape, unless `NO_BACKSLASH_ESCAPES` is on), so the text from there on is replaced. Postgres' `E'...'` strings take backslash escapes (on no other system), SQL Server's money literals (`$1500`, `€1500`, `£20` and its other currency symbols) are numbers, `]]` inside a SQL Server `[name]` is an escaped `]`, and numbered placeholders (`$1`, `?1`, `@0`, and `:1` on Oracle and SQLite) are kept as placeholders. Postgres and MySQL have no `:1`, so `arr[:5]` keeps no slice bound. On MySQL and MariaDB `--` starts a comment only before a space or a control character (`1--1` is two minus signs), and `$a$` is a name, not a dollar quote.
+
+Two server settings change how quotes read, and the sanitizer assumes their defaults: SQL Server's `SET QUOTED_IDENTIFIER OFF` makes `"..."` a string (read as a name, its text is kept), and Postgres' `standard_conforming_strings = off` makes a backslash escape inside `'...'` (a string with `\'` in it is then read as ending early, and what follows it is kept). Leave them at their defaults, or record `queryText: false`.
+
+Sanitizing is exact only for the systems listed: PostgreSQL, CockroachDB, MySQL, MariaDB, SQLite, SQL Server and Oracle (by `db.system.name`), at the quoting settings above. On any other system it fails closed: double quotes are read as strings, `$1500` and `€20` as numbers (a `$1` placeholder too, since it may be SQL Server's money), and from the first construct whose meaning differs between systems (a `[`, `#`, `{`, a backslash, a backslash inside backticks, a `--` not followed by a space, a `$` that starts neither an amount nor a dollar quote, a prefixed quote such as `q'` or `E'`) the rest of the text is replaced by one `?`.
+
+### Errors
+
+A failed query's or command's span is ERROR with `error.type`, `db.response.status_code` and an `exception` event that carries the type only. Its status description is the database's code (`42P01`, `WRONGTYPE`), not the driver's message: those quote values (`invalid input syntax for type integer: "jane@example.com"`) and Redis quotes a command's arguments. The message stays out wherever the same error is recorded: the span of the call it propagates to (your handler's, an `@Span()` method's), an unhandled-error span, or your own `span.recordException(error)` get its type, its stack frames and the code, without the message. So does an error that wraps it as its `cause` or, as TypeORM's `QueryFailedError` does, as `driverError` (Drizzle's and TypeORM's wrappers repeat the driver's message in their own). An error you build from the message yourself (`new Error(e.message)`) is not recognized, and neither is a query's error that no traced call saw: one made outside any traced call while `requireParent` is on, or inside a sampled-out trace. Nor is an error a library rebuilds from the driver's message: Prisma's driver adapters throw a new error with the message copied in. A MongoDB duplicate key (`E11000 … dup key: { email: "…" }`) comes back in a successful reply, so the error the driver then throws is not the one the span saw, and its message is recorded where it propagates. A wrapper of your own directly around a database error (`new Error('Order 42 failed', { cause })`) loses its own message too. Log lines are not affected. With `queryText: 'raw'` a database span records the message as any span does; for Redis, set `errorMessages: true`. A MongoDB write that comes back with `writeErrors` (a duplicate key, `11000`) or a write concern error is a failure too.
+
+Tracing never changes how a failed query is reported: a traced query that nobody awaits raises an unhandled rejection exactly when the same query on an untraced client would.
+
+| `queryText`   | `db.query.text`                                          |
+| ------------- | -------------------------------------------------------- |
+| `'sanitized'` | Literals replaced by `?` (default)                       |
+| `'raw'`       | The statement as sent, placeholders included, values not |
+| `false`       | Not recorded                                             |
+
+The span is named after `db.query.summary`, the statement's first operation and table (`SELECT users`, `INSERT orders`), or just the operation when no table is found. Mongoose spans are named after the command and collection (`find cats`), Redis spans after the command. Neither records a command's documents or arguments.
 
 ## Spans in your code
 
@@ -474,7 +524,7 @@ TelemetryModule.forRoot({
     skip: [
       { route: /^\/health\// }, // bunavel/health's /health/live and /health/ready
       { method: 'OPTIONS' },
-      { name: 'db.query', attributes: { 'db.query.text': 'SELECT 1' } },
+      { attributes: { 'db.query.text': 'SELECT ?' } }, // a pool's SELECT 1, as sanitized
       (span) => span.attributes['http.route'] === '/internal/ping',
     ],
   },
@@ -483,7 +533,7 @@ TelemetryModule.forRoot({
 
 There are no rules by default. A rule is a matcher or a function. In a matcher, every field you give must match: `name` (the span name), `route` (`http.route`), `method` (`http.request.method`, case-insensitive, one or a list), `kind` (`SpanKind` from `bunavel/telemetry`, 1 to 5; by default any kind, but a matcher with `route` or `method` matches only SERVER and CONSUMER spans, so `{ method: 'OPTIONS' }` doesn't skip your own outgoing fetches), and `attributes` (exact values, or a RegExp for strings). A string matches exactly; a RegExp is tested. A function gets `{ name, kind, attributes, parent }` and returns `true` to skip. A span is skipped when any rule matches. A function skips only by returning `true`; a rule that throws matches nothing and logs a warning once, and an `async` function (it returns a Promise) skips nothing and logs a warning once. A matcher must constrain something: `{}`, `attributes: {}`, a field of the wrong type, or any field set to `undefined` fails at `forRoot()`. That includes `{ route: process.env.UNSET, method: 'GET' }`, which would otherwise skip every GET.
 
-Rules are checked **when a span starts**, and only for spans the sampler records (an unsampled span costs nothing to begin with, and isn't counted as skipped). With the OpenTelemetry SDK, whose sampler decides later, they run for every span. The sampler therefore also sees spans a rule then skips: a ratio sampler counts them in its share. They see the attributes it starts with: the method and route of a request, `url.full` of a fetch, what you pass to `trace.startSpan()`. Attributes set while the span runs (the status code, `url.path`) come too late, and so does a later name: an LLM call is still `POST` when rules run (match it by `url.full` or `server.address`, see [LLM calls](#llm-calls)). Deciding at the start means:
+Rules are checked **when a span starts**, and only for spans the sampler records (an unsampled span costs nothing to begin with, and isn't counted as skipped). With the OpenTelemetry SDK, whose sampler decides later, they run for every span. The sampler therefore also sees spans a rule then skips: a ratio sampler counts them in its share. They see the attributes it starts with: the method and route of a request, `url.full` of a fetch, what you pass to `trace.startSpan()`, and a query's name, `db.query.summary` and `db.query.text` (sanitized unless `queryText: 'raw'`, so `SELECT 1` is matched as `SELECT ?`, or by its name `SELECT`). Attributes set while the span runs (the status code, `url.path`) come too late, and so does a later name: an LLM call is still `POST` when rules run (match it by `url.full` or `server.address`, see [LLM calls](#llm-calls)). Deciding at the start means:
 
 - A skipped span costs almost nothing: it records no attributes or events and is never queued.
 - The spans started directly under it (its `@Span()` methods, its queries, its fetches) are skipped too, whatever the sampler says, so a trace never has a hole where its parent should be. That holds across apps: with two apps in one process, a span the other app starts under a skipped span is skipped as well, even if that app has no rules.
@@ -506,7 +556,7 @@ Spans belong to the same run when they have the same parent, name and kind, and 
 
 Every key attribute a span carries, of either sort and including a lone member of a group, is part of the key: an `INSERT` and a `DELETE` with the same `db.query.summary` are two runs.
 
-Two queries with different `db.query.text` are never merged. Runs are grouped by key, not by order, so two loops that interleave each collapse.
+Two queries with different `db.query.text` are never merged. With `queryText: false` a query's key is its `db.query.summary` alone, so different statements on the same table (`SELECT users` by id, by email) fold into one run. Redis spans carry no identifying attribute (no arguments are recorded), so they are never folded. Runs are grouped by key, not by order, so two loops that interleave each collapse.
 
 `trace.fetch()` spans, microservice client spans and anything else that sends trace context are never folded (see below), so a fetch loop is not collapsed.
 
@@ -676,18 +726,18 @@ The standard OpenTelemetry variables apply. Module options win over them.
 
 ### `tracing`
 
-| Option             | Default                         | Description                                                                                                                                                                  |
-| ------------------ | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`          | `true`                          | Off by default with `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none`                                                                                                  |
-| `sampler`          | `parentBased(alwaysOn)`         | Decides which traces are recorded                                                                                                                                            |
-| `exporter`         | OTLP to `http://localhost:4318` | `OtlpOptions`, your own `SpanExporter`, or `false` for none                                                                                                                  |
-| `batch`            |                                 | See [below](#batch)                                                                                                                                                          |
-| `instrument`       | all on                          | `http`, `rpc`, `jobs`, `schedule`, `cqrs`, `graphql`: `false` turns one off. `fetch`: `true` (the `trace.fetch()` helper), `'global'` or `false`                             |
-| `openTelemetryApi` | `'auto'`                        | Report through `@opentelemetry/api` when an SDK tracer provider is registered; `false` never; or the API module itself                                                       |
-| `capture`          | `false`                         | See [below](#capture)                                                                                                                                                        |
-| `skip`             | none                            | Rules for spans never recorded, with everything under them; see [Skipping noisy spans](#skipping-noisy-spans)                                                                |
-| `collapse`         | off                             | `true` or `{ keep, keyAttributes, maxHeld, maxRuns }` folds runs of identical sibling spans into a summary span. See [Collapsing repeated spans](#collapsing-repeated-spans) |
-| `errors`           |                                 | See [below](#errors)                                                                                                                                                         |
+| Option             | Default                         | Description                                                                                                                                                                                                   |
+| ------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`          | `true`                          | Off by default with `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none`                                                                                                                                   |
+| `sampler`          | `parentBased(alwaysOn)`         | Decides which traces are recorded                                                                                                                                                                             |
+| `exporter`         | OTLP to `http://localhost:4318` | `OtlpOptions`, your own `SpanExporter`, or `false` for none                                                                                                                                                   |
+| `batch`            |                                 | See [below](#batch)                                                                                                                                                                                           |
+| `instrument`       | all on                          | `http`, `rpc`, `jobs`, `schedule`, `cqrs`, `graphql`: `false` turns one off. `fetch`: `true` (the `trace.fetch()` helper), `'global'` or `false`. `db`, `redis`: `false`, or [their options](#database-spans) |
+| `openTelemetryApi` | `'auto'`                        | Report through `@opentelemetry/api` when an SDK tracer provider is registered; `false` never; or the API module itself                                                                                        |
+| `capture`          | `false`                         | See [below](#capture)                                                                                                                                                                                         |
+| `skip`             | none                            | Rules for spans never recorded, with everything under them; see [Skipping noisy spans](#skipping-noisy-spans)                                                                                                 |
+| `collapse`         | off                             | `true` or `{ keep, keyAttributes, maxHeld, maxRuns }` folds runs of identical sibling spans into a summary span. See [Collapsing repeated spans](#collapsing-repeated-spans)                                  |
+| `errors`           |                                 | See [below](#errors)                                                                                                                                                                                          |
 
 ### `capture`
 
@@ -746,11 +796,12 @@ See [Capturing headers](#capturing-headers). Bodies are never captured automatic
 - **HTTP:** `http.request.method`, `http.route`, `url.path`, `user_agent.original` and `http.response.status_code`. A 404 is named after the method alone.
 - **Microservices:** `messaging.system` and `messaging.destination.name`. gRPC spans are CLIENT `HeroService/FindOne`, with `rpc.*`. A streamed reply left early is not an error.
 - **Fetch:** `url.full` (without credentials or query), `server.address`, `server.port` and the status.
+- **SQL:** `db.system.name` (`postgresql`, `mysql`, `mariadb`, `sqlite`...), `db.namespace` (the database), `server.address`, `server.port`, `db.query.summary`, `db.query.text` (see [Query text](#query-text)) and, for a failed query, `db.response.status_code` (Postgres's SQLSTATE, such as `42P01`, or the error number) and `error.type`.
+- **MongoDB:** `db.system.name` `mongodb`, `db.namespace`, `db.operation.name` (`find`), `db.collection.name`, the server and, for a failed command, `db.response.status_code`.
+- **Redis:** `db.system.name` `redis`, `db.operation.name` (`HGET`), `db.namespace` (the database index: `0` by default, the one selected after a `SELECT`), the server and, for a refused command, `db.response.status_code` (the error prefix, such as `WRONGTYPE`).
 - **LLM calls:** the `gen_ai.*` attributes listed in [LLM calls](#llm-calls).
 - **Your values:** a BigInt is written as its text. An array keeps its string, number and boolean items, as text. Integer attributes past 2^53 are sent as doubles.
 - **Secrets:** URL userinfo, tokens and secret pairs are redacted from errors, and the host is kept.
-
-Bun's Redis and SQL clients have no hook to time a command, and the ORM integrations have no clean one yet, which is why they get no spans.
 
 When a subclass instance calls an inherited `@Span()` method, the span is named after the subclass (`Subclass.findOne`). Without `TelemetryModule` in the app, a `@Span()` method runs as is, after one check.
 
@@ -780,6 +831,6 @@ Every span and metric is reported with a resource, in this order:
 
 ### Overhead
 
-Without `TelemetryModule`, a request pays one property read. With it, the request's URL and headers are read only when an observer needs them, and the clock only when an observer times calls. An `alwaysOff` sampler makes no span at all. Parent-based sampling, the default, reads `traceparent`, so every traced request pays for building the headers.
+Without `TelemetryModule`, a request pays one property read, and a database query or Redis command one check (with `LoggerModule` alone too: the logger doesn't watch them); a `bunavel/sql` query also records what it stands for in a WeakMap, so a fragment made before a tracer is there is written correctly into a query traced later. Mongoose with `monitorCommands: true` costs more: the driver builds its command events, tracer or not. With a tracer, a query outside any traced call or in a sampled-out trace is skipped before its text is built. With it, the request's URL and headers are read only when an observer needs them, and the clock only when an observer times calls. An `alwaysOff` sampler makes no span at all. Parent-based sampling, the default, reads `traceparent`, so every traced request pays for building the headers.
 
 The [overview](/docs/observability/overview#what-it-costs) has the benchmark. On a minimal route, tracing with `alwaysOff` cost 4.2% of throughput, and sampling and exporting every request 26.1%. A sampled span costs about 2.5 µs, including about 440 ns of JSON encoding, against about 10 µs for the framework's whole request on that route.

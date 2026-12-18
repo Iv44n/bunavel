@@ -6,8 +6,10 @@ import {
   type ObservedCall,
 } from '@bunavel/core/internal';
 import type { ResolvedHttpCapture } from '../interfaces/resolved-http-capture.interface';
+import type { ResolvedClientTracing } from '../interfaces/resolved-telemetry-options.interface';
 import type { SpanContext } from '../interfaces/span-context.interface';
 import { SpanKind, SpanStatusCode } from '../interfaces/span-data.interface';
+import { clientParent, DEFAULT_CLIENTS, endClientFailure, startClientSpan } from './client-spans';
 import { HttpCapture, reportCapture } from './http-capture';
 import { errorSummary } from '../errors/exception-attributes';
 import { Span } from './span';
@@ -73,15 +75,27 @@ export class SpanObserver implements CallObserver {
 
   constructor(
     readonly tracer: Tracer,
-    private readonly ops: ReadonlySet<CallOp>,
+    readonly ops: ReadonlySet<CallOp>,
     capture?: ResolvedHttpCapture,
+    private readonly clients: ResolvedClientTracing = DEFAULT_CLIENTS,
   ) {
     this.timed = tracer.sampler.constant !== false;
     this.capture = capture && new HttpCapture(capture);
   }
 
+  /** A query or command it would make no span for is never built (see clientParent()). */
+  accepts(op: CallOp, parent: ObservedCall | undefined): boolean {
+    return (
+      (op !== 'db' && op !== 'redis') ||
+      clientParent(this.tracer, op, parent, this.clients) !== undefined
+    );
+  }
+
   start(call: ObservedCall): void {
     if (!this.ops.has(call.op)) return;
+
+    if (call.op === 'db' || call.op === 'redis')
+      return startClientSpan(this.tracer, call, this.clients);
 
     // A sampler that never samples needs no parent to decide: no span, no ids, no header
     // read, until something logs or propagates the call (see resolveUnsampled).
@@ -120,6 +134,11 @@ export class SpanObserver implements CallObserver {
 
     let capturing: Promise<void> | undefined;
 
+    // A query's or a command's failure, on a span that doesn't record (sampled out, skipped):
+    // its error is still marked, so the spans it reaches record no message either.
+    if (!span.isRecording() && (call.op === 'db' || call.op === 'redis'))
+      endClientFailure(span, call, result, this.clients);
+
     if (span.isRecording()) {
       // A span renamed while it ran, or an LLM call whose model was read late.
       if (call.name !== span.name && (call.op === 'span' || call.op === 'fetch'))
@@ -134,6 +153,16 @@ export class SpanObserver implements CallObserver {
 
       if (status !== undefined && (call.op === 'http' || call.op === 'fetch'))
         span.setAttribute('http.response.status_code', status);
+
+      // A query's or a command's failure: never the driver's message (it quotes values).
+      if (
+        (call.op === 'db' || call.op === 'redis') &&
+        endClientFailure(span, call, result, this.clients)
+      ) {
+        span.end(call.startNs + Math.max(call.durationNs, 0));
+
+        return;
+      }
 
       const error = result.error ?? call.error;
       const badStatus =

@@ -1,6 +1,7 @@
 export { RedisModule } from './redis.module';
 export { Redis } from './redis.constants';
 export { RedisConnectionManager } from './redis-connection-manager';
+export { TracedRedisClient } from './traced-redis-client';
 export type { RedisOptions, RedisAsyncOptions, RedisHealth } from './interfaces';
 export { CacheModule } from './cache/cache.module';
 export { Cache } from './cache/cache.service';

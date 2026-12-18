@@ -3,7 +3,7 @@ import type {
   FrameworkLoggerFactory,
   MetricSource,
 } from '../interfaces/call-observer.interface';
-import type { CallEnd, CallStart } from '../interfaces/observed-call.interface';
+import type { CallEnd, CallOp, CallStart } from '../interfaces/observed-call.interface';
 import { isThenable } from '../utils/is-thenable';
 import { currentObservedCall, ObservedCall } from './observed-call';
 
@@ -30,6 +30,8 @@ export class Instrumentation {
   static latest: Instrumentation | undefined;
 
   private observers: readonly CallObserver[] = [];
+  /** The operations some observer watches; undefined: one watches all (see wants()). */
+  private watched: ReadonlySet<CallOp> | undefined;
   /** Whether any observer watches calls. Read on every call: keep it a plain field. */
   active = false;
   /** Whether any observer needs calls' start and duration (two clock reads per call). */
@@ -43,16 +45,66 @@ export class Instrumentation {
   observe(observer: CallObserver): () => void {
     this.observers = [...this.observers, observer];
     this.active = true;
-    this.timed = this.observers.some((o) => o.timed !== false);
+    this.changed();
     Instrumentation.latest = this;
 
     return () => {
       this.observers = this.observers.filter((o) => o !== observer);
       this.active = this.observers.length > 0;
-      this.timed = this.observers.some((o) => o.timed !== false);
+      this.changed();
 
       if (!this.active && Instrumentation.latest === this) Instrumentation.latest = undefined;
     };
+  }
+
+  private changed(): void {
+    this.timed = this.observers.some((o) => o.timed !== false);
+
+    if (this.observers.some((o) => o.ops === undefined)) {
+      this.watched = undefined;
+
+      return;
+    }
+
+    const ops = new Set<CallOp>();
+
+    for (const o of this.observers) for (const op of o.ops!) ops.add(op);
+
+    this.watched = ops;
+  }
+
+  /**
+   * Whether some observer watches `op` calls. Packages that would make many small calls
+   * (database queries, Redis commands) ask first, and skip the call when none does.
+   */
+  wants(op: CallOp): boolean {
+    return this.active && (this.watched === undefined || this.watched.has(op));
+  }
+
+  /**
+   * Whether a call of `op` starting now, under the current call, would be acted on: some
+   * observer watches `op` and doesn't decline it (see CallObserver.accepts(): a tracer
+   * declines a query outside any traced call or under a sampled-out one). Packages ask it
+   * just before building a call (its statement, its ObservedCall), so a declined one costs
+   * that check only.
+   */
+  accepts(op: CallOp): boolean {
+    if (!this.wants(op)) return false;
+
+    const parent = currentObservedCall();
+
+    for (const o of this.observers) {
+      if (o.ops !== undefined && !o.ops.has(op)) continue;
+
+      try {
+        if (o.accepts?.(op, parent) ?? true) return true;
+      } catch (error) {
+        // A throwing observer never fails the call: it just gets none.
+        report(error);
+      }
+    }
+
+    return false;
   }
 
   /**
@@ -65,6 +117,9 @@ export class Instrumentation {
     const call = new ObservedCall(this, start, start.root ? undefined : currentObservedCall());
 
     for (const o of this.observers) {
+      // An observer sees only the calls it watches (start, end; inject reads any call).
+      if (o.ops !== undefined && !o.ops.has(call.op)) continue;
+
       try {
         o.start?.(call);
       } catch (error) {
@@ -87,8 +142,12 @@ export class Instrumentation {
     const list = this.observers;
 
     for (let i = list.length - 1; i >= 0; i--) {
+      const o = list[i]!;
+
+      if (o.ops !== undefined && !o.ops.has(call.op)) continue;
+
       try {
-        list[i]!.end?.(call, result);
+        o.end?.(call, result);
       } catch (error) {
         report(error);
       }
@@ -140,10 +199,14 @@ export function observe<R>(
   }
 
   if (isThenable(out)) {
-    // A lazy thenable (a query builder) runs once something calls then(): resolved here, in
-    // the call, once; the promise is what the caller gets, so the work isn't started twice.
+    // A lazy thenable (a query builder, a Bun.sql query, which subclasses Promise) runs once
+    // something calls then(): called here, in the call, once; the promise is what the caller
+    // gets, so the work isn't started twice. Only a plain Promise is already running.
+    const thenable = out as PromiseLike<Awaited<R>>;
     const settled: Promise<Awaited<R>> =
-      out instanceof Promise ? out : call.run(() => Promise.resolve(out) as Promise<Awaited<R>>);
+      Object.getPrototypeOf(out) === Promise.prototype
+        ? (thenable as Promise<Awaited<R>>)
+        : call.run(() => new Promise((resolve, reject) => thenable.then(resolve, reject)));
 
     return settled.then(
       (value: Awaited<R>) => {

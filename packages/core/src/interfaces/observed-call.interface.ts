@@ -43,6 +43,12 @@ export interface CallStart {
   root?: boolean;
   /** An HTTP request served: observers read its URL and headers only if they need them (see httpDetails). */
   request?: Request;
+  /**
+   * A database call's statement as sent (SQL text with placeholders), never its parameter
+   * values. It may still hold literals written into the text: observers that record it
+   * sanitize it first (see `db.query.text`).
+   */
+  statement?: string;
 }
 
 /** How an observed call ended. */

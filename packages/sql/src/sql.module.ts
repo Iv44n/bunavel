@@ -1,5 +1,6 @@
 import { Module, type DynamicModule } from '@bunavel/core';
 import type { Token } from '@bunavel/core';
+import { instrumentationHere } from '@bunavel/core/internal';
 import type { SqlAsyncOptions } from './interfaces/sql-async-options.interface';
 import type { SqlOptions } from './interfaces/sql-options.interface';
 import { tokenFor, type Sql } from './sql.constants';
@@ -30,8 +31,12 @@ export class SqlModule {
     return {
       ...SqlModule.build(options.name, {
         inject: options.inject,
-        useFactory: async (...deps: unknown[]) =>
-          connect({ name: options.name, ...(await factory(...deps)) }),
+        useFactory: async (...deps: unknown[]) => {
+          // Read before the factory's first await loses the app being built.
+          const source = instrumentationHere();
+
+          return connect({ name: options.name, ...(await factory(...deps)) }, source);
+        },
       }),
       imports: options.imports,
     };
