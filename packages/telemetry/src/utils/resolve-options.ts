@@ -20,6 +20,7 @@ import { captureOf } from './resolve-capture';
 import { collapseOf } from './resolve-collapse';
 import { buildResource } from './resource';
 import { errorsOf } from './resolve-errors';
+import { genAiOf } from './resolve-gen-ai';
 import { metricsOf } from './resolve-metrics';
 import { compileSkip } from './skip-rules';
 
@@ -222,5 +223,6 @@ export function resolveOptions(options: TelemetryModuleOptions = {}): ResolvedTe
     resource: attributes,
     tracing: tracingOf(options.tracing, attributes),
     metrics: metricsOf(options.metrics, attributes),
+    genAi: genAiOf(options.genAi),
   };
 }

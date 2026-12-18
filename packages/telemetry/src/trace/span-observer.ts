@@ -121,7 +121,9 @@ export class SpanObserver implements CallObserver {
     let capturing: Promise<void> | undefined;
 
     if (span.isRecording()) {
-      if (call.name !== span.name && call.op === 'span') span.updateName(call.name);
+      // A span renamed while it ran, or an LLM call whose model was read late.
+      if (call.name !== span.name && (call.op === 'span' || call.op === 'fetch'))
+        span.updateName(call.name);
 
       // Attributes set while it ran (start() copied those it began with).
       if (call.attributesChanged) span.setAttributes(call.attributes);

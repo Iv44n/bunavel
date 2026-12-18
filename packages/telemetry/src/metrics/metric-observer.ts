@@ -1,6 +1,8 @@
 import type { CallEnd, CallObserver, CallOp, ObservedCall } from '@bunavel/core/internal';
 import { errorType as errorTypeOf } from '../errors/exception-attributes';
 import type { HistogramValue } from '../interfaces/metric-data.interface';
+import { ABANDONED_ATTRIBUTE } from '../gen-ai/gen-ai.constants';
+import { GenAiMetrics } from './gen-ai-metrics';
 import type { Histogram, Series, UpDownCounter } from './instruments';
 import type { Metrics } from './metrics';
 
@@ -29,6 +31,7 @@ export class MetricObserver implements CallObserver {
   private readonly processDuration: Histogram;
   private readonly sendDuration: Histogram;
   private readonly internalDuration: Histogram;
+  private readonly genAi: GenAiMetrics;
 
   constructor(
     metrics: Metrics,
@@ -58,6 +61,7 @@ export class MetricObserver implements CallObserver {
       unit: 's',
       description: 'Duration of scheduled runs and CQRS handlers.',
     });
+    this.genAi = new GenAiMetrics(metrics);
   }
 
   /** In-flight series by method and scheme, bound once each. */
@@ -137,20 +141,38 @@ export class MetricObserver implements CallObserver {
           });
 
         return;
-      case 'fetch':
-        this.clientDuration.record(seconds, {
-          'http.request.method': str(a['http.request.method']),
-          'server.address': str(a['server.address']),
-          'server.port': typeof a['server.port'] === 'number' ? a['server.port'] : undefined,
-          'http.response.status_code': result.status,
-          'error.type':
-            err ??
-            (result.status !== undefined && result.status >= 400
-              ? String(result.status)
-              : undefined),
-        });
+
+      case 'fetch': {
+        const fetchError =
+          err ??
+          (result.status !== undefined && result.status >= 400 ? String(result.status) : undefined);
+        const llm = a['gen_ai.operation.name'] !== undefined;
+        // The HTTP call itself succeeded when an LLM call failed only by a provider error inside
+        // a 2xx response (a stream's `error` event): that error goes on the GenAI metrics only.
+        const httpError =
+          llm && result.error === undefined && call.error === undefined && !(result.status! >= 400)
+            ? undefined
+            : fetchError;
+
+        // A response dropped unread ended at garbage collection: no meaningful duration.
+        const abandoned = a[ABANDONED_ATTRIBUTE] === true;
+
+        if (!abandoned)
+          this.clientDuration.record(seconds, {
+            'http.request.method': str(a['http.request.method']),
+            'server.address': str(a['server.address']),
+            'server.port': typeof a['server.port'] === 'number' ? a['server.port'] : undefined,
+            'http.response.status_code': result.status,
+            'error.type': httpError,
+          });
+
+        // An LLM call (see GenAiCall): its error is the one the provider named, if any.
+        if (llm)
+          this.genAi.record(a, abandoned ? undefined : seconds, str(a['error.type']) ?? fetchError);
 
         return;
+      }
+
       case 'rpc':
       case 'event':
 

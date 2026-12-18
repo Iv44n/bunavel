@@ -4,6 +4,7 @@ import { OtelApiBridge } from './bridge/otel-api-bridge';
 import { EXIT_FLUSH_MS } from './errors/errors.constants';
 import { recordUnhandled } from './errors/record-unhandled';
 import { watchUnhandledErrors } from './errors/unhandled-errors';
+import { registerGenAi } from './gen-ai/match-endpoint';
 import type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
 import type {
   TelemetryModuleAsyncOptions,
@@ -32,9 +33,17 @@ class TelemetryLifecycle {
 
   constructor() {
     const { tracer, metrics } = this.telemetry;
-    const { tracing, metrics: m } = this.telemetry.options;
+    const { tracing, metrics: m, genAi } = this.telemetry.options;
 
     this.undo.push(registerTelemetry(this.instrumentation, this.telemetry));
+
+    if (genAi)
+      this.undo.push(
+        registerGenAi(this.instrumentation, {
+          genAi,
+          metrics: metrics !== undefined && m?.ops.has('fetch') === true,
+        }),
+      );
 
     if (tracer && tracing) {
       this.undo.push(

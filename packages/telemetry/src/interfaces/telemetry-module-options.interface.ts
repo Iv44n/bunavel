@@ -2,6 +2,7 @@ import type { ModuleImport, Token } from '@bunavel/core';
 import type { AttributeValue } from '@bunavel/core/internal';
 import type { MetricExporter } from '../export/metric-reader';
 import type { OtlpCompression, OtlpProtocol } from './otlp-settings.interface';
+import type { GenAiOptions } from './gen-ai-options.interface';
 import type { HttpCaptureOptions } from './http-capture-options.interface';
 import type { ErrorTrackingOptions } from './error-tracking-options.interface';
 import type { Sampler } from './sampler.interface';
@@ -146,6 +147,11 @@ export interface TelemetryModuleOptions {
   resource?: Record<string, AttributeValue>;
   tracing?: TracingOptions | boolean;
   metrics?: MetricsOptions | boolean;
+  /**
+   * LLM calls made with `trace.fetch()` (or the patched global fetch) get GenAI attributes
+   * and metrics. Default true; `false` turns recognition off.
+   */
+  genAi?: GenAiOptions | boolean;
 }
 
 export interface TelemetryModuleAsyncOptions {

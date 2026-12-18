@@ -64,6 +64,7 @@ export type {
   UnhandledErrorOptions,
   ResolvedErrorTracking,
 } from './interfaces/error-tracking-options.interface';
+export type { GenAiApi, GenAiEndpoint, GenAiOptions } from './interfaces/gen-ai-options.interface';
 export { Metrics } from './metrics/metrics';
 export {
   Counter,

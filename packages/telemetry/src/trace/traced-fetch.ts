@@ -1,4 +1,7 @@
-import { currentObservedCall, Instrumentation } from '@bunavel/core/internal';
+import { currentObservedCall, Instrumentation, type ObservedCall } from '@bunavel/core/internal';
+import { GenAiCall } from '../gen-ai/gen-ai-call';
+import { genAiFor } from '../gen-ai/match-endpoint';
+import { Span } from './span';
 
 /** The fetch tracedFetch() calls: the original one even when the global is patched. */
 let realFetch: typeof fetch = globalThis.fetch;
@@ -23,6 +26,10 @@ function urlOf(input: string | URL | Request): URL | undefined {
  * fetch() as a traced HTTP client call: a CLIENT span (`GET`, with `url.full` minus any
  * credentials and query, `server.address`, `http.response.status_code`) and `traceparent`,
  * `tracestate` and the request id sent. Outside a TelemetryModule app it is plain fetch().
+ *
+ * A call to a known LLM endpoint is named after its operation and model (`chat gpt-4o`) and
+ * carries GenAI attributes read from the request and the response; it ends once the response
+ * is complete (a stream when it ends, is cancelled or fails).
  */
 export function tracedFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const instrumentation = currentObservedCall()?.instrumentation ?? Instrumentation.latest;
@@ -45,6 +52,8 @@ export function tracedFetch(input: string | URL | Request, init?: RequestInit): 
 
   if (!call) return realFetch(input, init);
 
+  const genAi = genAiCallOf(instrumentation, call, method, url, input, init);
+
   let out: Promise<Response>;
 
   try {
@@ -64,6 +73,14 @@ export function tracedFetch(input: string | URL | Request, init?: RequestInit): 
 
   return out.then(
     (res) => {
+      if (genAi) {
+        try {
+          return genAi.respond(res, call);
+        } catch {
+          // Falls back to a plain client call.
+        }
+      }
+
       call.end({ status: res.status });
 
       return res;
@@ -73,6 +90,46 @@ export function tracedFetch(input: string | URL | Request, init?: RequestInit): 
       throw error;
     },
   );
+}
+
+/**
+ * The call's GenAI side, if it is an LLM call and something will read it: a recording span,
+ * or metrics on fetch() calls. Its name and request attributes are set on the call now,
+ * after it began: that needs the sampling decision, so a sampler decides on the name `POST`
+ * (a bunavel Sampler sees only the name and kind; an SDK sampler behind the OpenTelemetry API
+ * bridge also sees `url.full` and `server.address`), never on `gen_ai.*` attributes.
+ */
+function genAiCallOf(
+  instrumentation: Instrumentation,
+  call: ObservedCall,
+  method: string,
+  url: URL | undefined,
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+): GenAiCall | undefined {
+  const registration = genAiFor(instrumentation);
+
+  if (!registration) return undefined;
+
+  const recording = call.span instanceof Span && call.span.isRecording();
+
+  if (!recording && !registration.metrics) return undefined;
+
+  try {
+    // Content only for a span that records it: metrics alone never read it.
+    const genAi = GenAiCall.of(registration.genAi, method, url, input, init, recording);
+
+    if (!genAi) return undefined;
+
+    call.name = genAi.spanName;
+
+    for (const [key, value] of Object.entries(genAi.startAttributes()))
+      if (value !== undefined) call.setAttribute(key, value);
+
+    return genAi;
+  } catch {
+    return undefined;
+  }
 }
 
 let patched = 0;

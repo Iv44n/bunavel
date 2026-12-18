@@ -1,6 +1,7 @@
 import type { CallOp } from '@bunavel/core/internal';
 import type { MetricExporter } from '../export/metric-reader';
 import type { KeyValue } from '../export/otlp-json';
+import type { GenAiApiReader } from './gen-ai-api-reader.interface';
 import type { ResolvedHttpCapture } from './resolved-http-capture.interface';
 import type { ResolvedErrorTracking } from './error-tracking-options.interface';
 import type { Sampler } from './sampler.interface';
@@ -36,6 +37,24 @@ export interface ResolvedMetrics {
   cardinalityLimit: number;
 }
 
+export interface ResolvedGenAiEndpoint {
+  /** Undefined: any host. */
+  host: ((hostname: string) => boolean) | undefined;
+  path: RegExp | string;
+  match: ((url: URL) => boolean) | undefined;
+  provider: string;
+  reader: GenAiApiReader;
+  /** Matched by path alone: the request body must look like the API's. */
+  byPath: boolean;
+}
+
+export interface ResolvedGenAi {
+  /** The app's, the built-in ones, then (with `matchByPath`) the by-path ones. */
+  endpoints: ResolvedGenAiEndpoint[];
+  /** Characters kept per content attribute; 0: content isn't captured. */
+  captureLength: number;
+}
+
 /** TelemetryModule's options with environment and defaults applied. */
 export interface ResolvedTelemetryOptions {
   serviceName: string;
@@ -44,4 +63,6 @@ export interface ResolvedTelemetryOptions {
   tracing: ResolvedTracing | undefined;
   /** Undefined: metrics off. */
   metrics: ResolvedMetrics | undefined;
+  /** Undefined: LLM calls aren't recognized. */
+  genAi: ResolvedGenAi | undefined;
 }

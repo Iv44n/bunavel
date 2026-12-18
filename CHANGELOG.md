@@ -81,6 +81,23 @@ minor release may include breaking changes.
   the error and exits 1 as Bun would, once the span's export settles (up to a second); with one,
   it only watches. Unhandled rejections are recorded with
   `tracing.errors.unhandled: { rejections: true }`, the same way.
+- **Spans and metrics for LLM calls (`bunavel/telemetry`).** `trace.fetch()` (and the patched
+  global fetch) now recognizes the Anthropic Messages API, OpenAI Chat Completions, Responses and
+  Embeddings, and Gemini `generateContent` / `streamGenerateContent`. Known hosts (Anthropic,
+  OpenAI, Azure OpenAI and AI Foundry, the Gemini API, Vertex AI, Groq, DeepSeek, xAI, Mistral,
+  Perplexity, Moonshot) name the provider; on other hosts, an OpenAI-compatible server or gateway
+  is recognized by path when the request body looks like the API's. The client span is named
+  `chat <model>` and carries the OpenTelemetry GenAI attributes (`gen_ai.provider.name`,
+  `gen_ai.request.*`, `gen_ai.response.*`, `gen_ai.usage.*`), read from the request and response
+  bodies. Response bodies pass through as your code reads them, nothing read ahead (a cancel still
+  reaching the server), usage is taken from them on the way, and the span ends when the body does.
+  With metrics on, LLM calls also record `gen_ai.client.inference.duration`, the token histograms
+  and the token counters. Prompts and completions are recorded only with `genAi.captureContent`
+  (or `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY`), off by default. They are recorded
+  close to as they are: clipped to a length, with only common credential patterns redacted, and
+  secret-named keys redacted in tool arguments. This is not a security boundary: don't turn it on
+  where prompts or responses may contain secrets or personal data. Add your own hosts with
+  `genAi.endpoints`; turn it all off with `genAi: false`.
 
 ### Changed
 

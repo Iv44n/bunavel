@@ -55,6 +55,7 @@ You get spans for the framework's own calls without writing any code. Each is a 
 | CQRS                                                                 | INTERNAL `command CreateUser`, `query GetUser`, `event UserCreated`                                                     |
 | GraphQL operations                                                   | INTERNAL `query GetUser`, with `graphql.operation.type` and `graphql.operation.name`; ERROR when the result has errors  |
 | `trace.fetch()` (and `globalThis.fetch`, opt-in)                     | CLIENT `GET`; 4xx and 5xx are ERROR                                                                                     |
+| LLM API calls made with `trace.fetch()`                              | CLIENT `chat claude-sonnet-4-5`, with GenAI attributes; see [LLM calls](#llm-calls)                                     |
 | Your code: `@Span()`, `trace.startActiveSpan()`, `trace.startSpan()` | INTERNAL                                                                                                                |
 
 The attributes of each span are listed in [Details](#span-attributes). To turn a kind off, set it to `false` under `tracing.instrument`:
@@ -301,6 +302,126 @@ Where bunavel ends the process itself (an uncaught exception with no listener of
 
 Set `unhandled: false` to leave the process events alone.
 
+## LLM calls
+
+Calls to LLM APIs made with `trace.fetch()` (or the global `fetch` when `instrument.fetch` is `'global'`) are recognized by their URL. The client span is renamed `{operation} {model}`, for example `chat gpt-4o` or `generate_content gemini-2.5-flash`, and carries the attributes of the [OpenTelemetry GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai), read from the request body and the response body. Provider SDKs that take a `fetch` option work too: pass them `trace.fetch`.
+
+```ts title="src/chat/chat.service.ts"
+import Anthropic from '@anthropic-ai/sdk';
+import { trace } from 'bunavel/telemetry';
+
+const anthropic = new Anthropic({ fetch: trace.fetch });
+
+// A CLIENT span `chat claude-sonnet-4-5`, with the tokens used and the finish reason.
+await anthropic.messages.create({ model: 'claude-sonnet-4-5', max_tokens: 1024, messages });
+```
+
+Known providers are recognized by host first, and the API by path: Groq's `/openai/v1/responses` is a `groq` Responses call, DeepSeek's `/anthropic/v1/messages` a `deepseek` Messages call.
+
+| Host                                                                                                     | `gen_ai.provider.name`                                             |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `api.anthropic.com`                                                                                      | `anthropic`                                                        |
+| `api.openai.com`                                                                                         | `openai`                                                           |
+| `*.openai.azure.com`, `*.cognitiveservices.azure.com`                                                    | `azure.ai.openai`                                                  |
+| `*.services.ai.azure.com` (Azure AI Foundry)                                                             | `azure.ai.inference`                                               |
+| `generativelanguage.googleapis.com`                                                                      | `gcp.gemini`                                                       |
+| Vertex AI's `aiplatform.googleapis.com` hosts (Gemini and the OpenAI-compatible endpoint)                | `gcp.vertex_ai`                                                    |
+| `api.groq.com`, `api.deepseek.com`, `api.x.ai`, `api.mistral.ai`, `api.perplexity.ai`, `api.moonshot.ai` | `groq`, `deepseek`, `x_ai`, `mistral`, `perplexity`, `moonshot_ai` |
+
+| API                                                  | Path                                            |
+| ---------------------------------------------------- | ----------------------------------------------- |
+| Anthropic Messages                                   | `/v1/messages`                                  |
+| OpenAI Chat Completions                              | `/chat/completions`                             |
+| OpenAI Responses                                     | `/responses` (`/v1/responses` on other hosts)   |
+| OpenAI Embeddings                                    | `/embeddings` (`/v1/embeddings` on other hosts) |
+| Gemini `generateContent` and `streamGenerateContent` | `models/<model>:generateContent`                |
+
+On any other host (vLLM, Ollama, LiteLLM, llama.cpp, gateways), the same paths are recognized only when the request body looks like the API's: a `model` and `messages` (Chat Completions, Messages), a `model` and `input` (Responses, Embeddings), or `contents` (Gemini). Other services use these paths too, such as an SMS API's `/v1/messages`, and their calls keep the plain fetch span. The provider is then `openai`, `anthropic` or `gcp.gen_ai`, after the API. A `Request` object's body can't be read before it is sent, so such a call to another host is never recognized by path; list the host under [your own endpoints](#your-own-endpoints).
+
+Only `POST` requests are recognized, and only while something reads the result: a recorded span, or metrics on fetch calls. Recognition runs after the sampling decision, so a sampler decides on the span name `POST`, never on `gen_ai.*` attributes. A bunavel sampler sees only the name and kind; an SDK sampler behind the [OpenTelemetry API bridge](#next-to-the-opentelemetry-sdk) also sees `url.full` and `server.address`. Each attribute is set when the request or response has it:
+
+- **Always:** `gen_ai.operation.name` (`chat`, `generate_content` or `embeddings`), `gen_ai.provider.name` and `gen_ai.request.model`, next to the fetch attributes (`server.address`, `server.port`, the status).
+- **From the request:** `gen_ai.request.max_tokens`, `.temperature`, `.top_p`, `.top_k`, `.stop_sequences`, `.frequency_penalty`, `.presence_penalty`, `.seed`, `.choice.count` (when not 1), `.service_tier`, `.reasoning.level`, `.previous_response.id` and `.stream`, and `gen_ai.output.type`.
+- **From the response:** `gen_ai.response.id`, `.model`, `.finish_reasons` and `.service_tier`, and for a stream `gen_ai.response.time_to_first_chunk` (seconds).
+- **Token usage:** `gen_ai.usage.input_tokens` (cached tokens included, Anthropic's too) and `gen_ai.usage.output_tokens` (reasoning tokens included, Gemini's too). When not zero, also `gen_ai.usage.cache_read.input_tokens`, `.cache_write.input_tokens` and `.reasoning.output_tokens`.
+- **Errors:** an HTTP error sets `error.type` to the status, as for any fetch. An error the provider reports inside a successful response, such as an `error` event in a stream, fails the span with its type as `error.type`.
+
+The span of an LLM call ends when the response is complete, so its duration covers the whole call:
+
+- **A JSON response** passes through as your code reads it, and is parsed once complete. Without `alt=sse`, Gemini's `streamGenerateContent` streams a JSON array, so a cancel there reaches the server too.
+- **A streamed response** (server-sent events) also passes through as your code reads it. Nothing is read ahead or buffered, so each event reaches you the moment it arrives. Usage is read from the events as they pass, the final one included. The span ends when the stream ends, fails, or your code cancels it, and a cancel still reaches the server. If your code drops a response without reading or cancelling its body (a stream or JSON), its span ends when the body is garbage-collected, with `bunavel.response.abandoned` set to `true`. Its duration then means nothing, so it is left out of the duration metrics, and a process that exits first never exports it; flushing doesn't wait for it.
+
+Bodies over 4 MiB are not parsed, and the span keeps the attributes it already has. One server-sent event over 1 MiB is skipped as well, so usage carried only by such an event (a Responses `response.completed` repeating a very long output) is not recorded. A request body given as a string or bytes is read before it is sent. A `Request` object's body is read from a clone, up to 4 MiB (or not at all when its `content-length` says it is bigger); the span doesn't wait for it. A body given as a stream, a form or a blob gets no request attributes.
+
+### Prompts and completions
+
+Prompt and completion text is **not** recorded by default. To record it, turn on `captureContent`:
+
+```ts
+TelemetryModule.forRoot({
+  genAi: { captureContent: { maxLength: 4000 } }, // or `true` for 8192 characters
+});
+```
+
+Without the option, `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT` decides: `SPAN_ONLY` or `SPAN_AND_EVENT` turn it on, and `NO_CONTENT` or `EVENT_ONLY` leave it off, since only spans carry content here. When that variable is unset, or set to a value that isn't one of these (a warning is logged once), the older `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` turns it on with `true` (or `SPAN_ONLY` / `SPAN_AND_EVENT`).
+
+The span then carries `gen_ai.input.messages`, `gen_ai.system_instructions` and `gen_ai.output.messages` as JSON, in the conventions' `{ role, parts }` shape. Text and tool calls are kept; images and files keep only their type.
+
+Captured content is recorded close to as it is:
+
+- **Clipped.** Each attribute is at most `maxLength` + 256 characters long (UTF-16 code units, JSON syntax and escapes included), and close to `maxLength` once there is more content than fits. The cut happens inside the texts, so the attribute stays valid JSON, and short fields such as `role` are never cut. Messages past the limit are left out, and an attribute with nothing left in it is not set.
+- **Common credential patterns redacted.** These are the patterns the logger redacts: API keys and tokens of well-known shapes, bearer and basic credentials, JWTs, private keys, URL userinfo and secret `key=value` pairs.
+- **Secret-named keys redacted in tool arguments and results.** In an object, or in JSON text as OpenAI sends arguments (parsed and recorded as a JSON value), the value under a key such as `password`, `api_key` or `token` is replaced at any depth. JSON text inside a tool value is parsed and walked the same way, then recorded as a JSON value, so very large integers are rounded and out-of-range numbers become `null`; JSON text encoded twice (a JSON string holding JSON) is unwrapped and walked too. Text that holds JSON but doesn't parse, such as streamed arguments cut at the capture limit, is recorded as text, with secret-named keys in the JSON strings inside it (`\"password\":\"…\"`, at any level of escaping) redacted as well, up to the cut. Depth is counted from the root of the attribute, not from the tool value: a tool call's arguments in `gen_ai.input.messages` start 4 levels down, and each layer of JSON text counts as one more level. An object, an array or JSON text 16 or more levels below the root is replaced by `…`, not shown.
+
+Nothing else is removed. This is not a security boundary: a secret in an unusual format, or personal data such as names, addresses and health details, is recorded as it is. The GenAI semantic conventions treat this content as sensitive and make capturing it opt-in, and so does bunavel.
+
+<Callout type="warn" title="Secrets and personal data">
+  Don't turn capture on where prompts or responses may contain secrets or personal data, unless your
+  trace backend is allowed to keep them.
+</Callout>
+
+### Your own endpoints
+
+For a gateway, a self-hosted model, or a provider that isn't built in, list it under `genAi.endpoints`. Your endpoints are checked before the built-in ones.
+
+```ts
+TelemetryModule.forRoot({
+  genAi: {
+    endpoints: [
+      // No path: the API's usual one (`/chat/completions` here).
+      { host: 'llm.internal', provider: 'ollama', api: 'openai.chat' },
+      {
+        host: '*.gateway.example',
+        path: '/anthropic/v1/messages',
+        provider: 'anthropic',
+        api: 'anthropic.messages',
+      },
+      {
+        host: /^gpu-\d+\.lan$/,
+        provider: 'vllm',
+        api: 'openai.chat',
+        match: (url) => !url.searchParams.has('dry-run'),
+      },
+    ],
+    matchByPath: false, // only the hosts above and the built-in ones
+  },
+});
+```
+
+| `GenAiEndpoint` | Description                                                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `host`          | The exact hostname (no port), `*.example.com` for it and its subdomains, or a RegExp tested against the hostname. Omitted: any host. |
+| `path`          | A string the path ends with, or a RegExp. Omitted: the API's usual path.                                                             |
+| `match`         | `(url: URL) => boolean`, checked after `host` and `path`                                                                             |
+| `provider`      | `gen_ai.provider.name`                                                                                                               |
+| `api`           | How its bodies are read: `'anthropic.messages'`, `'openai.chat'`, `'openai.responses'`, `'openai.embeddings'` or `'gemini'`          |
+
+To turn recognition off, set `genAi: false`. The call still gets its plain fetch span.
+
+To leave LLM calls out of traces, skip them by URL or host: `{ attributes: { 'server.address': 'api.openai.com' } }` or `{ attributes: { 'url.full': /^https:\/\/api\.anthropic\.com\// } }`. [Skip rules](#skipping-noisy-spans) run when the span starts, before it is renamed, so they see the name `POST` and the fetch attributes, not `chat claude-sonnet-4-5` or the `gen_ai.*` attributes: a rule on `name: /^chat /` matches nothing.
+
+For metrics on LLM calls (durations and tokens), see [Metrics](/docs/observability/metrics#automatic-metrics).
+
 ## Log correlation
 
 With `LoggerModule` in the app too, every log line written inside a span carries `traceId` and `spanId`, the access log line included. No configuration is needed. See [Logging](/docs/application/logging).
@@ -362,7 +483,7 @@ TelemetryModule.forRoot({
 
 There are no rules by default. A rule is a matcher or a function. In a matcher, every field you give must match: `name` (the span name), `route` (`http.route`), `method` (`http.request.method`, case-insensitive, one or a list), `kind` (`SpanKind` from `bunavel/telemetry`, 1 to 5; by default any kind, but a matcher with `route` or `method` matches only SERVER and CONSUMER spans, so `{ method: 'OPTIONS' }` doesn't skip your own outgoing fetches), and `attributes` (exact values, or a RegExp for strings). A string matches exactly; a RegExp is tested. A function gets `{ name, kind, attributes, parent }` and returns `true` to skip. A span is skipped when any rule matches. A function skips only by returning `true`; a rule that throws matches nothing and logs a warning once, and an `async` function (it returns a Promise) skips nothing and logs a warning once. A matcher must constrain something: `{}`, `attributes: {}`, a field of the wrong type, or any field set to `undefined` fails at `forRoot()`. That includes `{ route: process.env.UNSET, method: 'GET' }`, which would otherwise skip every GET.
 
-Rules are checked **when a span starts**, and only for spans the sampler records (an unsampled span costs nothing to begin with, and isn't counted as skipped). With the OpenTelemetry SDK, whose sampler decides later, they run for every span. The sampler therefore also sees spans a rule then skips: a ratio sampler counts them in its share. They see the attributes it starts with: the method and route of a request, `url.full` of a fetch, what you pass to `trace.startSpan()`. Attributes set while the span runs (the status code, `url.path`) come too late. Deciding at the start means:
+Rules are checked **when a span starts**, and only for spans the sampler records (an unsampled span costs nothing to begin with, and isn't counted as skipped). With the OpenTelemetry SDK, whose sampler decides later, they run for every span. The sampler therefore also sees spans a rule then skips: a ratio sampler counts them in its share. They see the attributes it starts with: the method and route of a request, `url.full` of a fetch, what you pass to `trace.startSpan()`. Attributes set while the span runs (the status code, `url.path`) come too late, and so does a later name: an LLM call is still `POST` when rules run (match it by `url.full` or `server.address`, see [LLM calls](#llm-calls)). Deciding at the start means:
 
 - A skipped span costs almost nothing: it records no attributes or events and is never queued.
 - The spans started directly under it (its `@Span()` methods, its queries, its fetches) are skipped too, whatever the sampler says, so a trace never has a hole where its parent should be. That holds across apps: with two apps in one process, a span the other app starts under a skipped span is skipped as well, even if that app has no rules.
@@ -551,6 +672,7 @@ The standard OpenTelemetry variables apply. Module options win over them.
 | `resource`       | `Record<string, AttributeValue>` |                     | More resource attributes, applied after `OTEL_RESOURCE_ATTRIBUTES`    |
 | `tracing`        | `TracingOptions \| boolean`      | `true`              | `false` turns tracing off                                             |
 | `metrics`        | `MetricsOptions \| boolean`      | `true`              | See [Metrics](/docs/observability/metrics); `false` turns metrics off |
+| `genAi`          | `GenAiOptions \| boolean`        | `true`              | See [below](#genai); `false` turns LLM call recognition off           |
 
 ### `tracing`
 
@@ -587,6 +709,15 @@ See [Capturing headers](#capturing-headers). Bodies are never captured automatic
 | `sourceContext`      | `false`                                   | `true`, or `{ lines, frames, root }`: lines either side (3, up to 20) of the top app frames (3, up to 10), read under `root` (`process.cwd()`) |
 | `unhandled`          | `{ exceptions: true, rejections: false }` | `uncaughtException` and `unhandledRejection` recorded as spans; `true` for both, `false` for neither                                           |
 
+### `genAi`
+
+| Option           | Default                                                | Description                                                                             |
+| ---------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `enabled`        | `true`                                                 | `false` turns LLM call recognition off                                                  |
+| `endpoints`      | `[]`                                                   | Your own endpoints, checked first; see [Your own endpoints](#your-own-endpoints)        |
+| `matchByPath`    | `true`                                                 | Recognize the APIs' paths on any host, when the body looks like the API's               |
+| `captureContent` | `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT`, else off | `true`, or `{ maxLength }` (default 8192, at least 256): record prompts and completions |
+
 ### `batch`
 
 | Option                 | Default  | Description                                                           |
@@ -615,6 +746,7 @@ See [Capturing headers](#capturing-headers). Bodies are never captured automatic
 - **HTTP:** `http.request.method`, `http.route`, `url.path`, `user_agent.original` and `http.response.status_code`. A 404 is named after the method alone.
 - **Microservices:** `messaging.system` and `messaging.destination.name`. gRPC spans are CLIENT `HeroService/FindOne`, with `rpc.*`. A streamed reply left early is not an error.
 - **Fetch:** `url.full` (without credentials or query), `server.address`, `server.port` and the status.
+- **LLM calls:** the `gen_ai.*` attributes listed in [LLM calls](#llm-calls).
 - **Your values:** a BigInt is written as its text. An array keeps its string, number and boolean items, as text. Integer attributes past 2^53 are sent as doubles.
 - **Secrets:** URL userinfo, tokens and secret pairs are redacted from errors, and the host is kept.
 
