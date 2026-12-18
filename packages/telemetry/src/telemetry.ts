@@ -3,9 +3,23 @@ import type { OtelApiBridge } from './bridge/otel-api-bridge';
 import { BatchSpanProcessor, type BatchStats } from './export/batch-span-processor';
 import type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
 import { PeriodicMetricReader } from './export/metric-reader';
+import { OtlpWorkerExporter } from './export/otlp-worker-exporter';
 import { Metrics } from './metrics/metrics';
 import { DEFAULT_SPAN_LIMITS } from './telemetry.constants';
 import { Tracer } from './trace/tracer';
+
+/** A worker exporter of this Telemetry's own: resolved options may be shared by two apps. */
+function ownExporter<T>(exporter: T): T {
+  return exporter instanceof OtlpWorkerExporter ? (exporter.forUser() as T) : exporter;
+}
+
+/**
+ * An exporter without its shutdown(): for one object exporting both spans and metrics, which
+ * Telemetry shuts down itself, once, after both pipelines.
+ */
+function withoutShutdown<T extends { export: (...args: never[]) => unknown }>(exporter: T): T {
+  return { export: exporter.export.bind(exporter) } as unknown as T;
+}
 
 /** Each app's Telemetry, by its instrumentation: what `trace` and `@Span()` find. */
 const byInstrumentation = new WeakMap<Instrumentation, Telemetry>();
@@ -41,12 +55,22 @@ export class Telemetry {
   readonly reader: PeriodicMetricReader | undefined;
   /** The port of the Prometheus endpoint when it has one of its own (`prometheus.port`). */
   metricsPort: number | undefined;
+  /** One exporter for both spans and metrics: shut down once, after both pipelines. */
+  private sharedExporter: { shutdown?(): Promise<void> } | undefined;
 
   constructor(
     readonly options: ResolvedTelemetryOptions,
     readonly bridge?: OtelApiBridge,
   ) {
     const m = options.metrics;
+    const t = options.tracing;
+    const traceExporter = t && !bridge ? t.exporter : undefined;
+    const shared =
+      traceExporter !== undefined && (traceExporter as unknown) === m?.exporter
+        ? traceExporter
+        : undefined;
+
+    this.sharedExporter = shared;
 
     if (m) {
       const metrics = (this.metrics = new Metrics(m.cardinalityLimit));
@@ -54,7 +78,7 @@ export class Telemetry {
       if (m.exporter)
         this.reader = new PeriodicMetricReader(
           () => metrics.collect(),
-          m.exporter,
+          shared ? withoutShutdown(m.exporter) : ownExporter(m.exporter),
           m.interval,
           m.timeout,
           (error) => {
@@ -66,11 +90,13 @@ export class Telemetry {
         );
     }
 
-    const t = options.tracing;
-
     if (!t) return;
 
-    const exporter = bridge ? undefined : t.exporter;
+    const exporter = !traceExporter
+      ? undefined
+      : shared
+        ? withoutShutdown(traceExporter)
+        : ownExporter(traceExporter);
 
     this.processor = exporter
       ? new BatchSpanProcessor(exporter, t.batch, (error, n) => {
@@ -101,5 +127,13 @@ export class Telemetry {
 
   async shutdown(timeoutMs?: number): Promise<void> {
     await Promise.all([this.processor?.shutdown(timeoutMs), this.reader?.shutdown(timeoutMs)]);
+
+    const shared = this.sharedExporter;
+
+    this.sharedExporter = undefined;
+
+    try {
+      await shared?.shutdown?.();
+    } catch {}
   }
 }

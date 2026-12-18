@@ -1,6 +1,7 @@
 import type { CallOp } from '@bunavel/core/internal';
 import { type MetricExporter, OtlpMetricExporter } from '../export/metric-reader';
 import type { KeyValue } from '../export/otlp-json';
+import { OtlpWorkerExporter } from '../export/otlp-worker-exporter';
 import type { ResolvedMetrics } from '../interfaces/resolved-telemetry-options.interface';
 import type { MetricsOptions } from '../interfaces/telemetry-module-options.interface';
 import { env, envNumber, otlpSettings } from './resolve-options';
@@ -32,8 +33,13 @@ export function metricsOf(
 
   if (o.exporter === false) exporter = undefined;
   else if (isExporter(o.exporter)) exporter = o.exporter;
-  else if (o.exporter !== undefined || wanted)
-    exporter = new OtlpMetricExporter(otlpSettings(o.exporter ?? {}, 'metrics'), resource);
+  else if (o.exporter !== undefined || wanted) {
+    const settings = otlpSettings(o.exporter ?? {}, 'metrics');
+
+    exporter = settings.worker
+      ? new OtlpWorkerExporter('metrics', settings, resource)
+      : new OtlpMetricExporter(settings, resource);
+  }
 
   const interval = o.interval ?? envNumber('OTEL_METRIC_EXPORT_INTERVAL') ?? 60_000;
   const timeout = envNumber('OTEL_METRIC_EXPORT_TIMEOUT') ?? 30_000;

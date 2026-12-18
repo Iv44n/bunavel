@@ -194,7 +194,46 @@ console.log(telemetry.stats); // { exported, dropped, failed }
 
 The body is OTLP JSON by default, or protobuf with `protocol: 'http/protobuf'`. Protobuf is smaller on the wire but encodes about 15 times slower, so JSON stays the default.
 
-`exporter` also takes your own `{ export(spans, signal) }` object, or `false` to record spans without exporting them.
+Bodies are sent uncompressed by default, as the OpenTelemetry specification has it. With `compression: 'gzip'` (or `OTEL_EXPORTER_OTLP_COMPRESSION=gzip`), they are gzipped with Bun's built-in `Bun.gzipSync` and sent with `Content-Encoding: gzip`, which OTLP servers must accept. Turn it on when you export to a remote or hosted endpoint: in the benchmark, a 512-span JSON batch shrank about 13 times. On the main thread it about doubles the cost of a batch (1.5 ms instead of 0.7 ms on an M-series Mac). With [`worker: true`](#exporting-off-the-main-thread), it costs the main thread nothing measurable (0.25 ms per batch with or without gzip), since the worker does it:
+
+```ts title="src/app.module.ts"
+TelemetryModule.forRoot({
+  tracing: {
+    exporter: { endpoint: 'https://otlp.example.com', compression: 'gzip', worker: true },
+  },
+});
+```
+
+`exporter` also takes your own `{ export(spans, signal) }` object, or `false` to record spans without exporting them. Its optional `shutdown()` is called once, at the end; when the same object also exports metrics, that is after both have finished.
+
+### Exporting off the main thread
+
+With `worker: true`, encoding, gzip and the request run in a Bun Worker. The main thread only turns each batch into JSON text and posts it:
+
+```ts title="src/app.module.ts"
+TelemetryModule.forRoot({
+  tracing: { exporter: { endpoint: 'http://collector:4318', worker: true } },
+  metrics: { exporter: { endpoint: 'http://collector:4318', worker: true } },
+});
+```
+
+Nothing else changes. Batching, retries (with `Retry-After`) and the flush on `app.close()` still run on the main thread, and only the attempt itself goes to the worker. Traces and metrics share one worker. It starts on the first export. Each app holds it, so two apps built from one module each keep it, and it stops once the last one has shut down and no export is in flight. It doesn't keep the process alive while idle, but it does while a flush is in flight, so `app.close()` loses no spans. If the worker can't load (see below), spans go out from the main thread from then on, with one warning. If it crashes, the batch it had goes out from the main thread at once, so a flush loses nothing, and so do the next ones for a while: a new worker is tried after 1 s, doubling up to 60 s while it keeps crashing.
+
+It is off by default, because it pays only under load. In `bench/telemetry-export.ts`, on a route where every request is sampled and exported:
+
+| Mode                  | req/s | Main-thread CPU per 1000 requests |
+| --------------------- | ----: | --------------------------------: |
+| No exporter           | 82.6k |                           12.0 ms |
+| Main thread, JSON     | 67.2k |                           14.7 ms |
+| Worker, JSON          | 76.4k |                           12.9 ms |
+| Main thread, protobuf | 45.5k |                           21.4 ms |
+| Worker, protobuf      | 77.8k |                           12.7 ms |
+
+Each mode was gzipped (`compression: 'gzip'`), on an M-series Mac with 64 connections. Without gzip, the main thread served 73.3k req/s at 13.5 ms per 1000 requests. Handing over a 512-span batch costs the main thread about 0.25 ms, against 1.5 ms (JSON) or 6 ms (protobuf) to encode and gzip it there. The process as a whole uses more CPU (18.6 ms against 16.0 ms per 1000 requests with JSON), because each batch is serialised and parsed once more on its way to the worker. A container with a single core gains nothing from it.
+
+The worker sends what the main thread would: attributes are normalised the same way (a BigInt as text, a Date or other object left out), and NaN and Infinity reach the encoders intact. A batch that can't be serialised for the worker goes out from the main thread.
+
+The worker runs from its own file next to the package's code. A bundle (`bun build`) or a single-file executable (`bun build --compile`) doesn't include that file, so exports fall back to the main thread there, the first batch included. Leave `worker` off when you bundle.
 
 ## Next to the OpenTelemetry SDK
 
@@ -239,6 +278,7 @@ The standard OpenTelemetry variables apply. Module options win over them.
 | `OTEL_RESOURCE_ATTRIBUTES`                                                                | Extra resource attributes, `key=value,key2=value2`                                                                                      |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`                       | The collector's base URL (`/v1/traces` is appended), or the full traces URL                                                             |
 | `OTEL_EXPORTER_OTLP_HEADERS`, `_TIMEOUT`, `_PROTOCOL` (and their `_TRACES_` forms)        | Request headers, timeout (ms), `http/json` or `http/protobuf`                                                                           |
+| `OTEL_EXPORTER_OTLP_COMPRESSION`, `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION`                 | `none` (the default) or `gzip`. The `_TRACES_` form wins; another value warns once and is skipped                                       |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`                                          | `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off`, `parentbased_traceidratio`, and the ratio |
 | `OTEL_BSP_MAX_QUEUE_SIZE`, `_MAX_EXPORT_BATCH_SIZE`, `_SCHEDULE_DELAY`, `_EXPORT_TIMEOUT` | The batch options                                                                                                                       |
 | `OTEL_TRACES_EXPORTER=none`                                                               | Turns tracing off                                                                                                                       |
@@ -276,13 +316,15 @@ The standard OpenTelemetry variables apply. Module options win over them.
 
 ### `OtlpOptions`
 
-| Option     | Default                                                     | Description                                           |
-| ---------- | ----------------------------------------------------------- | ----------------------------------------------------- |
-| `endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT`, else `http://localhost:4318` | The collector's base URL                              |
-| `url`      | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`                        | The full URL, overriding `endpoint` plus `/v1/traces` |
-| `headers`  | `OTEL_EXPORTER_OTLP_HEADERS`                                | Request headers, such as an API key                   |
-| `protocol` | `'http/json'`                                               | `'http/json'` or `'http/protobuf'`                    |
-| `timeout`  | `OTEL_EXPORTER_OTLP_TIMEOUT`, else 10 000                   | Milliseconds one export request may take              |
+| Option        | Default                                                                                       | Description                                                                                    |
+| ------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `endpoint`    | `OTEL_EXPORTER_OTLP_ENDPOINT`, else `http://localhost:4318`                                   | The collector's base URL                                                                       |
+| `url`         | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`                                                          | The full URL, overriding `endpoint` plus `/v1/traces`                                          |
+| `headers`     | `OTEL_EXPORTER_OTLP_HEADERS`                                                                  | Request headers, such as an API key                                                            |
+| `protocol`    | `'http/json'`                                                                                 | `'http/json'` or `'http/protobuf'`                                                             |
+| `timeout`     | `OTEL_EXPORTER_OTLP_TIMEOUT`, else 10 000                                                     | Milliseconds one export request may take                                                       |
+| `compression` | `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION`, then `OTEL_EXPORTER_OTLP_COMPRESSION`, else `'none'` | `'none'` or `'gzip'`                                                                           |
+| `worker`      | `false`                                                                                       | Encode and send in a Bun Worker, off the main thread ([above](#exporting-off-the-main-thread)) |
 
 ## Details
 

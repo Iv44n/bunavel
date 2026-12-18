@@ -32,6 +32,7 @@ export class BatchSpanProcessor {
   /** Aborted when a flush runs out of time: the export in flight stops. */
   private stop = new AbortController();
   private closed = false;
+  private closing: Promise<void> | undefined;
   readonly stats: BatchStats = { exported: 0, dropped: 0, failed: 0 };
 
   constructor(
@@ -150,12 +151,31 @@ export class BatchSpanProcessor {
     } catch {}
   }
 
-  /** Flushes, then stops taking spans and shuts the exporter down. */
+  /**
+   * Flushes (spans ending meanwhile are exported with the rest), then stops taking spans and
+   * shuts the exporter down. A later call waits for the first one within its own `timeoutMs`,
+   * past which the export in flight is aborted.
+   */
   async shutdown(timeoutMs = this.options.exportTimeoutMillis): Promise<void> {
-    if (this.closed) return;
+    if (this.closing) return this.waitClosing(this.closing, timeoutMs);
 
+    this.closing = (async () => {
+      try {
+        await this.forceFlush(timeoutMs);
+      } finally {
+        this.closed = true;
+      }
+
+      await this.exporter.shutdown?.().catch(() => {});
+    })();
+
+    return this.closing;
+  }
+
+  /** A later shutdown(): the first one's flush, kept to this call's own deadline. */
+  private async waitClosing(closing: Promise<void>, timeoutMs: number): Promise<void> {
+    // A flush with this deadline shortens the one in progress, and aborts it past it.
     await this.forceFlush(timeoutMs);
-    this.closed = true;
-    await this.exporter.shutdown?.().catch(() => {});
+    await Promise.race([closing, Bun.sleep(ABORT_GRACE_MS)]);
   }
 }

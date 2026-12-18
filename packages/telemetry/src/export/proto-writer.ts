@@ -121,7 +121,7 @@ export class ProtoWriter {
     this.bytes(field, inner.finish());
   }
 
-  finish(): Uint8Array {
+  finish(): Uint8Array<ArrayBuffer> {
     return this.buf.subarray(0, this.pos);
   }
 }

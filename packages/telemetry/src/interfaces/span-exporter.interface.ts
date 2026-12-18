@@ -7,5 +7,9 @@ export type ExportResult =
 export interface SpanExporter {
   /** One batch; `signal` aborts when the batch's export timeout passes. Never throws. */
   export(spans: readonly SpanData[], signal: AbortSignal): Promise<ExportResult>;
+  /**
+   * Called once, at the end: after the last export (of spans and metrics both, for an exporter
+   * that does both).
+   */
   shutdown?(): Promise<void>;
 }

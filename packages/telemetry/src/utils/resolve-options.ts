@@ -1,7 +1,9 @@
 import { trimChar, type CallOp } from '@bunavel/core/internal';
 import { OtlpTraceExporter } from '../export/otlp-trace-exporter';
-import { parseHeaders } from '../export/otlp-http';
+import { OtlpWorkerExporter } from '../export/otlp-worker-exporter';
+import { lowerCaseHeaders, parseHeaders } from '../export/otlp-http';
 import type { KeyValue } from '../export/otlp-json';
+import type { OtlpExportSettings } from '../interfaces/otlp-settings.interface';
 import type {
   ResolvedTelemetryOptions,
   ResolvedTracing,
@@ -33,6 +35,33 @@ export function envNumber(name: string): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
+/** Values already warned about, so a misconfigured variable is said once per process. */
+const warned = new Set<string>();
+
+/**
+ * The first of `names` (the per-signal variable, then the general one) set to a value in
+ * `allowed`, case ignored, else `fallback`. A value outside `allowed` is warned about once
+ * and skipped, for protocol and compression alike.
+ */
+function envChoice<T extends string>(names: string[], allowed: readonly T[], fallback: T): T {
+  for (const name of names) {
+    const value = env(name)?.toLowerCase();
+
+    if (value === undefined) continue;
+
+    if ((allowed as readonly string[]).includes(value)) return value as T;
+
+    if (!warned.has(`${name}=${value}`)) {
+      warned.add(`${name}=${value}`);
+      console.warn(
+        `[bunavel:telemetry] ${name}=${value} is not supported (${allowed.join(' or ')}); ignoring it`,
+      );
+    }
+  }
+
+  return fallback;
+}
+
 function isExporter(value: unknown): value is SpanExporter {
   return typeof (value as SpanExporter | undefined)?.export === 'function';
 }
@@ -41,12 +70,7 @@ function isExporter(value: unknown): value is SpanExporter {
 export function otlpSettings(
   o: OtlpOptions,
   signal: 'traces' | 'metrics',
-): {
-  url: string;
-  headers: Record<string, string>;
-  protocol: 'http/json' | 'http/protobuf';
-  timeoutMs: number;
-} {
+): Required<OtlpExportSettings> & { worker: boolean } {
   const upper = signal.toUpperCase();
   const base = trimChar(
     o.endpoint ?? env('OTEL_EXPORTER_OTLP_ENDPOINT') ?? DEFAULT_OTLP_ENDPOINT,
@@ -54,19 +78,41 @@ export function otlpSettings(
     'end',
   );
   const url = o.url ?? env(`OTEL_EXPORTER_OTLP_${upper}_ENDPOINT`) ?? `${base}/v1/${signal}`;
-  const protocolEnv =
-    env(`OTEL_EXPORTER_OTLP_${upper}_PROTOCOL`) ?? env('OTEL_EXPORTER_OTLP_PROTOCOL');
-  const protocol = o.protocol ?? (protocolEnv === 'http/protobuf' ? 'http/protobuf' : 'http/json');
+  const protocol =
+    o.protocol ??
+    envChoice(
+      [`OTEL_EXPORTER_OTLP_${upper}_PROTOCOL`, 'OTEL_EXPORTER_OTLP_PROTOCOL'],
+      ['http/json', 'http/protobuf'],
+      'http/json',
+    );
 
   if (protocol !== 'http/json' && protocol !== 'http/protobuf')
     throw new Error("TelemetryModule: protocol must be 'http/json' or 'http/protobuf'");
 
+  const compression =
+    o.compression ??
+    envChoice(
+      [`OTEL_EXPORTER_OTLP_${upper}_COMPRESSION`, 'OTEL_EXPORTER_OTLP_COMPRESSION'],
+      ['gzip', 'none'],
+      'none',
+    );
+
+  if (compression !== 'gzip' && compression !== 'none')
+    throw new Error("TelemetryModule: compression must be 'gzip' or 'none'");
+
+  if (o.timeout !== undefined && !(Number.isFinite(o.timeout) && o.timeout > 0))
+    throw new Error(
+      `TelemetryModule: ${signal === 'traces' ? 'tracing' : 'metrics'}.exporter.timeout must be a positive number`,
+    );
+
   return {
+    compression,
+    worker: o.worker === true,
     url,
     headers: {
       ...parseHeaders(env('OTEL_EXPORTER_OTLP_HEADERS')),
       ...parseHeaders(env(`OTEL_EXPORTER_OTLP_${upper}_HEADERS`)),
-      ...o.headers,
+      ...lowerCaseHeaders(o.headers),
     },
     protocol,
     timeoutMs:
@@ -98,7 +144,13 @@ function tracingOf(
 
   if (o.exporter === false) exporter = undefined;
   else if (isExporter(o.exporter)) exporter = o.exporter;
-  else exporter = new OtlpTraceExporter(otlpSettings(o.exporter ?? {}, 'traces'), resource);
+  else {
+    const settings = otlpSettings(o.exporter ?? {}, 'traces');
+
+    exporter = settings.worker
+      ? new OtlpWorkerExporter('traces', settings, resource)
+      : new OtlpTraceExporter(settings, resource);
+  }
 
   const batch = {
     maxQueueSize:

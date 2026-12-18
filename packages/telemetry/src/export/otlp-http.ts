@@ -1,5 +1,7 @@
 import { untracedFetch } from '../trace/traced-fetch';
+import type { OtlpExportSettings } from '../interfaces/otlp-settings.interface';
 import type { ExportResult } from '../interfaces/span-exporter.interface';
+import { OTLP_GZIP_LEVEL } from '../telemetry.constants';
 
 /** Status codes OTLP/HTTP says to retry (with Retry-After when the server sends it). */
 const RETRYABLE = new Set([429, 502, 503, 504]);
@@ -18,26 +20,65 @@ function retryAfter(res: Response): number | undefined {
   return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
 }
 
+/** Header names lower-cased, so ours replace a caller's `Content-Type` rather than join it. */
+export function lowerCaseHeaders(
+  headers: Record<string, string> | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+
+  for (const key in headers) out[key.toLowerCase()] = headers[key]!;
+
+  return out;
+}
+
 /**
- * POSTs one OTLP/HTTP request with fetch, within `timeoutMs` (and `signal`). 2xx is success;
- * 429, 502, 503, 504 and network errors are retryable, except a refused connection (nothing
- * listens: retrying within the same export only delays it); other statuses are not.
+ * The request body and its headers: gzipped (Bun.gzipSync) with `Content-Encoding: gzip`
+ * when `compression` is `'gzip'`, as is otherwise.
+ */
+export function otlpRequest(
+  settings: OtlpExportSettings,
+  body: string | Uint8Array<ArrayBuffer>,
+  contentType: string,
+): { body: string | Uint8Array<ArrayBuffer>; headers: Record<string, string> } {
+  const headers: Record<string, string> = {
+    ...lowerCaseHeaders(settings.headers),
+    'content-type': contentType,
+  };
+
+  if (settings.compression !== 'gzip') {
+    // A caller's Content-Encoding would claim an encoding the body doesn't have.
+    delete headers['content-encoding'];
+
+    return { body, headers };
+  }
+
+  return {
+    body: Bun.gzipSync(body, { level: OTLP_GZIP_LEVEL }),
+    headers: { ...headers, 'content-encoding': 'gzip' },
+  };
+}
+
+/**
+ * POSTs one OTLP/HTTP request with fetch (gzipped when `compression` is `'gzip'`), within
+ * `timeoutMs` (and `signal`). 2xx is success; 429, 502, 503, 504 and network errors are
+ * retryable, except a refused connection (nothing listens: retrying within the same export
+ * only delays it); other statuses are not.
  */
 export async function postOtlp(
-  url: string,
-  headers: Record<string, string>,
-  body: string | Uint8Array,
+  settings: OtlpExportSettings,
+  body: string | Uint8Array<ArrayBuffer>,
   contentType: string,
-  timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<ExportResult> {
-  const timeout = AbortSignal.timeout(timeoutMs);
+  const { url } = settings;
+  const timeout = AbortSignal.timeout(settings.timeoutMs);
 
   try {
+    const request = otlpRequest(settings, body, contentType);
     const res = await untracedFetch(url, {
       method: 'POST',
-      headers: { ...headers, 'content-type': contentType },
-      body,
+      headers: request.headers,
+      body: request.body,
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
 

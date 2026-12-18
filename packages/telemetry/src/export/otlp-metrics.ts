@@ -11,11 +11,11 @@ import { ProtoWriter } from './proto-writer';
 /** Cumulative, OTLP's AGGREGATION_TEMPORALITY_CUMULATIVE. */
 const CUMULATIVE = 2;
 
-function jsonPoint(p: MetricPointData): Record<string, unknown> {
+function jsonPoint(p: MetricPointData, origin?: number): Record<string, unknown> {
   const base = {
     attributes: keyValues(p.attributes),
-    startTimeUnixNano: p.startUnixNano ?? toUnixNano(p.startNs),
-    timeUnixNano: toUnixNano(p.timeNs),
+    startTimeUnixNano: p.startUnixNano ?? toUnixNano(p.startNs, origin),
+    timeUnixNano: toUnixNano(p.timeNs, origin),
   };
 
   // Past 2^53 a number isn't an exact integer (and 1e21 prints as "1e+21"): a double.
@@ -36,8 +36,15 @@ function jsonPoint(p: MetricPointData): Record<string, unknown> {
   };
 }
 
-/** The OTLP/HTTP JSON body for collected metrics (`ExportMetricsServiceRequest`). */
-export function encodeMetricsJson(metrics: readonly MetricData[], resource: KeyValue[]): string {
+/**
+ * The OTLP/HTTP JSON body for collected metrics (`ExportMetricsServiceRequest`). `origin`: the
+ * epoch offset of the thread that read the points (core's originMs(), by default this one's).
+ */
+export function encodeMetricsJson(
+  metrics: readonly MetricData[],
+  resource: KeyValue[],
+  origin?: number,
+): string {
   return JSON.stringify({
     resourceMetrics: [
       {
@@ -53,7 +60,7 @@ export function encodeMetricsJson(metrics: readonly MetricData[], resource: KeyV
               if (m.unit) out.unit = m.unit;
 
               const dataPoints = validPoints(m).map((p) => {
-                const point = jsonPoint(p);
+                const point = jsonPoint(p, origin);
 
                 if (m.type === 'histogram') point.explicitBounds = m.bounds;
 
@@ -79,22 +86,27 @@ export function encodeMetricsJson(metrics: readonly MetricData[], resource: KeyV
 }
 
 // Field numbers from opentelemetry-proto metrics/v1.
-function protoNumberPoint(w: ProtoWriter, p: MetricPointData): void {
+function protoNumberPoint(w: ProtoWriter, p: MetricPointData, origin?: number): void {
   writeKeyValues(w, 7, keyValues(p.attributes));
-  w.fixed64(2, BigInt(p.startUnixNano ?? toUnixNano(p.startNs)));
-  w.fixed64(3, BigInt(toUnixNano(p.timeNs)));
+  w.fixed64(2, BigInt(p.startUnixNano ?? toUnixNano(p.startNs, origin)));
+  w.fixed64(3, BigInt(toUnixNano(p.timeNs, origin)));
   const v = p.value as number;
 
   if (Number.isSafeInteger(v)) w.fixed64(6, BigInt.asUintN(64, BigInt(v)));
   else w.double(4, v);
 }
 
-function protoHistogramPoint(w: ProtoWriter, p: MetricPointData, bounds: readonly number[]): void {
+function protoHistogramPoint(
+  w: ProtoWriter,
+  p: MetricPointData,
+  bounds: readonly number[],
+  origin?: number,
+): void {
   const h = p.value as HistogramValue;
 
   writeKeyValues(w, 9, keyValues(p.attributes));
-  w.fixed64(2, BigInt(p.startUnixNano ?? toUnixNano(p.startNs)));
-  w.fixed64(3, BigInt(toUnixNano(p.timeNs)));
+  w.fixed64(2, BigInt(p.startUnixNano ?? toUnixNano(p.startNs, origin)));
+  w.fixed64(3, BigInt(toUnixNano(p.timeNs, origin)));
   w.fixed64(4, BigInt(h.count));
   w.double(5, h.sum);
 
@@ -108,11 +120,12 @@ function protoHistogramPoint(w: ProtoWriter, p: MetricPointData, bounds: readonl
   }
 }
 
-/** The OTLP/HTTP protobuf body for collected metrics. */
+/** The OTLP/HTTP protobuf body for collected metrics (`origin`: see encodeMetricsJson). */
 export function encodeMetricsProto(
   metrics: readonly MetricData[],
   resource: KeyValue[],
-): Uint8Array {
+  origin?: number,
+): Uint8Array<ArrayBuffer> {
   const w = new ProtoWriter();
 
   w.message(1, (rm) => {
@@ -128,11 +141,11 @@ export function encodeMetricsProto(
 
           if (m.type === 'gauge')
             mw.message(5, (g) =>
-              validPoints(m).forEach((p) => g.message(1, (d) => protoNumberPoint(d, p))),
+              validPoints(m).forEach((p) => g.message(1, (d) => protoNumberPoint(d, p, origin))),
             );
           else if (m.type === 'sum')
             mw.message(7, (s) => {
-              validPoints(m).forEach((p) => s.message(1, (d) => protoNumberPoint(d, p)));
+              validPoints(m).forEach((p) => s.message(1, (d) => protoNumberPoint(d, p, origin)));
               s.uint(2, CUMULATIVE);
 
               if (m.monotonic) s.bool(3, true);
@@ -140,7 +153,7 @@ export function encodeMetricsProto(
           else
             mw.message(9, (h) => {
               validPoints(m).forEach((p) =>
-                h.message(1, (d) => protoHistogramPoint(d, p, m.bounds ?? [])),
+                h.message(1, (d) => protoHistogramPoint(d, p, m.bounds ?? [], origin)),
               );
               h.uint(2, CUMULATIVE);
             });

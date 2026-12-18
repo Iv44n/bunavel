@@ -16,6 +16,12 @@ export {
 export { parseTraceparent, formatTraceparent, parseTracestate } from './trace/trace-context';
 export { BatchSpanProcessor, type BatchStats } from './export/batch-span-processor';
 export { OtlpTraceExporter, InMemorySpanExporter } from './export/otlp-trace-exporter';
+export { OtlpWorkerExporter } from './export/otlp-worker-exporter';
+export type {
+  OtlpExportSettings,
+  OtlpProtocol,
+  OtlpCompression,
+} from './interfaces/otlp-settings.interface';
 export { SpanKind, SpanStatusCode } from './interfaces/span-data.interface';
 export type {
   SpanData,

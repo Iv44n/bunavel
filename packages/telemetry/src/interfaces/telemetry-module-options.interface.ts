@@ -1,6 +1,7 @@
 import type { ModuleImport, Token } from '@bunavel/core';
 import type { AttributeValue } from '@bunavel/core/internal';
 import type { MetricExporter } from '../export/metric-reader';
+import type { OtlpCompression, OtlpProtocol } from './otlp-settings.interface';
 import type { Sampler } from './sampler.interface';
 import type { SpanExporter } from './span-exporter.interface';
 
@@ -12,9 +13,22 @@ export interface OtlpOptions {
   /** Request headers (an API key). Default: OTEL_EXPORTER_OTLP_HEADERS. */
   headers?: Record<string, string>;
   /** `'http/json'` (default) or `'http/protobuf'`. Default: OTEL_EXPORTER_OTLP_PROTOCOL. */
-  protocol?: 'http/json' | 'http/protobuf';
+  protocol?: OtlpProtocol;
   /** ms one export request may take. Default: OTEL_EXPORTER_OTLP_TIMEOUT, else 10 000. */
   timeout?: number;
+  /**
+   * Request body compression: `'gzip'` sends `Content-Encoding: gzip` (worth it to a remote or
+   * hosted endpoint), `'none'` sends the body as is. Default: OTEL_EXPORTER_OTLP_TRACES_COMPRESSION
+   * / _METRICS_COMPRESSION, then OTEL_EXPORTER_OTLP_COMPRESSION, else `'none'`.
+   */
+  compression?: OtlpCompression;
+  /**
+   * Encode and send in a Bun Worker, off the main thread: the main thread only hands each
+   * batch over. Batching, retries and flush on shutdown stay as they are; traces and metrics
+   * share one worker, which never keeps the process alive while idle (it does while an export
+   * is in flight, so a flush on shutdown completes). Default false.
+   */
+  worker?: boolean;
 }
 
 export interface BatchOptions {

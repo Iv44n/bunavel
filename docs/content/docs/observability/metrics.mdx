@@ -164,9 +164,9 @@ TelemetryModule.forRoot({
 });
 ```
 
-Setting `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`) turns export on without the option, and `OTEL_METRICS_EXPORTER=none` turns it off. Failed exports are retried with backoff, the export timer never keeps the process alive, and `app.close()` exports one last time within the export timeout (past it the export is aborted and counted as failed). Integer values past 2^53 are sent as doubles. `exporter` also takes your own `{ export() }` object, or `false`.
+Setting `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`) turns export on without the option, and `OTEL_METRICS_EXPORTER=none` turns it off. Failed exports are retried with backoff, the export timer never keeps the process alive, and `app.close()` exports one last time within the export timeout (past it the export is aborted and counted as failed). Integer values past 2^53 are sent as doubles. `exporter` also takes your own `{ export() }` object, or `false`. Its optional `shutdown()` is called once, at the end, after spans too when the same object exports both.
 
-The exporter takes the same `OtlpOptions` as tracing (`endpoint`, `url`, `headers`, `protocol`, `timeout`); see [Tracing](/docs/observability/tracing#otlpoptions). The resource (`service.name` and the rest) is the same too.
+The exporter takes the same `OtlpOptions` as tracing (`endpoint`, `url`, `headers`, `protocol`, `timeout`, `compression`, `worker`); see [Tracing](/docs/observability/tracing#otlpoptions). The resource (`service.name` and the rest) is the same too. Bodies are uncompressed by default. `compression: 'gzip'`, or `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION` (else `OTEL_EXPORTER_OTLP_COMPRESSION`) set to `gzip`, gzips them, which is worth it to a remote or hosted endpoint. With `worker: true`, metrics are encoded and sent from the same [export worker](/docs/observability/tracing#exporting-off-the-main-thread) as spans.
 
 ## Options
 

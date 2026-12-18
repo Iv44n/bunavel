@@ -1,34 +1,28 @@
+import type { OtlpExportSettings } from '../interfaces/otlp-settings.interface';
 import type { SpanData } from '../interfaces/span-data.interface';
 import type { ExportResult, SpanExporter } from '../interfaces/span-exporter.interface';
-import type { OtlpOptions } from '../interfaces/telemetry-module-options.interface';
-import type { KeyValue } from './otlp-json';
-import { encodeSpansJson } from './otlp-span-json';
-import { encodeSpansProto } from './otlp-proto';
+import { encodeOtlp } from './otlp-encode';
 import { postOtlp } from './otlp-http';
+import type { KeyValue } from './otlp-json';
 
-/** OTLP/HTTP span export over fetch: JSON (default) or protobuf, to `{endpoint}/v1/traces`. */
+/**
+ * OTLP/HTTP span export over fetch: JSON (default) or protobuf, gzipped when `compression`
+ * is `'gzip'`, to `{endpoint}/v1/traces`.
+ */
 export class OtlpTraceExporter implements SpanExporter {
   constructor(
-    private readonly options: Required<Pick<OtlpOptions, 'url' | 'headers' | 'protocol'>> & {
-      timeoutMs: number;
-    },
+    private readonly options: OtlpExportSettings,
     private readonly resource: KeyValue[],
   ) {}
 
   export(spans: readonly SpanData[], signal: AbortSignal): Promise<ExportResult> {
-    const proto = this.options.protocol === 'http/protobuf';
-    const body = proto
-      ? encodeSpansProto(spans, this.resource)
-      : encodeSpansJson(spans, this.resource);
-
-    return postOtlp(
-      this.options.url,
-      this.options.headers,
-      body,
-      proto ? 'application/x-protobuf' : 'application/json',
-      this.options.timeoutMs,
-      signal,
+    const { body, contentType } = encodeOtlp(
+      { signal: 'traces', items: spans },
+      this.resource,
+      this.options.protocol,
     );
+
+    return postOtlp(this.options, body, contentType, signal);
   }
 }
 

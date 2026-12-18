@@ -6,6 +6,11 @@ export interface Received {
   path: string;
   headers: Headers;
   contentType: string;
+  /** The Content-Encoding header (`gzip`), if any. */
+  encoding?: string;
+  /** The body as sent (compressed when `encoding` is set). */
+  raw: Uint8Array;
+  /** The body, decompressed. */
   body: Uint8Array;
   json?: Record<string, unknown>;
 }
@@ -36,12 +41,17 @@ export class OtlpCollector {
     this.server = Bun.serve({
       port: 0,
       fetch: async (req) => {
-        const body = new Uint8Array(await req.arrayBuffer());
+        const raw = new Uint8Array(await req.arrayBuffer());
+        const encoding = req.headers.get('content-encoding') ?? undefined;
+        // Gzipped bodies are decompressed, as a collector does: `raw` keeps what came.
+        const body = encoding === 'gzip' ? Bun.gunzipSync(raw) : raw;
         const contentType = req.headers.get('content-type') ?? '';
         const entry: Received = {
           path: new URL(req.url).pathname,
           headers: req.headers,
           contentType,
+          encoding,
+          raw,
           body,
         };
 

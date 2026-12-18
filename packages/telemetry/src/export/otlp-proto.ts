@@ -73,7 +73,10 @@ function writeSpan(w: ProtoWriter, s: SpanData): void {
 }
 
 /** The OTLP/HTTP protobuf body for a batch of spans (`ExportTraceServiceRequest`). */
-export function encodeSpansProto(spans: readonly SpanData[], resource: KeyValue[]): Uint8Array {
+export function encodeSpansProto(
+  spans: readonly SpanData[],
+  resource: KeyValue[],
+): Uint8Array<ArrayBuffer> {
   const w = new ProtoWriter();
 
   w.message(1, (rs) => {

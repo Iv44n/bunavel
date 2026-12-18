@@ -17,9 +17,42 @@ minor release may include breaking changes.
   `outboxSchemaStatus()` from `bunavel/outbox`. An outbox created by 0.1.0 has no version record:
   run `bunavel outbox migrate` once (with `--table` / `--inbox-table` if you kept the old names)
   before booting with `ensureSchema` off.
+- **Gzip for OTLP export (opt-in).** `compression: 'gzip'` in `OtlpOptions`, or
+  `OTEL_EXPORTER_OTLP_COMPRESSION` / `OTEL_EXPORTER_OTLP_{TRACES,METRICS}_COMPRESSION` set to
+  `gzip`, gzips OTLP trace and metric bodies, JSON and protobuf alike, with `Bun.gzipSync`, and
+  sends `Content-Encoding: gzip`. The default stays `none`, as the OpenTelemetry specification
+  has it, so nothing changes on the wire unless you turn it on. The option wins over the
+  per-signal variable, which wins over the general one. A 512-span JSON batch shrinks about 13
+  times; on the main thread gzip costs about 0.8 ms per batch, and with `worker: true` nearly
+  nothing.
+- **OTLP export in a Bun Worker (opt-in).** With `worker: true` in `OtlpOptions`, trace and metric
+  export is encoded (and gzipped, if asked) and sent from a shared Bun Worker. The main thread only hands each
+  batch over, at about 0.25 ms per 512 spans instead of 1.5 ms (JSON) or 6 ms (protobuf) to encode
+  it there. Batching, retries with `Retry-After`, and the flush on `app.close()` work as before.
+  The worker never keeps the process alive while idle. It sends what the main thread would. If it
+  crashes, its batch goes out from the main thread at once, and a new worker is tried after a
+  backoff (1 s, doubling to 60 s). An exporter that has been shut down sends from the main thread.
+  Where it can't start (a `bun build` bundle or a `--compile` executable, which don't include its
+  file), each batch, the first included, goes out from the main thread with one warning. In a
+  benchmark where every request was exported and gzipped, throughput went from 67.2k to 76.4k req/s
+  (JSON) and from 45.5k to 77.8k req/s (protobuf). The process used more CPU in total.
+- `OtlpWorkerExporter` and the `OtlpExportSettings`, `OtlpProtocol` and `OtlpCompression` types are
+  exported from `bunavel/telemetry`.
 
 ### Changed
 
+- An unrecognised value in an `OTEL_EXPORTER_OTLP_*_PROTOCOL` variable (or a compression
+  variable) logs one warning and is skipped: an unknown per-signal value gives way to the general
+  variable, then to the default. `OtlpOptions.timeout` must be a finite positive number.
+- `PeriodicMetricReader.shutdown()` runs once: a later `shutdown()` waits for the first one's last
+  export within its own timeout (aborting it past that), `flush()` waits for it too, and `start()`
+  after it does nothing. It also calls the exporter's new optional `shutdown()`.
+- A second `BatchSpanProcessor.shutdown()` waits for the first one's flush within its own timeout
+  (aborting the export in flight past it). Spans ending during the flush are still exported.
+- When one exporter object exports both spans and metrics, its `shutdown()` is called once, after
+  both pipelines have finished. An exporter's `shutdown()` is called once, at the end.
+- Header names passed in `OtlpOptions.headers` are lower-cased, so a `Content-Type` or
+  `Content-Encoding` given there is replaced by the real one instead of joined to it.
 - **Breaking: every table bunavel creates is now prefixed `bunavel_`**, so none can clash with an
   app's own tables (an app's `sessions` or `locks` table, for one). Set the option shown to keep a
   table created by 0.1.0, or rename it. A store with default names refuses to boot when the
