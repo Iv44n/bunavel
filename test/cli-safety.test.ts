@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { parseCommandArgs } from '../packages/cli/src/cli';
 import { buildCommand } from '../packages/cli/src/commands/build.command';
 import { startCommand } from '../packages/cli/src/commands/start.command';
-import { childEnv, parseEnvFile } from '../packages/cli/src/utils/env';
+import { bunDotenv, childEnv } from '../packages/cli/src/utils/env';
 import { Tree } from '../packages/cli/src/utils/tree';
 import { BIN, runCli, tempDir } from './fixtures/cli-harness';
 
@@ -160,26 +160,158 @@ describe('argv', () => {
 });
 
 describe('start: env files', () => {
-  test('parseEnvFile and what the child inherits', () => {
-    const parsed = parseEnvFile(
-      'A=1\nexport B="two # not a comment"\nC=3 # comment\n# x\nD=${A}x\nE=\'$lit\'\n',
-    );
-
-    expect([...parsed]).toEqual([
-      ['A', { value: '1', expanded: false }],
-      ['B', { value: 'two # not a comment', expanded: false }],
-      ['C', { value: '3', expanded: false }],
-      ['D', { value: '${A}x', expanded: true }],
-      ['E', { value: '$lit', expanded: false }],
-    ]);
+  test('what the child inherits', () => {
     const dir = project({ '.env': 'FROM_DOT=dot\nSHELL_WINS=dot\nEXP=${FROM_DOT}!\n' });
     const shell = { FROM_DOT: 'dot', SHELL_WINS: 'shell', EXP: 'dot!', OTHER: '1' };
 
-    // Started as `bun bin.ts`: exact .env values are left out; expanded ones can't be told
-    // apart from a deliberate shell variable, so they stay.
-    expect(childEnv(dir, shell, [])).toEqual({ SHELL_WINS: 'shell', EXP: 'dot!', OTHER: '1' });
+    // Started as `bun bin.ts`: values exactly as Bun loads them from .env (expanded ones
+    // included) are left out; a differing shell value stays.
+    expect(childEnv(dir, shell, [])).toEqual({ SHELL_WINS: 'shell', OTHER: '1' });
+    // A `${VAR}` that resolved against the shell differs from Bun's own reading: it stays.
+    const viaShell = project({ '.env': 'URL=${HOST}/x\n' });
+
+    expect(childEnv(viaShell, { HOST: 'prod', URL: 'prod/x' }, [])).toEqual({
+      HOST: 'prod',
+      URL: 'prod/x',
+    });
     // Through the bin's `--no-env-file` shebang nothing was loaded: everything passes on.
     expect(childEnv(dir, shell, ['--no-env-file'])).toEqual(shell);
+  });
+
+  /** The environment a real `bun` started in `dir` gets, with `extra` from the shell. */
+  const bunLoads = (dir: string, extra: Record<string, string> = {}) => {
+    const r = Bun.spawnSync(
+      [process.execPath, '-e', 'process.stdout.write(JSON.stringify(process.env))'],
+      { cwd: dir, env: { ...extra } },
+    );
+
+    return JSON.parse(r.stdout.toString()) as Record<string, string>;
+  };
+
+  test('strips exactly what Bun loads, whatever its parser does', () => {
+    const dir = project({ '.env': 'A=x#y\nB="a\\nb"\nC=\'m\nl\'\nD=${A}!\n' });
+    const parent = { ...bunLoads(dir), KEEP: '1' };
+
+    // `B="a\nb"` used to be compared as the literal `a\nb` and leaked past --env-file.
+    expect(childEnv(dir, parent, [])).toEqual({ KEEP: '1' });
+  });
+
+  test('a NODE_ENV set in .env is stripped, and its mode files are the default ones', () => {
+    const dir = project({
+      '.env': 'NODE_ENV=production\n',
+      '.env.development': 'X=dev\n',
+      '.env.production': 'X=prod\n',
+    });
+    const parent: Record<string, string> = { ...bunLoads(dir), KEEP: '1' };
+
+    expect(parent.X).toBe('dev');
+    expect(childEnv(dir, parent, [])).toEqual({ KEEP: '1' });
+  });
+
+  test('a mode from the shell picks the files and stays', () => {
+    const dir = project({ '.env': 'X=base\n', '.env.production': 'X=prod\n' });
+
+    for (const k of ['NODE_ENV', 'BUN_ENV']) {
+      const parent = bunLoads(dir, { [k]: 'production' });
+
+      expect(parent.X).toBe('prod');
+      expect(childEnv(dir, parent, [])).toEqual({ [k]: 'production' });
+    }
+
+    // Only a mode file, no `.env`: still probed.
+    const only = project({ '.env.production': 'Y=1\n' });
+
+    expect(childEnv(only, bunLoads(only, { BUN_ENV: 'production' }), [])).toEqual({
+      BUN_ENV: 'production',
+    });
+  });
+
+  test('the shell and .env set the same mode: its files are compared, the equal mode is stripped', () => {
+    const dir = project({
+      '.env': 'NODE_ENV=production\nBASE=1\n',
+      '.env.development': 'X=dev\n',
+      '.env.production': 'X=prod\n',
+    });
+    const parent: Record<string, string> = {
+      ...bunLoads(dir, { NODE_ENV: 'production' }),
+      KEEP: '1',
+    };
+
+    expect(parent.X).toBe('prod');
+    // Indistinguishable from .env alone setting it: stripped like any value the files load.
+    expect(childEnv(dir, parent, [])).toEqual({ KEEP: '1' });
+  });
+
+  test('only .env sets NODE_ENV, with no mode files: stripped', () => {
+    const dir = project({ '.env': 'NODE_ENV=development\nA=1\n' });
+
+    expect(childEnv(dir, bunLoads(dir), [])).toEqual({});
+  });
+
+  test('shell overrides of mode-file values do not hide what the mode files loaded', () => {
+    const dir = project({
+      '.env': 'A=1\n',
+      '.env.production': 'PORT=3000\nDEBUG=0\nSECRET=x\n',
+    });
+    const parent = bunLoads(dir, { NODE_ENV: 'production', PORT: '4000', DEBUG: '1' });
+
+    expect(parent.SECRET).toBe('x');
+    expect(childEnv(dir, parent, [])).toEqual({
+      NODE_ENV: 'production',
+      PORT: '4000',
+      DEBUG: '1',
+    });
+  });
+
+  test('BUN_ENV alongside NODE_ENV gives the same answer for NODE_ENV', () => {
+    const dir = project({ '.env': 'NODE_ENV=production\nA=1\n', '.env.production': 'X=prod\n' });
+
+    expect(childEnv(dir, bunLoads(dir, { NODE_ENV: 'production' }), [])).toEqual({});
+    expect(
+      childEnv(dir, bunLoads(dir, { BUN_ENV: 'production', NODE_ENV: 'production' }), []),
+    ).toEqual({ BUN_ENV: 'production' });
+  });
+
+  test('a mode variable set by a mode file is stripped', () => {
+    const dir = project({ '.env.production': 'BUN_ENV=production\nY=1\n' });
+    const parent = bunLoads(dir, { NODE_ENV: 'production' });
+
+    expect(parent.BUN_ENV).toBe('production');
+    expect(childEnv(dir, parent, [])).toEqual({ NODE_ENV: 'production' });
+  });
+
+  test('no usable temp dir: warns and passes everything on', () => {
+    const dir = project({ '.env': 'A=1\n' });
+    const saved = process.env.TMPDIR;
+    const warnings: string[] = [];
+
+    process.env.TMPDIR = join(dir, 'missing');
+
+    try {
+      expect(childEnv(dir, { A: '1' }, [], (t) => warnings.push(t))).toEqual({ A: '1' });
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
+
+    expect(warnings).toHaveLength(1);
+  });
+
+  test("the app's preloads don't run in the probe", () => {
+    const dir = project({
+      '.env': 'A=1\n',
+      'bunfig.toml': 'preload = ["./pre.ts"]\n',
+      // Would hang the probe, print into its output and change what it reports.
+      'pre.ts':
+        'setInterval(() => {}, 1000);\nconsole.log("hi");\nprocess.env.A = "2";\nprocess.env.TZ = "UTC";\n',
+    });
+
+    expect(bunDotenv(dir)).toEqual({ A: '1' });
+    expect(childEnv(dir, { A: '1', TZ: 'UTC' }, [])).toEqual({ TZ: 'UTC' });
+  });
+
+  test('no .env at all: no probe, nothing removed', () => {
+    expect(childEnv(project({}), { A: '1' }, [])).toEqual({ A: '1' });
   });
 
   const app = () =>

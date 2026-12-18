@@ -114,7 +114,7 @@ export const startCommand: Command = {
     log.info(c.dim(`Starting ${project.name}: bun ${args.join(' ')}`));
     // The child loads .env files itself (the defaults, or exactly the --env-files given); what
     // Bun loaded into this process from them is not passed on, or it would beat --env-file.
-    const env = childEnv(cwd);
+    const env = childEnv(cwd, process.env, process.execArgv, log.warn);
 
     if (port) env.PORT = port;
 

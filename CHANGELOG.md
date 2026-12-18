@@ -35,6 +35,11 @@ minor release may include breaking changes.
   | Webhooks                | `webhook_*`                                                         | `bunavel_webhook_*`                                                                | `prefix`              |
   | Workflows               | `workflow_*`                                                        | `bunavel_workflow_*`                                                               | `store.tablePrefix`   |
 
+### Fixed
+
+- When the CLI was started as `bun path/to/bin.ts` (bypassing the bin's `--no-env-file` shebang) and a default `.env` file exists, `bunavel start` now asks Bun itself which values it loaded from it (a short `bun` child process) instead of parsing the files separately. Before, a variable such as `B=x#y` or `J="a\nb"` in `.env`, which Bun reads differently from the old parser, could override the same variable from `--env-file`.
+- Linear-time parsing where CodeQL found polynomial regexes: mail display names, storage keys and trailing-slash trims of configured URLs and paths.
+
 ## [0.1.0] - 2026-12-17
 
 The first release. One package, `bunavel`, with an import path per module (`bunavel/sql`,

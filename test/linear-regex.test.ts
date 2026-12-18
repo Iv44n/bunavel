@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { parseEnvFile } from '../packages/cli/src/utils/env';
 import { trimChar } from '../packages/core/src/internal';
 import { healthPrefix } from '../packages/health/src/utils/validate-options';
 import { parseAddress } from '../packages/mail/src/address/parse-address';
@@ -74,24 +73,6 @@ describe('linear-time parsing', () => {
     const { value, ms } = timed(() => healthPrefix({ path: `${'/'.repeat(200_000)}x` }));
 
     expect(value).toBe(`${'/'.repeat(200_000)}x`);
-    expect(ms).toBeLessThan(1000);
-  });
-
-  test('.env comments after whitespace, and long space runs', () => {
-    const parsed = parseEnvFile('A=1 # c\nB=x#y\nC=a \t # c # d\nD=#x\n');
-
-    expect([...parsed].map(([k, v]) => [k, v.value])).toEqual([
-      ['A', '1'],
-      ['B', 'x#y'],
-      ['C', 'a'],
-      ['D', '#x'],
-    ]);
-    expect(parseEnvFile('F=1\rG=2\r\nH=3').get('G')!.value).toBe('2');
-    const long = `x${' '.repeat(100_000)}y`;
-    const { value, ms } = timed(() => parseEnvFile(`E=${long}\nK=${' '.repeat(100_000)}x\ry\n`));
-
-    expect(value.get('E')!.value).toBe(long);
-    expect(value.get('K')!.value).toBe('x');
     expect(ms).toBeLessThan(1000);
   });
 });
