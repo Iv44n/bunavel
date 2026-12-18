@@ -282,18 +282,10 @@ describe('start: env files', () => {
 
   test('no usable temp dir: warns and passes everything on', () => {
     const dir = project({ '.env': 'A=1\n' });
-    const saved = process.env.TMPDIR;
     const warnings: string[] = [];
+    const missing = join(dir, 'missing');
 
-    process.env.TMPDIR = join(dir, 'missing');
-
-    try {
-      expect(childEnv(dir, { A: '1' }, [], (t) => warnings.push(t))).toEqual({ A: '1' });
-    } finally {
-      if (saved === undefined) delete process.env.TMPDIR;
-      else process.env.TMPDIR = saved;
-    }
-
+    expect(childEnv(dir, { A: '1' }, [], (t) => warnings.push(t), missing)).toEqual({ A: '1' });
     expect(warnings).toHaveLength(1);
   });
 

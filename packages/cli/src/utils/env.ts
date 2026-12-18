@@ -31,11 +31,14 @@ type Mode = Partial<Record<ModeVar, string>>;
  * Runs `fn` with the path of an empty bunfig in a private temp dir, removed afterwards.
  * Returns undefined if anything throws (no writable temp dir, a spawn that can't start).
  */
-function withEmptyBunfig<T>(fn: (config: string) => T | undefined): T | undefined {
+function withEmptyBunfig<T>(
+  fn: (config: string) => T | undefined,
+  tempRoot: string = tmpdir(),
+): T | undefined {
   let dir: string | undefined;
 
   try {
-    dir = mkdtempSync(join(tmpdir(), 'bunavel-env-'));
+    dir = mkdtempSync(join(tempRoot, 'bunavel-env-'));
 
     const config = join(dir, 'bunfig.toml');
 
@@ -122,7 +125,11 @@ function subsets<T>(items: readonly T[]): T[][] {
  * split that assumes the fewest shell variables, so, like any other variable, a mode value
  * the files also load is stripped.
  */
-function dotenvKeys(dir: string, env: NodeJS.ProcessEnv): Set<string> | undefined {
+function dotenvKeys(
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  tempRoot?: string,
+): Set<string> | undefined {
   const present = MODE_VARS.filter((k) => env[k] !== undefined);
   const isMode = (k: string) => (MODE_VARS as readonly string[]).includes(k);
 
@@ -153,7 +160,7 @@ function dotenvKeys(dir: string, env: NodeJS.ProcessEnv): Set<string> | undefine
     for (const k of present) if (!shellMode.includes(k)) strip.add(k);
 
     return strip;
-  });
+  }, tempRoot);
 }
 
 /**
@@ -174,6 +181,7 @@ export function childEnv(
   env: NodeJS.ProcessEnv = process.env,
   execArgv: string[] = process.execArgv,
   warn: (text: string) => void = () => {},
+  tempRoot?: string,
 ): Record<string, string> {
   const result: Record<string, string> = {};
 
@@ -181,7 +189,7 @@ export function childEnv(
 
   if (execArgv.includes('--no-env-file') || !hasDefaultEnvFiles(dir)) return result;
 
-  const fromDotenv = dotenvKeys(dir, env);
+  const fromDotenv = dotenvKeys(dir, env, tempRoot);
 
   if (fromDotenv === undefined) {
     warn(
