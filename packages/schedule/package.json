@@ -2,7 +2,7 @@
   "name": "@bunavel/schedule",
   "version": "0.2.0",
   "private": true,
-  "description": "@Cron, @Interval and @Timeout on Bun's native cron.",
+  "description": "@Cron, @Interval, @Timeout and CronExpression on Bun's native cron.",
   "keywords": [
     "bun",
     "bunavel",

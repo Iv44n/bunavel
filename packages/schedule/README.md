@@ -2,7 +2,7 @@
 
 > An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
 
-`@Cron`, `@Interval` and `@Timeout` for scheduled tasks, on Bun's native cron.
+`@Cron`, `@Interval` and `@Timeout` for scheduled tasks, on Bun's native cron, and `CronExpression` names for common schedules.
 
 ## Install
 

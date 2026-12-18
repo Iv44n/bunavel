@@ -8,6 +8,13 @@ minor release may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **`CronExpression` in `bunavel/schedule`.** Named schedules for `@Cron()` and `addCron()`, such as
+  `@Cron(CronExpression.EVERY_5_MINUTES)` or `CronExpression.MONDAY_TO_FRIDAY_AT_9AM`. Every value is
+  a plain 5-field expression. There are no sub-minute entries, since Bun's cron has no seconds field;
+  `@Interval()` covers those.
+
 ## [0.2.0] - 2026-12-19
 
 **bunavel 0.2.0 requires Bun 1.5.0 or later** and refuses to start on an older Bun. Run
