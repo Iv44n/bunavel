@@ -1,5 +1,6 @@
 import type { HTMLBundle } from 'bun';
 import { resolve } from 'node:path';
+import { trimChar } from '@bunavel/core/internal';
 import type { BunHandler } from '../compiler/compiler.types';
 import type { HtmlDef, HtmlOptions } from './html.interface';
 
@@ -43,13 +44,13 @@ export function htmlDef(path: string, bundle: unknown, options: HtmlOptions = {}
     throw new Error(`${where}: 'exclude' only applies to a wildcard page like '/*'`);
   }
 
-  const base = wildcard ? literal.replace(/\/+$/, '') : undefined;
+  const base = wildcard ? trimChar(literal, '/', 'end') : undefined;
   const exclude = (options.exclude ?? (wildcard ? ['/api'] : [])).map((p) => {
     if (!plainPath(p) || p === '/') {
       throw new Error(`${where}: exclude '${p}' must be a plain path prefix like '/api'`);
     }
 
-    return p.replace(/\/+$/, '');
+    return trimChar(p, '/', 'end');
   });
 
   for (const p of exclude) {

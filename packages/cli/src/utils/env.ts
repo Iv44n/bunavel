@@ -18,18 +18,19 @@ export function defaultEnvFiles(dir: string, nodeEnv = process.env.NODE_ENV): st
 export function parseEnvFile(text: string): Map<string, { value: string; expanded: boolean }> {
   const out = new Map<string, { value: string; expanded: boolean }>();
 
-  for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*(?:export\s+)?([\w.-]+)\s*[=:]\s*(.*)$/.exec(line);
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    // Match only the key: a trailing `\s*(.*)$` would backtrack over long space runs.
+    const m = /^\s*(?:export\s+)?([\w.-]+)\s*[=:]/.exec(line);
 
     if (!m) continue;
 
-    let raw = m[2]!.trim();
+    let raw = line.slice(m[0].length).trim();
     const quote = raw[0];
 
     if ((quote === '"' || quote === "'" || quote === '`') && raw.indexOf(quote, 1) > 0) {
       raw = raw.slice(1, raw.indexOf(quote, 1));
     } else {
-      raw = raw.replace(/\s+#.*$/, '');
+      raw = stripComment(raw);
     }
 
     out.set(m[1]!, { value: raw, expanded: quote !== "'" && /(^|[^\\])\$/.test(raw) });
@@ -67,4 +68,19 @@ export function childEnv(
   }
 
   return result;
+}
+
+/** Cuts an unquoted value at the first `#` that follows whitespace, and that whitespace. */
+function stripComment(raw: string): string {
+  for (let i = 1; i < raw.length; i++) {
+    if (raw[i] !== '#' || !/\s/.test(raw[i - 1]!)) continue;
+
+    let start = i - 1;
+
+    while (start > 0 && /\s/.test(raw[start - 1]!)) start--;
+
+    return raw.slice(0, start);
+  }
+
+  return raw;
 }

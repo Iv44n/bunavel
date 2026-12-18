@@ -7,6 +7,8 @@
 import './polyfills/symbol-metadata';
 export { ownList } from './utils/own-list';
 export { readMeta } from './utils/read-meta';
+// strings
+export { trimChar } from './utils/trim-char';
 // optional peers
 export type { PeerSpec } from './interfaces/peer-spec.interface';
 export { isModuleNotFound } from './utils/is-module-not-found';

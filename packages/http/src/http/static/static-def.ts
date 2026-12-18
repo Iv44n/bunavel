@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { statSync } from 'node:fs';
+import { trimChar } from '@bunavel/core/internal';
 import type { StaticAssetsOptions, StaticDef } from './static.interface';
 
 export function staticDef(dir: string, options: StaticAssetsOptions = {}): StaticDef {
@@ -12,7 +13,7 @@ export function staticDef(dir: string, options: StaticAssetsOptions = {}): Stati
     );
   }
 
-  const prefix = raw.replace(/\/+$/, '');
+  const prefix = trimChar(raw, '/', 'end');
   const root = resolve(dir);
   let isDir = false;
 

@@ -1,3 +1,4 @@
+import { trimChar } from '@bunavel/core/internal';
 import { formatAddress } from '../address/format-address';
 import { MailTransportError } from '../errors/mail-transport.error';
 import type { Address } from '../interfaces/address.interface';
@@ -42,7 +43,7 @@ export function postmark(options: PostmarkOptions): MailTransport {
     throw new Error('postmark(): serverToken is required');
 
   const name = options.name ?? 'postmark';
-  const baseUrl = (options.baseUrl ?? 'https://api.postmarkapp.com').replace(/\/+$/, '');
+  const baseUrl = trimChar(options.baseUrl ?? 'https://api.postmarkapp.com', '/', 'end');
   const doFetch = options.fetch ?? fetch;
   const list = (a: readonly Address[]) => a.map(formatAddress).join(', ');
 

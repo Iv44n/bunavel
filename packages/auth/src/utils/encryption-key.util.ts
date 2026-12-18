@@ -1,4 +1,5 @@
 import { hkdfSync, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { trimChar } from '@bunavel/core/internal';
 import { BASE64URL, HEX_KEY, KEY_ID, KEY_LENGTH } from '../encryption.constants';
 import type {
   DeriveKeyOptions,
@@ -48,8 +49,8 @@ export function parseKeyMaterial(material: KeyMaterial, where = 'key'): Uint8Arr
   let bytes: Uint8Array | undefined;
 
   if (allow !== 'base64' && HEX_KEY.test(text)) bytes = Buffer.from(text, 'hex');
-  else if (allow !== 'hex' && (BASE64.test(text) || BASE64URL.test(text.replace(/=+$/, ''))))
-    bytes = Buffer.from(text.replace(/=+$/, ''), BASE64.test(text) ? 'base64' : 'base64url');
+  else if (allow !== 'hex' && (BASE64.test(text) || BASE64URL.test(trimChar(text, '=', 'end'))))
+    bytes = Buffer.from(trimChar(text, '=', 'end'), BASE64.test(text) ? 'base64' : 'base64url');
 
   if (!bytes || bytes.byteLength !== KEY_LENGTH)
     throw new TypeError(

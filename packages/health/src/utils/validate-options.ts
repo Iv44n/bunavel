@@ -1,3 +1,4 @@
+import { trimChar } from '@bunavel/core/internal';
 import { DEFAULT_PATH } from '../health.constants';
 import type { HealthCheck } from '../health.types';
 import type { HealthModuleOptions } from '../interfaces/health-module-options.interface';
@@ -19,7 +20,7 @@ export function uniqueNames(checks: HealthCheck[]): void {
 
 /** @internal The endpoints' prefix without a trailing slash, or null for none. */
 export function healthPrefix(options: HealthModuleOptions): string | null {
-  return options.path === null ? null : (options.path ?? DEFAULT_PATH).replace(/\/+$/, '');
+  return options.path === null ? null : trimChar(options.path ?? DEFAULT_PATH, '/', 'end');
 }
 
 /** @internal Fails `forRoot()` at boot on a bad option. */

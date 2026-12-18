@@ -1,4 +1,4 @@
-import type { CallOp } from '@bunavel/core/internal';
+import { trimChar, type CallOp } from '@bunavel/core/internal';
 import { OtlpTraceExporter } from '../export/otlp-trace-exporter';
 import { parseHeaders } from '../export/otlp-http';
 import type { KeyValue } from '../export/otlp-json';
@@ -48,9 +48,10 @@ export function otlpSettings(
   timeoutMs: number;
 } {
   const upper = signal.toUpperCase();
-  const base = (o.endpoint ?? env('OTEL_EXPORTER_OTLP_ENDPOINT') ?? DEFAULT_OTLP_ENDPOINT).replace(
-    /\/+$/,
-    '',
+  const base = trimChar(
+    o.endpoint ?? env('OTEL_EXPORTER_OTLP_ENDPOINT') ?? DEFAULT_OTLP_ENDPOINT,
+    '/',
+    'end',
   );
   const url = o.url ?? env(`OTEL_EXPORTER_OTLP_${upper}_ENDPOINT`) ?? `${base}/v1/${signal}`;
   const protocolEnv =

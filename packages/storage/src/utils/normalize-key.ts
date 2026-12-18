@@ -1,3 +1,5 @@
+import { trimChar } from '@bunavel/core/internal';
+
 /**
  * Validates a key and returns it the way Bun's S3 client will address it
  * (backslashes become `/`, leading and trailing slashes are dropped; Bun
@@ -9,7 +11,7 @@
 export function normalizeKey(key: string): string {
   if (typeof key !== 'string') throw new TypeError('Storage: key must be a string');
 
-  const normalized = key.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const normalized = trimChar(key.replaceAll('\\', '/'), '/');
 
   if (normalized === '') throw new TypeError('Storage: key must not be empty');
 

@@ -124,6 +124,22 @@ const full: MailMessage = {
   tags: { category: 'invoice' },
 };
 
+test('a baseUrl with trailing slashes still posts to the provider path', async () => {
+  await new Mailer({ from: FROM, transport: re({ baseUrl: `${resendApi.url}///` }) }).send({
+    to: 'a@x.dev',
+    subject: 's',
+    text: 't',
+  });
+  await new Mailer({ from: FROM, transport: pm({ baseUrl: `${postmarkApi.url}/` }) }).send({
+    to: 'a@x.dev',
+    subject: 's',
+    text: 't',
+  });
+
+  expect(resendApi.requests.map((r) => r.path)).toEqual(['/emails']);
+  expect(postmarkApi.requests.map((r) => r.path)).toEqual(['/email']);
+});
+
 describe('resend()', () => {
   test('maps every field to POST /emails, with auth, user agent and idempotency key', async () => {
     const m = new Mailer({ from: FROM, transport: re() });

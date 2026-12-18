@@ -5,7 +5,9 @@ import { unsafeHeaderValue } from '../utils/unsafe-header-value';
 // Deliberately loose (local@domain, nothing that would break a header): providers do the
 // real check, and RFC 5322 allows far more than a regex should try to.
 const ADDRESS = /^[^\s@<>(),;:"\\[\]]+@[^\s@<>(),;:"\\[\]]+$/;
-const NAMED = /^\s*(?:"((?:[^"\\]|\\.)*)"|([^<>"]*?))\s*<([^<>]*)>\s*$/;
+// Run on trimmed input. No `\s*` next to the unquoted name: the two would share every
+// space between them and backtrack polynomially; the name is trimmed afterwards instead.
+const NAMED = /^(?:"((?:[^"\\]|\\.)*)"\s*|([^<>"]*))<([^<>]*)>$/;
 
 /**
  * Parse one address. Returns the issue rather than throwing, so the caller can collect
@@ -20,7 +22,7 @@ export function parseAddress(input: unknown, field: string): Address | AddressIs
 
     if (unsafe) return { issue: `${field}: ${JSON.stringify(input)} ${unsafe}` };
 
-    const named = NAMED.exec(input);
+    const named = NAMED.exec(input.trim());
 
     if (named) {
       // Unquoted, `a@x.dev, Bob <b@y.dev>` would read as one recipient named "a@x.dev, Bob".

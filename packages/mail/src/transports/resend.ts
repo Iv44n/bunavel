@@ -1,3 +1,4 @@
+import { trimChar } from '@bunavel/core/internal';
 import { formatAddress } from '../address/format-address';
 import { MailTransportError } from '../errors/mail-transport.error';
 import type { PreparedMessage } from '../interfaces/prepared-message.interface';
@@ -44,7 +45,7 @@ export function resend(options: ResendOptions): MailTransport {
     throw new Error('resend(): apiKey is required');
 
   const name = options.name ?? 'resend';
-  const baseUrl = (options.baseUrl ?? 'https://api.resend.com').replace(/\/+$/, '');
+  const baseUrl = trimChar(options.baseUrl ?? 'https://api.resend.com', '/', 'end');
   const doFetch = options.fetch ?? fetch;
 
   const payload = (m: PreparedMessage): Record<string, unknown> => {
