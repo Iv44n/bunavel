@@ -1,6 +1,9 @@
 import { inject, Module, ModuleRef, type DynamicModule, type Token } from '@bunavel/core';
 import { runDetached } from '@bunavel/core/internal';
 import { OtelApiBridge } from './bridge/otel-api-bridge';
+import { EXIT_FLUSH_MS } from './errors/errors.constants';
+import { recordUnhandled } from './errors/record-unhandled';
+import { watchUnhandledErrors } from './errors/unhandled-errors';
 import type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
 import type {
   TelemetryModuleAsyncOptions,
@@ -51,8 +54,95 @@ class TelemetryLifecycle {
     }
   }
 
+  private exitFlush: Promise<void> | undefined;
+  private bridgeFlush: Promise<void> | undefined;
+
+  /**
+   * Records the errors that escape to the process, from boot (not construction: a boot that
+   * fails before it leaves no process listener behind).
+   */
+  private watchUnhandled(): void {
+    const { tracer } = this.telemetry;
+    const tracing = this.telemetry.options.tracing;
+
+    if (!tracer || !tracing) return;
+
+    const { exceptions, rejections } = tracing.errors.unhandled;
+
+    if (!exceptions && !rejections) return;
+
+    this.undo.push(
+      watchUnhandledErrors(this.instrumentation, {
+        exceptions,
+        rejections,
+        record: (error, origin, ownsExit) => {
+          recordUnhandled(tracer, error, origin);
+          this.exportNow();
+
+          return ownsExit ? this.flushBeforeExit() : undefined;
+        },
+      }),
+    );
+  }
+
+  /**
+   * The export starts now, before the app's own handler (which may exit) runs: the batch
+   * processor's next export, or, through the OpenTelemetry SDK bridge, its provider's
+   * forceFlush() (one at a time, not awaited).
+   */
+  private exportNow(): void {
+    const { processor, bridge } = this.telemetry;
+
+    if (processor) {
+      void processor.exportNow();
+
+      return;
+    }
+
+    this.bridgeFlush ??= bridge
+      ?.forceFlush(EXIT_FLUSH_MS)
+      .finally(() => (this.bridgeFlush = undefined));
+  }
+
+  /**
+   * bunavel ends the process on this error itself: the export already started gets until
+   * EXIT_FLUSH_MS to finish, waited for before the exit. Spans only, one flush at a time.
+   */
+  private flushBeforeExit(): Promise<void> | undefined {
+    if (this.exitFlush) return this.exitFlush;
+
+    const { processor, bridge } = this.telemetry;
+    // Through the OpenTelemetry SDK bridge, spans are in the SDK's pipeline: its provider's.
+    // A flush started for an earlier error may predate this span: a fresh one follows it.
+    // Through the collapse stage first: what it holds and its waiting summaries go too.
+    const flush = processor
+      ? this.telemetry.flushSpans(EXIT_FLUSH_MS, false)
+      : bridge &&
+        (this.bridgeFlush ?? Promise.resolve()).then(() => bridge.forceFlush(EXIT_FLUSH_MS));
+
+    if (!flush) return undefined;
+
+    return (this.exitFlush = flush.catch(() => {}).finally(() => (this.exitFlush = undefined)));
+  }
+
   /** Starts the metric export and, if asked, the Prometheus endpoint on a port of its own. */
   onApplicationBootstrap(): void {
+    const before = this.undo.length;
+
+    try {
+      this.watchUnhandled();
+      this.startMetrics();
+    } catch (error) {
+      // A failed boot (the Prometheus port taken) leaves nothing hooked into the process.
+      for (const undo of this.undo.splice(before).reverse()) undo();
+
+      this.telemetry.reader?.stopTimer();
+
+      throw error;
+    }
+  }
+
+  private startMetrics(): void {
     // Detached: the timer and the server keep the async context they start in (init() run
     // inside a span or a request would parent every export and scrape to it).
     runDetached(() => {

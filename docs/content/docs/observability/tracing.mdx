@@ -204,6 +204,103 @@ TelemetryModule.forRoot({
 
 Bun lets go of a body nobody read once the response is sent, so a copy of a body the handler never reads may fail to read; handle the rejection in `onResponse`.
 
+## Error tracking
+
+When a traced call fails, or you call `span.recordException(error)`, the span gets an `exception` event with the OpenTelemetry attributes:
+
+| Attribute              | Value                                                                                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exception.type`       | The error's name, such as `TypeError` (`typeof` for a thrown primitive, `null` for `null`, `Object` for any other object without a string `stack`, whose `name` is data). `error.type`, on spans and metrics, is the same |
+| `exception.message`    | Its message                                                                                                                                                                                                               |
+| `exception.stacktrace` | Its stack, followed by its causes, outermost first                                                                                                                                                                        |
+
+### Causes
+
+An error's `cause`, and the `errors` of an `AggregateError`, go into `exception.stacktrace` after the error's own stack, so a backend shows what really failed:
+
+```text
+Error: loading user 7 failed
+    at UsersService.findOne (/app/src/users/users.service.ts:31:13)
+Caused by: Error: query failed
+    at Db.query (/app/src/db.ts:12:11)
+Caused by: RangeError: socket closed
+    at Socket.read (/app/src/socket.ts:40:9)
+```
+
+The errors of an `AggregateError` are listed one level deeper, as `Aggregated error 1 of 3: ...`, each with its own causes. A cause that isn't an error, such as a string, is named by its type: `Caused by: string: disk full`.
+
+The chain is bounded, so a hostile or accidental error can't make the event huge:
+
+- Causes are followed 8 deep (`maxCauseDepth`), and 10 errors of an `AggregateError` are listed (`maxAggregateErrors`). What's cut is marked as not shown.
+- An error that is its own cause, directly or further down, is named as `[circular]` and not followed again. One that appears in two branches of an `AggregateError` is described in both.
+- The message is cut at 8 KiB and the stacktrace at 32 KiB, after credentials are redacted.
+
+### Source context
+
+Set `sourceContext` to attach the source lines around the top frames that point at your own code.
+
+```ts
+TelemetryModule.forRoot({
+  tracing: { errors: { sourceContext: true } }, // or { lines: 3, frames: 3, root: '/app' }
+});
+```
+
+The event then also has OpenTelemetry's `code.file.path`, `code.line.number`, `code.column.number` and `code.function.name` for the top app frame, and the lines in `bunavel.exception.source_context`:
+
+```text
+at UsersService.findOne (/app/src/users/users.service.ts:31:13)
+  28 |   async findOne(id: string) {
+  29 |     const user = await this.db.users.find(id);
+  30 |     if (!user)
+> 31 |       throw new NotFoundException(`[redacted]`);
+  32 |     return user;
+  33 |   }
+```
+
+App frames are those under `root`, the app's directory (`process.cwd()` by default), and not in `node_modules`. The top one gives the `code.*` attributes even when its file can't be read, so they never name a caller instead.
+
+Where the lines come from:
+
+- **TypeScript run directly.** Bun's stacks already point at the lines of your `.ts` files, which are read as they are.
+- **`bun build --target=bun --sourcemap`.** Bun applies the map to the stack itself, so frames name your original files, and those are read from disk. Deploy the sources alongside the bundle if you want context.
+- **Other bundles with a source map** (`--target=node`, or another bundler's output). Bun leaves their frames on the bundle, so bunavel resolves them through the map: `linked`, `inline`, or `external` (a `.map` file beside the output). The source comes from the map's `sourcesContent`, or from the original file when the map has none.
+- **No map, or a map that can't be parsed.** The generated line is shown, cut around the failing column.
+- **`bun build --compile`.** Frames are relative (`src/users.service.ts`), and are read under `root` when the sources are there.
+
+A stack is text that an error can shape, so a frame alone never decides what's read:
+
+- The stack's `Name: message` header is skipped whole, so `at` lines inside a message aren't taken for frames. If the message no longer matches the stack's header (it was changed after the stack was made, or a getter returns another), only the first line is skipped, and the rules below still limit what's read.
+- Only code files (`.ts`, `.js`, and their `m`, `c` and `x` forms) under `root` are read, after symlinks are resolved.
+- Nothing whose path has a dotfile or dot directory in it is read (`.env`, `.git/`).
+
+String and template literals in source context are replaced with `[redacted]`, the quotes kept; the code around them is shown. That holds on every line, the throwing one included (the error's message is in `exception.message` already), whatever a literal is called. Literals are found by a line scanner, not a parser: it tells comments, regex literals and JSX closing tags apart from strings, follows template literals through their `${...}` expressions and across lines, and follows a string continued by a trailing backslash. It fails closed: a line it can't read with certainty (a `/` that may divide or start a regex) is shown as `[redacted]` whole, and once it loses track (a quote left open at a line's end, a regex after `)` that holds a quote, a line too long to scan, nesting too deep) that line and every line after it in the file are. JSX text has no quotes around it, so in a file that may hold JSX (`.jsx`, `.tsx`, and `.js`, which Bun reads JSX in) every line from the first `<` that may open a tag is shown as `[redacted]`; the imports and declarations above it are shown. A scanner is not a parser, so treat this as defense in depth rather than a guarantee: keep secrets out of source files (in environment variables or a secrets manager), and leave source context off for code that must never leave the process. In a large file the reading goes from the top, a megabyte further per recorded error, so the first error deep in such a file may show `[redacted]` lines. What's left, comments mostly, goes through the redaction messages get (credential-shaped values, URL userinfo, `key=value` pairs), and webhook URLs are removed. The lines of a private key block are hidden whole. A long line is redacted first and then cut around the failing column, so a literal at the edge of the window is never shown in part.
+
+Source context is off by default, since it reads files when an error is recorded. Files and maps are read once and kept: the 64 most recently used, 32 MB of text at most. A file is checked for changes at most every two seconds. A frame whose file can't be read gets no lines. Recording never throws because of it.
+
+### Unhandled errors
+
+Errors that escape to the process can be recorded as ERROR spans named after the event, `uncaughtException` or `unhandledRejection`, with the `exception` event:
+
+- **Uncaught exceptions** are recorded by default. When your app has no `uncaughtException` listener of its own, bunavel adds one and takes the exit Bun would have made: it records the error, prints it as Bun does, waits for the span's export (up to a second), then exits 1. Under `bun --watch` or `--hot` it only prints, and the process stays up. When your app has its own listener, bunavel stays out of the way: it sees the error through `uncaughtExceptionMonitor`, and your listener decides. A rejection that Bun raises as an uncaught exception (under `--unhandled-rejections=strict`, or an explicit `--unhandled-rejections=throw` with no rejection listener) is handled the same way, and recorded as `unhandledRejection`; bunavel takes that exit also when you record only rejections (`unhandled: { exceptions: false, rejections: true }`), so the span is exported first. The printed error can differ from Bun's in one detail: Bun points at the line where the error was thrown, bunavel at the one where it was created (usually the same line).
+- **Other unhandled rejections** are recorded when you ask, with `unhandled: { rejections: true }` (or `unhandled: true` for both). Under the default mode they need a listener, and listening for `unhandledRejection` would by itself stop Bun acting on the rejection. Under `strict`, bunavel adds no listener, since the monitor sees every one. Under an explicit `throw`, it listens only while your app has a listener of its own (Bun raises the rejection otherwise, and the monitor sees it then). So when bunavel's listener is the only one, it does what Bun does without one: it prints the error and exits 1, or, under `--unhandled-rejections=warn-with-error-code`, writes the warning and sets the exit code. Before exiting it waits for the span's export to settle, up to a second. Under `bun --watch` or `--hot` it prints the error and keeps the process up, as Bun does, although your code goes on running where Bun would have stopped it until the next change. If your app has its own listener, that listener decides, `once` listeners included. The listeners are installed once per process, so a `bun --hot` reload doesn't add more.
+
+These spans are always sampled, so a sampler that keeps 10% of traces doesn't drop 90% of crashes, and kept when the export queue is full during a collector outage (the oldest queued span goes instead). Through the OpenTelemetry SDK bridge, the SDK's sampler still decides. Bun doesn't keep the async context in these process events, so the span usually starts a trace of its own. When a span's context is current, the new span links to it (through the SDK bridge too, with `@opentelemetry/api` 1.9 or later).
+
+For every error that escapes, the export of the queued spans starts at once, before your own `uncaughtException` handler runs. If your handler exits straight away, an OTLP request over the network may not be sent before it does; to be sure the span arrives, flush before you exit:
+
+```ts title="src/main.ts"
+const telemetry = app.get(Telemetry);
+process.on('uncaughtException', async (error) => {
+  console.error(error);
+  await telemetry.forceFlush(2000);
+  process.exit(1);
+});
+```
+
+Where bunavel ends the process itself (an uncaught exception with no listener of yours, or an unhandled rejection in the default mode), it waits for the export, up to a second. Through the OpenTelemetry SDK bridge it waits for the SDK tracer provider's `forceFlush()` instead, when the provider has one.
+
+Set `unhandled: false` to leave the process events alone.
+
 ## Log correlation
 
 With `LoggerModule` in the app too, every log line written inside a span carries `traceId` and `spanId`, the access log line included. No configuration is needed. See [Logging](/docs/application/logging).
@@ -468,6 +565,7 @@ The standard OpenTelemetry variables apply. Module options win over them.
 | `capture`          | `false`                         | See [below](#capture)                                                                                                                                                        |
 | `skip`             | none                            | Rules for spans never recorded, with everything under them; see [Skipping noisy spans](#skipping-noisy-spans)                                                                |
 | `collapse`         | off                             | `true` or `{ keep, keyAttributes, maxHeld, maxRuns }` folds runs of identical sibling spans into a summary span. See [Collapsing repeated spans](#collapsing-repeated-spans) |
+| `errors`           |                                 | See [below](#errors)                                                                                                                                                         |
 
 ### `capture`
 
@@ -479,6 +577,15 @@ The standard OpenTelemetry variables apply. Module options win over them.
 | `onResponse`       |         | `({ request, response, status, error, durationMs, span, started }) => void \| Promise<void>`    |
 
 See [Capturing headers](#capturing-headers). Bodies are never captured automatically.
+
+### `errors`
+
+| Option               | Default                                   | Description                                                                                                                                    |
+| -------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxCauseDepth`      | `8`                                       | Causes followed into `exception.stacktrace`, up to 32; `0` records the error alone                                                             |
+| `maxAggregateErrors` | `10`                                      | Errors of one `AggregateError` listed, up to 100                                                                                               |
+| `sourceContext`      | `false`                                   | `true`, or `{ lines, frames, root }`: lines either side (3, up to 20) of the top app frames (3, up to 10), read under `root` (`process.cwd()`) |
+| `unhandled`          | `{ exceptions: true, rejections: false }` | `uncaughtException` and `unhandledRejection` recorded as spans; `true` for both, `false` for neither                                           |
 
 ### `batch`
 

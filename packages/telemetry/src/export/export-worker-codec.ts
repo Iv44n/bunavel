@@ -96,6 +96,7 @@ function plainSpan(s: SpanData, origin: number, marked: { revive: boolean }): Sp
       traceId: l.traceId,
       spanId: l.spanId,
       traceState: l.traceState,
+      traceFlags: l.traceFlags,
       attributes: plainAttributes(l.attributes, marked),
     })),
     status: { code: s.status.code, message: s.status.message },

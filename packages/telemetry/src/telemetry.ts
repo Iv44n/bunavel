@@ -149,6 +149,7 @@ export class Telemetry {
       collapser ? (span) => collapser.onEnd(span) : processor && ((span) => processor.onEnd(span)),
       bridge,
       { skip: t.skip },
+      t.errors,
     );
   }
 
@@ -182,8 +183,9 @@ export class Telemetry {
   /**
    * Flushes the collapse stage into the processor, exporting between chunks so its summaries
    * never overflow the queue, then flushes (or shuts down) the processor, within one timeout.
+   * @internal Spans only: the exit flush after an uncaught error uses it.
    */
-  private async flushSpans(timeoutMs: number | undefined, closing: boolean): Promise<void> {
+  async flushSpans(timeoutMs: number | undefined, closing: boolean): Promise<void> {
     const processor = this.processor;
 
     if (!processor) return;

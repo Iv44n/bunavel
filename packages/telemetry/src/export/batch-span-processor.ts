@@ -61,10 +61,22 @@ export class BatchSpanProcessor {
     if (this.queue.length >= this.options.maxQueueSize) {
       this.stats.dropped++;
 
-      return;
+      // A crash span is kept during an outage: the oldest other span goes instead (the
+      // oldest crash span only when every queued span is one).
+      if (!span.priority) return;
+
+      const other = this.queue.findIndex((s) => !s.priority);
+
+      this.queue.splice(other < 0 ? 0 : other, 1);
     }
 
-    this.queue.push(span);
+    // A crash span goes ahead of the others (after earlier crash spans), so it's in the first
+    // batch out: the process may be ending.
+    if (span.priority) {
+      const others = this.queue.findIndex((s) => !s.priority);
+
+      this.queue.splice(others < 0 ? this.queue.length : others, 0, span);
+    } else this.queue.push(span);
 
     if (this.queue.length >= this.options.maxExportBatchSize) void this.drain();
     else if (this.timer === undefined && this.running === undefined) {
@@ -74,6 +86,17 @@ export class BatchSpanProcessor {
       }, this.options.scheduledDelayMillis);
       this.timer.unref?.();
     }
+  }
+
+  /**
+   * Starts exporting what is queued now, without waiting for the batch delay and without a
+   * flush's deadline (one export at a time, as ever: one already running carries on with
+   * the queue). The export request is made before this returns.
+   */
+  exportNow(): Promise<void> {
+    if (this.closed || (!this.running && this.queue.length === 0)) return Promise.resolve();
+
+    return this.drain();
   }
 
   /** Exports what is queued, batch by batch; resolves when the queue is empty. */

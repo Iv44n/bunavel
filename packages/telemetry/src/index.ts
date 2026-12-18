@@ -58,6 +58,12 @@ export type {
 } from './interfaces/http-capture-options.interface';
 export type { ResolvedHttpCapture } from './interfaces/resolved-http-capture.interface';
 export type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
+export type {
+  ErrorTrackingOptions,
+  SourceContextOptions,
+  UnhandledErrorOptions,
+  ResolvedErrorTracking,
+} from './interfaces/error-tracking-options.interface';
 export { Metrics } from './metrics/metrics';
 export {
   Counter,

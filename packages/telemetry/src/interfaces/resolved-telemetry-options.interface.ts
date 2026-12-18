@@ -2,6 +2,7 @@ import type { CallOp } from '@bunavel/core/internal';
 import type { MetricExporter } from '../export/metric-reader';
 import type { KeyValue } from '../export/otlp-json';
 import type { ResolvedHttpCapture } from './resolved-http-capture.interface';
+import type { ResolvedErrorTracking } from './error-tracking-options.interface';
 import type { Sampler } from './sampler.interface';
 import type { ResolvedCollapse } from './span-collapse.interface';
 import type { SkipPredicate } from './span-skip.interface';
@@ -21,6 +22,7 @@ export interface ResolvedTracing {
   skip: SkipPredicate | undefined;
   /** Undefined: collapsing off. */
   collapse: ResolvedCollapse | undefined;
+  errors: ResolvedErrorTracking;
 }
 
 export interface ResolvedMetrics {

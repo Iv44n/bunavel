@@ -68,9 +68,27 @@ minor release may include breaking changes.
 - **`@Span()` spans carry `code.function.name`** (`Class.method`). A static method's span is now
   named after its class (`Orders.load`; it was `Function.load`), and a method of an anonymous
   class `anonymous.method` (it was `Object.method`).
+- **Error tracking in `bunavel/telemetry`.** An error recorded on a span now carries its whole
+  cause chain in `exception.stacktrace` (`Caused by:` for `Error.cause`, `Aggregated error i of n:`
+  for an `AggregateError`), bounded in depth and size, safe with cycles, and redacted like the
+  message. `tracing.errors.sourceContext` (off by default) attaches the source lines around the
+  top app frames, under the app's directory only, every string and template literal replaced
+  with `[redacted]`, resolved through a bundle's source map where Bun leaves its frames
+  unmapped, with OpenTelemetry's `code.*` attributes. Where the scanner can't tell strings
+  from code it masks the line whole, and every line after it when it lost track; in a file
+  that may hold JSX (`.jsx`, `.tsx`, `.js`) every line from the first tag on is masked. Uncaught exceptions are recorded as
+  always-sampled ERROR spans: with no `uncaughtException` listener of the app's, bunavel prints
+  the error and exits 1 as Bun would, once the span's export settles (up to a second); with one,
+  it only watches. Unhandled rejections are recorded with
+  `tracing.errors.unhandled: { rejections: true }`, the same way.
 
 ### Changed
 
+- **`error.type` of a thrown non-Error value.** On spans, as the `error.type` metric label, and
+  as `exception.type`, a thrown plain object (one without a
+  string `stack`) is now `Object` (it was `object`), whatever its `name` property says, which
+  keeps the label's cardinality bounded. A thrown `null` is now `null` (it was `object`).
+  Dashboards and alerts that match `error.type="object"` need updating.
 - An unrecognised value in an `OTEL_EXPORTER_OTLP_*_PROTOCOL` variable (or a compression
   variable) logs one warning and is skipped: an unknown per-signal value gives way to the general
   variable, then to the default. `OtlpOptions.timeout` must be a finite positive number.

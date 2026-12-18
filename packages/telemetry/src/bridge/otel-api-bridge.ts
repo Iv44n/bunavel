@@ -26,7 +26,7 @@ interface OtelApi {
       name: string,
       version?: string,
     ): { startSpan(name: string, o: object, ctx: unknown): OtelSpan };
-    getTracerProvider(): { getDelegate?(): object };
+    getTracerProvider(): { getDelegate?(): object; forceFlush?(): Promise<unknown> };
     setSpanContext(ctx: unknown, sc: object): unknown;
   };
   ROOT_CONTEXT: unknown;
@@ -82,6 +82,29 @@ export class OtelApiBridge {
     return new OtelApiBridge(api, version);
   }
 
+  /**
+   * Asks the SDK's tracer provider to export what it holds, within `timeoutMs`: when the
+   * process is about to exit on an error. A provider without `forceFlush()` is left alone.
+   */
+  async forceFlush(timeoutMs: number): Promise<void> {
+    try {
+      const provider = this.api.trace.getTracerProvider();
+      const target = (provider.getDelegate?.() ?? provider) as { forceFlush?: () => unknown };
+
+      if (typeof target.forceFlush !== 'function') return;
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      await Promise.race([
+        Promise.resolve(target.forceFlush()).catch(() => {}),
+        new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs))),
+      ]);
+      clearTimeout(timer);
+    } catch {
+      // A provider that throws: the exit goes ahead.
+    }
+  }
+
   start(
     name: string,
     kind: SpanKind,
@@ -123,6 +146,17 @@ export class OtelApiBridge {
         span.setAttributes(ours.attributes);
 
         for (const e of ours.events) span.addEvent(e.name, e.attributes, hr(e.timeNs, origin));
+
+        for (const l of ours.links)
+          span.addLink?.({
+            context: {
+              traceId: l.traceId,
+              spanId: l.spanId,
+              traceFlags: l.traceFlags ?? 0,
+              traceState: l.traceState ? this.api.createTraceState?.(l.traceState) : undefined,
+            },
+            attributes: l.attributes,
+          });
 
         if (ours.status.code !== SpanStatusCode.UNSET) span.setStatus(ours.status);
 

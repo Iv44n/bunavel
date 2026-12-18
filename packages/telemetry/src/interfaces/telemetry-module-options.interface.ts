@@ -3,6 +3,7 @@ import type { AttributeValue } from '@bunavel/core/internal';
 import type { MetricExporter } from '../export/metric-reader';
 import type { OtlpCompression, OtlpProtocol } from './otlp-settings.interface';
 import type { HttpCaptureOptions } from './http-capture-options.interface';
+import type { ErrorTrackingOptions } from './error-tracking-options.interface';
 import type { Sampler } from './sampler.interface';
 import type { SpanCollapseOptions } from './span-collapse.interface';
 import type { SpanSkipRule } from './span-skip.interface';
@@ -89,6 +90,12 @@ export interface TracingOptions {
    * first `keep`. Off by default: `true` or options turn it on.
    */
   collapse?: SpanCollapseOptions | boolean;
+  /**
+   * How errors recorded on spans are described: cause chains (on), source context (off),
+   * and spans for errors that escape to the process: `uncaughtException` (on),
+   * `unhandledRejection` (off unless asked).
+   */
+  errors?: ErrorTrackingOptions;
 }
 
 export interface PrometheusOptions {

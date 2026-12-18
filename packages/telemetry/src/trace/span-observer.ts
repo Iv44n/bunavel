@@ -9,7 +9,8 @@ import type { ResolvedHttpCapture } from '../interfaces/resolved-http-capture.in
 import type { SpanContext } from '../interfaces/span-context.interface';
 import { SpanKind, SpanStatusCode } from '../interfaces/span-data.interface';
 import { HttpCapture, reportCapture } from './http-capture';
-import { Span, safeString } from './span';
+import { errorSummary } from '../errors/exception-attributes';
+import { Span } from './span';
 import { contextOf, incoming, isEntry, resolveUnsampled, UNSAMPLED } from './span-lookup';
 import { formatTraceparent, TRACEPARENT_HEADER, TRACESTATE_HEADER } from './trace-context';
 import type { Tracer } from './tracer';
@@ -138,15 +139,11 @@ export class SpanObserver implements CallObserver {
         ((call.op === 'http' && status >= 500) || (call.op === 'fetch' && status >= 400));
 
       if (error !== undefined) {
+        const { type, message } = errorSummary(error);
+
         span.recordException(error);
-        span.setAttribute(
-          'error.type',
-          error instanceof Error ? error.name || 'Error' : typeof error,
-        );
-        span.setStatus(
-          SpanStatusCode.ERROR,
-          error instanceof Error ? safeString(error.message) : safeString(error),
-        );
+        span.setAttribute('error.type', type);
+        span.setStatus(SpanStatusCode.ERROR, message);
       } else if (badStatus) {
         span.setAttribute('error.type', String(status));
         span.setStatus(SpanStatusCode.ERROR);

@@ -68,6 +68,13 @@ export class PeriodicMetricReader {
     this.timer.unref?.();
   }
 
+  /** Stops the export timer without exporting (a boot that failed after start()). */
+  stopTimer(): void {
+    if (this.timer !== undefined) clearInterval(this.timer);
+
+    this.timer = undefined;
+  }
+
   /**
    * Collects and exports now (or waits for the export in flight). Once shutdown has begun, it
    * waits for shutdown's last export instead.

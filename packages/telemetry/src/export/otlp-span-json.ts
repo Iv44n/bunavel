@@ -95,7 +95,7 @@ function spanJson(s: SpanData): string {
     out += `,"links":[${s.links
       .map(
         (l) =>
-          `{"traceId":"${l.traceId}","spanId":"${l.spanId}"${l.traceState ? `,"traceState":${quote(l.traceState)}` : ''},"attributes":${attributesJson(l.attributes)}}`,
+          `{"traceId":"${l.traceId}","spanId":"${l.spanId}"${l.traceState ? `,"traceState":${quote(l.traceState)}` : ''},"attributes":${attributesJson(l.attributes)}${l.traceFlags === undefined ? '' : `,"flags":${l.traceFlags & 0xff}`}}`,
       )
       .join(',')}]`;
   }

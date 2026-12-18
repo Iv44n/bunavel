@@ -1,5 +1,7 @@
 import type { Attributes } from '@bunavel/core/internal';
 import type { OtelApiBridge } from '../bridge/otel-api-bridge';
+import { DEFAULT_ERROR_TRACKING } from '../errors/errors.constants';
+import type { ResolvedErrorTracking } from '../interfaces/error-tracking-options.interface';
 import type { Sampler } from '../interfaces/sampler.interface';
 import type { SpanContext } from '../interfaces/span-context.interface';
 import type { SpanKind } from '../interfaces/span-data.interface';
@@ -21,11 +23,15 @@ export class Tracer {
     /** Spans go to the app's OpenTelemetry SDK instead (see OtelApiBridge). */
     private readonly bridge?: OtelApiBridge,
     private readonly hooks: TracerHooks = {},
+    /** How recorded errors are described (cause chains, source context). */
+    private readonly errors: ResolvedErrorTracking = DEFAULT_ERROR_TRACKING,
   ) {}
 
   /**
    * A span, child of `parent` (or the root of a new trace). Sampled out, it still carries ids
    * and the parent's tracestate, so its context propagates with the sampled flag off.
+   * `alwaysSample` records it whatever the sampler says (a crash must not be sampled away);
+   * through the OpenTelemetry SDK bridge, the SDK's sampler still decides.
    */
   startSpan(
     name: string,
@@ -33,6 +39,7 @@ export class Tracer {
     parent: SpanContext | undefined,
     startNs = Bun.nanoseconds(),
     attributes?: Attributes,
+    alwaysSample = false,
   ): Span {
     const local = parent !== undefined && parent.isRemote !== true;
 
@@ -40,8 +47,10 @@ export class Tracer {
     if (local && isSkipped(parent)) return this.skip(name, kind, parent, startNs);
 
     if (this.bridge) {
-      // The SDK's sampler decides inside start(), whatever the parent's flag: rules always run.
-      if (this.skips(name, kind, parent, attributes)) return this.skip(name, kind, parent, startNs);
+      // The SDK's sampler decides inside start(), whatever the parent's flag: rules always run
+      // (on all but an always-sampled crash span).
+      if (!alwaysSample && this.skips(name, kind, parent, attributes))
+        return this.skip(name, kind, parent, startNs);
 
       const b = this.bridge.start(name, kind, parent, startNs, attributes);
 
@@ -56,6 +65,7 @@ export class Tracer {
         b.recording,
         this.limits,
         b.finish,
+        this.errors,
       );
 
       span.parentRemote = parent?.isRemote === true;
@@ -67,11 +77,12 @@ export class Tracer {
     }
 
     const traceId = parent?.traceId ?? newTraceId();
-    const sampled = this.sampler.shouldSample(traceId, parent, name, kind);
+    const sampled = alwaysSample || this.sampler.shouldSample(traceId, parent, name, kind);
 
     // Rules run on sampled spans only: an unsampled one records nothing anyway. The sampler
-    // therefore sees spans a rule then skips (a ratio sampler counts them in its share).
-    if (sampled && this.skips(name, kind, parent, attributes))
+    // therefore sees spans a rule then skips (a ratio sampler counts them in its share). An
+    // always-sampled crash span is never skipped: `errors.unhandled` turns those off.
+    if (sampled && !alwaysSample && this.skips(name, kind, parent, attributes))
       return this.skip(name, kind, parent, startNs, traceId);
 
     const context: SpanContext = {
@@ -89,6 +100,7 @@ export class Tracer {
       sampled,
       this.limits,
       this.sink,
+      this.errors,
     );
 
     span.parentRemote = parent?.isRemote === true;

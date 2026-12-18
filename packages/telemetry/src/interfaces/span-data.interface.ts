@@ -26,6 +26,8 @@ export interface SpanEvent {
 export interface SpanLink {
   traceId: string;
   spanId: string;
+  /** The linked span's trace flags (sampled: 1), when known. */
+  traceFlags?: number;
   traceState?: string;
   attributes?: SpanAttributes;
 }
@@ -54,4 +56,9 @@ export interface SpanData {
   readonly status: { code: SpanStatusCode; message?: string };
   readonly droppedAttributes: number;
   readonly droppedEvents: number;
+  /**
+   * @internal Kept even when the export queue is full (the oldest span goes instead): the
+   * span of an error that escaped to the process.
+   */
+  readonly priority?: boolean;
 }

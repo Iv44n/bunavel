@@ -63,6 +63,8 @@ function writeSpan(w: ProtoWriter, s: SpanData): void {
       m.hex(2, l.spanId);
       m.string(3, l.traceState);
       writeKeyValues(m, 4, keyValues(l.attributes));
+
+      if (l.traceFlags !== undefined) m.fixed32(6, l.traceFlags & 0xff);
     });
 
   w.message(15, (st) => {

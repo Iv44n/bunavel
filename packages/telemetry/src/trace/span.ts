@@ -1,5 +1,8 @@
-import { attributeValue, originMs, redactText } from '@bunavel/core/internal';
+import { attributeValue, originMs } from '@bunavel/core/internal';
 import type { AttributeValue, Attributes } from '@bunavel/core/internal';
+import { DEFAULT_ERROR_TRACKING, MAX_MESSAGE } from '../errors/errors.constants';
+import { cleanText, exceptionAttributes } from '../errors/exception-attributes';
+import type { ResolvedErrorTracking } from '../interfaces/error-tracking-options.interface';
 import type { SpanContext } from '../interfaces/span-context.interface';
 import {
   type SpanAttributes,
@@ -35,6 +38,8 @@ export class Span implements SpanData {
   droppedAttributes = 0;
   private attributeCount = 0;
   droppedEvents = 0;
+  /** @internal See SpanData.priority. */
+  priority = false;
   /** The parent came from another process (see SpanData.parentRemote). */
   parentRemote = false;
   /**
@@ -52,6 +57,8 @@ export class Span implements SpanData {
     private readonly recording: boolean,
     private readonly limits: SpanLimits,
     private readonly sink: SpanSink | undefined,
+    /** How recorded errors are described (cause chains, source context). */
+    private readonly errors: ResolvedErrorTracking = DEFAULT_ERROR_TRACKING,
   ) {
     if (recording) this.originMs = originMs();
   }
@@ -129,33 +136,14 @@ export class Span implements SpanData {
     return this;
   }
 
-  /** An `exception` event with OpenTelemetry's `exception.*` attributes. */
+  /**
+   * An `exception` event with OpenTelemetry's `exception.*` attributes: the cause chain in
+   * `exception.stacktrace`, and the lines around the top app frames with source context on.
+   */
   recordException(error: unknown): this {
     if (!this.isRecording()) return this;
 
-    const e = error instanceof Error ? error : undefined;
-
-    // Error texts can carry credentials (a driver's DSN, a token in a URL): stripped as the
-    // logger strips them, before they leave the process.
-    // Getters on a thrown value may throw, and `stack` may not be a string.
-    const read = (f: () => unknown): unknown => {
-      try {
-        return f();
-      } catch {
-        return undefined;
-      }
-    };
-
-    const name = e ? read(() => e.name || e.constructor?.name) : undefined;
-    const stack = e ? read(() => e.stack) : undefined;
-    const attributes: SpanAttributes = {
-      'exception.type': e ? (typeof name === 'string' && name) || 'Error' : typeof error,
-      'exception.message': clean(safeString(e ? read(() => e.message) : error)),
-    };
-
-    if (typeof stack === 'string' && stack) attributes['exception.stacktrace'] = clean(stack);
-
-    return this.addEvent('exception', attributes);
+    return this.addEvent('exception', exceptionAttributes(error, this.errors));
   }
 
   setStatus(code: SpanStatusCode, message?: string): this {
@@ -191,24 +179,7 @@ export class Span implements SpanData {
   }
 }
 
-/** Error texts this long are cut before they are scanned (a stack can be huge). */
-const MAX_ERROR_TEXT = 8192;
-
-/** Characters past the cut scanned with it, so a credential the cut would split goes whole. */
-const CUT_MARGIN = 256;
-
-/** An error text with credentials stripped (URL userinfo, tokens, secret pairs), then cut. */
+/** A status message with credentials stripped, then cut. */
 function clean(text: string): string {
-  const redacted = redactText(text, MAX_ERROR_TEXT + CUT_MARGIN, Infinity, 'credentials');
-
-  return redacted.length > MAX_ERROR_TEXT ? redacted.slice(0, MAX_ERROR_TEXT) : redacted;
-}
-
-/** `String(value)` that never throws (a null-prototype object has no toString). */
-export function safeString(value: unknown): string {
-  try {
-    return String(value);
-  } catch {
-    return Object.prototype.toString.call(value);
-  }
+  return cleanText(text, MAX_MESSAGE);
 }

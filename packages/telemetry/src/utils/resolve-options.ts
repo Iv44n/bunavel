@@ -19,6 +19,7 @@ import { alwaysOn, parentBased, samplerFromName } from '../trace/samplers';
 import { captureOf } from './resolve-capture';
 import { collapseOf } from './resolve-collapse';
 import { buildResource } from './resource';
+import { errorsOf } from './resolve-errors';
 import { metricsOf } from './resolve-metrics';
 import { compileSkip } from './skip-rules';
 
@@ -208,6 +209,7 @@ function tracingOf(
     capture: ops.has('http') ? capture : undefined,
     skip: compileSkip(o.skip),
     collapse: collapseOf(o.collapse, batch.maxQueueSize),
+    errors: errorsOf(o.errors),
   };
 }
 

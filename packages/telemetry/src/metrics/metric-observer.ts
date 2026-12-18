@@ -1,4 +1,5 @@
 import type { CallEnd, CallObserver, CallOp, ObservedCall } from '@bunavel/core/internal';
+import { errorType as errorTypeOf } from '../errors/exception-attributes';
 import type { HistogramValue } from '../interfaces/metric-data.interface';
 import type { Histogram, Series, UpDownCounter } from './instruments';
 import type { Metrics } from './metrics';
@@ -9,7 +10,7 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
 function errorType(call: ObservedCall, result: CallEnd): string | undefined {
   const error = result.error ?? call.error;
 
-  if (error !== undefined) return error instanceof Error ? error.name || 'Error' : typeof error;
+  if (error !== undefined) return errorTypeOf(error);
 
   if (result.status !== undefined && result.status >= 500) return String(result.status);
 
