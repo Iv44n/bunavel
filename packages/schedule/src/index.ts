@@ -1,4 +1,5 @@
 export { Cron, Interval, Timeout } from './decorators';
+export { CronExpression } from './cron-expression';
 export type { CronOptions, TimerOptions } from './interfaces';
 export { SchedulerRegistry } from './scheduler.registry';
 export { ScheduledJob } from './scheduled-job';

@@ -10,6 +10,11 @@ minor release may include breaking changes.
 
 ### Added
 
+- **`CronExpression` in `bunavel/schedule`.** Named schedules for `@Cron()` and `addCron()`
+  (`@Cron(CronExpression.EVERY_5_MINUTES)`), with the names `@nestjs/schedule` uses and the same
+  schedules, so code moving over keeps them. Every value is a plain 5-field expression. The
+  sub-minute entries (`EVERY_SECOND`, `EVERY_5_SECONDS`...) are left out, since Bun's cron has no
+  seconds field; `@Interval()` covers them.
 - **Request and response headers on HTTP server spans, and capture hooks (`tracing.capture`).**
   List the headers you want (`headers: { request: ['x-tenant'], response: ['cache-control'] }`):
   they become `http.request.header.<name>` / `http.response.header.<name>` string arrays.

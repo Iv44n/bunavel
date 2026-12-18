@@ -76,6 +76,19 @@ when either matches. Nicknames work too: `@yearly` (or `@annually`), `@monthly`,
 | `30 2 * * MON` | at 02:30 every Monday        |
 | `0 0 1 * *`    | at midnight on the first day |
 
+`CronExpression` names common schedules, with the names `@nestjs/schedule` gives them:
+
+```ts title="src/cats/cats-cleanup.service.ts"
+import { Cron, CronExpression } from 'bunavel/schedule';
+
+@Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
+async removeStaleCats() {}
+```
+
+Each entry is a plain expression (`EVERY_DAY_AT_MIDNIGHT` is `'0 0 * * *'`) and runs on the same
+schedule as its namesake there. The sub-minute ones (`EVERY_SECOND`, `EVERY_5_SECONDS`...) are left out,
+because an expression has no seconds field: use [`@Interval()`](#intervals) for those.
+
 Expressions are interpreted in the system's local time zone. Pass `timeZone` with an IANA name to fix
 it:
 
