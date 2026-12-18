@@ -1,6 +1,10 @@
 export { TelemetryModule } from './telemetry.module';
-export { Telemetry } from './telemetry';
-export { TELEMETRY_OPTIONS } from './telemetry.constants';
+export { Telemetry, type TelemetryStats } from './telemetry';
+export {
+  TELEMETRY_OPTIONS,
+  COLLAPSE_KEY_ATTRIBUTES,
+  COLLAPSE_QUALIFIER_ATTRIBUTES,
+} from './telemetry.constants';
 export { trace } from './trace/trace-api';
 export { tracedFetch } from './trace/traced-fetch';
 export { Span } from './decorators/span.decorator';
@@ -30,6 +34,12 @@ export type {
   SpanAttributes,
 } from './interfaces/span-data.interface';
 export type { SpanContext } from './interfaces/span-context.interface';
+export type { SpanCollapseOptions } from './interfaces/span-collapse.interface';
+export type {
+  SpanSkipMatcher,
+  SpanSkipRule,
+  SpanStartInfo,
+} from './interfaces/span-skip.interface';
 export type { Sampler } from './interfaces/sampler.interface';
 export type { SpanExporter, ExportResult } from './interfaces/span-exporter.interface';
 export type {

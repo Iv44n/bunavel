@@ -50,6 +50,24 @@ minor release may include breaking changes.
   (JSON) and from 45.5k to 77.8k req/s (protobuf). The process used more CPU in total.
 - `OtlpWorkerExporter` and the `OtlpExportSettings`, `OtlpProtocol` and `OtlpCompression` types are
   exported from `bunavel/telemetry`.
+- **Tracing: repeated spans can be collapsed, and noisy spans skipped.** A run of identical
+  sibling spans (same parent, name, kind and key attributes such as `db.query.text` or
+  `http.route`), the N+1 query loop, now keeps its first 5 spans and folds the rest into one
+  summary span with `bunavel.collapsed.*` counts, durations and errors. Failed spans, spans with
+  events, links or children (a child started just after the span ended included), spans whose
+  context was propagated or that other spans link to, and spans with no identifying attribute
+  (only `db.system.name` and the like) are never folded. Opt-in:
+  `tracing.collapse: true`, or `{ keep, keyAttributes, maxHeld, maxRuns }` (default keys
+  `COLLAPSE_KEY_ATTRIBUTES`).
+  `tracing.skip` takes matchers (`name`, `route`, `method`, `kind`, `attributes`) or functions,
+  checked as a span starts, with no rules by default: a skipped span (a health check, an
+  `OPTIONS` request) records nothing, the spans started directly under it are skipped too, and
+  its context propagates unsampled, so a queue job or another service it calls is skipped by a
+  parent-based sampler.
+  `telemetry.stats` adds `collapsed`, `skipped`, `collapseRunsFull` and `collapseGraceCut`.
+- **`@Span()` spans carry `code.function.name`** (`Class.method`). A static method's span is now
+  named after its class (`Orders.load`; it was `Function.load`), and a method of an anonymous
+  class `anonymous.method` (it was `Object.method`).
 
 ### Changed
 

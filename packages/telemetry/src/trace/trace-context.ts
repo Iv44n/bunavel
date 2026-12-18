@@ -1,4 +1,5 @@
 import type { SpanContext } from '../interfaces/span-context.interface';
+import { markPropagated } from './propagated';
 
 const TRACEPARENT = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(?:-.*)?$/;
 const ZERO_TRACE = '0'.repeat(32);
@@ -45,6 +46,9 @@ export function parseTraceparent(
 
 /** `00-<trace id>-<span id>-<flags>`. */
 export function formatTraceparent(ctx: SpanContext): string {
+  // A span whose context leaves the process is never folded by `tracing.collapse`.
+  markPropagated(ctx);
+
   return `00-${ctx.traceId}-${ctx.spanId}-${ctx.traceFlags & 1 ? '01' : '00'}`;
 }
 

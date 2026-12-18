@@ -9,6 +9,7 @@ import {
   type SpanLink,
   SpanStatusCode,
 } from '../interfaces/span-data.interface';
+import { markLinked, untrackLive } from './propagated';
 
 /** Per-span caps, OpenTelemetry's defaults. */
 export interface SpanLimits {
@@ -119,7 +120,11 @@ export class Span implements SpanData {
   }
 
   addLink(link: SpanLink): this {
-    if (this.isRecording()) this.links.push(link);
+    if (!this.isRecording()) return this;
+
+    this.links.push(link);
+    // The target must not be folded away by `tracing.collapse`.
+    markLinked(link.spanId);
 
     return this;
   }
@@ -179,7 +184,10 @@ export class Span implements SpanData {
 
     this.endNs = Math.max(endNs, this.startNs);
 
-    if (this.recording) this.sink?.(this);
+    if (this.recording) {
+      untrackLive(this.context);
+      this.sink?.(this);
+    }
   }
 }
 

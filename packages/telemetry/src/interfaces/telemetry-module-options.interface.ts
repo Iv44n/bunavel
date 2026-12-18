@@ -4,6 +4,8 @@ import type { MetricExporter } from '../export/metric-reader';
 import type { OtlpCompression, OtlpProtocol } from './otlp-settings.interface';
 import type { HttpCaptureOptions } from './http-capture-options.interface';
 import type { Sampler } from './sampler.interface';
+import type { SpanCollapseOptions } from './span-collapse.interface';
+import type { SpanSkipRule } from './span-skip.interface';
 import type { SpanExporter } from './span-exporter.interface';
 
 export interface OtlpOptions {
@@ -75,6 +77,18 @@ export interface TracingOptions {
    * pass the API module itself to use it directly; `false` never.
    */
   openTelemetryApi?: 'auto' | false | object;
+  /**
+   * Spans never recorded, decided as they start: a health check, OPTIONS requests. A skipped
+   * span's children are skipped too; a call that crosses a carrier (a queue job, a message,
+   * another service) starts unsampled, which a parent-based sampler (the default) follows.
+   * Default: none.
+   */
+  skip?: SpanSkipRule | readonly SpanSkipRule[];
+  /**
+   * Runs of identical sibling spans (an N+1 query loop) folded into one summary span after the
+   * first `keep`. Off by default: `true` or options turn it on.
+   */
+  collapse?: SpanCollapseOptions | boolean;
 }
 
 export interface PrometheusOptions {

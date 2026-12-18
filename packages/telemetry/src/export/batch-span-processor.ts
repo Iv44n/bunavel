@@ -50,6 +50,11 @@ export class BatchSpanProcessor {
     private readonly onError: (error: unknown, spans: number) => void = () => {},
   ) {}
 
+  /** Spans the queue can still take before it drops (the collapse stage keeps within it). */
+  get room(): number {
+    return this.closed ? 0 : this.options.maxQueueSize - this.queue.length;
+  }
+
   onEnd(span: SpanData): void {
     if (this.closed) return;
 

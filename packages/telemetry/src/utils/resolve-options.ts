@@ -17,8 +17,10 @@ import type {
 import { DEFAULT_BATCH, DEFAULT_OTLP_ENDPOINT } from '../telemetry.constants';
 import { alwaysOn, parentBased, samplerFromName } from '../trace/samplers';
 import { captureOf } from './resolve-capture';
+import { collapseOf } from './resolve-collapse';
 import { buildResource } from './resource';
 import { metricsOf } from './resolve-metrics';
+import { compileSkip } from './skip-rules';
 
 export const env = (name: string): string | undefined => {
   const v = process.env[name];
@@ -204,6 +206,8 @@ function tracingOf(
     openTelemetryApi: o.openTelemetryApi ?? 'auto',
     // Only server spans of HTTP requests carry them.
     capture: ops.has('http') ? capture : undefined,
+    skip: compileSkip(o.skip),
+    collapse: collapseOf(o.collapse, batch.maxQueueSize),
   };
 }
 

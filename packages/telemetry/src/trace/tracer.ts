@@ -3,17 +3,24 @@ import type { OtelApiBridge } from '../bridge/otel-api-bridge';
 import type { Sampler } from '../interfaces/sampler.interface';
 import type { SpanContext } from '../interfaces/span-context.interface';
 import type { SpanKind } from '../interfaces/span-data.interface';
+import type { TracerHooks } from '../interfaces/tracer-hooks.interface';
 import { newSpanId, newTraceId } from './ids';
+import { collapsing, markParent, trackLive } from './propagated';
+import { isSkipped, markSkipped } from './skipped';
 import { Span, type SpanLimits, type SpanSink } from './span';
 
 /** Makes spans: ids, the sampling decision, and where ended spans go. */
 export class Tracer {
+  /** Spans skipped by a `tracing.skip` rule (their children not counted). */
+  skipped = 0;
+
   constructor(
     readonly sampler: Sampler,
     private readonly limits: SpanLimits,
     private readonly sink: SpanSink | undefined,
     /** Spans go to the app's OpenTelemetry SDK instead (see OtelApiBridge). */
     private readonly bridge?: OtelApiBridge,
+    private readonly hooks: TracerHooks = {},
   ) {}
 
   /**
@@ -27,8 +34,19 @@ export class Tracer {
     startNs = Bun.nanoseconds(),
     attributes?: Attributes,
   ): Span {
+    const local = parent !== undefined && parent.isRemote !== true;
+
+    // Whichever app's tracer skipped the parent: this one skips the child, rules or none.
+    if (local && isSkipped(parent)) return this.skip(name, kind, parent, startNs);
+
     if (this.bridge) {
+      // The SDK's sampler decides inside start(), whatever the parent's flag: rules always run.
+      if (this.skips(name, kind, parent, attributes)) return this.skip(name, kind, parent, startNs);
+
       const b = this.bridge.start(name, kind, parent, startNs, attributes);
+
+      if (b.recording && local && collapsing()) markParent(parent);
+
       const span = new Span(
         name,
         kind,
@@ -50,6 +68,12 @@ export class Tracer {
 
     const traceId = parent?.traceId ?? newTraceId();
     const sampled = this.sampler.shouldSample(traceId, parent, name, kind);
+
+    // Rules run on sampled spans only: an unsampled one records nothing anyway. The sampler
+    // therefore sees spans a rule then skips (a ratio sampler counts them in its share).
+    if (sampled && this.skips(name, kind, parent, attributes))
+      return this.skip(name, kind, parent, startNs, traceId);
+
     const context: SpanContext = {
       traceId,
       spanId: newSpanId(),
@@ -71,6 +95,67 @@ export class Tracer {
     inheritOrigin(span, parent);
 
     if (sampled && attributes) span.setAttributes(attributes);
+
+    // Any tracer flags the parent while a collapse stage runs anywhere in the process: a
+    // child started by another app under this app's span still keeps that span whole.
+    // While open, a link or a rebuilt context naming it by id finds it (see trackLive).
+    if (sampled && local && collapsing()) {
+      markParent(parent);
+      trackLive(context);
+    }
+
+    return span;
+  }
+
+  /** Whether a `tracing.skip` rule skips this span (counted). */
+  private skips(
+    name: string,
+    kind: SpanKind,
+    parent: SpanContext | undefined,
+    attributes: Attributes | undefined,
+  ): boolean {
+    if (!this.hooks.skip?.({ name, kind, attributes: attributes ?? {}, parent })) return false;
+
+    this.skipped++;
+
+    return true;
+  }
+
+  /**
+   * A skipped span: non-recording and unsampled, its context marked so that spans started
+   * directly under it, by any app's tracer in the process, are skipped whatever the sampler
+   * says. A call that crosses a carrier (a
+   * queue job, even one run in this process, a microservice message, another service) starts
+   * from the propagated context, sampled flag off: a parent-based sampler skips it, any other
+   * decides afresh. Rules run only on spans the sampler records; with the OpenTelemetry SDK,
+   * whose sampler decides later, they always run.
+   */
+  private skip(
+    name: string,
+    kind: SpanKind,
+    parent: SpanContext | undefined,
+    startNs: number,
+    traceId = parent?.traceId ?? newTraceId(),
+  ): Span {
+    const context: SpanContext = {
+      traceId,
+      spanId: newSpanId(),
+      traceFlags: 0,
+      traceState: parent?.traceState,
+    };
+    const span = new Span(
+      name,
+      kind,
+      context,
+      parent?.spanId,
+      startNs,
+      false,
+      this.limits,
+      undefined,
+    );
+
+    span.parentRemote = parent?.isRemote === true;
+    markSkipped(context);
 
     return span;
   }

@@ -547,7 +547,7 @@ describe('export worker', () => {
       await first.shutdown();
       release();
       await flushing;
-      expect(second.stats).toEqual({ exported: 1, dropped: 0, failed: 0 });
+      expect(second.stats).toMatchObject({ exported: 1, dropped: 0, failed: 0 });
       // The second still holds the worker; its own shutdown lets it go.
       expect(exportWorkerHost.running).toBe(true);
       await second.shutdown();

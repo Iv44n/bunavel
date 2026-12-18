@@ -1,12 +1,16 @@
 import type { Instrumentation } from '@bunavel/core/internal';
 import type { OtelApiBridge } from './bridge/otel-api-bridge';
-import { BatchSpanProcessor, type BatchStats } from './export/batch-span-processor';
-import type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
+import { BatchSpanProcessor } from './export/batch-span-processor';
+import { CollapseSpanProcessor } from './export/collapse-span-processor';
 import { PeriodicMetricReader } from './export/metric-reader';
 import { OtlpWorkerExporter } from './export/otlp-worker-exporter';
+import type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
+import type { TelemetryStats } from './interfaces/telemetry-stats.interface';
 import { Metrics } from './metrics/metrics';
 import { DEFAULT_SPAN_LIMITS } from './telemetry.constants';
 import { Tracer } from './trace/tracer';
+
+export type { TelemetryStats };
 
 /** A worker exporter of this Telemetry's own: resolved options may be shared by two apps. */
 function ownExporter<T>(exporter: T): T {
@@ -45,11 +49,14 @@ export function registerTelemetry(
 /**
  * An app's tracing pipeline: the tracer, and the batch processor feeding the exporter (unless
  * spans go to the OpenTelemetry SDK through the bridge). Injectable: `forceFlush()` before a
- * short-lived process exits, `stats` for exported, dropped and failed span counts.
+ * short-lived process exits, `stats` for exported, dropped, failed, collapsed and skipped
+ * span counts. With `tracing.collapse` on, ended spans pass the collapse stage first.
  */
 export class Telemetry {
   readonly tracer: Tracer | undefined;
   readonly processor: BatchSpanProcessor | undefined;
+  /** Folds runs of identical siblings ahead of `processor` (`tracing.collapse`). */
+  readonly collapser: CollapseSpanProcessor | undefined;
   /** The app's instruments (also injectable as Metrics), when metrics are on. */
   readonly metrics: Metrics | undefined;
   readonly reader: PeriodicMetricReader | undefined;
@@ -115,25 +122,53 @@ export class Telemetry {
         processor.stats.dropped += this.tracer?.deferred ?? 0;
       };
 
+    if (bridge && t.collapse)
+      console.warn(
+        '[bunavel:telemetry] tracing.collapse is set, but spans go through the OpenTelemetry SDK: collapsing is off (set openTelemetryApi: false to use it)',
+      );
+
+    const collapser = (this.collapser =
+      processor && t.collapse
+        ? new CollapseSpanProcessor(
+            t.collapse,
+            (span) => processor.onEnd(span),
+            // What waits for room in the queue: a few queues' worth, so a burst of summaries
+            // fits, bounded by the batch settings.
+            {
+              maxOutbox: Math.max(t.batch.maxQueueSize * 4, 2048),
+              maxPending: t.collapse.maxHeld,
+              maxRuns: t.collapse.maxRuns,
+            },
+            () => processor.room,
+          )
+        : undefined);
+
     this.tracer = new Tracer(
       t.sampler,
       DEFAULT_SPAN_LIMITS,
-      processor && ((span) => processor.onEnd(span)),
+      collapser ? (span) => collapser.onEnd(span) : processor && ((span) => processor.onEnd(span)),
       bridge,
+      { skip: t.skip },
     );
   }
 
-  get stats(): BatchStats {
-    return { ...(this.processor?.stats ?? { exported: 0, dropped: 0, failed: 0 }) };
+  get stats(): TelemetryStats {
+    return {
+      ...(this.processor?.stats ?? { exported: 0, dropped: 0, failed: 0 }),
+      collapsed: this.collapser?.collapsed ?? 0,
+      skipped: this.tracer?.skipped ?? 0,
+      collapseRunsFull: this.collapser?.runsFull ?? 0,
+      collapseGraceCut: this.collapser?.graceCut ?? 0,
+    };
   }
 
-  /** Exports every ended span, and the metrics, now. */
+  /** Exports every ended span (open collapse runs summarised), and the metrics, now. */
   async forceFlush(timeoutMs?: number): Promise<void> {
-    await Promise.all([this.processor?.forceFlush(timeoutMs), this.reader?.flush()]);
+    await Promise.all([this.flushSpans(timeoutMs, false), this.reader?.flush()]);
   }
 
   async shutdown(timeoutMs?: number): Promise<void> {
-    await Promise.all([this.processor?.shutdown(timeoutMs), this.reader?.shutdown(timeoutMs)]);
+    await Promise.all([this.flushSpans(timeoutMs, true), this.reader?.shutdown(timeoutMs)]);
 
     const shared = this.sharedExporter;
 
@@ -142,5 +177,48 @@ export class Telemetry {
     try {
       await shared?.shutdown?.();
     } catch {}
+  }
+
+  /**
+   * Flushes the collapse stage into the processor, exporting between chunks so its summaries
+   * never overflow the queue, then flushes (or shuts down) the processor, within one timeout.
+   */
+  private async flushSpans(timeoutMs: number | undefined, closing: boolean): Promise<void> {
+    const processor = this.processor;
+
+    if (!processor) return;
+
+    const total = timeoutMs ?? this.options.tracing!.batch.exportTimeoutMillis;
+    // Monotonic, as the processor's own deadlines: a wall-clock step can't stretch or cut it.
+    const deadline = Bun.nanoseconds() + total * 1e6;
+    // Whole milliseconds, 1 at least: what the processor reports reads sensibly.
+    const left = () => Math.max(1, Math.ceil((deadline - Bun.nanoseconds()) / 1e6));
+    const out = () => Bun.nanoseconds() >= deadline;
+    const collapser = this.collapser;
+
+    if (collapser) {
+      // Shutting down: pass-through from here, so a span ending while the processor
+      // flushes isn't held past it.
+      if (closing) collapser.shutdown();
+      else collapser.flush();
+
+      while (!collapser.outbox.drain() && !out()) {
+        await processor.forceFlush(left());
+
+        // No room after a flush: the processor is closed, and no pass would make progress.
+        if (processor.room <= 0) break;
+      }
+
+      // What can't go in (closed processor) is dropped and counted; out of time, the rest goes
+      // in anyway, and the processor counts what it has no room for.
+      if (processor.room <= 0) processor.stats.dropped += collapser.outbox.discard();
+      else collapser.outbox.drain(true);
+    }
+
+    // Out of time: a flush or a shutdown with no time left (0 ms), so what's queued is reported
+    // as failed rather than left.
+    const budget = out() ? 0 : left();
+
+    await (closing ? processor.shutdown(budget) : processor.forceFlush(budget));
   }
 }

@@ -73,7 +73,7 @@ The active span lives in the same `AsyncLocalStorage` as the request, so you can
 
 ### `@Span()`
 
-Put `@Span()` on a method to run it in a span of its own, child of the active one. The default name is `Class.method`. A thrown error or a rejection marks the span failed.
+Put `@Span()` on a method to run it in a span of its own, child of the active one. The default name is `Class.method` (for a static method, the class it is called on), and the span carries `code.function.name` with the same value. A thrown error or a rejection marks the span failed.
 
 ```ts title="src/cats/cats.service.ts"
 import { Injectable } from 'bunavel';
@@ -246,6 +246,101 @@ TelemetryModule.forRoot({
 
 A sampled-out span still propagates its context, unsampled, so downstream services see the decision.
 
+## Skipping noisy spans
+
+Some calls are not worth a span: a load balancer hitting `/health/live` every second, CORS preflight `OPTIONS` requests, a connection pool's `SELECT 1`. List them under `tracing.skip`:
+
+```ts
+TelemetryModule.forRoot({
+  tracing: {
+    skip: [
+      { route: /^\/health\// }, // bunavel/health's /health/live and /health/ready
+      { method: 'OPTIONS' },
+      { name: 'db.query', attributes: { 'db.query.text': 'SELECT 1' } },
+      (span) => span.attributes['http.route'] === '/internal/ping',
+    ],
+  },
+});
+```
+
+There are no rules by default. A rule is a matcher or a function. In a matcher, every field you give must match: `name` (the span name), `route` (`http.route`), `method` (`http.request.method`, case-insensitive, one or a list), `kind` (`SpanKind` from `bunavel/telemetry`, 1 to 5; by default any kind, but a matcher with `route` or `method` matches only SERVER and CONSUMER spans, so `{ method: 'OPTIONS' }` doesn't skip your own outgoing fetches), and `attributes` (exact values, or a RegExp for strings). A string matches exactly; a RegExp is tested. A function gets `{ name, kind, attributes, parent }` and returns `true` to skip. A span is skipped when any rule matches. A function skips only by returning `true`; a rule that throws matches nothing and logs a warning once, and an `async` function (it returns a Promise) skips nothing and logs a warning once. A matcher must constrain something: `{}`, `attributes: {}`, a field of the wrong type, or any field set to `undefined` fails at `forRoot()`. That includes `{ route: process.env.UNSET, method: 'GET' }`, which would otherwise skip every GET.
+
+Rules are checked **when a span starts**, and only for spans the sampler records (an unsampled span costs nothing to begin with, and isn't counted as skipped). With the OpenTelemetry SDK, whose sampler decides later, they run for every span. The sampler therefore also sees spans a rule then skips: a ratio sampler counts them in its share. They see the attributes it starts with: the method and route of a request, `url.full` of a fetch, what you pass to `trace.startSpan()`. Attributes set while the span runs (the status code, `url.path`) come too late. Deciding at the start means:
+
+- A skipped span costs almost nothing: it records no attributes or events and is never queued.
+- The spans started directly under it (its `@Span()` methods, its queries, its fetches) are skipped too, whatever the sampler says, so a trace never has a hole where its parent should be. That holds across apps: with two apps in one process, a span the other app starts under a skipped span is skipped as well, even if that app has no rules.
+- It still has ids, so log lines carry them, and its context propagates with the sampled flag off. A call that crosses a carrier starts from that context: a queue job (even one whose worker runs in the same process), a microservice message, another service. With a sampler that follows the parent, the default, it is skipped too, the way a sampled-out trace is. A sampler that ignores the parent (`alwaysOn`) decides afresh.
+
+Skipping only affects spans. The request still gets its access log line and its request metrics. The Prometheus `/metrics` endpoint is never traced, logged or measured, so it needs no rule. `bunavel/health`'s endpoints are traced like any route until you skip them. `telemetry.stats.skipped` counts the spans the rules skipped, not the spans under them.
+
+## Collapsing repeated spans
+
+A loop that runs the same query once per item, the N+1 pattern, leaves hundreds of identical spans under one request, and the trace view becomes hard to read. With `collapse` on, bunavel folds such runs: it exports the first 5 spans of a run whole and replaces the rest with one **summary span**. It is off by default:
+
+```ts
+TelemetryModule.forRoot({ tracing: { collapse: true } }); // or { keep, keyAttributes }
+```
+
+Spans belong to the same run when they have the same parent, name and kind, and the same values for the key attributes they carry. Key attributes come in two sorts:
+
+- **Identifying** attributes say which query, route or function a span is. A span needs at least one to be folded: the name alone is too loose. The defaults, `COLLAPSE_KEY_ATTRIBUTES`, are `db.query.text`, `db.query.summary`, `db.statement`, `db.stored_procedure.name`, `db.operation.name` together with `db.collection.name`, `http.route`, `url.template`, `url.full`, `rpc.method`, `messaging.destination.name`, `graphql.operation.name`, `code.function.name` (which `@Span()` sets to `Class.method`) and `bunavel.cqrs.handler` (on CQRS handler spans).
+- **Qualifiers**, `COLLAPSE_QUALIFIER_ATTRIBUTES`, only refine the key: the system (`db.system.name`, `rpc.system`, `messaging.system`), `db.namespace`, the host (`server.address`, `server.port`), the method, the operation (`db.operation.name`, `messaging.operation.type`). Spans that carry only these, such as queries recorded with statement capture off, are never folded, since different queries would merge.
+
+Every key attribute a span carries, of either sort and including a lone member of a group, is part of the key: an `INSERT` and a `DELETE` with the same `db.query.summary` are two runs.
+
+Two queries with different `db.query.text` are never merged. Runs are grouped by key, not by order, so two loops that interleave each collapse.
+
+`trace.fetch()` spans, microservice client spans and anything else that sends trace context are never folded (see below), so a fetch loop is not collapsed.
+
+The summary span has the run's name, kind, parent and key attributes. It runs from the first folded span's start to the last one's end, and adds the attributes below. When only one span would be folded, that span is exported itself instead of a summary.
+
+| Attribute                                 | Value                                                                |
+| ----------------------------------------- | -------------------------------------------------------------------- |
+| `bunavel.collapsed.count`                 | Spans folded into this one, not exported themselves                  |
+| `bunavel.collapsed.run.count`             | Spans in the run since its previous summary: kept, failed and folded |
+| `bunavel.collapsed.run.errors`            | Failed spans in the run once it was open (each is exported in full)  |
+| `bunavel.collapsed.run.duration.total_ns` | Summed duration of every span in the run, in whole nanoseconds       |
+| `bunavel.collapsed.run.duration.min_ns`   | The shortest span in the run, in whole nanoseconds                   |
+| `bunavel.collapsed.run.duration.max_ns`   | The longest span in the run, in whole nanoseconds                    |
+
+The summary takes the span id of the first span it folded, which is never exported itself. Log lines written inside that span link to the summary; those written inside the other folded spans carry ids that no exported span has.
+
+Some spans are never folded, so the trace never loses something it needs:
+
+- **A failed span** (status ERROR) is always exported with its `exception` event. It doesn't count toward the 5 kept spans. A span kept whole opens no run of its own (it could never fold); it is counted in its run only when that run is already open.
+- **A span with children** is kept whole, so no span is left pointing at a parent that was never exported. That includes a child still running when its parent ends, and a child started after it ended (from a `setImmediate`, say): a span that would be folded is held for 0.5 to 1 second first, and goes on whole if a child starts under it meanwhile. A child that starts later than that, or after a `forceFlush()`, can still end up pointing at a folded span.
+- **A span whose context was propagated**: written into an outgoing call by `trace.fetch()`, a microservice client, `queue.add()`, `trace.inject()` or `formatTraceparent()`. Another service may have made children of it. If you send a context some other way (copying `span.spanContext()` or `trace.activeContext()` into a message yourself), build the header with `trace.inject()` or `formatTraceparent()` so the span stays whole. A context rebuilt as a new object works too, and so does a link, which names its target by id: bunavel finds the span by its id, process-wide (with two apps in one process, a span one propagates stays whole in both), whether it is still running or already ended and held. One limit remains: a span started before the first collapsing app was created, or while 65,536 spans were already open, is remembered by id only. An id is kept for at least twice the hold after it was propagated or linked to. Past 16,384 remembered ids, older ones are forgotten, and past 131,072 the oldest goes whatever its age. Such a span could fold if more ids than that are propagated or linked to before it ends.
+- **A span with events or links**, and a span whose parent is in another process.
+- **A span another span links to** (with `addLink()`), when the link is added within the hold: an enqueue span a batch span links to stays whole.
+
+The summary goes out 0.5 to 1 second after the parent span ends, even for children that end after it (calls it didn't await). On a long-running parent it goes out as the run goes: after 30 seconds of folding, after 1000 folded spans, or once the run has had no new span for 30 seconds (the run then closes, and a new one keeps its first spans again). `forceFlush()` sends what every run has folded so far; a run whose parent is still open stays open, so its kept spans aren't kept again. `app.close()` sends everything, and spans that end after it starts are exported whole.
+
+Memory stays bounded, and two options size it:
+
+- **`maxHeld`**: spans held at once, across runs, while they wait out the hold. Default: four batch queues (`batch.maxQueueSize` × 4), 8192 at least. Past it the oldest is folded at once (or exported, if a child already started under it), its hold cut short, and counted in `telemetry.stats.collapseGraceCut`. With a hold of 0.5 to 1 second, cutting starts at about `maxHeld` fold candidates per second, about 8000 by default; a cut span can then miss a child started just after it ended. A larger `maxHeld` keeps that many more ended spans in memory. At most 512 spans per run wait out the hold.
+- **`maxRuns`**: runs (a parent and a key) tracked at once, 50 000 by default. A run that only kept spans closes as soon as its parent ends; one that holds or folded spans closes after the hold. Past `maxRuns`, new runs are exported without collapsing and counted in `telemetry.stats.collapseRunsFull`. A non-zero count means collapsing is partly off under that load.
+  Summaries never overflow the batch queue: a sweep hands over only what the queue has room for and keeps the rest, up to four queues' worth (`batch.maxQueueSize` × 4, 2048 at least), for the next one, and `forceFlush()` and `app.close()` export between chunks.
+
+```ts
+TelemetryModule.forRoot({
+  tracing: {
+    collapse: {
+      keep: 10, // spans kept whole per run; 0 keeps only the summary
+      maxHeld: 32_768, // spans waiting out the hold, at most (memory against cut holds)
+      // Replaces the identifying defaults. Every name listed identifies a span, so spans of
+      // your own that carry 'app.job.name' fold too. A list inside is a group (all needed).
+      keyAttributes: [...COLLAPSE_KEY_ATTRIBUTES, 'app.job.name'],
+    },
+  },
+});
+
+TelemetryModule.forRoot({ tracing: { collapse: false } }); // the default: export every span
+```
+
+Every name in `keyAttributes` identifies; there is no option for qualifiers of your own, so to only refine the key by an attribute, list it in a group with an identifying one (`['db.query.text', 'tenant.id']`) or leave it out: the qualifiers in `COLLAPSE_QUALIFIER_ATTRIBUTES` always refine.
+
+`telemetry.stats.collapsed` counts the folded spans. Collapsing happens in bunavel's own export pipeline, so spans that go through the OpenTelemetry SDK ([below](#next-to-the-opentelemetry-sdk)) are not collapsed; setting `collapse` then logs a warning at boot. Skip rules apply in both cases.
+
 ## Export
 
 Spans are exported in batches, one request at a time. When too many spans wait, new ones are dropped and counted, as are spans lost at shutdown to a capture hook that hadn't finished. Failed requests are retried with backoff; see [Details](#export-retries) for which.
@@ -255,7 +350,7 @@ Spans are exported in batches, one request at a time. When too many spans wait, 
 ```ts title="src/main.ts"
 const telemetry = app.get(Telemetry);
 await telemetry.forceFlush();
-console.log(telemetry.stats); // { exported, dropped, failed }
+console.log(telemetry.stats); // { exported, dropped, failed, collapsed, skipped, collapseRunsFull, collapseGraceCut }
 ```
 
 The body is OTLP JSON by default, or protobuf with `protocol: 'http/protobuf'`. Protobuf is smaller on the wire but encodes about 15 times slower, so JSON stays the default.
@@ -362,15 +457,17 @@ The standard OpenTelemetry variables apply. Module options win over them.
 
 ### `tracing`
 
-| Option             | Default                         | Description                                                                                                                                      |
-| ------------------ | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`          | `true`                          | Off by default with `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none`                                                                      |
-| `sampler`          | `parentBased(alwaysOn)`         | Decides which traces are recorded                                                                                                                |
-| `exporter`         | OTLP to `http://localhost:4318` | `OtlpOptions`, your own `SpanExporter`, or `false` for none                                                                                      |
-| `batch`            |                                 | See [below](#batch)                                                                                                                              |
-| `instrument`       | all on                          | `http`, `rpc`, `jobs`, `schedule`, `cqrs`, `graphql`: `false` turns one off. `fetch`: `true` (the `trace.fetch()` helper), `'global'` or `false` |
-| `openTelemetryApi` | `'auto'`                        | Report through `@opentelemetry/api` when an SDK tracer provider is registered; `false` never; or the API module itself                           |
-| `capture`          | `false`                         | See [below](#capture)                                                                                                                            |
+| Option             | Default                         | Description                                                                                                                                                                  |
+| ------------------ | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`          | `true`                          | Off by default with `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none`                                                                                                  |
+| `sampler`          | `parentBased(alwaysOn)`         | Decides which traces are recorded                                                                                                                                            |
+| `exporter`         | OTLP to `http://localhost:4318` | `OtlpOptions`, your own `SpanExporter`, or `false` for none                                                                                                                  |
+| `batch`            |                                 | See [below](#batch)                                                                                                                                                          |
+| `instrument`       | all on                          | `http`, `rpc`, `jobs`, `schedule`, `cqrs`, `graphql`: `false` turns one off. `fetch`: `true` (the `trace.fetch()` helper), `'global'` or `false`                             |
+| `openTelemetryApi` | `'auto'`                        | Report through `@opentelemetry/api` when an SDK tracer provider is registered; `false` never; or the API module itself                                                       |
+| `capture`          | `false`                         | See [below](#capture)                                                                                                                                                        |
+| `skip`             | none                            | Rules for spans never recorded, with everything under them; see [Skipping noisy spans](#skipping-noisy-spans)                                                                |
+| `collapse`         | off                             | `true` or `{ keep, keyAttributes, maxHeld, maxRuns }` folds runs of identical sibling spans into a summary span. See [Collapsing repeated spans](#collapsing-repeated-spans) |
 
 ### `capture`
 

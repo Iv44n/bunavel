@@ -3,6 +3,8 @@ import type { MetricExporter } from '../export/metric-reader';
 import type { KeyValue } from '../export/otlp-json';
 import type { ResolvedHttpCapture } from './resolved-http-capture.interface';
 import type { Sampler } from './sampler.interface';
+import type { ResolvedCollapse } from './span-collapse.interface';
+import type { SkipPredicate } from './span-skip.interface';
 import type { SpanExporter } from './span-exporter.interface';
 import type { BatchOptions } from './telemetry-module-options.interface';
 
@@ -15,6 +17,10 @@ export interface ResolvedTracing {
   openTelemetryApi: 'auto' | false | object;
   /** Undefined: no HTTP headers captured, no capture hooks. */
   capture: ResolvedHttpCapture | undefined;
+  /** Undefined: no skip rules. */
+  skip: SkipPredicate | undefined;
+  /** Undefined: collapsing off. */
+  collapse: ResolvedCollapse | undefined;
 }
 
 export interface ResolvedMetrics {
