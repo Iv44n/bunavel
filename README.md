@@ -1,17 +1,41 @@
-# bunavel
+<p align="center">
+  <a href="https://bunavel.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-dark.svg">
+      <img src=".github/assets/logo-light.svg" alt="" width="160">
+    </picture>
+  </a>
+</p>
 
-[![npm](https://img.shields.io/npm/v/bunavel)](https://www.npmjs.com/package/bunavel)
-[![CI](https://github.com/faithfulojebiyi/bunavel/actions/workflows/ci.yml/badge.svg)](https://github.com/faithfulojebiyi/bunavel/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+<h1 align="center">bunavel</h1>
 
-A framework for building server-side applications on [Bun](https://bun.com), with controllers,
-providers, modules and dependency injection, built directly on Bun's own primitives.
+<p align="center">
+  A framework for building efficient, scalable server-side applications, built on
+  <a href="https://bun.com">Bun</a>'s own primitives.
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/bunavel"><img src="https://img.shields.io/npm/v/bunavel" alt="npm"></a>
+  <a href="https://github.com/faithfulojebiyi/bunavel/actions/workflows/ci.yml"><img src="https://github.com/faithfulojebiyi/bunavel/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/faithfulojebiyi/bunavel"><img src="https://img.shields.io/github/stars/faithfulojebiyi/bunavel?style=social" alt="GitHub stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+</p>
+
+<p align="center">
+  <a href="https://bunavel.com/docs">Documentation</a> ·
+  <a href="https://bunavel.com/docs/discover/benchmarks">Benchmarks</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/faithfulojebiyi/bunavel/issues">Issues</a>
+</p>
+
+### [Read the docs →](https://bunavel.com/docs)
 
 ## Description
 
-bunavel gives an application modules with clear boundaries, dependency injection, and one place each
-for validation, authentication and error handling, so a project keeps its shape as it grows. It does
-the expensive work once, at boot, so each request pays only for what its route uses:
+bunavel gives an application controllers, providers, modules with clear boundaries, dependency
+injection, and one place each for validation, authentication and error handling, so a project keeps
+its shape as it grows. It does the expensive work once, at boot, so each request pays only for what
+its route uses:
 
 - **Routing.** Every controller route compiles at boot to one flat function, handed to
   `Bun.serve({ routes })`, so Bun's native router does the matching.
@@ -26,7 +50,7 @@ the expensive work once, at boot, so each request pays only for what its route u
 
 On routing, guards, validation and middleware, bunavel serves 0.92× to 0.97× the requests per
 second of hand-written `Bun.serve`, and 1.4 to 2.7 times NestJS
-([benchmarks](docs/content/docs/discover/benchmarks.mdx)).
+([benchmarks](https://bunavel.com/docs/discover/benchmarks)).
 
 ## Quick start
 
@@ -115,7 +139,7 @@ bun run lint              # oxlint; bun run lint:padding checks blank lines betw
 bun run fmt               # bun fmt; CI runs bun run fmt:check
 ```
 
-The benchmarks are in [`bench/`](bench/); [Benchmarks](docs/content/docs/discover/benchmarks.mdx)
+The benchmarks are in [`bench/`](bench/); [Benchmarks](https://bunavel.com/docs/discover/benchmarks)
 has the method, the results and the commands to reproduce them.
 
 ## License
