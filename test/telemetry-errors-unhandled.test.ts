@@ -217,7 +217,9 @@ describe('the process exits as Bun alone would have it', () => {
       const proc = Bun.spawn(['bun', ...bunFlags, fixture, action, file, ...flags], {
         stdout: 'ignore',
         stderr: 'pipe',
-        env: { ...process.env, ...env },
+        // Bun on Linux adds a `::error` annotation to its own print under GitHub Actions, which
+        // bunavel's print does not: compare the plain layouts.
+        env: { ...process.env, GITHUB_ACTIONS: '', ...env },
       });
       const timer =
         killAfterMs === undefined ? undefined : setTimeout(() => proc.kill(), killAfterMs);
