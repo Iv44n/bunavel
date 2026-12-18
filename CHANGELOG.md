@@ -10,6 +10,18 @@ minor release may include breaking changes.
 
 ### Added
 
+- **Request and response headers on HTTP server spans, and capture hooks (`tracing.capture`).**
+  List the headers you want (`headers: { request: ['x-tenant'], response: ['cache-control'] }`):
+  they become `http.request.header.<name>` / `http.response.header.<name>` string arrays.
+  Nothing is captured by default, and names that aren't valid header names are refused at boot.
+  `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `Sec-WebSocket-Protocol`,
+  API-key and token headers (`x-apikey`, `x-csrftoken`) are always `[redacted]`, even when
+  listed; other values are stripped of credentials and cut at 1024 characters. `onRequest` and
+  `onResponse` hooks run inside the request's span, for anything else an app wants on it; an
+  async `onResponse` delays its span's end by up to a second, and a span whose hook is still
+  running at shutdown is dropped and counted in `stats.dropped`.
+  Bodies are never captured automatically: they carry passwords, tokens and personal data no
+  redactor finds reliably, so an app that wants one reads (and redacts) it in the hooks.
 - **`bunavel outbox migrate | status | sql`.** The outbox schema is now versioned, with a migrations
   table. `migrate` applies the versions a database is missing (a deploy step), `status` shows the
   version and tables and exits 1 when they're behind (CI), and `sql` prints the DDL, version record

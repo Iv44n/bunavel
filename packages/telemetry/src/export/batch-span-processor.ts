@@ -10,7 +10,10 @@ const ABORT_GRACE_MS = 20;
 export interface BatchStats {
   /** Spans handed to the exporter successfully. */
   exported: number;
-  /** Spans dropped: the queue was full. */
+  /**
+   * Spans dropped: the queue was full, or (counted by Telemetry at shutdown) a span's
+   * `onResponse` capture hook hadn't finished.
+   */
   dropped: number;
   /** Spans whose export failed after its retries (or a non-retryable error). */
   failed: number;
@@ -34,6 +37,11 @@ export class BatchSpanProcessor {
   private closed = false;
   private closing: Promise<void> | undefined;
   readonly stats: BatchStats = { exported: 0, dropped: 0, failed: 0 };
+  /**
+   * Called once, the moment the processor stops taking spans (before the exporter shuts
+   * down): spans that end later are lost, so whoever defers ends counts them here.
+   */
+  onClose: (() => void) | undefined;
 
   constructor(
     private readonly exporter: SpanExporter,
@@ -164,6 +172,10 @@ export class BatchSpanProcessor {
         await this.forceFlush(timeoutMs);
       } finally {
         this.closed = true;
+
+        try {
+          this.onClose?.();
+        } catch {}
       }
 
       await this.exporter.shutdown?.().catch(() => {});

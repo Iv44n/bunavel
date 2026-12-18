@@ -35,3 +35,23 @@ export const DEFAULT_OTLP_ENDPOINT = 'http://localhost:4318';
  * of zlib's default (6) in about 60% of the time; 1 was faster still but 60% larger.
  */
 export const OTLP_GZIP_LEVEL = 3;
+
+/** Headers whose value is always `[redacted]` on a span, even when listed for capture. */
+export const ALWAYS_REDACTED_HEADERS = [
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'x-csrf-token',
+  'x-xsrf-token',
+  'x-csrftoken',
+  // Browsers can't set headers on a WebSocket: tokens travel as subprotocols.
+  'sec-websocket-protocol',
+];
+
+/** Characters of one header value put on a span. */
+export const MAX_CAPTURED_HEADER = 1024;
+
+/** ms an `onResponse` hook's promise is waited for before its span ends without it. */
+export const CAPTURE_HOOK_TIMEOUT_MS = 1000;

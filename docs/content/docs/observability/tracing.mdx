@@ -138,6 +138,72 @@ A span has `setAttribute()`, `setAttributes()`, `addEvent()`, `addLink()`, `reco
 
 Attribute values OpenTelemetry can't carry (`null`, objects, functions) are dropped. Error messages, stacks and status messages are stripped of credentials before export, the same way the logger strips them.
 
+## Capturing headers
+
+HTTP server spans can carry request and response headers, but only the ones you list. Nothing is captured by default:
+
+```ts
+TelemetryModule.forRoot({
+  tracing: {
+    capture: {
+      headers: { request: ['x-tenant', 'x-forwarded-for'], response: ['cache-control'] },
+    },
+  },
+});
+```
+
+Names must be valid header names (RFC 9110 tokens), or the module refuses to boot. Each listed header that was sent becomes `http.request.header.<name>` or `http.response.header.<name>`: a lowercased name, and a string array. A repeated header is one comma-joined item, except `Set-Cookie`, which has one item per cookie.
+
+Response headers are read from the `Response` the handler returned: headers Bun adds as it sends (a `Content-Type` it defaults for a string body, `Content-Length`, `Date`) aren't on it, so they aren't captured.
+
+Some listed headers are always `[redacted]`. The rule is decided once per name at boot, on the name as you wrote it: `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `Sec-WebSocket-Protocol` (browsers send WebSocket tokens there), `X-Api-Key` and the CSRF headers; any name, or dash-separated part of one, the logger's secret matcher reads as a secret (`X-SecretKey`, `x-session-id`); and any part ending in `key`, `pass`, `pwd`, `passwd`, `password`, `secret`, `token`, `auth`, `cookie`, `session`, `credential(s)` or `signature`, in any case (`x-apikey`, `X-UserPass`, `x-hub-signature`). `Idempotency-Key`, `Sec-WebSocket-Key` and `X-Request-Id` are exempt. A rule on names can't know every header: if a header carries a secret, don't list it. Other values are stripped of credential-shaped text, the way error messages are, and cut at 1024 characters. A file response's headers are never read, so Bun can still answer ranges. Request and response headers share the room the span has left under its attribute limit, half each; with an `onResponse` hook they take at most half of that room (leaving at least 16 attributes for the hook). Headers past it are left out and counted as dropped attributes.
+
+### Bodies
+
+bunavel never captures request or response bodies automatically. Bodies carry passwords, tokens and personal data in shapes no redactor finds reliably, and reading one costs memory and can race the handler. When you want one on a span, attach it yourself with the hooks, and redact it there:
+
+- `onRequest({ request, span })` runs as a recorded request starts, inside its span. Whatever it returns is handed to `onResponse` as `started`.
+- `onResponse({ request, response, status, error, durationMs, span, started })` runs as it ends, before its span does. Set attributes on `span`. `response` is what was sent, the rendered error response included when the handler threw (test `error` or `status`); it's undefined only for a WebSocket upgrade or an error that escaped the responder. To read its body, read `response.clone()`: `response` itself is what the client gets, and reading it leaves the client nothing. A returned promise delays its span's end by up to a second; the span is exported with a later batch once it ends. `telemetry.forceFlush()` and shutdown don't wait for hooks: a span whose hook is still running when shutdown closes the exporter is dropped, and counted in `telemetry.stats.dropped`.
+
+A throw from either hook, and a rejection of `onResponse`'s promise, are caught and reported once; the request goes on. A rejection of a promise `onRequest` returned isn't reported: it is handed to `onResponse` as `started`, to handle there. The handler reads the request body, so a hook that wants it copies it as the request starts:
+
+```ts
+const MAX_BODY = 4096;
+
+TelemetryModule.forRoot({
+  tracing: {
+    capture: {
+      // A copy of small JSON bodies, read alongside the handler's. Nothing without a
+      // Content-Length, or over the limit: no copy of an upload.
+      onRequest: ({ request }) => {
+        const length = Number(request.headers.get('content-length') ?? NaN);
+        const json = request.headers.get('content-type')?.includes('json');
+
+        return json && length > 0 && length <= MAX_BODY ? request.clone().text() : undefined;
+      },
+      onResponse: async ({ status, span, started }) => {
+        if (!started || (status ?? 500) < 500) return;
+
+        try {
+          const text = await (started as Promise<string>);
+
+          if (!text) return;
+
+          const body = JSON.parse(text);
+
+          delete body.password; // what to keep is your call
+          span.setAttribute('app.request.body', JSON.stringify(body));
+        } catch {
+          // Unreadable or not JSON: nothing to attach.
+        }
+      },
+    },
+  },
+});
+```
+
+Bun lets go of a body nobody read once the response is sent, so a copy of a body the handler never reads may fail to read; handle the rejection in `onResponse`.
+
 ## Log correlation
 
 With `LoggerModule` in the app too, every log line written inside a span carries `traceId` and `spanId`, the access log line included. No configuration is needed. See [Logging](/docs/application/logging).
@@ -182,7 +248,7 @@ A sampled-out span still propagates its context, unsampled, so downstream servic
 
 ## Export
 
-Spans are exported in batches, one request at a time. When too many spans wait, new ones are dropped and counted. Failed requests are retried with backoff; see [Details](#export-retries) for which.
+Spans are exported in batches, one request at a time. When too many spans wait, new ones are dropped and counted, as are spans lost at shutdown to a capture hook that hadn't finished. Failed requests are retried with backoff; see [Details](#export-retries) for which.
 
 `app.close()` exports what is left, and `inject(Telemetry).forceFlush()` does it on demand, for example before a short-lived script exits. Both give up at their timeout, so a hung collector can't hold up shutdown.
 
@@ -304,6 +370,18 @@ The standard OpenTelemetry variables apply. Module options win over them.
 | `batch`            |                                 | See [below](#batch)                                                                                                                              |
 | `instrument`       | all on                          | `http`, `rpc`, `jobs`, `schedule`, `cqrs`, `graphql`: `false` turns one off. `fetch`: `true` (the `trace.fetch()` helper), `'global'` or `false` |
 | `openTelemetryApi` | `'auto'`                        | Report through `@opentelemetry/api` when an SDK tracer provider is registered; `false` never; or the API module itself                           |
+| `capture`          | `false`                         | See [below](#capture)                                                                                                                            |
+
+### `capture`
+
+| Option             | Default | Description                                                                                     |
+| ------------------ | ------- | ----------------------------------------------------------------------------------------------- |
+| `headers.request`  | `[]`    | Request headers to put on server spans (any case)                                               |
+| `headers.response` | `[]`    | Response headers to put on server spans (any case)                                              |
+| `onRequest`        |         | `({ request, span }) => unknown`, as a recorded request starts; its result goes to `onResponse` |
+| `onResponse`       |         | `({ request, response, status, error, durationMs, span, started }) => void \| Promise<void>`    |
+
+See [Capturing headers](#capturing-headers). Bodies are never captured automatically.
 
 ### `batch`
 

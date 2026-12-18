@@ -2,6 +2,7 @@ import type { ModuleImport, Token } from '@bunavel/core';
 import type { AttributeValue } from '@bunavel/core/internal';
 import type { MetricExporter } from '../export/metric-reader';
 import type { OtlpCompression, OtlpProtocol } from './otlp-settings.interface';
+import type { HttpCaptureOptions } from './http-capture-options.interface';
 import type { Sampler } from './sampler.interface';
 import type { SpanExporter } from './span-exporter.interface';
 
@@ -63,6 +64,11 @@ export interface TracingOptions {
   exporter?: OtlpOptions | SpanExporter | false;
   batch?: Partial<BatchOptions>;
   instrument?: TracingInstrumentation;
+  /**
+   * Listed request and response headers on HTTP server spans, and hooks to add more. Default:
+   * nothing captured. Bodies are never captured automatically.
+   */
+  capture?: HttpCaptureOptions | false;
   /**
    * Report spans through `@opentelemetry/api` when the app uses the OpenTelemetry SDK:
    * `'auto'` (default) when the package can be imported and a tracer provider is registered;

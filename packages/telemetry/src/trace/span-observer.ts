@@ -5,8 +5,10 @@ import {
   httpDetails,
   type ObservedCall,
 } from '@bunavel/core/internal';
+import type { ResolvedHttpCapture } from '../interfaces/resolved-http-capture.interface';
 import type { SpanContext } from '../interfaces/span-context.interface';
 import { SpanKind, SpanStatusCode } from '../interfaces/span-data.interface';
+import { HttpCapture, reportCapture } from './http-capture';
 import { Span, safeString } from './span';
 import { contextOf, incoming, isEntry, resolveUnsampled, UNSAMPLED } from './span-lookup';
 import { formatTraceparent, TRACEPARENT_HEADER, TRACESTATE_HEADER } from './trace-context';
@@ -65,12 +67,16 @@ function nameOf(call: ObservedCall): string {
 export class SpanObserver implements CallObserver {
   /** A sampler that never samples makes no spans: nothing to time. */
   readonly timed: boolean;
+  /** Listed headers and capture hooks on HTTP server spans; undefined (the default) does nothing. */
+  private readonly capture: HttpCapture | undefined;
 
   constructor(
     readonly tracer: Tracer,
     private readonly ops: ReadonlySet<CallOp>,
+    capture?: ResolvedHttpCapture,
   ) {
     this.timed = tracer.sampler.constant !== false;
+    this.capture = capture && new HttpCapture(capture);
   }
 
   start(call: ObservedCall): void {
@@ -100,13 +106,18 @@ export class SpanObserver implements CallObserver {
     // Only a span that records reads the request's path and user agent.
     const http = span.isRecording() ? httpDetails(call) : undefined;
 
-    if (http) span.setAttributes({ 'url.path': http.path, 'user_agent.original': http.userAgent });
+    if (http) {
+      span.setAttributes({ 'url.path': http.path, 'user_agent.original': http.userAgent });
+      this.capture?.start(call, span);
+    }
   }
 
   end(call: ObservedCall, result: CallEnd): void {
     const span = call.span;
 
     if (!(span instanceof Span)) return;
+
+    let capturing: Promise<void> | undefined;
 
     if (span.isRecording()) {
       if (call.name !== span.name && call.op === 'span') span.updateName(call.name);
@@ -142,9 +153,24 @@ export class SpanObserver implements CallObserver {
       } else if (result.failed) {
         span.setStatus(SpanStatusCode.ERROR);
       }
+
+      if (this.capture && call.op === 'http') {
+        try {
+          capturing = this.capture.finish(call, result, span);
+        } catch (failure) {
+          // Capture never costs the span: it ends without what failed (said once).
+          reportCapture(failure);
+        }
+      }
     }
 
-    span.end(call.startNs + Math.max(call.durationNs, 0));
+    const endNs = call.startNs + Math.max(call.durationNs, 0);
+
+    // An onResponse hook still running: the span ends (at its own end time) once it's done,
+    // or is lost (and counted dropped) if the processor closes first.
+    if (capturing) {
+      this.tracer.defer(capturing, span, () => span.end(endNs));
+    } else span.end(endNs);
   }
 
   inject(call: ObservedCall, set: (key: string, value: string) => void): void {

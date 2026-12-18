@@ -74,6 +74,41 @@ export class Tracer {
 
     return span;
   }
+
+  /** Spans whose end waits on an async `onResponse` capture hook. */
+  private readonly pending = new Set<Span>();
+
+  /**
+   * How many deferred spans haven't ended yet. A hook that ended its span itself isn't
+   * counted: that span went to the processor already.
+   */
+  get deferred(): number {
+    let n = 0;
+
+    for (const span of this.pending) if (span.endNs < 0) n++;
+
+    return n;
+  }
+
+  /**
+   * Ends `span` (with `end`) once `wait` settles, either way. Meanwhile it counts as deferred
+   * (see `deferred`). Never an unhandled rejection; a sink that throws doesn't escape.
+   */
+  defer(wait: Promise<unknown>, span: Span, end: () => void): void {
+    this.pending.add(span);
+
+    const run = (): void => {
+      this.pending.delete(span);
+
+      try {
+        end();
+      } catch {
+        // A sink that throws: as when ending synchronously, the call goes on.
+      }
+    };
+
+    void wait.then(run, run);
+  }
 }
 
 /**

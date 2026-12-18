@@ -40,6 +40,13 @@ export type {
   OtlpOptions,
   BatchOptions,
 } from './interfaces/telemetry-module-options.interface';
+export type {
+  HttpCaptureOptions,
+  HttpHeaderCaptureOptions,
+  HttpRequestHookContext,
+  HttpResponseHookContext,
+} from './interfaces/http-capture-options.interface';
+export type { ResolvedHttpCapture } from './interfaces/resolved-http-capture.interface';
 export type { ResolvedTelemetryOptions } from './interfaces/resolved-telemetry-options.interface';
 export { Metrics } from './metrics/metrics';
 export {

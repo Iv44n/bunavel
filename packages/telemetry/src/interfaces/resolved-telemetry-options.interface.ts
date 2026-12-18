@@ -1,6 +1,7 @@
 import type { CallOp } from '@bunavel/core/internal';
 import type { MetricExporter } from '../export/metric-reader';
 import type { KeyValue } from '../export/otlp-json';
+import type { ResolvedHttpCapture } from './resolved-http-capture.interface';
 import type { Sampler } from './sampler.interface';
 import type { SpanExporter } from './span-exporter.interface';
 import type { BatchOptions } from './telemetry-module-options.interface';
@@ -12,6 +13,8 @@ export interface ResolvedTracing {
   ops: Set<CallOp>;
   globalFetch: boolean;
   openTelemetryApi: 'auto' | false | object;
+  /** Undefined: no HTTP headers captured, no capture hooks. */
+  capture: ResolvedHttpCapture | undefined;
 }
 
 export interface ResolvedMetrics {

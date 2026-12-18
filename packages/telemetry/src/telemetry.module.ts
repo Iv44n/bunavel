@@ -34,7 +34,9 @@ class TelemetryLifecycle {
     this.undo.push(registerTelemetry(this.instrumentation, this.telemetry));
 
     if (tracer && tracing) {
-      this.undo.push(this.instrumentation.observe(new SpanObserver(tracer, tracing.ops)));
+      this.undo.push(
+        this.instrumentation.observe(new SpanObserver(tracer, tracing.ops, tracing.capture)),
+      );
 
       if (tracing.globalFetch) this.undo.push(patchGlobalFetch());
     }

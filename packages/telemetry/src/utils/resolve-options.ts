@@ -16,6 +16,7 @@ import type {
 } from '../interfaces/telemetry-module-options.interface';
 import { DEFAULT_BATCH, DEFAULT_OTLP_ENDPOINT } from '../telemetry.constants';
 import { alwaysOn, parentBased, samplerFromName } from '../trace/samplers';
+import { captureOf } from './resolve-capture';
 import { buildResource } from './resource';
 import { metricsOf } from './resolve-metrics';
 
@@ -192,6 +193,8 @@ function tracingOf(
 
   if (i.fetch !== false) ops.add('fetch');
 
+  const capture = captureOf(o.capture);
+
   return {
     sampler,
     exporter,
@@ -199,6 +202,8 @@ function tracingOf(
     ops,
     globalFetch: i.fetch === 'global',
     openTelemetryApi: o.openTelemetryApi ?? 'auto',
+    // Only server spans of HTTP requests carry them.
+    capture: ops.has('http') ? capture : undefined,
   };
 }
 

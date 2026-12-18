@@ -108,6 +108,13 @@ export class Telemetry {
       : undefined;
     const processor = this.processor;
 
+    // The moment the processor stops taking spans: those whose end still waits on an async
+    // capture hook are lost. Counted once, however shutdown goes or is called again.
+    if (processor)
+      processor.onClose = () => {
+        processor.stats.dropped += this.tracer?.deferred ?? 0;
+      };
+
     this.tracer = new Tracer(
       t.sampler,
       DEFAULT_SPAN_LIMITS,
