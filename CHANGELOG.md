@@ -47,8 +47,8 @@ minor release may include breaking changes.
   and `cache.invalidateTags(tags)`, on the memory and Redis stores (a Redis set per tag,
   written and invalidated atomically, its members expiring with them). An invalidation while a
   `wrap()` computes wins, also from another process. A store without tag support fails with a
-  clear error. Keys starting with `@tag:`, `@tagv:` and `@tagk:` are reserved. The scripts run
-  by hash (`EVALSHA`); an app that never uses tags runs none.
+  clear error. Keys starting with `@tag:`, `@tagv:` and `@tagk:` are reserved. The Redis Lua
+  scripts run by hash (`EVALSHA`); an app that never uses tags runs none.
 - `cache.wrap(key, { timeout }, fn)` gives up on a store operation after `timeout` ms.
 - `CacheModule.forRoot({ store })` also takes a `CacheStore` of your own.
 - **JSON Web Tokens in `bunavel/auth`, on WebCrypto with no dependencies.** `JwtService` signs
@@ -76,13 +76,6 @@ minor release may include breaking changes.
 - **`challenge` on `AuthModule` options and `Authenticator`.** It sets the error that `AuthGuard`,
   `@Roles()`, `@Can()`, `@HasPermission()` and `Gate.authorize(ctx)` throw when a request has no
   user. `jwtAuthenticator()` uses it to send RFC 6750 `WWW-Authenticate` challenges.
-
-### Changed
-
-- `@bunavel/redis` imports `@bunavel/http` at runtime now (for `CacheInterceptor`); it is no
-  longer an optional peer. Apps installing `bunavel` are unaffected.
-- Once it has handled tags, `RedisStore` writes and deletes through Lua scripts, so a key
-  written again without tags, or deleted, leaves its old tags.
 
 ### Fixed
 
