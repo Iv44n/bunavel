@@ -11,7 +11,7 @@ import { notFound } from 'next/navigation';
 import { getMDXComponents } from '@/components/mdx';
 import type { Metadata } from 'next';
 import { createRelativeLink } from 'fumadocs-ui/mdx';
-import { appName, editUrl, getPageImageUrl } from '@/lib/shared';
+import { appName, editUrl, getPageImageUrl, xHandle } from '@/lib/shared';
 
 export default async function Page(props: PageProps<'/docs/[[...slug]]'>) {
   const params = await props.params;
@@ -63,8 +63,10 @@ export async function generateMetadata(props: PageProps<'/docs/[[...slug]]'>): P
       siteName: appName,
       images: getPageImageUrl(page).url,
     },
+    // Likewise twitter, so it repeats the account.
     twitter: {
       card: 'summary_large_image',
+      site: `@${xHandle}`,
       images: getPageImageUrl(page).url,
     },
   };

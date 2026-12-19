@@ -21,10 +21,12 @@ export default function Layout({ children }: LayoutProps<'/'>) {
           { text: 'Tutorials', url: '/docs/tutorials/overview' },
           { text: 'Benchmarks', url: '/#benchmarks', active: 'none' },
           { text: 'Packages', url: '/#packages', active: 'none' },
-          // the site-wide links (Blog) from the shared layout options
-          ...(base.links ?? []),
+          // the site-wide text links (Blog) from the shared layout options
+          ...(base.links ?? []).filter((link) => link.type !== 'icon'),
           { text: 'NestJS', url: '/#nestjs', active: 'none' },
           { type: 'button', text: 'Get started', url: '/#start', secondary: true, active: 'none' },
+          // its icon links (X) after the button, beside the GitHub icon that comes last
+          ...(base.links ?? []).filter((link) => link.type === 'icon'),
         ]}
       >
         {children}

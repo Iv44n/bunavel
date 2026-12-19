@@ -25,7 +25,8 @@
   <a href="https://bunavel.com/docs">Documentation</a> ·
   <a href="https://bunavel.com/docs/discover/benchmarks">Benchmarks</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="https://github.com/faithfulojebiyi/bunavel/issues">Issues</a>
+  <a href="https://github.com/faithfulojebiyi/bunavel/issues">Issues</a> ·
+  <a href="https://x.com/Bunaveljs">X (Twitter)</a>
 </p>
 
 ### [Read the docs →](https://bunavel.com/docs)

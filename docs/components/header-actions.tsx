@@ -1,12 +1,24 @@
 import { buttonVariants } from 'fumadocs-ui/components/ui/button';
 import { SearchTrigger } from 'fumadocs-ui/layouts/shared/slots/search-trigger';
+import { XIcon } from './x-icon';
 
-// The small search button the header shows below the desktop breakpoint, with the repository link
-// next to it: the desktop header has a GitHub icon, and on a phone it would otherwise sit inside
-// the collapsed menu.
-export function HeaderActions({ repoUrl }: { repoUrl?: string }) {
+// The small search button the header shows below the desktop breakpoint, with the repository and
+// X links next to it, so they stay one tap away on a phone (they also appear in the collapsed
+// menu, as fumadocs lists GitHub there too).
+export function HeaderActions({ repoUrl, xUrl }: { repoUrl?: string; xUrl?: string }) {
   return (
     <>
+      {xUrl && (
+        <a
+          href={xUrl}
+          target="_blank"
+          rel="noreferrer noopener"
+          aria-label="X (Twitter)"
+          className={buttonVariants({ variant: 'ghost', className: '[&_svg]:size-4.5' })}
+        >
+          <XIcon />
+        </a>
+      )}
       {repoUrl && (
         <a
           href={repoUrl}

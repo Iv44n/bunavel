@@ -2,7 +2,7 @@ import { RootProvider } from 'fumadocs-ui/provider/next';
 import './global.css';
 import { Inter } from 'next/font/google';
 import type { Metadata } from 'next';
-import { appName, siteUrl } from '@/lib/shared';
+import { appName, siteUrl, xHandle } from '@/lib/shared';
 
 const inter = Inter({
   subsets: ['latin'],
@@ -15,7 +15,11 @@ export const metadata: Metadata = {
     'A decorator, module and dependency-injection framework built directly on Bun primitives.',
   // The site-wide card, written by scripts/og-image.tsx. Docs pages replace it with their own.
   openGraph: { siteName: appName, images: [{ url: '/og.png', width: 1200, height: 630 }] },
-  twitter: { card: 'summary_large_image', images: ['/og.png'] },
+  twitter: {
+    card: 'summary_large_image',
+    site: `@${xHandle}`,
+    images: ['/og.png'],
+  },
 };
 
 export default function Layout({ children }: LayoutProps<'/'>) {

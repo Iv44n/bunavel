@@ -25,6 +25,10 @@ export function editUrl(pagePath: string): string | undefined {
   return `${repoUrl}/blob/${gitConfig.branch}/docs/content/docs/${encodeURI(pagePath)}`;
 }
 
+// The project's X (Twitter) account: the header link and the cards' `twitter:site`.
+export const xHandle = 'Bunaveljs';
+export const xUrl = `https://x.com/${xHandle}`;
+
 const getImageUrl = createGetUrl(docsImageRoute);
 
 export function getPageImageUrl(page: { slugs: string[]; locale?: string }) {

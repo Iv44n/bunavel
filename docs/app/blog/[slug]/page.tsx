@@ -4,7 +4,7 @@ import type { Metadata } from 'next';
 import { InlineTOC } from 'fumadocs-ui/components/inline-toc';
 import { getMDXComponents } from '@/components/mdx';
 import { blog, blogRoute, formatDate, getPostImageUrl } from '@/lib/blog';
-import { appName, siteUrl } from '@/lib/shared';
+import { appName, siteUrl, xHandle } from '@/lib/shared';
 
 export default async function BlogPost(props: PageProps<'/blog/[slug]'>) {
   const { slug } = await props.params;
@@ -66,8 +66,10 @@ export async function generateMetadata(props: PageProps<'/blog/[slug]'>): Promis
       publishedTime: post.data.date.toISOString(),
       images: `${siteUrl}${getPostImageUrl(post).url}`,
     },
+    // A page's twitter replaces the root layout's, so it repeats the account.
     twitter: {
       card: 'summary_large_image',
+      site: `@${xHandle}`,
       images: `${siteUrl}${getPostImageUrl(post).url}`,
     },
   };
