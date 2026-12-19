@@ -83,6 +83,7 @@
         "@bunavel/graphql": "workspace:*",
         "@bunavel/health": "workspace:*",
         "@bunavel/http": "workspace:*",
+        "@bunavel/http-client": "workspace:*",
         "@bunavel/i18n": "workspace:*",
         "@bunavel/idempotency": "workspace:*",
         "@bunavel/inngest": "workspace:*",
@@ -246,6 +247,18 @@
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
+      },
+    },
+    "packages/http-client": {
+      "name": "@bunavel/http-client",
+      "version": "0.2.0",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/resilience": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/resilience": "workspace:^",
       },
     },
     "packages/i18n": {
@@ -710,6 +723,8 @@
     "@bunavel/health": ["@bunavel/health@workspace:packages/health"],
 
     "@bunavel/http": ["@bunavel/http@workspace:packages/http"],
+
+    "@bunavel/http-client": ["@bunavel/http-client@workspace:packages/http-client"],
 
     "@bunavel/i18n": ["@bunavel/i18n@workspace:packages/i18n"],
 

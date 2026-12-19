@@ -29,7 +29,8 @@
     "LICENSE"
   ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./internal": "./src/internal.ts"
   },
   "engines": {
     "bun": ">=1.5.0"

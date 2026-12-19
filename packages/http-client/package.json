@@ -1,0 +1,45 @@
+{
+  "name": "@bunavel/http-client",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Outbound HTTP for bunavel on the native fetch: HttpClientModule, named clients, timeouts, retries that honor Retry-After, interceptors, typed errors, response schemas and trace propagation.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "http-client",
+    "fetch",
+    "retry",
+    "timeout"
+  ],
+  "homepage": "https://github.com/faithfulojebiyi/bunavel#readme",
+  "bugs": {
+    "url": "https://github.com/faithfulojebiyi/bunavel/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/faithfulojebiyi/bunavel.git",
+    "directory": "packages/http-client"
+  },
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "engines": {
+    "bun": ">=1.5.0"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*",
+    "@bunavel/resilience": "workspace:*"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^",
+    "@bunavel/resilience": "workspace:^"
+  }
+}

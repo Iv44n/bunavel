@@ -1,0 +1,419 @@
+---
+title: HTTP client
+description: Call other services over HTTP with named clients, timeouts, retries that honor Retry-After, interceptors, typed errors and response schemas.
+---
+
+`bunavel/http-client` makes outbound HTTP calls on Bun's native `fetch`. A client has a base URL,
+default headers and query, a timeout per attempt, and retries with backoff. Responses come back with
+their body read and typed, and failures throw errors that say what went wrong. Requests stop when the
+call that made them is cancelled, and carry the trace context when the app has
+[telemetry](/docs/observability/overview).
+
+The package has no dependencies of its own.
+
+## Getting started
+
+Import `HttpClientModule.forRoot()`. The top-level options configure the default client, and `clients`
+adds named ones. The module is global.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { HttpClientModule } from 'bunavel/http-client';
+
+@Module({
+  imports: [
+    HttpClientModule.forRoot({
+      timeout: '10s',
+      clients: {
+        stripe: {
+          baseUrl: 'https://api.stripe.com/v1',
+          headers: { authorization: `Bearer ${process.env.STRIPE_KEY}` },
+          retry: 3,
+        },
+      },
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+Inject the default client with `inject(HttpClient)`, and a named one with `@InjectHttpClient(name)`:
+
+```ts title="src/billing/billing.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { HttpClient, InjectHttpClient } from 'bunavel/http-client';
+
+interface Customer {
+  id: string;
+  email: string;
+}
+
+@Injectable()
+export class BillingService {
+  @InjectHttpClient('stripe') private readonly stripe!: HttpClient;
+  private readonly http = inject(HttpClient);
+
+  async customer(id: string) {
+    const { data } = await this.stripe.get<Customer>(`/customers/${id}`);
+
+    return data;
+  }
+}
+```
+
+`inject(HttpClients).get('stripe')` gives the same client. A name the module doesn't have fails when the
+class is built, and the error lists the names it does have.
+
+A named client starts from the default client's options. Its headers and query are merged over the
+default client's, its interceptors run after the default client's, and any other option it sets replaces
+the default.
+
+Outside a module, make a client directly: `new HttpClient({ baseUrl: 'https://api.example.com' })`.
+
+### Options from other providers
+
+`forRootAsync()` takes a factory, with `inject` and `imports` for what it needs:
+
+```ts
+HttpClientModule.forRootAsync({
+  imports: [ConfigModule],
+  inject: [ConfigService],
+  useFactory: (config: ConfigService) => ({
+    clients: {
+      stripe: {
+        baseUrl: config.get('STRIPE_URL'),
+        headers: { authorization: `Bearer ${config.get('STRIPE_KEY')}` },
+      },
+    },
+  }),
+});
+```
+
+## Requests
+
+The client has `get`, `head`, `post`, `put`, `patch` and `delete`, and `request(method, url)` for any
+method. Each takes a URL and options:
+
+```ts
+const { data } = await this.http.post<Charge>('/charges', {
+  json: { amount: 500, currency: 'usd' },
+  query: { expand: ['customer'] },
+  headers: { 'idempotency-key': key },
+});
+```
+
+| Option           | Description                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------ |
+| `query`          | Query params, merged by key over the client's and the URL's own (see below).               |
+| `headers`        | Merged over the client's headers. A value of `undefined` removes a client header.          |
+| `json`           | A body sent as JSON, with `content-type: application/json` unless you set one.             |
+| `body`           | A raw body: a string, `FormData`, `URLSearchParams`, a `Blob`, bytes or a stream.          |
+| `timeout`        | The limit on each attempt. Overrides the client's timeout; `false` turns it off.           |
+| `retry`          | Overrides the client's retries.                                                            |
+| `idempotent`     | Lets a POST or PATCH retry. Only use it for a request that is safe to send twice.          |
+| `signal`         | An `AbortSignal` that cancels the request, including its retries and the waits in between. |
+| `schema`         | A Standard Schema that validates the response data.                                        |
+| `responseType`   | How the body is read: `'auto'`, `'json'`, `'text'`, `'bytes'` or `'stream'`.               |
+| `throwOnStatus`  | Whether a non-2xx status throws.                                                           |
+| `cancelWithCall` | Whether the request stops when the current call aborts.                                    |
+| `fetchOptions`   | Bun's fetch options: `tls`, `proxy`, `unix`, `redirect`, `keepalive`, `decompress`.        |
+
+A relative URL is appended to the client's `baseUrl`, and the base URL keeps its path: `'/charges'` on
+`https://api.stripe.com/v1` is `https://api.stripe.com/v1/charges`. Only a URL that starts with
+`scheme://` is absolute and used as it is, so `items:batchGet` and `localhost:3000/x` are paths under the
+base URL. The client fetches `http` and `https` URLs only, and a `baseUrl` can't have a query or a
+fragment: put default params in the client's `query`.
+
+Query params merge by key, as headers do: the client's `query` first, then the URL's own query, then
+the request's `query`. A key a later one sets replaces every value an earlier one gave it, an array
+repeats the key, and `undefined` or `null` removes it. Named clients and `extend()` merge their `query`
+over the parent's by the same rule.
+
+A client also takes `baseUrl`, `headers`, `query`, `timeout`, `retry`, `interceptors`, `throwOnStatus`,
+`cancelWithCall`, `transport` and `fetchOptions`, which apply to every request it makes. `extend()`
+derives a client with options added over the client's own:
+
+```ts
+const tenant = this.http.extend({ headers: { authorization: `Bearer ${token}` } });
+```
+
+## Responses
+
+A request resolves with an `HttpResponse`: `status`, `statusText`, `ok`, `headers`, `url`, `data`,
+`attempts`, and `raw` for the fetch `Response`.
+
+`data` is the body. By default (`responseType: 'auto'`) it is parsed JSON when the content type says
+JSON, `undefined` for an empty body, a 204, 205 or 304, or a `HEAD` request, and text otherwise. Set
+`responseType` to read it another way: `'bytes'` gives a `Uint8Array`, and `'stream'` leaves it unread as
+a `ReadableStream` for downloads.
+
+The type argument types `data`. A schema validates it, and `data` is then the schema's output:
+
+```ts
+import { z } from 'zod';
+
+const Customer = z.object({ id: z.string(), email: z.email() });
+
+const { data } = await this.stripe.get(`/customers/${id}`, { schema: Customer });
+// data: { id: string; email: string }
+```
+
+Any [Standard Schema](https://standardschema.dev) library works: Zod, Valibot, ArkType and others. Data
+the schema rejects throws an `HttpResponseValidationError` with the `issues`. Only 2xx responses are
+validated.
+
+## Errors
+
+Every error the client throws extends `HttpClientError`. Each carries a `code`, plus the request's
+`method` and `url` (credentials removed), and the `status`, `response` and `attempts` when there are any.
+
+| Error                         | `code`          | When                                                                            |
+| ----------------------------- | --------------- | ------------------------------------------------------------------------------- |
+| `HttpStatusError`             | `'HTTP_STATUS'` | The status is not 2xx. `body` holds the response body: JSON, else its text.     |
+| `HttpTimeoutError`            | `'TIMEOUT'`     | An attempt ran past `timeout`. `timeoutMs` holds the limit.                     |
+| `HttpNetworkError`            | `'NETWORK'`     | No response arrived: the connection was refused or reset, or DNS or TLS failed. |
+| `HttpParseError`              | `'PARSE'`       | The body didn't parse, such as invalid JSON.                                    |
+| `HttpResponseValidationError` | `'VALIDATION'`  | The `schema` rejected the data.                                                 |
+
+`HttpNetworkError` also has `systemCode`, the socket error fetch reported (`ECONNREFUSED`, `ENOTFOUND`,
+`ECONNRESET`), with fetch's error as its `cause`. Error messages leave out the query string, which may
+hold secrets.
+
+```ts
+import { HttpStatusError, isHttpClientError } from 'bunavel/http-client';
+
+try {
+  await this.stripe.get(`/customers/${id}`);
+} catch (error) {
+  if (error instanceof HttpStatusError && error.status === 404) return null;
+
+  if (isHttpClientError(error, 'TIMEOUT')) throw new ServiceUnavailableException();
+
+  throw error;
+}
+```
+
+To get non-2xx responses back instead of errors, set `throwOnStatus: false`. You can also pass a
+predicate that picks which statuses throw:
+
+```ts
+const res = await this.http.get('/users/1', { throwOnStatus: false });
+
+if (res.status === 404) return null;
+
+const only5xx = this.http.extend({ throwOnStatus: (status) => status >= 500 });
+```
+
+A non-2xx response that is returned has its `data` read as the error's `body` is: parsed JSON, or the
+text when the body isn't JSON (an HTML error page sent as `application/json` included). The schema
+doesn't apply to it.
+
+An `HttpClientError` that reaches a route is answered with 500, so an upstream's 404 doesn't become
+yours. Catch it, or map it with an [exception filter](/docs/overview/exception-filters) or an
+[error mapper](/docs/http/error-mapping).
+
+## Timeouts
+
+Each attempt has a limit of 30 seconds by default. Set `timeout` on the client or the request (`'5s'`,
+`500`, or `false` for none). The limit covers the whole attempt, including reading the body. With
+`responseType: 'stream'`, it also covers the time spent reading the stream, and a read the timeout cuts
+off fails with an `HttpTimeoutError`. For server-sent events and long downloads, set `timeout: false`
+and pass a `signal` to end them:
+
+```ts
+const { data: events } = await this.http.get('/events', { responseType: 'stream', timeout: false });
+```
+
+The timeout is an `AbortSignal.timeout()`, combined through `AbortSignal.any()` with the caller's
+`signal` and the current call's signal. When the timeout fires, the request is aborted upstream too, and
+an `HttpTimeoutError` is thrown.
+
+## Retries
+
+Retries are off by default. Turn them on for a client or a request:
+
+```ts
+HttpClientModule.forRoot({
+  clients: {
+    inventory: {
+      baseUrl: 'https://inventory.internal',
+      retry: {
+        attempts: 4,
+        backoff: { delay: '200ms', maxDelay: '5s' },
+        maxRetryAfter: '30s',
+      },
+    },
+  },
+});
+```
+
+`retry: true` makes 3 attempts and `retry: 4` makes 4. The options are:
+
+| Option          | Default                                       | Description                                                                           |
+| --------------- | --------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `attempts`      | 3                                             | The total number of attempts, the first one included.                                 |
+| `backoff`       | `'200ms'` doubling up to `'30s'`, full jitter | The wait between attempts, as [resilience](/docs/reliability/resilience) computes it. |
+| `methods`       | GET, HEAD, OPTIONS, PUT, DELETE, TRACE        | The methods that are retried.                                                         |
+| `statuses`      | 408, 429, 500, 502, 503, 504                  | The statuses that are retried.                                                        |
+| `retryIf`       |                                               | `(error, attempt) => boolean`, which replaces the status and error checks.            |
+| `maxRetryAfter` | `'60s'`                                       | The longest `Retry-After` the client waits for.                                       |
+
+A request is retried after a timeout, a network error, or a status in `statuses`. A parse or validation
+error is never retried.
+
+- **Only idempotent methods are retried.** A POST or PATCH retries only with `idempotent: true` on the
+  request, for example when it carries an idempotency key.
+- **Single-use bodies go out once.** A stream, an async iterable or a generator is drained by the first
+  attempt, so a request with one isn't retried, including when an interceptor sets it. A function that
+  returns a fresh async iterable (`body: () => chunks()`) is called for each attempt, so it is retried.
+- **`Retry-After` sets the wait.** When a failed response carries `Retry-After` (in seconds or as an HTTP
+  date), the client waits that long instead of the backoff. When the header asks for longer than
+  `maxRetryAfter`, the client stops retrying and throws the response's error.
+- **An abort stops the retries.** The caller's `signal` and the current call's signal end the wait
+  between attempts at once.
+
+When the attempts run out, the last error is thrown, and its `attempts` says how many were made.
+
+For circuit breakers, bulkheads or retries on non-HTTP errors, wrap the call in a
+[resilience](/docs/reliability/resilience) policy. The client's retries use the same backoff as the
+policy's.
+
+## Cancellation
+
+A request made while a call is handled (an HTTP request, a message, a resolver) stops when that call
+aborts. The call aborts when the client goes away, an interceptor's deadline passes, or a transport
+cancels it. You don't need to pass `ctx.signal`: the client reads the current call's signal, as
+`callSignal()` does (see [Cancellation](/docs/fundamentals/cancellation)).
+
+```ts
+@Get('/report')
+@UseInterceptors(Deadline) // next({ signal: AbortSignal.timeout(5_000) })
+async report() {
+  // aborted upstream when the deadline passes
+  const { data } = await this.http.get('/slow-report');
+
+  return data;
+}
+```
+
+When the call aborts, the request throws the call's abort reason without wrapping it. The route then
+answers as it does for any abort.
+
+Work that has to outlive the call, such as a fire-and-forget notification, should run in
+`runOutsideCall()`. You can also set `cancelWithCall: false` on the request or the client. A `signal` you
+pass works either way.
+
+## Interceptors
+
+Interceptors run around every request of a client. Use them for auth headers, signing, logging or
+metrics:
+
+```ts title="src/http/auth.interceptor.ts"
+import type { HttpClientInterceptor } from 'bunavel/http-client';
+
+export function bearer(tokens: TokenStore): HttpClientInterceptor {
+  return {
+    async onRequest(req) {
+      req.headers.set('authorization', `Bearer ${await tokens.current()}`);
+    },
+    onResponse(res, req) {
+      console.log(`${req.method} ${req.url.pathname} ${res.status} (attempt ${req.attempt})`);
+    },
+    onError(error, req) {
+      console.warn(`${req.method} ${req.url.pathname} failed`, error);
+    },
+  };
+}
+```
+
+- **`onRequest(req)`** runs before each attempt, retries included, so a token refreshed between
+  attempts is picked up. It can change `req.url`, `req.headers` and `req.body`.
+- **`onResponse(res, req)`** runs after each response arrives, before its status is checked. It can
+  return a `Response` to use instead.
+- **`onError(error, req)`** runs once, with the error the request finally fails with. An `onError` that
+  throws is skipped: the other ones still run, and the request fails with its own error.
+
+Interceptors run in the order they are listed, and any of them can be async. An `onRequest` or
+`onResponse` that throws fails the request with its own error, as it is: it is never retried, even when
+it is an `HttpClientError` from a request the interceptor made. To build interceptors from other providers, use `forRootAsync()`.
+
+## Tracing
+
+When the app has a `TelemetryModule`, each attempt is a CLIENT span named after the method. The span
+carries `http.request.method`, `url.full` (without the query), `server.address`, `server.port` and the
+response status, and retries add `http.request.resend_count`. The W3C `traceparent` and `tracestate`
+headers and the request id go out with the request, so the next service joins the trace.
+
+The span has the same shape as a `trace.fetch()` span, and the fetch metrics count it. A request to a
+known LLM endpoint becomes a GenAI span (`chat claude-sonnet-4-5`) with its `gen_ai.*` attributes and
+metrics, and ends once its response has been read, as with `trace.fetch()`. Without telemetry, nothing
+is traced and no header is added.
+
+With `instrument: { fetch: 'global' }`, the fetch a request sends still gets one span, not two. Any other
+fetch made while it is sent, such as a token fetch inside a custom `transport`, gets its own span. A
+custom `transport` should pass the `init` it receives to `fetch()` as it is: a copy (`{ ...init }`) is
+traced as a second fetch, nested under the request's span.
+
+## Testing
+
+`bunavel/http-client/testing` has `MockTransport`, a fake network. Give its `transport` to a client.
+Routes answer in-process, and every request is recorded:
+
+```ts title="test/billing.test.ts"
+import { expect, test } from 'bun:test';
+import { Test } from 'bunavel/testing';
+import { HttpClientModule } from 'bunavel/http-client';
+import { MockTransport } from 'bunavel/http-client/testing';
+
+test('loads a customer', async () => {
+  const mock = new MockTransport()
+    .get('/v1/customers/cus_1', { json: { id: 'cus_1', email: 'ada@x.dev' } })
+    .post('/v1/charges', { status: 503 }, { times: 1 });
+
+  const module = await Test.createTestingModule({
+    imports: [
+      HttpClientModule.forRoot({
+        transport: mock.transport,
+        clients: { stripe: { baseUrl: 'https://api.stripe.com/v1' } },
+      }),
+    ],
+    providers: [BillingService],
+  }).compile();
+
+  expect(await module.get(BillingService).customer('cus_1')).toMatchObject({ id: 'cus_1' });
+  expect(mock.requests[0]!.headers.get('authorization')).toBeNull();
+});
+```
+
+- **Matching.** A route matches by method (`'*'` for any) and by URL: a full path (`'/v1/customers/1'`,
+  any host and query), a full URL (`'https://api.stripe.com/v1/customers/1'`, any query), or a `RegExp`
+  tested against the whole URL. Routes are tried in the order they were added.
+- **Replies.** A route replies with a `Response` (each request gets a copy), with
+  `{ status, headers, json | body, delay }`, or with a function of the `Request`. A function can throw to simulate a network error.
+- **Limits.** `times` limits how many requests a route answers. `pending()` lists the routes whose
+  `times` wasn't used up.
+- **Unmatched requests.** A request that no route answers fails with an `HttpNetworkError` that names
+  the request.
+
+A `delay` respects the request's timeout and abort, so you can test both without a real server.
+
+<Callout title="Hint">
+  To test against a real server, start one with `Bun.serve({ port: 0, fetch })` and set the client's
+  `baseUrl` to it.
+</Callout>
+
+## Bun's fetch
+
+The client calls the global `fetch` for every request. That means it inherits Bun's connection pooling,
+its `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` handling, and its response decompression. Pass Bun's own
+options through `fetchOptions`, on the client or the request:
+
+```ts
+new HttpClient({
+  baseUrl: 'https://internal.example',
+  fetchOptions: { tls: { ca: Bun.file('ca.pem') }, proxy: false },
+});
+```
+
+Redirects are followed as fetch follows them. Set `fetchOptions: { redirect: 'manual' }` to handle them
+yourself.

@@ -60,6 +60,7 @@ const groups: { title: string; color: string; items: Item[] }[] = [
       ['graphql', 'Code-first or schema-first', '/docs/graphql/quick-start'],
       ['ws', 'WebSocket gateways', '/docs/websockets/gateways'],
       ['webhooks', 'Signed sending and receiving', '/docs/http/webhooks'],
+      ['http-client', 'Outbound HTTP with retries', '/docs/application/http-client'],
     ],
   },
   {

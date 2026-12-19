@@ -1,7 +1,48 @@
-import { currentObservedCall, Instrumentation, type ObservedCall } from '@bunavel/core/internal';
+import {
+  clientFetchCall,
+  currentObservedCall,
+  Instrumentation,
+  setClientFetchAdopter,
+  type ObservedCall,
+} from '@bunavel/core/internal';
 import { GenAiCall } from '../gen-ai/gen-ai-call';
 import { genAiFor } from '../gen-ai/match-endpoint';
 import { Span } from './span';
+
+/**
+ * A fetch another package observes (bunavel/http-client's attempt) that is an LLM call: its
+ * span takes the GenAI name and attributes, and ends once the response is complete, as a
+ * `trace.fetch()` span does. Other fetches are left to the package.
+ */
+function adoptGenAi(
+  call: ObservedCall,
+  url: URL,
+  init: RequestInit,
+  send: () => Promise<Response>,
+): Promise<Response> | undefined {
+  const method = (init.method ?? 'GET').toUpperCase();
+  const genAi = genAiCallOf(call.instrumentation, call, method, url, url.href, init);
+
+  if (!genAi) return undefined;
+
+  return send().then(
+    (res) => {
+      try {
+        return genAi.respond(res, call);
+      } catch {
+        call.end({ status: res.status });
+
+        return res;
+      }
+    },
+    (error: unknown) => {
+      call.end({ error });
+      throw error;
+    },
+  );
+}
+
+setClientFetchAdopter(adoptGenAi);
 
 /** The fetch tracedFetch() calls: the original one even when the global is patched. */
 let realFetch: typeof fetch = globalThis.fetch;
@@ -32,7 +73,14 @@ function urlOf(input: string | URL | Request): URL | undefined {
  * is complete (a stream when it ends, is cancelled or fails).
  */
 export function tracedFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-  const instrumentation = currentObservedCall()?.instrumentation ?? Instrumentation.latest;
+  const current = currentObservedCall();
+
+  // The very fetch a package already observes as the current call (bunavel/http-client's
+  // attempt: its span, its trace context, its GenAI attributes through adoptGenAi()): not a
+  // second span. Any other fetch made inside that call gets its own.
+  if (current !== undefined && clientFetchCall(init) === current) return realFetch(input, init);
+
+  const instrumentation = current?.instrumentation ?? Instrumentation.latest;
 
   if (!instrumentation?.active) return realFetch(input, init);
 

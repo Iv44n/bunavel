@@ -121,6 +121,13 @@ export type {
 export { Instrumentation, observe } from './observe/instrumentation';
 export { observeLeaf } from './observe/observe-leaf';
 export {
+  adoptClientFetch,
+  clientFetchCall,
+  markClientFetch,
+  setClientFetchAdopter,
+  type ClientFetchAdopter,
+} from './observe/client-fetch';
+export {
   ObservedCall,
   currentObservedCall,
   failObservedCall,
