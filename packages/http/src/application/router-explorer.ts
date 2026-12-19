@@ -162,6 +162,7 @@ export class RouterExplorer {
             version,
             metadata,
             maxBodySize: def.schemas ? routeBodyLimit(def.schemas) : undefined,
+            sse: def.sse !== undefined,
             app: mod.container,
           },
           handler,
@@ -203,6 +204,7 @@ export class RouterExplorer {
             guards,
             metadata,
             version,
+            sse: def.sse !== undefined,
           },
         );
       }

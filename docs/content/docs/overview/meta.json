@@ -8,6 +8,7 @@
     "middleware",
     "exception-filters",
     "validation",
+    "serialization",
     "guards",
     "interceptors",
     "custom-decorators"

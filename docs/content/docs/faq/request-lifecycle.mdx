@@ -23,8 +23,11 @@ A request that matches a route goes through these stages, outermost first:
    failure answers 400 with every issue of that schema.
 6. **The handler.**
 7. **Interceptors, on the way out.** Inner to outer, each getting the result of its `next()`.
-8. **Response.** The handler's value becomes a `Response` (below).
-9. **Exception filters,** if any stage threw.
+8. **Response schema.** On routes with a `response` schema, the value runs through the schema for its
+   status, and the output is sent. A failure is a `ResponseValidationError` (a logged 500). See
+   [Serialization](/docs/overview/serialization).
+9. **Response.** The value becomes a `Response` (below).
+10. **Exception filters,** if any stage threw.
 
 Validation runs inside the interceptors, so an interceptor sees validation errors as a rejected `next()`, and
 can time or log requests that fail validation.

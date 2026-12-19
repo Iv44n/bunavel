@@ -28,4 +28,6 @@ export interface RouteDefinition {
   metadata: ReadonlyMap<unknown, unknown>;
   /** The API version a controller route answers; undefined when unversioned or VERSION_NEUTRAL. */
   version?: string;
+  /** An @Sse() route: it streams `text/event-stream` events. */
+  sse?: boolean;
 }

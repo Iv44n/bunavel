@@ -3,6 +3,7 @@ import { Context } from '../context';
 import { HttpException } from '../exceptions/http.exception';
 import type { MiddlewareFunction } from '../middleware/middleware.interface';
 import { withValidation } from '../pipes/validation.pipe';
+import { withResponseSchema } from '../serialize/with-response-schema';
 import { sse } from '../sse/sse';
 import type { SseSource } from '../sse/sse.interface';
 import { checkContentLength } from '../upload/body-limit';
@@ -91,7 +92,7 @@ export function compileRoute(input: CompileInput): BunHandler {
   const pipeline = run;
   const sseOptions = input.sse;
   // A Response (from a guard-less early return or an interceptor) passes through unchanged.
-  const finish: (value: unknown, ctx: Context) => Response = sseOptions
+  const toFinal: (value: unknown, ctx: Context) => Response = sseOptions
     ? input.scoped
       ? (value, ctx) => {
           if (value instanceof Response) return value;
@@ -109,6 +110,17 @@ export function compileRoute(input: CompileInput): BunHandler {
             ? value
             : sse(ctx, value as SseSource, sseOptions, (e) => input.onUnhandled(e, ctx))
     : toResponse;
+  const response = schemas?.response;
+  const where = `${info.controller.name}.${info.handler}`;
+
+  if (response && sseOptions)
+    throw new Error(
+      `${where}: an @Sse() route streams events, so a response schema can't apply to it`,
+    );
+
+  // After every interceptor, so the schema sees (and documents) exactly what is sent, and a
+  // status an interceptor sets picks the schema. A route without one pays nothing here.
+  const finish = response ? withResponseSchema(response, where, toFinal, handleError) : toFinal;
 
   // toResponse can throw (e.g. a BigInt in JSON); route that to filters like the sync path
   // does, without an extra .catch promise per request.

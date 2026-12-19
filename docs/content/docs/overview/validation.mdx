@@ -230,6 +230,13 @@ export class ValidationFilter implements ExceptionFilter<ValidationException> {
 }
 ```
 
+## Validating responses
+
+The same schemas can shape what a route sends. A `response` schema runs on the handler's return
+value, and its output is what the client receives, so `z.object()` strips fields such as a
+`passwordHash`. A value that fails is a logged `500`, not a `400`. See
+[Serialization](/docs/overview/serialization).
+
 ## Details
 
 - **Order.** Validation runs after guards and interceptors, just before the handler. Parts are validated
@@ -241,7 +248,8 @@ export class ValidationFilter implements ExceptionFilter<ValidationException> {
   arguments.
 - **Formatter input.** The issue is passed as the library reported it; a zod issue keeps its `code`,
   `minimum` and so on.
-- **Only what's declared.** A route without schemas has no validation stage at all.
+- **Only what's declared.** A route without schemas has no validation stage at all, and a route
+  without a `response` schema no serialization step.
 - **Body size.** `maxBodySize` limits the body a route reads, in bytes or as `'10mb'`. Past it the answer
   is `413`. It can only lower the server's `maxRequestBodySize`, which defaults to 128 MB.
 - **File uploads.** The `files` option validates multipart file fields, and `body` the text fields; see

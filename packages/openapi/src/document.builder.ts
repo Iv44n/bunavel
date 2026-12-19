@@ -12,6 +12,7 @@ import { OPENAPI_VERSION } from './openapi.constants';
 import { OperationBuilder } from './operation.builder';
 import { ParametersBuilder } from './parameters.builder';
 import { RouteExplorer } from './route.explorer';
+import { ResponsesBuilder } from './responses.builder';
 import { SchemaObjectFactory } from './schema-object.factory';
 import { SchemaRegistry } from './schema.registry';
 import { SecurityBuilder } from './security.builder';
@@ -48,6 +49,7 @@ class DocumentBuilder {
       schemas,
       new ParametersBuilder(schemas),
       this.securityBuilder,
+      new ResponsesBuilder(schemas),
     );
   }
 

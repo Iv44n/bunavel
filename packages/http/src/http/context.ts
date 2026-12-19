@@ -273,6 +273,8 @@ export interface RouteInfo {
   version?: string | undefined;
   /** Largest body the route reads, in bytes (`maxBodySize`, or derived from `files`). */
   maxBodySize?: number | undefined;
+  /** An @Sse() route: its result is an event source, streamed rather than serialized. */
+  sse?: boolean | undefined;
   /**
    * @internal The app the route belongs to (its DI container), so per-app hooks (validation
    * messages, translations) find their app from a call.

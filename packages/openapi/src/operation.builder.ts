@@ -10,6 +10,7 @@ import type {
 } from './interfaces/open-api-spec.interface';
 import type { JsonSchema } from './openapi.types';
 import type { ParametersBuilder } from './parameters.builder';
+import type { ResponsesBuilder } from './responses.builder';
 import type { SchemaObjectFactory } from './schema-object.factory';
 import type { SchemaRegistry } from './schema.registry';
 import type { SecurityBuilder } from './security.builder';
@@ -32,6 +33,7 @@ export class OperationBuilder {
     private readonly schemas: SchemaObjectFactory,
     private readonly parametersBuilder: ParametersBuilder,
     private readonly securityBuilder: SecurityBuilder,
+    private readonly responsesBuilder: ResponsesBuilder,
   ) {}
 
   /** An operation's identity, parameters and request body. */
@@ -95,31 +97,7 @@ export class OperationBuilder {
 
   /** An operation's responses and security. */
   respond({ route, meta, op, hint, label }: Pending): void {
-    for (const m of meta) {
-      if (m.kind !== 'response') continue;
-
-      const { status = 200, description, type, schema, isArray, contentType, headers } = m.value;
-      const code = String(status);
-      const res: ResponseObject = { description: description ?? statusDescription(code) };
-      const source = type ?? schema;
-
-      if (source || contentType || m.value.example !== undefined || m.value.examples) {
-        const json = source
-          ? this.schemas.schema(
-              source,
-              'output',
-              `${hint}Response${code}`,
-              `${label} response ${code}`,
-            )
-          : undefined;
-
-        res.content = content(json, isArray, contentType, m.value.example, m.value.examples);
-      }
-
-      if (headers) res.headers = headers;
-
-      op.responses[code] = res;
-    }
+    this.responsesBuilder.build(route, meta, op, hint, label);
 
     if (!Object.keys(op.responses).some(isSuccess)) {
       op.responses['200'] = { description: statusDescription('200') };

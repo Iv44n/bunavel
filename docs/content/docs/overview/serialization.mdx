@@ -1,0 +1,245 @@
+---
+title: Serialization
+description: Shape what a route sends with a response schema, strip fields the client must not see, and document response bodies.
+---
+
+A handler often returns more than the client should see: a database row with its `passwordHash`, an
+internal flag, a foreign key. A **response schema** decides what leaves. The value the handler
+returns runs through the schema, and the schema's _output_ is what gets serialized and sent.
+
+Response schemas are [Standard Schema](https://standardschema.dev) objects, like the
+[request schemas](/docs/overview/validation), so zod, valibot, arktype and other compliant libraries
+work without an adapter.
+
+## A response schema
+
+Declare it as `response` in the route's options:
+
+```ts title="src/users/dto/public-user.dto.ts"
+import { z } from 'zod';
+
+export const PublicUser = z.object({
+  id: z.number(),
+  name: z.string(),
+  email: z.email(),
+});
+```
+
+```ts title="src/users/users.controller.ts"
+import { Controller, Get, inject, type Ctx } from 'bunavel';
+import { PublicUser } from './dto/public-user.dto';
+import { IdParams } from '../common/id-params';
+
+@Controller('users')
+export class UsersController {
+  private readonly users = inject(UsersService);
+
+  @Get('/:id', { params: IdParams, response: PublicUser })
+  findOne(ctx: Ctx<'/:id', { params: typeof IdParams }>) {
+    // { id, name, email, passwordHash, createdAt }
+    return this.users.findOne(ctx.params.id);
+  }
+}
+```
+
+The client receives `{ "id": 1, "name": "Ada", "email": "ada@example.com" }`. `passwordHash` and
+`createdAt` are gone because `z.object()` drops keys it doesn't declare.
+
+The schema's transforms apply too: a `z.date()` field could become an ISO string with
+`.transform((d) => d.toISOString())`, or a `z.string()` response could be rewritten before it is
+sent.
+
+## What removes fields
+
+Stripping comes from how the schema library parses objects, not from bunavel. Check the mode of the
+object schemas you use:
+
+| Library | Strips unknown keys                | Keeps them        | Fails on them      |
+| ------- | ---------------------------------- | ----------------- | ------------------ |
+| zod     | `z.object()` (the default)         | `z.looseObject()` | `z.strictObject()` |
+| valibot | `v.object()` (the default)         | `v.looseObject()` | `v.strictObject()` |
+| arktype | `"+": "delete"` on the object type | the default       | `"+": "reject"`    |
+
+<Callout type="warn">
+  A schema that keeps unknown keys, like arktype's default or zod's `z.looseObject()`, checks the
+  fields it declares and sends every other field unchanged. To remove fields, use a mode that strips
+  them.
+</Callout>
+
+## Schemas by status
+
+`response` takes one schema, or a schema per status code:
+
+```ts title="src/users/users.controller.ts"
+@Post('/', { body: CreateUser, response: { 200: PublicUser, 201: CreatedUser } })
+upsert(ctx: Ctx<'/', { body: typeof CreateUser }>) {
+  const { user, created } = this.users.upsert(ctx.body);
+
+  if (created) ctx.status(201);
+
+  return user;
+}
+```
+
+The schema is chosen by the status the response is sent with: what `ctx.status()` set (by the
+handler, a guard or an interceptor), else `200`, or `204` when the handler returns `null` or
+`undefined`.
+
+- **One schema** applies to every 2xx status that has a body. It is skipped for `204` and `205`,
+  for any status outside 2xx, and for an empty response: a handler that returns `null` or
+  `undefined` after `ctx.status(200)` or `ctx.status(202)` sends no body, so there is nothing to
+  check.
+- **A map** applies to the statuses it names, including non-2xx ones, such as a `404` your handler
+  answers itself with `ctx.status(404)`. A status the map doesn't name is sent as it is.
+
+- **A map** checks every value at the statuses it names, `null` and `undefined` included: name a
+  status in a map only when it always has a body of that shape.
+
+A map is keyed by status codes from `100` to `599`. Any other key is an error at boot that names the
+route (`UsersController.upsert: response schemas are keyed by status code ...`).
+
+## When the value doesn't match
+
+A value that fails its response schema is a bug in the server, not in the request. The client gets a
+bare `500`, and none of the body or the issues:
+
+```json
+{ "statusCode": 500, "message": "Internal Server Error" }
+```
+
+The error is a `ResponseValidationError`. Like any other unexpected error, it goes to
+`app.onUnhandledError(error, ctx)`, which logs it (see
+[Exception filters](/docs/overview/exception-filters)). Its message names the route, the status and
+each issue:
+
+```txt
+ResponseValidationError: Response for GET /users/:id (UsersController.findOne) failed its 200 schema: email: Invalid email address
+```
+
+The error has `responseStatus` (the status of the response the schema was chosen for; the error
+itself answers 500), `issues` (each with a dotted `path` and a `message`) and `where`. To answer in
+another way, such as showing the issues during development, catch it in an
+[exception filter](/docs/overview/exception-filters):
+
+```ts title="src/common/response-validation.filter.ts"
+import { Catch, ResponseValidationError, type Context, type ExceptionFilter } from 'bunavel';
+
+@Catch(ResponseValidationError)
+export class ResponseValidationFilter implements ExceptionFilter<ResponseValidationError> {
+  catch(error: ResponseValidationError, ctx: Context) {
+    console.error(error);
+    ctx.status(500);
+    return process.env.NODE_ENV === 'production'
+      ? { statusCode: 500, message: 'Internal Server Error' }
+      : { statusCode: 500, message: error.message, issues: error.issues };
+  }
+}
+```
+
+Headers set with `ctx.header()` before the failure stay on the `500`, except the ones that describe
+the body (`content-type`, `etag`, `cache-control` and so on), as with any error.
+
+### No off switch, no sampling
+
+A response schema can't be turned off in production or run on a sample of requests. It is the step
+that removes fields, so a request that skipped it would send them. A schema costs about what
+`JSON.stringify()` of the same value does: on an M-series Mac, zod parses a four-field object in
+about 60 ns, and a list of 50 in about 2 µs. Under load, a route sending one object measured the
+same with and without its schema, and one sending 50 objects about 12% slower.
+
+To document a response without checking it at runtime, use
+[`@ApiResponse({ type })`](/docs/openapi/operations#responses) instead. It costs nothing per
+request.
+
+A route without a response schema pays nothing: the route compiler leaves the step out entirely.
+
+## What runs through it
+
+- **After every interceptor.** The schema sees what the client will get: an interceptor that wraps
+  results in `{ data }` needs a schema that describes `{ data }`. A status an interceptor sets
+  picks the schema, and nothing added after the schema can reach the client. To serialize before an
+  interceptor, use [`@Serialize()`](#serialize) instead.
+- **Only successful results.** A thrown `HttpException`, and whatever an exception filter returns,
+  is sent as it is.
+- **Not raw bodies.** A `Response` the handler builds itself, a `Bun.file()`, a `Blob`, bytes
+  (`ArrayBuffer`, `Uint8Array`), a `ReadableStream` and `NO_RESPONSE` are sent as they are.
+  Everything else is sent as JSON, so it runs through the schema: strings, numbers, plain objects,
+  and other typed arrays such as a `Float32Array`.
+- **Async schemas** are awaited, and so are async handlers.
+- **`HEAD`** requests on a `GET` route run the schema as `GET` would, so the status and
+  `Content-Length` match. Bun sends no body for them.
+- **Server-Sent Events.** An [`@Sse()`](/docs/http/server-sent-events) route streams events, so a
+  `response` schema on one is an error at boot. Check each event in the generator instead.
+
+## @Serialize()
+
+`@Serialize()` applies a response schema as an interceptor. Use it on a controller to shape every
+route in it, or when the schema must run at a particular place among interceptors:
+
+```ts title="src/users/users.controller.ts"
+import { Controller, Get, Serialize, inject, type Ctx } from 'bunavel';
+
+@Controller('users')
+@Serialize(PublicUser)
+export class UsersController {
+  private readonly users = inject(UsersService);
+
+  @Get('/:id', { params: IdParams })
+  findOne(ctx: Ctx<'/:id', { params: typeof IdParams }>) {
+    return this.users.findOne(ctx.params.id);
+  }
+
+  @Get('/by-email/:email')
+  findByEmail(ctx: Ctx<'/by-email/:email'>) {
+    return this.users.findByEmail(ctx.params.email);
+  }
+}
+```
+
+It takes the same schema or map as `response`, and behaves the same on failure. It runs where
+`@UseInterceptors()` would at the same place: global interceptors, then the controller's, then the
+method's, each wrapping the next. A method's `@Serialize()` therefore runs first, and its
+controller's then runs on that result, so a controller-wide schema suits controllers whose routes
+all return the same shape. Of two on one method, the one nearest the method runs last. An interceptor declared on the controller wraps the method's
+`@Serialize()`:
+
+```ts title="src/users/users.controller.ts"
+@Controller('users')
+@UseInterceptors(EnvelopeInterceptor) // { data: ... }
+export class UsersController {
+  @Get('/')
+  @Serialize(z.array(PublicUser)) // runs on the list, before the envelope
+  list() {
+    return this.users.findAll();
+  }
+}
+```
+
+The interceptor is also exported, for use as a global interceptor:
+
+```ts title="src/main.ts"
+import { SerializeInterceptor } from 'bunavel';
+
+app.useGlobalInterceptors(new SerializeInterceptor(Envelope));
+```
+
+A route's own `response` schema runs after every interceptor, `@Serialize()` included.
+
+`@Serialize()` and `SerializeInterceptor` only serialize HTTP route results. They pass through,
+untouched, the events of an [`@Sse()`](/docs/http/server-sent-events) route, and the GraphQL,
+WebSocket and microservice calls a global interceptor also sees.
+
+## In the OpenAPI document
+
+[OpenAPI](/docs/openapi/operations#from-response-schemas) documents each response schema as the
+response body for its status, described by the schema's output. A route's `response` is documented
+over its `@Serialize()`. With `@Serialize()` on both the controller and the method, the
+controller's is documented: it runs last, so its output is what the client receives. When the
+controller's is a status map, a status it doesn't name is sent as the method's schema shaped it,
+but isn't documented; give that route its own `response` to document it. An `@Sse()` route is
+never documented with a JSON body.
+
+## Other transports
+
+Response schemas apply to HTTP routes. WebSocket gateways and microservice handlers don't take them;
+shape what those return in the handler.

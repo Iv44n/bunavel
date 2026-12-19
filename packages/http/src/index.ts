@@ -187,4 +187,13 @@ export type {
   AnyExceptionFilter,
 } from './http/interfaces/enhancer-contexts.interface';
 export type { RouteSchemas } from './http/interfaces/route-schemas.interface';
+export { Serialize } from './http/serialize/decorators/serialize.decorator';
+export { SerializeInterceptor } from './http/serialize/serialize.interceptor';
+export { ResponseValidationError } from './http/serialize/response-validation.error';
+export { responseSchemaOf } from './http/serialize/utils/response-schema-of';
+export type {
+  ResponseIssue,
+  ResponseSchema,
+  ResponseSchemaMap,
+} from './http/serialize/interfaces/response-schemas.interface';
 export type { HttpMethod } from './http/interfaces/http-method.interface';

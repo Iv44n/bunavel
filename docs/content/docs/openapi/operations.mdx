@@ -9,8 +9,9 @@ returns, how it is grouped and named, and how to leave routes out.
 
 ## Responses
 
-A route's return type isn't visible at runtime, so declare responses with `@ApiResponse()` or one
-of its shorthands:
+A route's return type isn't visible at runtime. A route with a
+[response schema](#from-response-schemas) documents its body from that schema; otherwise, declare
+responses with `@ApiResponse()` or one of its shorthands:
 
 ```ts title="src/cats/cats.controller.ts"
 import { ApiNotFoundResponse, ApiOkResponse } from 'bunavel/openapi';
@@ -89,6 +90,42 @@ export class CatsController {
   find() {}
 }
 ```
+
+### From response schemas
+
+A route's `response` schema, which shapes what it sends (see
+[Serialization](/docs/overview/serialization)), documents the response body too, described by the
+schema's output:
+
+```ts title="src/users/users.controller.ts"
+@Get('/:id', { params: IdParams, response: PublicUser })
+findOne(ctx: Ctx<'/:id', { params: typeof IdParams }>) {}
+// 200: application/json, PublicUser
+
+@Post('/', { body: CreateUser, response: { 201: PublicUser, 409: Conflict } })
+create(ctx: Ctx<'/', { body: typeof CreateUser }>) {}
+// 201: PublicUser, 409: Conflict
+```
+
+A map documents each status it names. A single schema documents the 2xx statuses with a body that
+response decorators declare, or `200` when they declare none. So a `@ApiCreatedResponse()` without a
+`type` moves the schema to `201`, and keeps its own description, content type and examples:
+
+```ts
+@Post('/', { body: CreateUser, response: PublicUser })
+@ApiCreatedResponse({ description: 'The new user' })
+create(ctx: Ctx<'/', { body: typeof CreateUser }>) {}
+// 201: 'The new user', PublicUser
+```
+
+A decorator that gives its own `type` or `schema` for a status wins over the route's schema for that
+status. If it names a different schema, the generator warns, since the document then disagrees with
+what the route sends. `@Serialize()` is documented the same way when the route has no `response`
+schema: the outermost one, which is the controller's when both the controller and the method have
+one, since its output is what is sent. `@Sse()` routes keep their event-stream response.
+
+Use `response` when the route should send exactly what the document says, and `@ApiResponse()` alone
+to document a body without checking it at runtime.
 
 ### When nothing is declared
 

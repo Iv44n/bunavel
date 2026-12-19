@@ -141,6 +141,7 @@ The generator never fails because of a schema or a decorator. It logs a warning 
 - `@ApiParam()` names a parameter that isn't in the path;
 - `@ApiHeader()` names `Authorization`, `Accept` or `Content-Type`;
 - an explicit `operationId` is used twice;
+- `@ApiResponse()` documents a different schema for a status than the route's response schema;
 - a security requirement names an undefined scheme;
 - two equivalent paths both have the same method;
 - header, media-type or custom versions share a path and no `version` was given.
