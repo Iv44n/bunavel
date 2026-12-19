@@ -51,12 +51,35 @@ jobs:
       - name: Publish to npm
         working-directory: dist/npm/bunavel
         run: |
+          version=${GITHUB_REF_NAME#v}
           case "$GITHUB_REF_NAME" in *-*) tag=next ;; *) tag=latest ;; esac
+          # Published by hand already: skip, as long as it's the byte-identical tarball this tag
+          # builds and it went out under the right dist-tag.
+          published=$(npm view "bunavel@$version" dist.integrity 2>/dev/null || true)
+          if [ -n "$published" ]; then
+            built=$(npm pack --dry-run --json | jq -r '.[0].integrity')
+            if [ "$published" != "$built" ]; then
+              echo "bunavel@$version is on npm, but not as the tarball this tag builds (npm: $published, built: ${built:-none})" >&2
+              exit 1
+            fi
+            tagged=$(npm view bunavel "dist-tags.$tag")
+            if [ "$tagged" != "$version" ]; then
+              echo "bunavel@$version is on npm, but dist-tag $tag points at ${tagged:-nothing}; run npm dist-tag add bunavel@$version $tag" >&2
+              exit 1
+            fi
+            echo "bunavel@$version is already on npm with the same contents; not publishing again"
+            exit 0
+          fi
           npm publish --access public --tag "$tag"
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A re-run after the release was made (by hand, or by an earlier run) has nothing to do.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "The GitHub release $GITHUB_REF_NAME already exists"
+            exit 0
+          fi
           version=${GITHUB_REF_NAME#v}
           # The changelog section for this version, without its heading.
           awk -v v="$version" '

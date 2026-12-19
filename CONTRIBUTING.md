@@ -98,5 +98,10 @@ the changelog section. A version with a prerelease part, such as `0.2.0-beta.1`,
 under the `next` dist-tag and marked as a prerelease.
 
 The workflow publishes through npm trusted publishing, configured on npmjs.com for this repository
-and `release.yml`, with direct `npm publish` allowed. If publishing succeeds but the release step
-fails, re-running fails at publish: create the GitHub release by hand.
+and `release.yml`, with direct `npm publish` allowed. Prefer pushing the tag to publishing by hand:
+only the workflow's publish carries provenance, and a version can't be published twice.
+
+A version already on npm (published by hand, or by an earlier run) isn't published again, as long
+as it is the byte-identical tarball the tagged commit builds and its dist-tag (`latest` or `next`)
+points at it; otherwise the run fails. A GitHub release that already exists is left as it is, so a
+failed run can be re-run (a re-run uses the workflow file of the tagged commit).
