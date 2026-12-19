@@ -27,8 +27,8 @@ only used at build time.
 ```sh
 $ bun run build
 $ bunavel build --compile --bytecode
-  dist/54-single-file-executable  87.7 MB
-Built 54-single-file-executable (executable) in 472 ms → dist/54-single-file-executable
+  dist/54-single-file-executable  135.9 MB
+Built 54-single-file-executable (executable) in 331 ms → dist/54-single-file-executable
 
 $ ./dist/54-single-file-executable
 Quotes API on http://localhost:3000/
@@ -36,7 +36,7 @@ Quotes API on http://localhost:3000/
 
 ```sh
 $ curl localhost:3000/info
-{"app":"quotes","standalone":true,"bun":"1.4.5"}
+{"app":"quotes","standalone":true,"bun":"1.5.0"}
 
 $ curl localhost:3000/quotes/1
 {"id":1,"text":"Simplicity is prerequisite for reliability.","author":"Edsger Dijkstra"}

@@ -75,11 +75,13 @@ export function extractUpload(
       });
     }
 
-    if (rule.types && !rule.types.some((t) => typeMatches(t, value.type))) {
+    const refused = rule.types && refusedType(rule.types, value);
+
+    if (refused !== undefined) {
       issues.push({
         in: 'files',
         path: name,
-        message: `File type '${essence(value.type) || 'unknown'}' is not accepted (expected ${rule.types.join(', ')})`,
+        message: `File type '${refused || 'unknown'}' is not accepted (expected ${rule.types!.join(', ')})`,
       });
     }
 
@@ -115,6 +117,35 @@ export function extractUpload(
 }
 
 const essence = (type: string): string => type.split(';', 1)[0]!.trim().toLowerCase();
+
+/** What may be looked up as an extension: Bun.file() throws ENAMETOOLONG on a huge one. */
+const LOOKUP_EXTENSION = /^\.[a-z0-9]{1,16}$/i;
+
+/**
+ * The type of a file name's extension, when Bun knows it (`x.pdf`: application/pdf); '' for
+ * no extension or one it doesn't know.
+ */
+function typeOfName(name: string): string {
+  const ext = extensionOf(name);
+  const type = LOOKUP_EXTENSION.test(ext) ? essence(Bun.file(`x${ext}`).type) : '';
+
+  return type === 'application/octet-stream' ? '' : type;
+}
+
+/**
+ * The type `types` refuses for `file`, if any: the one the client claims (`File.type`, which
+ * Bun takes from the part's Content-Type), and the name's own type when its extension is known,
+ * must both match. So `x.pdf` sent as `image/png` is refused by `image/*`.
+ */
+function refusedType(types: readonly string[], file: File): string | undefined {
+  const accepted = (type: string) => types.some((t) => typeMatches(t, type));
+
+  if (!accepted(file.type)) return essence(file.type);
+
+  const byName = typeOfName(file.name);
+
+  return byName && !accepted(byName) ? byName : undefined;
+}
 
 function typeMatches(pattern: string, type: string): boolean {
   if (pattern === '*/*') return true;

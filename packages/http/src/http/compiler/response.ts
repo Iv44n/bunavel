@@ -1,3 +1,4 @@
+import { fromFile, isBunFile } from '../../utils/file-responses';
 import type { Context } from '../context';
 
 /** Return this from a handler that has taken over the request (e.g. a WebSocket upgrade). */
@@ -17,6 +18,8 @@ export function toResponse(value: unknown, ctx: Context): Response {
 
     if (value === undefined || value === null) return new Response(null, { status: 204 });
 
+    if (isBunFile(value)) return fromFile(new Response(value), value);
+
     if (
       value instanceof Blob ||
       value instanceof ReadableStream ||
@@ -35,6 +38,8 @@ export function toResponse(value: unknown, ctx: Context): Response {
 
   if (value === undefined || value === null)
     return new Response(null, { ...init, status: ctx._status || 204 });
+
+  if (isBunFile(value)) return fromFile(new Response(value, init), value);
 
   if (
     value instanceof Blob ||

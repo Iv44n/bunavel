@@ -4,7 +4,7 @@ import { connect, createServer, type Socket } from 'node:net';
 /**
  * TCP proxy in front of Redis. `refuse` drops new connections; `hole` accepts and forwards nothing;
  * `stall` makes new connections pass only their first `stallAfter` replies (default 1: the
- * handshake), then go quiet. Tests drop connections through it, never with a server-wide
+ * handshake), then go quiet. `delay` holds every reply back that many ms. Tests drop connections through it, never with a server-wide
  * `CLIENT KILL TYPE ...`: the Redis is shared with other test files, which may be running.
  */
 export function redisProxy(target: string) {
@@ -14,7 +14,7 @@ export function redisProxy(target: string) {
   const upstreams = new Map<Socket, Promise<number | undefined>>();
 
   type Mode = 'pass' | 'refuse' | 'hole' | 'stall';
-  const state = { mode: 'pass' as Mode, stallAfter: 1 };
+  const state = { mode: 'pass' as Mode, stallAfter: 1, delay: 0 };
   const server = createServer((client) => {
     if (state.mode === 'refuse') return void client.destroy();
 
@@ -50,7 +50,10 @@ export function redisProxy(target: string) {
 
       if (state.mode === 'hole' || (stall && replies++ >= allowed)) return;
 
-      client.write(d);
+      // Same delay for every chunk: they stay in order.
+      if (state.delay > 0)
+        setTimeout(() => void (client.destroyed || client.write(d)), state.delay);
+      else client.write(d);
     });
 
     const end = () => {
@@ -83,6 +86,9 @@ export function redisProxy(target: string) {
     },
     set stallAfter(n: number) {
       state.stallAfter = n;
+    },
+    set delay(ms: number) {
+      state.delay = ms;
     },
     killAll,
     /** Connections open through the proxy to Redis. */

@@ -55,9 +55,11 @@ At boot, `RedisModule` sends `PING` so a bad URL fails startup rather than the f
 RedisModule: could not connect: ...
 ```
 
-The check waits at most `healthTimeout` milliseconds (5000 by default). Without a limit, Bun's reconnect
-backoff (20 retries) makes a dead server take about 30 seconds to fail, so `healthTimeout` also bounds
-how long boot waits for Redis to come up. `0` or `Infinity` removes the limit, and `verifyConnection: false` skips the check.
+The check waits at most `healthTimeout` milliseconds (5000 by default). Without a limit, a command waits
+through Bun's reconnect retries (`maxRetries`, 20 by default): about 30 seconds for a server that refuses
+connections, and almost 4 minutes for one that is silent, busy or at `maxclients`. So `healthTimeout`
+also bounds how long boot waits for Redis to come up. `0` or `Infinity` removes the limit, and
+`verifyConnection: false` skips the check. Lower `maxRetries` for commands to fail sooner too.
 
 Each connection is closed in `onApplicationShutdown`.
 
@@ -69,9 +71,9 @@ request or job gets a CLIENT span named after it (`GET`), without its arguments.
 command costs one check more. Subscriptions are not traced.
 
 A span's `db.namespace` follows the connection's database: a `SELECT` changes it once its reply
-comes (one queued in `MULTI`, once `EXEC` succeeds), `RESET` returns it to `0`, and a reconnect to
-the URL's database. A command pipelined right after a `SELECT` nobody awaited yet is recorded with
-the database it left.
+comes (one queued in `MULTI`, once `EXEC` succeeds), and `RESET` returns it to `0`. A reconnect keeps
+the database of the last `SELECT`, as Bun selects it again, or the URL's after a `RESET`. A command
+pipelined right after a `SELECT` nobody awaited yet is recorded with the database it left.
 
 ### Health
 
@@ -179,9 +181,10 @@ A handler that throws or rejects is logged and doesn't affect the other handlers
 
 ### Reconnects and delivery
 
-Bun reconnects a dropped connection but doesn't restore its subscriptions, so `RedisPubSub` re-sends
-them on every reconnect. If Bun gives up (`maxRetries`), it retries at once, then backs off from
-`pubsub.reconnectDelay` (1000 ms, doubling to 30 seconds), warning at most every 30 seconds.
+Bun reconnects a dropped connection and subscribes its channels again. If Bun gives up (`maxRetries`),
+`RedisPubSub` retries at once, then backs off from `pubsub.reconnectDelay` (1000 ms, doubling to 30
+seconds), warning at most every 30 seconds. A `subscribe()` made while the subscriber is disconnected
+can resolve before the server confirms it: await `pubsub.ready()` before counting on delivery.
 
 `duplicate()` would copy the base connection's `idleTimeout`, after which Bun never reconnects, so when
 it is set the subscriber is built without it.
@@ -196,17 +199,18 @@ subscriptions are in place; await it before publishing something whose answer ar
 channel. `pubsub.onReconnect(listener)` calls `listener` whenever the subscriber is back after a drop,
 and returns a function that removes it.
 
-A channel the Redis user may not read (ACL `NOPERM`) makes Bun close the subscriber connection, so that
-`subscribe()` rejects with `Connection closed` rather than the server's message; the other channels are
-restored on the reconnect.
+A channel the Redis user may not read (ACL `NOPERM`) makes `subscribe()` reject. When the subscriber
+already has other channels, Bun also closes its connection, and the other channels are restored on the
+reconnect. A channel the server refuses when Bun restores it after a reconnect is dropped and logged
+through `pubsub.logger` (Bun prints a warning too); call `subscribe()` again to retry it.
 
 On shutdown, the subscriber connection is closed in `onApplicationShutdown`, and later `subscribe()` calls
 reject.
 
 ### Pattern subscriptions
 
-There is no `psubscribe()`. Bun 1.4.5 sends `PSUBSCRIBE` but never passes the matching messages to a
-listener, so pattern subscriptions can't be offered on Bun's client yet.
+There is no `psubscribe()`. Bun's client takes no listener for `PSUBSCRIBE` (as of Bun 1.5.0) and
+doesn't restore patterns after a reconnect, so pattern subscriptions can't be offered on it yet.
 
 ## WebSockets across instances
 

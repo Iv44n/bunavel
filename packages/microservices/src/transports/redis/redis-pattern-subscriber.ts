@@ -33,8 +33,9 @@ const MAX_RETRY_DELAY = 5000;
 const DEFAULT_PING_INTERVAL = 30_000;
 
 /**
- * PSUBSCRIBE on a connection of its own, on Bun.connect: Bun 1.4.5's RedisClient sends
- * PSUBSCRIBE but has no way to deliver the pmessages it receives. Every command, the
+ * PSUBSCRIBE on a connection of its own, on Bun.connect: Bun's RedisClient (1.5.0) takes no
+ * listener for PSUBSCRIBE, so it can't deliver the pmessages it receives, and doesn't restore
+ * patterns after a reconnect (oven-sh/bun#50300). Every command, the
  * handshake included, must be answered within `timeout` or the connection is dropped; a
  * quiet connection is PINGed. After a drop it reconnects with backoff and subscribes its
  * patterns again.

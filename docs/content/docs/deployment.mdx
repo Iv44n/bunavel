@@ -85,8 +85,15 @@ In standard mode the project is named after its folder. bunavel needs no extra c
   ```
 
 - **Assets** in `build.assets` are copied next to the executable, not embedded. Ship the folder with it.
-- **The executable loads `.env` and `bunfig.toml` from its working directory** at startup.
-  `tsconfig.json` and `package.json` are only used at build time.
+- **The executable loads `.env` and `bunfig.toml` from its working directory** at startup, with
+  `--aot` and `--trim` too (Bun turns them off there by default; `bunavel build` turns them on).
+  So a `.env` in the folder you start a shipped binary from is read: ship one, or none, on purpose.
+  `build.autoloadDotenv: false` and `build.autoloadBunfig: false` turn either off. Under `--aot`,
+  a `preload` in `bunfig.toml` doesn't run. `tsconfig.json` and `package.json` are only used at
+  build time.
+- **`process.env.NODE_ENV` is `'production'` in the output** (Bun builds for production, whatever
+  `NODE_ENV` is when you build), so the app's production defaults apply wherever it runs. Pass
+  `--development` (`build.development`) for a development build.
 
 ### With `bun build` directly
 
@@ -106,9 +113,8 @@ bun build ./src/main.ts --compile --minify --sourcemap --bytecode --format=esm -
 
 ## Ahead-of-time compilation (experimental)
 
-`bunavel build --aot` compiles the app to machine code with Bun's ahead-of-time compiler. It implies
-`--compile`. The compiler is only in Bun canary builds (1.4.6-canary.1 or later), and the CLI refuses on a
-Bun without it.
+`bunavel build --aot` compiles the app to machine code with Bun's ahead-of-time compiler (`bun compile`).
+It implies `--compile`.
 
 ```sh
 bunavel build --aot                       # dist/<app>, machine code
@@ -116,22 +122,6 @@ bunavel build --aot --explain             # and print the compiler's report on t
 bunavel build --aot --trim                # leave out the Bun APIs the app never calls
 bunavel build --aot --aot-harden proof-checks
 ```
-
-### Running a canary next to your Bun
-
-You don't have to switch your machine to canary. Download a canary into a folder of its own and run the
-CLI with it:
-
-```sh
-mkdir -p ~/.bun-canary && cd ~/.bun-canary
-curl -fsSLO https://github.com/oven-sh/bun/releases/download/canary/bun-darwin-aarch64.zip  # your platform's zip
-unzip -o bun-darwin-aarch64.zip
-cd -   # back to the app
-~/.bun-canary/bun-darwin-aarch64/bun x --bun bunavel build --aot
-```
-
-Keep `--bun`: without it, `bun x` runs the CLI on the stable `bun` on your `PATH`, and the refusal says
-so. Your project, lockfile and `bun install` stay on the stable Bun.
 
 ### What it changes
 
@@ -143,9 +133,9 @@ at nearly three times the build time. See [Benchmarks](/docs/discover/benchmarks
 - **A type error stops the build.** The compiler relies on your types, so run `bun check` first.
 - **Files the app reads at runtime aren't embedded.** `build.assets` copies them next to the executable;
   resolve them from `dirname(process.execPath)`.
-- **`process.env.NODE_ENV` is fixed at build time.** Set it when you build
-  (`NODE_ENV=production bunavel build --aot`) if the app or a package reads it. GraphQL's
-  introspection, health details and Bun's development mode do.
+- **`process.env.NODE_ENV` is fixed at build time**, as `'production'` unless you build with
+  `--development`, as in every `bunavel build` output. GraphQL's introspection, health details and
+  Bun's development mode read it.
 - **Code from strings is interpreted**, without a JIT. zod 4 compiles its parsers that way, so call
   `z.config({ jitless: true })` before creating schemas (snippet below).
 - **Microservices transports.** Import a transport from its own entry (`bunavel/microservices/kafka`...),
@@ -164,13 +154,13 @@ or a cross-platform `--target`. [Details](#what-aot-refuses) has the list.
 
 ### AOT options
 
-| Flag (config field)                                                         | What it does                                                                                                                                                         |
-| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--aot` (`build.aot`)                                                       | Compile ahead of time. `--no-aot` turns a config's `aot` off. A config's AOT-only options wait for a run with `--aot`; passed as flags without it, they are refused. |
-| `--aot-harden <list>` (`aotHarden`)                                         | Extra runtime checks against compiler bugs, for apps that handle untrusted input: `proof-checks`, `ignore-told-ranges`, comma-separated. Slower.                     |
-| `--aot-record-order` (`aotRecordOrder`), `--aot-order <files>` (`aotOrder`) | Profile-guided layout for a faster cold start (Linux only). See [Details](#profile-guided-layout).                                                                   |
-| `--trim` (`trim`)                                                           | Leave out the Bun and Node.js APIs the app never calls. Needs `--compile` and a Bun with the compiler.                                                               |
-| `--explain[=text\|json\|guards\|guards-json\|trim\|allocations]`            | Print the compiler's report: the lines that compile to slow paths, worst first. See [Details](#the-explain-report).                                                  |
+| Flag (config field)                                                                 | What it does                                                                                                                                                         |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--aot` (`build.aot`)                                                               | Compile ahead of time. `--no-aot` turns a config's `aot` off. A config's AOT-only options wait for a run with `--aot`; passed as flags without it, they are refused. |
+| `--aot-harden <list>` (`aotHarden`)                                                 | Extra runtime checks against compiler bugs, for apps that handle untrusted input: `proof-checks`, `bounds-checks`, comma-separated. Slower.                          |
+| `--aot-record-order` (`aotRecordOrder`), `--aot-order <files>` (`aotOrder`)         | Profile-guided layout for a faster cold start (Linux only). See [Details](#profile-guided-layout).                                                                   |
+| `--trim` (`trim`)                                                                   | Leave out the Bun and Node.js APIs the app never calls. Needs `--compile` and a Bun with the compiler.                                                               |
+| `--explain[=text\|json\|guards\|guards-json\|trim\|allocations\|forms\|statistics]` | Print the compiler's report: the lines that compile to slow paths, worst first. See [Details](#the-explain-report).                                                  |
 
 ## Running in production
 
@@ -304,8 +294,8 @@ once, on the package that loads it.
 - The AOT-only flags without `--aot`.
 - A macro import fails the build with `TS100053`.
 
-A Bun without the compiler would quietly build a JIT executable, so the CLI checks first. Its refusal
-names that Bun's version and path, and the command to run on a canary.
+A Bun without the compiler (older than 1.5.0) would quietly build a JIT executable, so the CLI checks
+first. Its refusal names that Bun's version and path.
 
 ### Profile-guided layout
 

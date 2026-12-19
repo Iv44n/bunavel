@@ -9,9 +9,17 @@ export interface FileOptions {
   maxSize?: Size;
   /**
    * Accepted MIME types, exact (`'image/png'`) or by family (`'image/*'`; the full wildcard
-   * accepts any file, including one with no type). Parameters such as `;charset=utf-8` are ignored. Bun sets `File.type` from
-   * the file name's extension and ignores the part's `Content-Type` (Bun 1.4.5), so this is a
-   * friendlier way to filter by name, not a check of the content. Anything else answers 400.
+   * accepts any file, including one with no type). Parameters such as `;charset=utf-8` are
+   * ignored. Two types must match:
+   * - `File.type`. Bun takes it from the part's `Content-Type`; from the file name's extension
+   *   when the client sends none or `application/octet-stream`, and always for active-content
+   *   extensions (`.html`, `.htm`, `.shtml`, `.xhtml`, `.xht`, `.svg`, `.svgz`, `.xml`, `.xsl`,
+   *   `.xslt`, `.js`, `.mjs`, `.cjs`).
+   * - The type of the name's extension, when Bun knows it: `x.pdf` sent as `image/png` is refused
+   *   by `image/*`. A name without an extension, or with one Bun doesn't know, checks only the
+   *   first: `x.phtml` sent as `image/png` passes `image/*`, so list `extensions` too.
+   *
+   * Neither proves what the bytes are. Anything else answers 400.
    */
   types?: readonly string[];
   /** Accepted file name extensions, with or without the dot, case-insensitive (`['.png', 'jpg']`). */

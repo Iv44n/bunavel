@@ -96,7 +96,9 @@ before any lifecycle hook runs; see [Details](#tls-checks).
 ## Development mode
 
 `development` passes Bun's development option through, for HTML pages served with `app.useHtml()`.
-It is on unless `NODE_ENV=production`. See [Static files](/docs/http/static-files).
+It is on unless `NODE_ENV=production`, so set that when you deploy. (Bun's own default is off unless
+you run with `--hot` or `--watch`; bunavel passes the option either way.) See
+[Static files](/docs/http/static-files).
 
 ## WebSockets
 

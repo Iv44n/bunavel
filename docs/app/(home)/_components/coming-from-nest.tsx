@@ -18,7 +18,7 @@ const underneath: [string, string][] = [
   ['Interceptors are async functions around next()', ' with no RxJS.'],
   ['Validation takes any Standard Schema library:', ' zod, valibot or arktype.'],
   ['Routes go straight to Bun.serve', ' with no Express or Fastify adapter in between.'],
-  ['It only runs on Bun,', ' version 1.4.5 or later.'],
+  ['It only runs on Bun,', ' version 1.5.0 or later.'],
 ];
 
 function ListCard({ title, bg, children }: { title: string; bg: string; children: ReactNode }) {

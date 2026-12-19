@@ -1,7 +1,7 @@
 // `bunavel build --aot` end to end: builds test/fixtures/aot/main.ts to machine code with the real
 // bin, runs the executable from another folder and requests it. Runs only with a Bun that has the
-// ahead-of-time compiler (experimental, canary-only for now). TEST_BUN_AOT=/path/to/bun points it
-// at one: the CLI runs under that Bun, as `bun-canary bunavel build --aot` would.
+// ahead-of-time compiler (1.5.0 or later). TEST_BUN_AOT=/path/to/bun points it at another one: the
+// CLI runs under that Bun, as `<that-bun> x --bun bunavel build --aot` would.
 import { afterAll, describe, expect, test } from 'bun:test';
 import { copyFileSync, existsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,7 +14,7 @@ const supported = bunSupportsAot(bun);
 if (!supported) {
   console.warn(
     `skipping test/cli-aot-build.test.ts: ${bun} has no ahead-of-time compiler ` +
-      `(needs Bun ${AOT_MIN_BUN} or later; set TEST_BUN_AOT to a canary build)`,
+      `(needs Bun ${AOT_MIN_BUN} or later; set TEST_BUN_AOT to one)`,
   );
 }
 

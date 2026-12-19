@@ -5,10 +5,13 @@ import { bunSupportsAot, launcherBun } from './aot-detect';
 export { buildHelp, bunSupportsAot, helpListsAot, launcherBun, type BuildHelp } from './aot-detect';
 
 /** The first Bun with ahead-of-time compilation (`bun compile`, `compile.aot` in `Bun.build`). */
-export const AOT_MIN_BUN = '1.4.6-canary.1';
+export const AOT_MIN_BUN = '1.5.0';
 
-/** What `--aot-harden` takes. */
-export const AOT_HARDEN = ['proof-checks', 'ignore-told-ranges'] as const;
+/**
+ * What `--aot-harden` takes: Bun 1.5's `proof-checks` and `bounds-checks`, and
+ * `ignore-told-ranges`, an earlier name Bun 1.5.0 still accepts (undocumented).
+ */
+export const AOT_HARDEN = ['proof-checks', 'bounds-checks', 'ignore-told-ranges'] as const;
 export type AotHarden = (typeof AOT_HARDEN)[number];
 
 /** The reports `--explain` prints (`compile.aotExplain` in Bun.build). */
@@ -19,6 +22,8 @@ export const EXPLAIN_KINDS = [
   'guards-json',
   'trim',
   'allocations',
+  'forms',
+  'statistics',
 ] as const;
 export type ExplainKind = (typeof EXPLAIN_KINDS)[number];
 
@@ -26,7 +31,7 @@ export type ExplainKind = (typeof EXPLAIN_KINDS)[number];
 export const isJsonExplain = (kind: ExplainKind | undefined): boolean =>
   kind === 'json' || kind === 'guards-json';
 
-/** `compile` as Bun builds with ahead-of-time compilation take it (not in bun-types 1.4.5 yet). */
+/** `compile` as Bun builds with ahead-of-time compilation take it (not in @types/bun 1.4.5). */
 export type AotCompileOptions = Bun.CompileBuildOptions & {
   aot?: boolean;
   aotHarden?: AotHarden[];
@@ -42,8 +47,9 @@ const shellWord = (path: string) =>
   /^[\w./:\\-]+$/.test(path) ? path : `'${path.replace(/'/g, `'\\''`)}'`;
 
 /**
- * Throws a `CliError` when this Bun can't compile ahead of time, naming it and the command that
- * runs the CLI on a canary installed next to it (`x --bun`, or the shebang picks the PATH Bun).
+ * Throws a `CliError` when this Bun can't compile ahead of time (one older than the Bun bunavel
+ * requires), naming it, and the command that runs the CLI on the Bun that launched it when that
+ * one isn't the one running it (`x --bun`: the shebang picks the PATH Bun).
  */
 export function requireAot(
   flag: string,
@@ -61,13 +67,12 @@ export function requireAot(
     ? `You started bunavel with Bun ${launcher.version}, but the bin's shebang ` +
       '(#!/usr/bin/env -S bun ...) ran the bun on your PATH. Add --bun so that Bun runs the ' +
       `CLI: ${command(named ? shellWord(named) : '<that-bun>')}.`
-    : 'No need to upgrade: run a canary next to this Bun, with --bun so that it runs the CLI ' +
-      `too: ${command('<canary-bun>')}.`;
+    : 'Upgrade it with `bun upgrade`.';
 
   throw new CliError(
     `${flag} needs a Bun that compiles ahead of time, and this one (${Bun.version}, ${bun}) ` +
-      `doesn't. It's experimental and, for now, only in canary builds: Bun ${AOT_MIN_BUN} or ` +
-      `later. ${how} Without ${flag}, --compile builds a JIT executable.`,
+      `doesn't: Bun ${AOT_MIN_BUN} or later has the compiler. ${how} Without ${flag}, --compile ` +
+      'builds a JIT executable.',
   );
 }
 

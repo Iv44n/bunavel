@@ -6,7 +6,11 @@ import { checkMs } from '../utils/check-ms';
 import { sleep } from '../utils/sleep';
 import type { Resolved } from './resolve-mailer-options';
 
-/** Bun's fetch error codes for failures before the request reached the server. */
+/**
+ * Bun's fetch error codes for failures before the request reached the server. Not ETIMEDOUT,
+ * ECONNRESET, ENETUNREACH or EHOSTUNREACH: those can come after the request went out (a route
+ * lost mid-request), so delivery is unknown. Every failure is retried either way.
+ */
 const NOT_CONNECTED = new Set([
   'ECONNREFUSED',
   'ENOTFOUND',

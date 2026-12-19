@@ -219,7 +219,7 @@ describe.skipIf(!REDIS_URL)('a wildcard server on Redis', () => {
   });
 
   test('`connection` with wildcards is refused', async () => {
-    expect(() =>
+    await expect(() =>
       Bunavel.createMicroservice(WildModule, {
         transport: Transport.REDIS,
         options: { connection: 'default', wildcards: true },

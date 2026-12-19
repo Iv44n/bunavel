@@ -84,10 +84,30 @@ describe('RedisNamespace', () => {
     expect(current()).toBe('2');
 
     await send('MULTI', 'OK');
+    // A new connection: out of the transaction, on the database Bun selects again.
     ns.reset();
-    expect(current()).toBe('0');
+    expect(current()).toBe('2');
     await send('SELECT', 'OK', '8');
     expect(current()).toBe('8');
+  });
+
+  test('a new connection is on the last database selected; a refused SELECT keeps it', async () => {
+    const { ns, send, current } = tracker();
+
+    ns.reset();
+    expect(current()).toBe('0');
+    await send('SELECT', 'OK', '3');
+    const refused = ns.track('SELECT', '99', Promise.reject(new Error('ERR DB index')));
+
+    await expect(refused as Promise<unknown>).rejects.toThrow('ERR DB index');
+    expect(current()).toBe('3');
+    ns.reset();
+    expect(current()).toBe('3');
+    // Inside MULTI it counts once EXEC applies it, not when it is queued.
+    await send('MULTI', 'OK');
+    await send('SELECT', 'QUEUED', '4');
+    ns.reset();
+    expect(current()).toBe('3');
   });
 
   test('WATCH inside MULTI is refused, not queued: it takes no reply of EXEC', async () => {
@@ -129,12 +149,15 @@ describe('RedisNamespace', () => {
     expect(current()).toBe('2');
   });
 
-  test('RESET returns to database 0 even when the URL selects another', async () => {
+  test('RESET returns to database 0 even when the URL selects another; a reconnect to the URL’s', async () => {
     const attributes = { 'db.system.name': 'redis', 'db.namespace': '7' };
     const ns = new RedisNamespace(attributes);
 
+    await ns.track('SELECT', '2', Promise.resolve('OK'));
+    expect(attributes['db.namespace']).toBe('2');
     await ns.track('RESET', undefined, Promise.resolve('RESET'));
     expect(attributes['db.namespace']).toBe('0');
+    // Bun forgets the SELECT at RESET.
     ns.reset();
     expect(attributes['db.namespace']).toBe('7');
   });

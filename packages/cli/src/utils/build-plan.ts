@@ -28,6 +28,7 @@ export interface BuildPlan {
  *   APIs stay native;
  * - `minify` keeps names (`keepNames`): DI errors, `@Scheduled` keys and resilience state use
  *   class names, which identifier minification would otherwise mangle;
+ * - a production build (`process.env.NODE_ENV` is `'production'`) unless `development`;
  * - `bytecode` needs `compile`, because Bun only precompiles ESM inside an executable;
  * - `aot` (experimental) implies `compile` and adds `compile.aot`; see `checkAotOptions` for what
  *   it can't be combined with;
@@ -104,6 +105,10 @@ export function buildPlan(
     root: project.sourceRoot,
     throw: false,
   };
+
+  // Bun builds for production by default, whatever NODE_ENV is.
+  if (o.development) options.development = true;
+
   let output = outdir;
 
   if (compile) {
@@ -116,6 +121,11 @@ export function buildPlan(
     const settings: AotCompileOptions = {
       ...(target === 'bun' ? {} : { target: target as Bun.Build.CompileTarget }),
       outfile: output,
+      // Every executable reads `.env` and `bunfig.toml` from its working directory, as `bun run`
+      // does, unless the config turns that off: Bun turns both off by default with AOT (and
+      // `bunfig.toml` with `trim`).
+      autoloadDotenv: o.autoloadDotenv ?? true,
+      autoloadBunfig: o.autoloadBunfig ?? true,
       ...aotCompileFields(o, aotOrder),
     };
 

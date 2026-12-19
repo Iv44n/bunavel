@@ -32,7 +32,7 @@ export class SubscriberReconnect {
     this.timer = undefined;
   }
 
-  /** onclose: Bun stopped reconnecting `sub`; its onconnect re-subscribes once it is back. */
+  /** onclose: Bun stopped reconnecting `sub`; Bun subscribes its channels again once it is back. */
   lost(sub: RedisClient, error: Error | undefined): void {
     if (this.closed() || this.timer || this.reconnecting) return;
 

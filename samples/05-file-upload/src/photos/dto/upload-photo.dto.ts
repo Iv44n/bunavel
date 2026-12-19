@@ -16,10 +16,18 @@ export const PhotoFields = z.object({
   tags: z.array(z.string()).optional(),
 });
 
+const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg'];
+
 /** Up to 5 images under one field, plus an optional cover. */
 export const AlbumFiles = {
-  photos: UploadedFiles({ minCount: 1, maxCount: 5, maxSize: '1mb', types: ['image/*'] }),
-  cover: UploadedFile({ optional: true, types: ['image/*'] }),
+  photos: UploadedFiles({
+    minCount: 1,
+    maxCount: 5,
+    maxSize: '1mb',
+    types: ['image/*'],
+    extensions: IMAGE_EXTENSIONS,
+  }),
+  cover: UploadedFile({ optional: true, types: ['image/*'], extensions: IMAGE_EXTENSIONS }),
 };
 
 export const PhotoParams = z.object({

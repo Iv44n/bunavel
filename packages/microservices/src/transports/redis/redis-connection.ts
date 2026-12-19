@@ -64,7 +64,7 @@ export function redisUrl(options: RedisTransportOptions): string {
 
 /**
  * Pub/sub through `@bunavel/redis`'s RedisPubSub: a dedicated subscriber connection (made
- * with Bun's `duplicate()`), resubscribed after reconnects, and publishing on the main
+ * with Bun's `duplicate()`, which subscribes again after reconnects), and publishing on the main
  * client. With `connection`, the app's RedisModule connection is reused and left open.
  */
 export async function openRedis(

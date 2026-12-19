@@ -99,6 +99,8 @@ describe('__complete', () => {
       '--outdir',
       '--bytecode',
       '--no-bytecode',
+      '--development',
+      '--no-development',
       '--aot',
       '--no-aot',
       '--aot-harden',

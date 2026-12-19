@@ -2,8 +2,9 @@ import { trimChar } from '@bunavel/core/internal';
 
 /**
  * Validates a key and returns it the way Bun's S3 client will address it
- * (backslashes become `/`, leading and trailing slashes are dropped; Bun
- * stores `dir/` as `dir`). Empty keys, `.`/`..`
+ * (backslashes become `/`, leading and trailing slashes are dropped: Bun
+ * before 1.5 stored `dir/` as `dir`, so objects it wrote stay readable by the
+ * same key). Empty keys, `.`/`..`
  * segments and URL-like keys (`s3://`, `https://`, any `scheme://`) are
  * rejected: Bun would otherwise send `../x` outside the bucket path, or parse
  * `x://other/k` as a different bucket and key.

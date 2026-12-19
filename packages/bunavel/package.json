@@ -83,7 +83,7 @@
     "prepublishOnly": "echo 'Publish the assembled package instead: bun run pack:bunavel, then publish dist/npm/bunavel' && exit 1"
   },
   "engines": {
-    "bun": ">=1.4.5"
+    "bun": ">=1.5.0"
   },
   "dependencies": {
     "@bunavel/auth": "workspace:*",

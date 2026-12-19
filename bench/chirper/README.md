@@ -70,9 +70,10 @@ docker rm -f chirper-mysql
 
 ## Docker
 
-The image builds from the repository root with the same runtime image as the harness's `lts-bun`
-(`oven/bun:1.4.5`) and, like it, runs the TypeScript sources. It copies only `packages/` and this
-directory (see `Dockerfile.dockerignore`). The install links the workspace packages and installs no
+The image builds from the repository root on `oven/bun:1.5.0`, the oldest Bun bunavel starts on, and
+runs the TypeScript sources like the harness's `lts-bun` service. That service is on `oven/bun:1.4.5`:
+move it to 1.5 too before comparing results, so every app runs on the same runtime. It copies only
+`packages/` and this directory (see `Dockerfile.dockerignore`). The install links the workspace packages and installs no
 third-party package, but it still needs the registry to resolve the manifests the packages' dev and
 peer entries name. The install cache is removed in the same layer.
 

@@ -61,6 +61,9 @@ const BUILD: Record<string, Check> = {
   target,
   external: strings,
   define: record,
+  development: bool,
+  autoloadDotenv: bool,
+  autoloadBunfig: bool,
 };
 const PROJECT: Record<string, Check> = {
   type: oneOf('app', 'library', 'application'),

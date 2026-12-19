@@ -186,22 +186,23 @@ bundle build, the default `dist` folder is emptied; `--compile` builds and a fol
 cleaned. [Deployment](/docs/deployment) explains the output, single executables and ahead-of-time
 compilation.
 
-| Flag                     | Description                                                                                                                     |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `--compile`              | Produce a single executable with the Bun runtime inside.                                                                        |
-| `--minify`               | Minify. Class names are kept: DI errors and decorator keys use them.                                                            |
-| `--sourcemap[=type]`     | `none` (default), `linked`, `external` or `inline`. A bare `--sourcemap` means `linked`.                                        |
-| `--target <target>`      | `bun` (default), or with `--compile` any `bun-<os>-<arch>[-baseline\|-modern][-glibc\|-musl]` target Bun accepts.               |
-| `--outdir <dir>`         | Output folder, relative to where you run the command. (`build.outdir` in the config is relative to the workspace root.)         |
-| `--[no-]bytecode`        | Precompile to bytecode. Needs `--compile`: Bun precompiles ESM only inside an executable, and `main.ts` uses top-level `await`. |
-| `--[no-]aot`             | Experimental: compile to machine code ahead of time. Implies `--compile`.                                                       |
-| `--aot-harden <list>`    | With `--aot`: `proof-checks`, `ignore-told-ranges`, comma-separated.                                                            |
-| `--aot-order <files>`    | With `--aot`: order files from `--aot-record-order` runs, comma-separated, most important first.                                |
-| `--aot-record-order`     | With `--aot`: an executable that writes an order file (`BUN_AOT_ORDER_OUT`).                                                    |
-| `--explain[=kind]`       | With `--aot`: print the compiler's report: `text` (bare `--explain`), `json`, `guards`, `guards-json`, `trim` or `allocations`. |
-| `--[no-]trim`            | Leave out the Bun APIs the app never calls. Needs `--compile` and a Bun with the AOT compiler.                                  |
-| `--all`                  | Build every app of a monorepo. Not with `--outdir`.                                                                             |
-| `--config <file>` (`-c`) | Config file.                                                                                                                    |
+| Flag                     | Description                                                                                                                                            |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--compile`              | Produce a single executable with the Bun runtime inside.                                                                                               |
+| `--minify`               | Minify. Class names are kept: DI errors and decorator keys use them.                                                                                   |
+| `--sourcemap[=type]`     | `none` (default), `linked`, `external` or `inline`. A bare `--sourcemap` means `linked`.                                                               |
+| `--target <target>`      | `bun` (default), or with `--compile` any `bun-<os>-<arch>[-baseline\|-modern][-glibc\|-musl]` target Bun accepts.                                      |
+| `--outdir <dir>`         | Output folder, relative to where you run the command. (`build.outdir` in the config is relative to the workspace root.)                                |
+| `--[no-]bytecode`        | Precompile to bytecode. Needs `--compile`: Bun precompiles ESM only inside an executable, and `main.ts` uses top-level `await`.                        |
+| `--[no-]development`     | A development build: `process.env.NODE_ENV` is `'development'` in the output. Default: a production build, whatever `NODE_ENV` is.                     |
+| `--[no-]aot`             | Experimental: compile to machine code ahead of time. Implies `--compile`.                                                                              |
+| `--aot-harden <list>`    | With `--aot`: `proof-checks`, `bounds-checks`, comma-separated.                                                                                        |
+| `--aot-order <files>`    | With `--aot`: order files from `--aot-record-order` runs, comma-separated, most important first.                                                       |
+| `--aot-record-order`     | With `--aot`: an executable that writes an order file (`BUN_AOT_ORDER_OUT`).                                                                           |
+| `--explain[=kind]`       | With `--aot`: print the compiler's report: `text` (bare `--explain`), `json`, `guards`, `guards-json`, `trim`, `allocations`, `forms` or `statistics`. |
+| `--[no-]trim`            | Leave out the Bun APIs the app never calls. Needs `--compile` and a Bun with the AOT compiler.                                                         |
+| `--all`                  | Build every app of a monorepo. Not with `--outdir`.                                                                                                    |
+| `--config <file>` (`-c`) | Config file.                                                                                                                                           |
 
 `--target` other than `bun` needs `--compile`. Every flag also has a config field under `build` (see the
 [config reference](/docs/cli/overview#build)); flags win.

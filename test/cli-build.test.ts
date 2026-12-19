@@ -49,6 +49,28 @@ describe('buildPlan', () => {
       sourcemap: 'none',
     });
     expect(output).toBe(join(root, 'dist'));
+    // A production build unless asked: Bun's default.
+    expect(options.development).toBeUndefined();
+  });
+
+  test('--development (or build.development) builds for development; --no-development wins', () => {
+    const dev = (build: ResolvedProject['build'], flags: Parameters<typeof buildPlan>[3]) =>
+      buildPlan(loaded, { ...project(root), build }, entry, flags).options.development;
+
+    expect(dev({}, { development: true })).toBe(true);
+    expect(dev({ development: true }, {})).toBe(true);
+    expect(dev({ development: true }, { development: false })).toBeUndefined();
+  });
+
+  test('an executable loads .env and bunfig.toml unless the config turns them off', () => {
+    const plan = (build: ResolvedProject['build']) =>
+      buildPlan(loaded, { ...project(root), build }, entry, { compile: true }).options.compile;
+
+    expect(plan({})).toMatchObject({ autoloadDotenv: true, autoloadBunfig: true });
+    expect(plan({ autoloadDotenv: false, autoloadBunfig: false })).toMatchObject({
+      autoloadDotenv: false,
+      autoloadBunfig: false,
+    });
   });
 
   test('--minify keeps names; --compile writes an executable named after the project', () => {
@@ -65,7 +87,11 @@ describe('buildPlan', () => {
       identifiers: true,
       keepNames: true,
     });
-    expect(options.compile).toEqual({ outfile: join(root, 'dist', 'demo') });
+    expect(options.compile).toEqual({
+      outfile: join(root, 'dist', 'demo'),
+      autoloadDotenv: true,
+      autoloadBunfig: true,
+    });
     expect(options.bytecode).toBe(true);
     expect(options.outdir).toBeUndefined();
     expect(output).toBe(join(root, 'dist', 'demo'));
@@ -80,6 +106,8 @@ describe('buildPlan', () => {
     expect(options.compile).toEqual({
       target: 'bun-windows-x64',
       outfile: join(root, 'dist', 'demo.exe'),
+      autoloadDotenv: true,
+      autoloadBunfig: true,
     });
     expect(() => buildPlan(loaded, project(root), entry, { target: 'bun-linux-x64' })).toThrow(
       'add --compile',

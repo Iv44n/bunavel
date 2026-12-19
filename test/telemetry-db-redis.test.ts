@@ -137,7 +137,7 @@ describe.skipIf(!REDIS_URL)('bunavel/redis spans (TEST_REDIS_URL)', () => {
     ]);
   });
 
-  test('a dropped connection and a reconnect are on the URL’s database again', async () => {
+  test('a reconnect is on the selected database again, and on the URL’s after RESET', async () => {
     const { app, clientSpans } = await spanApp([RedisModule.forRoot(REDIS_URL!)]);
     const redis = app.get(Redis);
     const killer = new RedisClient(REDIS_URL!);
@@ -149,6 +149,20 @@ describe.skipIf(!REDIS_URL)('bunavel/redis spans (TEST_REDIS_URL)', () => {
       expect(done()).toBe(true);
     };
 
+    // Only the app client's connection is dropped, by its id; Bun reconnects at once
+    // (onconnect), its onclose is for a client that stays closed.
+    const drop = async () => {
+      const before = connects;
+      const id = await redis.send('CLIENT', ['ID']);
+
+      await killer.send('CLIENT', ['KILL', 'ID', String(id)]);
+      await until(() => connects > before);
+    };
+
+    // The database the server says the connection is on.
+    const db = async () => /\bdb=(\d+)/.exec(String(await redis.send('CLIENT', ['INFO'])))?.[1];
+    const seen: (string | undefined)[] = [];
+
     redis.onconnect = () => void connects++;
 
     redis.onclose = () => {};
@@ -156,19 +170,21 @@ describe.skipIf(!REDIS_URL)('bunavel/redis spans (TEST_REDIS_URL)', () => {
     await trace.startActiveSpan('outer', async () => {
       await (redis as unknown as { select(index: number): Promise<unknown> }).select(5);
       await redis.ping();
-      // Only the app client's connection is dropped, by its id.
-      const id = await redis.send('CLIENT', ['ID']);
-
-      await killer.send('CLIENT', ['KILL', 'ID', String(id)]);
-      // Bun reconnects at once (onconnect); its onclose is for a client that stays closed.
-      await until(() => connects > 0);
+      await drop();
       await redis.ping();
+      seen.push(await db());
+      await redis.send('RESET', []);
+      await drop();
+      await redis.ping();
+      seen.push(await db());
     });
     killer.close();
     const pings = (await clientSpans()).filter((s) => s.name === 'PING');
     const initial = /^\/(\d+)$/.exec(new URL(REDIS_URL!).pathname)?.[1] ?? '0';
 
-    expect(pings.map((s) => s.attributes['db.namespace'])).toEqual(['5', initial]);
+    // Bun selects database 5 again on the new connection, and forgets it at RESET.
+    expect(seen).toEqual(['5', initial]);
+    expect(pings.map((s) => s.attributes['db.namespace'])).toEqual(['5', '5', initial]);
     // The app's own handlers still run, and read back as set.
     expect(typeof redis.onconnect).toBe('function');
     expect(typeof redis.onclose).toBe('function');

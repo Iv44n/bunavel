@@ -82,9 +82,9 @@ export class TracedRedisClient extends RedisClient {
 
     tracing.set(this, t);
 
-    // A dropped connection loses its SELECT and its transaction, and a new one (a reconnect
-    // too) is on the URL's database: Bun doesn't select another again. `db.namespace` follows,
-    // around the app's own handlers.
+    // A dropped connection loses its transaction; a new one (a reconnect too) is on the
+    // database Bun selects again, the last SELECT's. `db.namespace` follows, around the app's
+    // own handlers.
     for (const hook of ['onconnect', 'onclose'] as const)
       bunHooks[hook]?.set?.call(this, function (this: RedisClient, ...args: unknown[]) {
         t.namespace.reset();

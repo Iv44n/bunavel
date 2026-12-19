@@ -37,7 +37,7 @@ Your gateways don't change. These now reach the clients of every instance:
   the first connection. If the adapter can't open, `listen()` rejects without binding the port.
 - `useWebSocketAdapter()` after `listen()` throws.
 - `close()` unsubscribes the adapter. The Redis client stays the app's: the adapter closes only its own
-  subscriber connection, which is a duplicate of the client and is re-subscribed after a reconnect.
+  subscriber connection, which is a duplicate of the client and Bun subscribes again after a reconnect.
 - Each frame is published once, tagged with the instance's id, so no instance delivers its own broadcast
   twice. Frames are relayed as they are, without re-encoding.
 - Redis pub/sub is at-most-once: a broadcast sent while an instance is disconnected from Redis doesn't

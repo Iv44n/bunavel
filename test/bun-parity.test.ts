@@ -85,7 +85,7 @@ describe('HTTP server', () => {
     expect({ code, ok: port > 0 && port !== 3000, err }).toMatchObject({ code: 0, ok: true });
   });
 
-  test('invalid percent-encoding in params decodes like Bun.serve (U+FFFD)', async () => {
+  test('invalid percent-encoding in params decodes like Bun.serve (a stray % is kept)', async () => {
     const served = await Bunavel.create(AppModule);
     const server = await listenLocal(served);
     const inProcess = await Bunavel.create(AppModule);
@@ -111,6 +111,12 @@ describe('HTTP server', () => {
         '%F4%90%80%80',
         '%F5%80%80%80',
         '%EF%BB%BFabc%ff',
+        '%',
+        'a%',
+        '%%',
+        '%zz%41',
+        '%41%zz',
+        '%c3%zz',
       ]) {
         const path = `/u/${id}`;
         const real = (await (await fetch(new URL(path, server.url))).json()) as { id: string };

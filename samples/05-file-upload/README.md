@@ -31,8 +31,9 @@ $ curl -s -o /dev/null -w '%{http_code} %{content_type} %{size_download}\n' \
 ```
 
 A file over 1 MB or more than 5 album photos answers `413`, and a body that isn't multipart `415`.
-Note that Bun derives `File.type` from the file name, so `types` and `extensions` filter by name; check
-the bytes themselves when that matters.
+`types` checks the type the client sends for the file and, when Bun knows the name's extension, that
+extension's type too; `extensions` checks the name. Neither proves what the bytes are, so check them
+when that matters.
 
 ## What to look at
 

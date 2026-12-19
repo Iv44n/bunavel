@@ -8,6 +8,7 @@ import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
 import type { Match } from '../http/router/router';
 import { staticDef } from '../http/static/static-def';
 import type { StaticAssetsOptions } from '../http/static/static.interface';
+import { unreadableFile } from '../utils/file-responses';
 import { inProcessServer } from '../utils/in-process-server';
 import { uncaught } from '../utils/uncaught';
 import { withCookies } from '../utils/with-cookies';
@@ -36,6 +37,8 @@ export async function dispatchInProcess(request: Request, match: Match): Promise
 
   if (!response) return new Response('Expected a WebSocket upgrade', { status: 426 });
 
+  // A returned Bun.file() that can't be read: 404 or 403, as Bun.serve answers it.
+  response = (await unreadableFile(response)) ?? response;
   response = withCookies(response, cookies);
 
   if (request.method === 'HEAD') {

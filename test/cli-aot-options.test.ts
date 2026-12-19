@@ -59,6 +59,8 @@ describe('--no-aot over a config that turns AOT on', () => {
 
     expect(options.compile as AotCompileOptions).toEqual({
       outfile: join(root, 'dist', 'demo'),
+      autoloadDotenv: true,
+      autoloadBunfig: true,
       trim: true,
     });
   });

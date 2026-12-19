@@ -27,8 +27,9 @@ export interface ListenOptions {
    * request with source maps and hot module reloading; `{ hmr: false }` turns HMR off;
    * `{ console: true }` also echoes the browser's console to the terminal. `false` bundles
    * each page once, minified, on its first request. Default: on unless
-   * `NODE_ENV=production` (Bun's own default). bunavel's own error responses are the same
-   * either way.
+   * `NODE_ENV=production`, as with bunavel's other development defaults (Bun's own default,
+   * since 1.5, is on only under `--hot` or `--watch`). bunavel's own error responses are the
+   * same either way.
    */
   development?: Bun.Serve.Development;
   /**

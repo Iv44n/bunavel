@@ -120,7 +120,7 @@ describe('workflows: compensation', () => {
     ]);
     expect((await client.getStatus(b.id)).status).toBe('cancelled');
     expect(await client.cancel(a.id)).toEqual({ accepted: false });
-    expect(client.result(a.id)).rejects.toBeInstanceOf(WorkflowFailedError);
+    await expect(client.result(a.id)).rejects.toBeInstanceOf(WorkflowFailedError);
   });
 
   test('a pending instance is cancelled at once; retry() runs a failed one again from scratch', async () => {
@@ -149,12 +149,12 @@ describe('workflows: compensation', () => {
 
     await worker.drain();
     expect((await client.getStatus(f.id)).status).toBe('failed');
-    expect(client.retry(p.id + 'nope')).rejects.toThrow();
+    await expect(client.retry(p.id + 'nope')).rejects.toThrow();
     fail = false;
     await client.retry(f.id);
     await worker.drain();
     expect(await client.result(f.id)).toBe('ok');
-    expect(client.retry(f.id)).rejects.toBeInstanceOf(WorkflowStateError);
+    await expect(client.retry(f.id)).rejects.toBeInstanceOf(WorkflowStateError);
   });
 
   test('a workflow timeout fails it after compensations', async () => {

@@ -80,7 +80,7 @@ describe('workflows: client', () => {
     await client.start(Echo, 'fresh', { id: 'fresh' });
     expect(await client.purge({ olderThan: '1d' })).toMatchObject({ instances: 4 });
     expect((await client.list()).items.map((i) => i.id)).toEqual(['fresh']);
-    expect(client.delete('fresh')).rejects.toBeInstanceOf(WorkflowStateError);
+    await expect(client.delete('fresh')).rejects.toBeInstanceOf(WorkflowStateError);
     expect(await client.delete('fresh', { force: true })).toBe(true);
   });
 

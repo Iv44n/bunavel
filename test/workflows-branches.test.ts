@@ -264,7 +264,7 @@ describe('workflows: retry and schedules (round 3)', () => {
     fail = false;
     await client.signal('the-kid', 'noise', 1);
     await client.retry(id);
-    expect(client.getStatus('the-kid')).rejects.toThrow('no workflow instance');
+    await expect(client.getStatus('the-kid')).rejects.toThrow('no workflow instance');
     await worker.drain();
     expect(kidRuns).toBe(1); // the parent sleeps again before it starts the child
     clock.advance('1h');

@@ -60,9 +60,11 @@ export class ServerHost {
         // Leaving port unset lets Bun read $BUN_PORT / $PORT / $NODE_PORT (Cloud Run, Render, Fly...).
         port: opts.port,
         hostname: opts.hostname,
-        // Workers of Bunavel.cluster() share their port by default.
+        // Workers of Bunavel.cluster() share their port by default. Always explicit: Bun no
+        // longer turns it on for `development: false`.
         reusePort: opts.reusePort ?? isClusterWorker(),
         idleTimeout: opts.idleTimeout,
+        // Explicit: Bun's own default is production unless --hot or --watch.
         development: opts.development ?? process.env.NODE_ENV !== 'production',
         maxRequestBodySize: opts.maxRequestBodySize,
         tls: input.tls,

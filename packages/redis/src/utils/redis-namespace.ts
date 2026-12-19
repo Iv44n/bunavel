@@ -8,29 +8,41 @@ interface Queued {
   select?: { index: string; slot: number };
 }
 
-/** A connection's `db.namespace`, kept on its span attributes as SELECT changes it. */
+/**
+ * A connection's `db.namespace`, kept on its span attributes as SELECT changes it. Bun's client
+ * goes back to the database of its last successful SELECT when it reconnects (after `close()`
+ * and `connect()` too), and forgets it at RESET: so does this.
+ */
 export class RedisNamespace {
   private multi: Queued | undefined;
+  /** The database a new connection is on: the last SELECT's, else the URL's. */
+  private selected: Attributes[string];
 
   constructor(
     /** The attributes every command's span starts from; `db.namespace` is updated here. */
     readonly attributes: Attributes,
-    /** The database the URL selects: what a new connection is on. */
+    /** The database the URL selects. */
     private readonly initial: Attributes[string] = attributes['db.namespace'],
-  ) {}
+  ) {
+    this.selected = initial;
+  }
 
-  /** A new or dropped connection: on the URL's database, in no transaction. */
+  /** A new or dropped connection: on the selected database, in no transaction. */
   reset(): void {
-    this.attributes['db.namespace'] = this.initial;
+    this.attributes['db.namespace'] = this.selected;
     this.multi = undefined;
+  }
+
+  private select(index: string): void {
+    this.attributes['db.namespace'] = this.selected = index;
   }
 
   /**
    * Follows `command` (upper case; `index` is a SELECT's database) as it is sent, `out` its
    * reply. A SELECT takes effect once it succeeds; inside MULTI it is only queued, so it takes
    * effect when EXEC's reply for it succeeds, and DISCARD drops it. RESET leaves any
-   * transaction and returns to database 0. The caller gets the same outcome (a rejection stays
-   * theirs to handle).
+   * transaction and returns to database 0, and a reconnect after it to the URL's. The caller
+   * gets the same outcome (a rejection stays theirs to handle).
    *
    * Until a SELECT's reply comes, commands keep the old namespace: one pipelined right after
    * a SELECT nobody awaited yet is recorded on the database it left.
@@ -54,6 +66,7 @@ export class RedisNamespace {
 
         return Promise.resolve(out).then((value) => {
           this.attributes['db.namespace'] = '0';
+          this.selected = this.initial;
 
           return value;
         });
@@ -74,7 +87,7 @@ export class RedisNamespace {
     if (command !== 'SELECT' || index === undefined) return out;
 
     return Promise.resolve(out).then((value) => {
-      this.attributes['db.namespace'] = String(index);
+      this.select(String(index));
 
       return value;
     });
@@ -90,7 +103,7 @@ export class RedisNamespace {
 
     return Promise.resolve(out).then((replies) => {
       if (Array.isArray(replies) && !(replies[select.slot] instanceof Error))
-        this.attributes['db.namespace'] = select.index;
+        this.select(select.index);
 
       return replies;
     });

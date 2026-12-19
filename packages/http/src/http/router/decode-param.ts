@@ -1,11 +1,11 @@
 const encoder = new TextEncoder();
 
 /**
- * Percent-decode a path segment exactly as Bun does for route params (probed and fuzzed
- * against Bun.serve): `%XX` is a byte; `%` followed by two characters that aren't hex is
- * one U+FFFD (`%zz` → `�`); a `%` with fewer than two characters left is U+FFFD on its own
- * (`a%2` → `a�2`). Bytes then decode as UTF-8, where an ill-formed sequence (overlong,
- * surrogate, out of range, truncated) becomes a single U+FFFD and a BOM is kept.
+ * Percent-decode a path segment exactly as Bun does for route params (probed against
+ * Bun.serve, Bun 1.5): `%XX` is a byte; a `%` not followed by two hex digits stays a `%`
+ * (`%zz` → `%zz`, `a%2` → `a%2`, `%%41` → `%A`). Bytes then decode as UTF-8, where an
+ * ill-formed sequence (overlong, surrogate, out of range, truncated) becomes a single U+FFFD
+ * and a BOM is kept.
  */
 /** @internal Also used to check per-request middleware decisions against Bun's params. */
 export function decodeParam(part: string): string {
@@ -23,13 +23,14 @@ export function decodeParam(part: string): string {
         for (const b of encoder.encode(String.fromCodePoint(cp))) bytes.push(b);
 
         if (cp > 0xffff) i++;
-      } else if (part.length - i < 3) {
-        bytes.push(INVALID);
       } else {
         const hex = part.slice(i + 1, i + 3);
 
-        bytes.push(/^[0-9a-fA-F]{2}$/.test(hex) ? parseInt(hex, 16) : INVALID);
-        i += 2;
+        // A malformed escape is a plain `%`; what follows it is read as usual.
+        if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+          bytes.push(parseInt(hex, 16));
+          i += 2;
+        } else bytes.push(PERCENT);
       }
     }
 
@@ -37,8 +38,8 @@ export function decodeParam(part: string): string {
   }
 }
 
-/** Marks a malformed escape in the byte stream; never a continuation byte, so it can't join a sequence. */
-const INVALID = -1;
+/** `%`, ASCII: never a continuation byte, so it ends any sequence before it. */
+const PERCENT = 0x25;
 
 function decodeUtf8(bytes: number[]): string {
   let out = '';
@@ -46,13 +47,13 @@ function decodeUtf8(bytes: number[]): string {
   for (let i = 0; i < bytes.length;) {
     const lead = bytes[i]!;
 
-    if (lead >= 0 && lead < 0x80) {
+    if (lead < 0x80) {
       out += String.fromCharCode(lead);
       i++;
       continue;
     }
 
-    // Sequence length from the lead byte; anything else (continuation byte, 0xF8+, a bad escape) is one U+FFFD.
+    // Sequence length from the lead byte; anything else (continuation byte, 0xF8+) is one U+FFFD.
     const len =
       lead >= 0xc0 && lead < 0xe0
         ? 2

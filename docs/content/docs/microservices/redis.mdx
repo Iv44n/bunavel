@@ -166,8 +166,8 @@ Any other key is a Bun `RedisClient` option.
 
 ### Wildcards
 
-- Bun's Redis client sends PSUBSCRIBE but can't deliver the messages it brings, which is why a wildcard
-  server reads on a connection of its own.
+- Bun's Redis client can't deliver the messages PSUBSCRIBE brings, which is why a wildcard server reads
+  on a connection of its own.
 - A request no matching message handler takes is answered by the first matching pattern, saying no
   handler takes it.
 - The server skips its own replies that a pattern also matches, and any packet without a pattern that

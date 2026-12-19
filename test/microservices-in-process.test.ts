@@ -224,7 +224,7 @@ describe('payload isolation', () => {
 
     cycle.self = cycle;
     expect(await caught(client.send('echo', cycle))).toBeInstanceOf(TypeError);
-    expect(client.emit('event', 1n)).rejects.toBeInstanceOf(TypeError);
+    await expect(client.emit('event', 1n)).rejects.toBeInstanceOf(TypeError);
     const reply = (await caught(client.send('bigint', null))) as RpcException;
 
     expect(reply.getError()).toEqual({ status: 'error', message: 'Internal server error' });

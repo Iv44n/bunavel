@@ -163,12 +163,19 @@ export const buildCommand: Command = {
       negatable: true,
       description: 'Precompile to bytecode for faster startup (needs --compile)',
     },
+    development: {
+      type: 'boolean',
+      negatable: true,
+      description:
+        'A development build: process.env.NODE_ENV is "development" in the output (default: a ' +
+        'production build, whatever NODE_ENV is)',
+    },
     aot: {
       type: 'boolean',
       negatable: true,
       description:
         'Experimental: compile to machine code ahead of time (bun compile; implies --compile). ' +
-        'Needs Bun 1.4.6-canary.1 or later, builds for this machine only',
+        'Builds for this machine only',
     },
     'aot-harden': {
       type: 'string',
@@ -227,7 +234,10 @@ export const buildCommand: Command = {
   ],
   bareValues: {
     sourcemap: { value: 'linked', next: /^(none|linked|external|inline)$/ },
-    explain: { value: 'text', next: /^(text|json|guards|guards-json|trim|allocations)$/ },
+    explain: {
+      value: 'text',
+      next: /^(text|json|guards|guards-json|trim|allocations|forms|statistics)$/,
+    },
   },
   async run({ positionals, values, cwd }) {
     const loaded = await loadConfig(cwd, values.config as string | undefined);
@@ -247,6 +257,7 @@ export const buildCommand: Command = {
       target: values.target as string | undefined,
       outdir: values.outdir ? resolve(cwd, values.outdir as string) : undefined,
       bytecode: values.bytecode as boolean | undefined,
+      development: values.development as boolean | undefined,
       aot: values.aot as boolean | undefined,
       aotHarden: list(values['aot-harden']) as BuildFlags['aotHarden'],
       aotOrder: list(values['aot-order'])?.map((f) => resolve(cwd, f)),

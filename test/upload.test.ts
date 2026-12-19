@@ -41,6 +41,7 @@ const LimitedFiles = { doc: UploadedFile() };
 const SaveFiles = { file: UploadedFile({ maxSize: '1mb' }) };
 const JsonBody = z.object({ a: z.string() });
 const AnyFiles = { f: UploadedFile({ types: ['*/*'] }) };
+const ImageFiles = { f: UploadedFile({ types: ['image/*'] }) };
 
 const disk = new MemoryDisk();
 let uploadDir = '';
@@ -121,6 +122,11 @@ class UploadController {
 
   @Post('/any', { files: AnyFiles })
   any(ctx: Ctx<'/any', { files: typeof AnyFiles }>) {
+    return { type: ctx.files.f.type, name: ctx.files.f.name };
+  }
+
+  @Post('/image', { files: ImageFiles })
+  image(ctx: Ctx<'/image', { files: typeof ImageFiles }>) {
     return { type: ctx.files.f.type, name: ctx.files.f.name };
   }
 }
@@ -243,10 +249,21 @@ describe.each(transports)('uploads (%s)', (_, send) => {
   });
 
   test("types: ['*/*'] accepts a file with no type", async () => {
+    // Bun's FormData sends a File without a type as application/octet-stream.
     const res = await post('/up/any', makeForm([['f', new File(['x'], 'noext')]]));
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ type: '', name: 'noext' });
+    expect(await res.json()).toEqual({ type: 'application/octet-stream', name: 'noext' });
+
+    // A part with no Content-Type and a name without an extension has no type at all.
+    const bare = await post(
+      '/up/any',
+      '--B\r\nContent-Disposition: form-data; name="f"; filename="noext"\r\n\r\nx\r\n--B--\r\n',
+      { 'content-type': 'multipart/form-data; boundary=B' },
+    );
+
+    expect(bare.status).toBe(200);
+    expect(await bare.json()).toEqual({ type: '', name: 'noext' });
   });
 
   test('a handler reading ctx.req directly is still covered by maxBodySize', async () => {
@@ -357,20 +374,70 @@ describe.each(transports)('uploads (%s)', (_, send) => {
     );
   });
 
-  test("Bun derives File.type from the file name, not the part's Content-Type", async () => {
-    // Documented behaviour (README): a client can't claim image/png for a .txt, nor the reverse.
+  test("File.type is the part's Content-Type, else the file name's; `types` checks it", async () => {
+    // What the client claims; it never proves what the bytes are.
     const part = (type: string) =>
       '--B\r\nContent-Disposition: form-data; name="name"\r\n\r\nAda\r\n' +
       `--B\r\nContent-Disposition: form-data; name="avatar"; filename="x.png"\r\n${type}\r\nPNG\r\n--B--\r\n`;
+    const upload = (type: string) =>
+      post('/up/avatar', part(type), { 'content-type': 'multipart/form-data; boundary=B' });
 
-    for (const type of ['', 'Content-Type: text/plain\r\n']) {
-      const res = await post('/up/avatar', part(type), {
-        'content-type': 'multipart/form-data; boundary=B',
-      });
+    // No Content-Type, or application/octet-stream: from the name.
+    for (const type of ['', 'Content-Type: application/octet-stream\r\n']) {
+      const res = await upload(type);
 
       expect(res.status).toBe(200);
       expect((await json(res)).type).toBe('image/png');
     }
+
+    const claimed = await upload('Content-Type: text/plain\r\n');
+
+    expect(claimed.status).toBe(400);
+    expect((await json(claimed)).issues[0]!).toMatchObject({ in: 'files', path: 'avatar' });
+  });
+
+  test('`types` also checks the type of a known extension: x.pdf sent as image/png is refused', async () => {
+    const sendAs = (filename: string, type = 'image/png') =>
+      post(
+        '/up/image',
+        `--B\r\nContent-Disposition: form-data; name="f"; filename="${filename}"\r\n` +
+          `Content-Type: ${type}\r\n\r\nx\r\n--B--\r\n`,
+        { 'content-type': 'multipart/form-data; boundary=B' },
+      );
+
+    for (const [name, type] of [
+      ['x.pdf', 'application/pdf'],
+      ['x.css', 'text/css'],
+      ['x.json', 'application/json'],
+      ['x.php', 'application/x-httpd-php'],
+      // An active-content extension: Bun takes File.type from the name itself.
+      ['x.html', 'text/html'],
+    ]) {
+      const res = await sendAs(name!);
+
+      expect(res.status).toBe(400);
+      expect((await json(res)).issues[0]!.message).toBe(
+        `File type '${type}' is not accepted (expected image/*)`,
+      );
+    }
+
+    // The claim and the name agree; an extension Bun doesn't know leaves the claim alone.
+    for (const name of ['x.png', 'x.PNG', 'x.zzz', 'noext']) {
+      const res = await sendAs(name);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ type: 'image/png', name });
+    }
+
+    // A claimed type outside `types` is refused whatever the name.
+    expect((await sendAs('x.png', 'text/plain')).status).toBe(400);
+
+    // An extension too long to be one is unknown, not an error.
+    const long = `a.${'x'.repeat(5000)}`;
+    const res = await sendAs(long);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ type: 'image/png', name: long });
   });
 
   test('invalid text fields fail body validation', async () => {

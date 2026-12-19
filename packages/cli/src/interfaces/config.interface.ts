@@ -36,12 +36,14 @@ export interface BuildConfig {
   compile?: boolean;
   /**
    * Experimental: compile to machine code ahead of time (`bun compile`), which implies `compile`.
-   * Needs a Bun that has the compiler (1.4.6-canary.1 or later). Builds only for this machine,
-   * and not together with `bytecode`.
+   * Builds only for this machine, and not together with `bytecode`.
    */
   aot?: boolean;
-  /** With `aot`: extra runtime checks against compiler bugs, `proof-checks` and/or `ignore-told-ranges`. */
-  aotHarden?: ('proof-checks' | 'ignore-told-ranges')[];
+  /**
+   * With `aot`: extra runtime checks against compiler bugs: `proof-checks`, `bounds-checks`
+   * (`ignore-told-ranges`, an earlier name, is still accepted).
+   */
+  aotHarden?: ('proof-checks' | 'bounds-checks' | 'ignore-told-ranges')[];
   /**
    * With `aot`: order files written by runs of an `aotRecordOrder` build (`BUN_AOT_ORDER_OUT`),
    * most important first, relative to the workspace root. Lays the executable out for a faster
@@ -58,12 +60,23 @@ export interface BuildConfig {
   external?: string[];
   /** Build-time constants, as in `Bun.build({ define })`. */
   define?: Record<string, string>;
+  /**
+   * Build for development: `process.env.NODE_ENV` is `'development'` in the output, and
+   * packages ship their development builds. Default false: the output is a production build
+   * (`process.env.NODE_ENV` is `'production'`), whatever `NODE_ENV` is when you build.
+   */
+  development?: boolean;
+  /** With `compile`: the executable loads `.env` from its working directory. Default true. */
+  autoloadDotenv?: boolean;
+  /** With `compile`: the executable loads `bunfig.toml` from its working directory. Default true. */
+  autoloadBunfig?: boolean;
 }
 
 /** `bunavel build`'s flags: the config's options, plus those that only make sense per run. */
 export interface BuildFlags extends BuildConfig {
   /** With `aot`: print the compiler's report on the app (compile.aotExplain), from the build itself. */
-  explain?: 'text' | 'json' | 'guards' | 'guards-json' | 'trim' | 'allocations';
+  explain?:
+    'text' | 'json' | 'guards' | 'guards-json' | 'trim' | 'allocations' | 'forms' | 'statistics';
 }
 
 /** Defaults for `bunavel start`. */

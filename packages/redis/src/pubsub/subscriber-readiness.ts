@@ -2,8 +2,9 @@ import type { RedisClient } from 'bun';
 import type { PubSubLogger } from '../interfaces/pubsub-logger.interface';
 
 /**
- * Whether the subscriber connection is mid-change: its first connect, or a re-subscribe
- * after a reconnect. RedisPubSub.ready() waits on it; each change ending wakes the waiters.
+ * Whether the subscriber connection is mid-change: its first connect, or a reconnect until
+ * Bun's subscribing again is confirmed. RedisPubSub.ready() waits on it; each change ending
+ * wakes the waiters.
  */
 export class SubscriberReadiness {
   private waiters: Array<() => void> = [];
@@ -24,16 +25,16 @@ export class SubscriberReadiness {
       try {
         listener();
       } catch (error) {
-        // One listener failing mustn't stop the others, nor the re-subscribe.
+        // One listener failing mustn't stop the others, nor the restore.
         this.logger().error('an onReconnect listener threw', error);
       }
   }
   private opening = false;
-  private resubscribing = 0;
+  private restoring = 0;
 
-  /** No first connect nor re-subscribe is in progress. */
+  /** No first connect nor restore after a reconnect is in progress. */
   get settled(): boolean {
-    return !this.opening && this.resubscribing === 0;
+    return !this.opening && this.restoring === 0;
   }
 
   /** Track the first connect: `opened` settles when it ends, either way. */
@@ -47,12 +48,12 @@ export class SubscriberReadiness {
       .catch(() => {});
   }
 
-  /** A re-subscribe starts; call the returned function once it ends, either way. */
-  resubscribe(): () => void {
-    this.resubscribing++;
+  /** A reconnect's restore starts; call the returned function once it ends, either way. */
+  restore(): () => void {
+    this.restoring++;
 
     return () => {
-      this.resubscribing--;
+      this.restoring--;
       this.wake();
     };
   }

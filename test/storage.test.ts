@@ -138,7 +138,7 @@ function diskSuite(make: () => Disk, root: string) {
     expect((await disk.stat(k('types/blob.txt'))).type).toStartWith('text/plain');
   });
 
-  test('trailing slashes are dropped from keys, as Bun does', async () => {
+  test('trailing slashes are dropped from keys, as Bun did before 1.5', async () => {
     const disk = make();
 
     await disk.write(k('trail/x/'), 'x');
@@ -160,6 +160,14 @@ function diskSuite(make: () => Disk, root: string) {
 
     await disk.write(k('typed.bin'), 'x', { type: 'application/json' });
     expect((await disk.stat(k('typed.bin'))).type).toBe('application/json;charset=utf-8');
+    // An empty type is no type: from the key, as without one.
+    await disk.write(k('empty-type.png'), 'x', { type: '' });
+    expect((await disk.stat(k('empty-type.png'))).type).toBe('image/png');
+    // A long key with a type.
+    const long = k(`${'a'.repeat(900)}.bin`);
+
+    await disk.write(long, 'x', { type: 'text/plain' });
+    expect((await disk.stat(long)).type).toBe('text/plain;charset=utf-8');
   });
 
   test('an empty listing has no contents array', async () => {

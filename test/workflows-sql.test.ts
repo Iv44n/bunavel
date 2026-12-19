@@ -153,9 +153,9 @@ for (const [label, url] of BACKENDS)
         .catch(() => {});
       await sql.begin((tx) => wf.start(Basic, { n: 1 }, { id: 'committed', transaction: tx }));
       await worker.drain();
-      expect(wf.getStatus('rolled-back')).rejects.toThrow('no workflow instance');
+      await expect(wf.getStatus('rolled-back')).rejects.toThrow('no workflow instance');
       expect((await wf.getStatus('committed')).status).toBe('suspended');
-      expect(wf.start(Basic, { n: 1 }, { transaction: sql })).rejects.toBeInstanceOf(
+      await expect(wf.start(Basic, { n: 1 }, { transaction: sql })).rejects.toBeInstanceOf(
         WorkflowTransactionRequiredError,
       );
       // Signals too.
@@ -180,7 +180,7 @@ for (const [label, url] of BACKENDS)
         await db.transaction(async (tx) => {
           await wf.start(Basic, { n: 1 }, { id: 'drizzle', transaction: tx });
         });
-        expect(wf.start(Basic, { n: 1 }, { transaction: db })).rejects.toBeInstanceOf(
+        await expect(wf.start(Basic, { n: 1 }, { transaction: db })).rejects.toBeInstanceOf(
           WorkflowTransactionRequiredError,
         );
         const u = new URL(url!);
@@ -206,16 +206,16 @@ for (const [label, url] of BACKENDS)
               throw new Error('rollback');
             })
             .catch(() => {});
-          expect(wf.start(Basic, { n: 1 }, { transaction: ds.manager })).rejects.toBeInstanceOf(
-            WorkflowTransactionRequiredError,
-          );
+          await expect(
+            wf.start(Basic, { n: 1 }, { transaction: ds.manager }),
+          ).rejects.toBeInstanceOf(WorkflowTransactionRequiredError);
         } finally {
           await ds.destroy();
         }
 
         expect((await wf.getStatus('drizzle')).status).toBe('pending');
         expect((await wf.getStatus('typeorm')).status).toBe('pending');
-        expect(wf.getStatus('typeorm-rolled-back')).rejects.toThrow('no workflow instance');
+        await expect(wf.getStatus('typeorm-rolled-back')).rejects.toThrow('no workflow instance');
       }, 30_000);
 
     if (label === 'Postgres')
@@ -235,7 +235,7 @@ for (const [label, url] of BACKENDS)
               throw new Error('rollback');
             })
             .catch(() => {});
-          expect(wf.start(Basic, { n: 1 }, { transaction: prisma })).rejects.toBeInstanceOf(
+          await expect(wf.start(Basic, { n: 1 }, { transaction: prisma })).rejects.toBeInstanceOf(
             WorkflowTransactionRequiredError,
           );
         } finally {
@@ -243,7 +243,7 @@ for (const [label, url] of BACKENDS)
         }
 
         expect((await wf.getStatus('prisma')).status).toBe('pending');
-        expect(wf.getStatus('prisma-rolled-back')).rejects.toThrow('no workflow instance');
+        await expect(wf.getStatus('prisma-rolled-back')).rejects.toThrow('no workflow instance');
       }, 30_000);
 
     test('two workers: one takes over an instance whose lease expired', async () => {

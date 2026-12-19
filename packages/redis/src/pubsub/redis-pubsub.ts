@@ -10,6 +10,7 @@ import { InflightCommands } from './inflight-commands';
 import { jsonHandler, notJson } from './json-handler';
 import { SubscriberReadiness } from './subscriber-readiness';
 import { SubscriberReconnect } from './subscriber-reconnect';
+import { followRestore } from './subscriber-restore';
 
 /**
  * Pub/sub for one Redis connection. `publish()` goes through the shared client;
@@ -17,10 +18,11 @@ import { SubscriberReconnect } from './subscriber-reconnect';
  * first `subscribe()`, because a client in subscriber mode can't run other
  * commands. That connection is closed on app shutdown.
  *
- * Bun reconnects a dropped connection but does not restore its subscriptions,
- * so they are re-sent on every reconnect. If Bun gives up (retries exhausted),
- * the connection is retried at once, then with backoff from `reconnectDelay`. Messages published while disconnected are lost: that is
- * Redis pub/sub's at-most-once delivery.
+ * Bun reconnects a dropped connection and subscribes its channels again by
+ * itself. If Bun gives up (retries exhausted), the connection is retried at
+ * once, then with backoff from `reconnectDelay`; Bun subscribes again on that
+ * connect too. Messages published while disconnected are lost: that is Redis
+ * pub/sub's at-most-once delivery.
  */
 export class RedisPubSub {
   logger: PubSubLogger = defaultLogger();
@@ -72,12 +74,12 @@ export class RedisPubSub {
 
   /**
    * Resolves once the subscriber connection is up and its subscriptions are in place: at
-   * once while connected, else once its first connect ends or, after a reconnect, once the
-   * re-subscribe ends. Use it before publishing something whose answer arrives on a
-   * subscribed channel, so the answer can't come while the subscriber is still away. A
-   * re-subscribe that failed (logged) also ends the wait: channels it missed are subscribed
-   * on the next reconnect. Resolves at once without a subscriber (none was opened, or
-   * opening it failed); rejects once closed.
+   * once while connected, else once its first connect ends or, after a reconnect, once Bun's
+   * subscribing again is confirmed. Use it before publishing something whose answer
+   * arrives on a subscribed channel, so the answer can't come while the subscriber is still
+   * away. A channel the server refuses on a reconnect stays silent until the next one (Bun
+   * warns). Resolves at once without a subscriber (none was opened, or opening it failed);
+   * rejects once closed.
    */
   ready(): Promise<void> {
     return this.readiness.until(
@@ -105,9 +107,11 @@ export class RedisPubSub {
 
   /**
    * Call `handler` for each message on `channel` (or each of several). Resolves
-   * once Redis confirms the subscription, to a function that removes it. A
-   * handler that throws or rejects is logged; other handlers and the connection
-   * are unaffected.
+   * once Redis confirms the subscription, to a function that removes it; while the
+   * subscriber is disconnected it can resolve before that (Bun subscribes the channel
+   * when it reconnects), so await `ready()` before counting on delivery. A handler
+   * that throws or rejects is logged; other handlers and the connection are
+   * unaffected.
    */
   async subscribe(
     channel: string | readonly string[],
@@ -231,18 +235,21 @@ export class RedisPubSub {
     for (const c of drop) {
       const sub = this.current;
 
+      // While disconnected too, without waiting for the server: Bun would subscribe the
+      // channel again when it reconnects, then send this UNSUBSCRIBE after it.
       try {
-        if (sub?.connected) {
-          await this.inflight.untilClosed(sub.unsubscribe(c));
+        if (sub) {
+          const unsubscribing = this.inflight.untilClosed(sub.unsubscribe(c));
+
+          if (sub.connected) await unsubscribing;
+          else unsubscribing.catch(() => {});
+
           this.listeners.unsubscribed(c);
         }
       } catch (error) {
         if (sub?.connected) throw error;
       }
 
-      // While disconnected, forgetting the channel is enough: the server lost it already,
-      // resubscribe() only restores channels that still have handlers, and it prunes the
-      // listener Bun still holds.
       this.subscribed.delete(c);
       this.listeners.forget(c);
     }
@@ -292,7 +299,8 @@ export class RedisPubSub {
       throw new Error('RedisPubSub: closed');
     }
 
-    sub.onconnect = () => this.resubscribe(sub);
+    // Bun subscribes the channels again itself: subscribing from here would add a listener.
+    sub.onconnect = () => this.reconnected(sub);
 
     sub.onclose = (error) => {
       this.inflight.failAll(error ?? new Error('Connection closed'));
@@ -302,38 +310,23 @@ export class RedisPubSub {
     return sub;
   }
 
-  /**
-   * Bun keeps its listeners across a reconnect but the server has forgotten the
-   * subscriptions. Subscribe the channels that still have handlers again, with a new
-   * listener that replaces the old one once registered (see `listeners`), then prune.
-   */
-  private resubscribe(sub: RedisClient): void {
+  /** The subscriber is back: follow Bun's restore of its channels (see followRestore()). */
+  private reconnected(sub: RedisClient): void {
     this.reconnect.reset();
 
     if (this.closed) return;
 
-    const resubscribed = this.readiness.resubscribe();
+    const restored = this.readiness.restore();
 
-    this.serial(async () => {
-      if (this.closed) return;
-
-      this.subscribed.clear();
-      // From handlers, not `subscribed`: if this fails, the next onconnect still knows the set.
-      const live = this.handlers.channels();
-
-      if (live.length > 0) await this.listeners.listen(sub, live, (c) => this.subscribed.add(c));
-
-      await this.listeners.prune(
-        sub,
-        this.listeners.held((c) => this.handlers.has(c)),
-      );
-    })
-      .catch((error: unknown) => {
-        // close() during the re-subscribe fails it on purpose.
-        if (!this.closed) this.logger.error('re-subscribing after reconnect failed', error);
-      })
-      .finally(resubscribed);
-    // After the re-subscribe is queued: a listener that throws can't keep it from running.
+    void followRestore(sub, {
+      subscribed: this.subscribed,
+      listeners: this.listeners,
+      inflight: this.inflight,
+      logger: () => this.logger,
+      closed: () => this.closed,
+      serial: (fn) => this.serial(fn),
+    }).finally(restored);
+    // After the restore is tracked: a listener that throws can't keep ready() from waiting.
     this.readiness.reconnected();
   }
 }

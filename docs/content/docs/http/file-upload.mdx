@@ -107,10 +107,19 @@ The upload is checked before your handler runs, and every problem is reported at
 
 ## Types and extensions
 
-Bun sets `File.type` from the file name's extension and ignores the part's `Content-Type` header (as
-of Bun 1.4.5). So `types` is a friendlier way to filter by name: `'image/png'` matches exactly,
-`'image/*'` matches a family, and `'*/*'` accepts anything, even a file with no type. Parameters such
-as `;charset=utf-8` are ignored. `extensions` matches the name's extension, with or without the dot,
+`types` checks two types, and both must match:
+
+- `File.type`. Bun takes it from the part's `Content-Type` header, and from the file name's extension
+  when the client sends none or `application/octet-stream`. For active-content extensions (`.html`,
+  `.htm`, `.shtml`, `.xhtml`, `.xht`, `.svg`, `.svgz`, `.xml`, `.xsl`, `.xslt`, `.js`, `.mjs`, `.cjs`)
+  Bun always takes it from the name.
+- The type of the name's extension, when Bun knows the extension. So `x.pdf` sent as `image/png` is
+  refused by `'image/*'`. A name without an extension, or with one Bun doesn't know, is checked by its
+  `File.type` alone: a client can send `x.phtml` as `image/png` and pass `'image/*'`. So list the
+  `extensions` you accept too.
+
+`'image/png'` matches exactly, `'image/*'` matches a family, and `'*/*'` accepts anything, even a file
+with no type. Parameters such as `;charset=utf-8` are ignored. `extensions` matches the name's extension, with or without the dot,
 case-insensitive.
 
 Neither option proves what the bytes are. When it matters, check the content itself (magic bytes, an

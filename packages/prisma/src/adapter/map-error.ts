@@ -17,6 +17,7 @@ const CONNECTION_LOST = new Set([
   'ERR_POSTGRES_CONNECTION_CLOSED',
   'ERR_POSTGRES_IDLE_TIMEOUT',
   'ERR_POSTGRES_LIFETIME_TIMEOUT',
+  'ECONNRESET',
 ]);
 const UNREACHABLE = new Set([
   'ERR_POSTGRES_CONNECTION_FAILED',
@@ -24,6 +25,9 @@ const UNREACHABLE = new Set([
   'ERR_POSTGRES_CONNECTION_TIMEOUT',
   'ECONNREFUSED',
   'ENOTFOUND',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ETIMEDOUT',
 ]);
 
 /** The fields named in a constraint error's detail: `Key (a, b)=(...)`. */

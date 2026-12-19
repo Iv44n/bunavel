@@ -115,8 +115,11 @@ describe.skipIf(!RMQ_URL)('RMQ socket write batching', () => {
       const first = manager.connection;
 
       expect(isBatched(first)).toBe(true);
-      // Drop the socket under amqplib: the manager reconnects on a new one.
-      (first as { connection: { stream: net.Socket } }).connection.stream.destroy();
+      // Drop the socket under amqplib, as a reset would (an error; destroy() alone emits only
+      // 'close', which amqplib doesn't watch): the manager reconnects on a new one.
+      (first as { connection: { stream: net.Socket } }).connection.stream.destroy(
+        new Error('dropped'),
+      );
       await until(() => manager.isConnected() && manager.connection !== first, 15_000);
       expect(isBatched(manager.connection)).toBe(true);
     } finally {

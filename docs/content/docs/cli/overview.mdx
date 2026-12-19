@@ -241,8 +241,11 @@ The entry file is looked up with the extensions `.ts`, `.tsx`, `.js` and `.mjs`,
 | `target`         | `string`                                       | `'bun'`  | `bun`, or a cross-compile target such as `bun-linux-x64` (with `compile`).                               |
 | `external`       | `string[]`                                     |          | Imports left out of the bundle and resolved at runtime.                                                  |
 | `define`         | `Record<string, string>`                       |          | Build-time constants, as in `Bun.build({ define })`.                                                     |
+| `development`    | `boolean`                                      | `false`  | A development build (`process.env.NODE_ENV` is `'development'` in the output).                           |
+| `autoloadDotenv` | `boolean`                                      | `true`   | With `compile`: the executable loads `.env` from its working directory.                                  |
+| `autoloadBunfig` | `boolean`                                      | `true`   | With `compile`: the executable loads `bunfig.toml` from its working directory.                           |
 | `aot`            | `boolean`                                      |          | Experimental: compile to machine code ahead of time. Implies `compile`.                                  |
-| `aotHarden`      | `('proof-checks' \| 'ignore-told-ranges')[]`   |          | With `aot`: extra runtime checks against compiler bugs.                                                  |
+| `aotHarden`      | `('proof-checks' \| 'bounds-checks')[]`        |          | With `aot`: extra runtime checks against compiler bugs.                                                  |
 | `aotOrder`       | `string[]`                                     |          | With `aot`: order files recorded by an `aotRecordOrder` build, relative to the workspace root.           |
 | `aotRecordOrder` | `boolean`                                      |          | With `aot`: build an executable that records an order file (Linux).                                      |
 | `trim`           | `boolean`                                      |          | Leave out the Bun and Node.js APIs the app never calls. Needs `compile` and a Bun with the AOT compiler. |

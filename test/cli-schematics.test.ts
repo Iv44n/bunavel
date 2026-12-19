@@ -46,7 +46,7 @@ describe('new', () => {
     const framework = (await Bun.file(join(REPO, 'packages/bunavel/package.json')).json()).version;
 
     expect(pkg.dependencies).toEqual({ bunavel: `^${framework}`, zod: '^4.6.7' });
-    expect(pkg.devDependencies).toEqual({ '@types/bun': '^1.4.5' });
+    expect(pkg.devDependencies).toEqual({ '@types/bun': '^1.5.0' });
     expect(pkg.scripts).toMatchObject({
       'start:dev': 'bunavel start --watch',
       build: 'bunavel build',

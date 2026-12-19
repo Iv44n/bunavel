@@ -49,7 +49,7 @@ describe('workflows: retry with unwinding children', () => {
     await worker.drain({ maxRounds: 1 }); // the parent fails; its child is flagged for cancel
     expect((await client.getStatus(id)).status).toBe('failed');
     fail = false;
-    expect(client.retry(id)).rejects.toThrow('running or unwinding');
+    await expect(client.retry(id)).rejects.toThrow('running or unwinding');
     await worker.drain(); // the child compensates and ends cancelled
     await client.retry(id);
     await client.signal(id, 'go', 1);
@@ -331,7 +331,7 @@ describe('workflows: last edges', () => {
 
     await worker.drain();
     expect((await client.getStatus(id)).status).toBe('failed');
-    expect(client.retry(id)).rejects.toThrow('"live"');
+    await expect(client.retry(id)).rejects.toThrow('"live"');
     expect((await client.getStatus('live')).status).toBe('suspended');
   });
 

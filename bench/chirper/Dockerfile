@@ -1,7 +1,8 @@
 # The chirper app on bunavel, from this repository's source. Build from the repository root:
 #   docker build -f bench/chirper/Dockerfile -t ltsbench-bunavel .
-# Same runtime image as the harness's lts-bun service, and like it, runs TypeScript from source.
-FROM oven/bun:1.4.5
+# Bun 1.5.0, the oldest bunavel starts on (the harness's lts-bun service must move to it too to
+# compare), and like that service, runs TypeScript from source.
+FROM oven/bun:1.5.0
 WORKDIR /bench/bunavel
 COPY packages/ packages/
 COPY bench/chirper/ bench/chirper/

@@ -61,7 +61,7 @@ describe('workflows: steps and replay', () => {
     const b = await client.start(Greet, { name: 'x' }, { id: 'same' });
 
     expect([a.created, b.created]).toEqual([true, false]);
-    expect(client.start(Greet, { name: 'y' }, { id: 'same' })).rejects.toBeInstanceOf(
+    await expect(client.start(Greet, { name: 'y' }, { id: 'same' })).rejects.toBeInstanceOf(
       WorkflowIdConflictError,
     );
   });

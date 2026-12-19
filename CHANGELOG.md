@@ -122,6 +122,52 @@ minor release may include breaking changes.
 
 ### Changed
 
+- **Breaking: bunavel requires Bun 1.5.0 or later** (`"engines": { "bun": ">=1.5.0" }` on every
+  package; Bun 1.4 is no longer supported). An app refuses to start on an older Bun:
+  `Bunavel.create()`, `createApplicationContext()`, `createMicroservice()` and the testing module
+  throw `bunavel needs Bun 1.5.0 or later`. Behaviour that follows from Bun 1.5:
+  - **Uploads:** Bun now sets a multipart file's `File.type` from the part's `Content-Type`; from
+    the file name's extension only when the client sends none or `application/octet-stream`, and
+    always for active-content extensions (`.html`, `.htm`, `.shtml`, `.xhtml`, `.xht`, `.svg`,
+    `.svgz`, `.xml`, `.xsl`, `.xslt`, `.js`, `.mjs`, `.cjs`). `UploadedFile({ types })` now checks
+    two types, and both must match: `File.type`, and the type of the name's extension when Bun
+    knows it. So `x.pdf` sent as `image/png` is still refused by `types: ['image/*']`, and a
+    `.png` sent as `text/plain` is now refused too; a name with no extension, or one Bun doesn't
+    know, is checked by the claimed type alone. A `File` without a type that Bun's own `FormData`
+    sends arrives as `application/octet-stream`.
+  - **Route params:** a `%` that doesn't start a valid escape now stays a `%` (`/u/%zz` gives
+    `%zz`, it was `�`), in Bun.serve and in bunavel's in-process dispatch (`app.handle()`, the
+    testing client) and middleware matching alike. A `:` inside a route segment no longer starts
+    a parameter in Bun.serve either (`/files:batchGet/:id` has only `id`), as bunavel's own
+    router already read it.
+  - **Files:** a handler that returns a `Bun.file()` that doesn't exist, or is a directory,
+    answers 404 (it was a 500, or a 200 for `HEAD`), and one that may not be read 403, served and
+    through `app.handle()` alike.
+  - **`bunavel build` makes a production build**, as Bun 1.5 does: `process.env.NODE_ENV` is
+    `'production'` in the output whatever `NODE_ENV` is when you build, so a bundle or executable
+    gets the app's production defaults wherever it runs. The new `--development` flag
+    (`build.development`) makes a development build.
+  - **Redis:** after a reconnect (also after `close()` and `connect()`), Bun's client goes back to
+    the database of its last `SELECT` and subscribes its channels again. A Redis span's
+    `db.namespace` now keeps that database across a reconnect (it went back to the URL's), and
+    returns to the URL's only after `RESET`. `RedisPubSub` no longer re-subscribes from
+    `onconnect`; `ready()` after a reconnect waits until Bun's subscribing again is confirmed.
+    Subscribing on a RESP2 connection now fails in Bun. Bun keeps retrying a server that is
+    silent, busy or at `maxclients`, so a command can wait almost 4 minutes before it fails;
+    RedisModule's `healthTimeout` still bounds the boot check and `check()`, and a lower
+    `maxRetries` makes commands fail sooner. A channel the server refuses when Bun restores it
+    (an ACL change) is dropped and logged through `pubsub.logger`, once `CLIENT INFO` shows the
+    refusal was this connection's and not another client's; `subscribe()` sends it again.
+  - **`bunavel build --aot` and `--trim`:** the executable loads `.env` and `bunfig.toml` from its
+    working directory, as a `--compile` one does (Bun 1.5 turns both off by default with AOT, and
+    `bunfig.toml` with `--trim`; `bunavel build` turns them back on). The new `build.autoloadDotenv`
+    and `build.autoloadBunfig` options (default `true`) turn either off. Under `--aot` a
+    `bunfig.toml` `preload` doesn't run. `--aot` no longer needs a canary Bun. `--aot-harden`
+    takes Bun 1.5's `bounds-checks` (with `proof-checks`, and the older `ignore-told-ranges`), and
+    `--explain` its `forms` and `statistics` reports.
+  - **`listen({ development })`** is unchanged: on unless `NODE_ENV=production`, though Bun 1.5's
+    own default is production unless `--hot` or `--watch`. Set `NODE_ENV=production` when you
+    deploy.
 - **`error.type` of a thrown non-Error value.** On spans, as the `error.type` metric label, and
   as `exception.type`, a thrown plain object (one without a
   string `stack`) is now `Object` (it was `object`), whatever its `name` property says, which

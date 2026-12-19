@@ -3,9 +3,9 @@ import type { Listener } from '../redis.types';
 import type { InflightCommands } from './inflight-commands';
 
 /**
- * The listeners registered with Bun per channel. Bun keeps listeners across reconnects and
- * can keep one from a subscribe() that failed; only the current one per channel delivers,
- * so nothing is delivered twice, and stale ones are pruned.
+ * The listeners registered with Bun per channel. Bun keeps listeners across reconnects (and
+ * subscribes their channels again) and can keep one from a subscribe() that failed; only the
+ * current one per channel delivers, so nothing is delivered twice, and stale ones are pruned.
  */
 export class ChannelListeners {
   private readonly current = new Map<string, Listener>();
@@ -20,9 +20,10 @@ export class ChannelListeners {
   /**
    * Subscribe on Bun with a fresh listener that becomes the current one for `channels`,
    * calling `subscribed` for each once it is. One channel per command: in Bun 1.4.5 a
-   * multi-channel UNSUBSCRIBE resolves on its first reply and the rest resolve later
-   * commands, and a multi-channel SUBSCRIBE after leaving subscriber mode can register
-   * nothing. Single-channel commands behave.
+   * multi-channel UNSUBSCRIBE resolved on its first reply and the rest resolved later
+   * commands, and a multi-channel SUBSCRIBE after leaving subscriber mode could register
+   * nothing. A plain repro (pipelined, and after leaving subscriber mode) passes on 1.5.0,
+   * but it passes on 1.4.5 too, so the fix isn't shown: kept until it is.
    */
   async listen(
     sub: RedisClient,
@@ -76,11 +77,6 @@ export class ChannelListeners {
 
       if (set.size === 0) this.registered.delete(c);
     }
-  }
-
-  /** Channels Bun may still hold a listener for, other than those `keep` accepts. */
-  held(keep: (channel: string) => boolean): string[] {
-    return [...this.registered.keys()].filter((c) => !keep(c));
   }
 
   /** The channel was unsubscribed on Bun: no listener of it remains. */

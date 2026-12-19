@@ -42,7 +42,7 @@ export const UNDECLARED_LAZY_IMPORTS: Record<string, string[]> = {
  * is tested with, so a new project installs the same majors (`latest` could jump one).
  */
 export const NEW_PROJECT_DEPENDENCIES = { zod: '^4.6.7' } as const;
-export const NEW_PROJECT_DEV_DEPENDENCIES = { '@types/bun': '^1.4.5' } as const;
+export const NEW_PROJECT_DEV_DEPENDENCIES = { '@types/bun': '^1.5.0' } as const;
 
 /** The compiler options every generated project shares (TC39 decorators: no experimentalDecorators). */
 export const COMPILER_OPTIONS = {

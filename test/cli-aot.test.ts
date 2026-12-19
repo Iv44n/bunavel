@@ -59,6 +59,8 @@ describe('buildPlan with --aot', () => {
 
     expect(options.compile as AotCompileOptions).toEqual({
       outfile: join(root, 'dist', 'demo'),
+      autoloadDotenv: true,
+      autoloadBunfig: true,
       aot: true,
     });
     expect(options.bytecode).toBeUndefined();
@@ -69,7 +71,7 @@ describe('buildPlan with --aot', () => {
   test('passes --aot-harden, --aot-order, --aot-record-order and --trim through', () => {
     const { options } = plan({
       aot: true,
-      aotHarden: ['proof-checks', 'ignore-told-ranges'],
+      aotHarden: ['proof-checks', 'bounds-checks'],
       aotOrder: ['startup.order', '/abs/other.order'],
       aotRecordOrder: true,
       trim: true,
@@ -77,8 +79,10 @@ describe('buildPlan with --aot', () => {
 
     expect(options.compile as AotCompileOptions).toEqual({
       outfile: join(root, 'dist', 'demo'),
+      autoloadDotenv: true,
+      autoloadBunfig: true,
       aot: true,
-      aotHarden: ['proof-checks', 'ignore-told-ranges'],
+      aotHarden: ['proof-checks', 'bounds-checks'],
       // Config paths are relative to the workspace root; flags arrive absolute.
       aotOrder: [join(root, 'startup.order'), '/abs/other.order'],
       aotRecordOrder: true,
@@ -94,6 +98,8 @@ describe('buildPlan with --aot', () => {
   test('--trim needs an executable, but not --aot', () => {
     expect(plan({ compile: true, trim: true }).options.compile as AotCompileOptions).toEqual({
       outfile: join(root, 'dist', 'demo'),
+      autoloadDotenv: true,
+      autoloadBunfig: true,
       trim: true,
     });
     expect(refused({ trim: true })).toBe('--trim needs --compile (or --aot).');
@@ -134,7 +140,7 @@ describe('buildPlan with --aot', () => {
     const flags = { aot: true, aotHarden: ['proof-check'] } as unknown as BuildFlags;
 
     expect(refused(flags)).toBe(
-      '--aot-harden takes proof-checks, ignore-told-ranges (got "proof-check").',
+      '--aot-harden takes proof-checks, bounds-checks, ignore-told-ranges (got "proof-check").',
     );
   });
 });
@@ -163,7 +169,7 @@ describe('config fields', () => {
 
     expect(message).toContain('build.aot must be true or false (got "yes")');
     expect(message).toContain(
-      "build.aotHarden must list only 'proof-checks', 'ignore-told-ranges' (got [\"fast\"])",
+      "build.aotHarden must list only 'proof-checks', 'bounds-checks', 'ignore-told-ranges' (got [\"fast\"])",
     );
     expect(message).toContain('build.aotOrder must be a path inside the workspace');
     expect(message).toContain('build.trim must be true or false (got 1)');
@@ -220,18 +226,15 @@ test('a macro, which Bun refuses under --aot, gets a line that says what to do',
 });
 
 describe('a Bun without the compiler', () => {
-  test('is detected, and the error names it, the version to install and a side-by-side canary', () => {
+  test('is detected, and the error names it and the version to upgrade to', () => {
     const bun = join(root, 'no-such-bun');
 
     expect(bunSupportsAot(bun)).toBe(false);
     expect(() => requireAot('--aot', bun, {})).toThrow(
-      `this one (${Bun.version}, ${bun}) doesn't. It's experimental and, for now, only in canary builds: Bun ${AOT_MIN_BUN} or later`,
+      `this one (${Bun.version}, ${bun}) doesn't: Bun ${AOT_MIN_BUN} or later has the compiler. ` +
+        'Upgrade it with `bun upgrade`. Without --aot, --compile builds a JIT executable.',
     );
-    expect(() => requireAot('--aot', bun, {})).toThrow('<canary-bun> x --bun bunavel build --aot');
-    expect(() => requireAot('--trim', bun, {})).toThrow(
-      '<canary-bun> x --bun bunavel build --compile --trim',
-    );
-    expect(() => requireAot('--aot', bun, {})).not.toThrow('bun upgrade');
+    expect(() => requireAot('--trim', bun, {})).toThrow('Without --trim, --compile builds');
   });
 
   test('started by another Bun with `bun x` (the shebang ran the PATH one): says to add --bun', () => {

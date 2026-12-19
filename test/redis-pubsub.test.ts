@@ -194,7 +194,8 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
   });
 
   test('multi-channel unsubscribe then subscribe again delivers on every channel', async () => {
-    // Bun 1.4.5 mishandles multi-channel UNSUBSCRIBE/SUBSCRIBE replies; we send one channel per command.
+    // Bun 1.4.5 mishandled multi-channel UNSUBSCRIBE/SUBSCRIBE replies, and no repro shows 1.5.0
+    // fixed it: we still send one channel per command.
     const { pubsub } = await setup();
     const adm = await admin();
     const chans = Array.from({ length: 6 }, () => unique());
@@ -334,7 +335,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
     expect(logs.errors.some((e) => e.message.includes('invalid JSON'))).toBe(true);
   });
 
-  test('re-subscribes after the connection drops (Bun does not)', async () => {
+  test('subscriptions are back after the connection drops (Bun subscribes again), once', async () => {
     const px = redisProxy(REDIS_URL!);
 
     try {
@@ -350,14 +351,14 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
       await pubsub.publish(ch, 'after');
       await until(() => got.length === 1);
       await Bun.sleep(30);
-      // Exactly once: the re-subscribe must not leave a duplicate listener behind.
+      // Exactly once: no duplicate listener behind.
       expect(got).toEqual(['after']);
     } finally {
       px.stop();
     }
   });
 
-  test('ready() waits for the re-subscribe after a drop, then a publish is received', async () => {
+  test("ready() waits for Bun's restore after a drop, then a publish is received", async () => {
     const px = redisProxy(REDIS_URL!);
 
     try {
@@ -412,7 +413,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
     }
   });
 
-  test('ready() waits while a re-subscribe is still in flight', async () => {
+  test("ready() waits while Bun's restore is still in flight", async () => {
     const px = redisProxy(REDIS_URL!);
 
     try {
@@ -424,7 +425,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
       // The reconnect passes its handshake, then the SUBSCRIBE goes unanswered.
       px.mode = 'stall';
       await px.kill(adm);
-      // The re-subscribe reached Redis; its reply is held back.
+      // Bun's SUBSCRIBE reached Redis; its reply is held back.
       await until(async () => pubsub.connected && (await numsub(adm, ch)) === 1, 5000);
       let settled = false;
 
@@ -530,7 +531,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
       await off(); // the only channel: nothing is left to restore on reconnect
       px.mode = 'pass';
       await until(() => pubsub.connected, 5000);
-      await Bun.sleep(50); // let the reconnect's re-subscribe run
+      await Bun.sleep(50); // let Bun's restore run
       const got: string[] = [];
 
       await pubsub.subscribe(ch, (m) => void got.push(m));
@@ -544,7 +545,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
     }
   });
 
-  test('onReconnect: told on each reconnect; one that throws stops neither the others nor the re-subscribe', async () => {
+  test('onReconnect: told on each reconnect; one that throws stops neither the others nor the restore', async () => {
     const px = redisProxy(REDIS_URL!);
     const client = new RedisClient(px.url);
     const pubsub = new RedisPubSub('t', client as Redis);
@@ -565,7 +566,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
       px.killAll();
       await until(() => told === 1, 5000);
       await pubsub.ready();
-      // Re-subscribed: messages arrive again.
+      // Subscribed again: messages arrive again.
       const publisher = new RedisClient(REDIS_URL);
 
       try {
@@ -584,7 +585,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
     }
   });
 
-  test('a re-subscribe cut off by another drop is retried on the next reconnect', async () => {
+  test("Bun's restore cut off by another drop is redone on the next reconnect", async () => {
     const px = redisProxy(REDIS_URL!);
 
     try {
@@ -594,13 +595,13 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
       const got: string[] = [];
 
       await pubsub.subscribe(ch, (m) => void got.push(m));
-      px.mode = 'stall'; // the reconnect completes its handshake, then the re-subscribe gets no reply
+      px.mode = 'stall'; // the reconnect completes its handshake, then Bun's SUBSCRIBE gets no reply
       await px.kill(adm);
       expect(await numsub(adm, ch)).toBe(0);
-      // The re-subscribe reached Redis; its reply is held back, so it hangs.
+      // Bun's SUBSCRIBE reached Redis; its reply is held back, so it hangs.
       await until(async () => (await numsub(adm, ch)) === 1, 5000);
       px.mode = 'pass';
-      await px.kill(adm); // fails the hanging re-subscribe
+      await px.kill(adm); // cuts off the hanging restore
       expect(await numsub(adm, ch)).toBe(0);
       // Only a new connection can subscribe now: the killed one is gone from the server.
       await until(async () => pubsub.connected && (await numsub(adm, ch)) === 1, 8000);
@@ -613,7 +614,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
     }
   });
 
-  test('a re-subscribe cut off between UNSUBSCRIBE and SUBSCRIBE recovers, without duplicates', async () => {
+  test("Bun's restore cut off one reply later recovers, without duplicates", async () => {
     const px = redisProxy(REDIS_URL!);
 
     try {
@@ -623,7 +624,7 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
       const got: string[] = [];
 
       await pubsub.subscribe(ch, (m) => void got.push(m));
-      // Handshake and the re-subscribe's UNSUBSCRIBE get replies; its SUBSCRIBE hangs.
+      // Two replies pass, then the connection stalls.
       px.stallAfter = 2;
       px.mode = 'stall';
       await px.kill(adm);
@@ -639,6 +640,140 @@ describe.skipIf(!REDIS_URL)('RedisPubSub against a real Redis', () => {
       expect(got).toEqual(['1']);
     } finally {
       px.stop();
+    }
+  });
+
+  test('unsubscribing and subscribing again while disconnected: one delivery, to the new handler', async () => {
+    const px = redisProxy(REDIS_URL!);
+
+    try {
+      const { pubsub } = await setup({ url: px.url });
+      const adm = await admin();
+      const ch = unique();
+      const before: string[] = [];
+      const after: string[] = [];
+      const off = await pubsub.subscribe(ch, (m) => void before.push(m));
+
+      px.mode = 'refuse';
+      px.killAll();
+      await until(() => !pubsub.connected);
+      await off();
+      const again = pubsub.subscribe(ch, (m) => void after.push(m));
+
+      px.mode = 'pass';
+      await again;
+      await until(() => pubsub.connected, 5000);
+      await pubsub.ready();
+      await until(async () => (await numsub(adm, ch)) === 1, 5000);
+      await adm.publish(ch, '1');
+      await until(() => after.length >= 1);
+      await Bun.sleep(30);
+      expect({ before, after }).toEqual({ before: [], after: ['1'] });
+    } finally {
+      px.stop();
+    }
+  });
+
+  test('a channel the server refuses when Bun restores it is dropped and logged; subscribe() retries it', async () => {
+    const adm = await admin();
+    const user = `bunavel-test-${crypto.randomUUID()}`;
+    const [ok, gone] = [unique(), unique()];
+
+    await adm.send('ACL', [
+      'SETUSER',
+      user,
+      'on',
+      '>pw',
+      '+@all',
+      '~*',
+      'resetchannels',
+      `&${ok}`,
+      `&${gone}`,
+    ]);
+
+    try {
+      const url = new URL(REDIS_URL!);
+
+      url.username = user;
+      url.password = 'pw';
+      const { pubsub, logs } = await setup({ url: url.href });
+      const got: string[] = [];
+
+      await pubsub.subscribe(ok, (m, c) => void got.push(`${c === ok ? 'ok' : 'gone'}:${m}`));
+      await pubsub.subscribe(gone, (m, c) => void got.push(`${c === ok ? 'ok' : 'gone'}:${m}`));
+      // `gone` is forbidden now; every connection of the user drops and Bun reconnects.
+      await adm.send('ACL', ['SETUSER', user, 'resetchannels', `&${ok}`]);
+      await adm.send('CLIENT', ['KILL', 'USER', user]);
+      await until(() => logs.errors.length > 0, 5000);
+      await pubsub.ready();
+      expect(logs.errors[0]!.message).toContain(
+        `channel "${gone}" was refused when the subscriber reconnected`,
+      );
+      expect(pubsub.connected).toBe(true);
+      await adm.publish(ok, '1');
+      await until(() => got.length === 1);
+      expect(got).toEqual(['ok:1']);
+      // Allowed again: subscribing sends the channel again.
+      await adm.send('ACL', ['SETUSER', user, `&${gone}`]);
+      await pubsub.subscribe(gone, () => {});
+      await adm.publish(gone, '2');
+      await until(() => got.includes('gone:2'));
+      expect(await numsub(adm, gone)).toBe(1);
+    } finally {
+      await adm.send('ACL', ['DELUSER', user]);
+    }
+  });
+
+  test("another client's refusal of the same channel, during this restore, drops nothing here", async () => {
+    const adm = await admin();
+    const id = crypto.randomUUID();
+    const [limited, full] = [`bunavel-test-lim-${id}`, `bunavel-test-full-${id}`];
+    const [own, shared] = [unique(), unique()];
+    const px = redisProxy(REDIS_URL!);
+
+    const as = (user: string, base: string) => {
+      const url = new URL(base);
+
+      url.username = user;
+      url.password = 'pw';
+
+      return url.href;
+    };
+
+    for (const user of [limited, full])
+      await adm.send('ACL', ['SETUSER', user, 'on', '>pw', '+@all', '~*', 'allchannels']);
+
+    try {
+      // A: may lose `shared`; B, behind a slow proxy, keeps every channel.
+      const a = await setup({ url: as(limited, REDIS_URL!) });
+      const b = await setup({ url: as(full, px.url) });
+      const got: string[] = [];
+
+      await a.pubsub.subscribe(own, () => {});
+      await a.pubsub.subscribe(shared, () => {});
+      await b.pubsub.subscribe(shared, (m) => void got.push(m));
+      // B reconnects first, and its restore's replies come 500 ms late...
+      px.delay = 500;
+      let bBack = false;
+
+      b.pubsub.onReconnect(() => (bBack = true));
+      px.killAll();
+      await until(() => bBack, 5000);
+      // ...so A's refusal of `shared` lands inside it (Bun warns, naming only the channel).
+      // Redis drops A's subscriber itself when the ACL takes a channel it has away.
+      await adm.send('ACL', ['SETUSER', limited, 'resetchannels', `&${own}`]);
+      await until(() => a.logs.errors.length > 0, 5000);
+      await b.pubsub.ready();
+      expect(a.logs.errors[0]!.message).toContain(`channel "${shared}" was refused`);
+      expect(b.logs.errors).toEqual([]);
+      px.delay = 0;
+      await adm.publish(shared, 'still');
+      await until(() => got.length === 1, 5000);
+      expect(got).toEqual(['still']);
+    } finally {
+      px.stop();
+
+      for (const user of [limited, full]) await adm.send('ACL', ['DELUSER', user]);
     }
   });
 

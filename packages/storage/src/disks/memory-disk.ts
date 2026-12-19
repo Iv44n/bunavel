@@ -49,9 +49,11 @@ export class MemoryDisk implements Disk {
     key = normalizeKey(key);
     const bytes = await toBytes(data);
     const etag = `"${new Bun.CryptoHasher('md5').update(bytes).digest('hex')}"`;
-    // An explicit type is normalized as Bun's client does (e.g. application/json gains ;charset=utf-8).
-    const type =
-      options?.type !== undefined ? new Blob([], { type: options.type }).type : typeOfKey(key);
+    // An explicit type is normalized as Bun's client does (application/json gains
+    // ;charset=utf-8). A Bun.file() handle normalizes it the same way, and reads nothing (a
+    // fixed name: a long key would throw); a Blob's type stays as given since Bun 1.5. An
+    // empty type is no type, as for Bun's client.
+    const type = options?.type ? Bun.file('x', { type: options.type }).type : typeOfKey(key);
 
     this.objects.set(key, { bytes, type, lastModified: new Date(), etag });
 

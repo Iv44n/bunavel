@@ -242,6 +242,9 @@ export async function unsubscribeBounded(
 export const isUnreachable = (error: { code?: string | number }): boolean =>
   error.code === 'ECONNREFUSED' ||
   error.code === 'ENOTFOUND' ||
+  error.code === 'ENETUNREACH' ||
+  error.code === 'EHOSTUNREACH' ||
+  error.code === 'ETIMEDOUT' ||
   error.code === 'ECONNRESET' ||
   error.code === 'EPIPE';
 

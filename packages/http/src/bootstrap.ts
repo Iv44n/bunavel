@@ -4,6 +4,7 @@ import { BunavelCoreModule } from './bunavel-core.module';
 import { GlobalEnhancers } from './application/global-enhancers';
 import { ErrorMappers } from './http/error-mapping/error-mappers';
 import { SHUTDOWN_CONTROLLER, SHUTDOWN_SIGNAL } from './shutdown/shutdown.constants';
+import { requireBun } from './utils/require-bun';
 import { singleton } from './utils/singleton';
 import { WsServer } from './ws/server';
 
@@ -18,6 +19,7 @@ export async function bootstrap(
   container: Container,
   afterScan?: () => void,
 ): Promise<ModuleRef> {
+  requireBun();
   const shutdown = new AbortController();
 
   await container.scan({
