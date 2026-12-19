@@ -498,9 +498,6 @@
         "@bunavel/core": "workspace:^",
         "@bunavel/http": "workspace:^",
       },
-      "optionalPeers": [
-        "@bunavel/http",
-      ],
     },
     "packages/resilience": {
       "name": "@bunavel/resilience",

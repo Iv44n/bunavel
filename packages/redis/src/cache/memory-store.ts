@@ -1,16 +1,20 @@
-import type { CacheStore } from '../interfaces/cache-store.interface';
+import type { CacheTagKeys, TaggedCacheStore } from '../interfaces/cache-store.interface';
 import type { MemoryStoreOptions } from '../interfaces/memory-store-options.interface';
 import { assertTtl } from '../utils/assert-ttl';
+import { MemoryTags } from './memory-tags';
 
 /**
  * In-process store for tests and single-instance apps. Expired entries are
  * dropped on read and by a periodic sweep (the timer is unref'd, so it never
  * keeps the process alive); `maxEntries` caps memory by evicting the oldest.
+ * Supports tags (see MemoryTags).
  */
-export class MemoryStore implements CacheStore {
+export class MemoryStore implements TaggedCacheStore {
   // Map keeps insertion order and set() re-inserts, so the first key is the oldest write.
   private readonly entries = new Map<string, { value: string; expiresAt: number }>();
-  private readonly maxEntries: number;
+  private readonly tags = new MemoryTags();
+  /** The cap on entries; Infinity when unbounded. */
+  readonly maxEntries: number;
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: MemoryStoreOptions = {}) {
@@ -37,12 +41,19 @@ export class MemoryStore implements CacheStore {
 
     for (const [key, e] of this.entries) {
       if (e.expiresAt !== 0 && e.expiresAt <= now) {
-        this.entries.delete(key);
+        this.remove(key);
         removed++;
       }
     }
 
+    this.tags.sweep(now);
+
     return removed;
+  }
+
+  private remove(key: string): void {
+    this.entries.delete(key);
+    this.tags.unlink(key);
   }
 
   private live(key: string): string | null {
@@ -51,7 +62,7 @@ export class MemoryStore implements CacheStore {
     if (!e) return null;
 
     if (e.expiresAt !== 0 && e.expiresAt <= Date.now()) {
-      this.entries.delete(key);
+      this.remove(key);
 
       return null;
     }
@@ -59,12 +70,10 @@ export class MemoryStore implements CacheStore {
     return e.value;
   }
 
-  async get(key: string) {
-    return this.live(key);
-  }
-  async set(key: string, value: string, ttlSeconds: number) {
-    assertTtl(ttlSeconds, 'MemoryStore.set');
-    this.entries.delete(key);
+  /** Writes the entry; a key written again leaves the tags it had. */
+  private write(key: string, value: string, ttlSeconds: number, where: string): void {
+    assertTtl(ttlSeconds, where);
+    this.remove(key);
     this.entries.set(key, {
       value,
       expiresAt: ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : 0,
@@ -75,18 +84,56 @@ export class MemoryStore implements CacheStore {
     if (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value;
 
-      if (oldest !== undefined) this.entries.delete(oldest);
+      if (oldest !== undefined) this.remove(oldest);
     }
+  }
+
+  async get(key: string) {
+    return this.live(key);
+  }
+  async set(key: string, value: string, ttlSeconds: number) {
+    this.write(key, value, ttlSeconds, 'MemoryStore.set');
   }
   async del(key: string) {
     const existed = this.live(key) !== null;
 
-    this.entries.delete(key);
+    this.remove(key);
 
     return existed;
   }
   async has(key: string) {
     return this.live(key) !== null;
+  }
+  async setTagged(
+    key: string,
+    value: string,
+    ttlSeconds: number,
+    tags: readonly CacheTagKeys[],
+    since?: string,
+  ) {
+    if (since !== undefined && since !== this.tags.stamp(tags)) return false;
+
+    // Synchronous from the check to the last tag linked: no invalidation runs in between.
+    this.write(key, value, ttlSeconds, 'MemoryStore.setTagged');
+
+    // Evicted at once (maxEntries): nothing to tag.
+    if (this.entries.has(key)) this.tags.link(key, tags);
+
+    return true;
+  }
+  async tagStamp(tags: readonly CacheTagKeys[]) {
+    return this.tags.stamp(tags);
+  }
+  async invalidateTags(tags: readonly CacheTagKeys[]) {
+    let deleted = 0;
+
+    for (const key of this.tags.invalidate(tags)) {
+      if (this.live(key) !== null) deleted++;
+
+      this.remove(key);
+    }
+
+    return deleted;
   }
   close() {
     if (this.timer) clearInterval(this.timer);

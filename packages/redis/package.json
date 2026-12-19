@@ -40,10 +40,5 @@
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
     "@bunavel/http": "workspace:^"
-  },
-  "peerDependenciesMeta": {
-    "@bunavel/http": {
-      "optional": true
-    }
   }
 }

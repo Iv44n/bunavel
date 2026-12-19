@@ -14,6 +14,32 @@ minor release may include breaking changes.
   `@Cron(CronExpression.EVERY_5_MINUTES)` or `CronExpression.MONDAY_TO_FRIDAY_AT_9AM`. Every value is
   a plain 5-field expression. There are no sub-minute entries, since Bun's cron has no seconds field;
   `@Interval()` covers those.
+- **Route response caching.** `CacheInterceptor` from `bunavel/redis` caches GET and HEAD
+  responses (status, content headers, body) in the app's `Cache`, per route, per controller or
+  globally, tuned with `@CacheTTL()`, `@CacheKey()`, `@CacheTags()`, `@CacheVary()`,
+  `@CacheAuthorized()` and `@NoCache()`. Only successful responses are stored, never those
+  marked `no-store`, `private` or `no-cache`, setting cookies, varying on a header the key
+  doesn't hold, or streamed. Requests with an Authorization or Cookie header, or a `ctx.user`,
+  pass through unless the route opts in. HEAD reads the GET entry but never writes it. The
+  key holds the host. Concurrent misses run the handler once. Entries live `http.ttl` (60 s)
+  by default, and a stalled store is given up on after `http.timeout` (150 ms), then left
+  alone for 5 s with one log line. Responses
+  carry `X-Cache: HIT` or `MISS` (`http.header` renames or removes it).
+- **Cache tags.** `cache.set(key, value, { ttl, tags })`, `cache.wrap(key, { ttl, tags }, fn)`
+  and `cache.invalidateTags(tags)`, on the memory and Redis stores (a Redis set per tag,
+  written and invalidated atomically, its members expiring with them). An invalidation while a
+  `wrap()` computes wins, also from another process. A store without tag support fails with a
+  clear error. Keys starting with `@tag:`, `@tagv:` and `@tagk:` are reserved. The scripts run
+  by hash (`EVALSHA`); an app that never uses tags runs none.
+- `cache.wrap(key, { timeout }, fn)` gives up on a store operation after `timeout` ms.
+- `CacheModule.forRoot({ store })` also takes a `CacheStore` of your own.
+
+### Changed
+
+- `@bunavel/redis` imports `@bunavel/http` at runtime now (for `CacheInterceptor`); it is no
+  longer an optional peer. Apps installing `bunavel` are unaffected.
+- Once it has handled tags, `RedisStore` writes and deletes through Lua scripts, so a key
+  written again without tags, or deleted, leaves its old tags.
 
 ### Fixed
 

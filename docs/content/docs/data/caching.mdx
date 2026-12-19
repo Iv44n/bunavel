@@ -1,11 +1,12 @@
 ---
 title: Caching
-description: Cache JSON values in memory or in Redis with TTLs, and compute missing values once with wrap().
+description: Cache JSON values in memory or in Redis with TTLs and tags, compute missing values once with wrap(), and cache route responses.
 ---
 
 Caching keeps the results of expensive work, such as a slow query or a call to another service, so the
 next request can reuse them. `CacheModule` from `bunavel/redis` provides an injectable `Cache` that
-stores JSON values with a time to live, in process memory or in [Redis](/docs/data/redis).
+stores JSON values with a time to live, in process memory or in [Redis](/docs/data/redis), and a
+`CacheInterceptor` that caches whole route responses.
 
 ## Getting started
 
@@ -43,20 +44,24 @@ returns it.
 
 ## Reading and writing
 
-| Method                  | Description                                                         |
-| ----------------------- | ------------------------------------------------------------------- |
-| `get(key)`              | The value, or `undefined` when there is none (`get<T>()` types it). |
-| `set(key, value, ttl?)` | Stores a value; `ttl` defaults to the module's.                     |
-| `del(key)`              | Removes a key; resolves to whether it existed.                      |
-| `has(key)`              | Whether the key exists.                                             |
-| `wrap(key, ttl, fn)`    | Gets, or computes and stores.                                       |
+| Method                           | Description                                                         |
+| -------------------------------- | ------------------------------------------------------------------- |
+| `get(key)`                       | The value, or `undefined` when there is none (`get<T>()` types it). |
+| `set(key, value, ttl?)`          | Stores a value; `ttl` defaults to the module's.                     |
+| `set(key, value, { ttl, tags })` | Stores a value under [tags](#tags).                                 |
+| `del(key)`                       | Removes a key; resolves to whether it existed.                      |
+| `has(key)`                       | Whether the key exists.                                             |
+| `wrap(key, ttl, fn)`             | Gets, or computes and stores.                                       |
+| `wrap(key, { ttl, tags }, fn)`   | The same, under tags.                                               |
+| `invalidateTags(tags)`           | Deletes the entries stored under any of the tags.                   |
 
 Values are stored as JSON, so they come back as plain data: a `Date` becomes a string, a class instance a
 plain object. `undefined` can't be cached (JSON has no `undefined`), so `set()` throws for it; store
 `null` instead. A `wrap()` whose `fn` returns `undefined` returns it without caching.
 
 TTLs are in seconds, fractions allowed. `0` means no expiry, and is the module default. A negative or
-non-finite TTL throws a `RangeError` (`wrap()` rejects instead).
+non-finite TTL throws a `RangeError` (`wrap()` rejects instead). With the options form, a missing
+`ttl` is the module's.
 
 ## Avoiding stampedes
 
@@ -70,12 +75,221 @@ others.
 A `set()` or `del()` of the key while `fn` runs wins: the computed value is returned to the callers but
 not written over the newer value or the invalidation.
 
+## Tags
+
+A tag groups entries so they can be removed together, such as everything about one user, whatever their
+keys. Pass `tags` when storing, and invalidate them when the data changes:
+
+```ts
+await this.cache.set(`user:${id}:profile`, profile, { ttl: 300, tags: [`user:${id}`] });
+await this.cache.wrap(`user:${id}:orders`, { ttl: 60, tags: [`user:${id}`] }, () => this.load(id));
+
+// After the user changes:
+await this.cache.invalidateTags([`user:${id}`]); // resolves to how many entries were deleted
+```
+
+An entry can have several tags, and invalidating any one of them deletes it. A tag is any non-empty
+string.
+
+A `wrap()` still computing when one of its tags is invalidated returns its value without storing it,
+since it may have read the data from before the change, and a call that starts after the invalidation
+computes afresh instead of waiting for it. That holds across processes sharing a Redis store too: each
+invalidation leaves a new token on the tag, and the store refuses the write when the token changed after
+the computation started.
+
+Both built-in stores support tags. With a [store of your own](#your-own-store) that doesn't, `set()` or
+`wrap()` with tags, and `invalidateTags()`, fail with an error that says so. A key deleted, or written
+again without tags, leaves the tags it had.
+
+Keys starting with `@tag:`, `@tagv:` or `@tagk:` are refused: that is where the stores keep tags.
+Other keys are as before (`@tagline` is fine, and a number is used as its string).
+
+On Redis, each tag is a sorted set of the keys stored under it, scored by when they expire, at
+`<prefix>@tag:<tag>`; its last invalidation token is at `<prefix>@tagv:<tag>` (kept a day), and the tags
+of a key `K` at `@tagk:K`. That last one is outside the prefix (`K` already includes it), so a scan by
+prefix misses it. A tagged write, a delete and an invalidation are each one Lua script (sent once, then
+run by its hash with `EVALSHA`), so they never interleave, and a write records the key in its tags before
+storing it. Each write to a tag drops its expired members, and the tag expires with its longest-lived
+entry (an entry without a TTL makes it permanent). An invalidation deletes a tag's entries in one
+script, so a tag with a very large number of entries holds Redis up while it runs. It touches the keys
+it reads from the tag, which Redis Cluster refuses; Bun's Redis client doesn't support Cluster.
+
+An app that never uses tags needs no scripting: until a store handles its first tag, writes and deletes
+are plain `SET` and `DEL`, so it works where `EVAL` is denied. From then on, they go through a script
+that also takes the key out of its old tags. A plain write from another process that never used tags
+leaves the key in its old tags, so invalidating one of them deletes it, which is safe.
+
+## Caching route responses
+
+`CacheInterceptor` caches the responses of `GET` routes: a repeated request is answered from the cache
+without running the handler. Apply it to a route or a controller, or to every route:
+
+```ts title="src/cats/cats.controller.ts"
+import { Controller, Get, UseInterceptors, type Ctx } from 'bunavel';
+import { CacheInterceptor, CacheTags, CacheTTL } from 'bunavel/redis';
+
+@Controller('/cats')
+@UseInterceptors(CacheInterceptor)
+export class CatsController {
+  @Get('/')
+  @CacheTTL(30)
+  list() {
+    return this.cats.findAll();
+  }
+
+  @Get('/:id')
+  @CacheTags((ctx: Ctx<'/:id'>) => [`cat:${ctx.params.id}`])
+  findOne(ctx: Ctx<'/:id'>) {
+    return this.cats.findOne(ctx.params.id);
+  }
+}
+```
+
+```ts title="src/main.ts"
+app.useGlobalInterceptors(CacheInterceptor); // every route; @NoCache() leaves one out
+```
+
+<Callout type="warn">
+  A cached response is served to **every** client that asks for the same URL. By default, a request
+  that may be someone's own passes through, neither read from the cache nor stored: one with an
+  `Authorization` or `Cookie` header, or one a guard set `ctx.user` on. A route opts in with
+  `@CacheAuthorized()` or a key per requester, `@CacheVary({ by: (ctx) => ctx.user?.id })`; only do
+  that when its answer is the same for everyone, or its key really separates them. Applied globally,
+  the interceptor covers every `GET` route of the app, so check each one that answers per user, per
+  tenant or per session, including those that read a session another way (a header the guard doesn't
+  check, the client's IP). Credentials in a header of your own, such as `x-api-key`, aren't recognized:
+  authenticate them in a guard that sets `ctx.user`, or mark the route `@NoCache()`.
+</Callout>
+
+It uses the app's `Cache`, so `CacheModule.forRoot()` must be imported, and the entries live in its
+store, memory or Redis, under its prefix. Applied twice to a route (globally and on the route), it
+caches once. On microservice and gateway messages and GraphQL resolvers it does nothing.
+
+On a hit, the interceptors outside it receive the stored `Response`, not the handler's value: register
+it outside every interceptor that maps values (first among the global ones), so the value it stores is
+the final one.
+
+### What is cached
+
+- `GET` requests. A `HEAD` request is answered from the `GET` entry when there is one, and never stores
+  its own answer (its handler may answer differently). Other methods pass through.
+- Successful responses: a `2xx` status other than `206`. An exception or another status isn't stored.
+- Not a response whose `Cache-Control` says `no-store`, `private` or `no-cache`, or one that sets a
+  cookie (with `Set-Cookie` or `ctx.cookies`).
+- Not a response whose `Vary` names a request header the key doesn't hold (see `@CacheVary()`), or
+  `Vary: *`. `Accept-Encoding` is fine: the body stored is never encoded per client.
+- Not streams: an `@Sse()` route, a `ReadableStream`, a file or an async iterable is sent as it is.
+- Not a body larger than `http.maxBodySize` (1 MiB): it is sent, but not stored.
+
+The entry holds the status, the body and the headers that describe the content: `Content-Type`,
+`Content-Language`, `Content-Disposition`, `Content-Encoding`, `Location`, `ETag`, `Last-Modified`,
+`Cache-Control`, `Expires`, `Vary` and `Link`. Other headers, such as a request ID, belong to one
+response and aren't replayed; `http.headers` adds more. `Set-Cookie` is never stored.
+
+A key whose response the route made uncacheable (private, `no-store`, a cookie, a `Vary` the key
+doesn't hold, too large, a stream) skips the cache for 10 seconds, so concurrent requests for it run
+side by side instead of one after another. A status that isn't cacheable (a `304`, a `206`, an error)
+belongs to that one response, so the key keeps trying.
+
+A handler that returns a `Response` it built around a stream of its own has the stream read before the
+response is stored (up to `maxBodySize`); mark the route `@NoCache()` if that stream doesn't end.
+
+The request's own `Cache-Control` is ignored: a client can't make the server skip its cache.
+
+### Keys and decorators
+
+The default key is the host, the path and the query with its parameters sorted, so `?b=2&a=1` and
+`?a=1&b=2` share an entry. The host is in it because stored headers such as `Location` may name it. A
+route answering an API version (versioning by header or media type) gets a key per version; the version
+leads the key, quoted, so no path can pass for it. Every route
+key, a `@CacheKey()` one included, is stored under `http:`, apart from the app's own keys; an entry
+there that isn't a stored response is treated as a miss.
+
+| Decorator                 | Effect                                                                   |
+| ------------------------- | ------------------------------------------------------------------------ |
+| `@CacheTTL(seconds)`      | How long the entry lives. Defaults to `http.ttl` (60 seconds).           |
+| `@CacheKey(key)`          | Replaces the key: a string, or a function of `ctx`.                      |
+| `@CacheVary({ headers })` | Adds request headers' values to the key, such as `accept-language`.      |
+| `@CacheVary({ by })`      | Adds a value of the request to the key, such as `(ctx) => ctx.user?.id`. |
+| `@CacheTags(tags)`        | Stores the entry under tags: an array, or a function of `ctx`.           |
+| `@CacheAuthorized()`      | Caches requests with `Authorization`, `Cookie` or a `ctx.user` too.      |
+| `@NoCache()`              | Leaves the route out.                                                    |
+
+Each works on a route or on a controller (for each of its routes), and a route's own wins. A function
+may be async; type its `ctx` as the route's `Ctx<'/path'>` to read typed params.
+
+The route cache's TTL is `http.ttl`, not the module's `ttl`: keys come from URLs, which clients choose,
+so entries must expire. For the same reason the memory store should have a `maxEntries`; the
+interceptor logs a warning on its first request when it has none.
+
+A response that depends on who asks needs a key per user. Guards run before interceptors, so
+`ctx.user` is set when the key is computed:
+
+```ts
+@Get('/me/feed')
+@UseGuards(AuthGuard)
+@CacheVary({ by: (ctx) => ctx.user?.id })
+feed(ctx: Ctx<'/me/feed'>) {}
+```
+
+To drop a route's entries when its data changes, tag them and invalidate the tag:
+
+```ts
+@Patch('/:id')
+async update(ctx: Ctx<'/:id'>) {
+  await this.cats.update(ctx.params.id, ctx.body);
+  await this.cache.invalidateTags([`cat:${ctx.params.id}`]);
+}
+```
+
+### Concurrent requests
+
+When many requests miss the same key at once, the handler runs once: the route cache goes through
+`wrap()`, and the other requests wait for the first one's response. The handler still runs in the
+first request's own call (its signal, its request-scoped providers). When that response can't be
+shared (the handler failed, or the response isn't cacheable), each waiting request runs its own
+handler, so one request's error or private answer never reaches another.
+
+### When the store is slow or down
+
+A request waits at most `http.timeout` (150 ms) for each store operation, the read and the write;
+past that, or when the store fails, the request is served by its handler, without the cache. The
+route cache then leaves the store alone for 5 seconds (requests don't wait on it at all), and logs one
+line per such pause rather than one per request. `wrap(key, { timeout }, fn)` limits your own calls the
+same way.
+
+This matters on Redis: Bun's client queues commands while it is disconnected and reconnecting
+(`enableOfflineQueue`, on by default), so without a timeout a request would wait for the reconnection.
+A command given up on stays queued and may still run when the connection comes back, a write
+included. For the cache's connection, prefer `enableOfflineQueue: false`, so commands fail at once
+while Redis is down:
+
+```ts
+RedisModule.forRoot({ name: 'cache', url: process.env.REDIS_URL, enableOfflineQueue: false }),
+CacheModule.forRoot({ store: 'redis', redis: 'cache' }),
+```
+
+The connection's own options, passed to `RedisModule.forRoot()`, are Bun's: `connectionTimeout` (10 s
+by default), `autoReconnect` (on), `maxRetries` (20), `enableOfflineQueue` (on; off rejects commands at
+once while disconnected) and `idleTimeout`. See [Redis](/docs/data/redis).
+
+### The X-Cache header
+
+Cached routes answer with `X-Cache: HIT` when the response came from the cache, and `MISS` when the
+handler ran. It makes caching visible in tests, logs and the browser's network panel for a few bytes.
+It does tell clients which responses were cached, which they could mostly infer from timing anyway.
+Rename it or turn it off with `http.header`:
+
+```ts
+CacheModule.forRoot({ http: { header: false } });
+```
+
 ## Stores
 
 **Memory** (the default) keeps entries in the process. Expired entries are dropped when read and by a
-periodic sweep every `sweepIntervalMs` (60 seconds; `0` turns the sweep off). The sweep's timer doesn't
-keep the process alive and stops on shutdown. `maxEntries` caps memory by evicting the oldest writes
-first.
+periodic sweep every `sweepIntervalMs` (60 seconds; `0` turns the sweep off), which also prunes tags of
+entries that are gone. The sweep's timer doesn't keep the process alive and stops on shutdown.
+`maxEntries` caps memory by evicting the oldest writes first.
 
 ```ts
 CacheModule.forRoot({ ttl: 30, maxEntries: 10_000 });
@@ -103,10 +317,12 @@ The Redis store writes TTLs in milliseconds (`PX`), so fractional TTLs work ther
 ### Your own store
 
 A store is any `CacheStore`: `get`, `set(key, value, ttlSeconds)`, `del`, `has` on raw strings, and an
-optional `close()`. Build a `Cache` around it yourself:
+optional `close()`. Pass it as the module's `store`, or build a `Cache` around it yourself:
 
 ```ts
-import { Cache, MemoryStore } from 'bunavel/redis';
+import { Cache, CacheModule, MemoryStore } from 'bunavel/redis';
+
+CacheModule.forRoot({ store: new MyStore(), ttl: 30 });
 
 const cache = new Cache(new MemoryStore({ maxEntries: 100 }), 30, 'local:');
 ```
@@ -114,15 +330,32 @@ const cache = new Cache(new MemoryStore({ maxEntries: 100 }), 30, 'local:');
 The constructor takes the store, the default TTL and the prefix. `cache.store` exposes the store, and
 `assertTtl(ttl, where)` is exported for stores that validate TTLs the same way.
 
+For tags, a store also implements `TaggedCacheStore`: `setTagged(key, value, ttlSeconds, tags, since?)`,
+`tagStamp(tags)` and `invalidateTags(tags)`, where each tag comes as two store keys, one for its members
+and one for its invalidation count. `setTagged()` stores the key and adds it to its tags in one step an
+invalidation can't split and, given a `since` stamp, writes nothing when a tag was invalidated after
+`tagStamp()` returned it. `isTaggedStore(store)` tells whether a store has them.
+
 ## Options
 
 `CacheModule.forRoot(options?)`:
 
 | Option            | Default         | Description                                        |
 | ----------------- | --------------- | -------------------------------------------------- |
-| `store`           | `'memory'`      | `'memory'` or `'redis'`.                           |
+| `store`           | `'memory'`      | `'memory'`, `'redis'` or a `CacheStore`.           |
 | `redis`           | the default     | Named Redis connection, for the `redis` store.     |
 | `ttl`             | `0` (no expiry) | Default TTL in seconds.                            |
 | `prefix`          | `''`            | Prepended to every key.                            |
 | `maxEntries`      | unbounded       | Memory store: evict the oldest writes beyond this. |
 | `sweepIntervalMs` | `60_000`        | Memory store: how often expired entries are swept. |
+| `http`            |                 | The route cache's options, below.                  |
+
+`http`:
+
+| Option        | Default     | Description                                               |
+| ------------- | ----------- | --------------------------------------------------------- |
+| `header`      | `'X-Cache'` | The `HIT`/`MISS` header; `false` sends none.              |
+| `ttl`         | `60`        | Seconds a route's entry lives without `@CacheTTL()`.      |
+| `timeout`     | `150`       | Ms to wait on the store before serving without it.        |
+| `headers`     | `[]`        | More response headers to store and replay.                |
+| `maxBodySize` | `1048576`   | Largest body stored, in bytes; larger ones aren't cached. |
