@@ -1,7 +1,10 @@
 import type { S3Client, S3Options } from 'bun';
 import type { Disk } from './disk.interface';
 
-/** A disk is configured with S3 options, an existing S3Client, or any `Disk` (e.g. `new MemoryDisk()`). */
+/**
+ * A disk is configured with S3 options, an existing S3Client, or any `Disk` (e.g.
+ * `new LocalDisk({ root })` or `new MemoryDisk()`). A plain object always means S3 options.
+ */
 export type StorageDiskConfig = S3Options | S3Client | Disk;
 
 export type StorageOptions = S3Options & {

@@ -92,11 +92,15 @@ export function conditionalStatus(req: Request, h: FileHeaders): 304 | 412 | und
 }
 
 /**
- * An embedded file's body. Bun answers Range requests itself for files on disk, but an
- * embedded file is an in-memory Blob that it serves whole, so ranges are handled here.
+ * A Blob's body with Range handled here: a 206 with a slice, a 416, or the whole Blob. Bun
+ * answers Range requests itself for files served from disk, but an embedded file is an
+ * in-memory Blob that it serves whole, and under `app.handle()` there is no server to do it.
+ * A 206 whose Content-Range is set here is sent as given (Bun does not apply the request's
+ * Range a second time to a file slice; probed on Bun 1.5, not documented).
+ * Used for embedded files and by `@bunavel/storage` for signed local-disk URLs.
  * @internal
  */
-export function embeddedResponse(
+export function blobResponse(
   req: Request,
   blob: Blob,
   size: number,
@@ -104,8 +108,8 @@ export function embeddedResponse(
   base: Record<string, string>,
 ): Response {
   const headers: Record<string, string> = { ...base, 'accept-ranges': 'bytes' };
-  // If-Range: the range only applies while the client's copy is current. Embedded files send
-  // no Last-Modified, so only an exact (strong) ETag qualifies; a date never does.
+  // If-Range: the range only applies while the client's copy is current. Only an exact
+  // (strong) ETag qualifies; a date never does (embedded files send no Last-Modified).
   const ifRange = req.headers.get('if-range');
   const range =
     req.method === 'GET' && (ifRange === null || ifRange.trim() === etag)

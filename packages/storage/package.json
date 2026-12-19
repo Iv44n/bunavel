@@ -2,12 +2,13 @@
   "name": "@bunavel/storage",
   "version": "0.2.0",
   "private": true,
-  "description": "StorageModule on Bun's native S3 client.",
+  "description": "StorageModule on Bun's native S3 client and the local file system.",
   "keywords": [
     "bun",
     "bunavel",
     "storage",
     "s3",
+    "filesystem",
     "files",
     "uploads"
   ],
@@ -34,9 +35,11 @@
     "bun": ">=1.5.0"
   },
   "devDependencies": {
-    "@bunavel/core": "workspace:*"
+    "@bunavel/core": "workspace:*",
+    "@bunavel/http": "workspace:*"
   },
   "peerDependencies": {
-    "@bunavel/core": "workspace:^"
+    "@bunavel/core": "workspace:^",
+    "@bunavel/http": "workspace:^"
   }
 }

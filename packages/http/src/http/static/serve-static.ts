@@ -7,7 +7,7 @@ import { StaticLookup, type StaticTarget } from './static-lookup';
 import { parseStaticPath, searchOf, staticPathKey } from './static-path';
 import {
   conditionalStatus,
-  embeddedResponse,
+  blobResponse,
   type FileHeaders,
   fileHeaders,
   hashStream,
@@ -66,7 +66,7 @@ export function serveStatic(def: StaticDef, watcher?: DirWatcher): StaticHandler
 
     if (status !== undefined) return new Response(null, { status, headers: h.headers });
 
-    if (embedded) return embeddedResponse(req, Bun.file(t.file), t.size, h.etag, h.headers);
+    if (embedded) return blobResponse(req, Bun.file(t.file), t.size, h.etag, h.headers);
 
     const res = new Response(Bun.file(t.file), { headers: h.headers });
 

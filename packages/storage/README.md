@@ -2,7 +2,8 @@
 
 > An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
 
-`StorageModule` on Bun's native S3 client, for S3 and S3-compatible object storage.
+`StorageModule` on Bun's native S3 client, for S3 and S3-compatible object storage, plus a local
+file-system disk (`LocalDisk`) with signed URLs.
 
 ## Install
 

@@ -1,6 +1,7 @@
 import { Module, type DynamicModule } from '@bunavel/core';
 import type { StorageAsyncOptions } from './interfaces/storage-async-options.interface';
 import type { StorageOptions } from './interfaces/storage-options.interface';
+import { providers } from './storage.providers';
 import { Storage } from './storage.service';
 
 @Module({})
@@ -11,7 +12,10 @@ export class StorageModule {
     return {
       module: StorageModule,
       global,
-      providers: [{ provide: Storage, useFactory: () => new Storage(storageOptions) }],
+      providers: [
+        { provide: Storage, useFactory: () => new Storage(storageOptions) },
+        ...providers,
+      ],
       exports: [Storage],
     };
   }
@@ -35,6 +39,7 @@ export class StorageModule {
             return new Storage(storageOptions);
           },
         },
+        ...providers,
       ],
       exports: [Storage],
     };

@@ -1,10 +1,18 @@
 export { byUtf8 } from './by-utf8';
+export { contentType } from './content-type';
 export { defined } from './defined';
 export { isDisk } from './is-disk';
+export { isMissingPath } from './is-missing-path';
 export { isNoSuchKey } from './is-no-such-key';
+export { listCursor, type ListCursor } from './list-cursor';
 export { listOptions } from './list-options';
+export { listPage, type ListEntry } from './list-page';
+export { localKey } from './local-key';
+export { md5File } from './md5-file';
 export { normalizeKey } from './normalize-key';
 export { normalizePrefix } from './normalize-prefix';
+export { sweepStale } from './sweep-stale';
 export { toBytes } from './to-bytes';
 export { toDisk } from './to-disk';
 export { typeOfKey } from './type-of-key';
+export { walkKeys } from './walk-keys';

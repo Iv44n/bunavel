@@ -1,12 +1,13 @@
 ---
 title: File storage
-description: Store files in S3, R2, MinIO and other S3-compatible services through named disks on Bun's native S3 client.
+description: Store files in S3, R2, MinIO and other S3-compatible services, or on the local file system, through named disks.
 ---
 
 Most apps store files somewhere other than their own disk: uploaded photos, generated reports, backups.
 `bunavel/storage` gives you an injectable `Storage` service over Bun's native S3 client
 (`Bun.S3Client`), with no AWS SDK. It works with AWS S3, Cloudflare R2, MinIO, Tigris and other
-S3-compatible services, and an in-memory disk for tests.
+S3-compatible services. A local disk keeps files in a directory on your server, and an in-memory disk
+serves tests.
 
 ## Getting started
 
@@ -121,47 +122,119 @@ slashes are dropped, so `dir/` is stored as `dir`. `list()` prefixes get the sam
 Empty keys, `.` and `..` segments, and URL-like keys (`s3://`, `https://`, any `scheme://`) are
 rejected, so a key built from user input can't leave the bucket path.
 
+## Local disk
+
+`LocalDisk` stores files in a directory, with the same methods and the same semantics as an S3 disk: a
+missing key rejects with `code: 'NoSuchKey'`, `delete()` of a missing key succeeds, and `list()` pages
+in the S3 response shape (`contents`, `commonPrefixes`, `nextContinuationToken`) in the same key order.
+It is built on `Bun.file()`, `Bun.write()` and `node:fs/promises`.
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { LocalDisk, StorageModule } from 'bunavel/storage';
+
+@Module({
+  imports: [
+    StorageModule.forRoot({
+      disks: {
+        local: new LocalDisk({
+          root: './storage',
+          url: 'https://app.example.com/files', // where signed URLs point
+          secret: process.env.STORAGE_URL_SECRET, // at least 32 characters
+        }),
+        s3: { bucket: 'uploads' },
+      },
+      default: 'local',
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+- **Atomic writes.** Data goes to a temporary file under `<root>/.bunavel/tmp`, which is then renamed
+  into place, so a reader sees the old file or the new one, never part of one. Parent directories are
+  created as needed, and directories left empty by `delete()` are removed. Writes and deletes of one key
+  run one at a time within the process, and temporary files a crashed write left behind (older than an
+  hour) are removed when the disk is first used.
+- **Content type and ETag.** `stat()` reports the content type the write recorded, decided as on every
+  disk (an explicit `type`, else the key's extension), and the content's MD5 as the ETag, as S3 does.
+  Both are kept in `<root>/.bunavel/meta`. A file changed by something other than the disk gets the
+  type from its key and a freshly computed ETag.
+- **Keys stay inside the root.** On top of the checks every disk makes, a local disk refuses absolute
+  keys (`/etc/passwd`, `C:x`), NUL bytes, backslashes, empty segments (`a//b`) and keys under
+  `.bunavel/` in any letter case. A key that resolves outside the root through a symlink is refused; `list()` doesn't
+  follow symlinks at all.
+
+Unlike S3, `a` and `a/b` can't both be keys (one would be a file, the other a directory), and on a
+case-insensitive file system (macOS and Windows by default) `A.txt` and `a.txt` are the same key. A file
+name holds at most 255 bytes: a key with a longer segment can't be written (the error says why), and
+reads find nothing there. `list()` reads the directories it needs on every
+call, which suits a local disk's size; it doesn't index anything.
+
+A local disk only takes `new LocalDisk(...)`, not a plain `{ driver: 'local' }` object: a plain object in
+`disks` always means S3 options, so a misspelt option can't silently turn into a different kind of disk.
+In `forRootAsync()`, build the disk in the factory.
+
+### Signed URLs
+
+With `url` and `secret`, `presign(key, { expiresIn })` returns a URL that expires, signed with
+HMAC-SHA256, as S3's are. `StorageModule` serves those URLs on the path of `url` (`/files` above), so a
+download link works without a controller:
+
+```ts
+const link = this.storage.presign('reports/q3.pdf', {
+  expiresIn: 600,
+  contentDisposition: 'attachment; filename="q3.pdf"', // optional, signed with the URL
+});
+```
+
+The route answers GET and HEAD with the file's content type, ETag and Last-Modified, 304 for conditional
+requests, and 206 for a `Range` request (`If-Range` takes the ETag), so downloads can resume and media
+can seek. A changed or expired URL gets a 403, and a missing file a 404. `type` overrides the content
+type, as for S3, and responses carry `X-Content-Type-Options: nosniff`, so a browser never treats an
+upload as another type. `type` and `contentDisposition` must be valid header values: for a file name
+outside Latin-1, use `filename*=UTF-8''` with the percent-encoded name.
+
+Only GET and HEAD URLs are signed: `presign(key, { method: 'PUT' })` throws, so accept uploads through
+your own route (see [File upload](/docs/http/file-upload)). Without `url` and `secret`, `presign()` throws.
+`url` may be a path (`/files`) for links within the same origin, but not protocol-relative (`//cdn...`). Several local disks are served under the
+path their URLs share (`/files/a` and `/files/b` are served under `/files`). Paths that share nothing, or
+nest, fail at boot. To serve the URLs from a route of your own instead, call `disk.serve(request)`.
+
+A signature covers the disk's path, so a URL signed for one disk never opens a file on another. Give
+each disk its own `secret` all the same: `StorageModule` refuses two that share one at boot. Rotating
+`secret` invalidates every URL already issued.
+
 ## Custom disks
 
-Implement `Disk` to store files somewhere else (a local directory, another object store). Two exports keep
+Implement `Disk` to store files somewhere else (another object store, a database). Two exports keep
 a custom disk consistent with the built-in ones:
 
 - `normalizeKey(key)` returns the key as the S3 disk addresses it and throws a `TypeError` for the keys
-  rejected above, so a key can't leave the disk's root. It keeps empty segments (`a//b`), which S3 allows;
-  a disk on a file system, where `a//b` is the same file as `a/b`, should refuse them, as below.
-- `NoSuchKeyError` is what `MemoryDisk` rejects with for a missing key: `code` is `'NoSuchKey'`, so
-  `isNoSuchKey()` and callers checking `code` treat it like a missing S3 object.
+  rejected above, so a key can't leave the disk's root. It keeps empty segments (`a//b`), which S3
+  allows.
+- `NoSuchKeyError` is what `MemoryDisk` and `LocalDisk` reject with for a missing key: `code` is
+  `'NoSuchKey'`, so `isNoSuchKey()` and callers checking `code` treat it like a missing S3 object.
 
-```ts title="src/storage/local-disk.ts"
-import { join } from 'node:path';
+```ts title="src/storage/kv-disk.ts"
 import { normalizeKey, NoSuchKeyError, type Disk } from 'bunavel/storage';
 
-export class LocalDisk implements Disk {
-  constructor(readonly root: string) {}
-
-  private path(key: string): string {
-    const normalized = normalizeKey(key);
-
-    // On S3, a//b and a/b are different objects; on a file system, the same file.
-    if (normalized.includes('//')) throw new TypeError(`LocalDisk: invalid key "${key}"`);
-
-    return join(this.root, normalized);
-  }
+export class KvDisk implements Disk {
+  constructor(private readonly kv: Map<string, string>) {}
 
   async text(key: string): Promise<string> {
-    const file = Bun.file(this.path(key));
+    const value = this.kv.get(normalizeKey(key));
 
-    if (!(await file.exists())) throw new NoSuchKeyError(key);
+    if (value === undefined) throw new NoSuchKeyError(key);
 
-    return file.text();
+    return value;
   }
 
   // write, json, bytes, stream, exists, stat, delete, list, presign...
 }
 ```
 
-Register it as a disk like any other (`disks: { local: new LocalDisk('./storage') }`). A full version, with
-atomic writes and S3-style paging, is in `samples/41-file-storage`.
+Register it as a disk like any other (`disks: { kv: new KvDisk(map) }`).
 
 ## Serving files
 
@@ -221,7 +294,7 @@ backup(key: string, data: Blob) {
 them.
 
 A disk is configured with S3 options, an existing `Bun.S3Client`, or any `Disk` object (such as a
-`MemoryDisk`). The shared options include `sessionToken`, `acl` and `virtualHostedStyle`, so set those per
+`LocalDisk` or a `MemoryDisk`). The shared options include `sessionToken`, `acl` and `virtualHostedStyle`, so set those per
 disk when disks point at different providers. A per-disk value that is `undefined` (an unset environment
 variable) keeps the shared one.
 
@@ -264,7 +337,8 @@ const app = await Test.createTestingModule(AppModule)
   .compile();
 ```
 
-A `MemoryDisk` has no `file()`, and `storage.file()` throws on a disk that isn't S3-backed. Code that
+A `LocalDisk` on a temporary directory works too, when a test should see real files. A `MemoryDisk` has
+no `file()`, and `storage.file()` throws on a disk that isn't S3-backed. Code that
 should run against both should use `stream()` and `bytes()`.
 
 ## Reference
@@ -277,7 +351,20 @@ should run against both should use `stream()` and `bytes()`.
 | `default` | `'default'`                             | The disk `Storage`'s own methods use.               |
 | `global`  | `true`                                  | Inject `Storage` everywhere without importing.      |
 
+`new LocalDisk(options)` takes:
+
+| Option   | Default    | Description                                                                         |
+| -------- | ---------- | ----------------------------------------------------------------------------------- |
+| `root`   | (required) | The directory files are stored under; created if missing.                           |
+| `url`    | none       | Where signed URLs point: an absolute URL or a path. Its path is the route served.   |
+| `secret` | none       | The HMAC key for signed URLs, at least 32 characters. Required together with `url`. |
+| `name`   | `'local'`  | The `name` a `list()` page reports, as S3 reports the bucket.                       |
+
+Besides the `Disk` methods, a `LocalDisk` has `root`, `path(key)` (the absolute path of a key's file) and
+`serve(request)`.
+
 The package exports `Storage`, `StorageModule`, `S3Disk` (an `S3Client` wrapped as a disk, with `client`
-and `file()`), `MemoryDisk`, `NoSuchKeyError`, `isNoSuchKey()`, `normalizeKey()`, and the types `Disk`,
-`StorageOptions`, `StorageAsyncOptions`, `StorageDiskConfig`, `StorageData` and `StorageListInput`.
+and `file()`), `LocalDisk`, `MemoryDisk`, `NoSuchKeyError`, `isNoSuchKey()`, `normalizeKey()`, and the
+types `Disk`, `LocalDiskOptions`, `StorageOptions`, `StorageAsyncOptions`, `StorageDiskConfig`,
+`StorageData` and `StorageListInput`.
 Implement `Disk` to store files somewhere else (see [Custom disks](#custom-disks)).
