@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/drizzle",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "DrizzleModule for bunavel on Bun's drivers (Bun.sql for Postgres, bun:sqlite; MySQL and Bun.sql SQLite with drizzle-orm v1): forRoot/forRootAsync, named databases, a shared @bunavel/sql pool, @Transactional() with AsyncLocalStorage and outbox writes in a Drizzle transaction.",
   "keywords": [

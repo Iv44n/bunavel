@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/queue",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Background jobs for bunavel on BullMQ: QueueModule, @Processor, typed jobs, job schedulers, on Bun's native Redis client.",
   "keywords": [

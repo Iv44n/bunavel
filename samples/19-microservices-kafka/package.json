@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@platformatic/kafka": "^2.21.0",
-    "bunavel": "^0.1.0",
+    "bunavel": "^0.2.0",
     "zod": "^4.6.7"
   }
 }

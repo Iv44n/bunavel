@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/idempotency",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Idempotency keys for bunavel HTTP routes (the IETF Idempotency-Key header): the first request runs and its response is stored, repeats are replayed with Idempotent-Replayed, a reused key with another payload answers 422, a concurrent duplicate 409 (or waits). Memory, Redis (Bun.redis) and SQL (Bun.sql: Postgres, MySQL, SQLite) stores.",
   "keywords": [

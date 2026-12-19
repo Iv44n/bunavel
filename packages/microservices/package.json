@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/microservices",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Microservices for bunavel: @MessagePattern and @EventPattern handlers, ClientProxy and ClientsModule, over TCP, Redis, NATS, RabbitMQ, Kafka, MQTT and gRPC, plus an in-process transport.",
   "keywords": [

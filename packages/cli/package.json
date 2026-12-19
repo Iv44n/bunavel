@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "The bunavel command line: new, generate, start, build, outbox and info, with monorepos of apps and libraries.",
   "keywords": [

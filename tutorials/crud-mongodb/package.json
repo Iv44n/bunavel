@@ -14,7 +14,7 @@
     "typecheck": "bun check"
   },
   "dependencies": {
-    "bunavel": "^0.1.0",
+    "bunavel": "^0.2.0",
     "mongoose": "^9.13.4",
     "zod": "^4.6.7"
   },

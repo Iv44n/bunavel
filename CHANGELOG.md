@@ -8,6 +8,11 @@ minor release may include breaking changes.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
+**bunavel 0.2.0 requires Bun 1.5.0 or later** and refuses to start on an older Bun. Run
+`bun upgrade` before you update. The breaking changes are listed under Changed.
+
 ### Added
 
 - **Request and response headers on HTTP server spans, and capture hooks (`tracing.capture`).**
@@ -240,5 +245,6 @@ The first release. One package, `bunavel`, with an import path per module (`buna
   run, such as `bunavel/mongoose needs mongoose: bun add mongoose`.
 - Documentation, tutorials and samples.
 
-[Unreleased]: https://github.com/faithfulojebiyi/bunavel/compare/v0.1.0...main
+[Unreleased]: https://github.com/faithfulojebiyi/bunavel/compare/v0.2.0...main
+[0.2.0]: https://github.com/faithfulojebiyi/bunavel/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/faithfulojebiyi/bunavel/releases/tag/v0.1.0

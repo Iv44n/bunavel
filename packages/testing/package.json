@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/testing",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Testing modules (overrides, auto-mocking, scoped resolve) and a fetch-native request helper for bunavel.",
   "keywords": [
