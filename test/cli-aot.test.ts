@@ -1,4 +1,4 @@
-// `bunavel build --aot` (experimental): the Bun.build options it derives, the combinations it
+// `bunavel build --aot`: the Bun.build options it derives, the combinations it
 // refuses, the config fields, the explain report it reads from the build, and the message a Bun
 // without the compiler gets. test/cli-aot-build.test.ts builds and runs a real app.
 import { afterAll, describe, expect, test } from 'bun:test';

@@ -5,7 +5,7 @@ description: Build a bunavel app for production as a bundle, a single executable
 
 During development, `bunavel start` runs your TypeScript sources as they are. For production, `bunavel
 build` turns the app into one bundled file, or into a single executable that carries the Bun runtime. This
-page covers both, the experimental ahead-of-time compiler, and running the result.
+page covers both, Bun's ahead-of-time compiler, and running the result.
 
 ## Building a bundle
 
@@ -111,7 +111,7 @@ bun build ./src/main.ts --compile --minify --sourcemap --bytecode --format=esm -
 - A relative path such as `'./public'` is still read from disk, relative to the working directory, not
   from the embedded files.
 
-## Ahead-of-time compilation (experimental)
+## Ahead-of-time compilation
 
 `bunavel build --aot` compiles the app to machine code with Bun's ahead-of-time compiler (`bun compile`).
 It implies `--compile`.

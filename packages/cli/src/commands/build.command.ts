@@ -174,7 +174,7 @@ export const buildCommand: Command = {
       type: 'boolean',
       negatable: true,
       description:
-        'Experimental: compile to machine code ahead of time (bun compile; implies --compile). ' +
+        'Compile to machine code ahead of time (bun compile; implies --compile). ' +
         'Builds for this machine only',
     },
     'aot-harden': {

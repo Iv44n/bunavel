@@ -162,8 +162,9 @@ minor release may include breaking changes.
     working directory, as a `--compile` one does (Bun 1.5 turns both off by default with AOT, and
     `bunfig.toml` with `--trim`; `bunavel build` turns them back on). The new `build.autoloadDotenv`
     and `build.autoloadBunfig` options (default `true`) turn either off. Under `--aot` a
-    `bunfig.toml` `preload` doesn't run. `--aot` no longer needs a canary Bun. `--aot-harden`
-    takes Bun 1.5's `bounds-checks` (with `proof-checks`, and the older `ignore-told-ranges`), and
+    `bunfig.toml` `preload` doesn't run. `--aot` no longer needs a canary Bun, and is no
+    longer marked experimental, since Bun 1.5 ships the compiler as stable. `--aot-harden` takes
+    Bun 1.5's `bounds-checks` (with `proof-checks`, and the older `ignore-told-ranges`), and
     `--explain` its `forms` and `statistics` reports.
   - **`listen({ development })`** is unchanged: on unless `NODE_ENV=production`, though Bun 1.5's
     own default is production unless `--hot` or `--watch`. Set `NODE_ENV=production` when you

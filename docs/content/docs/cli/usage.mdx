@@ -195,7 +195,7 @@ compilation.
 | `--outdir <dir>`         | Output folder, relative to where you run the command. (`build.outdir` in the config is relative to the workspace root.)                                |
 | `--[no-]bytecode`        | Precompile to bytecode. Needs `--compile`: Bun precompiles ESM only inside an executable, and `main.ts` uses top-level `await`.                        |
 | `--[no-]development`     | A development build: `process.env.NODE_ENV` is `'development'` in the output. Default: a production build, whatever `NODE_ENV` is.                     |
-| `--[no-]aot`             | Experimental: compile to machine code ahead of time. Implies `--compile`.                                                                              |
+| `--[no-]aot`             | Compile to machine code ahead of time. Implies `--compile`.                                                                                            |
 | `--aot-harden <list>`    | With `--aot`: `proof-checks`, `bounds-checks`, comma-separated.                                                                                        |
 | `--aot-order <files>`    | With `--aot`: order files from `--aot-record-order` runs, comma-separated, most important first.                                                       |
 | `--aot-record-order`     | With `--aot`: an executable that writes an order file (`BUN_AOT_ORDER_OUT`).                                                                           |

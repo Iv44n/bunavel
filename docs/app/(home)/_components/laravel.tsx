@@ -72,14 +72,11 @@ export function Laravel() {
       >
         We ported the app from Laravel’s benchmark to bunavel and ran its k6 load test on Laravel
         Cloud, same setup as Laravel’s benchmark: one vCPU with MySQL.{' '}
-        <Link
-          className="bv-link text-(--h-ink)"
-          href="/docs/deployment#ahead-of-time-compilation-experimental"
-        >
+        <Link className="bv-link text-(--h-ink)" href="/docs/deployment#ahead-of-time-compilation">
           AOT mode
         </Link>{' '}
-        is experimental and runs on a Bun canary. The Drizzle build is the closest match, because
-        both sides use an ORM.
+        was measured on a Bun 1.5 canary, before Bun 1.5 shipped it as stable. The Drizzle build is
+        the closest match, because both sides use an ORM.
       </p>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(400px,100%),1fr))] gap-2">
         <BarCard

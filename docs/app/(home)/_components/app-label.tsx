@@ -1,6 +1,6 @@
 import type { LaravelApp } from './laravel-data';
 
-/** The muted note after an app name, such as "compiled ahead of time (AOT), experimental, ...". */
+/** The muted note after an app name, such as "compiled ahead of time (AOT), measured on ...". */
 export function AppNote({ app }: { app: LaravelApp }) {
   return (
     <>
@@ -8,7 +8,7 @@ export function AppNote({ app }: { app: LaravelApp }) {
       {app.aot && (
         <>
           {' '}
-          <strong className="font-bold text-(--h-ink)">(AOT)</strong>, experimental, on a Bun canary
+          <strong className="font-bold text-(--h-ink)">(AOT)</strong>, measured on a Bun 1.5 canary
         </>
       )}
     </>

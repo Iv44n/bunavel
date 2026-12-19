@@ -35,7 +35,7 @@ export interface BuildConfig {
   /** Produce a single executable. */
   compile?: boolean;
   /**
-   * Experimental: compile to machine code ahead of time (`bun compile`), which implies `compile`.
+   * Compile to machine code ahead of time (`bun compile`), which implies `compile`.
    * Builds only for this machine, and not together with `bytecode`.
    */
   aot?: boolean;
