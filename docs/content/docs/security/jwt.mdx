@@ -1,0 +1,359 @@
+---
+title: JSON Web Tokens
+description: Sign and verify JWTs with WebCrypto, rotate keys, verify against an identity provider's JWKS, publish your own, and authenticate requests with a bearer token.
+---
+
+`bunavel/auth` signs and verifies JSON Web Tokens itself, on Bun's WebCrypto (`crypto.subtle`), with
+no extra dependency. `JwtService` signs and verifies; `jwtAuthenticator()` plugs it into
+[Authentication](/docs/security/authentication), so `AuthGuard`, `@Public()`, `@Roles()` and the
+`Gate` work on bearer tokens like on any other authenticator.
+
+## Setting it up
+
+Import `JwtModule` once; it is global and provides `JwtService` everywhere. Give it the keys to sign
+and verify with:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { JwtModule } from 'bunavel/auth';
+
+@Module({
+  imports: [
+    JwtModule.forRoot({
+      keys: [{ kid: '2025-01', alg: 'EdDSA', key: process.env.JWT_PRIVATE_KEY! }],
+      issuer: 'https://api.example.com',
+      audience: 'api',
+      expiresIn: '15m',
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+Keys are imported and checked when the app boots, so a malformed or too-weak key fails at startup,
+not on the first request.
+
+Sign and verify where you need tokens:
+
+```ts title="src/sessions/sessions.service.ts"
+import { Injectable, inject } from 'bunavel';
+import { JwtService } from 'bunavel/auth';
+
+@Injectable()
+export class SessionsService {
+  private readonly jwt = inject(JwtService);
+
+  issue(user: { id: string; roles: string[] }) {
+    return this.jwt.sign({ roles: user.roles }, { subject: user.id });
+  }
+
+  async read(token: string) {
+    return this.jwt.verify<{ sub: string; roles: string[] }>(token);
+  }
+}
+```
+
+`sign()` writes `iat`, `exp` (from `expiresIn`), `iss` and `aud` from the module's options unless the
+payload or the call's options say otherwise. `verify()` checks the signature, then `exp`, `nbf`,
+`iat`, `iss` and `aud`, and returns the payload.
+
+You can also construct the service directly, outside a module: `new JwtService({ keys })`.
+
+## Algorithms and keys
+
+Every key names the one algorithm it may be used with:
+
+| `alg`                     | Key                                                                |
+| ------------------------- | ------------------------------------------------------------------ |
+| `HS256`, `HS384`, `HS512` | A shared secret, at least as long as the hash (32, 48 or 64 bytes) |
+| `RS256`, `RS384`, `RS512` | RSA, 2048 bits or more                                             |
+| `PS256`, `PS384`, `PS512` | RSA, 2048 bits or more                                             |
+| `ES256`, `ES384`, `ES512` | ECDSA on P-256, P-384 or P-521                                     |
+| `EdDSA` (also `Ed25519`)  | Ed25519                                                            |
+
+A key can be given as:
+
+- **HMAC**: the secret as a string (its UTF-8 bytes) or a `Uint8Array`, an `oct` JWK, or a
+  `CryptoKey`.
+- **Everything else**: a PEM (`-----BEGIN PRIVATE KEY-----` or `-----BEGIN PUBLIC KEY-----`), a JWK
+  (private when it has `d`), a `CryptoKey`, or a `CryptoKeyPair`.
+
+A private key signs and verifies; its public half is derived for you. A public key only verifies.
+Older PEM formats (`BEGIN RSA PRIVATE KEY`, `BEGIN EC PRIVATE KEY`) are refused with the `openssl`
+command that converts them. Generate keys with OpenSSL or WebCrypto:
+
+```sh
+openssl genpkey -algorithm ed25519 -out jwt-private.pem
+openssl pkey -in jwt-private.pem -pubout -out jwt-public.pem
+```
+
+Private keys given as a PEM or a JWK are imported non-extractable: their secret can't be read back
+out of WebCrypto. A private `CryptoKey` you pass in keeps its own `extractable` flag, so create it
+non-extractable if that matters to you. A private `CryptoKey` that can't be exported can't have its
+public half derived, so pass that too:
+`{ alg: 'ES256', key: privateKey, publicKey }`.
+
+## Key rotation
+
+Keys are told apart by `kid`, which `sign()` writes into the token's header and `verify()` matches.
+Keep the old key while tokens signed with it are still live, and name the one to sign with:
+
+```ts
+JwtModule.forRoot({
+  keys: [
+    { kid: '2025-06', alg: 'EdDSA', key: process.env.JWT_KEY_2025_06! },
+    { kid: '2025-01', alg: 'EdDSA', key: process.env.JWT_KEY_2025_01! },
+  ],
+  signingKey: '2025-06',
+});
+```
+
+Without `signingKey`, the first key that can sign is used. Without a `kid`, an asymmetric key is named
+by its [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638) thumbprint. A token with no `kid` is tried
+against every key of its algorithm. `sign(payload, { kid })` signs with a specific key.
+
+## Verifying
+
+`verify(token, options)` takes per-call options over the module's:
+
+| Option           | Description                                                                         |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| `issuer`         | Accepted issuers (a string or a list). Default: the module's `issuer`.              |
+| `audience`       | Accepted audiences; the token must name one. Default: the module's `audience`.      |
+| `subject`        | The `sub` the token must have.                                                      |
+| `jwtId`          | The `jti` the token must have.                                                      |
+| `typ`            | The header's `typ`, such as `'at+jwt'` (case-insensitive, `application/` optional). |
+| `algorithms`     | Narrow the accepted algorithms further.                                             |
+| `maxAge`         | Refuse tokens issued longer ago than this (needs `iat`). See below.                 |
+| `requiredClaims` | Claims that must be present, such as `['sub', 'jti']`.                              |
+| `allowNoExpiry`  | Accept tokens without `exp`. Default: `false`.                                      |
+| `clockTolerance` | Leeway for `exp`, `nbf` and `iat`. Default: the module's (0).                       |
+| `schema`         | A Standard Schema the payload must pass; its output is what `verify()` returns.     |
+| `currentDate`    | "Now", for tests. An invalid `Date` throws a `RangeError`.                          |
+
+`iat` is only compared with the clock when `maxAge` is set: then a token issued further in the
+future than the clock tolerance is refused, as is one older than `maxAge`. Without `maxAge`, a
+slightly "future" `iat` from a skewed clock is accepted; `exp` and `nbf` bound the token's validity.
+An `issuer` requirement refuses tokens that have no `iss` at all, and an empty `issuer` or
+`audience` (`''` or `[]`) is a configuration error, not a wildcard.
+
+Durations are a number of seconds or a string such as `'30s'`, `'15m'`, `'12h'` or `'7d'`.
+
+`verifyComplete()` returns `{ header, payload }` instead of the payload alone.
+
+### Typed payloads
+
+Without a schema, `verify<T>()` trusts the type you give it. With a schema (zod, valibot, ArkType or
+any other [Standard Schema](https://standardschema.dev)), the payload is validated and the return
+type follows from the schema:
+
+```ts
+import { z } from 'zod';
+
+const AccessToken = z.object({ sub: z.string(), roles: z.array(z.string()) });
+
+const claims = await jwt.verify(token, { schema: AccessToken }); // { sub: string; roles: string[] }
+```
+
+### Errors
+
+A token that fails to verify throws a `JwtError`. It is an `UnauthorizedException`, so if it reaches
+the client it is a `401` with an [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) challenge:
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer error="invalid_token", error_description="The token has expired"
+```
+
+Its `code` says why: `malformed`, `too_large`, `unsupported_algorithm`, `algorithm_not_allowed`,
+`unknown_key`, `invalid_signature`, `expired`, `not_yet_valid`, `invalid_claim` or
+`invalid_payload`. The description says what failed, never what the token contained.
+
+### What is refused
+
+- `alg: none` (in any letter case), unknown algorithms, and tokens with `crit` extensions.
+- **Algorithm confusion.** Every key is pinned to its algorithm, so an `HS256` token signed with an
+  RSA public key as the HMAC secret finds no `HS256` key and is refused. A remote key set never
+  supplies a shared secret.
+- Tokens longer than `maxTokenLength` (8192 characters by default) are refused before they are
+  parsed.
+- Non-canonical base64url, JSON that isn't an object, and ECDSA signatures that aren't the raw
+  `r || s` the RFC requires.
+- Tokens without `exp`, unless `allowNoExpiry` is set.
+
+HMAC signatures are compared in constant time.
+
+ECDSA signatures are malleable: anyone holding a valid token can derive a second, different
+signature over the same header and payload that also verifies. Don't use the raw token string as a
+unique identifier (for a revocation list or a replay cache); give tokens a `jti`
+(`sign(payload, { jwtId: true })`) and key on that.
+
+## An identity provider's keys (JWKS)
+
+To accept tokens issued elsewhere (Auth0, Clerk, Cognito, Keycloak, Google...), point `jwks` at the
+provider's JSON Web Key Set:
+
+```ts
+JwtModule.forRoot({
+  jwks: 'https://example.us.auth0.com/.well-known/jwks.json',
+  issuer: 'https://example.us.auth0.com/',
+  audience: 'https://api.example.com',
+});
+```
+
+The set is fetched on first use and cached. How old it is decides what a verification does:
+
+- **Younger than `cacheMaxAge`:** the cached keys are used.
+- **Between `cacheMaxAge` and `staleMaxAge`:** the cached keys are still used, while a single
+  refetch runs in the background, so no request waits on the provider.
+- **Older than `staleMaxAge`:** the verification waits for a refetch. After an idle period, a key
+  the provider has revoked therefore stops verifying on the first request, not some time later.
+
+A token whose `kid` isn't in the cached set also waits for a refetch, since the provider may have
+rotated keys. Fetches happen at most once per `cooldown`, so tokens with made-up key ids can't flood
+the provider.
+
+When a fetch fails, what happens depends on how it failed:
+
+- **404 or 410:** the provider says the set is gone. The cached keys are dropped at once, and
+  verifying against this set throws a `JwksError` until a fetch succeeds again. The first refetch
+  after a drop doesn't wait for the `cooldown`, so a one-off blip (a CDN purge, a deploy) recovers
+  on the next request. If the set is still gone, it is fetched at most once per `cooldown` after
+  that.
+- **Anything else** (no connection, a timeout, a 5xx or 429, a body that isn't a key set, more
+  than 100 keys): the provider may just be down, which is no sign a key was revoked, so the cached
+  keys stay. They stay until the set has gone unrefreshed for `maxStaleOnError` (24 hours by
+  default, or `staleMaxAge` if that is longer; counted from the last successful fetch). After that, verifying throws a `JwksError`, a
+  `500`, until a fetch succeeds.
+
+The bound is there for failures that never end. If outbound traffic to the provider is blocked (an
+egress firewall, a proxy change) or its hostname stops resolving (DNS blocked or hijacked), every
+refresh fails the same way an outage would. Without a bound, the app would keep accepting tokens
+signed with keys the provider revoked long ago, possibly forever. A shorter `maxStaleOnError`
+closes that window sooner, but turns a long provider outage into an outage of your own. A longer
+one, or `Infinity` (the keys never expire while the provider is unreachable), keeps you up through
+outages and leaves revoked keys valid for as long as refreshing fails. Monitor `JwksError`s either
+way.
+
+A successful fetch replaces the set entirely, so once the provider answers without a key, that key
+no longer verifies. If the set has never loaded, verifying throws a `JwksError`, a server error
+rather than a `401`.
+
+With several sets, all of them are searched, in order, until a key verifies the token. Key ids are
+only unique within one provider's set, so two sets may both publish kid `"1"`. Local keys are tried
+first, so a token one of your own keys verifies never waits on the network. A set that can't be
+fetched doesn't fail tokens another set verifies. When no key verifies the token and a set
+couldn't be fetched, the `JwksError` is thrown rather than `invalid_signature`, since the set that
+failed may hold the right key.
+
+A token without a `kid` is checked against at most 16 keys, across local keys and every set, so it
+can't make the server try every key it knows. Past that it is refused as `unknown_key`, with a
+description saying the token has no `kid` and more keys match it than are tried: give your tokens
+a `kid`. Keys whose `kid` the token names are always tried and don't count toward the 16, so a
+token with a `kid` is never turned away because of keys without one. A set with more than 100 entries is refused as a whole, as a failed fetch, rather than cut
+down: keeping only part of it could silently drop the key a token needs.
+
+A set's `issuer` binds that set's keys only: they verify a token only if its `iss` is exactly that
+value, and a token with another `iss` is tried against the other sets' keys. Local keys and sets
+without `issuer` stay unbound; use the module's `issuer` option to require an issuer for every
+token.
+
+`jwks` takes a URL, an options object or a list of them, and combines with local `keys`:
+
+| Option            | Default           | Description                                                                                                                                                         |
+| ----------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`             |                   | The set's `https:` URL (`http:` only for localhost).                                                                                                                |
+| `issuer`          |                   | This set's keys only verify tokens whose `iss` is exactly this.                                                                                                     |
+| `cacheMaxAge`     | `'10m'`           | How long a fetched set is used as is.                                                                                                                               |
+| `staleMaxAge`     | 2 × `cacheMaxAge` | How long a set keeps verifying while a background refetch runs. Past it, verifying waits for the refetch. At least `cacheMaxAge`.                                   |
+| `maxStaleOnError` | `'24h'`           | How long cached keys survive failed refreshes before verifying fails closed. `Infinity` never fails closed. Unset, at least `staleMaxAge`; set below it, it throws. |
+| `cooldown`        | `'30s'`           | The least time between two fetches.                                                                                                                                 |
+| `timeout`         | `'5s'`            | How long a fetch may take.                                                                                                                                          |
+| `maxBytes`        | 256 KiB           | The largest response accepted (a positive integer).                                                                                                                 |
+| `rsaAlgorithms`   | `['RS256']`       | Algorithms for RSA keys published without an `alg`.                                                                                                                 |
+| `headers`         |                   | Extra request headers.                                                                                                                                              |
+| `fetch`           | `fetch`           | Replaces the global fetch, for tests.                                                                                                                               |
+
+Redirects are refused, so the set only comes from the URL you configured. Entries that can't be
+trusted or used are skipped: symmetric keys, entries holding private key material, keys marked for
+encryption only, and key types this service doesn't verify.
+
+## Publishing your own keys
+
+Services that verify your tokens need your public keys. `jwt.jwks()` returns them as a JSON Web Key
+Set, and `jwksPath` serves it:
+
+```ts
+JwtModule.forRoot({
+  keys: [{ kid: '2025-06', alg: 'EdDSA', key: process.env.JWT_PRIVATE_KEY! }],
+  jwksPath: '/.well-known/jwks.json',
+});
+```
+
+```sh
+curl http://localhost:3000/.well-known/jwks.json
+# {"keys":[{"kty":"OKP","crv":"Ed25519","x":"...","kid":"2025-06","alg":"EdDSA","use":"sig"}]}
+```
+
+It is served on `GET` and `HEAD` with `Cache-Control: public, max-age=300`, outside guards, like any
+[mount](/docs/http/routing). Shared secrets are never listed, and neither is a key with
+`publish: false`. When rotating, add the new key and wait for verifiers' caches to pick it up before
+making it the `signingKey`.
+
+## Authenticating requests
+
+`jwtAuthenticator(jwt, options)` returns `AuthModule` options that read the bearer token from the
+`Authorization` header, verify it and make its payload `ctx.user`:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, JwtModule, JwtService, jwtAuthenticator } from 'bunavel/auth';
+
+@Module({
+  imports: [
+    JwtModule.forRoot({ keys: [{ alg: 'EdDSA', key: process.env.JWT_PRIVATE_KEY! }] }),
+    AuthModule.forRootAsync({
+      inject: [JwtService],
+      useFactory: (jwt: JwtService) =>
+        jwtAuthenticator(jwt, {
+          cookie: 'access_token',
+          toUser: (claims) => ({ id: claims.sub, email: claims.email, roles: claims.roles }),
+        }),
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+With `app.useGlobalGuards(AuthGuard)`, every route then needs a valid token unless it is
+`@Public()`. `@Roles()` reads `roles` (or `role`) from the user, and the `Gate` sees the same user.
+
+| Option   | Description                                                                                                            |
+| -------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `cookie` | Also read the token from this cookie when there is no `Authorization` header.                                          |
+| `verify` | Options for every `verify()` (such as `audience` or `schema`).                                                         |
+| `toUser` | Map the verified payload to the user; `null` makes the request anonymous. Default: the payload with `id` set to `sub`. |
+| `realm`  | The `realm` in the `WWW-Authenticate` challenge.                                                                       |
+
+How requests are answered:
+
+- **No token:** anonymous. A protected route answers `401` with `WWW-Authenticate: Bearer`.
+- **A token that fails to verify:** anonymous too, so `@Public()` routes still serve it (a stale
+  cookie can't lock anyone out of the sign-in page). A protected route answers `401` with
+  `error="invalid_token"` and the reason.
+- **A JWKS that can't be fetched:** an error, not an anonymous request.
+
+The same challenge comes from `@Roles()`, `@Can()`, `@HasPermission()` and `Gate.authorize(ctx)`
+when they find no user.
+
+With `cookie`, the browser sends the token on its own, so a cross-site form or script can make
+requests that carry it: cookie authentication needs CSRF protection. Set the cookie
+`HttpOnly; Secure; SameSite=Lax` (or `Strict`) and add [CSRF protection](/docs/security/csrf) for
+state-changing routes. A bearer token in the `Authorization` header isn't sent automatically and
+doesn't have this problem.
+
+## Refresh tokens
+
+`JwtService` issues and verifies access tokens; it doesn't keep refresh tokens. Keep access tokens
+short-lived (`expiresIn: '15m'`) and issue refresh tokens as opaque random values stored server-side
+(for example with [sessions](/docs/http/session) or your database), rotating them on each use.

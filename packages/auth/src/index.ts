@@ -50,3 +50,24 @@ export type {
   KeyMaterial,
   Keys,
 } from './interfaces';
+export { JwtService } from './jwt.service';
+export { JwtModule } from './jwt.module';
+export { JwksMount } from './jwt.mount';
+export { jwtAuthenticator } from './jwt.authenticator';
+export { JwtError, JwksError, type JwtErrorCode } from './jwt.error';
+export type {
+  Jwk,
+  Jwks,
+  JwtAlgorithm,
+  JwtAuthenticatorOptions,
+  JwtDuration,
+  JwtHeader,
+  JwtKey,
+  JwtKeyMaterial,
+  JwtOptions,
+  JwtPayload,
+  JwtSignOptions,
+  JwtVerifyOptions,
+  RemoteJwksOptions,
+  VerifiedJwt,
+} from './interfaces';

@@ -11,6 +11,7 @@ export const providers = [
     provide: Authenticator,
     useFactory: (o: AuthModuleOptions) => ({
       authenticate: (ctx: RequestContext) => o.authenticate(ctx),
+      challenge: (ctx: RequestContext) => o.challenge?.(ctx),
     }),
     inject: [AUTH_OPTIONS],
   },

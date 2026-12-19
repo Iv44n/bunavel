@@ -1,10 +1,11 @@
 import { inject } from '@bunavel/core';
-import { UnauthorizedException, type CanActivate, type Context, type User } from '@bunavel/http';
+import type { CanActivate, Context, User } from '@bunavel/http';
 import { AUTHORIZE_USER } from '../auth.constants';
 import { Authenticator } from '../authenticator';
 import { Gate } from '../gate.service';
 import { lookupUser } from '../user.resolver';
 import { isThenable } from '../utils/is-thenable.util';
+import { unauthorized } from '../utils/unauthorized.util';
 
 const NO_ARGS: unknown[] = [];
 /** Captured at load, so a later spy or patch on Gate.prototype.authorize is detected and used. */
@@ -28,7 +29,7 @@ export abstract class AbilityGuard implements CanActivate {
 
   private withUser(ctx: Context, user: User | undefined): boolean | Promise<boolean> {
     // 401 before loading anything: an anonymous caller must not learn whether a resource exists.
-    if (user === undefined) throw new UnauthorizedException();
+    if (user === undefined) throw unauthorized(this.authenticator, ctx);
 
     const args: unknown = this.resolveArgs ? this.resolveArgs(ctx) : NO_ARGS;
 

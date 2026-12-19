@@ -8,7 +8,8 @@ parts. An **authenticator** turns a request into a user (or nothing), and **`Aut
 requests that have no user. Everything else in the security packages, from `@Roles()` to policies,
 reads the user the authenticator produced, so you write that part once.
 
-You can back the authenticator with anything: API keys, JWTs, a session cookie, or
+You can back the authenticator with anything: API keys, a session cookie,
+[JSON Web Tokens](/docs/security/jwt), which `bunavel/auth` signs and verifies itself, or
 [Better Auth](https://www.better-auth.com), which `bunavel/auth/better-auth` wires in for you.
 
 ## Your first authenticator
@@ -138,6 +139,32 @@ AuthModule.forRootAsync({
 });
 ```
 
+## JSON Web Tokens
+
+For bearer tokens, `jwtAuthenticator()` builds the options from a `JwtService`: it reads
+`Authorization: Bearer <token>` (and optionally a cookie), verifies the token and turns its claims
+into `ctx.user`:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, JwtModule, JwtService, jwtAuthenticator } from 'bunavel/auth';
+
+@Module({
+  imports: [
+    JwtModule.forRoot({ keys: [{ alg: 'EdDSA', key: process.env.JWT_PRIVATE_KEY! }] }),
+    AuthModule.forRootAsync({
+      inject: [JwtService],
+      useFactory: (jwt: JwtService) => jwtAuthenticator(jwt),
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+A missing or invalid token on a protected route answers `401` with a `WWW-Authenticate: Bearer`
+challenge. Keys, rotation, identity providers' key sets and publishing your own are covered in
+[JSON Web Tokens](/docs/security/jwt).
+
 ## Better Auth
 
 [Better Auth](https://www.better-auth.com) handles sign-up, sign-in, sessions, OAuth and
@@ -246,6 +273,7 @@ and filters. Mounting in general (`app.mount()` and `@Mount()` providers) is cov
 | -------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `authenticate` | `(ctx) => User \| null \| undefined` (or a promise) | Required. Resolves the request's user.                                                     |
 | `roles`        | `(user) => string[]`                                | The user's roles, for `@Roles()`. See [Authorization](/docs/security/authorization#roles). |
+| `challenge`    | `(ctx) => Error \| undefined`                       | What `AuthGuard` throws when a protected route has no user. Default: a plain `401`.        |
 | `mount`        | `{ path: string; fetch(req): Response }`            | Serve an auth server under a path prefix.                                                  |
 
 `BetterAuthModule.forRoot({ auth })` / `forRootAsync({ imports, inject, useFactory })`: `auth` is the

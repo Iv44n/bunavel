@@ -36,6 +36,7 @@
         "graphql16": "npm:graphql@^16.8.1",
         "inngest": "^4.27.0",
         "ioredis": "^6.1.1",
+        "jose": "^6.2.19",
         "mongoose": "^9.13.4",
         "mqtt": "^5.17.0",
         "oxlint": "^1.97.0",

@@ -7,6 +7,7 @@ import { Authenticator } from './authenticator';
 import { resolveUser } from './user.resolver';
 import { asUser } from './utils/as-user.util';
 import { isThenable } from './utils/is-thenable.util';
+import { unauthorized } from './utils/unauthorized.util';
 
 type Check = (user: User, ...args: unknown[]) => unknown;
 
@@ -95,7 +96,10 @@ export class Gate {
   ): Promise<void> {
     const user = await this.userOf(subject);
 
-    if (user === undefined) throw new UnauthorizedException();
+    if (user === undefined)
+      throw subject instanceof Context
+        ? unauthorized(this.authenticator, subject)
+        : new UnauthorizedException();
 
     await this[AUTHORIZE_USER](user, ability, args);
   }

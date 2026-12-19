@@ -33,6 +33,31 @@ minor release may include breaking changes.
   by hash (`EVALSHA`); an app that never uses tags runs none.
 - `cache.wrap(key, { timeout }, fn)` gives up on a store operation after `timeout` ms.
 - `CacheModule.forRoot({ store })` also takes a `CacheStore` of your own.
+- **JSON Web Tokens in `bunavel/auth`, on WebCrypto with no dependencies.** `JwtService` signs
+  and verifies compact JWS tokens with HS256/384/512, RS256/384/512, PS256/384/512,
+  ES256/384/512 and EdDSA (Ed25519). It checks `exp`, `nbf`, `iss`, `aud`, `sub`, `jti` and `typ`
+  with a clock tolerance, takes `maxAge` and `requiredClaims`, and can validate the payload with a
+  Standard Schema. Keys come as PEM, JWK, `CryptoKey` or `CryptoKeyPair`, and each is pinned to
+  one algorithm. `kid` selects the key, so keys can be rotated. `alg: none`, `crit` extensions,
+  algorithm confusion, non-canonical base64url, DER-encoded ECDSA signatures and oversized tokens
+  are refused, and HMAC signatures are compared in constant time. A refused token throws a
+  `JwtError`, a 401 with `WWW-Authenticate: Bearer error="invalid_token"`.
+- **Remote key sets (JWKS).** `jwks` verifies against an identity provider's key set. The set is
+  cached and revalidated in the background up to `staleMaxAge`, past which verifying waits for a
+  fresh set. An unknown `kid` refetches it at most once per cooldown, and the response size and
+  fetch time are capped. Several sets may publish the same `kid`; each is tried. A set can be
+  bound to one `issuer`. When refreshing fails, the cached keys are kept for up to
+  `maxStaleOnError` (default 24 hours, or `staleMaxAge` if longer; `Infinity` keeps them indefinitely), after which verifying
+  fails closed with a `JwksError`. A 404 or 410 drops them at once, and the next lookup refetches without waiting for the
+  cooldown. A set with more than 100 entries is refused, and a token without a `kid` is checked
+  against at most 16 keys.
+  `jwksPath` serves the app's own public keys as a JSON Web Key Set.
+- **`JwtModule.forRoot()` / `forRootAsync()` and `jwtAuthenticator()`.** The authenticator reads
+  `Authorization: Bearer` (or a cookie) into `ctx.user`, so `AuthGuard`, `@Public()`, `@Roles()`
+  and the `Gate` work with JWTs.
+- **`challenge` on `AuthModule` options and `Authenticator`.** It sets the error that `AuthGuard`,
+  `@Roles()`, `@Can()`, `@HasPermission()` and `Gate.authorize(ctx)` throw when a request has no
+  user. `jwtAuthenticator()` uses it to send RFC 6750 `WWW-Authenticate` challenges.
 
 ### Changed
 

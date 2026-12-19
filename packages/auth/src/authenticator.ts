@@ -7,4 +7,9 @@ import type { Awaitable } from './auth.types';
  */
 export abstract class Authenticator {
   abstract authenticate(ctx: RequestContext): Awaitable<User | null | undefined>;
+  /**
+   * What AuthGuard throws when a protected route has no user, e.g. a 401 carrying a
+   * `WWW-Authenticate` challenge. Undefined (or no method): a plain UnauthorizedException.
+   */
+  challenge?(ctx: RequestContext): Error | undefined;
 }

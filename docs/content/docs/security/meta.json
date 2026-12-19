@@ -2,6 +2,7 @@
   "title": "Security",
   "pages": [
     "authentication",
+    "jwt",
     "authorization",
     "encryption-and-hashing",
     "security-headers",
