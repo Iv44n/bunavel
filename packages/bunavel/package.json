@@ -117,6 +117,7 @@
     "@bunavel/session": "workspace:*",
     "@bunavel/sql": "workspace:*",
     "@bunavel/storage": "workspace:*",
+    "@bunavel/store-kit": "workspace:*",
     "@bunavel/telemetry": "workspace:*",
     "@bunavel/testing": "workspace:*",
     "@bunavel/throttler": "workspace:*",

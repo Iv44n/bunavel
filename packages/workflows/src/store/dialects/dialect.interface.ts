@@ -34,20 +34,6 @@ export interface WorkflowDialect {
   upsertTail(conflict: string, columns: string[], table: string, guard?: string): string;
   /** Lock (creating if needed) a row of the locks table until the transaction ends. */
   lockRow(tx: SQL, table: string, key: string): Promise<void>;
-  /** Run the migrations under a database-wide lock. */
-  withMigrationLock<T>(sql: SQL, fn: (tx: SQL) => Promise<T>): Promise<T>;
   /** Errors safe to retry a store transaction on (deadlock, lock wait, busy). */
   isTransient(error: unknown): boolean;
-}
-
-export function errnoOf(error: unknown): number {
-  const e = error as { errno?: unknown } | null;
-
-  return typeof e?.errno === 'number' ? e.errno : -1;
-}
-
-export function codeOf(error: unknown): string {
-  const e = error as { code?: unknown } | null;
-
-  return typeof e?.code === 'string' ? e.code : '';
 }

@@ -42,7 +42,8 @@
     "@bunavel/locks": "workspace:*",
     "@bunavel/microservices": "workspace:*",
     "@bunavel/queue": "workspace:*",
-    "@bunavel/sql": "workspace:*"
+    "@bunavel/sql": "workspace:*",
+    "@bunavel/store-kit": "workspace:*"
   },
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
@@ -52,7 +53,8 @@
     "@bunavel/locks": "workspace:^",
     "@bunavel/microservices": "workspace:^",
     "@bunavel/queue": "workspace:^",
-    "@bunavel/sql": "workspace:^"
+    "@bunavel/sql": "workspace:^",
+    "@bunavel/store-kit": "workspace:^"
   },
   "peerDependenciesMeta": {
     "@bunavel/events": {

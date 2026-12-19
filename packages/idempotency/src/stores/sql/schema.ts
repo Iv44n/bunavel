@@ -1,26 +1,30 @@
 import type { SQL } from 'bun';
+import {
+  bigintType,
+  createTableTail,
+  detectDialect,
+  isSqlDialect,
+  quoteIdentifier,
+  splitTableName,
+  type SqlDialectName,
+} from '@bunavel/store-kit';
 
-export type SqlDialectName = 'postgres' | 'mysql' | 'sqlite';
-
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,47}$/;
+export type { SqlDialectName };
 
 /** The dialect of a Bun SQL client, from the adapter its URL or options chose. */
 export function dialectOf(sql: SQL, where: string): SqlDialectName {
-  const adapter = (sql as { options?: { adapter?: string } }).options?.adapter ?? 'postgres';
-
-  if (adapter === 'mariadb' || adapter === 'mysql') return 'mysql';
-
-  if (adapter === 'postgres' || adapter === 'sqlite') return adapter;
-
-  throw new TypeError(`${where}: unsupported Bun.sql adapter "${adapter}"`);
+  return detectDialect(
+    sql,
+    (adapter) => new TypeError(`${where}: unsupported Bun.sql adapter "${adapter}"`),
+  );
 }
 
 /** A table name, checked: `name`, or `schema.name` on Postgres. */
 export function checkTable(dialect: SqlDialectName, table: string, where: string): string[] {
-  const parts = typeof table === 'string' ? table.split('.') : [];
   const max = dialect === 'postgres' ? 2 : 1;
+  const parts = splitTableName(table, max, 48);
 
-  if (parts.length < 1 || parts.length > max || !parts.every((p) => IDENT.test(p)))
+  if (!parts)
     throw new TypeError(
       `${where}: table must be ${max === 2 ? '"name" or "schema.name"' : '"name"'} (letters, digits, _), got ${String(table)}`,
     );
@@ -28,11 +32,8 @@ export function checkTable(dialect: SqlDialectName, table: string, where: string
   return parts;
 }
 
-export const quote = (dialect: SqlDialectName, parts: string[]): string => {
-  const q = dialect === 'mysql' ? '`' : '"';
-
-  return parts.map((p) => `${q}${p}${q}`).join('.');
-};
+export const quote = (dialect: SqlDialectName, parts: string[]): string =>
+  quoteIdentifier(dialect, parts.join('.'));
 
 /** The idempotency table's DDL: `create ... if not exists`, so a rerun is harmless. */
 export function idempotencyDdl(dialect: SqlDialectName, table: string): string[] {
@@ -40,11 +41,11 @@ export function idempotencyDdl(dialect: SqlDialectName, table: string): string[]
   const t = quote(dialect, parts);
   const idx = quote(dialect, [`${parts.at(-1)!}_expires_idx`]);
   const mysql = dialect === 'mysql';
-  const big = dialect === 'sqlite' ? 'integer' : 'bigint';
+  const big = bigintType(dialect);
   const int = dialect === 'sqlite' ? 'integer' : 'int';
   const bytes = dialect === 'postgres' ? 'bytea' : mysql ? 'longblob' : 'blob';
   const key = mysql ? 'varchar(64) collate utf8mb4_bin' : 'varchar(64)';
-  const tail = mysql ? ' engine=InnoDB default charset=utf8mb4' : '';
+  const tail = createTableTail(dialect);
 
   return [
     `create table if not exists ${t} (
@@ -71,7 +72,7 @@ export function idempotencySchemaSql(
   dialect: SqlDialectName,
   options: { table?: string } = {},
 ): string {
-  if (dialect !== 'postgres' && dialect !== 'mysql' && dialect !== 'sqlite')
+  if (!isSqlDialect(dialect))
     throw new TypeError(
       `idempotencySchemaSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
     );

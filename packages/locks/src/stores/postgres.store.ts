@@ -1,5 +1,12 @@
 import { sql as defaultSql, type SQL } from 'bun';
 import { checkLegacyTable, SqlModule } from '@bunavel/sql';
+import {
+  adapterOf,
+  quoteIdentifier,
+  ReadyOnce,
+  siblingTable,
+  splitTableName,
+} from '@bunavel/store-kit';
 import type {
   LockAcquireResult,
   LockStore,
@@ -10,12 +17,10 @@ import type {
   PostgresLockStoreOptions,
 } from '../interfaces/postgres-lock-store-options.interface';
 
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
 function checkTable(table: string): string[] {
-  const parts = typeof table === 'string' ? table.split('.') : [];
+  const parts = splitTableName(table, 2, 63);
 
-  if (parts.length < 1 || parts.length > 2 || !parts.every((p) => IDENT.test(p) && p.length < 64))
+  if (!parts)
     throw new Error(
       `postgresLockStore: table must be "name" or "schema.name" (letters, digits, _), got ${String(table)}`,
     );
@@ -23,13 +28,15 @@ function checkTable(table: string): string[] {
   return parts;
 }
 
-const quote = (parts: string[]) => parts.map((p) => `"${p}"`).join('.');
+const quote = (parts: string[]) => quoteIdentifier('postgres', parts.join('.'));
 
 function names(table: string) {
   const parts = checkTable(table);
-  const seqParts = [...parts.slice(0, -1), `${parts.at(-1)!}_fencing_token_seq`];
 
-  return { table: quote(parts), sequence: quote(seqParts) };
+  return {
+    table: quote(parts),
+    sequence: quoteIdentifier('postgres', siblingTable(parts.join('.'), '_fencing_token_seq')),
+  };
 }
 
 /**
@@ -98,13 +105,13 @@ export class PostgresLockStore implements LockStore {
   private readonly sequence: string;
   private readonly createTable: boolean;
   private readonly defaultTable: boolean;
-  private ready: Promise<void> | undefined;
+  private readonly readiness = new ReadyOnce(() => this.setUp());
 
   constructor(
     private readonly sql: SQL,
     options: PostgresLockStoreOptions = {},
   ) {
-    const adapter = (sql as { options?: { adapter?: string } }).options?.adapter;
+    const adapter = adapterOf(sql);
 
     if (adapter !== undefined && adapter !== 'postgres')
       throw new Error(`postgresLockStore needs a PostgreSQL connection, got a ${adapter} one`);
@@ -121,10 +128,7 @@ export class PostgresLockStore implements LockStore {
    * connection fails boot instead of the first lock.
    */
   init(): Promise<void> {
-    return (this.ready ??= this.setUp().catch((error: unknown) => {
-      this.ready = undefined;
-      throw error;
-    }));
+    return this.readiness.ready();
   }
 
   private async setUp(): Promise<void> {

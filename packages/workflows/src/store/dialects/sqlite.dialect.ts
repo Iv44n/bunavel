@@ -1,4 +1,5 @@
-import { codeOf, type WorkflowDialect } from './dialect.interface';
+import { codeOf, ensureBusyTimeout } from '@bunavel/store-kit';
+import type { WorkflowDialect } from './dialect.interface';
 
 /**
  * SQLite has one writer at a time, so a claim inside `BEGIN IMMEDIATE` needs no row locks. Bun's
@@ -15,13 +16,9 @@ export const sqliteDialect: WorkflowDialect = {
 
   placeholder: () => '?',
 
-  async prepare(sql) {
-    // Another process writing the same file fails statements with SQLITE_BUSY at once unless
-    // a busy timeout is set. Keep one the app chose.
-    const [row] = await sql<Array<{ timeout: number }>>`pragma busy_timeout`;
-
-    if (!row || Number(row.timeout) === 0) await sql`pragma busy_timeout = 5000`;
-  },
+  // Another process writing the same file fails statements with SQLITE_BUSY at once unless a
+  // busy timeout is set. Keeps one the app chose.
+  prepare: ensureBusyTimeout,
 
   transaction(sql, fn) {
     return sql.begin('immediate', (tx) => fn(tx)) as Promise<never>;
@@ -37,10 +34,6 @@ export const sqliteDialect: WorkflowDialect = {
 
   async lockRow() {
     // One writer at a time already.
-  },
-
-  withMigrationLock(sql, fn) {
-    return sql.begin('immediate', (tx) => fn(tx)) as Promise<never>;
   },
 
   isTransient: (error) => codeOf(error).startsWith('SQLITE_BUSY'),

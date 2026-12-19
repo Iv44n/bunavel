@@ -1,4 +1,5 @@
-import { errnoOf, type WorkflowDialect } from './dialect.interface';
+import { errnoOf } from '@bunavel/store-kit';
+import type { WorkflowDialect } from './dialect.interface';
 
 /** Deadlock (1213), lock wait timeout (1205), MariaDB's "record has changed" (1020). */
 const TRANSIENT = new Set([1213, 1205, 1020]);
@@ -61,26 +62,6 @@ export const mysqlDialect: WorkflowDialect = {
   async lockRow(tx, table, key) {
     await tx`insert into ${tx(table)} (lock_key) values (${key})
              on duplicate key update lock_key = lock_key`;
-  },
-
-  async withMigrationLock(sql, fn) {
-    const c = await sql.reserve();
-
-    try {
-      const [row] = await c<
-        Array<{ ok: number | null }>
-      >`select get_lock('bunavel_workflows_migrate', 60) as ok`;
-
-      if (Number(row?.ok) !== 1) throw new Error('timed out waiting for the migration lock');
-
-      try {
-        return await fn(c);
-      } finally {
-        await c`select release_lock('bunavel_workflows_migrate')`.catch(() => {});
-      }
-    } finally {
-      c.release();
-    }
   },
 
   isTransient: (error) => TRANSIENT.has(errnoOf(error)),

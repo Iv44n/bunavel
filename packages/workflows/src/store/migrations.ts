@@ -1,11 +1,6 @@
+import { createTableTail, type MigrationStep } from '@bunavel/store-kit';
 import type { WorkflowDialectName } from '../workflows.types';
 import type { TableNames } from './table-names';
-
-/** One schema version: its statements, applied in order, forward only. */
-export interface Migration {
-  readonly version: number;
-  readonly statements: string[];
-}
 
 interface Types {
   id: string;
@@ -28,7 +23,7 @@ function typesOf(dialect: WorkflowDialectName): Types {
       text: 'longtext',
       big: 'bigint',
       int: 'int',
-      tail: ' engine=InnoDB default charset=utf8mb4',
+      tail: createTableTail(dialect),
       where: () => '',
     };
   }
@@ -56,7 +51,7 @@ function typesOf(dialect: WorkflowDialectName): Types {
 }
 
 /** Every migration of the store's schema, oldest first. */
-export function migrations(dialect: WorkflowDialectName, n: TableNames): Migration[] {
+export function migrations(dialect: WorkflowDialectName, n: TableNames): MigrationStep[] {
   const t = typesOf(dialect);
   const q = n.quote;
   const ix = (suffix: string, table: string, cols: string, cond?: string) =>

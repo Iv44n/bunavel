@@ -37,12 +37,14 @@
     "@bunavel/core": "workspace:*",
     "@bunavel/http": "workspace:*",
     "@bunavel/redis": "workspace:*",
-    "@bunavel/sql": "workspace:*"
+    "@bunavel/sql": "workspace:*",
+    "@bunavel/store-kit": "workspace:*"
   },
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
     "@bunavel/http": "workspace:^",
     "@bunavel/redis": "workspace:^",
-    "@bunavel/sql": "workspace:^"
+    "@bunavel/sql": "workspace:^",
+    "@bunavel/store-kit": "workspace:^"
   }
 }

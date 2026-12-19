@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
 import type { SQL } from 'bun';
 import { unwrapSql } from '@bunavel/sql';
+import { isBunTransaction } from '@bunavel/store-kit';
 import { WorkflowTransactionRequiredError } from '../errors';
 
 /**
@@ -10,14 +11,6 @@ import { WorkflowTransactionRequiredError } from '../errors';
  */
 export interface RawExecutor {
   run(text: string, params: unknown[], read?: boolean): Promise<Array<Record<string, unknown>>>;
-}
-
-/** Bun gives only `sql.begin()` (and savepoint) handles a `savepoint()` method. */
-export function isBunTransaction(client: unknown): client is SQL {
-  return (
-    typeof client === 'function' &&
-    typeof (client as { savepoint?: unknown }).savepoint === 'function'
-  );
 }
 
 /** A Bun SQL client or transaction as an executor. */

@@ -1,6 +1,14 @@
 import { SQL } from 'bun';
 import { inject } from '@bunavel/core';
 import { checkLegacyTable, SqlModule } from '@bunavel/sql';
+import {
+  isSqlDialect,
+  migrateByDefault,
+  outsideAppTransactions,
+  ReadyOnce,
+  resolveSqlClient,
+  type MigrationRunner,
+} from '@bunavel/store-kit';
 import type {
   ExecutionOutcome,
   InstanceRecord,
@@ -13,11 +21,10 @@ import type { WorkflowDialectName } from '../workflows.types';
 import { AdminStatements } from './admin-statements';
 import { claimInstances, type ClaimedInstance, type ClaimRequest } from './claims';
 import type { WorkflowDialect } from './dialects/dialect.interface';
-import { DIALECTS, dialectOf, resolveSql } from './dialects/resolve-dialect';
+import { dialectOf } from './dialects/resolve-dialect';
 import { bunExecutor, type RawExecutor } from './executor';
 import { JournalStatements } from './journal-statements';
-import { migrations, migrationsTable } from './migrations';
-import { checkSchema, migrate } from './migrator';
+import { checkSchema, migrate, migrationRunner } from './migrator';
 import { saveOutcome } from './outcome';
 import { RawStatements } from './raw-statements';
 import { SaveBatcher } from './save-batcher';
@@ -39,10 +46,11 @@ export class SqlWorkflowStore {
   readonly memory = this.options.store === 'memory';
   readonly sql: SQL = this.memory
     ? new SQL(':memory:')
-    : resolveSql(
+    : resolveSqlClient(
         this.config.sql,
         this.config.connection,
         inject(SqlModule.token(this.config.connection), { optional: true }),
+        'WorkflowsModule',
       );
   readonly dialect: WorkflowDialect = dialectOf(this.sql);
   readonly names: TableNames = tableNames(
@@ -50,6 +58,8 @@ export class SqlWorkflowStore {
     this.config.tablePrefix,
     this.config.schema,
   );
+  /** The schema's versioned migrations. */
+  private readonly migrations: MigrationRunner = migrationRunner(this.dialect.name, this.names);
   /** Postgres NOTIFY channel workers LISTEN on. */
   readonly channel: string | undefined = this.dialect.supportsListen
     ? `${this.names.prefix}ready`.slice(0, 63)
@@ -60,7 +70,7 @@ export class SqlWorkflowStore {
   readonly admin = new AdminStatements(this);
   /** SQLite: saves that only update the instance row, group-committed. */
   readonly saves = new SaveBatcher(this);
-  private ready: Promise<void> | undefined;
+  private readonly readiness = new ReadyOnce(() => this.setUp());
 
   /**
    * The DDL of every migration for `dialect`, for your migration tool: statements end in `;`
@@ -72,28 +82,15 @@ export class SqlWorkflowStore {
     dialect: WorkflowDialectName,
     options: { tablePrefix?: string; schema?: string; from?: number } = {},
   ): string {
-    if (!DIALECTS[dialect])
+    if (!isSqlDialect(dialect))
       throw new TypeError(
         `migrationSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
       );
 
     const n = tableNames(dialect, options.tablePrefix, options.schema);
-    const from = options.from ?? 0;
-    const out = from === 0 ? [migrationsTable(dialect, n)] : [];
+
     // A migration's row is recorded idempotently: re-applying a script doesn't fail on it.
-    const [head, tail] =
-      dialect === 'mysql' ? ['insert ignore into', ''] : ['insert into', ' on conflict do nothing'];
-
-    for (const m of migrations(dialect, n)) {
-      if (m.version <= from) continue;
-
-      out.push(...m.statements);
-      out.push(
-        `${head} ${n.quote(n.migrations)} (version, applied_at) values (${m.version}, 0)${tail}`,
-      );
-    }
-
-    return out.map((s) => `${s};`).join('\n');
+    return migrationRunner(dialect, n).script({ from: options.from ?? 0, conflict: 'any' });
   }
 
   /**
@@ -101,9 +98,7 @@ export class SqlWorkflowStore {
    * `BEGIN IMMEDIATE` of its own, which waits for one the app has open instead of joining it.
    */
   exec<T>(fn: (sql: SQL) => Promise<T>): Promise<T> {
-    if (this.dialect.name !== 'sqlite') return fn(this.sql);
-
-    return this.dialect.transaction(this.sql, fn);
+    return outsideAppTransactions(this.sql, this.dialect.name, fn);
   }
 
   /** A store transaction (READ COMMITTED; IMMEDIATE on SQLite), retried on deadlocks. */
@@ -149,10 +144,7 @@ export class SqlWorkflowStore {
 
   /** Migrate (or check the schema). Once; a failure can be retried. */
   init(): Promise<void> {
-    return (this.ready ??= this.setUp().catch((error: unknown) => {
-      this.ready = undefined;
-      throw error;
-    }));
+    return this.readiness.ready();
   }
 
   private async setUp(): Promise<void> {
@@ -172,9 +164,9 @@ export class SqlWorkflowStore {
       });
     }
 
-    if (this.memory || (this.config.migrate ?? process.env.NODE_ENV !== 'production'))
-      await migrate(this.sql, this.dialect, this.names);
-    else await checkSchema(this.sql, this.dialect, this.names);
+    if (this.memory || migrateByDefault(this.config.migrate))
+      await migrate(this.sql, this.migrations);
+    else await checkSchema(this.sql, this.migrations);
   }
 
   /** Insert an instance (through `ex`, the app's transaction, or the store's client). */

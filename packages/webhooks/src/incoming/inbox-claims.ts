@@ -1,4 +1,5 @@
 import type { SQL } from 'bun';
+import { affectedRows } from '@bunavel/store-kit';
 import type { OutboxInbox, OutboxStore } from '@bunavel/outbox';
 
 /** What claiming an incoming id found. */
@@ -9,8 +10,7 @@ export type ClaimState =
   /** The id was already processed. */
   | { state: 'done' };
 
-const changed = (r: { affectedRows?: number | null; count?: number | null }): number =>
-  Number(r.affectedRows ?? r.count ?? 0);
+const changed = affectedRows;
 
 /**
  * In-flight claims on incoming webhook ids, kept in the outbox inbox table under the consumer

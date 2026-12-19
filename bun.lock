@@ -103,6 +103,7 @@
         "@bunavel/session": "workspace:*",
         "@bunavel/sql": "workspace:*",
         "@bunavel/storage": "workspace:*",
+        "@bunavel/store-kit": "workspace:*",
         "@bunavel/telemetry": "workspace:*",
         "@bunavel/testing": "workspace:*",
         "@bunavel/throttler": "workspace:*",
@@ -282,12 +283,14 @@
         "@bunavel/http": "workspace:*",
         "@bunavel/redis": "workspace:*",
         "@bunavel/sql": "workspace:*",
+        "@bunavel/store-kit": "workspace:*",
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
         "@bunavel/http": "workspace:^",
         "@bunavel/redis": "workspace:^",
         "@bunavel/sql": "workspace:^",
+        "@bunavel/store-kit": "workspace:^",
       },
     },
     "packages/inngest": {
@@ -317,11 +320,13 @@
         "@bunavel/core": "workspace:*",
         "@bunavel/redis": "workspace:*",
         "@bunavel/sql": "workspace:*",
+        "@bunavel/store-kit": "workspace:*",
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
         "@bunavel/redis": "workspace:^",
         "@bunavel/sql": "workspace:^",
+        "@bunavel/store-kit": "workspace:^",
       },
     },
     "packages/logger": {
@@ -432,6 +437,7 @@
         "@bunavel/microservices": "workspace:*",
         "@bunavel/queue": "workspace:*",
         "@bunavel/sql": "workspace:*",
+        "@bunavel/store-kit": "workspace:*",
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
@@ -442,6 +448,7 @@
         "@bunavel/microservices": "workspace:^",
         "@bunavel/queue": "workspace:^",
         "@bunavel/sql": "workspace:^",
+        "@bunavel/store-kit": "workspace:^",
       },
       "optionalPeers": [
         "@bunavel/events",
@@ -535,12 +542,14 @@
         "@bunavel/http": "workspace:*",
         "@bunavel/redis": "workspace:*",
         "@bunavel/sql": "workspace:*",
+        "@bunavel/store-kit": "workspace:*",
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
         "@bunavel/http": "workspace:^",
         "@bunavel/redis": "workspace:^",
         "@bunavel/sql": "workspace:^",
+        "@bunavel/store-kit": "workspace:^",
       },
     },
     "packages/sql": {
@@ -564,6 +573,10 @@
         "@bunavel/core": "workspace:^",
         "@bunavel/http": "workspace:^",
       },
+    },
+    "packages/store-kit": {
+      "name": "@bunavel/store-kit",
+      "version": "0.2.0",
     },
     "packages/telemetry": {
       "name": "@bunavel/telemetry",
@@ -629,6 +642,7 @@
         "@bunavel/http": "workspace:*",
         "@bunavel/outbox": "workspace:*",
         "@bunavel/sql": "workspace:*",
+        "@bunavel/store-kit": "workspace:*",
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
@@ -636,6 +650,7 @@
         "@bunavel/http": "workspace:^",
         "@bunavel/outbox": "workspace:^",
         "@bunavel/sql": "workspace:^",
+        "@bunavel/store-kit": "workspace:^",
       },
       "optionalPeers": [
         "@bunavel/events",
@@ -649,12 +664,14 @@
         "@bunavel/events": "workspace:*",
         "@bunavel/http": "workspace:*",
         "@bunavel/sql": "workspace:*",
+        "@bunavel/store-kit": "workspace:*",
       },
       "peerDependencies": {
         "@bunavel/core": "workspace:^",
         "@bunavel/events": "workspace:^",
         "@bunavel/http": "workspace:^",
         "@bunavel/sql": "workspace:^",
+        "@bunavel/store-kit": "workspace:^",
       },
       "optionalPeers": [
         "@bunavel/events",
@@ -759,6 +776,8 @@
     "@bunavel/sql": ["@bunavel/sql@workspace:packages/sql"],
 
     "@bunavel/storage": ["@bunavel/storage@workspace:packages/storage"],
+
+    "@bunavel/store-kit": ["@bunavel/store-kit@workspace:packages/store-kit"],
 
     "@bunavel/telemetry": ["@bunavel/telemetry@workspace:packages/telemetry"],
 

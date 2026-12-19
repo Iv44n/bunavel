@@ -1,4 +1,5 @@
 import type { SQL } from 'bun';
+import { affectedRows } from '@bunavel/store-kit';
 import type { WebhookDeliveryStats } from '../../interfaces/delivery.interface';
 import type { AttemptRow, DeliveryQuery, DeliveryRow } from '../../interfaces/store.interface';
 import { attemptFrom, deliveryFrom, num } from './rows';
@@ -7,8 +8,7 @@ import type { WebhookTables } from './schema';
 type Raw = Record<string, unknown>;
 
 /** Rows a write statement changed, across adapters. */
-export const changed = (r: { affectedRows?: number | null; count?: number | null }): number =>
-  Number(r.affectedRows ?? r.count ?? 0);
+export const changed = affectedRows;
 
 /** The reads and bulk writes of the delivery log, shared by every dialect. Run prune in a transaction. */
 

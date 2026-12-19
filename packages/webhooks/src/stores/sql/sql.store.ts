@@ -1,5 +1,11 @@
 import type { SQL } from 'bun';
 import { checkLegacyTable } from '@bunavel/sql';
+import {
+  detectDialect,
+  migrateByDefault,
+  outsideAppTransactions,
+  ReadyOnce,
+} from '@bunavel/store-kit';
 import type { WebhookDeliveryStats } from '../../interfaces/delivery.interface';
 import type {
   AttemptRow,
@@ -32,13 +38,10 @@ type Raw = Record<string, unknown>;
 
 /** The dialect of a Bun SQL client, from the adapter its URL or options chose. */
 export function dialectOf(sql: SQL): WebhookDialectName {
-  const adapter = (sql as { options?: { adapter?: string } }).options?.adapter ?? 'postgres';
-
-  if (adapter === 'mariadb' || adapter === 'mysql') return 'mysql';
-
-  if (adapter === 'postgres' || adapter === 'sqlite') return adapter;
-
-  throw new TypeError(`webhook store: unsupported Bun.sql adapter "${adapter}"`);
+  return detectDialect(
+    sql,
+    (adapter) => new TypeError(`webhook store: unsupported Bun.sql adapter "${adapter}"`),
+  );
 }
 
 export interface SqlWebhookStoreConfig {
@@ -63,7 +66,7 @@ export class SqlWebhookStore implements WebhookStore {
   readonly tables: WebhookTables;
   private readonly migrate: boolean;
   private readonly defaultPrefix: boolean;
-  private ready: Promise<void> | undefined;
+  private readonly readiness = new ReadyOnce(() => this.setUp());
 
   constructor(
     readonly sql: SQL,
@@ -71,22 +74,17 @@ export class SqlWebhookStore implements WebhookStore {
   ) {
     this.dialect = dialectOf(sql);
     this.tables = webhookTables(this.dialect, config.prefix);
-    this.migrate = config.migrate ?? process.env.NODE_ENV !== 'production';
+    this.migrate = migrateByDefault(config.migrate);
     this.defaultPrefix = config.prefix === undefined;
   }
 
   private exec<T>(fn: (sql: SQL) => Promise<T>): Promise<T> {
-    if (this.dialect !== 'sqlite') return fn(this.sql);
-
-    return this.sql.begin('immediate', (tx) => fn(tx)) as Promise<T>;
+    return outsideAppTransactions(this.sql, this.dialect, fn);
   }
 
   /** Create or upgrade the schema (`migrate`), else check it's current. Once. */
   init(): Promise<void> {
-    return (this.ready ??= this.setUp().catch((error: unknown) => {
-      this.ready = undefined;
-      throw error;
-    }));
+    return this.readiness.ready();
   }
 
   private async setUp(): Promise<void> {
@@ -106,7 +104,7 @@ export class SqlWebhookStore implements WebhookStore {
 
   /** The applied schema version, 0 when the tables don't exist. */
   version(): Promise<number> {
-    return schemaVersion(this.sql, this.tables);
+    return schemaVersion(this.sql, this.dialect, this.tables);
   }
 
   // ---- endpoints ----

@@ -1,4 +1,5 @@
 import type { SQL } from 'bun';
+import { detectDialect } from '@bunavel/store-kit';
 import type { OutboxDialect } from '../interfaces/outbox-dialect.interface';
 import type { OutboxDialectName } from '../outbox.types';
 import { mysqlDialect } from './mysql.dialect';
@@ -13,15 +14,12 @@ const DIALECTS: Record<OutboxDialectName, OutboxDialect> = {
 
 /** The dialect of a Bun SQL client, from the adapter its URL or options chose. */
 export function dialectOf(sql: SQL): OutboxDialect {
-  const adapter = (sql as { options?: { adapter?: string } }).options?.adapter ?? 'postgres';
-
-  if (adapter === 'mariadb') return mysqlDialect;
-
-  const dialect = DIALECTS[adapter as OutboxDialectName];
-
-  if (!dialect) throw new Error(`OutboxModule: unsupported Bun.sql adapter "${adapter}"`);
-
-  return dialect;
+  return DIALECTS[
+    detectDialect(
+      sql,
+      (adapter) => new Error(`OutboxModule: unsupported Bun.sql adapter "${adapter}"`),
+    )
+  ];
 }
 
 /** The dialect named `name`, or undefined. */

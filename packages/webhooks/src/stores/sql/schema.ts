@@ -1,6 +1,15 @@
-export type WebhookDialectName = 'postgres' | 'mysql' | 'sqlite';
+import {
+  bigintType,
+  createTableTail,
+  IDENTIFIER,
+  isSqlDialect,
+  MigrationRunner,
+  prefixedTable,
+  quoteIdentifier,
+} from '@bunavel/store-kit';
+import { WebhookSchemaError } from '../../errors';
 
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export type WebhookDialectName = 'postgres' | 'mysql' | 'sqlite';
 
 /** The tables of one store, checked. */
 export interface WebhookTables {
@@ -26,16 +35,15 @@ export function webhookTables(
   if (
     parts.length < 1 ||
     parts.length > (dialect === 'postgres' ? 2 : 1) ||
-    (schema !== undefined && !IDENT.test(schema)) ||
-    !(base === '' || /^[A-Za-z_][A-Za-z0-9_]*$/.test(base)) ||
+    (schema !== undefined && !IDENTIFIER.test(schema)) ||
+    !(base === '' || IDENTIFIER.test(base)) ||
     base.length > 40
   )
     throw new TypeError(
       `webhook store: prefix must be letters, digits and _${dialect === 'postgres' ? ', optionally after "schema."' : ''}, got ${String(prefix)}`,
     );
 
-  const name = (t: string) => (schema ? `${schema}.${base}${t}` : `${base}${t}`);
-  const q = dialect === 'mysql' ? '`' : '"';
+  const name = (t: string) => prefixedTable(base, t, schema);
 
   return {
     endpoints: name('endpoints'),
@@ -44,11 +52,7 @@ export function webhookTables(
     attempts: name('attempts'),
     migrations: name('migrations'),
     base,
-    quote: (n) =>
-      n
-        .split('.')
-        .map((p) => `${q}${p}${q}`)
-        .join('.'),
+    quote: (n) => quoteIdentifier(dialect, n),
   };
 }
 
@@ -62,10 +66,10 @@ export function migrations(dialect: WebhookDialectName, t: WebhookTables): strin
   const mysql = dialect === 'mysql';
   const id = mysql ? 'varchar(64) collate utf8mb4_bin' : 'varchar(64)';
   const name = mysql ? 'varchar(191) collate utf8mb4_bin' : 'varchar(191)';
-  const big = dialect === 'sqlite' ? 'integer' : 'bigint';
+  const big = bigintType(dialect);
   const int = dialect === 'sqlite' ? 'integer' : 'int';
   const body = mysql ? 'longtext' : 'text';
-  const tail = mysql ? ' engine=InnoDB default charset=utf8mb4' : '';
+  const tail = createTableTail(dialect);
   const keys = (list: string[]) => (mysql ? list.map((k) => `,\n  ${k}`).join('') : '');
   const indexes = (list: Array<[string, string, string]>) =>
     mysql
@@ -152,6 +156,27 @@ export function migrations(dialect: WebhookDialectName, t: WebhookTables): strin
 }
 
 /**
+ * The webhook schema's migrations. No lock: every statement is `create ... if not exists` and
+ * version rows are inserted ignoring conflicts, so instances booting together can all run them.
+ * The first version creates the versions table itself.
+ */
+export function migrationRunner(dialect: WebhookDialectName, t: WebhookTables): MigrationRunner {
+  return new MigrationRunner({
+    dialect,
+    table: t.migrations,
+    steps: migrations(dialect, t).map((statements, i) => ({ version: i + 1, statements })),
+    pending: 'after-latest',
+    versionErrors: 'any',
+    // A concurrent `create ... if not exists` from another instance can fail once.
+    retry: () => true,
+    statementError: (error) =>
+      new WebhookSchemaError(`webhook store: migrating failed: ${(error as Error)?.message}`, {
+        cause: error,
+      }),
+  });
+}
+
+/**
  * The DDL of the webhook tables, for your own migrations: every statement ending in `;`,
  * with the version rows the store checks at boot (`migrate: false`).
  */
@@ -159,25 +184,10 @@ export function migrationSql(
   dialect: WebhookDialectName,
   options: { prefix?: string } = {},
 ): string {
-  if (dialect !== 'postgres' && dialect !== 'mysql' && dialect !== 'sqlite')
+  if (!isSqlDialect(dialect))
     throw new TypeError(
       `migrationSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
     );
 
-  const t = webhookTables(dialect, options.prefix);
-  const out: string[] = [];
-
-  migrations(dialect, t).forEach((statements, i) => {
-    out.push(...statements.map((s) => `${s};`));
-    const version = i + 1;
-    const insert = `insert into ${t.quote(t.migrations)} (version, applied_at) values (${version}, 0)`;
-
-    out.push(
-      dialect === 'mysql'
-        ? `insert ignore into ${t.quote(t.migrations)} (version, applied_at) values (${version}, 0);`
-        : `${insert} on conflict (version) do nothing;`,
-    );
-  });
-
-  return out.join('\n');
+  return migrationRunner(dialect, webhookTables(dialect, options.prefix)).script();
 }

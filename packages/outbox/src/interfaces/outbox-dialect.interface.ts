@@ -41,12 +41,6 @@ export interface OutboxDialect {
    * migrations run it to recreate a table that went missing after its version was recorded.
    */
   schema(names: TableNames): string[];
-  /**
-   * SQLite: the client is one connection, so a statement sent while the app has a
-   * transaction open runs inside it (and is rolled back with it). The store then runs each
-   * of its own statements in a `sql.begin()` of its own, which queues behind that one.
-   */
-  readonly ownTransactions?: boolean;
   /** One-time connection setup (SQLite's busy timeout). */
   prepare?(sql: SQL): Promise<void>;
   /**

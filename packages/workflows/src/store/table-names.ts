@@ -1,6 +1,5 @@
+import { IDENTIFIER, prefixedTable, quoteIdentifier } from '@bunavel/store-kit';
 import type { WorkflowDialectName } from '../workflows.types';
-
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** The store's tables, checked; `quote()` quotes for DDL in the dialect's style. */
 export interface TableNames {
@@ -37,7 +36,7 @@ export function tableNames(
   prefix = 'bunavel_workflow_',
   schema?: string,
 ): TableNames {
-  if (typeof prefix !== 'string' || !(prefix === '' || /^[A-Za-z_][A-Za-z0-9_]*$/.test(prefix)))
+  if (typeof prefix !== 'string' || !(prefix === '' || IDENTIFIER.test(prefix)))
     throw new TypeError(
       `WorkflowsModule: store.tablePrefix must be letters, digits and _ (not starting with a digit), got ${String(prefix)}`,
     );
@@ -49,14 +48,12 @@ export function tableNames(
     if (dialect !== 'postgres')
       throw new TypeError('WorkflowsModule: store.schema applies to Postgres only');
 
-    if (!IDENT.test(schema) || schema.length > 63)
+    if (!IDENTIFIER.test(schema) || schema.length > 63)
       throw new TypeError(`WorkflowsModule: store.schema must be an identifier, got ${schema}`);
   }
 
-  const q = dialect === 'mysql' ? '`' : '"';
-  const qualify = (t: string) => (schema ? `${schema}.${prefix}${t}` : `${prefix}${t}`);
   const [instances, journal, signals, waits, schedules, rateLimits, locks, migrations] = TABLES.map(
-    qualify,
+    (t) => prefixedTable(prefix, t, schema),
   ) as [string, string, string, string, string, string, string, string];
 
   return {
@@ -69,11 +66,7 @@ export function tableNames(
     locks,
     migrations,
     prefix,
-    quote: (name) =>
-      name
-        .split('.')
-        .map((p) => `${q}${p}${q}`)
-        .join('.'),
-    index: (suffix) => `${q}${prefix}${suffix}${q}`,
+    quote: (name) => quoteIdentifier(dialect, name),
+    index: (suffix) => quoteIdentifier(dialect, `${prefix}${suffix}`),
   };
 }

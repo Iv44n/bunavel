@@ -1,6 +1,12 @@
-import { sql as defaultSql, type SQL } from 'bun';
+import type { SQL } from 'bun';
 import { inject } from '@bunavel/core';
 import { checkLegacyTable, SqlModule } from '@bunavel/sql';
+import {
+  affectedRows,
+  outsideAppTransactions,
+  ReadyOnce,
+  resolveSqlClient,
+} from '@bunavel/store-kit';
 import { OutboxSchemaError } from '../errors';
 import type { OutboxDialect, OutboxRow } from '../interfaces/outbox-dialect.interface';
 import type { OutboxStats } from '../interfaces/outbox-stats.interface';
@@ -39,8 +45,7 @@ export interface FailOutcome {
 }
 
 /** Rows a write statement changed, across adapters. */
-export const changed = (result: { affectedRows?: number | null; count?: number | null }): number =>
-  Number(result.affectedRows ?? result.count ?? 0);
+export const changed = affectedRows;
 
 /**
  * The outbox tables on one Bun SQL client: schema, inserts, claims and the state changes
@@ -49,10 +54,11 @@ export const changed = (result: { affectedRows?: number | null; count?: number |
  */
 export class OutboxStore {
   private readonly options = inject(OUTBOX_OPTIONS);
-  readonly sql: SQL = resolveSql(
+  readonly sql: SQL = resolveSqlClient(
     this.options.sql,
     this.options.connection,
     inject(SqlModule.token(this.options.connection), { optional: true }),
+    'OutboxModule',
   );
   readonly dialect: OutboxDialect = dialectOf(this.sql);
   readonly names: TableNames = tableNames(
@@ -60,7 +66,7 @@ export class OutboxStore {
     this.options.table,
     this.options.inboxTable,
   );
-  private ready: Promise<void> | undefined;
+  private readonly readiness = new ReadyOnce(() => this.setUp());
 
   /**
    * Run statements outside the app's transactions. On SQLite (one connection) that means a
@@ -69,11 +75,9 @@ export class OutboxStore {
    * an open `sql.begin()` on SQLite; it waits for itself.
    */
   exec<T>(fn: (sql: SQL) => Promise<T>): Promise<T> {
-    if (!this.dialect.ownTransactions) return fn(this.sql);
-
     // IMMEDIATE takes the write lock up front: two processes on one file then wait for each
     // other (busy timeout) instead of failing a read-to-write upgrade with SQLITE_BUSY.
-    return this.sql.begin('immediate', (tx) => fn(tx)) as Promise<T>;
+    return outsideAppTransactions(this.sql, this.dialect.name, fn);
   }
 
   /** The database clock (epoch ms), as an SQL fragment for `client`. */
@@ -87,10 +91,7 @@ export class OutboxStore {
 
   /** Create the tables (ensureSchema) or check they exist. Once; a failure can be retried. */
   init(): Promise<void> {
-    return (this.ready ??= this.setUp().catch((error: unknown) => {
-      this.ready = undefined;
-      throw error;
-    }));
+    return this.readiness.ready();
   }
 
   private async setUp(): Promise<void> {
@@ -124,7 +125,7 @@ export class OutboxStore {
 
   private async checkSchema(): Promise<void> {
     const n = this.names;
-    const version = await schemaVersion(this.sql, n);
+    const version = await schemaVersion(this.sql, this.dialect, n);
     const broken =
       (await probeSchema(this.sql, this.dialect, n)).find((t) => !t.ok) ??
       (version < LATEST_VERSION
@@ -257,21 +258,4 @@ export class OutboxStore {
 
     return this.exec((sql) => sweep(sql, this.names, limit));
   }
-}
-
-function resolveSql(
-  explicit: SQL | undefined,
-  connection: string | undefined,
-  fromModule: SQL | undefined,
-): SQL {
-  if (explicit) return explicit;
-
-  if (fromModule) return fromModule;
-
-  if (connection !== undefined)
-    throw new Error(
-      `OutboxModule: no SqlModule connection named "${connection}"; register it with SqlModule.forRoot({ name: '${connection}', ... })`,
-    );
-
-  return defaultSql;
 }

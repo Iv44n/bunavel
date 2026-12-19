@@ -123,6 +123,9 @@ aren't; see [Deployment](/docs/deployment#optional-peers).
 
 The repository is a Bun workspace: each module is an internal `@bunavel/*` workspace package under
 `packages/`, and `bun run pack:bunavel` assembles them into the one `bunavel` package that is published.
+One has no entry of its own: `@bunavel/store-kit` holds what the SQL stores (outbox, workflows,
+webhooks, session, idempotency, locks) share, such as dialect detection, table naming and the versioned
+migration runner, and ships inside `bunavel` only as their dependency.
 Apps, samples and benchmarks import `bunavel` only, so they double as a check that the exports work.
 
 ```sh

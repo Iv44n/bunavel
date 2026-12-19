@@ -39,14 +39,16 @@
     "@bunavel/events": "workspace:*",
     "@bunavel/http": "workspace:*",
     "@bunavel/outbox": "workspace:*",
-    "@bunavel/sql": "workspace:*"
+    "@bunavel/sql": "workspace:*",
+    "@bunavel/store-kit": "workspace:*"
   },
   "peerDependencies": {
     "@bunavel/core": "workspace:^",
     "@bunavel/events": "workspace:^",
     "@bunavel/http": "workspace:^",
     "@bunavel/outbox": "workspace:^",
-    "@bunavel/sql": "workspace:^"
+    "@bunavel/sql": "workspace:^",
+    "@bunavel/store-kit": "workspace:^"
   },
   "peerDependenciesMeta": {
     "@bunavel/events": {

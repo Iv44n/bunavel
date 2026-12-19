@@ -1,4 +1,5 @@
-import { codeOf, type WorkflowDialect } from './dialect.interface';
+import { codeOf } from '@bunavel/store-kit';
+import type { WorkflowDialect } from './dialect.interface';
 
 const TRANSIENT = new Set(['40P01', '40001', '55P03']);
 
@@ -30,14 +31,6 @@ export const postgresDialect: WorkflowDialect = {
   async lockRow(tx, table, key) {
     await tx`insert into ${tx(table)} (lock_key) values (${key})
              on conflict (lock_key) do update set lock_key = excluded.lock_key`;
-  },
-
-  withMigrationLock(sql, fn) {
-    return sql.begin(async (tx) => {
-      await tx`select pg_advisory_xact_lock(hashtext('bunavel:workflows:migrate'))`;
-
-      return fn(tx);
-    }) as Promise<never>;
   },
 
   isTransient(error) {

@@ -1,6 +1,5 @@
+import { quoteIdentifier, siblingTable, splitTableName } from '@bunavel/store-kit';
 import type { OutboxDialectName } from '../outbox.types';
-
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** The tables of one outbox, checked and quoted. */
 export interface TableNames {
@@ -19,10 +18,10 @@ export interface TableNames {
 }
 
 function parts(what: string, name: string, dialect: OutboxDialectName): string[] {
-  const list = typeof name === 'string' ? name.split('.') : [];
   const max = dialect === 'sqlite' ? 1 : 2;
+  const list = splitTableName(name, max, 48);
 
-  if (list.length < 1 || list.length > max || !list.every((p) => IDENT.test(p) && p.length <= 48)) {
+  if (!list) {
     throw new Error(
       `OutboxModule: ${what} must be ${max === 2 ? '"name" or "schema.name"' : '"name"'} (letters, digits, _), got ${String(name)}`,
     );
@@ -42,19 +41,14 @@ export function tableNames(
 ): TableNames {
   const m = parts('table', messages, dialect);
   const i = parts('inboxTable', inbox, dialect);
-  const q = dialect === 'mysql' ? '`' : '"';
 
   return {
     messages,
     inbox,
-    keys: [...m.slice(0, -1), `${m.at(-1)!}_keys`].join('.'),
-    migrations: [...m.slice(0, -1), `${m.at(-1)!}_migrations`].join('.'),
+    keys: siblingTable(messages, '_keys'),
+    migrations: siblingTable(messages, '_migrations'),
     messagesBase: m.at(-1)!,
     inboxBase: i.at(-1)!,
-    quote: (name) =>
-      name
-        .split('.')
-        .map((p) => `${q}${p}${q}`)
-        .join('.'),
+    quote: (name) => quoteIdentifier(dialect, name),
   };
 }

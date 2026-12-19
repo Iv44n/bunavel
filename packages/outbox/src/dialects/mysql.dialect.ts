@@ -1,4 +1,5 @@
 import type { SQL } from 'bun';
+import { errnoOf } from '@bunavel/store-kit';
 import type { OutboxDialect, OutboxRow } from '../interfaces/outbox-dialect.interface';
 import type { TableNames } from '../utils/table-names';
 
@@ -197,10 +198,4 @@ function hasSnapshotIsolation(sql: SQL): Promise<boolean> {
   }
 
   return known;
-}
-
-function errnoOf(error: unknown): number {
-  const e = error as { errno?: unknown } | null;
-
-  return typeof e?.errno === 'number' ? e.errno : -1;
 }

@@ -1,5 +1,17 @@
 import type { SQL } from 'bun';
 import { checkLegacyTable, SqlModule } from '@bunavel/sql';
+import {
+  bigintType,
+  createTableTail,
+  detectDialect,
+  ensureBusyTimeout,
+  epochMsSql,
+  isSqlDialect,
+  migrateByDefault,
+  quoteIdentifier,
+  splitTableName,
+  type SqlDialectName,
+} from '@bunavel/store-kit';
 import type {
   SessionRecord,
   SessionStore,
@@ -7,32 +19,20 @@ import type {
 } from '../interfaces/store.interface';
 import { hashId } from '../utils/session-id';
 
-type Dialect = 'postgres' | 'mysql' | 'sqlite';
-const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,47}$/;
-
-/** Epoch ms on the database's clock, per dialect. */
-const NOW: Record<Dialect, string> = {
-  postgres: '(extract(epoch from clock_timestamp()) * 1000)::bigint',
-  mysql: 'cast(unix_timestamp(current_timestamp(3)) * 1000 as signed)',
-  // julianday() works on every SQLite (unixepoch('subsec') needs 3.42).
-  sqlite: "cast((julianday('now') - 2440587.5) * 86400000 as integer)",
-};
+type Dialect = SqlDialectName;
 
 function dialectOf(sql: SQL): Dialect {
-  const adapter = (sql as { options?: { adapter?: string } }).options?.adapter ?? 'postgres';
-
-  if (adapter === 'mariadb' || adapter === 'mysql') return 'mysql';
-
-  if (adapter === 'postgres' || adapter === 'sqlite') return adapter;
-
-  throw new TypeError(`sqlStore: unsupported Bun.sql adapter "${adapter}"`);
+  return detectDialect(
+    sql,
+    (adapter) => new TypeError(`sqlStore: unsupported Bun.sql adapter "${adapter}"`),
+  );
 }
 
 function tableParts(dialect: Dialect, table: string): string[] {
-  const parts = typeof table === 'string' ? table.split('.') : [];
   const max = dialect === 'postgres' ? 2 : 1;
+  const parts = splitTableName(table, max, 48);
 
-  if (parts.length < 1 || parts.length > max || !parts.every((p) => IDENT.test(p)))
+  if (!parts)
     throw new TypeError(
       `sqlStore: table must be ${max === 2 ? '"name" or "schema.name"' : '"name"'} (letters, digits, _), got ${String(table)}`,
     );
@@ -42,11 +42,10 @@ function tableParts(dialect: Dialect, table: string): string[] {
 
 function ddl(dialect: Dialect, table: string): string[] {
   const parts = tableParts(dialect, table);
-  const q = dialect === 'mysql' ? '`' : '"';
-  const t = parts.map((p) => `${q}${p}${q}`).join('.');
-  const idx = `${q}${parts.at(-1)!}_expires_idx${q}`;
+  const t = quoteIdentifier(dialect, parts.join('.'));
+  const idx = quoteIdentifier(dialect, `${parts.at(-1)!}_expires_idx`);
   const mysql = dialect === 'mysql';
-  const big = dialect === 'sqlite' ? 'integer' : 'bigint';
+  const big = bigintType(dialect);
 
   return [
     `create table if not exists ${t} (
@@ -54,14 +53,14 @@ function ddl(dialect: Dialect, table: string): string[] {
   data ${mysql ? 'mediumtext' : 'text'} not null,
   last_seen ${big} not null,
   expires_at ${big} not null${mysql ? `,\n  key ${idx} (expires_at)` : ''}
-)${mysql ? ' engine=InnoDB default charset=utf8mb4' : ''}`,
+)${createTableTail(dialect)}`,
     ...(mysql ? [] : [`create index if not exists ${idx} on ${t} (expires_at)`]),
   ];
 }
 
 /** The sessions table's DDL for your own migrations, every statement ending in `;`. */
 export function sessionSchemaSql(dialect: Dialect, options: { table?: string } = {}): string {
-  if (dialect !== 'postgres' && dialect !== 'mysql' && dialect !== 'sqlite')
+  if (!isSqlDialect(dialect))
     throw new TypeError(
       `sessionSchemaSql: dialect must be postgres, mysql or sqlite, got ${String(dialect)}`,
     );
@@ -109,16 +108,12 @@ export class SqlSessionStore implements SessionStore {
     this.table = options.table ?? 'bunavel_sessions';
     this.defaultTable = options.table === undefined;
     tableParts(this.dialect, this.table);
-    this.migrate = options.migrate ?? process.env.NODE_ENV !== 'production';
+    this.migrate = migrateByDefault(options.migrate);
     this.pruneInterval = options.pruneInterval ?? 10 * 60_000;
   }
 
   async init(): Promise<void> {
-    if (this.dialect === 'sqlite') {
-      const [row] = await this.sql<Array<{ timeout: number }>>`pragma busy_timeout`;
-
-      if (!row || Number(row.timeout) === 0) await this.sql`pragma busy_timeout = 5000`;
-    }
+    if (this.dialect === 'sqlite') await ensureBusyTimeout(this.sql);
 
     if (this.defaultTable)
       await checkLegacyTable(this.sql, {
@@ -247,7 +242,7 @@ export class SqlSessionStore implements SessionStore {
 
   /** The database's clock in epoch ms, so instances with skewed clocks agree on expiry. */
   private now() {
-    return this.sql.unsafe(NOW[this.dialect]);
+    return this.sql.unsafe(epochMsSql(this.dialect));
   }
 }
 

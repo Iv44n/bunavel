@@ -1,5 +1,12 @@
 import type { SQL } from 'bun';
 import { checkLegacyTable, SqlModule } from '@bunavel/sql';
+import {
+  affectedRows,
+  ensureBusyTimeout,
+  epochMsSql,
+  migrateByDefault,
+  ReadyOnce,
+} from '@bunavel/store-kit';
 import type {
   ClaimResult,
   IdempotencyRecord,
@@ -35,17 +42,8 @@ export interface SqlIdempotencyStoreFactoryOptions extends SqlIdempotencyStoreOp
   connection?: string;
 }
 
-/** Epoch ms on the database's clock, per dialect. */
-const NOW: Record<SqlDialectName, string> = {
-  postgres: '(extract(epoch from clock_timestamp()) * 1000)::bigint',
-  mysql: 'cast(unix_timestamp(current_timestamp(3)) * 1000 as signed)',
-  // julianday() works on every SQLite (unixepoch('subsec') needs 3.42).
-  sqlite: "cast((julianday('now') - 2440587.5) * 86400000 as integer)",
-};
-
 const num = (v: unknown): number => (typeof v === 'number' ? v : Number(v));
-const affected = (r: { affectedRows?: number | null; count: number }): number =>
-  r.affectedRows ?? r.count;
+const affected = affectedRows;
 
 /**
  * Keys in a table on a Bun SQL client: Postgres, MySQL 8 or SQLite. A claim inserts the key
@@ -60,7 +58,7 @@ export class SqlIdempotencyStore implements IdempotencyStore {
   private readonly defaultTable: boolean;
   private readonly pruneInterval: number;
   private timer: ReturnType<typeof setInterval> | undefined;
-  private ready: Promise<void> | undefined;
+  private readonly readiness = new ReadyOnce(() => this.setUp());
 
   constructor(
     readonly sql: SQL,
@@ -70,23 +68,16 @@ export class SqlIdempotencyStore implements IdempotencyStore {
     this.table = options.table ?? 'bunavel_idempotency_keys';
     this.defaultTable = options.table === undefined;
     checkTable(this.dialect, this.table, 'sqlStore');
-    this.migrate = options.migrate ?? process.env.NODE_ENV !== 'production';
+    this.migrate = migrateByDefault(options.migrate);
     this.pruneInterval = options.pruneInterval ?? 10 * 60_000;
   }
 
   init(): Promise<void> {
-    return (this.ready ??= this.setUp().catch((error: unknown) => {
-      this.ready = undefined;
-      throw error;
-    }));
+    return this.readiness.ready();
   }
 
   private async setUp(): Promise<void> {
-    if (this.dialect === 'sqlite') {
-      const [row] = await this.sql<Array<{ timeout: number }>>`pragma busy_timeout`;
-
-      if (!row || Number(row.timeout) === 0) await this.sql`pragma busy_timeout = 5000`;
-    }
+    if (this.dialect === 'sqlite') await ensureBusyTimeout(this.sql);
 
     if (this.defaultTable)
       await checkLegacyTable(this.sql, {
@@ -243,7 +234,7 @@ export class SqlIdempotencyStore implements IdempotencyStore {
 
   /** The database's clock in epoch ms, so instances with skewed clocks agree on expiry. */
   private now() {
-    return this.sql.unsafe(NOW[this.dialect]);
+    return this.sql.unsafe(epochMsSql(this.dialect));
   }
 
   private t() {

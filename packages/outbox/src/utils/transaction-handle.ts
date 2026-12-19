@@ -1,7 +1,7 @@
 import type { SQL } from 'bun';
 import { unwrapSql } from '@bunavel/sql';
+import { isBunTransaction } from '@bunavel/store-kit';
 import { OutboxTransactionRequiredError } from '../errors';
-import { isTransaction } from './is-transaction';
 
 /**
  * The `sql.begin()` handle to write in: `tx` itself, or the one under a Drizzle transaction
@@ -11,7 +11,7 @@ import { isTransaction } from './is-transaction';
 export function transactionHandle(tx: unknown, where: string): SQL {
   const sql = unwrapSql(tx);
 
-  if (sql && isTransaction(sql)) return sql;
+  if (sql && isBunTransaction(sql)) return sql;
 
   if (sql) throw new OutboxTransactionRequiredError(where, sql === tx ? 'connection' : 'database');
 

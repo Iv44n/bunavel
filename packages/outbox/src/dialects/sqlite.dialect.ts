@@ -1,3 +1,4 @@
+import { ensureBusyTimeout } from '@bunavel/store-kit';
 import type { OutboxDialect, OutboxRow } from '../interfaces/outbox-dialect.interface';
 import type { TableNames } from '../utils/table-names';
 
@@ -12,12 +13,11 @@ const NOW = "cast(unixepoch('subsec') * 1000 as integer)";
  *
  * Bun's SQLite client is a single connection: a statement sent while a `sql.begin()` is
  * open runs inside that transaction. So the store wraps each relay/inbox statement in a
- * transaction of its own (`ownTransactions`), which waits for the app's to finish.
+ * transaction of its own (`OutboxStore.exec()`), which waits for the app's to finish.
  */
 export const sqliteDialect: OutboxDialect = {
   name: 'sqlite',
   supportsListen: false,
-  ownTransactions: true,
 
   nowSql: NOW,
   now: (client) => client.unsafe(NOW),
@@ -60,13 +60,9 @@ export const sqliteDialect: OutboxDialect = {
     ];
   },
 
-  async prepare(sql): Promise<void> {
-    // A second process writing the same file makes statements fail with SQLITE_BUSY at once
-    // unless a busy timeout is set. Keep one the app chose.
-    const [row] = await sql<Array<{ timeout: number }>>`pragma busy_timeout`;
-
-    if (!row || Number(row.timeout) === 0) await sql`pragma busy_timeout = 5000`;
-  },
+  // A second process writing the same file makes statements fail with SQLITE_BUSY at once
+  // unless a busy timeout is set. Keeps one the app chose.
+  prepare: ensureBusyTimeout,
 
   async claim(sql, n, batch, leaseMs, token): Promise<OutboxRow[]> {
     const t = sql(n.messages);

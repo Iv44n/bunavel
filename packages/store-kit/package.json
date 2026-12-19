@@ -1,0 +1,37 @@
+{
+  "name": "@bunavel/store-kit",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Internal toolkit shared by bunavel's SQL-backed stores on Bun.sql: dialect detection, identifier quoting and table naming, a versioned migration runner with a database-wide lock, readiness and transaction helpers.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "sql",
+    "postgres",
+    "mysql",
+    "sqlite",
+    "migrations"
+  ],
+  "homepage": "https://github.com/faithfulojebiyi/bunavel#readme",
+  "bugs": {
+    "url": "https://github.com/faithfulojebiyi/bunavel/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/faithfulojebiyi/bunavel.git",
+    "directory": "packages/store-kit"
+  },
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "bun": ">=1.5.0"
+  }
+}

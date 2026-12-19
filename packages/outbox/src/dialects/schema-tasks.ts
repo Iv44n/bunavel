@@ -1,4 +1,11 @@
 import type { SQL } from 'bun';
+import {
+  bigintType,
+  createTableTail,
+  isCreateRace,
+  MigrationRunner,
+  retryStatement,
+} from '@bunavel/store-kit';
 import type { OutboxDialect } from '../interfaces/outbox-dialect.interface';
 import { DEFAULT_INBOX_TABLE, DEFAULT_TABLE } from '../outbox.constants';
 import type {
@@ -7,7 +14,6 @@ import type {
   OutboxTableStatus,
 } from '../interfaces/outbox-schema.interface';
 import type { OutboxDialectName } from '../outbox.types';
-import { num } from '../utils/rows';
 import { tableNames, type TableNames } from '../utils/table-names';
 import { dialectNamed, dialectOf } from './create-dialect';
 
@@ -54,59 +60,40 @@ export function schemaTarget(
 
 /** @internal The DDL of the table that records applied versions. */
 export function migrationsTableSql(dialect: OutboxDialect, names: TableNames): string {
-  const big = dialect.name === 'sqlite' ? 'integer' : 'bigint';
-  const tail = dialect.name === 'mysql' ? ' engine=InnoDB default charset=utf8mb4' : '';
-
   return `create table if not exists ${names.quote(names.migrations)} (
   version integer not null primary key,
-  applied_at ${big} not null
-)${tail}`;
+  applied_at ${bigintType(dialect.name)} not null
+)${createTableTail(dialect.name)}`;
 }
 
 /**
- * @internal Record `version` as applied, at the database's clock (a no-op when another
- * instance already did).
+ * @internal The outbox's versioned migrations. No lock: every statement is
+ * `create ... if not exists` and versions are recorded ignoring conflicts, so instances booting
+ * together can all run them; a lost creation race on Postgres is retried. `applied_at` is the
+ * database's clock.
  */
-export function recordVersionSql(
-  dialect: OutboxDialect,
-  names: TableNames,
-  version: number,
-): string {
-  const t = names.quote(names.migrations);
-  const at = dialect.nowSql;
-
-  return dialect.name === 'mysql'
-    ? `insert ignore into ${t} (version, applied_at) values (${version}, ${at})`
-    : `insert into ${t} (version, applied_at) values (${version}, ${at}) on conflict (version) do nothing`;
-}
-
-/** A "table doesn't exist" error from Postgres, MySQL/MariaDB or SQLite. */
-function isMissingTable(error: unknown): boolean {
-  const e = error as { errno?: unknown; code?: unknown; message?: unknown };
-
-  return (
-    e?.errno === '42P01' ||
-    e?.errno === 1146 ||
-    e?.code === 'ER_NO_SUCH_TABLE' ||
-    /no such table/i.test(String(e?.message ?? ''))
-  );
+export function migrationRunner(dialect: OutboxDialect, names: TableNames): MigrationRunner {
+  return new MigrationRunner({
+    dialect: dialect.name,
+    table: names.migrations,
+    tableSql: migrationsTableSql(dialect, names),
+    steps: migrations(dialect, names).map((statements, i) => ({ version: i + 1, statements })),
+    pending: 'after-latest',
+    appliedAtSql: dialect.nowSql,
+    retry: isCreateRace,
+  });
 }
 
 /**
  * @internal The applied version, 0 when the migrations table is missing or empty. Any other
  * error (no permission, a lost connection) is thrown, never read as version 0.
  */
-export async function schemaVersion(sql: SQL, names: TableNames): Promise<number> {
-  try {
-    const [row] = await sql<Array<{ v: number | string | null }>>`
-      select max(version) as v from ${sql(names.migrations)}`;
-
-    return row?.v === null || row?.v === undefined ? 0 : num(row.v);
-  } catch (error) {
-    if (isMissingTable(error)) return 0;
-
-    throw error;
-  }
+export function schemaVersion(
+  sql: SQL,
+  dialect: OutboxDialect,
+  names: TableNames,
+): Promise<number> {
+  return migrationRunner(dialect, names).version(sql);
 }
 
 /**
@@ -121,18 +108,8 @@ export async function applyMigrations(
 ): Promise<{ applied: number[]; created: string[] }> {
   // Connect once first: a wrong password or an unreachable host fails at once, not retried.
   await sql`select 1`;
-  await retrying(() => sql.unsafe(migrationsTableSql(dialect, names)));
 
-  const from = await schemaVersion(sql, names);
-  const all = migrations(dialect, names);
-  const applied: number[] = [];
-
-  for (let v = from + 1; v <= LATEST_VERSION; v++) {
-    for (const statement of all[v - 1]!) await retrying(() => sql.unsafe(statement));
-
-    await sql.unsafe(recordVersionSql(dialect, names, v));
-    applied.push(v);
-  }
+  const applied = await migrationRunner(dialect, names).run(sql);
 
   // A table dropped since (a dev reset) or another inbox table name: the version record alone
   // can't tell. The dialect's schema() is always the whole latest schema, and every statement
@@ -141,7 +118,8 @@ export async function applyMigrations(
 
   if (missing.length === 0) return { applied, created: [] };
 
-  for (const statement of dialect.schema(names)) await retrying(() => sql.unsafe(statement));
+  for (const statement of dialect.schema(names))
+    await retryStatement(() => sql.unsafe(statement), isCreateRace);
 
   // What create-if-not-exists can't fix (a missing column, no permission) is an error, not a
   // migrate that reports success while status keeps failing.
@@ -153,25 +131,6 @@ export async function applyMigrations(
     );
 
   return { applied, created: missing.map((t) => t.name) };
-}
-
-/** Postgres errors a concurrent `create ... if not exists` from another instance can raise. */
-const CREATE_RACE = new Set(['23505', '42P07', '42710']);
-
-/** Retry a DDL statement that lost a creation race to another instance; throw anything else. */
-async function retrying(fn: () => Promise<unknown>): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await fn();
-
-      return;
-    } catch (error) {
-      if (attempt >= 5 || !CREATE_RACE.has(String((error as { errno?: unknown })?.errno)))
-        throw error;
-
-      await Bun.sleep(20 * attempt);
-    }
-  }
 }
 
 /** @internal Probe each table for the columns the outbox uses. */
@@ -227,7 +186,12 @@ export async function migrateOutboxSchema(
 
   const { applied, created } = await applyMigrations(sql, dialect, names);
 
-  return { dialect: dialect.name, applied, created, version: await schemaVersion(sql, names) };
+  return {
+    dialect: dialect.name,
+    applied,
+    created,
+    version: await schemaVersion(sql, dialect, names),
+  };
 }
 
 /**
@@ -244,7 +208,7 @@ export async function outboxSchemaStatus(
   // Connect first: a refused login or a missing database is an error, not missing tables.
   await sql`select 1`;
 
-  const version = await schemaVersion(sql, names);
+  const version = await schemaVersion(sql, dialect, names);
   const tables = await probeSchema(sql, dialect, names);
 
   return {
@@ -277,13 +241,7 @@ export function outboxSchemaSql(
     options.inboxTable ?? DEFAULT_INBOX_TABLE,
   );
 
-  // The same steps as `bunavel outbox migrate`: every version's DDL, then the version record,
+  // The same steps as `bunavel outbox migrate`: each version's DDL, then its version record,
   // so a schema applied from this passes OutboxModule's boot check.
-  return [
-    migrationsTableSql(d, names),
-    ...migrations(d, names).flat(),
-    recordVersionSql(d, names, LATEST_VERSION),
-  ]
-    .map((s) => `${s};`)
-    .join('\n');
+  return migrationRunner(d, names).script({ appliedAt: d.nowSql });
 }
