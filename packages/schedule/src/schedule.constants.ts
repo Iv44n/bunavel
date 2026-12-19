@@ -2,6 +2,9 @@ import type { ScheduleLogger } from './interfaces/schedule-logger.interface';
 
 export const SCHEDULED = Symbol.for('bunavel:scheduled');
 
+/** The longest delay a timer takes (2^31 - 1 ms, about 24.8 days). */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
 export const consoleLogger: ScheduleLogger = {
   warn: (m) => console.warn(`[bunavel:schedule] ${m}`),
   error: (m, e) => console.error(`[bunavel:schedule] ${m}`, e),

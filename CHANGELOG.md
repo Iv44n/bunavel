@@ -15,6 +15,14 @@ minor release may include breaking changes.
   a plain 5-field expression. There are no sub-minute entries, since Bun's cron has no seconds field;
   `@Interval()` covers those.
 
+### Fixed
+
+- **`@Interval()` and `@Timeout()` reject delays the timer can't hold.** A delay over 2^31 - 1 ms
+  (about 24.8 days), `Infinity` included, made an interval run every millisecond and a timeout run at
+  once; an interval under 1 ms (`@Interval(0.5)`) also ran every millisecond. Both now fail boot, and
+  `addInterval()` / `addTimeout()` throw. Use `@Cron()` for longer schedules and a delayed queue job
+  for longer one-off delays.
+
 ## [0.2.0] - 2026-12-19
 
 **bunavel 0.2.0 requires Bun 1.5.0 or later** and refuses to start on an older Bun. Run

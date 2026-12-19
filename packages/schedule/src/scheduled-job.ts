@@ -1,6 +1,7 @@
 import { type Instrumentation, observe, runDetached, runOutsideCall } from '@bunavel/core/internal';
 import type { CronJob } from 'bun';
 import type { ScheduleLogger } from './interfaces/schedule-logger.interface';
+import { MAX_TIMER_MS } from './schedule.constants';
 import type { JobKind } from './schedule.types';
 
 export class ScheduledJob {
@@ -38,8 +39,22 @@ export class ScheduledJob {
       // parse() returns null (instead of throwing) when nothing matches within 8 years, e.g.
       // Feb 30; Bun.cron() would then throw at start(), after other jobs had started.
       if (next === null) throw new Error(`Scheduled job "${name}": cron "${schedule}" never fires`);
-    } else if (!(typeof schedule === 'number' && schedule > 0)) {
-      throw new Error(`Scheduled job "${name}": ${kind} must be a positive number of milliseconds`);
+    } else if (!(typeof schedule === 'number' && schedule >= 1)) {
+      // Bun truncates a timer delay to whole ms with a floor of 1, so 0.5 would fire every 1 ms.
+      throw new Error(
+        `Scheduled job "${name}": ${kind} must be a positive number of milliseconds (at least 1)`,
+      );
+    } else if (schedule > MAX_TIMER_MS) {
+      // A longer delay (Infinity included) overflows the timer: an interval would fire every
+      // millisecond, a timeout once, right away.
+      const hint =
+        kind === 'interval'
+          ? 'use @Cron() or addCron() for a longer schedule'
+          : 'use a delayed queue job for a longer delay';
+
+      throw new Error(
+        `Scheduled job "${name}": ${kind} must be at most ${MAX_TIMER_MS} ms (about 24.8 days); ${hint}`,
+      );
     }
   }
 

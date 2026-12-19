@@ -175,6 +175,25 @@ describe('decorated jobs', () => {
     );
   });
 
+  test.each([
+    ['interval', 2 ** 31],
+    ['timeout', Infinity],
+  ] as const)('an oversized %s fails boot with the job name', async (kind, ms) => {
+    class Bad {
+      @((kind === 'interval' ? Interval : Timeout)(ms, { name: 'too-long' }))
+      run() {}
+    }
+    @Module({ imports: [ScheduleModule.forRoot()], providers: [Bad] })
+    class M {}
+
+    const app = await Bunavel.create(M);
+
+    apps.push(app);
+    await expect(listenLocal(app, { reusePort: false })).rejects.toThrow(
+      new RegExp(`Scheduled job "too-long": ${kind} must be at most`),
+    );
+  });
+
   test('duplicate job names are rejected', async () => {
     class A {
       @Interval(1000, { name: 'dup' })
@@ -284,6 +303,14 @@ describe('SchedulerRegistry', () => {
     expect(() => registry.addInterval('zero', 0, () => {})).toThrow(
       /positive number of milliseconds/,
     );
+    expect(() => registry.addInterval('max', 2 ** 31 - 1, () => {})).not.toThrow();
+    expect(() => registry.addInterval('overflow', 2 ** 31, () => {})).toThrow(
+      /at most 2147483647 ms .*use @Cron\(\) or addCron\(\)/,
+    );
+    expect(() => registry.addTimeout('forever', Infinity, () => {})).toThrow(
+      /at most 2147483647 ms .*use a delayed queue job/,
+    );
+    expect(() => registry.addInterval('half', 0.5, () => {})).toThrow(/at least 1\)/);
     expect(() => registry.addCron('badcron', '61 * * * *', () => {})).toThrow(
       /Scheduled job "badcron"/,
     );

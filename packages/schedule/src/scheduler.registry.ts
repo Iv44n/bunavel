@@ -1,6 +1,6 @@
 import { appLogger, currentModuleRef, instrumentationOf } from '@bunavel/core/internal';
 import type { ScheduleLogger } from './interfaces/schedule-logger.interface';
-import { consoleLogger } from './schedule.constants';
+import { MAX_TIMER_MS, consoleLogger } from './schedule.constants';
 import { ScheduledJob } from './scheduled-job';
 
 /** Injectable registry of every scheduled job (decorated or added at runtime). */
@@ -84,7 +84,7 @@ export class SchedulerRegistry {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<'timeout'>((resolve) => {
       // setTimeout clamps delays above 2^31-1 ms (and Infinity) to ~1 ms: treat those as "wait forever".
-      if (Number.isFinite(this.shutdownTimeout) && this.shutdownTimeout <= 2 ** 31 - 1) {
+      if (Number.isFinite(this.shutdownTimeout) && this.shutdownTimeout <= MAX_TIMER_MS) {
         timer = setTimeout(() => resolve('timeout'), this.shutdownTimeout);
       }
     });

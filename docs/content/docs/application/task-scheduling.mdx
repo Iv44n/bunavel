@@ -134,7 +134,9 @@ import { Timeout } from 'bunavel/schedule';
 async warmCache() {}
 ```
 
-For both, `ms` must be a positive number; anything else fails boot.
+For both, `ms` must be at least 1 and at most 2,147,483,647 (about 24.8 days); anything else fails boot.
+For a longer schedule use `@Cron()`, and for a longer one-off delay a delayed job on a
+[queue](/docs/application/queues), which also survives a restart.
 
 ## Overlap, errors and shutdown
 
