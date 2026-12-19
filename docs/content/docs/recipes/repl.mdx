@@ -1,0 +1,159 @@
+---
+title: REPL
+description: Boot your app in a terminal and call its providers interactively with bunavel repl, or start a REPL from your own script with repl() from bunavel/repl.
+---
+
+Sometimes you want to try a service against real config and a real database without writing a route or
+a test for it. `bunavel repl` boots your app without a server, the same way
+[`Bunavel.createApplicationContext()`](/docs/standalone-applications) does, and opens a
+REPL on it:
+
+```sh
+bunavel repl
+```
+
+```txt
+AppModule is running. Type help() for the helpers, .exit to close it.
+bunavel> const users = get(UsersService)
+bunavel> await users.findAll()
+[ { id: 1, name: "Ada" } ]
+bunavel> users.findOne(1)          // a promise is printed once it settles
+{ id: 1, name: "Ada" }
+bunavel> methods(users)
+[ "findAll", "findOne", "create" ]
+bunavel> .exit
+```
+
+`onModuleInit` and `onApplicationBootstrap` run before the first prompt. Leaving the REPL closes the app,
+so `onModuleDestroy`, `onApplicationShutdown` and the other [shutdown hooks](/docs/fundamentals/lifecycle-events)
+run as they would on `SIGTERM`. Background modules (queue workers, schedules, outbox relays) run while
+the REPL is open, as they do in any application context.
+
+## Helpers
+
+These are in the REPL's global scope:
+
+| Helper                     | What it gives you                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `app`                      | The application context.                                                                                |
+| `get(Token, options?)`     | A provider, found as `app.get()` finds it. `{ strict: true }` looks only at the root module.            |
+| `resolve(Token, scope?)`   | A request-scoped or transient provider, as `app.resolve()`. Each call without a scope gets a fresh one. |
+| `select(Module)`           | One module: `select(UsersModule).get(UsersRepository)`.                                                 |
+| `modules(options?)`        | Every module in dependency order, with its imports, providers, controllers and exports.                 |
+| `methods(instanceOrClass)` | The methods you can call. Getters are not run.                                                          |
+| `help()`                   | The list of helpers and commands.                                                                       |
+| `_` / `_error`             | The last result and the last error.                                                                     |
+
+The app's modules, provider classes and controllers are globals too, under their class names, so
+`get(UsersService)` works without an import. A name that is already a global (`Request`, `Cache`) or
+that two different classes share is left out. Import those, or anything else, from the session:
+
+```txt
+bunavel> import { slugify } from './src/common/slugify'
+bunavel> slugify('Hello World')
+"hello-world"
+```
+
+`modules()` leaves out what the framework adds to every app: `BunavelCoreModule` and providers
+registered under plain symbol or string tokens. `modules({ internal: true })` lists them too.
+
+Injection tokens are not globals. Pass them in with the `context` option of a
+[`repl.ts`](#your-own-script).
+
+## Input
+
+- **Top-level `await`** works, and a result that is a promise is printed once it settles.
+- **Declarations last for the session.** `const`, `let`, `class` and `function` declarations stay
+  available, and you can declare the same `const` again. A line that ends with a declaration prints
+  nothing (`const users = get(UsersService)`). One that ends with an expression prints it
+  (`const n = 1; n + 1` prints `2`). A line that ends by assigning to a name declared in the same
+  input (`let k = 1; k = 9`) prints nothing too; put the name on its own line to see it.
+- **TypeScript** types are stripped: `const n: number = 1` works.
+- **Imports**: both `import { x } from '...'` and `await import('...')` work.
+- **Multi-line input**: an open bracket, brace or template string waits for the next line, behind a
+  `...` prompt. `.break` drops it.
+- **Lines run in order.** Each line waits for the one before it to settle, including when input is
+  piped in.
+
+## Keys and commands
+
+| Key or command | What it does                                                                                   |
+| -------------- | ---------------------------------------------------------------------------------------------- |
+| Tab            | Completes globals (helpers and what you declared) and property paths such as `users.fi`.       |
+| Up / Down      | Steps through the history.                                                                     |
+| Ctrl+C         | Clears the line. On an empty prompt it shows how to leave, and a second Ctrl+C closes the app. |
+| Ctrl+C (busy)  | While a result is pending, stops waiting for it. The call itself keeps running.                |
+| Ctrl+D         | Closes the app and leaves at once, without waiting for a pending result.                       |
+| `.exit`        | Same as Ctrl+D.                                                                                |
+| `.break`       | Drops an unfinished multi-line input.                                                          |
+| `.help`        | Shows the helpers and commands.                                                                |
+
+Completion follows names only. It never runs code, so nothing completes after a call, an index or
+`?.` (`get(UsersService).fi`, `list[0].na`). Assign the value to a variable first.
+
+History is saved to `.bunavel_repl_history` in the current folder, oldest entry first, at most 1000
+entries. The file is written with owner-only permissions, since what you type can include secrets.
+
+## Your own script
+
+When `bunavel repl` finds a `repl.ts` next to your entry file (`src/repl.ts`), it runs that file instead
+of opening the REPL itself. Use it to pass options and extra globals:
+
+```ts title="src/repl.ts"
+import { repl } from 'bunavel/repl';
+import { AppModule } from './app.module';
+import { STRIPE_KEY } from './billing/billing.constants';
+
+await repl(AppModule, {
+  context: { STRIPE_KEY },
+  historyFile: '.repl_history',
+});
+```
+
+You can also run it with `bun src/repl.ts`. `repl()` resolves once the session has ended and the app
+has closed.
+
+| Option         | Default                 | Description                                                           |
+| -------------- | ----------------------- | --------------------------------------------------------------------- |
+| `context`      |                         | More globals next to the helpers.                                     |
+| `historyFile`  | `.bunavel_repl_history` | Relative to the current folder. `false` keeps no history.             |
+| `historySize`  | `1000`                  | Entries kept.                                                         |
+| `prompt`       | `'bunavel> '`           |                                                                       |
+| `logger`       | the console             | As for `createApplicationContext()`: a logger, a factory, or `false`. |
+| `abortOnError` | `false`                 | As for `createApplicationContext()`.                                  |
+| `input`        | `process.stdin`         |                                                                       |
+| `output`       | `process.stdout`        |                                                                       |
+| `terminal`     | when both are terminals | Line editing, history, Tab and Ctrl+C handling.                       |
+| `colors`       | with `terminal`         | Colored results. Off when `NO_COLOR` is set.                          |
+
+## Without a repl.ts
+
+Without a `repl.ts`, `bunavel repl` imports `app.module.ts` from the folder of your entry file and opens
+the REPL on the module it exports: `AppModule`, the default export, or its only `@Module()` class. Name
+another file to open a different root module:
+
+```sh
+bunavel repl src/admin/admin.module.ts
+```
+
+[CLI usage](/docs/cli/usage#repl) lists the flags.
+
+## Scripting a session
+
+Input doesn't have to come from a keyboard. Pipe it in and the lines run in order. When the input ends,
+the REPL waits for the last line to settle, then closes the app:
+
+```sh
+echo 'await get(ReportService).sendDaily()' | bunavel repl
+```
+
+Without a terminal there is no line editing or history. `SIGINT` / `SIGTERM` end the session at once:
+lines not run yet are dropped, a pending result is no longer waited for, and the app closes with its
+shutdown hooks. For a script you run often, write it as a standalone application context instead.
+
+## How it works
+
+The REPL is built on `node:readline` and evaluates input with Bun's transpiler in REPL mode (the
+`replMode` transform that `bun repl` uses). Code runs in the process's global scope, so your
+declarations become globals for the rest of the session, and `instanceof` checks against your app's
+classes work.

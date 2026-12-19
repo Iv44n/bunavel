@@ -30,6 +30,12 @@ export const COMMAND_HEADERS = {
     summary: 'Bundle an app for production with Bun.build (or compile a single executable)',
     group: 'run',
   },
+  repl: {
+    name: 'repl',
+    aliases: [],
+    summary: 'Open a REPL on the booted app: resolve providers and call them',
+    group: 'run',
+  },
   outbox: {
     name: 'outbox',
     aliases: [],
@@ -70,6 +76,7 @@ const LOADERS: Record<CommandName, () => Promise<Command>> = {
   generate: () => import('./generate.command').then((m) => m.generateCommand),
   start: () => import('./start.command').then((m) => m.startCommand),
   build: () => import('./build.command').then((m) => m.buildCommand),
+  repl: () => import('./repl.command').then((m) => m.replCommand),
   outbox: () => import('./outbox.command').then((m) => m.outboxCommand),
   info: () => import('./info.command').then((m) => m.infoCommand),
   completion: () => import('./completion.command').then((m) => m.completionCommand),

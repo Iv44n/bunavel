@@ -5,6 +5,7 @@
     "cqrs-aggregates-and-sagas",
     "crud-generator",
     "hot-reload",
+    "repl",
     "async-local-storage"
   ]
 }

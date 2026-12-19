@@ -1,11 +1,10 @@
-import { existsSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { relative } from 'node:path';
 import { loadConfig } from '../config/load-config';
 import { requireEntry, resolveProject } from '../config/resolve-project';
 import type { Command } from '../interfaces/command.interface';
 import { COMMAND_HEADERS } from './command.registry';
-import type { LoadedConfig } from '../interfaces/config.interface';
 import { childEnv } from '../utils/env';
+import { envFiles } from '../utils/env-files';
 import { c, CliError, log } from '../utils/logger';
 import { runAttached } from '../utils/process';
 
@@ -121,20 +120,3 @@ export const startCommand: Command = {
     return runAttached([process.execPath, ...args], { cwd: loaded.root, env });
   },
 };
-
-/**
- * Absolute env files: `--env-file` relative to where the command runs, `start.envFile` relative to
- * the config. Each must exist, since Bun would skip a missing one silently.
- */
-function envFiles(flag: string[] | undefined, cwd: string, loaded: LoadedConfig) {
-  const files = flag
-    ? flag.map((f) => resolve(cwd, f))
-    : loaded.config.start?.envFile?.map((f) => resolve(loaded.root, f));
-  const missing = files?.filter((f) => !existsSync(f)) ?? [];
-
-  if (missing.length) {
-    throw new CliError(`Env file not found: ${missing.map((f) => relative(cwd, f)).join(', ')}`);
-  }
-
-  return files;
-}

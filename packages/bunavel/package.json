@@ -79,7 +79,8 @@
     "./telemetry": "./src/telemetry.ts",
     "./idempotency": "./src/idempotency.ts",
     "./session": "./src/session.ts",
-    "./i18n": "./src/i18n.ts"
+    "./i18n": "./src/i18n.ts",
+    "./repl": "./src/repl.ts"
   },
   "scripts": {
     "prepublishOnly": "echo 'Publish the assembled package instead: bun run pack:bunavel, then publish dist/npm/bunavel' && exit 1"

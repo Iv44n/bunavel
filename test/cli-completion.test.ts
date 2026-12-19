@@ -55,6 +55,7 @@ describe('__complete', () => {
       'generate',
       'start',
       'build',
+      'repl',
       'outbox',
       'info',
       'completion',

@@ -102,6 +102,7 @@ dist/
 .env.*
 !.env.example
 .DS_Store
+.bunavel_repl_history
 `;
 
 export interface PackageJsonInput {

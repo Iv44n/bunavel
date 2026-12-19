@@ -207,6 +207,34 @@ compilation.
 `--target` other than `bun` needs `--compile`. Every flag also has a config field under `build` (see the
 [config reference](/docs/cli/overview#build)); flags win.
 
+## repl
+
+`bunavel repl` boots the app without a server and opens an interactive REPL on it, with `get()`,
+`resolve()`, `select()`, `modules()`, `methods()` and `help()` in scope:
+
+```sh
+bunavel repl                     # src/repl.ts, else the root module in src/app.module.ts
+bunavel repl src/admin.module.ts # another file exporting a root module
+bunavel repl -p admin            # a monorepo app
+```
+
+With no file it looks in the folder of the app's entry file (`src/` by default):
+
+1. `repl.ts` runs as a script. It calls `repl()` from `bunavel/repl` itself, so it can pass options
+   and extra globals.
+2. Otherwise `app.module.ts` is imported and the REPL opens on its root module.
+
+A file you name is treated the same way. A file called `repl.ts` runs as a script. Any other file must
+export the root module: `AppModule`, a default export, or its only `@Module()` class. Env files load as
+they do for `start`. History goes to `.bunavel_repl_history` in the project root. The `.gitignore` of
+a new project already lists it. [REPL](/docs/recipes/repl) covers the helpers and keys.
+
+| Flag                | Short | Description                                                               |
+| ------------------- | ----- | ------------------------------------------------------------------------- |
+| `--project <name>`  | `-p`  | App to open, in a monorepo. Default: `defaultProject`, else the only app. |
+| `--env-file <file>` |       | Load this env file instead of `.env`. Repeatable.                         |
+| `--config <file>`   | `-c`  | Config file.                                                              |
+
 ## info
 
 `bunavel info` (alias `i`) prints what a bug report needs: the OS, the Bun and CLI versions, the config

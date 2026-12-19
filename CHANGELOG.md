@@ -84,6 +84,16 @@ minor release may include breaking changes.
   gRPC metadata. `jwtAuthenticator()` and Better Auth use them, and `jwtAuthenticator()`'s new
   `query` option reads a token from the URL of WebSocket upgrades. The `AuthContext` type names
   every transport's context.
+- **A REPL: `bunavel repl` and `repl()` from `bunavel/repl`.** It boots the app without a server
+  and opens an interactive session. The global scope has `get()`, `resolve()`, `select()`,
+  `modules()` (`{ internal: true }` adds the framework's own module), `methods()`, `help()` and
+  `app`, plus the app's module, provider and controller classes by name, so `get(UsersService)`
+  needs no import. Top-level `await` works, a result that is a promise is printed once it
+  settles, declarations last for the session, and TypeScript types are stripped.
+  History is kept in `.bunavel_repl_history` and Tab completes names. `.exit`, Ctrl+D or Ctrl+C
+  twice close the app, so shutdown hooks such as `onApplicationShutdown` run. `bunavel repl` runs
+  `src/repl.ts` when there is one, else opens the module exported by `src/app.module.ts`, or the
+  file you name. New projects' `.gitignore` lists the history file.
 
 ### Changed
 

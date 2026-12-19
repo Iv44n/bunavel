@@ -116,9 +116,13 @@
       "name": "@bunavel/cli",
       "version": "0.2.0",
       "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
         "@bunavel/outbox": "workspace:*",
       },
       "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
         "@bunavel/outbox": "workspace:^",
       },
       "optionalPeers": [
