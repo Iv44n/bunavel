@@ -1,5 +1,10 @@
 import { Context, type RouteInfo } from '@bunavel/http';
-import { originPolicy, upgradeRaw, type RawSocketHandler } from '@bunavel/http/internal';
+import {
+  markUpgradeRoute,
+  originPolicy,
+  upgradeRaw,
+  type RawSocketHandler,
+} from '@bunavel/http/internal';
 import type { Server } from 'bun';
 import type { GraphQLError } from 'graphql';
 import { makeServer } from '../utils/peers';
@@ -44,6 +49,8 @@ export function createWsUpgrade(
     metadata: new Map(),
     app,
   };
+
+  markUpgradeRoute(info);
   const onConnect = options.onConnect;
   const formatErrors = (errors: readonly GraphQLError[], http: Context) =>
     engine.format({ errors }, http).errors ?? [];

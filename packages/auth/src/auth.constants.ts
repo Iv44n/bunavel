@@ -19,6 +19,9 @@ export const AUTHORIZE_USER: unique symbol = Symbol.for('bunavel:gate:authorize-
 
 export const SESSION = Symbol.for('bunavel:auth:better-auth-session');
 
+/** The headers that carry credentials, copied for an auth server off HTTP (see credentialHeaders). */
+export const CREDENTIAL_HEADERS: readonly string[] = ['authorization', 'cookie'];
+
 // Bun.password's defaults (it doesn't export them): argon2 m=65536,t=2,p=1; bcrypt cost 10.
 export const ARGON2_MEMORY_COST = 65536;
 export const ARGON2_TIME_COST = 2;

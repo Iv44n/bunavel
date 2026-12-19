@@ -1,15 +1,18 @@
-import type { RequestContext, User } from '@bunavel/http';
-import type { Awaitable } from './auth.types';
+import type { User } from '@bunavel/http';
+import type { AuthContext, Awaitable } from './auth.types';
 import type { Authenticator } from './authenticator';
+import { asRequestContext } from './utils/as-request-context.util';
 import { asUser } from './utils/as-user.util';
 import { isThenable } from './utils/is-thenable.util';
 
 /**
  * Resolve ctx.user once per request: guards and the Gate share the result,
- * so stacking AuthGuard and @Can() never authenticates twice.
+ * so stacking AuthGuard and @Can() never authenticates twice. Any transport's context
+ * works: a resolver's (shared by its operation), a gateway message's (its connection's
+ * user), a microservice message's.
  */
 export function resolveUser(
-  ctx: RequestContext,
+  ctx: AuthContext,
   authenticator: Authenticator,
 ): Promise<User | undefined> {
   try {
@@ -27,7 +30,7 @@ export function resolveUser(
  * @internal First-party packages only.
  */
 export function lookupUser(
-  ctx: RequestContext,
+  ctx: AuthContext,
   authenticator: Authenticator,
 ): Awaitable<User | undefined> {
   if (ctx.user !== undefined) return ctx.user;
@@ -35,12 +38,12 @@ export function lookupUser(
   // Share the in-flight lookup (and a settled "anonymous"): concurrent gate checks
   // must not see "anonymous" while the first one is still authenticating. A resolver's
   // context (one per field call) shares its request's: parallel fields authenticate once.
-  const key = (ctx as { http?: RequestContext }).http ?? ctx;
+  const key: object = (ctx as { http?: object }).http ?? ctx;
   const known = lookups.get(key);
 
   if (known !== undefined) return known === ANONYMOUS ? undefined : known;
 
-  const result: unknown = authenticator.authenticate(ctx);
+  const result: unknown = authenticator.authenticate(asRequestContext(ctx));
 
   if (!isThenable(result)) return settle(ctx, key, result);
 
@@ -54,7 +57,7 @@ export function lookupUser(
   return lookup;
 }
 
-function settle(ctx: RequestContext, key: RequestContext, value: unknown): User | undefined {
+function settle(ctx: AuthContext, key: object, value: unknown): User | undefined {
   const user = asUser(value);
 
   if (user !== undefined) {
@@ -72,5 +75,5 @@ const ANONYMOUS: unique symbol = Symbol.for('bunavel:auth:anonymous');
  * Registered globally so duplicate copies of this package share it (one authenticate per request).
  */
 const LOOKUPS = Symbol.for('bunavel:auth:lookups');
-const registry = globalThis as { [LOOKUPS]?: WeakMap<RequestContext, Lookup> };
-const lookups: WeakMap<RequestContext, Lookup> = (registry[LOOKUPS] ??= new WeakMap());
+const registry = globalThis as { [LOOKUPS]?: WeakMap<object, Lookup> };
+const lookups: WeakMap<object, Lookup> = (registry[LOOKUPS] ??= new WeakMap());

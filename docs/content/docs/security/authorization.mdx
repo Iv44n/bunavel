@@ -108,6 +108,10 @@ const no = await this.gate.denies(ctx, 'reports.view');
 `allows()` and `denies()` return `false`/`true` for an anonymous request instead of throwing. You can
 also pass a user object instead of `ctx`, for checks outside a request.
 
+`ctx` can be any transport's: a resolver's `GqlExecutionContext`, a gateway message's `WsContext` or a
+microservice message's `RpcContext` work the same way as an HTTP route's (see
+[Other transports](#other-transports)).
+
 A check returns `true` to allow. Anything else denies. Checks may be async.
 
 ### Global overrides
@@ -229,6 +233,48 @@ and arguments are `unknown[]`.
   exists: add a `feed` method to the policy instead. Defining the same ability twice throws.
 - **Policies are singletons.** A request-scoped or transient policy fails the boot. Take what you
   need from the request as an argument instead of injecting request-scoped providers.
+
+## Other transports
+
+`@Roles()`, `@Can()`, `@HasPermission()`, `@HasAdminPermission()` and the `Gate` work on GraphQL
+resolvers, WebSocket gateway messages and microservice handlers, with the user the authenticator
+resolved there (see [Authentication](/docs/security/authentication#beyond-http-routes)):
+
+```ts title="src/reports/reports.resolver.ts"
+import { Can, Roles } from 'bunavel/auth';
+import { Args, GqlExecutionContext, Query, Resolver } from 'bunavel/graphql';
+
+@Resolver()
+export class ReportsResolver {
+  @Query(() => String)
+  @Roles('admin')
+  auditLog() {}
+
+  @Query(() => String)
+  @Can('report.export', (ctx) => [GqlExecutionContext.create(ctx).args.format])
+  @Args('format', () => String)
+  export(format: string) {}
+}
+```
+
+A `@Can()` argument resolver is typed for an HTTP `Context` and gets the transport's own: take the
+field's arguments with `GqlExecutionContext.create(ctx).args`, a gateway message's data with
+`WsContext.create(ctx).data`, and narrow a microservice message with `ctx instanceof RpcContext`.
+
+A missing user is a `401` and a refusal a `403`, each in the transport's own form:
+
+- **GraphQL:** a field error with `extensions.code` `UNAUTHENTICATED` or `FORBIDDEN`, and
+  `extensions.status`.
+- **WebSocket gateway:** on the upgrade, an HTTP response. On a message, an `exception` frame:
+  `{ status: 'error', statusCode: 403, message: 'Missing role' }`.
+- **Microservices:** an error reply, `{ status: 'error', statusCode: 403, message }`, that the
+  client's `send()` rejects with as an `RpcException`. Over gRPC, the status `PERMISSION_DENIED`
+  (or `UNAUTHENTICATED`).
+
+`BetterAuthPermissions` asks Better Auth with the credentials of the transport: the request's
+headers over HTTP and on a gateway; on a graphql-ws operation, the upgrade request's, with
+`connectionParams` (`cookie`, or `authorization` with Better Auth's bearer plugin) filling in what
+it lacks; and a microservice message's `cookie` and `authorization` headers.
 
 ## Better Auth permissions
 

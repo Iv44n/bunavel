@@ -107,11 +107,19 @@ export interface VerifiedJwt<T = JwtPayload> {
 export interface JwtAuthenticatorOptions<T = JwtPayload> {
   /** Also read the token from this cookie when there's no `Authorization: Bearer` header. */
   cookie?: string;
+  /**
+   * Also read the token from this query parameter (e.g. `'access_token'`), only where the
+   * framework serves a WebSocket upgrade (a gateway's upgrade and messages, graphql-ws
+   * operations): browsers can't set headers on a WebSocket. URLs end up in logs, so prefer a
+   * cookie, or graphql-ws `connectionParams`, where you can.
+   */
+  query?: string;
   /** Options for every verify() (the service's defaults apply underneath). */
   verify?: JwtVerifyOptions<T>;
   /**
    * The user for a verified payload; null makes the request anonymous. Default: the payload
-   * with `id` set to `sub`.
+   * with `id` set to `sub`. `ctx` is the guard's context on any transport: read it with
+   * readHeader() and readCookie() (a microservice message has no `headers` or `cookies`).
    */
   toUser?(payload: T, ctx: RequestContext): Awaitable<User | null | undefined>;
   /** The `realm` in the `WWW-Authenticate` challenge. */

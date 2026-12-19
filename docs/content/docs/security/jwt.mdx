@@ -331,6 +331,7 @@ With `app.useGlobalGuards(AuthGuard)`, every route then needs a valid token unle
 | Option   | Description                                                                                                            |
 | -------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `cookie` | Also read the token from this cookie when there is no `Authorization` header.                                          |
+| `query`  | Also read the token from this query parameter, on WebSocket upgrades only (see [Other transports](#other-transports)). |
 | `verify` | Options for every `verify()` (such as `audience` or `schema`).                                                         |
 | `toUser` | Map the verified payload to the user; `null` makes the request anonymous. Default: the payload with `id` set to `sub`. |
 | `realm`  | The `realm` in the `WWW-Authenticate` challenge.                                                                       |
@@ -351,6 +352,48 @@ requests that carry it: cookie authentication needs CSRF protection. Set the coo
 `HttpOnly; Secure; SameSite=Lax` (or `Strict`) and add [CSRF protection](/docs/security/csrf) for
 state-changing routes. A bearer token in the `Authorization` header isn't sent automatically and
 doesn't have this problem.
+
+## Other transports
+
+The same authenticator signs in GraphQL resolvers, WebSocket gateways and microservice handlers (see
+[Authentication](/docs/security/authentication#beyond-http-routes)). It looks for the token in this
+order:
+
+1. an `Authorization: Bearer <token>` value: the request's header (on a gateway or a graphql-ws
+   operation, the upgrade request's), then a graphql-ws operation's
+   `connectionParams.authorization` (any case), or a microservice message's `authorization`
+   header or gRPC metadata;
+2. the `cookie`, read the same way (`connectionParams.cookie`, a message's `cookie` header);
+3. the `query` parameter, only where the framework serves a WebSocket upgrade: a gateway's upgrade
+   request and its messages, and graphql-ws operations.
+
+Browsers can't set headers on a WebSocket. When the token isn't in a cookie, `query` lets a browser
+put it in the URL:
+
+```ts title="src/app.module.ts"
+jwtAuthenticator(jwt, { query: 'access_token' });
+```
+
+```ts title="client.ts"
+const socket = new WebSocket(`wss://api.example.com/chat?access_token=${token}`);
+```
+
+URLs end up in proxy and access logs, so give such tokens a short lifetime. The parameter is only
+read on WebSocket upgrade routes (a gateway's, the GraphQL subscriptions endpoint) and on their
+messages and operations. Any other route ignores it, even for a request that sends
+`Upgrade: websocket`. On a gateway's path, a request that only looks like an upgrade gets a `426`,
+so nothing is served to it. graphql-ws clients can send the token in
+`connectionParams` instead, which stays out of the URL:
+
+```ts title="client.ts"
+createClient({ url, connectionParams: { authorization: `Bearer ${token}` } });
+```
+
+A refused token is a `401` on every transport. A GraphQL field error has
+`extensions: { code: 'UNAUTHENTICATED', status: 401, error: 'invalid_token' }`, a gateway's
+`exception` frame and a microservice's error reply have `statusCode: 401` and
+`error: 'invalid_token'`, and a gRPC call fails with `UNAUTHENTICATED`. The `WWW-Authenticate`
+challenge only exists as an HTTP header: on a gateway's upgrade, not on its messages.
 
 ## Refresh tokens
 

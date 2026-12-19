@@ -3,13 +3,22 @@ export { AUTH_OPTIONS } from './auth.constants';
 export type { AuthModuleOptions } from './interfaces';
 export { Authenticator } from './authenticator';
 export { resolveUser } from './user.resolver';
+export { readHeader } from './utils/read-header.util';
+export { readCookie } from './utils/read-cookie.util';
 export { Gate } from './gate.service';
 export { Policy } from './decorators/policy.decorator';
 export { Public } from './decorators/public.decorator';
 export { Can } from './decorators/can.decorator';
 export { Roles } from './decorators/roles.decorator';
 export { AuthGuard } from './guards/auth.guard';
-export type { Ability, AbilityArgs, AbilityMap, BeforeCheck, Role } from './auth.types';
+export type {
+  Ability,
+  AbilityArgs,
+  AbilityMap,
+  AuthContext,
+  BeforeCheck,
+  Role,
+} from './auth.types';
 export { Passwords } from './passwords.service';
 export { PasswordsModule } from './passwords.module';
 export { hashPassword, needsRehash, verifyPassword } from './passwords.helpers';

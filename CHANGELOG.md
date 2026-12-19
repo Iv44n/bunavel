@@ -76,8 +76,37 @@ minor release may include breaking changes.
 - **`challenge` on `AuthModule` options and `Authenticator`.** It sets the error that `AuthGuard`,
   `@Roles()`, `@Can()`, `@HasPermission()` and `Gate.authorize(ctx)` throw when a request has no
   user. `jwtAuthenticator()` uses it to send RFC 6750 `WWW-Authenticate` challenges.
+- **Authentication and authorization on GraphQL, WebSocket gateways and microservices.**
+  `AuthGuard`, `@Roles()`, `@Can()`, `@HasPermission()` and the `Gate` work on resolvers (over HTTP
+  and graphql-ws, subscriptions included), gateway upgrades and messages, and microservice
+  handlers. `readHeader(ctx, name)` and `readCookie(ctx, name)` read credentials on any transport: a
+  graphql-ws operation's `connectionParams`, a gateway's upgrade request, a message's headers or
+  gRPC metadata. `jwtAuthenticator()` and Better Auth use them, and `jwtAuthenticator()`'s new
+  `query` option reads a token from the URL of WebSocket upgrades. The `AuthContext` type names
+  every transport's context.
+
+### Changed
+
+- **Breaking: an `HttpException` from a gRPC handler answers with the matching status code**
+  (google.rpc.Code's HTTP mapping) instead of `UNKNOWN`: 400 and 422 `INVALID_ARGUMENT`, 401
+  `UNAUTHENTICATED`, 403 `PERMISSION_DENIED`, 404 `NOT_FOUND`, 408 and 504 `DEADLINE_EXCEEDED`, 409
+  `ALREADY_EXISTS`, 429 `RESOURCE_EXHAUSTED`, 499 `CANCELLED`, 500 `INTERNAL`, 501 `UNIMPLEMENTED`
+  and 503 `UNAVAILABLE`. Many gRPC retry policies retry `UNAVAILABLE` (and some
+  `RESOURCE_EXHAUSTED` or `DEADLINE_EXCEEDED`), so a `ServiceUnavailableException` that clients
+  used to see once may now be retried.
+- **An `HttpException` on a gateway message carries its status and body.** Its `exception` frame
+  is now the exception's body with `status: 'error'` and `statusCode`, as a microservice's error
+  reply is: `{ status: 'error', statusCode: 403, message: 'Missing role' }`. The body's other
+  fields come along (`code`, `error`, ...), and its `message` is kept as it is (an array included).
+  Clients that match frames exactly will see the new fields.
 
 ### Fixed
+
+- **Auth guards and the Gate off HTTP.** Before, a microservice message failed every auth guard with
+  `Internal server error` (the authenticator read `ctx.headers`, which an `RpcContext` doesn't
+  have); `Gate.authorize()`, `allows()` and `denies()` took a resolver's, gateway message's or
+  microservice message's context for the user itself; `@HasPermission()` threw on resolvers and
+  gateway messages; and a `jwtAuthenticator({ cookie })` failed on gateway messages.
 
 - **`@Interval()` and `@Timeout()` reject delays the timer can't hold.** A delay over 2^31 - 1 ms
   (about 24.8 days), `Infinity` included, made an interval run every millisecond and a timeout run at

@@ -124,6 +124,165 @@ same request wait for the first lookup instead of starting their own.
 For a guard of your own, `resolveUser(ctx, authenticator)` returns the request's user through the
 same shared lookup. Inject `Authenticator` to get the authenticator.
 
+## Beyond HTTP routes
+
+`AuthGuard`, `@Public()`, `@Roles()`, `@Can()`, `@HasPermission()` and the `Gate` work the same way on
+GraphQL resolvers, WebSocket gateways and microservice handlers. The authenticator gets the guard's
+context on each of them, and the user it returns lands on that context's `ctx.user`.
+
+`authenticate` is typed for an HTTP request's context, but off HTTP it gets only part of one:
+
+- a resolver's `GqlExecutionContext` has the request's `req`, `headers`, `cookies` and `ip()` (over
+  graphql-ws, the upgrade request's), but no `params` or `query`;
+- a gateway message's `WsContext` has the upgrade request's `req`, `headers`, `cookies` and `ip()`,
+  but no `query`;
+- a microservice message's `RpcContext` has no request at all: `ctx.req`, `ctx.headers`,
+  `ctx.cookies`, `ctx.ip()` and `ctx.query` don't exist.
+
+All of them have `state`, `user` and `route`. To read credentials on every transport, use
+`readHeader(ctx, name)` and `readCookie(ctx, name)`. The same goes for `jwtAuthenticator`'s
+`toUser(payload, ctx)`:
+
+```ts title="src/app.module.ts"
+import { Module } from 'bunavel';
+import { AuthModule, readCookie, readHeader } from 'bunavel/auth';
+
+const apiKeys = new Map([['k_live_1', { id: 'u1', email: 'ada@example.com', role: 'admin' }]]);
+
+@Module({
+  imports: [
+    AuthModule.forRoot({
+      authenticate: (ctx) =>
+        apiKeys.get(readHeader(ctx, 'x-api-key') ?? readCookie(ctx, 'api_key') ?? '') ?? null,
+    }),
+  ],
+})
+export class AppModule {}
+```
+
+An authenticator that reads `ctx.headers` or `ctx.cookies` keeps working on HTTP routes, resolvers
+and gateways, and fails on microservice messages. `jwtAuthenticator()` and Better Auth already read
+every transport.
+
+| Transport               | Where the credentials come from                                             | Where `ctx.user` lives                 | A refusal                                                                                |
+| ----------------------- | --------------------------------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------- |
+| HTTP route              | The request                                                                 | The request                            | `401` / `403` response                                                                   |
+| GraphQL over HTTP       | The request                                                                 | The request, shared by its resolvers   | A field error with `extensions.code` and `extensions.status`                             |
+| GraphQL over graphql-ws | The upgrade request; `connectionParams.authorization` and `.cookie` fill in | The operation, shared by its resolvers | A field error, or an `Error` message for a subscription                                  |
+| WebSocket gateway       | The upgrade request                                                         | The connection, shared by its messages | The upgrade: a `401` / `403` response. A message: an `exception` frame with `statusCode` |
+| Microservice handler    | The message's headers                                                       | The message                            | An error reply with `statusCode`; a gRPC status code                                     |
+
+### GraphQL
+
+`app.useGlobalGuards(AuthGuard)` covers resolvers too, or put `@UseGuards(AuthGuard)`, `@Roles()` or
+`@Can()` on a resolver class or method. Over HTTP the
+request's headers and cookies sign it in. A refused field resolves to `null` with an error whose
+`extensions.code` is `UNAUTHENTICATED` (`401`) or `FORBIDDEN` (`403`):
+
+```json
+{
+  "message": "Missing role",
+  "path": ["admin"],
+  "extensions": { "code": "FORBIDDEN", "status": 403 }
+}
+```
+
+Over graphql-ws, browsers can't set headers on the socket. They send credentials in the
+`ConnectionInit` payload instead. Two entries count, matched by name in any case: `authorization`
+and `cookie`. `readHeader(ctx, 'authorization')`, `readHeader(ctx, 'cookie')` and `readCookie()`
+fall back to them when the upgrade request doesn't carry that header. Every other header comes
+from the upgrade request only:
+
+```ts title="client.ts"
+import { createClient } from 'graphql-ws';
+
+const client = createClient({
+  url: 'wss://api.example.com/graphql',
+  connectionParams: { authorization: `Bearer ${token}` },
+});
+```
+
+`connectionParams` are whatever the client sent. They never replace a header the upgrade request
+carries, and they can't supply any other header, so a header your proxy sets (or strips for
+anonymous users) can't be faked through them. Don't trust the two credential entries for anything
+you wouldn't take from a request header either.
+
+Each operation on the socket resolves its user again, so a session that ends while the socket is
+open refuses the next operation. A guard on a `@Subscription()` runs when the client subscribes, and
+a refusal ends the subscription with an error carrying the same codes.
+
+### WebSocket gateways
+
+A gateway's class-level guards run on the upgrade request by default (see
+[Guards](/docs/websockets/guards)). `@UseGuards(AuthGuard)` on the class authenticates the
+connection once (so does `app.useGlobalGuards(AuthGuard)`, which always runs on upgrades). An
+anonymous upgrade gets an ordinary `401` response before the socket opens, and every message on the
+connection sees the user:
+
+```ts title="src/chat/chat.gateway.ts"
+import { UseGuards } from 'bunavel';
+import { AuthGuard, Roles } from 'bunavel/auth';
+import { SubscribeMessage, WebSocketGateway, type WsContext } from 'bunavel/ws';
+
+@WebSocketGateway('/chat')
+@UseGuards(AuthGuard)
+export class ChatGateway {
+  @SubscribeMessage('whoami')
+  whoami(ctx: WsContext) {
+    return ctx.user;
+  }
+
+  @Roles('moderator')
+  @SubscribeMessage('kick')
+  kick(ctx: WsContext) {}
+}
+```
+
+The user belongs to the connection. A guard on a message of a gateway that admits anonymous
+connections authenticates with the upgrade request's credentials, and the connection keeps the
+user it finds. A message a guard refuses gets an `exception` frame with the HTTP status:
+
+```json
+{
+  "event": "exception",
+  "data": { "status": "error", "statusCode": 403, "message": "Missing role" },
+  "id": 7
+}
+```
+
+Browsers can't set headers on a WebSocket, so they authenticate with a cookie, or with a token in
+the URL through `jwtAuthenticator`'s `query` option (see [JWT](/docs/security/jwt#other-transports)).
+
+The user is fixed when the connection is set up, and kept until it closes. Unlike graphql-ws
+operations, gateway messages don't authenticate again: a sign-out, a token's `exp` passing, a ban or
+a role change applies to a connection only when the client reconnects. Where that matters:
+
+- close a user's sockets when they sign out or lose a role (keep their clients by user id, see
+  [Connections](/docs/websockets/connections), and call `client.close()`);
+- keep connections short-lived, for example with an `idleTimeout` on the gateway, or by having the
+  client reconnect before its token expires;
+- check what must be current inside the handler (a database lookup), instead of relying on the
+  connection's user.
+
+### Microservices
+
+A handler reads credentials from the message's headers, which `readHeader()` gets through
+`ctx.header(name)`. These are the transport's own headers where it has them: NATS, Kafka, RabbitMQ
+and MQTT 5 headers, and gRPC metadata. Otherwise they are the headers a bunavel client sent, on any
+transport:
+
+```ts
+await client.send('orders.cancel', { id }, { headers: { authorization: `Bearer ${token}` } });
+```
+
+A refusal replies `{ status: 'error', statusCode: 401, message: 'Unauthorized' }` (or `403`), and the
+client's `send()` rejects with an `RpcException` holding it. Over gRPC the call fails with
+`UNAUTHENTICATED` (16) or `PERMISSION_DENIED` (7).
+
+Turn the guard on with the microservice's own `app.useGlobalGuards(AuthGuard)`, or per controller. In
+a hybrid app, the HTTP app's global guards reach message handlers only with `inheritAppConfig: true`
+(see [Guards](/docs/microservices/guards#global-guards)).
+
 ## Options from configuration
 
 Use `forRootAsync()` when `authenticate` needs other providers, such as a config service or a token

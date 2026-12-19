@@ -6,11 +6,19 @@ import { JwtError } from './jwt.error';
 import type { JwtService } from './jwt.service';
 import { bearerChallenge } from './utils/bearer-challenge.util';
 import { bearerToken } from './utils/bearer-token.util';
+import { readCookie } from './utils/read-cookie.util';
+import { readHeader } from './utils/read-header.util';
+import { upgradeQuery } from './utils/upgrade-query.util';
 
 /**
  * AuthModule options that authenticate with a JWT: `Authorization: Bearer <token>`, else the
- * `cookie` if one is named. A verified token becomes ctx.user (by default its payload with `id`
- * set to `sub`), so AuthGuard, @Public(), @Roles() and the Gate work as with any authenticator.
+ * `cookie` if one is named, else the `query` parameter if one is named (WebSocket upgrades
+ * only). A verified token becomes ctx.user (by default its payload with `id` set to `sub`), so
+ * AuthGuard, @Public(), @Roles() and the Gate work as with any authenticator.
+ *
+ * Every transport is read (see readHeader()): a resolver's request, a graphql-ws operation's
+ * upgrade request (then its `connectionParams.authorization`), a gateway's upgrade request, a
+ * microservice message's `authorization` or `cookie` header. `toUser` gets the same context.
  *
  * A request without a token is anonymous. So is one whose token fails to verify, which keeps
  * @Public() routes open to it; on a protected route AuthGuard answers 401 with
@@ -27,13 +35,14 @@ export function jwtAuthenticator<T = JwtPayload>(
   jwt: JwtService,
   options: JwtAuthenticatorOptions<T> = {},
 ): AuthModuleOptions {
-  const { cookie, realm } = options;
+  const { cookie, query, realm } = options;
 
   return {
     async authenticate(ctx: RequestContext) {
       const token =
-        bearerToken(ctx.headers.get('authorization')) ??
-        (cookie === undefined ? undefined : (ctx.cookies.get(cookie) ?? undefined));
+        bearerToken(readHeader(ctx, 'authorization') ?? null) ??
+        (cookie === undefined ? undefined : readCookie(ctx, cookie)) ??
+        (query === undefined ? undefined : upgradeQuery(ctx, query));
 
       if (token === undefined || token === '') return null;
 

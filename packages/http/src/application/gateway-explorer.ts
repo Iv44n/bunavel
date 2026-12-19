@@ -18,6 +18,7 @@ import { getGateway } from '../ws/decorators/web-socket-gateway.decorator';
 import { compileGateway } from '../ws/gateway/compile-gateway';
 import type { MessageDef } from '../ws/interfaces/gateway-options.interface';
 import { originPolicy } from '../ws/origin-policy';
+import { markUpgradeRoute } from '../ws/upgrade-routes';
 import { compileMessage } from '../ws/pipeline/compile-message';
 import type {
   CompiledMessage,
@@ -189,15 +190,18 @@ export class GatewayExplorer {
 
     // The upgrade is an ordinary GET route, so guards (auth, rate limits) run on
     // the upgrade request and can reject with a normal HTTP error response.
+    const info: RouteInfo = {
+      controller: gatewayClass,
+      handler: 'upgrade',
+      method: 'GET',
+      path,
+      metadata,
+      app: mod.container,
+    };
+
+    markUpgradeRoute(info);
     const handler = compileRoute({
-      info: {
-        controller: gatewayClass,
-        handler: 'upgrade',
-        method: 'GET',
-        path,
-        metadata,
-        app: mod.container,
-      },
+      info,
       handler: (ctx) => {
         // Browsers don't apply the same-origin policy to WebSocket handshakes: check Origin
         // before upgrading so another site can't ride the user's cookies (CSWSH).

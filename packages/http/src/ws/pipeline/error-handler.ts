@@ -45,9 +45,27 @@ export function knownPayload(error: unknown): WsErrorPayload | undefined {
   if (error instanceof ValidationException)
     return { status: 'error', message: 'Validation failed', issues: error.issues };
 
-  if (error instanceof HttpException) return { status: 'error', message: error.message };
+  if (error instanceof HttpException) return httpPayload(error);
 
   return undefined;
+}
+
+/**
+ * An HttpException (an auth guard's 401 or 403, a service shared with HTTP routes): its body,
+ * with `status: 'error'` and its `statusCode`, as a microservice replies it, so a client tells
+ * a 401 from a 403 as an HTTP client would. The body's `message` is kept as it is (an array
+ * included); a body without one gets the exception's message.
+ */
+function httpPayload(error: HttpException): WsErrorPayload {
+  const body = typeof error.body === 'string' ? { message: error.body } : error.body;
+
+  // The body first: it can't replace `status` or `statusCode`.
+  return {
+    message: error.message,
+    ...body,
+    status: 'error',
+    statusCode: error.status,
+  } as WsErrorPayload;
 }
 
 /**

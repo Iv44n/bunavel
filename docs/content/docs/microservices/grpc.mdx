@@ -131,6 +131,11 @@ but code in the handler runs to its end unless it watches `signal`.
 
 - `throw new RpcException({ code: status.NOT_FOUND, message: 'no hero' })` answers with that status
   code and message. `details` sets the status message instead, and `metadata` sends trailers.
+- An `HttpException` (such as an auth guard's `401` or `403`) answers with the gRPC code for its
+  status and its message, after google.rpc.Code's HTTP mapping: 400 and 422 INVALID_ARGUMENT,
+  401 UNAUTHENTICATED, 403 PERMISSION_DENIED, 404 NOT_FOUND, 408 and 504 DEADLINE_EXCEEDED,
+  409 ALREADY_EXISTS, 429 RESOURCE_EXHAUSTED, 499 CANCELLED, 500 INTERNAL, 501 UNIMPLEMENTED,
+  503 UNAVAILABLE; any other status, UNKNOWN. Clients with a retry policy may retry UNAVAILABLE.
 - `new RpcException('nope')` answers UNKNOWN with `nope`. Any other error answers UNKNOWN with
   `Internal server error`.
 - A response of `undefined` or `null`, or a unary handler whose stream ends empty, answers INTERNAL.

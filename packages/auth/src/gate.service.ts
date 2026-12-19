@@ -1,11 +1,12 @@
 import { inject, ModuleRef, Injectable } from '@bunavel/core';
-import { Context, ForbiddenException, UnauthorizedException, type User } from '@bunavel/http';
+import { ForbiddenException, UnauthorizedException, type User } from '@bunavel/http';
 import { readMeta } from '@bunavel/core/internal';
 import { AUTHORIZE_USER, POLICY } from './auth.constants';
 import type { Ability, AbilityArgs, BeforeCheck, Subject } from './auth.types';
 import { Authenticator } from './authenticator';
 import { resolveUser } from './user.resolver';
 import { asUser } from './utils/as-user.util';
+import { isAuthContext } from './utils/is-auth-context.util';
 import { isThenable } from './utils/is-thenable.util';
 import { unauthorized } from './utils/unauthorized.util';
 
@@ -26,7 +27,8 @@ interface Plan {
 /**
  * Authorization checks: `gate.define()` for standalone abilities, @Policy
  * classes for resource abilities, `gate.before()` for global overrides
- * (e.g. super-admins). Pass a Context to use the request's user.
+ * (e.g. super-admins). Pass a guard's context to use its user, on any transport (an HTTP
+ * Context, a GqlExecutionContext, a WsContext, an RpcContext), or a user.
  */
 @Injectable()
 export class Gate {
@@ -97,7 +99,7 @@ export class Gate {
     const user = await this.userOf(subject);
 
     if (user === undefined)
-      throw subject instanceof Context
+      throw isAuthContext(subject)
         ? unauthorized(this.authenticator, subject)
         : new UnauthorizedException();
 
@@ -114,7 +116,7 @@ export class Gate {
   }
 
   private async userOf(subject: Subject): Promise<User | undefined> {
-    return subject instanceof Context ? resolveUser(subject, this.authenticator) : asUser(subject);
+    return isAuthContext(subject) ? resolveUser(subject, this.authenticator) : asUser(subject);
   }
 
   /** Sync when every step is (befores, policy before, the check); a promise otherwise. */

@@ -1,8 +1,15 @@
-import type { Register, RequestContext, User } from '@bunavel/http';
+import type { EnhancerContext, Register, RequestContext, User } from '@bunavel/http';
 
 export type Awaitable<T> = T | Promise<T>;
 
-export type Subject = RequestContext | User;
+/**
+ * The context a guard runs with, on any transport: an HTTP route's Context, a resolver's
+ * GqlExecutionContext, a gateway message's WsContext or a microservice message's RpcContext.
+ * Each holds its own `user` and `state`, and the Gate resolves the user from any of them.
+ */
+export type AuthContext = RequestContext | EnhancerContext;
+
+export type Subject = AuthContext | User;
 
 /**
  * Abilities are typed from the app's Register, when provided:

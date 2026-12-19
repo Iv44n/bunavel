@@ -1,13 +1,19 @@
 import { inject, Injectable } from '@bunavel/core';
-import type { RequestContext } from '@bunavel/http';
 import { BETTER_AUTH } from './auth.constants';
-import type { AdminPermissions, OrgPermissions, PermissionBody, Subject } from './auth.types';
+import type {
+  AdminPermissions,
+  AuthContext,
+  OrgPermissions,
+  PermissionBody,
+  Subject,
+} from './auth.types';
 import { Authenticator } from './authenticator';
 import { requestOfUser } from './better-auth.state';
 import { resolveUser } from './user.resolver';
 import { codeOf } from './utils/code-of.util';
+import { credentialHeaders } from './utils/credential-headers.util';
 import { hasStatus } from './utils/has-status.util';
-import { isRequestContext } from './utils/is-request-context.util';
+import { isAuthContext } from './utils/is-auth-context.util';
 
 /**
  * Note: a user object is tied to the request it came from. Don't keep one for
@@ -16,7 +22,8 @@ import { isRequestContext } from './utils/is-request-context.util';
  * Asks Better Auth, which owns roles: static roles from `ac.newRole`, dynamic
  * roles created at runtime (organization `dynamicAccessControl`), multiple
  * roles per member/user. Nothing is cached here, so role changes apply on the
- * next check. Pass the request ctx, or a user resolved from one (inside a policy).
+ * next check. Pass the request ctx (any transport's: a resolver's, a gateway message's, a
+ * microservice message's), or a user resolved from one (inside a policy).
  */
 @Injectable()
 export class BetterAuthPermissions {
@@ -52,7 +59,7 @@ export class BetterAuthPermissions {
       body.organizationId = options.organizationId;
     }
 
-    return this.ask(() => check({ headers: ctx.headers, body: body as never }));
+    return this.ask(() => check({ headers: credentialHeaders(ctx), body: body as never }));
   }
 
   /**
@@ -69,11 +76,13 @@ export class BetterAuthPermissions {
     if (!check)
       throw new Error('BetterAuthPermissions.hasAdmin() needs the Better Auth admin plugin');
 
-    return this.ask(() => check({ headers: ctx.headers, body: { permissions } as never }));
+    return this.ask(() =>
+      check({ headers: credentialHeaders(ctx), body: { permissions } as never }),
+    );
   }
 
-  private async requestOf(subject: Subject): Promise<RequestContext | undefined> {
-    if (isRequestContext(subject))
+  private async requestOf(subject: Subject): Promise<AuthContext | undefined> {
+    if (isAuthContext(subject))
       return (await resolveUser(subject, this.authenticator)) === undefined ? undefined : subject;
 
     const ctx =

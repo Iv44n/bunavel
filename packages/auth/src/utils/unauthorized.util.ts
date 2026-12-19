@@ -1,7 +1,9 @@
-import { UnauthorizedException, type RequestContext } from '@bunavel/http';
+import { UnauthorizedException } from '@bunavel/http';
+import type { AuthContext } from '../auth.types';
 import type { Authenticator } from '../authenticator';
+import { asRequestContext } from './as-request-context.util';
 
 /** The error for a request with no user: the authenticator's challenge, else a plain 401. @internal */
-export function unauthorized(authenticator: Authenticator, ctx: RequestContext): Error {
-  return authenticator.challenge?.(ctx) ?? new UnauthorizedException();
+export function unauthorized(authenticator: Authenticator, ctx: AuthContext): Error {
+  return authenticator.challenge?.(asRequestContext(ctx)) ?? new UnauthorizedException();
 }

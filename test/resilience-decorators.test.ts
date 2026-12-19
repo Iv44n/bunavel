@@ -750,7 +750,7 @@ describe('gateways and queue processors', () => {
       ws.send(JSON.stringify({ event: 'slow' }));
       expect(await next()).toEqual({
         event: 'exception',
-        data: { status: 'error', message: 'Gateway Timeout' },
+        data: { status: 'error', statusCode: 504, code: 'TIMEOUT', message: 'Gateway Timeout' },
       });
     } finally {
       console.error = original;

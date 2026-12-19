@@ -8,7 +8,7 @@ import type { WsServer } from '../server';
 /**
  * What a `@SubscribeMessage` handler, and its guards, interceptors and filters, get for one
  * message: the client, the event, the data, the message's id, and the handler's metadata.
- * It also reads like an HTTP Context where that makes sense (`req`, `headers`, `user`,
+ * It also reads like an HTTP Context where that makes sense (`req`, `headers`, `cookies`, `user`,
  * `state`, `ip()`, `route.metadata`, the upgrade request's), so a guard written for HTTP
  * routes works on messages unchanged. One allocation per message, shared by every stage.
  *
@@ -25,6 +25,8 @@ export class WsContext<T = unknown> {
   declare _handlerSelf: object | undefined;
   /** @internal */
   declare _handlerKey: string | symbol | undefined;
+  /** @internal See `cookies`. */
+  declare private _cookies: Bun.CookieMap | undefined;
 
   constructor(
     readonly client: WsClient,
@@ -87,6 +89,14 @@ export class WsContext<T = unknown> {
   /** The upgrade request's headers. */
   get headers(): Headers {
     return this.req.headers;
+  }
+
+  /**
+   * The upgrade request's cookies, parsed from its Cookie header on first read (values
+   * percent-decoded). Read-only in effect: a message has no response to set cookies on.
+   */
+  get cookies(): Bun.CookieMap {
+    return (this._cookies ??= new Bun.CookieMap(this.req.headers.get('cookie') ?? ''));
   }
 
   /** The connection's user (set by the upgrade's guards; a message guard may set it). */

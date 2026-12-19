@@ -34,14 +34,14 @@ It works from handlers, guards, interceptors and filters. `getError()` returns w
 
 Without a filter, each error is answered as follows:
 
-| Error                               | `exception` data                                                     |
-| ----------------------------------- | -------------------------------------------------------------------- |
-| `WsException`                       | `{ status: 'error', message, ...fields }`                            |
-| `HttpException`                     | `{ status: 'error', message }` with the exception's message          |
-| Validation failure                  | `{ status: 'error', message: 'Validation failed', issues }`          |
-| A guard that returns `false`        | `{ status: 'error', message: 'Forbidden resource' }`                 |
-| An abort by an interceptor's signal | `{ status: 'error', message: 'The call was aborted' }`, not logged   |
-| Anything else                       | logged, then `{ status: 'error', message: 'Internal server error' }` |
+| Error                               | `exception` data                                                        |
+| ----------------------------------- | ----------------------------------------------------------------------- |
+| `WsException`                       | `{ status: 'error', message, ...fields }`                               |
+| `HttpException`                     | its body (`message`, other fields) with `status: 'error'`, `statusCode` |
+| Validation failure                  | `{ status: 'error', message: 'Validation failed', issues }`             |
+| A guard that returns `false`        | `{ status: 'error', message: 'Forbidden resource' }`                    |
+| An abort by an interceptor's signal | `{ status: 'error', message: 'The call was aborted' }`, not logged      |
+| Anything else                       | logged, then `{ status: 'error', message: 'Internal server error' }`    |
 
 So the exceptions your services already throw for HTTP routes (`NotFoundException`,
 `ForbiddenException`...) answer sensibly on messages too, and an unexpected error never leaks its message.
