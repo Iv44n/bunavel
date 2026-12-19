@@ -14,6 +14,24 @@ minor release may include breaking changes.
   `@Cron(CronExpression.EVERY_5_MINUTES)` or `CronExpression.MONDAY_TO_FRIDAY_AT_9AM`. Every value is
   a plain 5-field expression. There are no sub-minute entries, since Bun's cron has no seconds field;
   `@Interval()` covers those.
+- **Response schemas.** A route's `response` option takes a Standard Schema, or one per status
+  code. The handler's value runs through it after every interceptor and the schema's output is
+  sent, so fields it leaves out never reach the client; a value that fails answers 500 and logs
+  the issues (`ResponseValidationError`). `@Serialize()` and `SerializeInterceptor` apply a schema
+  at their place in the interceptor chain. OpenAPI documents response bodies from both. Routes
+  without a schema compile as before.
+- **`LocalDisk` in `bunavel/storage`.** A disk on the file system (`Bun.file`, `Bun.write`) with
+  the S3 semantics of the other disks: atomic writes, ordered per key, keys confined to the root
+  (no `..`, absolute paths or symlink escapes), and an ETag and content type kept for `stat()`.
+  `presign()` makes HMAC-signed GET and HEAD URLs bound to their disk, which `StorageModule`
+  serves with ranges and conditional requests.
+- **`bunavel/http-client`.** `HttpClientModule` with a default client and named ones
+  (`@InjectHttpClient()`), on `fetch`: a timeout per attempt, retries with backoff that honour
+  `Retry-After` (idempotent methods by default, single-use bodies never), request and response
+  interceptors, typed errors (`HttpStatusError`, `HttpTimeoutError`, `HttpNetworkError`, ...),
+  Standard Schema validation of responses, cancellation that follows the current call, and client
+  spans with `traceparent` (GenAI spans for model APIs). Only `http:` and `https:` URLs are fetched.
+  `bunavel/http-client/testing` has `MockTransport`.
 - **Route response caching.** `CacheInterceptor` from `bunavel/redis` caches GET and HEAD
   responses (status, content headers, body) in the app's `Cache`, per route, per controller or
   globally, tuned with `@CacheTTL()`, `@CacheKey()`, `@CacheTags()`, `@CacheVary()`,
